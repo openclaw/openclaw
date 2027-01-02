@@ -15,14 +15,11 @@ type TurnDeliveryFacts = {
   chatType?: ChatType;
   channel?: string;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
+  privateCompletion?: boolean;
   requireExplicitMessageTarget?: boolean;
   messageToolFinalByDefault?: boolean;
 };
 
-/**
- * Delivery facts the cached system prompt is built from. They depend only on the
- * session and config, so every turn kind shares one prompt prefix.
- */
 export function resolveSessionPromptDelivery(facts: TurnDeliveryFacts): {
   sourceReplyDeliveryMode: SourceReplyDeliveryMode;
   requireExplicitMessageTarget: boolean;
@@ -38,14 +35,16 @@ export function resolveSessionPromptDelivery(facts: TurnDeliveryFacts): {
   };
 }
 
-/** States this turn's delivery rules where they differ from the session's cached prompt. */
 export function buildTurnDeliveryContextFragments(
   facts: TurnDeliveryFacts & { messageToolAvailable: boolean },
 ): RuntimeContextFragment[] {
   const session = resolveSessionPromptDelivery(facts);
   const turnMode = facts.sourceReplyDeliveryMode ?? "automatic";
   const lines: string[] = [];
-  if (turnMode !== session.sourceReplyDeliveryMode) {
+  if (
+    turnMode !== session.sourceReplyDeliveryMode &&
+    !(facts.privateCompletion && turnMode === "automatic")
+  ) {
     lines.push(
       turnMode === "message_tool_only"
         ? facts.messageToolAvailable

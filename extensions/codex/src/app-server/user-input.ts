@@ -4,7 +4,6 @@ import type { CodexProjectedImageGroup } from "./context-engine-projection.js";
 import { invalidInlineImageText } from "./image-payload-sanitizer.js";
 import type { CodexUserInput } from "./protocol.js";
 
-/** Builds ordered Codex user input for both new turns and same-turn steering. */
 export function buildCodexUserInput(
   text: string | undefined,
   images?: EmbeddedRunAttemptParams["images"],

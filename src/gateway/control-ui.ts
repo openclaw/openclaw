@@ -6,6 +6,7 @@ import { isWithinDir } from "@openclaw/fs-safe/path";
 import { isControlUiFocusPath } from "@openclaw/session-url-contract";
 import { isSelfContainedSvg } from "../../packages/gateway-protocol/src/svg-image.js";
 import { resolveGatewayPublicOrigin } from "../config/gateway-public-origin.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HttpRepresentationEncoding } from "../infra/http-content-encoding.js";
 import { resolveAvatarMime } from "../shared/avatar-policy.js";
@@ -70,10 +71,8 @@ type ControlUiRequestOptions = Partial<GatewayHttpRequestAuthOptions> & {
   terminalEnabled?: boolean;
   agentId?: string;
   root?: ControlUiRootState;
-  /** Protected session-entry restores the canonical route before any app script runs. */
   sessionEntryPath?: string;
   isSessionEntryCurrent?: () => boolean;
-  /** Startup owns the asset-free recovery document; static serving detects missing bytes. */
   onUnavailableDocument?: () => boolean;
 };
 
@@ -111,8 +110,6 @@ export async function handleControlUiAvatarRequest(
     return true;
   }
 
-  // Avatar bytes are the image behind agent.identity.get's avatar URL, so they
-  // share its session-read authority instead of assistant media file access.
   const requestAuth = await authorizeControlUiReadRequestOrReply({
     ...opts,
     req,
@@ -149,7 +146,6 @@ export async function handleControlUiAvatarRequest(
       const image = await (
         await loadAvatarThumbnail()
       ).readGatewayAvatarThumbnail(projection.image);
-      // Browser HTTP caches must not reuse authenticated bytes after a credential switch.
       res.setHeader("vary", "Authorization, Cookie");
       sendHttpImageResponse({
         req,
@@ -171,8 +167,6 @@ export async function handleControlUiAvatarRequest(
       return true;
     }
 
-    // Workspace avatar files are agent-writable, so they are images, never documents:
-    // the sandbox CSP and self-contained SVG gate keep them out of the Gateway origin.
     const contentType = resolveAvatarMime(projection.file.path);
     if (req.method === "HEAD") {
       res.statusCode = 200;
@@ -182,7 +176,6 @@ export async function handleControlUiAvatarRequest(
       res.setHeader("x-content-type-options", "nosniff");
       applyHttpImageContentSecurityPolicy(res);
       res.setHeader("content-disposition", 'attachment; filename="avatar"');
-      // Admission records GET's exact byte count without reading the avatar.
       res.setHeader("content-length", String(projection.file.stat.size));
       res.end();
       return true;
@@ -251,6 +244,10 @@ async function readTrialReleaseAsset(
   return undefined;
 }
 
+export function resolveControlUiSavedPageWaitMs(config?: OpenClawConfig): number {
+  return resolveTimeoutMs("control-ui.saved-page", 3_000, config);
+}
+
 export async function handleControlUiHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -264,9 +261,6 @@ export async function handleControlUiHttpRequest(
   const url = new URL(urlRaw, "http://localhost");
   const basePath = normalizeControlUiBasePath(opts?.basePath);
   const pathname = url.pathname;
-  // The embedded terminal ships ghostty-web (WASM); the index CSP carries the
-  // WASM relaxation whenever the terminal is enabled (the default) and stays
-  // strict once operators opt out with gateway.terminal.enabled: false.
   const terminalEnabled = opts?.terminalEnabled ?? isTerminalConfigEnabled(opts?.config);
   const route = classifyControlUiRequest({
     basePath,
@@ -374,7 +368,6 @@ export async function handleControlUiHttpRequest(
       : `${rel}index.html`;
   let fileRel: string;
   try {
-    // Decode the artifact name once, after route ownership and before path validation.
     fileRel = decodeURIComponent(requested);
   } catch {
     respondControlUiNotFound(res);
@@ -391,14 +384,10 @@ export async function handleControlUiHttpRequest(
   }
 
   const isBundledRoot = rootState.kind === "bundled";
-  // Bundled sidecars are implementation artifacts selected through
-  // Accept-Encoding. Configured roots retain ordinary .br/.gz resources.
   if (isBundledRoot && [".br", ".gz"].includes(path.extname(fileRel).toLowerCase())) {
     respondControlUiNotFound(res);
     return true;
   }
-  // Vite fingerprints every file emitted under the bundled assets directory.
-  // Configured roots remain revalidated because their naming is not our contract.
   const fingerprintedAsset = isBundledRoot && fileRel.startsWith("assets/");
   const publicAssetBuildId = isBundledRoot ? rootState.publicAssetBuildId : undefined;
   const immutableAsset =
@@ -414,8 +403,6 @@ export async function handleControlUiHttpRequest(
   const encodings = resolveControlUiAssetEncodings({
     req,
     contentPath: fileRel,
-    // The mutable worker still revalidates; representation encoding is independent
-    // of the immutable cache policy used by fingerprinted assets.
     precompressed: fingerprintedAsset || (isBundledRoot && fileRel === "sw.js"),
   });
   let source = rootState;
@@ -428,9 +415,7 @@ export async function handleControlUiHttpRequest(
     ({ source, asset } = sibling);
   }
   if (!asset) {
-    // Missing assets stay 404; dotted routes can still use the SPA document.
     if (isControlUiStaticAssetExtension(path.extname(fileRel).toLowerCase())) {
-      // A proxy's default TTL would pin this miss across a release switch.
       res.setHeader("Cache-Control", "no-store");
       respondControlUiNotFound(res);
       return true;
@@ -445,11 +430,13 @@ export async function handleControlUiHttpRequest(
   }
 
   while (asset) {
-    // Both requested and physical index aliases retain document preparation.
     if (
       path.basename(fileRel) === "index.html" ||
       path.basename(asset.file.path) === "index.html"
     ) {
+      const savedPageWaitMs = resolveControlUiSavedPageWaitMs(
+        opts?.getRuntimeConfig?.() ?? opts?.config,
+      );
       if (req.method === "HEAD") {
         using diagnostics = startControlUiDocumentDiagnostics(startedAt);
         using _ = diagnostics?.scope("render");
@@ -458,16 +445,17 @@ export async function handleControlUiHttpRequest(
           respondControlUiNotAcceptable(res);
           return true;
         }
+        res.setHeader("X-OpenClaw-Saved-Page-Wait-Ms", savedPageWaitMs);
         respondHeadForControlUiFile(res, "index.html", {
           encoding: encoding === "identity" ? undefined : encoding,
         });
         return true;
       }
       if (!asset.file.body) {
-        // Document aliases need the source HTML before dynamic preparation/compression.
         asset = await readControlUiRootAsset(rootState, fileRel, true);
         continue;
       }
+      res.setHeader("X-OpenClaw-Saved-Page-Wait-Ms", savedPageWaitMs);
       using diagnostics = startControlUiDocumentDiagnostics(startedAt);
       const bootstrap = opts?.auth
         ? await prepareControlUiBootstrapConfig(

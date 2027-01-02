@@ -78,7 +78,6 @@ export function requireAvatarImage(result: AvatarDataUrlResult) {
   return result.dataUrl;
 }
 
-/** Draft-only chooser. The identity editor owns persistence and agent scope. */
 export function AvatarPicker(props: AvatarPickerProps) {
   const [mode, setMode] = createSignal<Mode>("bot", { equals: false });
   const [prompt, setPrompt] = createSignal("");
@@ -130,7 +129,6 @@ export function AvatarPicker(props: AvatarPickerProps) {
     };
   };
 
-  // Each mode selection retires its action state, even when an old transport is still pending.
   const command = createMemo(() => {
     mode();
     const [busy, setBusy] = createOptimistic(false);
@@ -164,7 +162,6 @@ export function AvatarPicker(props: AvatarPickerProps) {
         setCandidate(null);
         const preparation = prepare(request, current);
         const pending = perform(preparation, current);
-        // The result reader mounts after the action settles; handle rejection until then.
         void pending.catch(() => undefined);
         void setCompletion(pending);
         return pending;

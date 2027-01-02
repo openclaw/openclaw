@@ -130,10 +130,6 @@ async function handleTelegramWebhook(
     safeEqualSecret(secret, target.secret),
   );
   if (match.kind !== "single") {
-    // Authenticated Telegram delivery must not consume the abuse budget. Only
-    // failed secret guesses are rate-limited, before the body is read.
-    // An invalid secret cannot identify an account. Shared legacy endpoints use
-    // their first live target's failure budget and shipped proxy-hop policy.
     const legacyAuthGuard = legacyListener ? targets[0]?.legacyAuthGuard : undefined;
     const allowed = legacyAuthGuard
       ? legacyAuthGuard(req, res)
@@ -262,8 +258,6 @@ export async function startTelegramWebhook(opts: {
     const ingressMonitor = webhookIngressMonitor;
     webhookIngressMonitor = undefined;
     shutdownPromise = Promise.resolve().then(async () => {
-      // Every fallible phase is isolated so one failed release cannot skip the
-      // remaining resources or reject the fire-and-forget abort hook.
       const ingressStopTask = ingressMonitor
         ? runShutdownPhase("ingress stop", () => ingressMonitor.stop())
         : undefined;
@@ -272,8 +266,6 @@ export async function startTelegramWebhook(opts: {
         unregisterTarget?.();
       });
       await runShutdownPhase("bot stop", () => ownedBot?.stop());
-      // The webhook owns this transport because it resolved and injected it into
-      // createTelegramBot; close once so abort/startup-failure paths cannot leak sockets.
       await runShutdownPhase("transport close", () => telegramTransport.close());
       await runShutdownPhase("ingress drain", () => {
         if (ingressStopTask) {
@@ -289,7 +281,6 @@ export async function startTelegramWebhook(opts: {
       await runShutdownPhase("ingress settlement", () => ingressMonitor?.waitForDeferredClaims());
       await runShutdownPhase("status update", () => status.noteStop());
     });
-    // Publish the cleanup promise before abort listeners can reenter stop().
     botAbortController.abort();
     shutdownAbortController.abort();
     return shutdownPromise;
@@ -362,7 +353,6 @@ export async function startTelegramWebhook(opts: {
         maxBytes: TELEGRAM_WEBHOOK_MAX_BODY_BYTES,
         timeoutMs: TELEGRAM_WEBHOOK_BODY_TIMEOUT_MS,
         emptyObjectOnEmpty: false,
-        // Defer destruction so the rejections below reach Telegram before the close.
         destroyOnLimit: false,
       });
       if (!body.ok) {
@@ -378,18 +368,13 @@ export async function startTelegramWebhook(opts: {
         return;
       }
 
-      // Telegram sees 200 only after the update is durable. If SQLite rejects
-      // the enqueue, this path returns non-200 so Telegram redelivers.
       const ingressMonitor = webhookIngressMonitor;
       if (!ingressMonitor) {
         throw new Error("Telegram webhook ingress is not ready.");
       }
       await ingressMonitor.admit(body.value);
-      // Enqueue duplicate detection makes Telegram webhook retries idempotent:
-      // re-posted update_ids map to the same spool row and still ack fast.
       res.setHeader(TELEGRAM_WEBHOOK_ACCEPTED_HEADER, TELEGRAM_WEBHOOK_ACCEPTED_VALUE);
       respondText(200);
-      // Admission cannot release the previous listener while setWebhook is still retrying.
       status.noteActivity();
       if (isDiagnosticsEnabled(readConfig())) {
         logWebhookProcessed({
@@ -545,12 +530,8 @@ export async function startTelegramWebhook(opts: {
       void retryWebhookRegistration();
     }
   }
-  // Drain only after registration succeeds or after the retrying startup path
-  // is ready to return a stop handle; failed startup must not claim durable work.
   if (!shutdownPromise) {
     await runStartupPhase(() => {
-      // Shutdown must abort in-flight drain work (tombstone retries), not just
-      // stop the next claim; the composed signal carries webhook stop + caller abort.
       webhookIngressMonitor = createTelegramTransportIngressMonitor({
         stateDir: opts.stateDir,
         bot,

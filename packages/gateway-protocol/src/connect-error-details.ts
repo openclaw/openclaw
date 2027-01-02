@@ -1,9 +1,3 @@
-/**
- * Shared gateway connect-error detail helpers.
- *
- * These details cross client/server boundaries, so readers normalize untrusted
- * payloads before using them in reconnect decisions or user-facing messages.
- */
 import { asPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import {
@@ -11,7 +5,6 @@ import {
   normalizeOptionalProtocolString,
 } from "./protocol-value-normalization.js";
 
-// Closed, identity-free causes: a failed check never grants continued access.
 const accessCauses = {
   "access-record-inactive": false,
   "profile-invalidated": false,
@@ -55,12 +48,10 @@ export function isGatewayOperatorAccessRetryable(details: unknown): boolean {
   return cause !== null && accessCauses[cause];
 }
 
-/** Only the access owner's coded closes participate; other 4001 policy changes still reconnect. */
 export function readGatewayOperatorAccessClose(code: number, reason: string) {
   if (code !== 4001) {
     return null;
   }
-  // Preserve the owner's message; the deployed uncoded denial is terminal too.
   const match =
     /^Gateway access (?:stopped \[access-cause=([a-z-]+)\]; |is not active for this account;)/.exec(
       reason,
@@ -70,7 +61,6 @@ export function readGatewayOperatorAccessClose(code: number, reason: string) {
     : null;
 }
 
-/** Structured connect-error codes carried in gateway error `details.code`. */
 export const ConnectErrorDetailCodes = {
   AUTH_REQUIRED: "AUTH_REQUIRED",
   AUTH_UNAUTHORIZED: "AUTH_UNAUTHORIZED",
@@ -115,10 +105,8 @@ export const ConnectErrorDetailCodes = {
 type ConnectErrorDetailCode =
   (typeof ConnectErrorDetailCodes)[keyof typeof ConnectErrorDetailCodes];
 
-/** Pairing-specific reasons clients can display and use for reconnect policy. */
 export type ConnectPairingRequiredReason = keyof typeof PAIRING_CONNECT_REASON_METADATA;
 
-/** Suggested client-side recovery action for structured connect errors. */
 const CONNECT_RECOVERY_NEXT_STEP_VALUES = [
   "retry_with_device_token",
   "update_auth_configuration",
@@ -128,13 +116,11 @@ const CONNECT_RECOVERY_NEXT_STEP_VALUES = [
 ] as const;
 type ConnectRecoveryNextStep = (typeof CONNECT_RECOVERY_NEXT_STEP_VALUES)[number];
 
-/** Optional retry guidance extracted from gateway connect-error details. */
 type ConnectErrorRecoveryAdvice = {
   canRetryWithDeviceToken?: boolean;
   recommendedNextStep?: ConnectRecoveryNextStep;
 };
 
-/** Full structured details for pairing-required connect failures. */
 type PairingConnectErrorDetails = {
   code: typeof ConnectErrorDetailCodes.PAIRING_REQUIRED;
   reason?: ConnectPairingRequiredReason;
@@ -152,7 +138,6 @@ type PairingConnectErrorDetails = {
   approvedScopes?: string[];
 };
 
-/** Compact pairing-required subset used by reconnect/status surfaces. */
 export type ConnectPairingRequiredDetails = Pick<
   PairingConnectErrorDetails,
   "reason" | "requestId"
@@ -216,7 +201,6 @@ const DEVICE_AUTH_CONNECT_ERROR_CODES = new Map<string | undefined, ConnectError
   ["device-public-key", ConnectErrorDetailCodes.DEVICE_AUTH_PUBLIC_KEY_INVALID],
 ]);
 
-/** Maps internal auth failure reasons to public connect-error detail codes. */
 export function resolveAuthConnectErrorDetailCode(
   reason: string | undefined,
 ): ConnectErrorDetailCode {
@@ -226,14 +210,12 @@ export function resolveAuthConnectErrorDetailCode(
   return AUTH_CONNECT_ERROR_CODES.get(reason) ?? ConnectErrorDetailCodes.AUTH_UNAUTHORIZED;
 }
 
-/** Maps device-auth verifier reasons to public connect-error detail codes. */
 export function resolveDeviceAuthConnectErrorDetailCode(
   reason: string | undefined,
 ): ConnectErrorDetailCode {
   return DEVICE_AUTH_CONNECT_ERROR_CODES.get(reason) ?? ConnectErrorDetailCodes.DEVICE_AUTH_INVALID;
 }
 
-/** Reads a non-empty detail code from an untrusted error details payload. */
 export function readConnectErrorDetailCode(details: unknown): string | null {
   if (!isProtocolRecord(details)) {
     return null;
@@ -241,7 +223,6 @@ export function readConnectErrorDetailCode(details: unknown): string | null {
   return normalizeOptionalProtocolString(details.code) ?? null;
 }
 
-/** Read the exact target artifact from an untrusted reload-required rejection. */
 export function readControlUiBuildMismatchId(details: unknown): string | null {
   const code = readConnectErrorDetailCode(details);
   if (
@@ -258,7 +239,6 @@ export function readControlUiBuildMismatchId(details: unknown): string | null {
   return gatewayBuildId;
 }
 
-/** Extracts normalized retry advice from untrusted connect-error details. */
 export function readConnectErrorRecoveryAdvice(details: unknown): ConnectErrorRecoveryAdvice {
   if (!isProtocolRecord(details)) {
     return {};
@@ -285,7 +265,6 @@ function normalizePairingConnectReason(value: unknown): ConnectPairingRequiredRe
     : undefined;
 }
 
-/** Normalizes pairing request ids before echoing them in close reasons or UI text. */
 export function normalizePairingConnectRequestId(value: unknown): string | undefined {
   const normalized = normalizeOptionalProtocolString(value);
   return normalized && PAIRING_CONNECT_REQUEST_ID_PATTERN.test(normalized) ? normalized : undefined;
@@ -314,7 +293,6 @@ function createPairingConnectErrorDetails(
   };
 }
 
-/** Human-readable requirement summary for a pairing-required reason. */
 export function describePairingConnectRequirement(
   reason: ConnectPairingRequiredReason | undefined,
 ): string {
@@ -323,7 +301,6 @@ export function describePairingConnectRequirement(
     : "device approval is required";
 }
 
-/** Builds the gateway close/error message for a pairing-required connect failure. */
 export function buildPairingConnectErrorMessage(
   reason: ConnectPairingRequiredReason | undefined,
 ): string {
@@ -332,7 +309,6 @@ export function buildPairingConnectErrorMessage(
     : "pairing required";
 }
 
-/** Short user-facing recovery title for pairing-required connect failures. */
 export function buildPairingConnectRecoveryTitle(
   reason: ConnectPairingRequiredReason | undefined,
 ): string {
@@ -341,7 +317,6 @@ export function buildPairingConnectRecoveryTitle(
     : "Gateway pairing approval required.";
 }
 
-/** Builds sanitized structured details for a pairing-required connect failure. */
 export function buildPairingConnectErrorDetails(
   params: Omit<PairingConnectErrorDetails, "code" | "reason"> & {
     reason: ConnectPairingRequiredReason | undefined;
@@ -377,7 +352,6 @@ function normalizePairingConnectMetadata(
   };
 }
 
-/** Builds a sanitized close reason string for WebSocket pairing rejections. */
 export function buildPairingConnectCloseReason(params: {
   reason: ConnectPairingRequiredReason | undefined;
   requestId?: string;
@@ -387,7 +361,6 @@ export function buildPairingConnectCloseReason(params: {
   return requestId ? `${message} (requestId: ${requestId})` : message;
 }
 
-/** Reads and backfills pairing-required details from an untrusted details object. */
 export function readPairingConnectErrorDetails(
   details: unknown,
 ): PairingConnectErrorDetails | null {
@@ -416,7 +389,6 @@ export function readPairingConnectErrorDetails(
   });
 }
 
-/** Parses legacy/string-only pairing-required messages into structured details. */
 export function readConnectPairingRequiredMessage(
   message: string | null | undefined,
 ): ConnectPairingRequiredDetails | null {
@@ -449,7 +421,6 @@ export function readConnectPairingRequiredMessage(
   };
 }
 
-// A remote client's own approve call hits the same pairing gate, so name the Gateway host.
 const PAIRING_APPROVAL_REMEDIATION =
   "Approve this request from the Gateway host: run " +
   "`openclaw devices approve --latest` there to preview the pending request, then run the printed " +
@@ -492,7 +463,6 @@ function readIdentityProxyRejection(details: unknown): { cloudflareAccess: boole
   return { cloudflareAccess: hostname?.endsWith(".cloudflareaccess.com") ?? false };
 }
 
-/** Classifies Gateway connect failures from structured details, with one legacy text fallback. */
 export function classifyGatewayConnectFailure(input: {
   details?: unknown;
   reason?: string | null;
@@ -588,14 +558,12 @@ export function classifyGatewayConnectFailure(input: {
   };
 }
 
-/** Formats pairing-required details into the canonical user-facing message. */
 export function formatConnectPairingRequiredMessage(details: unknown): string {
   const pairing = readPairingConnectErrorDetails(details);
   const base = PAIRING_CONNECT_REASON_METADATA[pairing?.reason ?? "not-paired"].message;
   return pairing?.requestId ? `${base} (requestId: ${pairing.requestId})` : base;
 }
 
-/** Formats connect errors using structured details before falling back to raw messages. */
 export function formatConnectErrorMessage(params: { message?: string; details?: unknown }): string {
   const code = readConnectErrorDetailCode(params.details);
   if (code === ConnectErrorDetailCodes.PAIRING_REQUIRED) {

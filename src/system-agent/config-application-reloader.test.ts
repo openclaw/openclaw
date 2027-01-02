@@ -4,13 +4,14 @@ import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
 import type { PreparedModelRuntimeLease } from "../agents/prepared-model-runtime.types.js";
 import { readConfigFileSnapshot } from "../config/config.js";
-import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { startGatewayConfigReloader } from "../gateway/config-reload.js";
 import { ownedConfigReloadOptions } from "../gateway/config-reload.test-support.js";
 import { installWatcherMock } from "../gateway/config-reload.watcher.test-support.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
+import * as pluginLifecycleLease from "../plugins/plugin-lifecycle-lease.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { clearActivePluginRegistry, resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
@@ -86,7 +87,6 @@ it("reports a saved Setup edit while a resolved plugin tool is retained, then re
           additionalProperties: false,
           properties: { message: { type: "string" } },
         },
-        // No turnHandover opt-in: a resolved factory must retain its captured configuration.
       },
       `const message = api.pluginConfig.message;
         api.registerTool(() => { process.emit(${JSON.stringify(factoryEvent)}); return ({ name: ${JSON.stringify(toolName)}, description: "Read captured configuration",
@@ -121,9 +121,16 @@ it("reports a saved Setup edit while a resolved plugin tool is retained, then re
     const record = fixture.initial.pluginRegistry.plugins.find(({ id }) => id === pluginId);
     assert(record);
     const instance = getPluginInstance(record);
-    assert(instance);
+    assert(
+      instance,
+      JSON.stringify({
+        status: record.status,
+        error: record.error,
+        source: record.source,
+        logs: fixture.log.error.mock.calls,
+      }),
+    );
     let lease: PreparedModelRuntimeLease | undefined = await fixture.acquireTurn();
-    // Merely preparing a turn or excluding the tool before factory resolution acquires no work.
     expect(factoryObserver.calls).toBe(0);
     expect(instance.retainedWorkCount, JSON.stringify(instance.retentionSnapshot())).toBe(0);
     expect(lease.run(() => fixture.tools("not-allowed-probe", lease))).toEqual([]);
@@ -247,6 +254,111 @@ it("reports a saved Setup edit while a resolved plugin tool is retained, then re
       await lease?.[Symbol.asyncDispose]();
       await reloader.stop();
       await scheduler.stop();
+      watcher.restore();
+    }
+  });
+});
+
+it("acknowledges a saved Setup write while the Gateway waits for its plugin lifecycle lease", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ label: "setup-held-lifecycle-lease" }, async (state) => {
+    const initial: OpenClawConfig = { gateway: { mode: "local" }, logging: { level: "info" } };
+    await state.writeConfig(initial);
+    setRuntimeConfigSnapshot(initial);
+    const watcher = installWatcherMock();
+    const startWatcher = watcher.adapter.start;
+    watcher.adapter.start = vi.fn(async () => {
+      await startWatcher();
+      watcher.emit("ready");
+    });
+    const scheduler = createTestGatewayScheduler("fake-timers");
+    const applied = createDeferredCore();
+    const applyRuntime: Parameters<typeof startGatewayConfigReloader>[0]["onHotReload"] = async (
+      plan,
+      next,
+      ownership,
+    ) => {
+      await ownership.checkpoint();
+      ownership.publishRuntimeEnv();
+      setRuntimeConfigSnapshot(next);
+      ownership.markRuntimeCommitted(next, plan);
+      return "applied";
+    };
+    const reloader = startGatewayConfigReloader({
+      ...(await ownedConfigReloadOptions(await readConfigFileSnapshot(), state.configPath)),
+      scheduler,
+      readSnapshot: () => readConfigFileSnapshot(),
+      onHotReload: applyRuntime,
+      onNoopConfigCommit: applyRuntime,
+      onConfigAccepted: (next, _ownership, _source, acceptance) => {
+        if (acceptance.runtimeApplied && next.logging?.level === "debug") {
+          applied.resolve();
+        }
+      },
+      onRestart: () => {
+        throw new Error("fixture must hot reload");
+      },
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    });
+    const held = createDeferredCore<(elapsedMs: number) => void>();
+    const release = createDeferredCore();
+    const log = vi.fn();
+    const runtime = {
+      log,
+      error: vi.fn(),
+      exit: (code: number) => {
+        throw new Error("Unexpected exit: " + code);
+      },
+    };
+    let operation: ReturnType<typeof executeSystemAgentOperation> | undefined;
+    try {
+      await reloader.ready;
+      const withLease = pluginLifecycleLease.withPluginLifecycleLeaseAsync;
+      let blocked = false;
+      vi.spyOn(pluginLifecycleLease, "withPluginLifecycleLeaseAsync").mockImplementation(
+        async (options, run) => {
+          if (!blocked && options.onHeld) {
+            blocked = true;
+            held.resolve(options.onHeld);
+            await release.promise;
+          }
+          return await withLease(options, run);
+        },
+      );
+      operation = executeSystemAgentOperation(
+        { kind: "config-set", path: "logging.level", value: "debug" },
+        runtime,
+        { approved: true },
+      );
+      const settled = vi.fn();
+      void operation.then(settled, () => {});
+      const onHeld = await racePromiseWithAbortSignal(held.promise, signal);
+      onHeld(4_999);
+      await Promise.resolve();
+      expect(settled).not.toHaveBeenCalled();
+      onHeld(5_000);
+      const result = await racePromiseWithAbortSignal(operation, signal);
+      expect(result).toMatchObject({
+        applied: true,
+        runtimeApplication: {
+          status: "deferred",
+          reason: expect.stringContaining("plugin lifecycle lease"),
+          appliesWhen: expect.stringContaining("No retry is needed."),
+        },
+      });
+      expect(log.mock.calls.flat().join("\n")).toContain("Saved; waiting to apply");
+      expect(getRuntimeConfigSnapshot()?.logging?.level).toBe("info");
+      expect(JSON.parse(fs.readFileSync(state.configPath, "utf8")).logging.level).toBe("debug");
+      release.resolve();
+      await racePromiseWithAbortSignal(applied.promise, signal);
+      expect(getRuntimeConfigSnapshot()?.logging?.level).toBe("debug");
+      expect(settled).toHaveBeenCalledExactlyOnceWith(result);
+    } finally {
+      release.resolve();
+      await reloader.stop();
+      await scheduler.stop();
+      await operation?.catch(() => {});
       watcher.restore();
     }
   });

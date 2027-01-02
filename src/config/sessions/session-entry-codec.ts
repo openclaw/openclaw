@@ -43,7 +43,6 @@ const opaqueLeafEntrySchema = z.object({
 });
 const sessionHeaderSchema = z.object({ type: z.literal("session"), id: z.string() });
 
-/** Legacy writers could repeat the same header with a different timestamp. */
 export function equivalentLegacySessionHeaders(
   first: Record<string, unknown>,
   next: Record<string, unknown>,
@@ -99,7 +98,6 @@ export function isReadableSessionMessage(
 }
 
 export function isIndexedSessionEntry(entry: unknown): entry is SessionEntry {
-  // Stored/imported rows can be opaque even under a current header. Classify without parsed copies.
   if (
     !isRecord(entry) ||
     !isNonemptyString(entry.id) ||
@@ -231,7 +229,6 @@ export function parseOpaqueLeafEntry(record: unknown):
 
 export function classifySessionFileEntry(rawEntry: unknown, sourceVersion: number) {
   const entry = normalizePersistedLegacyHookMessage(rawEntry);
-  // Legacy rows can lack modern IDs; avoid constructing a discarded validation error for each one.
   if (
     (sourceVersion < MIN_READABLE_SESSION_VERSION && isReadableLegacySessionEntry(entry)) ||
     isIndexedSessionEntry(entry)

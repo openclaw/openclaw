@@ -34,9 +34,6 @@ export async function finishRestoredSnapshot(
     killProcessTree: true,
   };
   params.commitGuard?.();
-  // Advance past the stored stamp even within the same millisecond: stale
-  // cleanup writes fence on the activity stamp they observed, so a restore
-  // must never revive the row with an identical value.
   const lastActiveAt = Math.max(Date.now(), record.lastActiveAt + 1);
   const restored = { ...record, lastActiveAt };
   delete restored.removedAt;
@@ -56,7 +53,6 @@ export async function finishRestoredSnapshot(
       "finishRestore",
     );
   };
-  // Settle old leases while the row still refuses new runs. Revival must not race this await.
   if (!context.recoveryClaim) {
     await finalizeWorktreeRemoval(
       env,
@@ -64,8 +60,6 @@ export async function finishRestoredSnapshot(
       params.workerAuthority,
     );
   }
-  // Exact recovery keeps the row removed until every idempotent cleanup step
-  // completes. A live-row retry must never delete leases from a newly admitted run.
   if (exact) {
     await finishRecovery();
   }
@@ -76,9 +70,6 @@ export async function finishRestoredSnapshot(
       removedAt: undefined,
       lastActiveAt,
       provisionedPaths: restoredProvisionedPaths,
-      // The recorded cleanup outcome described the removed lifecycle; a restored
-      // checkout starts a new one, so a stale removed-lossless must not show on
-      // a live row until the next run-end cleanup records fresh truth.
       runEndCleanup: undefined,
     },
     {

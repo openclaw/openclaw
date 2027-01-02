@@ -11,7 +11,6 @@ import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2
 import { GATEWAY_STARTUP_MUTATED_ENV_KEYS } from "./test-helpers.env.js";
 import { acquireGatewayE2ePortBlock } from "./test-helpers.listener.js";
 
-/** A real foreground owner inside the already prebound, task-owned product child. */
 export async function startSetupProductGateway(configPath: string) {
   assert(process.env.OPENCLAW_TEST_PRIVATE_HANDOFF_PATH, "Requires the owned product child");
   assert.equal(detectGatewayRespawnSupervisorIdentity(), null, "Must not control a system service");
@@ -26,7 +25,6 @@ export async function startSetupProductGateway(configPath: string) {
   clearRuntimeConfigSnapshot();
   clearConfigCache();
   clearSessionStoreCacheForTest();
-  // Keep the port claim until the whole loop joins, including any recovery iteration.
   const loop = runGatewayLoop({
     ownsProcessLifecycle: true,
     lockPort: claim.port,

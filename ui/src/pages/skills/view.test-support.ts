@@ -96,6 +96,7 @@ export function createProps(overrides: SkillsTestOverrides = {}): SkillsProps {
     canUpdate: true,
     canInstall: true,
     loading: state.skillsLoading,
+    offlineStable: value("offlineStable", false),
     error: state.skillsError,
     onFilterChange: () => undefined,
     onStatusFilterChange: () => undefined,
@@ -119,7 +120,6 @@ export function createProps(overrides: SkillsTestOverrides = {}): SkillsProps {
   } as SkillsProps;
 }
 
-// Keep prototype restoration scoped to each split file's cleanup stack.
 export function createDialogMethodInstaller(restores: Array<() => void>) {
   return function installDialogMethod(
     name: "showModal" | "close",

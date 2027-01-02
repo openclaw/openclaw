@@ -7,6 +7,7 @@ import { NodeHttpHandler } from "@smithy/node-http-handler";
 import type { HttpRequest } from "@smithy/types";
 import { createHttpProxyAgentsForTarget, type Model } from "openclaw/plugin-sdk/llm";
 import type { ConverseProxyTransportFactory } from "openclaw/plugin-sdk/provider-stream-family";
+import { providerRequestObservation } from "openclaw/plugin-sdk/provider-stream-shared";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveBedrockRuntimeAuth } from "./aws-credential-refresh.js";
 import type { BedrockOptions } from "./bedrock-options.js";
@@ -23,8 +24,6 @@ export async function createBedrockStreamClient(
     if (!proxy.apiKey.trim()) {
       throw new Error("Converse proxy requires its selected credential");
     }
-    // This is an explicit proxy mode, independent of every AWS environment/profile setting.
-    // The SDK still owns serialization and decoding; the proxy owns destination and auth.
     config = {
       endpoint: proxy.endpoint,
       region: "us-east-1",
@@ -45,6 +44,10 @@ export async function createBedrockStreamClient(
             },
             options.signal,
           );
+          const observation = providerRequestObservation.get(options);
+          if (observation) {
+            observation.snapshot = { kind: "buffered", timestamp: Date.now() };
+          }
           return { response: { ...result, body: Readable.from([result.body]) } };
         },
       },
@@ -60,15 +63,11 @@ export async function createBedrockStreamClient(
     const endpointRegion = getStandardBedrockEndpointRegion(model.baseUrl);
     const useExplicitEndpoint = !endpointRegion || (!requestRegion && !hasConfiguredProfile);
 
-    // Only pin standard AWS Bedrock runtime endpoints when no region/profile is configured.
-    // This preserves custom endpoints (VPC/proxy) without forcing built-in
-    // catalog defaults such as us-east-1 to override AWS_REGION/AWS_PROFILE.
     if (useExplicitEndpoint) {
       config.endpoint = model.baseUrl;
+      providerRequestObservation.get(options)?.onEndpoint?.(model.baseUrl);
     }
 
-    // Region resolution: explicit option > model ARN > env vars > SDK default chain.
-    // When AWS_PROFILE is set, leave region undefined so the SDK can resolve it.
     if (requestRegion) {
       config.region = requestRegion;
     } else if (endpointRegion && useExplicitEndpoint) {
@@ -79,17 +78,31 @@ export async function createBedrockStreamClient(
 
     const proxyAgents = createHttpProxyAgentsForTarget(model.baseUrl);
     if (proxyAgents) {
-      // Bedrock runtime uses NodeHttp2Handler by default since v3.798.0, which is based
-      // on `http2` module and has no support for http agent.
-      // Use NodeHttpHandler to support HTTP(S) proxy agents.
       config.requestHandler = new NodeHttpHandler(proxyAgents);
     } else if (process.env.AWS_BEDROCK_FORCE_HTTP1 === "1") {
-      // Some custom endpoints require HTTP/1.1 instead of HTTP/2
       config.requestHandler = new NodeHttpHandler();
     }
   }
-  // The failover controller owns retries; SDK retries hide physical attempts from its budget.
-  return new BedrockRuntimeClient({ ...config, maxAttempts: 1 });
+  const client = new BedrockRuntimeClient({ ...config, maxAttempts: 1 });
+  const observation = transport ? undefined : providerRequestObservation.get(options);
+  if (observation?.onDispatch) {
+    const handler = client.config.requestHandler;
+    const handle = handler.handle.bind(handler);
+    handler.handle = (request: HttpRequest, settings) => {
+      try {
+        return handle(request, settings);
+      } finally {
+        const port = request.port === undefined ? "" : ":" + request.port;
+        const origin = URL.parse(request.protocol + "//" + request.hostname + port)?.origin;
+        if (origin) {
+          try {
+            void Promise.resolve(observation.onDispatch?.(origin)).catch(() => undefined);
+          } catch {}
+        }
+      }
+    };
+  }
+  return client;
 }
 
 function getBedrockModelArnRegion(modelId: string): string | undefined {

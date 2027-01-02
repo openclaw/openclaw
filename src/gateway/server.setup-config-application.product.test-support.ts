@@ -79,7 +79,6 @@ it("keeps saved and active config distinct until a real plugin turn releases", a
         },
       }),
     );
-    // Capture configuration at real plugin registration, not from the mutable file.
     await fs.writeFile(
       path.join(pluginRoot, "index.cjs"),
       `
@@ -114,7 +113,6 @@ module.exports = { id: ${JSON.stringify(PLUGIN)}, register(api) {
               newValue.resolve(result);
             }
           }
-          // Real Setup preflight and post-write inference use the same local protocol route.
           writeOpenAiResponsesText(response, {
             text: "OK",
             messageId: randomUUID(),
@@ -193,7 +191,6 @@ module.exports = { id: ${JSON.stringify(PLUGIN)}, register(api) {
       return disk.plugins.entries[PLUGIN]?.config.value;
     };
     expect(await diskValue()).toBe("old");
-    // The public Setup approval path applies exactly the pending proposal.
     stage("setup-approval");
     const approved = await wait(
       gateway.client.request<{ reply: string }>("openclaw.chat", { sessionId, message: "yes" }),

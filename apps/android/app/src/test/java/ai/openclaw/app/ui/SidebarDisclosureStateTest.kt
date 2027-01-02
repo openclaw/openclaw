@@ -24,7 +24,6 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -68,7 +67,7 @@ class SidebarDisclosureStateTest {
     Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
     val storage = app.getSharedPreferences("sidebar-disclosure-${UUID.randomUUID()}", Context.MODE_PRIVATE)
     val prefs = SecurePrefs(app, securePrefsOverride = storage)
-    prefs.setSidebarVisiblePages(listOf("home"))
+    prefs.setSidebarPages(emptyList())
     runtime = NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture)
     bindNodeRuntimeTestFixture(app, runtime)
     model = MainViewModel(app, prefs, SavedStateHandle())
@@ -90,25 +89,6 @@ class SidebarDisclosureStateTest {
       Settings.Global.putString(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, previousScale)
       NativeStringResources.setApplicationLocales(LocaleListCompat.getEmptyLocaleList())
     }
-  }
-
-  @Test
-  fun pagesAnnounceExpansionWithoutHidingTheIndependentMenu() {
-    showSidebar()
-    assertDisclosure("Recent", "Collapsed")
-    composeRule.onNodeWithText("Home").assertIsDisplayed()
-    assertDisclosure("Pages", "Expanded")
-
-    click("Pages")
-    assertDisclosure("Pages", "Collapsed")
-    composeRule.onNodeWithText("Home").assertDoesNotExist()
-    composeRule.onNodeWithTag("sidebar-pages-menu").assertIsDisplayed()
-    assertDisclosure("Recent", "Collapsed")
-
-    click("Pages")
-    assertDisclosure("Pages", "Expanded")
-    click("Home")
-    composeRule.runOnIdle { assertEquals(listOf(SidebarDestination.Home), destinations) }
   }
 
   @Test
@@ -193,10 +173,10 @@ class SidebarDisclosureStateTest {
             activeDestination = null,
             connection = GatewayConnectionDisplay(false, "Offline", null),
             visible = true,
-            showCloseButton = false,
             onClose = {},
-            onDragActiveChange = {},
+            onOpenSessionActions = {},
             onNewSession = {},
+            onOpenSearch = {},
             onSelectAgent = {},
             onSelectSession = {},
             onSelectCatalogSession = { selectedSessions += it },

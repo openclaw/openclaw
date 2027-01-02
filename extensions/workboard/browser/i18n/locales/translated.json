@@ -543,7 +543,9 @@
       "cardUnavailable": "卡片不可用",
       "viewCardBoard": "查看看板",
       "unlinkAutomation": "取消关联",
-      "noLinkedAutomation": "未关联"
+      "noLinkedAutomation": "未关联",
+      "deleteBoardRefused": "无法删除“{name}”：{reason}",
+      "detailNoteUnconfirmed": "备注尚未确认。再次发布前请查看动态。"
     }
   },
   "zh-TW": {
@@ -1090,7 +1092,9 @@
       "cardUnavailable": "卡片無法使用",
       "viewCardBoard": "檢視看板",
       "unlinkAutomation": "取消連結",
-      "noLinkedAutomation": "未連結任何項目"
+      "noLinkedAutomation": "未連結任何項目",
+      "deleteBoardRefused": "無法刪除「{name}」：{reason}",
+      "detailNoteUnconfirmed": "備註尚未確認。再次發布前，請先查看活動紀錄。"
     }
   },
   "pt-BR": {
@@ -1637,7 +1641,9 @@
       "cardUnavailable": "Cartão indisponível",
       "viewCardBoard": "Ver quadro",
       "unlinkAutomation": "Desvincular",
-      "noLinkedAutomation": "Nenhuma vinculada"
+      "noLinkedAutomation": "Nenhuma vinculada",
+      "deleteBoardRefused": "Não foi possível excluir “{name}”: {reason}",
+      "detailNoteUnconfirmed": "Nota não confirmada. Verifique a Atividade antes de publicar novamente."
     }
   },
   "de": {
@@ -2184,7 +2190,9 @@
       "cardUnavailable": "Karte nicht verfügbar",
       "viewCardBoard": "Board anzeigen",
       "unlinkAutomation": "Verknüpfung aufheben",
-      "noLinkedAutomation": "Keine verknüpft"
+      "noLinkedAutomation": "Keine verknüpft",
+      "deleteBoardRefused": "„{name}“ konnte nicht gelöscht werden: {reason}",
+      "detailNoteUnconfirmed": "Notiz nicht bestätigt. Prüfen Sie die Aktivitäten, bevor Sie erneut posten."
     }
   },
   "es": {
@@ -2731,7 +2739,9 @@
       "cardUnavailable": "Tarjeta no disponible",
       "viewCardBoard": "Ver tablero",
       "unlinkAutomation": "Desvincular",
-      "noLinkedAutomation": "Ninguna vinculada"
+      "noLinkedAutomation": "Ninguna vinculada",
+      "deleteBoardRefused": "No se pudo eliminar «{name}»: {reason}",
+      "detailNoteUnconfirmed": "Nota sin confirmar. Revisa la actividad antes de volver a publicarla."
     }
   },
   "ja-JP": {
@@ -3278,7 +3288,9 @@
       "cardUnavailable": "カードを利用できません",
       "viewCardBoard": "ボードを表示",
       "unlinkAutomation": "リンクを解除",
-      "noLinkedAutomation": "リンクなし"
+      "noLinkedAutomation": "リンクなし",
+      "deleteBoardRefused": "「{name}」を削除できませんでした：{reason}",
+      "detailNoteUnconfirmed": "メモが確認されていません。再投稿する前にアクティビティを確認してください。"
     }
   },
   "ko": {
@@ -3825,7 +3837,9 @@
       "cardUnavailable": "카드를 사용할 수 없음",
       "viewCardBoard": "보드 보기",
       "unlinkAutomation": "연결 해제",
-      "noLinkedAutomation": "연결된 항목 없음"
+      "noLinkedAutomation": "연결된 항목 없음",
+      "deleteBoardRefused": "“{name}”을(를) 삭제할 수 없습니다: {reason}",
+      "detailNoteUnconfirmed": "메모가 확인되지 않았습니다. 다시 게시하기 전에 활동을 확인하세요."
     }
   },
   "fr": {
@@ -4372,7 +4386,9 @@
       "cardUnavailable": "Carte indisponible",
       "viewCardBoard": "Afficher le tableau",
       "unlinkAutomation": "Dissocier",
-      "noLinkedAutomation": "Aucune automatisation associée"
+      "noLinkedAutomation": "Aucune automatisation associée",
+      "deleteBoardRefused": "Impossible de supprimer « {name} » : {reason}",
+      "detailNoteUnconfirmed": "Note non confirmée. Consultez l’activité avant de publier à nouveau."
     }
   },
   "hi": {
@@ -4919,7 +4935,9 @@
       "cardUnavailable": "कार्ड उपलब्ध नहीं है",
       "viewCardBoard": "बोर्ड देखें",
       "unlinkAutomation": "लिंक हटाएँ",
-      "noLinkedAutomation": "कोई लिंक नहीं है"
+      "noLinkedAutomation": "कोई लिंक नहीं है",
+      "deleteBoardRefused": "“{name}” को हटाया नहीं जा सका: {reason}",
+      "detailNoteUnconfirmed": "नोट की पुष्टि नहीं हुई है। दोबारा पोस्ट करने से पहले गतिविधि देखें।"
     }
   },
   "ar": {
@@ -5466,7 +5484,9 @@
       "cardUnavailable": "البطاقة غير متاحة",
       "viewCardBoard": "عرض اللوحة",
       "unlinkAutomation": "إلغاء الربط",
-      "noLinkedAutomation": "لا توجد أتمتة مرتبطة"
+      "noLinkedAutomation": "لا توجد أتمتة مرتبطة",
+      "deleteBoardRefused": "تعذّر حذف «{name}»: {reason}",
+      "detailNoteUnconfirmed": "لم يتم تأكيد الملاحظة. تحقّق من النشاط قبل النشر مجددًا."
     }
   },
   "it": {
@@ -6013,7 +6033,9 @@
       "cardUnavailable": "Scheda non disponibile",
       "viewCardBoard": "Visualizza bacheca",
       "unlinkAutomation": "Scollega",
-      "noLinkedAutomation": "Nessuna automazione collegata"
+      "noLinkedAutomation": "Nessuna automazione collegata",
+      "deleteBoardRefused": "Impossibile eliminare “{name}”: {reason}",
+      "detailNoteUnconfirmed": "Nota non confermata. Controlla Attività prima di pubblicare di nuovo."
     }
   },
   "tr": {
@@ -6560,7 +6582,9 @@
       "cardUnavailable": "Kart kullanılamıyor",
       "viewCardBoard": "Panoyu görüntüle",
       "unlinkAutomation": "Bağlantıyı kaldır",
-      "noLinkedAutomation": "Bağlı otomasyon yok"
+      "noLinkedAutomation": "Bağlı otomasyon yok",
+      "deleteBoardRefused": "“{name}” silinemedi: {reason}",
+      "detailNoteUnconfirmed": "Not onaylanmadı. Yeniden paylaşmadan önce Etkinlik bölümünü kontrol edin."
     }
   },
   "uk": {
@@ -7107,7 +7131,9 @@
       "cardUnavailable": "Картка недоступна",
       "viewCardBoard": "Переглянути дошку",
       "unlinkAutomation": "Від’єднати",
-      "noLinkedAutomation": "Нічого не пов’язано"
+      "noLinkedAutomation": "Нічого не пов’язано",
+      "deleteBoardRefused": "Не вдалося видалити «{name}»: {reason}",
+      "detailNoteUnconfirmed": "Нотатку не підтверджено. Перевірте розділ «Активність», перш ніж публікувати знову."
     }
   },
   "id": {
@@ -7654,7 +7680,9 @@
       "cardUnavailable": "Kartu tidak tersedia",
       "viewCardBoard": "Lihat papan",
       "unlinkAutomation": "Lepaskan tautan",
-      "noLinkedAutomation": "Tidak ada yang ditautkan"
+      "noLinkedAutomation": "Tidak ada yang ditautkan",
+      "deleteBoardRefused": "Tidak dapat menghapus “{name}”: {reason}",
+      "detailNoteUnconfirmed": "Catatan belum dikonfirmasi. Periksa Aktivitas sebelum memposting lagi."
     }
   },
   "pl": {
@@ -8201,7 +8229,9 @@
       "cardUnavailable": "Karta niedostępna",
       "viewCardBoard": "Wyświetl tablicę",
       "unlinkAutomation": "Usuń powiązanie",
-      "noLinkedAutomation": "Brak powiązań"
+      "noLinkedAutomation": "Brak powiązań",
+      "deleteBoardRefused": "Nie udało się usunąć „{name}”: {reason}",
+      "detailNoteUnconfirmed": "Notatka nie została potwierdzona. Sprawdź aktywność przed ponownym opublikowaniem."
     }
   },
   "th": {
@@ -8748,7 +8778,9 @@
       "cardUnavailable": "การ์ดไม่พร้อมใช้งาน",
       "viewCardBoard": "ดูบอร์ด",
       "unlinkAutomation": "ยกเลิกการเชื่อมโยง",
-      "noLinkedAutomation": "ไม่มีรายการที่เชื่อมโยง"
+      "noLinkedAutomation": "ไม่มีรายการที่เชื่อมโยง",
+      "deleteBoardRefused": "ไม่สามารถลบ “{name}” ได้: {reason}",
+      "detailNoteUnconfirmed": "ยังไม่ได้ยืนยันบันทึก ตรวจสอบกิจกรรมก่อนโพสต์อีกครั้ง"
     }
   },
   "vi": {
@@ -9295,7 +9327,9 @@
       "cardUnavailable": "Thẻ không khả dụng",
       "viewCardBoard": "Xem bảng",
       "unlinkAutomation": "Hủy liên kết",
-      "noLinkedAutomation": "Chưa có liên kết"
+      "noLinkedAutomation": "Chưa có liên kết",
+      "deleteBoardRefused": "Không thể xóa “{name}”: {reason}",
+      "detailNoteUnconfirmed": "Ghi chú chưa được xác nhận. Kiểm tra mục Hoạt động trước khi đăng lại."
     }
   },
   "nl": {
@@ -9842,7 +9876,9 @@
       "cardUnavailable": "Kaart niet beschikbaar",
       "viewCardBoard": "Bord bekijken",
       "unlinkAutomation": "Ontkoppelen",
-      "noLinkedAutomation": "Geen gekoppeld"
+      "noLinkedAutomation": "Geen gekoppeld",
+      "deleteBoardRefused": "‘{name}’ kon niet worden verwijderd: {reason}",
+      "detailNoteUnconfirmed": "Notitie niet bevestigd. Controleer Activiteit voordat je opnieuw plaatst."
     }
   },
   "fa": {
@@ -10389,7 +10425,9 @@
       "cardUnavailable": "کارت در دسترس نیست",
       "viewCardBoard": "مشاهدهٔ تابلو",
       "unlinkAutomation": "قطع پیوند",
-      "noLinkedAutomation": "هیچ موردی پیوند داده نشده است"
+      "noLinkedAutomation": "هیچ موردی پیوند داده نشده است",
+      "deleteBoardRefused": "حذف «{name}» امکان‌پذیر نبود: {reason}",
+      "detailNoteUnconfirmed": "یادداشت تأیید نشده است. پیش از ارسال مجدد، بخش فعالیت‌ها را بررسی کنید."
     }
   },
   "ru": {
@@ -10936,7 +10974,9 @@
       "cardUnavailable": "Карточка недоступна",
       "viewCardBoard": "Открыть доску",
       "unlinkAutomation": "Отвязать",
-      "noLinkedAutomation": "Нет связанных автоматизаций"
+      "noLinkedAutomation": "Нет связанных автоматизаций",
+      "deleteBoardRefused": "Не удалось удалить «{name}»: {reason}",
+      "detailNoteUnconfirmed": "Заметка не подтверждена. Проверьте раздел «Активность» перед повторной публикацией."
     }
   },
   "sv": {
@@ -11424,7 +11464,9 @@
       "cardUnavailable": "Kortet är inte tillgängligt",
       "viewCardBoard": "Visa tavla",
       "unlinkAutomation": "Ta bort koppling",
-      "noLinkedAutomation": "Ingen kopplad"
+      "noLinkedAutomation": "Ingen kopplad",
+      "deleteBoardRefused": "Det gick inte att ta bort ”{name}”: {reason}",
+      "detailNoteUnconfirmed": "Anteckningen har inte bekräftats. Kontrollera Aktivitet innan du publicerar igen."
     }
   },
   "ca": {
@@ -11912,7 +11954,9 @@
       "cardUnavailable": "Targeta no disponible",
       "viewCardBoard": "Mostra el tauler",
       "unlinkAutomation": "Desvincula",
-      "noLinkedAutomation": "Cap automatització vinculada"
+      "noLinkedAutomation": "Cap automatització vinculada",
+      "deleteBoardRefused": "No s’ha pogut suprimir «{name}»: {reason}",
+      "detailNoteUnconfirmed": "Nota no confirmada. Consulta l'activitat abans de tornar a publicar."
     }
   }
 }

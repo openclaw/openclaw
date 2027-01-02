@@ -1,8 +1,6 @@
 import { extractShellWrapperInlineCommand } from "../infra/shell-wrapper-resolution.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 
-// Codex 0.144.6 retains at most 1 MiB per exec stream. Leave headroom so this
-// soak measures compaction behavior instead of the dependency's output boundary.
 export const CODEX_HARNESS_MAX_LARGE_OUTPUT_BYTES = 800_000;
 
 export function shouldUseCodexHarnessSubagentOnlyFastPath(params: {
@@ -108,7 +106,6 @@ export function buildCodexHarnessLargeOutputCommand(params: {
   return `node -e 'const p="${filler}";process.stdout.write(("${params.commandMarker}|"+p.repeat(Math.ceil(${params.outputBytes}/p.length))).slice(0,${params.outputBytes}))'`;
 }
 
-/** Requires one successful native bash execution carrying the per-turn command marker. */
 export function requireSuccessfulNativeCommandExecution(
   events: readonly unknown[],
   params: { commandMarker: string; expectedCommand: string },
@@ -149,8 +146,6 @@ export function requireSuccessfulNativeCommandExecution(
         data.isError === false &&
         result !== null &&
         typeof result === "object" &&
-        // App-server commandExecution.exitCode is optional and nullable. Completed +
-        // !isError is authoritative when Codex omits it; a present nonzero code still fails.
         ((result as { exitCode?: unknown }).exitCode === undefined ||
           (result as { exitCode?: unknown }).exitCode === null ||
           (result as { exitCode?: unknown }).exitCode === 0)
@@ -250,7 +245,6 @@ const HEALTHY_CODEX_MODELS_COMMAND_TEXT = [
   "Current OpenClaw session status reports the active model as:",
 ] as const;
 
-/** Accepted `/codex status` response fragments for live harness probes. */
 export const EXPECTED_CODEX_STATUS_COMMAND_TEXT = [
   "Codex app-server:",
   "Model: `codex/",
@@ -272,7 +266,6 @@ export const EXPECTED_CODEX_STATUS_COMMAND_TEXT = [
   "Ready.",
 ] as const;
 
-/** Returns true when text matches a known healthy Codex status response shape. */
 export function isExpectedCodexStatusCommandText(text: string): boolean {
   const normalized = text.toLowerCase();
   const mentionsOpenClawStatus =
@@ -333,7 +326,6 @@ export function isExpectedCodexStatusCommandText(text: string): boolean {
   );
 }
 
-/** Returns true when text matches a known Codex model-list or fallback shape. */
 export function isExpectedCodexModelsCommandText(text: string): boolean {
   const normalized = text.toLowerCase();
   const mentionsCodexModelsCommand =
@@ -516,12 +508,10 @@ function isUnavailableCodexModelsCommandText(text: string): boolean {
   );
 }
 
-/** Returns true only for live `/codex models` proof that produced usable model evidence. */
 export function isStrictExpectedCodexModelsCommandText(text: string): boolean {
   return isExpectedCodexModelsCommandText(text) && !isUnavailableCodexModelsCommandText(text);
 }
 
-/** Identifies transient live harness errors that are worth retrying, not skipping. */
 export function isRetryableCodexHarnessLiveError(error: unknown): boolean {
   if (!(error instanceof Error)) {
     return false;
@@ -529,7 +519,6 @@ export function isRetryableCodexHarnessLiveError(error: unknown): boolean {
   return error.message.includes("gateway request timeout for sessions.list");
 }
 
-/** Matches the terminal snapshot emitted when a native subagent parent yields for delivery. */
 export function isExpectedYieldedAgentTimeout(payload: unknown): boolean {
   if (!payload || typeof payload !== "object") {
     return false;

@@ -11,7 +11,6 @@ const nodeTable = "local_workspace_manifest_nodes";
 const legacyBaselineCheck = "CHECK ((baseline_json IS NULL) = (baseline_ref IS NULL))";
 const incrementalBaselineCheck = "CHECK (baseline_json IS NULL OR baseline_ref IS NOT NULL)";
 
-/** The schema transaction preserves legacy bytes; the projection owner converts each baseline. */
 function migrateLocalWorkspaceManifests(db: DatabaseSync, previousVersion: number): boolean {
   if (previousVersion >= 31 || !tableExists(db, projectionTable)) {
     return false;
@@ -28,8 +27,6 @@ function migrateLocalWorkspaceManifests(db: DatabaseSync, previousVersion: numbe
     const columns = [...readTableColumns(db, projectionTable)]
       .map(quoteSqliteIdentifier)
       .join(", ");
-    // Preserve added columns and the table's own indexes/triggers while relaxing
-    // the legacy JSON requirement. The schema owner has disabled foreign keys.
     const declaration = create
       .slice(create.indexOf("("))
       .replace(legacyBaselineCheck, incrementalBaselineCheck);
@@ -62,7 +59,6 @@ export const stateLocalWorkspaceManifestMigration = {
   applied: "Prepared resumable per-path local workspace baselines and checkpoint deltas (v31)",
 };
 
-/** Keep exact predecessor declarations for SQLite admission and PostgreSQL backups. */
 export function withLegacyLocalWorkspaceManifests(schema: string): string {
   return withLegacyLocalWorkspaceCas(schema)
     .replace(/\n {2}(?:checkpoint_json TEXT|"checkpoint_json" text COLLATE "C"),/gu, "")

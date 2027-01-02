@@ -70,7 +70,6 @@ describe("Devices inventory actions", () => {
         if (outcome === "reconnect") {
           fixture.emitSnapshot(gatewaySnapshot(client, false));
           fixture.emitSnapshot(gatewaySnapshot(client));
-          // A held old write must not keep the replacement connection pending.
           await waitForSolid(() => expect(approve().disabled).toBe(false));
         } else if (outcome === "navigation") {
           page.leaveRoute();

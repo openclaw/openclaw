@@ -35,7 +35,7 @@ const { resolveSession } = await import("./session.js");
 const DAY_MS = 24 * 60 * 60 * 1000;
 const sessionKey = "agent:main:cli";
 
-function seedSession(sessionId: string, age: number, fields: Partial<SessionEntry> = {}): void {
+function seedSession(sessionId: string, age: number, fields: Partial<SessionEntry>): void {
   hoisted.terminalTranscriptNewer = false;
   const startedAt = Date.now() - age;
   hoisted.store = {
@@ -83,6 +83,24 @@ it("carries preferences across a daily reset", async () => {
     verboseLevel: "full",
     pendingTranscriptRepair: [{ id: "old-repair", text: "old reply", createdAt: startedAt }],
     lastRunId: "settled-old-run",
+    idleSummary: {
+      source: {
+        agentId: "main",
+        sessionId: "daily-expired-session-id",
+        sessionKey,
+        storePath: "/stores/main.json",
+        generation: "1",
+        entryId: "reply",
+        rawSeq: 2,
+        effectiveParentId: null,
+        activeMessagePosition: 1,
+      },
+      route: { provider: "test-provider", model: "test-model" },
+      expiresAt: startedAt,
+      endedAt: startedAt,
+      applied: true,
+      result: { summary: "Old session", firstKeptEntryId: "reply", tokensBefore: 1 },
+    },
   });
   const result = await resolve({ reset: { mode: "daily" } });
   expect(result).toMatchObject({
@@ -94,4 +112,5 @@ it("carries preferences across a daily reset", async () => {
   });
   expect(result.sessionEntry?.pendingTranscriptRepair).toBeUndefined();
   expect(result.sessionEntry?.lastRunId).toBeUndefined();
+  expect(result.sessionEntry?.idleSummary).toBeUndefined();
 });

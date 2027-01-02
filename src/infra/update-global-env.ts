@@ -32,14 +32,12 @@ async function resolvePortableGitPathPrepend(): Promise<string[]> {
 
 export type GlobalInstallManager = "npm" | "pnpm" | "bun";
 
-/** Keeps package-manager invocations unattended: a Corepack shim must not prompt. */
 function applyNonInteractivePackageManagerEnv(env: Record<string, string | undefined>): void {
   if (!env.COREPACK_ENABLE_DOWNLOAD_PROMPT?.trim()) {
     env.COREPACK_ENABLE_DOWNLOAD_PROMPT = "0";
   }
 }
 
-/** Global ownership probes must not select executable code from the invoking project. */
 export function globalPackageManagerProbeOptions(
   timeoutMs: number,
 ): Parameters<CommandRunner>[1] & { env: NodeJS.ProcessEnv } {
@@ -50,7 +48,6 @@ export function globalPackageManagerProbeOptions(
   return { timeoutMs, cwd: os.homedir(), env, input: "" };
 }
 
-/** Prepares the selected package manager for unattended global installs. */
 export async function createGlobalInstallEnv(
   env?: NodeJS.ProcessEnv,
   options: { manager?: GlobalInstallManager; globalRoot?: string | null } = {},
@@ -74,12 +71,10 @@ export async function createGlobalInstallEnv(
     merged.NPM_CONFIG_AUDIT = "false";
   }
   applyNonInteractivePackageManagerEnv(merged);
-  // Npm freshness policy probes npm itself; Bun installs neither need nor may spawn it.
   if (options.manager !== "bun") {
     applyNpmFreshnessBypassEnv(merged);
   }
   applyPosixNpmScriptShellEnv(merged);
-  // Candidate lifecycle uses this pin for Bun-only global launchers, including private staging.
   if (process.versions.bun) {
     merged.OPENCLAW_PACKAGE_BUN_LAUNCHER = process.execPath;
   }

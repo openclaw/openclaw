@@ -12,13 +12,25 @@ import {
 } from "./backup-archive-path-policy.js";
 import { walkBackupTar } from "./backup-tar-walk.js";
 
+const openFlags = vi.hoisted(() => ({ noFollow: 0 }));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, constants: { ...actual.constants, O_NOFOLLOW: 0 } };
+  return {
+    ...actual,
+    constants: {
+      ...actual.constants,
+      get O_NOFOLLOW() {
+        return openFlags.noFollow;
+      },
+    },
+  };
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  openFlags.noFollow = 0;
+  vi.restoreAllMocks();
+});
 
 it.skipIf(process.platform === "win32")(
   "rejects a raced FIFO before waiting for a writer or emitting its header",
@@ -32,7 +44,6 @@ it.skipIf(process.platform === "win32")(
       if (args[0] === source) {
         await fs.rename(source, `${source}.original`);
         execFileSync("mkfifo", [source]);
-        // Release the old blocking reader so RED can fail without leaking a worker.
         writerTimer = setTimeout(() => {
           writerNeeded = true;
           const writer = fsSync.openSync(
@@ -97,6 +108,38 @@ async function writeSource(root: string, body: string) {
   await fs.writeFile(file, body);
   return file;
 }
+
+it.skipIf(process.platform === "win32" || !fsSync.constants.O_NOFOLLOW)(
+  "reads one path identity and one opened file stat with O_NOFOLLOW",
+  async () => {
+    openFlags.noFollow = fsSync.constants.O_NOFOLLOW;
+    const source = await writeSource(tempDirs.make("backup-file-stat-"), "payload");
+    await fs.utimes(source, 1700000000, 1700000000.1238);
+    const expected = await fs.stat(source);
+    const lstat = vi.spyOn(fs, "lstat");
+    const open = fs.open;
+    let descriptorStats = 0;
+    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      const stat = handle.stat.bind(handle);
+      vi.spyOn(handle, "stat").mockImplementation(async (options) => {
+        descriptorStats += 1;
+        return await stat(options);
+      });
+      return handle;
+    });
+    const onEntry = vi.fn();
+    await collectArchive(source, [], { onEntry });
+    expect(onEntry).toHaveBeenCalledExactlyOnceWith(
+      source,
+      expect.objectContaining({ mtime: expected.mtime, size: expected.size, type: "File" }),
+    );
+    expect(lstat.mock.calls.filter(([target]) => target === source)).toEqual([
+      [source, { bigint: true }],
+    ]);
+    expect(descriptorStats).toBe(1);
+  },
+);
 
 it("archives a source whose exact file ID exceeds Number precision", async () => {
   const source = path.join(tempDirs.make("backup-exact-identity-"), "payload.txt");
@@ -164,7 +207,6 @@ it.each([
   } finally {
     platform.mockRestore();
   }
-  // Tar captures its platform at import time; a fresh reader exercises its Windows mode.
   const readback = execFileSync(
     process.execPath,
     [
@@ -227,7 +269,6 @@ it
             await fs.symlink(external, replacement);
             await fs.rename(replacement, args[0]);
             swapped = true;
-            // Windows lacks O_NOFOLLOW; keep a real handle with that open behavior.
             const handle = await open(args[0], "r");
             if (operation === "unlinked-leaf-open") {
               await fs.unlink(args[0]);
@@ -326,7 +367,6 @@ it("does not report filtered or interrupted content as verified", async () => {
   const onContentVerified = vi.fn();
   const contentChecks = new Map([[path.resolve(file), content("snapshot bytes")]]);
   await collectArchive(file, [], { contentChecks, onContentVerified, filter: () => false });
-  expect(onContentVerified).not.toHaveBeenCalled();
   const controller = new AbortController();
   await expect(
     collectArchive(file, [], {

@@ -1,5 +1,6 @@
 import { scopePreparedModelRuntimeLease } from "../../agents/prepared-model-runtime-generation-scope.js";
 import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
+import { runWithQueuedMessageTrace } from "../../infra/diagnostic-events.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { getGroupThreadTurn } from "../group-thread-context.js";
 import { markCommandReplyForDelivery } from "../reply-payload.js";
@@ -45,15 +46,23 @@ export async function dispatchReplyFromConfig(
   return await dispatchReplyFromConfigWithQueuePolicy(params, false);
 }
 
-/** Low-level plugin dispatch must reach queue policy before waiting on the active reply owner. */
 export async function dispatchLowLevelChannelReplyFromConfig(
   params: DispatchFromConfigParams,
 ): Promise<DispatchFromConfigResult> {
-  // A group coordinator must retain this turn until execution, not just queue publication.
   return await dispatchReplyFromConfigWithQueuePolicy(params, !getGroupThreadTurn());
 }
 
-async function dispatchReplyFromConfigWithQueuePolicy(
+function dispatchReplyFromConfigWithQueuePolicy(
+  inputParams: DispatchFromConfigParams,
+  allowActiveQueueResolution: boolean,
+): Promise<DispatchFromConfigResult> {
+  return runWithQueuedMessageTrace(
+    () => dispatchWithSessionRefresh(inputParams, allowActiveQueueResolution),
+    inputParams.replyOptions,
+  );
+}
+
+async function dispatchWithSessionRefresh(
   inputParams: DispatchFromConfigParams,
   allowActiveQueueResolution: boolean,
 ): Promise<DispatchFromConfigResult> {
@@ -83,8 +92,6 @@ async function dispatchReplyFromConfigWithQueuePolicy(
           source.input?.claim?.releaseRequested !== true &&
           params.replyOptions?.abortSignal?.aborted !== true
         ) {
-          // Rebuild once from the latest store entry. If another lifecycle mutation wins the
-          // refreshed admission race, leave the event retryable for the channel ingress owner.
           refreshedSessionSnapshot = true;
           continue;
         }
@@ -106,8 +113,6 @@ async function dispatchReplyFromConfigInner(
 ): Promise<DispatchFromConfigResult> {
   await using runtimeResources = new AsyncDisposableStack();
   const runtime: DispatchRuntimeResources = { stack: runtimeResources };
-  // Gathered callbacks outlive dispatch in native async contexts. Bind only this
-  // resource cell, not the execution context; LIFO clears it after its leases drain.
   runtimeResources.defer(releaseDispatchRuntimeLeaseReference.bind(runtime));
   const gathered = await gatherDispatchRequest(
     params,
@@ -119,6 +124,9 @@ async function dispatchReplyFromConfigInner(
   if (gathered.status === "complete") {
     return gathered.result;
   }
+  runtimeResources.defer(() => {
+    gathered.state.replyOperationRunState.continueStalledTurn = undefined;
+  });
 
   const execute = async () => {
     const delivery = await prepareDispatchDelivery(gathered.state);
@@ -161,8 +169,6 @@ async function dispatchReplyFromConfigInner(
         return finishReplyOperationAbortedDispatch();
       }
       if (err instanceof OperatorRefusalError) {
-        // A definite admission refusal settles the input. It must not become
-        // a durable-ingress retry or write a transcript on the denied target.
         const payload = { text: err.message, isError: true };
         markCommandReplyForDelivery(payload);
         let queuedFinal = false;
@@ -198,9 +204,6 @@ async function dispatchReplyFromConfigInner(
         }
       }
       if (err instanceof DispatchSessionRefreshRequiredError) {
-        // This attempt already incremented diagnostic queue depth before admission
-        // detected the rotated owner. Balance only that state transition; the
-        // refreshed attempt owns the single processed/audit terminal outcome.
         markIdle("session_refresh");
       } else {
         recordAgentDispatchCompleted("error", { error: String(err) });

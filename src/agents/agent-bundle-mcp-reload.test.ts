@@ -175,7 +175,6 @@ it("retains unchanged transports and catalogs across publication, including acti
 }) => {
   const { config, params, get, publish } = await fixture();
   const original = await get();
-  // The session's own server lists again when it starts; that catalog must survive publication.
   const healthy = await probe(original, "healthy");
   const originalCatalog = await original.getCatalog();
   const held = path.join(params.workspaceDir, "held-call");
@@ -186,7 +185,10 @@ it("retains unchanged transports and catalogs across publication, including acti
     await publish(config("new"));
     const refreshed = await get(config("new"));
     expect((await refreshed.getCatalog()).servers.healthy).toBe(originalCatalog.servers.healthy);
-    await expect(probe(original, "changed")).rejects.toThrow(/disposed|retir/);
+    const readResource = expectDefined(original.readResource, "resource reader");
+    const guidance = /retry MCP discovery on the next turn/i;
+    await expect(readResource("changed", "test://example")).rejects.toThrow(guidance);
+    await expect(probe(original, "changed")).rejects.toThrow(guidance);
     await fs.writeFile(held, "release");
     expect(await result).toEqual(healthy);
     expect(await probe(refreshed, "healthy")).toEqual(healthy);
@@ -555,7 +557,6 @@ it("joins config retirement cleanup before installing a replacement transport", 
     installed = true;
     return runtime;
   });
-  // Let ready producers drain while the server deliberately holds DELETE open.
   await setImmediate();
   expect(installed).toBe(false);
   releaseClose();

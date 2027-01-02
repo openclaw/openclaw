@@ -3,26 +3,19 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { AsyncContext } from "../shared/async-context.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 
-export type AgentDatabasePreparedIntegrity = {
-  agentId: string;
-  path: string;
-  env: NodeJS.ProcessEnv;
-  identity: string;
-  birthtime: string;
-  integrityVerifiedAt?: number;
-};
-
 export type AgentInputRecoveryAdmission = {
   sessions: ReadonlyMap<string, Promise<void>>;
   completion: Promise<void>;
-  deferred?: ReadonlyMap<string, () => Promise<void>>;
+  prioritize?: (sessionKey: string) => void;
+  deferred?: ReadonlyMap<string, (() => Promise<void>) & { settled?: Promise<void> }> & {
+    readonly pending?: ReadonlySet<Promise<void>>;
+  };
 };
 
 export type AgentDatabasePreparation = {
-  observePreparedIntegrity?: (prepared: AgentDatabasePreparedIntegrity) => void;
   readonly hasPendingAgents: boolean;
   registerInputRecovery(agentId: string, recovery: AgentInputRecoveryAdmission): void;
-  isAgentInputRecoveryPending(agentId: string): boolean;
+  isAgentInputRecoveryPending(agentId: string, sessionKey?: string): boolean;
   waitForAgentPreparation(
     this: void,
     agentId: string,
@@ -31,6 +24,7 @@ export type AgentDatabasePreparation = {
       signal?: AbortSignal;
       forWrite?: boolean;
       forInput?: boolean;
+      waitForAccess?: boolean;
       sessionKey?: string;
     },
   ): Promise<void> | undefined;
@@ -42,10 +36,10 @@ const preparation = new AsyncContext<() => AgentDatabasePreparation | undefined>
 const inputRecovery = new AsyncContext<{
   owner: AgentDatabasePreparation;
   agentId: string;
+  sessionKey?: string;
   active: boolean;
 }>(Symbol("agentInputRecovery"));
 
-/** Recovery's own admission can cross its input wait, never native database admission. */
 export async function withAgentInputRecovery<T>(
   owner: AgentDatabasePreparation | undefined,
   agentId: string,
@@ -58,22 +52,32 @@ export async function withAgentInputRecovery<T>(
   try {
     return await inputRecovery.run(scope, run);
   } finally {
-    // Descendants resume ordinary observation after queue custody has transferred.
     scope.active = false;
   }
 }
 
-/** Carry readiness observation without borrowing startup's database access. */
+export function continueAgentInputRecovery<T>(
+  sessionKey: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  const current = inputRecovery.getStore();
+  if (!current?.active) {
+    return run();
+  }
+  const scope = { ...current, sessionKey };
+  const completion = inputRecovery.run(scope, run);
+  const release = () => {
+    scope.active = false;
+  };
+  void completion.then(release, release);
+  return completion;
+}
+
 export function withAgentDatabasePreparationContext<T>(
   resolveOwner: () => AgentDatabasePreparation | undefined,
   run: () => T,
 ): T {
   return preparation.getStore() === resolveOwner ? run() : preparation.run(resolveOwner, run);
-}
-
-/** Capture only the Gateway lifetime's observer, not the request's async context. */
-export function captureAgentDatabaseIntegrityObserver() {
-  return preparation.getStore()?.()?.observePreparedIntegrity;
 }
 
 export function waitForAgentDatabasePreparation(
@@ -83,7 +87,6 @@ export function waitForAgentDatabasePreparation(
   return preparation.getStore()?.()?.waitForAgentPreparation(agentId, options);
 }
 
-/** Wait before acquiring write/session authority; startup alone owns the completion and budget. */
 export function waitForAgentDatabaseWriteAdmission(
   agentId: string,
   options: {
@@ -102,7 +105,6 @@ export function waitForAgentDatabaseWriteAdmission(
   });
 }
 
-/** Wait for the logical agent's database and the selected physical store's retained inputs. */
 export function waitForAgentInputAdmission(
   agentId: string,
   options: (
@@ -113,6 +115,7 @@ export function waitForAgentInputAdmission(
     env?: NodeJS.ProcessEnv;
     signal?: AbortSignal;
     owner?: AgentDatabasePreparation;
+    rejectWhileAccessUnavailable?: boolean;
   },
 ): Promise<void> | undefined {
   const owner = options.owner ?? preparation.getStore()?.();
@@ -128,6 +131,7 @@ export function waitForAgentInputAdmission(
     return (
       recovery?.active &&
       recovery.owner === owner &&
+      (recovery.sessionKey === undefined || recovery.sessionKey === options.sessionKey) &&
       recovery.agentId === normalizeAgentId(selected)
     );
   };
@@ -138,6 +142,7 @@ export function waitForAgentInputAdmission(
       forWrite: recovering(selected) ? undefined : true,
       sessionKey,
       forInput: !recovering(selected),
+      waitForAccess: !options.rejectWhileAccessUnavailable,
     });
   return (async () => {
     let sessionKey = options.sessionKey;

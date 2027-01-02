@@ -6,16 +6,17 @@ import { GatewayClientRequestError } from "../gateway/client.js";
 import { GatewayTransportError } from "../gateway/transport-error.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 
-/** Keep startup progress separate from terminal diagnostic failure. */
 export async function waitForGatewayDiagnostic(
-  opts: Parameters<typeof waitForGatewayDiagnosticReadiness>[0] & { json?: boolean },
+  opts: Parameters<typeof waitForGatewayDiagnosticReadiness>[0],
   runtime: RuntimeEnv,
+  nextStep: "inline" | "separate" = "inline",
 ): Promise<number | undefined> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_RESTART_HEALTH_TIMEOUT_MS;
   const startedAtMs = performance.now();
   const deadlineMs = Math.min(opts.deadlineMs ?? Infinity, startedAtMs + timeoutMs);
   const readiness = await waitForGatewayDiagnosticReadiness({
     ...opts,
+    json: opts.json === true,
     deadlineMs,
     onProgress: (phase) => {
       if (!opts.json && !opts.signal?.aborted) {
@@ -35,7 +36,6 @@ export async function waitForGatewayDiagnostic(
       },
     });
   }
-  // RPC timeout fields require integer milliseconds.
   const remainingMs = Math.max(0, Math.ceil(deadlineMs - performance.now()));
   if (
     remainingMs > 0 &&
@@ -52,10 +52,15 @@ export async function waitForGatewayDiagnostic(
     }
     return undefined;
   }
+  const reason =
+    nextStep === "separate" && readiness?.waitOutcome === "port-held"
+      ? `Gateway port ${readiness.portUsage.port} is held by another process. Stop the conflicting listener or choose another Gateway port.`
+      : (readiness?.probeError ?? readiness?.startupPhase ?? "Readiness could not be confirmed.");
+  const advice = nextStep === "inline" ? "\nRun openclaw gateway status --deep to diagnose." : "";
   throw new GatewayTransportError({
     kind: "timeout",
     timeoutMs,
     connectionDetails: await buildGatewayProbeConnectionDetails(opts),
-    message: `${!readiness || readiness.healthy ? "Gateway diagnostic budget exhausted" : "Gateway not reachable"} after waiting ${Math.round((performance.now() - startedAtMs) / 1000)} s.\n${sanitizeTerminalText(readiness?.probeError ?? readiness?.startupPhase ?? "Readiness could not be confirmed.")}\nRun openclaw gateway status --deep to diagnose.`,
+    message: `${!readiness || readiness.healthy ? "Gateway diagnostic budget exhausted" : "Gateway not reachable"} after waiting ${Math.round((performance.now() - startedAtMs) / 1000)} s.\n${sanitizeTerminalText(reason)}${advice}`,
   });
 }

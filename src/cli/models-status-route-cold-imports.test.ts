@@ -1,11 +1,11 @@
-// The real non-probe models-status route must scope discovery to providers already in use.
 import "../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
+  createColdPluginConfig,
   createColdPluginFixture,
   isColdPluginRuntimeLoaded,
 } from "../plugins/test-helpers/cold-plugin-fixtures.js";
@@ -39,17 +39,11 @@ vi.mock("../runtime.js", () => ({
 
 import { tryRouteCli } from "./route.js";
 
-const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-models-status-route-"));
-
-afterAll(() => {
-  try {
-    fs.rmSync(tempRoot, { recursive: true, force: true });
-  } finally {
-    vi.unstubAllEnvs();
-  }
-});
+const tempDirs = useAutoCleanupTempDirTracker(afterAll);
+afterAll(() => vi.unstubAllEnvs());
 
 it("does not execute an unrelated provider plugin", async () => {
+  const tempRoot = tempDirs.make("openclaw-models-status-route-");
   const pluginRoot = path.join(tempRoot, "unrelated-provider");
   fs.mkdirSync(pluginRoot, { recursive: true });
   const fixture = createColdPluginFixture({
@@ -67,10 +61,7 @@ it("does not execute an unrelated provider plugin", async () => {
         models: { "openai/gpt-5.6-sol": {} },
       },
     },
-    plugins: {
-      load: { paths: [pluginRoot] },
-      entries: { "unrelated-provider": { enabled: true } },
-    },
+    ...createColdPluginConfig(pluginRoot, "unrelated-provider"),
   };
 
   for (const argv of [

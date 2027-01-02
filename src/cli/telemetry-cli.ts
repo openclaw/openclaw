@@ -91,7 +91,7 @@ export function registerTelemetryCli(program: Command): void {
           defaultRuntime.log(`Request: none (${TELEMETRY_REASON_LABELS[telemetry.reason]})`);
           return;
         }
-        defaultRuntime.log(`Request: ${request.method} ${telemetry.endpoint}`);
+        defaultRuntime.log(`Request (local preview): ${request.method} ${telemetry.endpoint}`);
         defaultRuntime.log(`User-Agent: ${request.userAgent}`);
         if (request.payload) {
           defaultRuntime.log("Payload:");
@@ -106,6 +106,5 @@ export function registerTelemetryCli(program: Command): void {
       .description(`${enabled ? "Enable" : "Disable"} anonymous feature statistics`)
       .action(() => runCommandWithRuntime(defaultRuntime, () => setTelemetryEnabled(enabled)));
   }
-  // Preserve the shipped help subcommand when adding a parent action.
   applyParentDefaultHelpAction(telemetryCommand.helpCommand(true));
 }

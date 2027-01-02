@@ -7,30 +7,38 @@ import type {
   SessionSuggestion,
   SessionSuggestionResolution,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { CHAT_SEND_REPLACES_QUEUED } from "../../../../packages/gateway-protocol/src/server-capabilities.ts";
+import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import type { ExecApprovalDecision, ExecApprovalRequest } from "../../app/exec-approval.ts";
 import { openCommandPaletteWithAttachments } from "../../components/command-palette-contract.ts";
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
+import { t } from "../../i18n/index.ts";
 import type {
-  ChatAttachment,
   ChatQueueItem,
   ChatSelectionAnnotation,
   ChatSelectionSource,
 } from "../../lib/chat/chat-types.ts";
+import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
 import { isSessionRunVisuallyActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
+import { projectChatFailureRetirements } from "./chat-failure-retirement.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import {
   buildPendingInputQueueItems,
   getChatPendingInputs,
   isPendingInputDismissHidden,
   mutateChatPendingInput,
+  pageOrderedQueuedInputs,
+  replaceQueuedInput,
 } from "./chat-pending-inputs.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { chatStartupStatusLabel } from "./chat-run-startup.ts";
 import { isChatRunWorking } from "./chat-run-working.ts";
 import type { ChatState } from "./chat-state-contract.ts";
+import { collectUnreadSteers, localQueueRows, splitUnreadSteers } from "./chat-unread-steers.ts";
 import type { ChatPlacementStartupNoticeProps } from "./chat-view-notices.tsx";
 import type { AsyncQuestionPresentation } from "./components/chat-async-question.types.ts";
 import { createChatAttachmentDropHandlers } from "./components/chat-attachments.ts";
@@ -46,9 +54,12 @@ import { getTranscriptState, type ChatThreadProps } from "./components/chat-thre
 import type { ChatTranscript } from "./components/chat-transcript-controller.ts";
 import type { WidgetCommentEditorScope } from "./components/widget-comment-intent.ts";
 import { selectChatInputDisplay } from "./history-merge.ts";
-import { chatFailureRunId } from "./run-lifecycle.ts";
+import { canRetryChatRun, chatFailureRunId } from "./run-lifecycle.ts";
 import type { ProviderPolicyNotice } from "./tool-stream-contract.ts";
-import type { WorkspaceResultConflict } from "./workspace-conflict.ts";
+import {
+  workspaceResultConflictFromTranscript,
+  type WorkspaceResultConflict,
+} from "./workspace-conflict.ts";
 export type ChatProps = Omit<
   ChatThreadProps,
   | "pendingInputs"
@@ -57,14 +68,18 @@ export type ChatProps = Omit<
   | "runWorking"
   | "runFinalizing"
   | "startupLabel"
+  | "fallbackModel"
+  | "fallbackWaiting"
   | "retryAt"
   | "failureActionsRunId"
+  | "readUsageLimitDetails"
+  | "failureRetirement"
   | "questionPrompts"
   | "agents"
   | "queuedMessageAction"
+  | "editingQueuedMessageId"
   | "onRetryQueuedMessage"
   | "onDismissPendingInput"
-  | "onSteerNow"
   | "onFocusComposer"
   | "commentAttachments"
   | "commentsDisabled"
@@ -87,11 +102,14 @@ export type ChatProps = Omit<
   ChatDetailsProps &
   ChatPlacementStartupNoticeProps & {
     catalogPreviewImage?: SessionsCatalogReadResult["previewImage"];
+    catalogAttachments?: SessionsCatalogReadResult["attachments"];
+    onDownloadCatalogAttachment?: (
+      file: NonNullable<SessionsCatalogReadResult["attachments"]>[number],
+    ) => Promise<void>;
     onOpenSidebar?: (content: SidebarContent) => SidebarOpenResult;
     onConversationFrameRef?: (element: HTMLElement) => void | (() => void);
     onFooterElementRef?: (element: HTMLElement) => void | (() => void);
-    onCompanionStageAttachment?: (attachment: ChatAttachment, sourceSessionKey: string) => boolean;
-    /** Presentation custody, not send authority. */
+    onSideChatSelection?: (annotation: ChatSelectionAnnotation) => boolean | Promise<boolean>;
     ownsComposer?: boolean;
     transcript: ChatTranscript;
     asyncQuestionStorage?:
@@ -103,21 +121,18 @@ export type ChatProps = Omit<
       sourceMessageId?: string,
     ) => Promise<boolean>;
     getQueue?: () => readonly ChatQueueItem[];
+    hasFreeTierFailureRecovery?: (
+      notice: import("../../../../src/shared/run-failure-notice.js").RunFailureNotice,
+    ) => boolean;
     historyState?: ChatState;
-    /** Session access presentation for dismissing retired inputs; independent of model availability. */
     canDismissPendingInputs?: boolean;
-    canSteerNow?: boolean;
     environmentStartStatus?: import("../../../../packages/gateway-protocol/src/schema/environments.js").WorkerEnvironmentStartStatus;
     providerPolicyNotice?: ProviderPolicyNotice | null;
-    // Resolve after the first pane frame prepares the Solid owner's permission facts.
     readProviderReview?: () => ChatProviderReviewOwner | undefined;
     error: string | null;
     errorDetail?: unknown;
     diskSpace?: SessionPlacementDiskSpace;
     workerRuntimeInstall?: SessionPlacementWorkerRuntimeInstall;
-    participantApproval?:
-      | import("./session-approval-projection.ts").ParticipantApprovalNotice
-      | null;
     inlineApproval?: ExecApprovalRequest | null;
     approvalBusy?: boolean;
     approvalCanGrant: boolean;
@@ -131,7 +146,6 @@ export type ChatProps = Omit<
     ) => void | Promise<void>;
     workspaceConflict?: WorkspaceResultConflict;
     onDismissWorkspaceConflict?: () => void;
-    onDismissRunError?: () => void;
     chatMessageMaxWidth?: string | null;
     showNewMessages?: boolean;
     onScrollToBottom?: (options?: { smooth?: boolean }) => void;
@@ -161,8 +175,6 @@ export type ChatProps = Omit<
     hideComposerSessionCards?: boolean;
   };
 
-// The view frame refreshes on each pane render and the chat-item cache keys the queue by
-// identity; reuse the appended copy until the outbox publishes a new array.
 const placementQueues = new WeakMap<
   readonly ChatQueueItem[],
   { initialTurn: ChatQueueItem; queue: ChatQueueItem[] }
@@ -173,8 +185,8 @@ export function createChatViewFrame(
   focusComposer: (replacement?: boolean) => void,
   asyncQuestions: AsyncQuestionPresentation,
   presentation?: () => ChatProps,
+  readUsageLimitDetails?: ChatThreadProps["readUsageLimitDetails"],
 ) {
-  // The request session hosts the card; only sourceSessionKey names the requester.
   const approvalSourceSessionKey = props.inlineApproval?.sourceSessionKey;
   const approvalSourceSession = approvalSourceSessionKey
     ? props.sessions?.sessions.find((row) =>
@@ -182,21 +194,47 @@ export function createChatViewFrame(
       )
     : undefined;
   const pendingInputs = props.historyState ? getChatPendingInputs(props.historyState) : undefined;
+  const edits = new Map(
+    props.queue
+      .filter((item) => item.sendState !== "failed" && item.sendState !== "held")
+      .map((item) => [item.replacesQueued, item]),
+  );
+  const queuedInputs = (pendingInputs ? pageOrderedQueuedInputs(pendingInputs) : []).map(
+    (input) => {
+      const edit = input.runId && edits.get(input.runId);
+      return edit
+        ? Object.assign(replaceQueuedInput(input, edit), { unconfirmed: true as const })
+        : input;
+    },
+  );
   const displayedPendingInputs = pendingInputs
     ? [
         ...pendingInputs.page.items.filter(
-          (input) => !input.queued && !isPendingInputDismissHidden(pendingInputs, input.id),
+          (input) =>
+            !input.queued &&
+            !isPendingInputDismissHidden(pendingInputs, input.id) &&
+            !queuedInputs.some((queued) => queued.id === input.id),
         ),
-        ...pendingInputs.queuedInputs,
+        ...queuedInputs,
       ]
     : undefined;
+  const { read, unread } = splitUnreadSteers(props.messages, props);
+  const inputDisplay = selectChatInputDisplay(read, props.queue, displayedPendingInputs ?? []);
+  const steers = collectUnreadSteers(
+    unread,
+    [...inputDisplay.pendingInputs, ...inputDisplay.queuedInputs],
+    props.runId,
+  );
   const commentSourceBubbles = () => props.transcript.messageElements?.elements.values();
   const openSelectionComment = async (
     selection: ChatSelectionSource,
     anchorRect: DOMRect,
-    stage: (annotation: ChatSelectionAnnotation) => boolean,
-    onCancel?: () => void,
-    widget?: WidgetCommentEditorScope,
+    stage: (annotation: ChatSelectionAnnotation) => boolean | Promise<boolean>,
+    {
+      onCancel,
+      widget,
+      sideChat,
+    }: { onCancel?: () => void; widget?: WidgetCommentEditorScope; sideChat?: boolean } = {},
   ) => {
     const readSignal = props.readSignal;
     const sessionKey = props.sessionKey;
@@ -218,8 +256,9 @@ export function createChatViewFrame(
           selectionAnchor: widget ? undefined : { selection, bubbles: commentSourceBubbles() },
           comment: "",
           readSignal: editorSignal,
+          sideChat,
           onCancel,
-          onSave: (comment): boolean => {
+          onSave: (comment) => {
             if (!current()) {
               return true;
             }
@@ -263,18 +302,66 @@ export function createChatViewFrame(
     }
     queue = cached.queue;
   }
-  // Placement is visible work, but does not own an abortable model run yet.
   const runWorking = Boolean(placementStartup) || isChatRunWorking(props);
   const startupLabel = createMemo(() =>
-    chatStartupStatusLabel(props.startupStatus, placementStartup, props.environmentStartStatus),
+    props.startupStatus?.state === "status" &&
+    props.startupStatus.phase === "preparing_workspace" &&
+    props.selectedSession?.worktreeState?.startsWith("removed-")
+      ? t("chat.composer.workspaceRestoring")
+      : chatStartupStatusLabel(props.startupStatus, placementStartup, props.environmentStartStatus),
   );
+  const gatewayFollowUp = inputDisplay.queuedInputs.some(
+    (input) =>
+      !input.paused && input.runId !== props.runError?.runId && isRealUserInput(input.message),
+  );
+  const retiredFailures = createMemo(() =>
+    projectChatFailureRetirements(props, queue, gatewayFollowUp),
+  );
+  if (gatewayFollowUp && props.runError) {
+    retiredFailures();
+  }
+  const threadMessages = createMemo(() => {
+    const current = presentation?.() ?? props;
+    const { workspaceConflict } = current;
+    const messages = splitUnreadSteers(current.messages, current).read;
+    const activeRef = workspaceConflict?.stagedResultRef;
+    // The live card exposes recovery for this receipt; restore its audit row on dismissal.
+    return activeRef
+      ? messages.filter(
+          (message) =>
+            workspaceResultConflictFromTranscript(message)?.stagedResultRef !== activeRef,
+        )
+      : messages;
+  });
+  const failureActionsRunId = props.runActive
+    ? undefined
+    : chatFailureRunId(props.runError, props.selectedSession, props.messages);
+  const failureReceipt = createMemo(() => {
+    const runId = props.runError ? props.runError.runId : failureActionsRunId;
+    if (runId) {
+      for (const message of threadMessages()) {
+        const receipt = readRunFailureNotice(message, { audience: "desktop" });
+        if (receipt?.runId === runId) {
+          return receipt;
+        }
+      }
+    }
+    return undefined;
+  });
   const threadProps: ChatThreadProps = merge(presentation ?? props, {
+    get messages() {
+      return threadMessages();
+    },
     asyncQuestions,
     loading: props.loading && !placementStartup,
     streamStartedAt: placementStartup?.startedAt ?? props.streamStartedAt,
     queue,
     initialTurnId: props.placementStartup?.initialTurn?.id,
-    pendingInputs: displayedPendingInputs,
+    pendingInputs: steers.length
+      ? displayedPendingInputs?.filter(
+          (input) => !steers.some((steer) => steer.runId === input.runId),
+        )
+      : displayedPendingInputs,
     canResend: props.canSend && !props.suggestionComposer,
     runActive: props.runActive === true,
     runWorking,
@@ -282,25 +369,37 @@ export function createChatViewFrame(
     get startupLabel() {
       return startupLabel();
     },
+    fallbackModel: props.startupStatus?.fallbackModel,
+    fallbackWaiting:
+      props.startupStatus?.phase === "waiting_for_model" ||
+      props.startupStatus?.phase === "starting_model",
     retryAt: props.startupStatus?.phase === "retrying" ? props.startupStatus.retryAt : undefined,
-    failureActionsRunId: chatFailureRunId(props.runError, props.selectedSession),
+    get fallbackRunError() {
+      return failureReceipt() ? undefined : (props.runError ?? undefined);
+    },
+    readUsageLimitDetails,
+    failureActionsRunId,
+    get onRetryRun() {
+      return failureActionsRunId && canRetryChatRun(threadMessages(), failureActionsRunId)
+        ? props.onRetryRun
+        : undefined;
+    },
+    failureRetirement: (runId) => retiredFailures()(runId),
     questionPrompts: props.gatewayQuestionPrompts,
     agents: props.agentsList?.agents,
     onOpenImage: openImage,
     queuedMessageAction: props.placementStartup?.initialTurn
       ? {
           id: props.placementStartup.initialTurn.id,
+          waitingForPlacement: props.placementStartup.phase !== "sending",
           onAction: props.connected ? props.onRetrySessionPlacementStartup : undefined,
           onDiscard: props.onDiscardSessionPlacementStartup,
         }
       : undefined,
+    editingQueuedMessageId: props.queuedEdit?.editingId,
     onRetryQueuedMessage: props.connected && canCompose ? props.onQueueRetry : undefined,
     onDiscardQueuedMessage: props.onDiscardQueuedMessage ?? props.onQueueRemove,
     onDismissPendingInput: dismissPendingInput,
-    onSteerNow:
-      props.connected && props.canSteerNow && historyState
-        ? (runId: string) => void mutateChatPendingInput(historyState, { kind: "steer", runId })
-        : undefined,
     resolveHomeAgentSelection:
       props.canSend && !props.suggestionComposer
         ? (sourceNode) => {
@@ -311,18 +410,14 @@ export function createChatViewFrame(
           }
         : undefined,
     onCompanionSelection:
-      props.canSend && !props.suggestionComposer && props.onCompanionStageAttachment
+      props.canSend && !props.suggestionComposer && props.onSideChatSelection
         ? (selection, anchorRect) =>
-            void openSelectionComment(selection, anchorRect, (annotation) => {
-              const attachment = createChatSelectionAttachment(
-                annotation,
-                { selectionContextOnly: true },
-                0,
-              );
-              return Boolean(
-                attachment && props.onCompanionStageAttachment?.(attachment, props.sessionKey),
-              );
-            })
+            void openSelectionComment(
+              selection,
+              anchorRect,
+              (annotation) => props.onSideChatSelection?.(annotation) ?? false,
+              { sideChat: true },
+            )
         : undefined,
     onNewSessionSelection: (selection) => {
       const attachment = createChatSelectionAttachment(
@@ -349,32 +444,33 @@ export function createChatViewFrame(
                 focusComposer();
                 return true;
               },
-              widget?.onCancel ?? focusComposer,
-              widget,
+              { onCancel: widget?.onCancel ?? focusComposer, widget },
             )
         : undefined,
-    // Portaled menus can outlive a render; resolve focus from the current session owner.
     onFocusComposer: () => focusComposer(true),
   } satisfies Partial<ChatThreadProps>);
   questionState.transcriptRenderContext.onAsyncQuestionSubmit = props.onAsyncQuestionSubmit;
   questionState.transcriptRenderContext.onAsyncQuestionDiscard = asyncQuestions.discard;
-  const inputDisplay = selectChatInputDisplay(
-    props.messages,
-    props.queue,
-    displayedPendingInputs ?? [],
-  );
   const displayQueue = [
     ...buildPendingInputQueueItems(
       [
+        ...steers,
         ...inputDisplay.queuedInputs,
         ...(displayedPendingInputs?.filter(
           (input) => input.state === "cancelled" && input.endCause === "revoked",
         ) ?? []),
       ],
       pendingInputs?.cancelling,
+      Boolean(
+        props.historyState &&
+        isGatewayCapabilityAdvertised(props.historyState, CHAT_SEND_REPLACES_QUEUED),
+      ),
     ),
-    ...inputDisplay.queue,
+    ...localQueueRows(inputDisplay.queue, unread),
   ];
+  const hiddenPausedCount = queuedInputs.filter(
+    (input) => input.paused && !isRealUserInput(input.message),
+  ).length;
   const historyLoadState = props.historyState
     ? getChatHistoryLoadState(props.historyState)
     : undefined;
@@ -382,6 +478,7 @@ export function createChatViewFrame(
     historyLoadState?.phase === "failed" && historyLoadState.sessionKey === props.sessionKey;
   const transcriptEmpty = () =>
     !runWorking &&
+    !props.runError &&
     props.messages.length === 0 &&
     inputDisplay.pendingInputs.length === 0 &&
     inputDisplay.queuedInputs.length === 0 &&
@@ -392,12 +489,18 @@ export function createChatViewFrame(
   return {
     approvalSourceSession,
     pendingInputs,
+    onSteerNow:
+      props.connected && props.canSteerNow && historyState
+        ? (runId: string) => void mutateChatPendingInput(historyState, { kind: "steer", runId })
+        : undefined,
     asyncQuestions,
     openImmediateImage,
     attachmentDropHandlers,
     commentSourceBubbles,
     threadProps,
+    failureReceipt,
     displayQueue,
+    hiddenPausedCount,
     historyLoadState,
     historyFailed,
     get transcriptEmpty() {

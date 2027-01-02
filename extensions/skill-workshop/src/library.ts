@@ -59,9 +59,6 @@ export type WorkshopArchivedSkill = {
 };
 
 const ARCHIVE_DIR = ".archive";
-// New names follow the Agent Skills limit. Earlier releases named learned skills with
-// normalizeSkillIndexName and no length cap, so existing skills are matched by charset and
-// the filesystem's 255-byte name limit only; otherwise they stay loaded but unmanageable.
 export const NEW_SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 export const EXISTING_SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,254}$/;
 
@@ -90,7 +87,6 @@ export function normalizeWorkshopFilePath(filePath: string | undefined): string 
   }
 }
 
-/** Validates one file's next content with the core authoring rules and Workshop's size limit. */
 export function validateWorkshopSkillFile(
   config: OpenClawConfig,
   name: string,
@@ -126,13 +122,27 @@ function workshopFileByteLimit(config: OpenClawConfig, filePath: string): number
     : MAX_SKILL_SUPPORT_FILE_BYTES;
 }
 
-/** Reads a saved version only when a normal write could have produced every file in it. */
+type SkillBundle = Map<string, { buffer: Buffer; mode: number }>;
+
+async function readBundleFile(
+  directory: Awaited<ReturnType<typeof root>>,
+  config: OpenClawConfig,
+  file: string,
+) {
+  const { buffer, stat } = await directory.read(file, {
+    hardlinks: "reject",
+    maxBytes: workshopFileByteLimit(config, file),
+    symlinks: "reject",
+  });
+  return { buffer, mode: process.platform === "win32" ? 0o666 : stat.mode & 0o777 };
+}
+
 async function readRestorableVersion(
   config: OpenClawConfig,
   name: string,
   versionId: string,
   versionDir: string,
-): Promise<Array<[string, Buffer]>> {
+): Promise<SkillBundle> {
   const refuse = (problem: string) =>
     new WorkshopWriteError(
       `Cannot restore "${name}" version ${versionId}: ${problem} The live skill is unchanged; restore a different version instead.`,
@@ -141,10 +151,12 @@ async function readRestorableVersion(
     throw refuse("the saved version is not a directory.");
   }
   const versionRoot = await root(versionDir);
-  const files: Array<[string, Buffer]> = [];
-  for (const { relativePath, dirent: entry } of await listDirectoryTreeStrict(versionDir)) {
+  const files: SkillBundle = new Map();
+  const entries = await listDirectoryTreeStrict(versionDir, {
+    skipDirectory: ({ dirent }) => dirent.name === "node_modules",
+  });
+  for (const { relativePath, dirent: entry } of entries) {
     const filePath = relativePath.split(path.sep).join("/");
-    // Dot entries (e.g. .DS_Store) are not part of a skill and are never restored.
     if (entry.isDirectory() || filePath.split("/").some((segment) => segment.startsWith("."))) {
       continue;
     }
@@ -158,31 +170,24 @@ async function readRestorableVersion(
       } catch (error) {
         throw refuse(`${filePath} is not an allowed skill file (${formatErrorMessage(error)})`);
       }
-      // Restored files must stay addressable by view/patch, which use the canonical path.
       if (canonical !== filePath) {
         throw refuse(`${filePath} is not a valid skill file path.`);
       }
     }
-    let content: Buffer;
+    let file;
     try {
-      content = (
-        await versionRoot.read(filePath, {
-          hardlinks: "reject",
-          maxBytes: workshopFileByteLimit(config, filePath),
-          symlinks: "reject",
-        })
-      ).buffer;
+      file = await readBundleFile(versionRoot, config, filePath);
     } catch (error) {
       throw refuse(`${filePath} could not be read safely (${formatErrorMessage(error)}).`);
     }
     try {
-      validateWorkshopSkillFile(config, name, filePath, content.toString("utf8"));
+      validateWorkshopSkillFile(config, name, filePath, file.buffer.toString("utf8"));
     } catch (error) {
       throw refuse(formatErrorMessage(error));
     }
-    files.push([filePath, content]);
+    files.set(filePath, file);
   }
-  if (!files.some(([filePath]) => filePath === SKILL_FILE)) {
+  if (!files.has(SKILL_FILE)) {
     throw refuse("SKILL.md is missing.");
   }
   return files;
@@ -214,7 +219,6 @@ async function requireLiveSkill(paths: SkillPaths, name: string): Promise<void> 
   );
 }
 
-/** Serializes one skill's mutation, then refreshes discovery and records the change. */
 export async function mutateSkill(
   ctx: WorkshopMutationContext,
   name: string,
@@ -250,7 +254,6 @@ export async function listWorkshopSkills(
     if (content === null) {
       continue;
     }
-    // A hand-edited skill with broken frontmatter still lists; view shows the file.
     const description = splitSkillFrontmatter(content).frontmatter.description?.trim() ?? "";
     skills.push({ name: entry.name, description, ...(await listSkillFiles(target)) });
   }
@@ -415,7 +418,6 @@ export async function writeWorkshopSkillFile(
   });
 }
 
-/** Deletes one support file; SKILL.md goes only with the whole skill, through archive. */
 export async function removeWorkshopSkillFile(
   ctx: WorkshopMutationContext,
   params: { name: string; filePath: string; summary?: string },
@@ -455,27 +457,21 @@ async function readRestoreUndoBundle(
   config: OpenClawConfig,
   directory: string,
   name: string,
-): Promise<Map<string, Buffer>> {
+): Promise<SkillBundle> {
   const entries = await listDirectoryTreeStrict(directory);
   const nonemptyDirs = new Set(entries.map(({ relativePath }) => path.dirname(relativePath)));
   const liveRoot = await root(directory);
-  const live = new Map<string, Buffer>();
+  const live: SkillBundle = new Map();
   for (const { relativePath, dirent } of entries) {
     if (dirent.isDirectory() && nonemptyDirs.has(relativePath)) {
       continue;
     }
-    // Restore only produces regular files and their parent directories.
     if (!dirent.isFile()) {
       throw restoreUndoMismatch(name);
     }
     const file = relativePath.split(path.sep).join("/");
     try {
-      const { buffer } = await liveRoot.read(file, {
-        symlinks: "reject",
-        hardlinks: "reject",
-        maxBytes: workshopFileByteLimit(config, file),
-      });
-      live.set(file, buffer);
+      live.set(file, await readBundleFile(liveRoot, config, file));
     } catch (cause) {
       throw new WorkshopWriteError(
         `Cannot verify "${name}/${file}" for undo. Check the file before trying again.`,
@@ -486,20 +482,25 @@ async function readRestoreUndoBundle(
   return live;
 }
 
-function matchesUndoBundle(files: Array<[string, Buffer]>, live: Map<string, Buffer>) {
-  return (
-    files.length === live.size && files.every(([file, bytes]) => live.get(file)?.equals(bytes))
-  );
+function matchesUndoBundle(files: SkillBundle, live: SkillBundle, checkModes = true) {
+  if (files.size !== live.size) {
+    return false;
+  }
+  for (const [file, { buffer, mode }] of files) {
+    const current = live.get(file);
+    if (!current?.buffer.equals(buffer) || (checkModes && current.mode !== mode)) {
+      return false;
+    }
+  }
+  return true;
 }
 
-/** Reuse the retained copy for redo so the archived skill keeps its previous default. */
 async function archivedRestoreUndoVersion(
   ctx: WorkshopMutationContext,
   paths: MutationPaths,
   name: string,
   changeId: string,
 ) {
-  // Other skills can fill the visible page between a restore and its undo.
   const changes = await listWorkshopChanges(ctx.agentId, { limit: 500 });
   const latest = changes.find((change) => change.skillName === name);
   if (latest?.id !== changeId || latest.action !== "restore" || latest.versionId) {
@@ -508,8 +509,12 @@ async function archivedRestoreUndoVersion(
     );
   }
   const live = await readRestoreUndoBundle(ctx.config, paths.skillDir, name);
+  const [, sourceId] = latest.id.split(":");
   for (const { id } of await listVersions(paths.versionsDir)) {
-    let files: Array<[string, Buffer]>;
+    if (sourceId && id !== sourceId) {
+      continue;
+    }
+    let files: SkillBundle;
     try {
       files = await readRestorableVersion(ctx.config, name, id, path.join(paths.versionsDir, id));
     } catch (error) {
@@ -518,8 +523,8 @@ async function archivedRestoreUndoVersion(
       }
       throw error;
     }
-    if (matchesUndoBundle(files, live)) {
-      return { id, files };
+    if (matchesUndoBundle(files, live, Boolean(sourceId))) {
+      return { id, live };
     }
   }
   throw restoreUndoMismatch(name);
@@ -537,7 +542,6 @@ function prepareArchive(ctx: WorkshopMutationContext, params: WorkshopArchivePar
     params.absorbedInto === undefined
       ? undefined
       : resolveSkillPaths(ctx.config, ctx.agentId, params.absorbedInto);
-  // The target stays locked until the source is gone, so it cannot be archived mid-merge.
   const source = resolveSkillPaths(ctx.config, ctx.agentId, params.name);
   return prepareSkillMutation(
     ctx,
@@ -559,16 +563,13 @@ function prepareArchive(ctx: WorkshopMutationContext, params: WorkshopArchivePar
         ? await archivedRestoreUndoVersion(ctx, paths, params.name, params.undoRestoreChangeId)
         : undefined;
       const versionId = undo?.id ?? (await snapshotSkill(paths, "archive"));
-      // One fenced rename takes the skill out of service, so a refusal leaves it whole.
       const detached = path.join(paths.root, ARCHIVE_DIR, `.archiving-${randomUUID()}`);
       paths.assertLive();
       await fs.rename(paths.skillDir, detached);
       if (undo) {
-        // Editors can replace or save the live directory during the version search. Verify the
-        // directory the rename actually claimed before deleting anything from it.
         try {
           const claimed = await readRestoreUndoBundle(ctx.config, detached, params.name);
-          if (!matchesUndoBundle(undo.files, claimed)) {
+          if (!matchesUndoBundle(undo.live, claimed)) {
             throw restoreUndoMismatch(params.name);
           }
           if (await fs.lstat(paths.skillDir).catch(ignoreMissingPath)) {
@@ -611,7 +612,6 @@ export async function archiveUnusedWorkshopSkill(
   return await prepareArchive(ctx, params).commitIfInactiveSince(cutoffMs);
 }
 
-/** Restores a saved version (default: newest); the live copy is versioned first, so undo is undoable. */
 export async function restoreWorkshopSkill(
   ctx: WorkshopMutationContext,
   params: { name: string; versionId?: string; summary?: string },
@@ -635,8 +635,9 @@ export async function restoreWorkshopSkill(
       path.join(paths.versionsDir, target.id),
     );
     const versionId = await publishSkillBundle(paths, "restore", async (staging) => {
-      for (const [filePath, content] of files) {
-        await writeStagedFile(staging, filePath, content);
+      const staged = await root(staging, { durable: false });
+      for (const [file, { buffer, mode }] of files) {
+        await staged.write(file, buffer, { mode });
       }
     });
     const summary =
@@ -646,14 +647,11 @@ export async function restoreWorkshopSkill(
         : params.versionId
           ? `restored version ${target.id}`
           : `undid ${target.action.replace("_", " ")}`);
-    return { summary, versionId };
+    const changeId = versionId ? undefined : `${randomUUID()}:${target.id}`;
+    return { summary, versionId, changeId };
   });
 }
 
-/**
- * Publishes the live skill with `files` written over it as one versioned swap. Files not listed
- * are kept byte for byte, binary assets included; without a live skill the files are the skill.
- */
 export async function publishSkillOverlay(
   paths: MutationPaths,
   files: ReadonlyArray<readonly [string, string | Buffer]>,
@@ -666,23 +664,19 @@ export async function publishSkillOverlay(
         filter: async (source) => !(await fs.lstat(source)).isSymbolicLink(),
       });
     }
+    const staged = await root(staging, { durable: false });
     for (const [file, content] of files) {
-      await writeStagedFile(staging, file, content);
+      if (live && (await staged.exists(file))) {
+        await staged.write(file, content);
+      } else {
+        const destination = path.join(staging, ...file.split("/"));
+        await fs.mkdir(path.dirname(destination), { recursive: true });
+        await fs.writeFile(destination, content);
+      }
     }
   });
 }
 
-async function writeStagedFile(staging: string, filePath: string, content: string | Buffer) {
-  const destination = path.join(staging, ...filePath.split("/"));
-  await fs.mkdir(path.dirname(destination), { recursive: true });
-  await fs.writeFile(destination, content);
-}
-
-/**
- * Publishes a whole skill at once: `fill` builds the complete next copy in a staging directory,
- * the live skill is snapshotted, and the copies swap by rename. A failed fill, refused authority,
- * or failed rename leaves the previous live skill in place. Returns the snapshot's version id.
- */
 async function publishSkillBundle(
   paths: MutationPaths,
   action: WorkshopChangeAction,
@@ -708,7 +702,6 @@ async function publishSkillBundle(
       }
       throw error;
     }
-    // Only successful publication may discard the original live copy.
     await fs.rm(previous, { recursive: true, force: true });
     return versionId;
   } finally {

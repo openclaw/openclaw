@@ -2,8 +2,10 @@ package ai.openclaw.app.gateway
 
 import ai.openclaw.app.asArrayOrNull
 import ai.openclaw.app.asJsonStringOrNull
+import ai.openclaw.app.asLongOrNull
 import ai.openclaw.app.asObjectOrNull
 import ai.openclaw.app.asStringOrNull
+import ai.openclaw.app.i18n.nativeString
 import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
@@ -46,8 +48,10 @@ import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -60,6 +64,7 @@ import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.UnknownHostException
+import java.security.cert.CertificateException
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
@@ -120,14 +125,17 @@ enum class GatewayMediaKind(
   fun acceptsMimeType(mimeType: String): Boolean =
     // Files are exported, not rendered; the Gateway owns document admission.
     if (this == File) mimeType.isNotBlank() else mimeType.startsWith("$wireValue/")
+
+  companion object {
+    /** Streamed to disk rather than buffered, so the Gateway document limit is the only ceiling. */
+    const val MAXIMUM_DOWNLOAD_BYTES: Long = 100L * 1024L * 1024L
+  }
 }
 
 sealed interface GatewayLoadedMedia {
   data class Buffered(
     val bytes: ByteArray,
     val mimeType: String,
-    val headers: Map<String, String>,
-    val client: OkHttpClient,
   ) : GatewayLoadedMedia
 
   /** A short-lived gateway capability resolved with the exact socket's HTTP transport policy. */
@@ -234,9 +242,15 @@ data class GatewayHelloSummary(
   val authRole: String? = null,
   val authScopes: List<String> = emptyList(),
   val authSessionCap: String? = null,
+  val authRoleAllowsAdmin: Boolean? = null,
   val methods: Set<String>? = null,
   val capabilities: Set<String>? = null,
   val profileActivityViewerId: String? = null,
+  val bootId: String? = null,
+  val recoveryScope: String? = null,
+  val appliedConfigHash: String? = null,
+  /** More than one person signs in to this Gateway, so its chats can have an audience. */
+  val hasMultiplePeople: Boolean = false,
 )
 
 internal data class GatewaySessionRouting(
@@ -248,6 +262,7 @@ data class GatewayUpdateAvailableSummary(
   val currentVersion: String?,
   val latestVersion: String?,
   val channel: String?,
+  val commitsBehind: Long?,
 )
 
 internal fun parseGatewayUpdateAvailableSummary(value: JsonObject?): GatewayUpdateAvailableSummary? {
@@ -256,6 +271,7 @@ internal fun parseGatewayUpdateAvailableSummary(value: JsonObject?): GatewayUpda
     currentVersion = value["currentVersion"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
     latestVersion = value["latestVersion"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
     channel = value["channel"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
+    commitsBehind = value["commitsBehind"].asLongOrNull(),
   )
 }
 
@@ -285,10 +301,25 @@ internal class GatewayRequestRejected(
   val gatewayError: ErrorShape,
 ) : GatewayRequestDefinitiveFailure("${gatewayError.code}: ${gatewayError.message}")
 
+internal class GatewayRequestTooLarge : GatewayRequestDefinitiveFailure("request too large to send")
+
+private const val GATEWAY_MAX_OUTGOING_FRAME_BYTES = 16L * 1024L * 1024L
+private const val FOREGROUND_PROBE_MAX_QUEUED_BYTES = 64L * 1024L
+internal const val GATEWAY_FRAME_ATTACHMENT_BUDGET_BYTES = ((GATEWAY_MAX_OUTGOING_FRAME_BYTES - 256L * 1024L) * 3L) / 4L
+
 /** Request frame was sent, but no response proved whether the gateway applied it. */
 internal class GatewayRequestOutcomeUnknown(
   message: String,
 ) : IllegalStateException(message)
+
+internal class GatewayRealtimeOfferTransportUnavailable :
+  IllegalStateException(
+    nativeString("Live camera cannot use a Gateway behind Basic proxy authentication. Connect without Basic proxy authentication and try again."),
+  )
+
+internal class GatewayRealtimeOfferRejected(
+  val statusCode: Int,
+) : IllegalStateException("Live camera offer rejected ($statusCode)")
 
 internal enum class NodeEventSendOutcome {
   COMPLETED,
@@ -301,11 +332,19 @@ internal data class GatewayCanvasHostRoute(
   val tls: GatewayTlsParams?,
 )
 
-/** Preserve the first six retry slots; prolonged outages converge to a finite 30–60s timer band. */
-internal fun gatewayReconnectDelayMs(attempt: Int): Long {
-  val ceilingMs = if (attempt <= 6) 8_000L else 60_000L
+private const val STABLE_GATEWAY_CONNECTION_MS = 10_000L
+
+internal fun gatewayReconnectDelayMs(
+  attempt: Int,
+  foreground: Boolean = false,
+): Long {
+  val ceilingMs = if (foreground || attempt <= 6) 8_000L else 60_000L
   val delayMs = minOf(ceilingMs, (350.0 * Math.pow(1.7, attempt.toDouble())).toLong())
-  return if (delayMs == 60_000L) Random.nextLong(30_000L, 60_001L) else delayMs
+  return when {
+    foreground && delayMs == 8_000L -> Random.nextLong(5_000L, 8_001L)
+    delayMs == 60_000L -> Random.nextLong(30_000L, 60_001L)
+    else -> delayMs
+  }
 }
 
 /** Select atomically: a timeout must not cancel a receive that already consumed the wake. */
@@ -337,6 +376,7 @@ class GatewaySession(
   private val connectTimeoutMs: Long = GATEWAY_CONNECT_TIMEOUT_MS,
   private val webSocketFactory: ((OkHttpClient, Request, WebSocketListener) -> WebSocket)? = null,
   private val lifecycleDispatcher: CoroutineDispatcher = Dispatchers.IO,
+  private val isForeground: () -> Boolean = { false },
   private val ingressAuthorizationProvider: ((GatewayEndpoint) -> GatewayIngressAuthorization?)? = null,
 ) {
   private companion object {
@@ -353,6 +393,8 @@ class GatewaySession(
     val controlUiCredential: NativeControlUiCredential? = null,
     private val advertisedCapabilities: Set<String> = emptySet(),
     private val reconnectIfCurrentImpl: () -> Unit = {},
+    private val mediaTransportHeadersImpl: () -> Map<String, String> = { emptyMap() },
+    private val exchangeRealtimeOfferImpl: (suspend (String, String, Map<String, String>, String) -> String)? = null,
     private val requestImpl: suspend (method: String, paramsJson: String?, timeoutMs: Long, withEnqueue: (() -> Unit) -> Unit) -> String,
   ) {
     fun isCurrent(): Boolean = isCurrentImpl()
@@ -360,6 +402,21 @@ class GatewaySession(
     fun supportsMethod(method: String): Boolean = method in advertisedMethods
 
     fun supportsCapability(capability: String): Boolean = capability in advertisedCapabilities
+
+    fun requireRealtimeOfferTransport() {
+      check(isCurrent()) { "Reconnect the Gateway before starting live camera." }
+      requireRealtimeBearerAuthorization(mediaTransportHeadersImpl())
+    }
+
+    suspend fun exchangeRealtimeOffer(
+      offerUrl: String,
+      clientSecret: String,
+      headers: Map<String, String>,
+      sdp: String,
+    ): String {
+      check(isCurrent()) { "Reconnect the Gateway before starting live camera." }
+      return checkNotNull(exchangeRealtimeOfferImpl) { "Live camera transport is unavailable." }(offerUrl, clientSecret, headers, sdp)
+    }
 
     suspend fun closeTalkSession(
       sessionId: String,
@@ -441,6 +498,8 @@ class GatewaySession(
   ) {
     var recoveringStoredBootstrap = false
 
+    @Volatile var pendingBrowserProfile: String? = null
+
     // Retry state belongs to this connect intent, not a later target whose socket may already be ready.
     @Volatile var pendingDeviceTokenRetry = false
 
@@ -471,6 +530,12 @@ class GatewaySession(
 
   // Network recovery must interrupt the current backoff without creating a parallel loop.
   private val reconnectSignal = Channel<Unit>(Channel.CONFLATED)
+
+  internal fun retireBrowserCredentialEpoch(profileName: String) {
+    synchronized(notificationLock) {
+      if (desired?.pendingBrowserProfile == profileName) disconnect()
+    }
+  }
 
   /** Starts or replaces the desired gateway connection and launches the reconnect loop. */
   fun connect(
@@ -572,6 +637,21 @@ class GatewaySession(
     signalReconnect(resumeAuthPaused = false)
   }
 
+  internal fun onNetworkAvailabilityChanged(available: Boolean) {
+    if (available) {
+      retryAfterNetworkRestore()
+      return
+    }
+    val connection = readyConnection() ?: return
+    if (!isLoopbackGatewayHost(connection.target.endpoint.host, allowEmulatorBridgeAlias = false)) {
+      connection.cancelTransport()
+    }
+  }
+
+  internal fun checkConnectionOnForeground() {
+    currentConnection?.probeReadyConnection(onForeground = true)
+  }
+
   private fun signalReconnect(resumeAuthPaused: Boolean) {
     val connectionToClose: Connection?
     synchronized(lifecycleLock) {
@@ -581,7 +661,7 @@ class GatewaySession(
       } else {
         if (target.reconnectPausedForAuthFailure) return
         if (currentConnection?.hasOpenTransport() == true) {
-          currentConnection?.probeAfterNetworkRestore()
+          currentConnection?.probeReadyConnection(onForeground = false)
           return
         }
       }
@@ -791,18 +871,6 @@ class GatewaySession(
     return synchronized(lifecycleLock) { image.takeIf { currentConnection === conn && conn.isReady() } }
   }
 
-  internal suspend fun loadSourceFavicon(
-    expectedEndpointStableId: String,
-    config: GatewaySourcePreviewConfig,
-    hostname: String,
-    withEnqueue: (() -> Unit) -> Unit,
-  ): GatewayLoadedImage? {
-    if (!config.automaticallyFetchFavicons) return null
-    val conn = readyConnection(expectedEndpointStableId) ?: return null
-    val image = conn.loadSourceFavicon(config, hostname, guardRequestEnqueue(conn, withEnqueue))
-    return synchronized(lifecycleLock) { image.takeIf { currentConnection === conn && conn.isReady() } }
-  }
-
   suspend fun loadMediaArtifact(
     expectedEndpointStableId: String?,
     sessionKey: String,
@@ -810,6 +878,7 @@ class GatewaySession(
     artifactId: String,
     kind: GatewayMediaKind,
     playbackRendition: Boolean = false,
+    download: Boolean = false,
   ): GatewayLoadedMedia? {
     val conn = readyConnection(expectedEndpointStableId) ?: return null
     val params =
@@ -837,15 +906,18 @@ class GatewaySession(
     if (mimeType != null && !kind.acceptsMimeType(mimeType)) return null
     val loaded =
       payload["data"].asStringOrNull()?.let { encoded ->
-        if (kind == GatewayMediaKind.Video) return@let null
-        val maximumEncodedLength = ((kind.maximumBufferedBytes + 2L) / 3L) * 4L
+        if (kind == GatewayMediaKind.Video && !download) return@let null
+        val maximumBytes = if (download) GatewayMediaKind.MAXIMUM_DOWNLOAD_BYTES else kind.maximumBufferedBytes
+        val maximumEncodedLength = ((maximumBytes + 2L) / 3L) * 4L
         if (encoded.length.toLong() > maximumEncodedLength) return@let null
         val bytes = runCatching { Base64.getDecoder().decode(encoded) }.getOrNull() ?: return@let null
-        if (bytes.size.toLong() > kind.maximumBufferedBytes) return@let null
+        if (bytes.size.toLong() > maximumBytes) return@let null
         val resolvedMimeType = mimeType ?: return@let null
         conn.bufferedMedia(bytes = bytes, mimeType = resolvedMimeType)
       } ?: payload["url"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty)?.let { ticketedPath ->
-        if (kind == GatewayMediaKind.Video) {
+        if (download) {
+          conn.resolveTicketedDownload(ticketedPath, kind, mimeType)
+        } else if (kind == GatewayMediaKind.Video) {
           conn.resolveTicketedMediaStream(ticketedPath, mimeType, playbackRendition)
         } else {
           conn.loadTicketedMedia(ticketedPath, kind, playbackRendition)
@@ -877,6 +949,11 @@ class GatewaySession(
         advertisedMethods = conn.advertisedMethods,
         controlUiCredential = conn.controlUiCredential,
         advertisedCapabilities = conn.advertisedCapabilities,
+        mediaTransportHeadersImpl = conn::mediaTransportHeaders,
+        exchangeRealtimeOfferImpl = { url, secret, headers, sdp ->
+          check(currentConnection === conn && conn.isReady()) { "Gateway connection changed." }
+          conn.exchangeRealtimeOffer(url, secret, headers, sdp)
+        },
         reconnectIfCurrentImpl = {
           synchronized(lifecycleLock) {
             if (currentConnection === conn && conn.isReady()) reconnect()
@@ -1039,12 +1116,15 @@ class GatewaySession(
     private val connectResponseAccepted = AtomicBoolean(false)
     private val ingressRetirementStarted = AtomicBoolean(false)
     private val ingressCalls = ConcurrentHashMap.newKeySet<Call>()
+
+    @Volatile private var admissionRequest: Request? = null
     private val ingressAuthorization =
       if (target.tls == null) {
         null
       } else {
         try {
           ingressAuthorizationProvider?.invoke(target.endpoint)?.also { authorization ->
+            authorization.pendingBrowserProfile?.let { target.pendingBrowserProfile = it }
             if (authorization.isProxyBasic && !target.tls.requireSystemTrust) {
               throw GatewayExternalAuthorizationException(
                 "Proxy login requires a certificate and hostname verified by Android.",
@@ -1065,16 +1145,18 @@ class GatewaySession(
         }
       }
     val hasBasicProxyAuthorization: Boolean get() = ingressAuthorization?.isProxyBasic == true
-    private var ingressHeaders: Map<String, String> = emptyMap()
+    val retryRotatedCookie: Boolean get() = ingressAuthorization?.retryRotatedCookie == true
+    val deviceCredentialScope = ingressAuthorization?.deviceCredentialScope(target.endpoint.stableId) ?: target.endpoint.stableId
 
     @Volatile
     private var connectHandshakeJob: Job? = null
 
     private var networkRestoreProbe: Job? = null
+    private var networkRestoreProbeOnForeground = false
 
     @Volatile
     private var connectRequestId: String? = null
-    val tlsConfig: GatewayTlsConfig? = buildGatewayTlsConfig(target.tls)
+    val tlsConfig: GatewayTlsConfig? = buildGatewayTlsConfig(if (ingressAuthorization == null) target.tls else target.tls?.copy(requireSystemTrust = true))
     private val client: OkHttpClient = buildClient()
     private val imageLoader by lazy { GatewayImageLoader(client) }
     private var controlUiReadCredentials: List<String> = emptyList()
@@ -1092,6 +1174,7 @@ class GatewaySession(
       Channel<InboundGatewayMessage>(MAX_INBOUND_FRAMES, onUndeliveredElement = ::releaseIncomingMessage)
     private var lastEventSequence: Long? = null
     private val liveTextProjection = GatewayLiveTextProjection()
+    private val sessionRowProjection = GatewaySessionRowProjection()
 
     // RPC waiters belong to this socket generation. Closing it must not touch a replacement connection.
     private val pending = ConcurrentHashMap<String, CompletableDeferred<RpcResult>>()
@@ -1172,9 +1255,7 @@ class GatewaySession(
             }
           check(request.url == original.url) { "Ingress authorization cannot change the Gateway route" }
           ingressAuthorization?.requireCurrent(request)
-          if (ingressAuthorization != null) {
-            ingressHeaders = request.headers.names().associateWith { request.header(it).orEmpty() }
-          }
+          if (ingressAuthorization != null) admissionRequest = request
           // OkHttp can invoke onOpen before newWebSocket returns. Keep publication under the
           // send lock, and reject a retirement that won while this coroutine waited for it.
           var socketToCancel: WebSocket? = null
@@ -1259,21 +1340,27 @@ class GatewaySession(
       )
     }
 
-    suspend fun loadSourceFavicon(
-      config: GatewaySourcePreviewConfig,
-      hostname: String,
-      withEnqueue: (() -> Unit) -> Unit,
-    ): GatewayLoadedImage? =
-      imageLoader.loadFavicon(
-        gatewayUrl = "${if (tlsConfig != null) "https" else "http"}://${formatGatewayAuthority(target.endpoint.host, target.endpoint.port)}",
-        basePath = config.basePath,
-        hostname = hostname,
-        headers = mediaTransportHeaders(),
-        credentials = controlUiReadCredentials,
-        dedicatedHeaderAvailable = GatewayHttpAuthorization.capability in advertisedCapabilities,
-        preserveProxyAuthorization = hasBasicProxyAuthorization,
-        withEnqueue = withEnqueue,
+    /** Exports stream through the same ticketed route as playback, but never follow a redirect off the Gateway. */
+    fun resolveTicketedDownload(
+      ticketedPath: String,
+      kind: GatewayMediaKind,
+      mimeType: String?,
+    ): GatewayLoadedMedia.Streaming? {
+      val request = resolveTicketedMediaRequest(ticketedPath) ?: return null
+      return GatewayLoadedMedia.Streaming(
+        url = request.url,
+        headers = request.headers + ("Accept" to kind.acceptHeader),
+        client =
+          client
+            .newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .build(),
+        mimeType = mimeType,
+        retryPreparingPlayback = false,
       )
+    }
 
     suspend fun loadInboundImage(
       basePath: String?,
@@ -1298,13 +1385,13 @@ class GatewaySession(
     fun bufferedMedia(
       bytes: ByteArray,
       mimeType: String,
-    ): GatewayLoadedMedia.Buffered =
-      GatewayLoadedMedia.Buffered(
+    ): GatewayLoadedMedia.Buffered {
+      mediaTransportHeaders()
+      return GatewayLoadedMedia.Buffered(
         bytes = bytes,
         mimeType = mimeType,
-        headers = mediaTransportHeaders(),
-        client = client,
       )
+    }
 
     suspend fun loadTicketedMedia(
       ticketedPath: String,
@@ -1364,6 +1451,45 @@ class GatewaySession(
         null
       }
 
+    suspend fun exchangeRealtimeOffer(
+      offerUrl: String,
+      clientSecret: String,
+      headers: Map<String, String>,
+      sdp: String,
+    ): String =
+      withContext(Dispatchers.IO) {
+        val route = URI(offerUrl)
+        check(!route.isAbsolute && route.rawAuthority == null && route.rawQuery == null && route.rawFragment == null && route.rawPath == "/plugins/openai/realtime/calls") {
+          "Gateway returned an unsupported live camera offer route."
+        }
+        val scheme = if (tlsConfig != null) "https" else "http"
+        val url = "$scheme://${formatGatewayAuthority(target.endpoint.host, target.endpoint.port)}${target.endpoint.contextPath}${route.rawPath}"
+        val request = Request.Builder().url(url)
+        val transportHeaders = mediaTransportHeaders()
+        requireRealtimeBearerAuthorization(transportHeaders)
+        for ((name, value) in transportHeaders + headers) request.header(name, value)
+        request.header("Authorization", "Bearer $clientSecret")
+        request.post(sdp.toRequestBody("application/sdp".toMediaType()))
+        check(currentConnection === this@Connection && isReady()) { "Gateway connection changed." }
+        val call =
+          client
+            .newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+            .newCall(request.build())
+        call.timeout().timeout(45, java.util.concurrent.TimeUnit.SECONDS)
+        call.useCancellableResponse { response ->
+          if (!response.isSuccessful) throw GatewayRealtimeOfferRejected(response.code)
+          val body = checkNotNull(response.body) { "Gateway returned no live camera answer." }
+          val source = body.source()
+          source.request(256 * 1024L + 1)
+          val answer = source.buffer.readUtf8()
+          check(answer.isNotBlank() && answer.toByteArray().size <= 256 * 1024) { "Gateway returned an invalid live camera answer." }
+          answer
+        }
+      }
+
     private suspend fun <T> Call.useCancellableResponse(block: (Response) -> T): T =
       suspendCancellableCoroutine { continuation ->
         // Keep cancellation attached through body reads, not just until response headers arrive.
@@ -1396,26 +1522,13 @@ class GatewaySession(
       return TicketedMediaRequest(url = url, headers = headers)
     }
 
-    private fun mediaTransportHeaders(): Map<String, String> {
-      ingressAuthorization?.let { authorization ->
-        if (state.get() == ConnectionState.CLOSED) throw GatewayExternalAuthorizationException()
-        authorization.requireCurrent(
-          Request
-            .Builder()
-            .url(
-              buildGatewayWebSocketUrl(target.endpoint.host, target.endpoint.port, true, target.endpoint.contextPath),
-            ).build(),
-        )
-      }
-      return if (tlsConfig == null) {
-        emptyMap()
-      } else if (ingressAuthorization != null) {
-        // Media stays bound to the grant admitted for this physical socket. A
-        // later account must never supply credentials to an older capability.
-        ingressHeaders
-      } else {
-        GatewayCustomHeaders.sanitized(customHeadersProvider?.invoke(target.endpoint.stableId).orEmpty())
-      }
+    fun mediaTransportHeaders(): Map<String, String> {
+      if (tlsConfig == null) return emptyMap()
+      val authorization = ingressAuthorization ?: return GatewayCustomHeaders.sanitized(customHeadersProvider?.invoke(target.endpoint.stableId).orEmpty())
+      if (state.get() == ConnectionState.CLOSED) throw GatewayExternalAuthorizationException()
+      val request = admissionRequest ?: throw GatewayExternalAuthorizationException()
+      authorization.requireCurrent(request)
+      return authorization.mediaHeaders(request.headers.names().associateWith { request.header(it).orEmpty() })
     }
 
     suspend fun sendRequestFrame(
@@ -1472,9 +1585,11 @@ class GatewaySession(
       withEnqueue: (() -> Unit) -> Unit = { it() },
     ) {
       val jsonString = obj.toString()
+      if (jsonString.utf8Size() > GATEWAY_MAX_OUTGOING_FRAME_BYTES) throw GatewayRequestTooLarge()
       writeLock.withLock {
         currentCoroutineContext().ensureActive()
         withEnqueue {
+          admissionRequest?.let { ingressAuthorization?.requireCurrent(it) }
           if (state.get() == ConnectionState.CLOSED || socket?.send(jsonString) != true) {
             // Closing during the lock wait, like an OkHttp false return, means no frame was queued.
             throw GatewayRequestNotEnqueued("gateway send failed")
@@ -1512,13 +1627,20 @@ class GatewaySession(
 
     fun hasOpenTransport(): Boolean = state.get() != ConnectionState.CLOSED && connectHandshakeJob != null
 
-    fun probeAfterNetworkRestore() {
+    fun probeReadyConnection(onForeground: Boolean) {
       synchronized(lifecycleLock) {
-        if (!isReady() || networkRestoreProbe?.isActive == true) return
+        if (!isReady()) return
+        if (networkRestoreProbe?.isActive == true) {
+          if (onForeground || !networkRestoreProbeOnForeground) return
+          networkRestoreProbe?.cancel()
+        }
         val probe =
           connectionScope.launch(lifecycleDispatcher, start = CoroutineStart.LAZY) {
             try {
-              request("health", buildJsonObject { put("probe", JsonPrimitive(false)) }, timeoutMs = 15_000)
+              request("health", buildJsonObject { put("probe", JsonPrimitive(false)) }, timeoutMs = 15_000) { enqueue ->
+                if (onForeground && (socket?.queueSize() ?: 0L) > FOREGROUND_PROBE_MAX_QUEUED_BYTES) throw CancellationException()
+                enqueue()
+              }
             } catch (err: CancellationException) {
               throw err
             } catch (_: Exception) {
@@ -1527,6 +1649,7 @@ class GatewaySession(
             }
           }
         networkRestoreProbe = probe
+        networkRestoreProbeOnForeground = onForeground
         probe.start()
       }
     }
@@ -1556,6 +1679,10 @@ class GatewaySession(
         if (socket == null && !socketCreationPending) closedDeferred.complete(Unit)
         socket
       }
+
+    fun cancelTransport() {
+      cancelSocket(synchronized(lifecycleLock) { socket })
+    }
 
     fun closeQuietly() {
       cancelSocket(retire())
@@ -1674,8 +1801,9 @@ class GatewaySession(
           // Media's preparation retry interceptor can call proceed repeatedly.
           // Network interceptors guard each exchange; WebSockets use the guard below.
           if (state.get() == ConnectionState.CLOSED) throw GatewayExternalAuthorizationException()
-          authorization.requireCurrent(chain.request())
-          chain.proceed(chain.request())
+          val request = authorization.authorizeHttp(chain.request())
+          authorization.requireCurrent(request)
+          chain.proceed(request)
         }
         builder.addInterceptor { chain ->
           val request = chain.request()
@@ -1685,6 +1813,7 @@ class GatewaySession(
           try {
             if (state.get() == ConnectionState.CLOSED) throw GatewayExternalAuthorizationException()
             authorization.requireCurrent(request)
+            authorization.receiveResponse(response)
             authorization.rejection(response)?.let { throw it }
           } catch (error: Throwable) {
             // A 101 response owns the socket until RealWebSocket adopts it.
@@ -1801,7 +1930,7 @@ class GatewaySession(
 
     private suspend fun sendConnect(connectChallenge: ConnectChallenge) {
       val identity = identityStore.loadOrCreate()
-      val storedEntry = deviceAuthStore.loadEntry(target.endpoint.stableId, identity.deviceId, target.options.role)
+      val storedEntry = deviceAuthStore.loadEntry(deviceCredentialScope, identity.deviceId, target.options.role)
       val storedToken = storedEntry?.token?.trim()
       val selectedAuth =
         selectConnectAuth(
@@ -1824,6 +1953,14 @@ class GatewaySession(
       val res = request(GatewayMethod.Connect.rawValue, payload, timeoutMs = CONNECT_RPC_TIMEOUT_MS)
       if (!res.ok) {
         val error = res.error ?: ErrorShape("UNAVAILABLE", "connect failed")
+        if (error.code == "NOT_PAIRED" && error.details?.code == "PAIRING_REQUIRED") {
+          if (ingressAuthorization?.admitGatewayRole(target.options.role, ::isAdmissionCurrent) == false) {
+            throw GatewayExternalAuthorizationException()
+          }
+          if (target.options.role == "node" && selectedAuth.authSource == GatewayConnectAuthSource.BOOTSTRAP_TOKEN) {
+            ingressAuthorization?.onBootstrapPairing(::isAdmissionCurrent)
+          }
+        }
         // Only implicitly loaded credentials may recover an old install's spent setup code.
         // Never turn a rejection of newly supplied setup auth into access under an older grant.
         if (
@@ -1833,7 +1970,7 @@ class GatewaySession(
           error.details?.code == "AUTH_BOOTSTRAP_TOKEN_INVALID" &&
           shouldPersistBootstrapHandoffTokens(selectedAuth.authSource) &&
           listOf("node", "operator").all { role ->
-            !deviceAuthStore.loadToken(target.endpoint.stableId, identity.deviceId, role).isNullOrBlank()
+            !deviceAuthStore.loadToken(deviceCredentialScope, identity.deviceId, role).isNullOrBlank()
           }
         ) {
           target.recoveringStoredBootstrap = true
@@ -1856,7 +1993,7 @@ class GatewaySession(
               error.details?.code in setOf("AUTH_DEVICE_TOKEN_STALE", "AUTH_DEVICE_TOKEN_LEGACY")
           )
         ) {
-          deviceAuthStore.clearToken(target.endpoint.stableId, identity.deviceId, target.options.role, onlyIfToken = storedToken)
+          deviceAuthStore.clearToken(deviceCredentialScope, identity.deviceId, target.options.role, onlyIfToken = storedToken)
         }
         throw GatewayConnectFailure(error)
       }
@@ -1913,16 +2050,32 @@ class GatewaySession(
         } else {
           scopes
         }
-      return deviceAuthStore.saveToken(target.endpoint.stableId, deviceId, role, token, persistedScopes, replacesStoredToken)
+      if (!canSettleConnectSuccess(authSource)) return false
+      admissionRequest?.let { ingressAuthorization?.requireCurrent(it) }
+      return deviceAuthStore.saveToken(deviceCredentialScope, deviceId, role, token, persistedScopes, replacesStoredToken)
     }
 
-    private fun parseConnectSuccess(
+    private fun isAdmissionCurrent(): Boolean =
+      synchronized(lifecycleLock) {
+        desired === target && currentConnection === this && job?.isActive == true
+      }
+
+    private fun canSettleConnectSuccess(authSource: GatewayConnectAuthSource): Boolean {
+      if (isAdmissionCurrent()) return true
+      if (!shouldPersistBootstrapHandoffTokens(authSource) || (ingressAuthorization != null && !hasBasicProxyAuthorization)) return false
+      return synchronized(lifecycleLock) { desired == null && currentConnection === this }
+    }
+
+    private suspend fun parseConnectSuccess(
       res: RpcResult,
       deviceId: String,
       selectedAuth: SelectedConnectAuth,
     ): ConnectedGateway {
       val payloadJson = res.payloadJson ?: throw IllegalStateException("connect failed: missing payload")
       val obj = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: throw IllegalStateException("connect failed")
+      if (ingressAuthorization?.admitGatewayRole(target.options.role) { canSettleConnectSuccess(selectedAuth.authSource) } == false) {
+        throw GatewayExternalAuthorizationException()
+      }
       target.pendingDeviceTokenRetry = false
       target.deviceTokenRetryBudgetUsed = false
       target.reconnectPausedForAuthFailure = false
@@ -2007,9 +2160,9 @@ class GatewaySession(
         // roles before retiring its rejected bootstrap; this is never a fresh-setup path.
         for (role in listOf("node", "operator")) {
           if (role in persistedRoles) continue
-          val entry = deviceAuthStore.loadEntry(target.endpoint.stableId, deviceId, role) ?: continue
+          val entry = deviceAuthStore.loadEntry(deviceCredentialScope, deviceId, role) ?: continue
           persistedRoles[role] =
-            deviceAuthStore.saveToken(target.endpoint.stableId, deviceId, role, entry.token, entry.scopes, replacesStoredToken = entry.token)
+            deviceAuthStore.saveToken(deviceCredentialScope, deviceId, role, entry.token, entry.scopes, replacesStoredToken = entry.token)
         }
       }
       if (persistedRoles["node"] == true && persistedRoles["operator"] == true) {
@@ -2046,9 +2199,14 @@ class GatewaySession(
             authRole = authRole,
             authScopes = authScopes,
             authSessionCap = authSessionCap,
+            authRoleAllowsAdmin = authObj?.get("roleAllowsAdmin").asBooleanOrNull(),
             methods = featureSet("methods"),
             capabilities = featureSet("capabilities"),
             profileActivityViewerId = authObj?.get("profileActivityViewerId").asJsonStringOrNull(),
+            bootId = server?.get("bootId").asJsonStringOrNull(),
+            recoveryScope = authObj?.get("recoveryScope").asJsonStringOrNull(),
+            appliedConfigHash = snapshot?.get("appliedConfigHash").asJsonStringOrNull(),
+            hasMultiplePeople = obj["policy"].asObjectOrNull()?.get("hasMultipleSessionSharingIdentities").asBooleanOrNull() == true,
           ),
       )
     }
@@ -2144,8 +2302,20 @@ class GatewaySession(
       val frame = json.parseToJsonElement(text).asObjectOrNull() ?: return
       // Accepted responses settle this socket's pending requests even after close.
       when (frame["type"].asStringOrNull()) {
-        "res" -> handleResponse(frame)
-        "event" -> if (state.get() != ConnectionState.CLOSED) handleEvent(frame)
+        "res" -> {
+          handleResponse(frame)
+        }
+
+        "event" -> {
+          if (state.get() == ConnectionState.CLOSED) return
+          try {
+            admissionRequest?.let { ingressAuthorization?.requireCurrent(it) }
+          } catch (failure: GatewayExternalAuthorizationException) {
+            closeQuietly()
+            throw failure
+          }
+          handleEvent(frame)
+        }
       }
     }
 
@@ -2181,6 +2351,11 @@ class GatewaySession(
                 expectedProtocol = it["expectedProtocol"].asIntOrNull(),
                 minimumProbeProtocol = it["minimumProbeProtocol"].asIntOrNull(),
                 clawhubWarning = it["warning"].asStringOrNull(),
+                clawhubTrustCode = it["clawhubTrustCode"].asStringOrNull(),
+                pluginReviewRequired =
+                  it["installPolicyCode"].asStringOrNull() == "install_policy_warning_acknowledgement_required" ||
+                    it["capabilityConsentCode"].asStringOrNull() == "PLUGIN_CAPABILITY_CONSENT_REQUIRED",
+                savedPluginId = it["persistence"].asObjectOrNull()?.get("pluginId").asStringOrNull(),
                 missingScope = it["missingScope"].asStringOrNull(),
                 requiredScopes = it["requiredScopes"].asStringList(),
               )
@@ -2196,10 +2371,11 @@ class GatewaySession(
           json.decodeFromJsonElement(GatewayEventFrame.serializer(), frame)
         }.getOrNull() ?: return
       val event = gatewayEvent.event
-      val payloadJson = frame["payload"]?.toString()
+      val payload = frame["payload"]
+      val payloadObject = payload.asObjectOrNull()
       if (event == GatewayEvent.ConnectChallenge.rawValue) {
         if (!connectChallengeDeferred.isCompleted) {
-          val challenge = extractConnectChallenge(payloadJson)
+          val challenge = extractConnectChallenge(payload?.toString())
           if (challenge == null) {
             connectChallengeDeferred.completeExceptionally(
               IllegalStateException("gateway connect challenge invalid"),
@@ -2215,40 +2391,32 @@ class GatewaySession(
       gatewayEvent.seq?.let { sequence ->
         val previous = lastEventSequence
         if (previous != null && sequence > previous + 1) {
-          if (event == "chat" && payloadJson != null) {
-            val payload = frame["payload"].asObjectOrNull()
-            if (payload != null && payload["state"].asStringOrNull() in listOf("final", "error", "aborted")) {
-              liveTextProjection.project(event, payload)
-              onEvent(event, payloadJson)
-              if (currentConnection !== this || !isReady()) return
-            }
+          if (event == "chat" && payloadObject != null && payloadObject["state"].asStringOrNull() in listOf("final", "error", "aborted")) {
+            liveTextProjection.project(event, payloadObject)
+            onEvent(event, payloadObject.toString())
+            if (currentConnection !== this || !isReady()) return
           }
           recoverLiveEvents()
           return
         }
         lastEventSequence = sequence
       }
-      if (event == GatewayEvent.NodeInvokeRequest.rawValue && payloadJson != null && onInvoke != null) {
-        handleInvokeEvent(payloadJson)
+      if (event == GatewayEvent.NodeInvokeRequest.rawValue && payload != null && onInvoke != null) {
+        handleInvokeEvent(payload.toString())
         return
       }
-      val projectedPayload =
-        if ((event == "chat" || event == "agent") && payloadJson != null) {
-          val payload = frame["payload"].asObjectOrNull()
-          if (payload == null) {
-            payloadJson
-          } else {
-            val projected = liveTextProjection.project(event, payload)
-            if (projected == null) {
-              recoverLiveEvents()
-              return
-            }
-            projected.toString()
-          }
-        } else {
-          payloadJson
+      val projected =
+        when {
+          payloadObject == null -> payload
+          event == "chat" || event == "agent" -> liveTextProjection.project(event, payloadObject)
+          event == "sessions.changed" || event == "session.message" -> sessionRowProjection.project(payloadObject)
+          else -> payload
         }
-      onEvent(event, projectedPayload)
+      if (projected == null && payload != null) {
+        recoverLiveEvents()
+        return
+      }
+      onEvent(event, projected?.toString())
     }
 
     private fun recoverLiveEvents() {
@@ -2384,16 +2552,19 @@ class GatewaySession(
             onDisconnected(if (target.attempt == 0) "Connecting…" else "Reconnecting…")
           }
         }
-        connectOnce(target, loopJob)
-        target.attempt = 0
+        if (connectOnce(target, loopJob) >= STABLE_GATEWAY_CONNECTION_MS) {
+          target.attempt = 0
+          continue
+        }
       } catch (err: Throwable) {
         loopJob.ensureActive()
         if (err is CancellationException) throw err
-        target.attempt = (target.attempt + 1).coerceAtMost(10)
-        if (desired !== target || target.reconnectPausedForAuthFailure) continue
-        if (awaitGatewayReconnectSignal(reconnectSignal, gatewayReconnectDelayMs(target.attempt))) {
-          target.attempt = 0
-        }
+      }
+      // Short-lived sockets and failed handshakes share one interruptible retry ladder.
+      if (desired !== target || target.reconnectPausedForAuthFailure) continue
+      target.attempt = (target.attempt + 1).coerceAtMost(10)
+      if (awaitGatewayReconnectSignal(reconnectSignal, gatewayReconnectDelayMs(target.attempt, isForeground()))) {
+        target.attempt = 0
       }
     }
   }
@@ -2406,15 +2577,16 @@ class GatewaySession(
     try {
       val conn = Connection(target).also { ownedConnection = it }
       synchronized(lifecycleLock) {
-        if (desired !== target) return@withContext
+        if (desired !== target) return@withContext 0L
         target.cleanupDeadline?.cancel()
         target.cleanupDeadline = null
         currentConnection = conn
       }
       val connected = conn.connect()
+      val connectedAtMs = SystemClock.elapsedRealtime()
       synchronized(notificationLock) {
         synchronized(lifecycleLock) {
-          if (currentConnection !== conn || desired !== target || job?.isActive != true || !conn.markReady(connected.hello)) return@withContext
+          if (currentConnection !== conn || desired !== target || job?.isActive != true || !conn.markReady(connected.hello)) return@withContext 0L
           // Ready metadata precedes callbacks; retries requested by a callback remain queued.
           pluginSurfaceUrls = connected.pluginSurfaceUrls
           sessionRouting = connected.sessionRouting
@@ -2427,6 +2599,7 @@ class GatewaySession(
         }
       }
       conn.awaitClose()
+      SystemClock.elapsedRealtime() - connectedAtMs
     } catch (err: CancellationException) {
       throw err
     } catch (err: Throwable) {
@@ -2455,14 +2628,27 @@ class GatewaySession(
             }
 
             is GatewayExternalAuthorizationException -> {
-              ErrorShape(err.code, err.message.orEmpty())
+              if (err.code == "EXTERNAL_AUTH_REQUIRED" && conn?.retryRotatedCookie == true) null else ErrorShape(err.code, err.message.orEmpty())
             }
 
-            is javax.net.ssl.SSLException -> {
-              if (conn?.hasBasicProxyAuthorization == true) {
-                ErrorShape("PROXY_TLS_FAILURE", "Could not verify this destination’s secure connection. Check its certificate and address.")
-              } else {
-                null
+            is javax.net.ssl.SSLException,
+            is CertificateException,
+            -> {
+              when {
+                conn?.hasBasicProxyAuthorization == true -> {
+                  ErrorShape("PROXY_TLS_FAILURE", "Could not verify this destination’s secure connection. Check its certificate and address.")
+                }
+
+                target.tls?.expectedFromSetupCode == true &&
+                  generateSequence<Throwable>(err) { it.cause }.any {
+                    it is CertificateException && it.message == GATEWAY_TLS_FINGERPRINT_MISMATCH_MESSAGE
+                  } -> {
+                  gatewaySetupTlsMismatchError()
+                }
+
+                else -> {
+                  null
+                }
               }
             }
 
@@ -2608,7 +2794,7 @@ class GatewaySession(
     target: DesiredConnection,
     error: ErrorShape,
   ): Boolean =
-    (error.code.startsWith("PROXY_AUTH_") || error.code in setOf("EXTERNAL_AUTH_REQUIRED", "PROXY_TLS_FAILURE", "PROXY_REDIRECT", "HTTP_UPGRADE_REJECTED")) ||
+    (error.code.startsWith("PROXY_AUTH_") || error.code in setOf("EXTERNAL_AUTH_REQUIRED", "PROXY_TLS_FAILURE", "PROXY_REDIRECT", "HTTP_UPGRADE_REJECTED", GATEWAY_TLS_FINGERPRINT_MISMATCH)) ||
       (
         !(target.recoveringStoredBootstrap && error.details?.code == "AUTH_BOOTSTRAP_TOKEN_INVALID") &&
           shouldPauseGatewayReconnectAfterAuthFailure(
@@ -2630,6 +2816,12 @@ class GatewaySession(
     return tls?.expectedFingerprint?.trim()?.isNotEmpty() == true
   }
 }
+
+internal fun gatewaySetupTlsMismatchError(): ErrorShape =
+  ErrorShape(
+    GATEWAY_TLS_FINGERPRINT_MISMATCH,
+    nativeString("The Gateway’s certificate doesn’t match the setup code. Check that you’re on the right network and connecting to the correct Gateway, then get a fresh setup code."),
+  )
 
 internal fun gatewayNetworkConnectError(
   timedOut: Boolean = false,
@@ -2797,7 +2989,7 @@ private fun JsonElement?.asBooleanOrNull(): Boolean? {
   }
 }
 
-private fun JsonElement?.asJsonIntegerLongOrNull(): Long? = (this as? JsonPrimitive)?.takeUnless { it.isString }?.content?.toLongOrNull()
+internal fun JsonElement?.asJsonIntegerLongOrNull(): Long? = (this as? JsonPrimitive)?.takeUnless { it.isString }?.content?.toLongOrNull()
 
 private fun JsonElement?.asIntOrNull(): Int? = (this as? JsonPrimitive)?.content?.toIntOrNull()
 
@@ -2824,4 +3016,8 @@ internal fun resolveInvokeExecutionTimeoutMs(invokeTimeoutMs: Long?): Long? {
   val normalized = invokeTimeoutMs ?: 30_000L
   if (normalized <= 0L) return null
   return normalized.coerceAtMost(Int.MAX_VALUE.toLong())
+}
+
+private fun requireRealtimeBearerAuthorization(headers: Map<String, String>) {
+  if (headers.keys.any { it.equals("Authorization", ignoreCase = true) }) throw GatewayRealtimeOfferTransportUnavailable()
 }

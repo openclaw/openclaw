@@ -1,10 +1,12 @@
 import type { SessionTranscriptReadScope } from "../config/sessions/session-accessor.sqlite-contract.js";
 import type { SessionTranscriptInitializationPublication } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import type { ResolvedTranscriptReadScope } from "../config/sessions/session-accessor.sqlite-scope-helpers.js";
+import { transcriptWriteKeys } from "../config/sessions/session-actor-command.js";
 import type {
   SessionTranscriptExecutionReadInputs,
   SessionTranscriptExecutionReadResult,
 } from "../config/sessions/session-transcript-execution-read.types.js";
+import type { TranscriptInitialization } from "../config/sessions/session-transcript-initialization.types.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { deferSqliteWorkerCommitReceipt } from "../infra/sqlite-worker-operation-admission.js";
 import type { OpenClawAgentDatabase } from "./openclaw-agent-db-contract.js";
@@ -12,7 +14,6 @@ import type { AgentWorkerOperationContext } from "./openclaw-agent-operation-con
 import type { WorkerOperationHandlers } from "./worker-operation-registry.js";
 
 type Handlers = WorkerOperationHandlers<AgentWorkerOperationContext>;
-export type TranscriptInitialization = { sessionKey: string; sessionId: string; cwd?: string };
 
 let transcript:
   | {
@@ -46,21 +47,23 @@ export async function loadAgentTranscriptOperations() {
       const { initialize, readPublication } = transcript;
       const assertIdentity: typeof transcript.assertIdentity = transcript.assertIdentity;
       assertIdentity(input);
+      const { sessionKey, sessionId, cwd, ...transcriptOptions } = input;
       return context.writeTransaction(
         "session.entry.create-with-transcript",
         "Session transcript",
         (current) => {
           const publication: SessionTranscriptInitializationPublication = {
             kind: "session-transcript-initialized",
-            sessionKey: input.sessionKey,
+            sessionKey,
           };
           initialize(
             current,
-            { agentId: context.options.agentId, path: context.options.path, ...input },
-            input.cwd,
+            { agentId: context.options.agentId, path: context.options.path, sessionKey, sessionId },
+            cwd,
             {
-              onPlaceholderInserted: ({ sessionId }) => {
-                publication.placeholder = { sessionId };
+              ...transcriptOptions,
+              onPlaceholderInserted: (placeholder) => {
+                publication.placeholder = { sessionId: placeholder.sessionId };
               },
             },
           );
@@ -69,6 +72,9 @@ export async function loadAgentTranscriptOperations() {
           context.admit("commit", publication);
           return publication;
         },
+        undefined,
+        false,
+        transcriptWriteKeys(sessionKey, sessionId),
       );
     },
   } satisfies Handlers;
@@ -89,10 +95,12 @@ export function initializeReplacementTranscript(
     const { initialize } = transcript;
     const assertIdentity: typeof transcript.assertIdentity = transcript.assertIdentity;
     assertIdentity(initialization);
+    const { sessionKey, sessionId, cwd, ...transcriptOptions } = initialization;
     initialize(
       current,
-      { agentId: options.agentId, path: options.path, ...initialization },
-      initialization.cwd,
+      { agentId: options.agentId, path: options.path, sessionKey, sessionId },
+      cwd,
+      transcriptOptions,
     );
   } catch (error) {
     throw Object.assign(new Error(formatErrorMessage(error), { cause: error }), {
@@ -214,12 +222,10 @@ export async function loadAgentTranscriptReadOperations() {
       context,
     ) =>
       readResult(() => {
-        const result = snapshot(input, context, (database) =>
-          fence.runWithSessionTranscriptReadFence(input.admission, () =>
-            raw.readTranscriptRawDeltaInDatabase(database, input.resolved, input.limits),
-          ),
+        const database = open(input, context);
+        return fence.runWithSessionTranscriptReadFence(input.admission, () =>
+          raw.readWorkerTranscriptRawDelta(database, input.resolved, input.limits),
         );
-        return result.found ? result.value : { kind: "missing" as const };
       }),
     "session.transcript.visibleDelta.read": (
       input: SessionTranscriptExecutionReadInputs["visible"],
@@ -227,7 +233,6 @@ export async function loadAgentTranscriptReadOperations() {
     ) =>
       readResult(() => {
         open(input, context);
-        // Projection kernels admit and read the retained writer in their own deferred snapshot.
         return fence.runWithSessionTranscriptReadFence(input.admission, () =>
           visible.readSessionTranscriptVisibleMessageDeltaCore(input.scope, input.limits, {
             readOnly: true,

@@ -18,16 +18,9 @@ import type {
 } from "./session-message-cut.types.js";
 import { runSessionNativeBindingTransaction } from "./session-native-binding.worker.js";
 import type { SessionForkMessageCutCommit } from "./session-parent-fork.types.js";
+import type { SharedMessageCutPath } from "./session-shared-fork-plan.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
 
-/**
- * Indexed precheck for an in-place cut, before its local workspace is retired.
- *
- * The commit transaction revalidates the same preconditions through the same
- * reader, so this read only avoids retiring custody for a cut that must refuse.
- * A lagging active-path projection would make that answer untrustworthy, so it
- * is reconciled through its owner inside a write transaction first.
- */
 export function preflightSessionMessageCut(
   input: SessionMessageCutPreflight,
   context: AgentWorkerOperationContext,
@@ -58,6 +51,7 @@ export function commitSessionForkMessageCut(
     { agentId: input.agentId, intent: input.intent },
     context,
     input.sourceRepositoryWorkspaceId,
+    input.sharedPath,
   );
 }
 
@@ -65,6 +59,7 @@ export function commitSessionMessageCut(
   input: Omit<SessionMessageCutCommit, "intent"> & { intent: SessionMessageCutIntent },
   context: AgentWorkerOperationContext,
   sourceRepositoryWorkspaceId?: string,
+  sharedPath?: SharedMessageCutPath,
 ) {
   const mutate = (database: OpenClawAgentDatabase) => {
     const intent = input.intent;
@@ -80,6 +75,7 @@ export function commitSessionMessageCut(
       intent,
       {
         sourceRepositoryWorkspaceId,
+        sharedPath,
         scheduleProjectionReconcile: false,
         onProjectionReconcileNeeded: () => {
           projectionNeedsReconcile = true;
@@ -119,7 +115,6 @@ export function commitSessionMessageCut(
         transferSessionEntryWorkerCandidate(database, context.admit, mutate(database), wrapReceipt),
     );
   }
-  // No registered native owner needs retirement; the same typed A kernel still owns the cut.
   return withSqliteSessionDeletionWorkerParticipant(
     () => {},
     () =>

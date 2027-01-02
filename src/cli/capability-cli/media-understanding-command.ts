@@ -2,7 +2,9 @@ import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import type { Command } from "commander";
 import { findDecisionReason } from "../../../packages/media-understanding-common/src/format.js";
 import { resolveFilesystemPath } from "../../infra/home-dir.js";
+import type { ResolveImageModelRequest } from "../../media-understanding/resolve.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { createAudioModelBearerResolver } from "./audio-model-bearer.js";
 import { isMissingMediaUnderstandingProvider } from "./media-understanding-result.js";
 import { formatEnvelopeForText } from "./output.js";
@@ -50,6 +52,56 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
           agent,
           ...(audio ? {} : { surface: "infer video describe" }),
         });
+        const resolveModelRequest: ResolveImageModelRequest = async (
+          entry,
+          headerNames,
+          useBearer,
+          useHeader,
+        ) => {
+          const request = entry.request;
+          const isSection = request === cfg.tools?.media?.[kind]?.request;
+          const index =
+            cfg.tools?.media?.models?.findIndex((model) => model.request === request) ?? -1;
+          if (!request || (!isSection && index < 0)) {
+            return request;
+          }
+          const prefix = isSection
+            ? `tools.media.${kind}.request`
+            : `tools.media.models[${index}].request`;
+          const allowedPaths = new Set(
+            headerNames.map((name) => appendConfigPathSegment(`${prefix}.headers`, name)),
+          );
+          if (useBearer) {
+            allowedPaths.add(`${prefix}.auth.token`);
+          }
+          if (useHeader) {
+            allowedPaths.add(`${prefix}.auth.value`);
+          }
+          if (allowedPaths.size === 0) {
+            return request;
+          }
+          const { resolveCommandConfigWithSecrets } =
+            await import("../command-config-resolution.js");
+          const { resolvedConfig } = await resolveCommandConfigWithSecrets({
+            config: cfg,
+            commandName,
+            targetIds: new Set([
+              `tools.media.${kind}.request.headers.*`,
+              `tools.media.${kind}.request.auth.token`,
+              `tools.media.${kind}.request.auth.value`,
+              "tools.media.models[].request.headers.*",
+              "tools.media.models[].request.auth.token",
+              "tools.media.models[].request.auth.value",
+            ]),
+            allowedPaths,
+          });
+          return (
+            (isSection
+              ? resolvedConfig.tools?.media?.[kind]
+              : resolvedConfig.tools?.media?.models?.[index]
+            )?.request ?? request
+          );
+        };
         const modelOverride = requireProviderModelOverride(opts.model);
         const filePath = resolveFilesystemPath(file);
         const signal = getAsyncWorkSignal();
@@ -66,10 +118,8 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
             () => probeAudioContainerMime(filePath, fileMime),
             signal,
           );
-          // A best-effort probe returns no MIME hint even when its child was canceled.
           signal?.throwIfAborted();
         }
-        // Video registers no --language/--prompt, so these stay undefined there.
         const input = {
           filePath,
           mime,
@@ -78,6 +128,7 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
           agentDir,
           language: opts.language,
           prompt: opts.prompt,
+          resolveModelRequest,
           ...(audio
             ? {
                 resolveModelBearerToken: createAudioModelBearerResolver(
@@ -97,14 +148,16 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
             ? await transcribeAudioFile(input, execution)
             : await describeVideoFile(input, execution);
         if (!result.text) {
-          if (audio && isMissingMediaUnderstandingProvider(result)) {
+          if (isMissingMediaUnderstandingProvider(result)) {
             throw new Error(
-              "No audio transcription provider is configured or ready. Configure an audio-capable tools.media.models entry, or pass --model <provider/model> after configuring that provider's auth/API key.",
+              `No ${audio ? "audio transcription" : "video understanding"} provider is configured or ready. Configure ${audio ? "an audio" : "a video"}-capable tools.media.models entry, or pass --model <provider/model> after configuring that provider's auth/API key.`,
             );
           }
-          if (audio && result.decision?.outcome === "disabled") {
+          if (result.decision?.outcome === "disabled") {
             throw new Error(
-              "Audio transcription is disabled (tools.media.audio.enabled is false).",
+              audio
+                ? "Audio transcription is disabled (tools.media.audio.enabled is false)."
+                : "Video understanding is disabled (tools.media.video.enabled is false). Set tools.media.video.enabled to true, or ask the person who manages this installation to enable it.",
             );
           }
           if (result.decision?.outcome === "skipped") {

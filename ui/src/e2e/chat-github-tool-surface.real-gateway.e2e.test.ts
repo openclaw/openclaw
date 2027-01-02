@@ -21,10 +21,6 @@ import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
 import { createLocalNetworkControlUiContextOptions } from "./control-ui-browser-options.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
-// The read-only App route has no publisher; invalid signing data prevents any real authentication.
-// Rerunnable count/byte workload: select an already-qualified built checkout, never rebuild it.
-// OPENCLAW_E2E_USE_PREBUILT_DIST=1 OPENCLAW_GITHUB_TOOL_BUILD_ROOT=<root> OPENCLAW_GITHUB_TOOL_STAGE=base|fix
-// node scripts/run-vitest.mjs run --config test/vitest/vitest.ui-e2e.config.ts --configLoader runner ui/src/e2e/chat-github-tool-surface.real-gateway.e2e.test.ts
 const buildRoot = path.resolve(process.env.OPENCLAW_GITHUB_TOOL_BUILD_ROOT ?? ".");
 const baseline = process.env.OPENCLAW_GITHUB_TOOL_STAGE === "base";
 const reply = "GitHub tool surface captured.";
@@ -46,7 +42,7 @@ const suite = createControlUiE2eSuite({
       bindError: "Tool fixture did not bind",
       onRequest: async (request, response) => {
         const raw = await buffer(request);
-        await writeFile(path.join(artifactDir, scenario + "-" + captures.length + ".bin"), raw); // Original transport bytes, before decoding.
+        await writeFile(path.join(artifactDir, scenario + "-" + captures.length + ".bin"), raw);
         const body: {
           tools: Array<{
             name: string;

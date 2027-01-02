@@ -69,7 +69,6 @@ function applyToolResultUpdate(
   result: AgentToolResult<unknown>,
   update: Partial<AgentToolResult<unknown>>,
 ): AgentToolResult<unknown> {
-  // Classification-only hooks must retain tool-owned outcome identity.
   return update.content === undefined &&
     update.details === undefined &&
     update.terminate === undefined
@@ -223,17 +222,12 @@ export function immediateToolArgumentValidationError(error: unknown): ImmediateT
   return immediateToolCallError(coerceErrorMessage(error), "argument-validation");
 }
 
-/** Classify only preparation rejections, not generic or execution failures. */
 export function immediateToolPreparationError(error: unknown): ImmediateToolCallOutcome {
   return error instanceof ToolArgumentValidationError
     ? immediateToolArgumentValidationError(error)
     : immediateToolCallError(coerceErrorMessage(error));
 }
 
-/**
- * An executed call's source comes from its tool declaration, or from the raw
- * result/error mark a dispatcher (Tool Search, Code Mode) sets for nested calls.
- */
 function resolveToolResultContentSource(
   tool: Pick<AgentTool, "resultContentSource">,
   result: object,

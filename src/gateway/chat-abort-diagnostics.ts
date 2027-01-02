@@ -3,7 +3,10 @@ import {
   readAgentRunAbortCause,
 } from "../agents/run-termination.js";
 
-/** The owner's recorded cause, else the cause the abort reason carries. */
+export function isRequestedChatStop(reason: ChatAbortDiagnosticReason | undefined): boolean {
+  return reason === "user-stop" || reason === "rpc" || reason === "stop";
+}
+
 export function resolveChatAbortDiagnosticReason(
   signal: AbortSignal,
   entry?: { abortDiagnosticReason?: ChatAbortDiagnosticReason },

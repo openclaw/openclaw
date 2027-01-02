@@ -22,8 +22,6 @@ const workflow = parse(readFileSync(".github/workflows/openclaw-release-publish.
 const steps = workflow.jobs.resolve_release_target.steps as Step[];
 const step = (name: string) => steps.find((entry) => entry.name === name)!;
 
-// Execute the actual parent selector, replacing only archive/network boundaries.
-// Artifact authentication and archive integrity are covered by the evidence suite.
 it.each([
   [SEALED_NPM_PREFLIGHT_SCHEMA, "packet", true],
   [SEALED_NPM_PREFLIGHT_SCHEMA, "", false],
@@ -113,7 +111,6 @@ it.each([
         }),
       );
       writeFileSync(join(preflight, "openclaw.tgz"), corrupt ? "corrupted" : "sealed bytes");
-      // Stub the verifier commands and registry read, not the tarball digest or SDK handling.
       const result = spawnSync(
         "bash",
         [

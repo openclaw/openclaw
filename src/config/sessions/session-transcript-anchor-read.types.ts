@@ -12,16 +12,8 @@ export type SessionTranscriptAnchorEntry = Pick<
   | "permissionMode"
 >;
 
-export type InheritedTranscriptMessage = {
-  sessionId: string;
-  messageId: string;
-  idempotencyKey: string;
-};
-
 export type SessionTranscriptAnchorFacts = {
   anchors: TranscriptEntryAnchor[];
-  inheritedMessageSource?: InternalSessionEntry["forkSource"];
-  /** The requested leaf is the active leaf or one of its ancestors; `null` only when empty. */
   onActivePath?: boolean;
   session?: { sessionId: string; lifecycleRevision?: string };
   header?: unknown;

@@ -1,4 +1,7 @@
-import type { SessionsUsageResult } from "../../../../src/shared/usage-types.js";
+import type {
+  SessionsUsageResult,
+  UsageOverviewOptions,
+} from "../../../../src/shared/usage-types.js";
 import type { SessionRequestClient } from "./session-capability.ts";
 
 export type SessionUsageTarget = { key: string; agentId?: string };
@@ -18,7 +21,6 @@ export type SessionUsageQuery = {
   sortDirection?: "asc" | "desc";
 };
 
-/** Whole-history reads (one session's lifetime total) replace the calendar window. */
 type SessionUsageRequestQuery =
   | SessionUsageQuery
   | (Omit<SessionUsageQuery, "startDate" | "endDate"> & { range: "all" | "30d" });
@@ -50,6 +52,7 @@ export function requestSessionUsage(
   options?: {
     key?: string;
     projection?: "overview";
+    creatorModel?: UsageOverviewOptions["creatorModel"];
     limit?: number;
     includeContextWeight?: boolean;
     signal?: AbortSignal;
@@ -69,6 +72,9 @@ export function requestSessionUsage(
       : {
           limit: options?.limit ?? (options?.projection === "overview" ? 50 : 1000),
           ...(options?.projection ? { projection: options.projection } : {}),
+          ...(options?.projection && options.creatorModel
+            ? { creatorModel: options.creatorModel }
+            : {}),
           ...(query.query ? { query: query.query } : {}),
           ...(query.selectedDays?.length ? { selectedDays: query.selectedDays } : {}),
           ...(query.selectedSessions?.length ? { selectedSessions: query.selectedSessions } : {}),

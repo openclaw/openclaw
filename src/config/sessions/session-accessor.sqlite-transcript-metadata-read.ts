@@ -2,7 +2,6 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
   iterateSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
@@ -31,6 +30,7 @@ import {
   transcriptEventJsonSql,
   transcriptEventNavigationSql,
 } from "./transcript-payload.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export function readTranscriptEventAtSeqInTransaction(
   database: Pick<OpenClawAgentDatabase, "db">,
@@ -101,14 +101,11 @@ export function readTranscriptAppendIdentities(
   ).rows;
 }
 
-/** Checks physical message history without loading payloads covered by the identity index. */
 export function hasSessionTranscriptMessageInDatabase(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
 ): boolean {
-  const db = getNodeSqliteKysely<DB>(database.db);
-  // Classification can change during a concurrent rewrite. Both probes must see
-  // the same snapshot or an always-present message can disappear between them.
+  const db = getTranscriptKysely<DB>(database.db);
   return readHotSessionTranscriptSnapshot(database, sessionId, "presence", () => {
     const message = executeSqliteQueryTakeFirstSync(
       database.db,
@@ -122,9 +119,6 @@ export function hasSessionTranscriptMessageInDatabase(
     if (message) {
       return true;
     }
-    // Exact imports, id-less records, and nullable types need raw inspection.
-    // Build the classified sequence set once; a type-selecting join can rescan
-    // the covering type index for every event in a metadata-only transcript.
     const classified = db
       .selectFrom("transcript_event_identities")
       .select("seq")
@@ -164,8 +158,6 @@ export function findTranscriptEventInRows(
         return { event };
       }
     } catch (error) {
-      // Malformed rows are skipped, matching transcript index tolerance, unless the
-      // caller must prove absence.
       if (malformed === "throw") {
         throw error;
       }
@@ -179,7 +171,7 @@ export function readTranscriptHeaderFromDatabase(
   sessionId: string,
 ): unknown {
   return readHotSessionTranscriptSnapshot(database, sessionId, "header", () => {
-    const db = getNodeSqliteKysely<DB>(database.db);
+    const db = getTranscriptKysely<DB>(database.db);
     const row = executeSqliteQueryTakeFirstSync(
       database.db,
       db
@@ -193,7 +185,6 @@ export function readTranscriptHeaderFromDatabase(
   });
 }
 
-/** Read through an already admitted connection without reopening its physical store. */
 export function readLatestAssistantTextFromDatabase(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   scope: Pick<ResolvedTranscriptReadScope, "agentId" | "sessionId" | "sessionKey">,
@@ -202,7 +193,7 @@ export function readLatestAssistantTextFromDatabase(
     database.db,
     () => {
       assertSessionTranscriptHot(database.db, scope.sessionId);
-      const db = getNodeSqliteKysely<DB>(database.db);
+      const db = getTranscriptKysely<DB>(database.db);
       const beforeEventSeq = resolveSqliteSessionTranscriptReadFence({
         database,
         ...scope,
@@ -249,7 +240,6 @@ function parseLatestAssistantMessageEvent(
   }
 }
 
-/** The same event projection serves hot SQL and verified cold archive records. */
 export function readLatestAssistantMessageEvent(
   event: unknown,
 ): LatestTranscriptAssistantMessage | undefined {

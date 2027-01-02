@@ -55,7 +55,6 @@ function accountInventory(scope: AccountInventoryScope, selection?: ChatAccountS
     inventories.set(scope.owner, next);
     inventory = next;
   }
-  // A picker can start loading while models.list still owns the first selection response.
   inventory.selection ??= selection;
   return inventory;
 }
@@ -216,7 +215,6 @@ export function renderChatModelAccountControl(
       accountPrefetch(currentInventory, client)?.();
     }
   };
-  // The picker observes this section snapshot to resynchronize its search DOM.
   const open = currentInventory.open;
   const error = currentInventory.error;
   const loading = currentInventory.loading ? (currentInventory.loaded ? "more" : "initial") : null;

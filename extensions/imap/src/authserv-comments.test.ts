@@ -66,7 +66,6 @@ it("admits commented trusted assertions through the registered IMAP service", as
     scheduler: createTestPluginServiceScheduler(),
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   };
-  // Keep production mailauth execution, but answer DNS locally with no policy.
   const { authenticate: realAuthenticate } =
     await vi.importActual<typeof import("mailauth")>("mailauth");
   vi.mocked(authenticate).mockImplementation((source) =>

@@ -1,5 +1,3 @@
-// Sandbox workspace tests cover bootstrap file seeding into isolated workspaces
-// without following unsafe host links.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +8,7 @@ import {
 } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { useWorkspaceFilesystemBlock } from "../../../test/helpers/workspace-filesystem-block.js";
+import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { WorkspaceBootstrapSeedConflictError } from "../workspace-bootstrap-publish.js";
 import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../workspace-bootstrap-read.js";
@@ -25,7 +24,12 @@ import {
 import { acquireSandboxGatewayOwner } from "./registry.test-support.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    await closeOpenClawStateDatabaseAsync();
+    cleanup();
+  }),
+);
 const filesystemBlock = useWorkspaceFilesystemBlock();
 
 async function workspaceFixture(files: Record<string, string> = {}) {

@@ -116,7 +116,6 @@ describe("resident node manifest capture", () => {
     await fs.rm(file);
     const removed = await capture();
     expect(removed.manifestRef).not.toBe(added.manifestRef);
-    // Git selection can change without changing any workspace stat identity.
     const excludes = path.join(home, "external-excludes");
     await fs.writeFile(excludes, "new.txt\n");
     await exec.runExec("git", ["-C", workspaceDir, "config", "core.excludesFile", excludes]);

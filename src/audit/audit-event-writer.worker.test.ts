@@ -1,17 +1,15 @@
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../test/helpers/sqlite-worker-fault.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import type { SqliteWorkerRequest } from "../infra/sqlite-worker-contract.js";
 import { withSqliteWorkerReservationObservation } from "../infra/worker-request-diagnostics.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import {
   closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
   type OpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
@@ -19,6 +17,7 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import { executeOpenClawStateWorker } from "../state/openclaw-state-worker-store.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { progressInput } from "./audit-event-retention.test-support.js";
 import { listAuditEvents, recordAuditEventInDatabase } from "./audit-event-store.js";
 import { createAuditEventWriter, type AuditEventWriter } from "./audit-event-writer.js";
@@ -30,6 +29,7 @@ import {
 } from "./audit-event-writer.test-support.js";
 import type { AuditWriterRequest } from "./audit-event-writer.types.js";
 import { auditOperations } from "./audit-event-writer.worker.js";
+import { observeAuditHealth } from "./audit-health.test-support.js";
 import { createAuditEventRecorder } from "./audit-recorder.js";
 import {
   pageExecutionDecisionFactsForContextInDatabase,
@@ -58,12 +58,7 @@ const pruneFault = useSqliteWorkerFault([
   { match: /^insert into audit_events\b/u, exitOnMatch: 1 },
 ]);
 
-afterEach(async () => {
-  vi.restoreAllMocks();
-  await closeOpenClawStateDatabaseAsync();
-  closeOpenClawStateDatabaseForTest();
-});
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useStateDatabaseTempDirs();
 
 function databaseFixture() {
   return { env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-audit-writer-") } };
@@ -135,7 +130,6 @@ function loseFirstAuditBatchReply() {
       reply.id === target.requestId &&
       reply.ok === true
     ) {
-      // The real worker committed; discard only its acknowledgement and force replay.
       stopped = this.terminate();
       return true;
     }
@@ -277,6 +271,7 @@ describe("audit writer shared worker", () => {
     "worker death before batch commit",
     "worker death after batch commit",
   ] as const)("flushes the %s audit FIFO without host SQLite", async (mode) => {
+    const health = observeAuditHealth();
     const database = databaseFixture();
     if (mode === "existing shared actor") {
       await listAuditEvents({ database, limit: 1 });
@@ -291,6 +286,7 @@ describe("audit writer shared worker", () => {
     let restoreLostReply: (() => Promise<void>) | undefined;
     try {
       await writer.ready;
+      await health.waitFor((event) => event.pendingRows === 0);
       if (mode === "worker death before batch commit") {
         pruneFault.enable(1);
       } else if (mode === "worker death after batch commit") {
@@ -338,6 +334,24 @@ describe("audit writer shared worker", () => {
       counters.expectIdle();
     }
 
+    const before = health.events[0]!;
+    try {
+      const after = await health.waitFor(
+        (event) =>
+          event.rows.acknowledged - before.rows.acknowledged === 7 && event.pendingRows === 0,
+      );
+      expect(after.rows.accepted - before.rows.accepted).toBe(7);
+      expect(after.rows.unconfirmed - before.rows.unconfirmed).toBe(0);
+      expect(after.rows.failed - before.rows.failed).toBe(0);
+      expect(after.unknownOutcomes - before.unknownOutcomes).toBe(
+        mode.startsWith("worker death") ? 1 : 0,
+      );
+      expect(after.retrySchedules - before.retrySchedules).toBe(
+        mode.startsWith("worker death") ? 1 : 0,
+      );
+    } finally {
+      health.stop();
+    }
     const owner = openOpenClawStateDatabase(database).db;
     expect(
       rowCounts(owner, [
@@ -370,9 +384,9 @@ describe("audit writer shared worker", () => {
   });
 
   it("drops a repeatedly crashing batch and persists work queued after its first failure", async () => {
+    const health = observeAuditHealth();
     const newerQueued = createDeferred();
     const { writer, errors, database } = writerFixture(undefined, (count) => {
-      // Every attempt to insert an audit event kills the real worker again.
       pruneFault.enable(2);
       if (count === 1) {
         recorder.recordMessage(messageEvent("message.outbound.queued"));
@@ -382,6 +396,7 @@ describe("audit writer shared worker", () => {
     const recorder = messageRecorder(writer);
     try {
       await writer.ready;
+      const before = await health.waitFor((event) => event.pendingRows === 0);
       pruneFault.enable(2);
       expect(writer.record({ ...input(), sourceId: "poison" })).toBe(true);
       await newerQueued.promise;
@@ -390,7 +405,17 @@ describe("audit writer shared worker", () => {
       const owner = openOpenClawStateDatabase(database).db;
       expect(rowCounts(owner, ["audit_events", "outbound_message_progress"])).toEqual([0, 1]);
       expect(errors).toHaveBeenCalledTimes(3);
+      const after = await health.waitFor(
+        (event) =>
+          event.rows.unconfirmed - before.rows.unconfirmed === 1 && event.pendingRows === 0,
+      );
+      expect(after.rows.accepted - before.rows.accepted).toBe(2);
+      expect(after.rows.acknowledged - before.rows.acknowledged).toBe(1);
+      expect(after.rows.failed - before.rows.failed).toBe(0);
+      expect(after.unknownOutcomes - before.unknownOutcomes).toBe(3);
+      expect(after.retrySchedules - before.retrySchedules).toBe(2);
     } finally {
+      health.stop();
       await recorder.stop();
     }
   });
@@ -433,5 +458,91 @@ describe("audit writer shared worker", () => {
         "outbound_message_progress",
       ]),
     ).toEqual([0, 1, 0, 0]);
+  });
+
+  it("prunes execution decision facts once per batch and preserves unrelated writes if deferred prune fails", () => {
+    const database = databaseFixture();
+    const opened = openOpenClawStateDatabase(database);
+    const receipt = decisionReceipt();
+    prepareExecutionIdentityContextAtAdmission(admissionFacts(receipt.runId), {
+      ...database,
+      database: opened,
+      contextId: receipt.contextId,
+      executionId: receipt.executionId,
+    });
+    const expiredAt = Date.now() - 31 * 24 * 60 * 60 * 1_000;
+    const freshAt = Date.now();
+    const requests: AuditWriterRequest[] = [
+      ...[0, 1, 2].map((index): AuditWriterRequest => ({
+        type: "record-execution-decision",
+        receipt: {
+          ...receipt,
+          receiptId: `batch-expired-${index}`,
+          occurredAt: expiredAt + index,
+        },
+      })),
+      {
+        type: "record-execution-decision",
+        receipt: {
+          ...receipt,
+          receiptId: "batch-fresh-retained",
+          occurredAt: freshAt,
+        },
+      },
+    ];
+    const context = {
+      open: () => opened,
+      stateOptions: () => ({ path: opened.path, env: database.env }),
+    };
+    const nativePrepare = opened.db.prepare.bind(opened.db);
+    let deleteExecutions = 0;
+    let failDeletes = false;
+    const spy = vi.spyOn(opened.db, "prepare").mockImplementation((sql: string) => {
+      const statement = nativePrepare(sql);
+      if (/\bdelete\s+from\s+["`]?execution_decision_facts["`]?/i.test(sql)) {
+        const origRun = statement.run.bind(statement);
+        statement.run = new Proxy(origRun, {
+          apply(target, thisArg, args: unknown[]) {
+            deleteExecutions += 1;
+            if (failDeletes) {
+              throw new Error("synthetic decision prune failure");
+            }
+            return Reflect.apply(target, thisArg, args);
+          },
+        });
+      }
+      return statement;
+    });
+    try {
+      expect(auditOperations["audit.writer.process"](requests, context)).toEqual(
+        requests.map(() => ({ status: "settled" })),
+      );
+      expect(deleteExecutions).toBe(1);
+      expect(opened.db.prepare("SELECT receipt_id FROM execution_decision_facts").all()).toEqual([
+        { receipt_id: "batch-fresh-retained" },
+      ]);
+
+      failDeletes = true;
+      const mixed: AuditWriterRequest[] = [
+        { type: "record-event", eventId: "mixed-surviving-event", input: input() },
+        {
+          type: "record-execution-decision",
+          receipt: {
+            ...receipt,
+            receiptId: "batch-expired-failing-prune",
+            occurredAt: expiredAt + 10,
+          },
+        },
+      ];
+      expect(auditOperations["audit.writer.process"](mixed, context)).toEqual([
+        { status: "settled" },
+        { status: "settled", error: "audit execution decision rejected" },
+      ]);
+      expect(opened.db.prepare("SELECT event_id FROM audit_events").all()).toEqual([
+        { event_id: "mixed-surviving-event" },
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

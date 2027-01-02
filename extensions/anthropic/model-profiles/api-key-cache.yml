@@ -1,0 +1,18 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: anthropic-api-key-cache
+extends: openclaw/base
+appliesTo:
+  providers: [anthropic]
+  runtimes: [embedded]
+  tasks: [chat]
+  classes: ["openclaw:anthropic-api-key-config"]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          cache:
+            retention: short

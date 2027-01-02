@@ -1,4 +1,3 @@
-/** Reads static provider availability ownership without loading provider runtime. */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {

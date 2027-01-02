@@ -44,6 +44,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
     tempDbPath: string;
     originalDatabase: MemoryIndexDatabase;
     originalRevision: number;
+    preserveSessions: boolean;
     originalRetryState: MemoryReindexRetryState;
     providerKey: string | null;
     publishedIdentity: string | null;
@@ -104,15 +105,15 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
 
   protected async runInPlaceReindex(
     progress?: MemorySyncProgressState,
+    preserveSessions = this.reindexState?.preserveSessions ?? false,
     postgresStage?: MemoryIndexDatabase,
   ): Promise<void> {
+    this.cliSignal?.throwIfAborted();
     if (this.publishedDatabase.admission?.engine === "postgres" && !postgresStage) {
       return withPostgresMemoryReindex(this.publishedDatabase, (stage) =>
-        this.runInPlaceReindex(progress, stage),
+        this.runInPlaceReindex(progress, preserveSessions, stage),
       );
     }
-    // Build outside the shared agent DB, then publish only memory-owned tables
-    // in one short transaction so failed rebuilds leave the current index usable.
     const dbPath = resolveUserPath(this.settings.store.databasePath);
     const resuming = this.reindexState;
     const tempDbPath = resuming?.tempDbPath ?? `${dbPath}.memory-reindex-${randomUUID()}`;
@@ -127,6 +128,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
       if (!postgresStage && !resuming) {
         await cleanupAgedMemoryReindexTempFiles(dbPath);
       }
+      this.cliSignal?.throwIfAborted();
       const originalRevision = resuming?.originalRevision ?? this.database.facts.revision;
       const shadow =
         resuming?.shadow ??
@@ -137,6 +139,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
         tempDbPath,
         originalDatabase,
         originalRevision,
+        preserveSessions,
         originalRetryState,
         providerKey: this.syncProviderGeneration?.providerKey ?? this.providerKey,
         publishedIdentity: originalDatabase.facts.serialized,
@@ -156,9 +159,8 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
         shadow.vector.extensionPath = this.vector.extensionPath;
         shadow.fts.enabled = this.fts.enabled;
       }
-      // Only the awaited rebuild inherits the shadow. Concurrent searches and
-      // status keep the published handle and its vector/FTS/metadata state.
       const rebuilt = await this.withReindexDatabase(shadow, async () => {
+        this.cliSignal?.throwIfAborted();
         if (!resuming) {
           await shadow.admitSchema({
             cacheEnabled: this.cache.enabled,
@@ -174,8 +176,6 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
             shouldSyncMemory:
               shouldRetryMemoryOnFailure && (!state.progress.memoryComplete || this.dirty),
             shouldSyncSessions: shouldRetrySessionsOnFailure,
-            // The private index is initially empty. On resume its own rows
-            // preserve completed memory work, including a partial batch.
             needsFullReindex: false,
             needsFullSessionReindex: true,
             progress,
@@ -193,7 +193,10 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
         const syncProvider = this.syncProviderGeneration
           ? this.syncProviderGeneration.provider
           : this.provider;
-        // Empty rebuilds have no missing vectors, even before the extension is needed.
+        const savedDims = preserveSessions ? originalDatabase.facts.meta?.vectorDims : undefined;
+        if (savedDims && !shadow.facts.hasIndexedChunks) {
+          await this.ensureVectorReady(savedDims);
+        }
         const vectorIndexComplete =
           syncProvider === null || !shadow.facts.hasIndexedChunks || this.vector.available === true;
         const nextMeta: MemoryIndexMeta = {
@@ -202,7 +205,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
           providerKey: this.syncProviderGeneration
             ? this.syncProviderGeneration.providerKey
             : this.providerKey!,
-          sources: resolveConfiguredSourcesForMeta(this.sources),
+          sources: resolveConfiguredSourcesForMeta(this.settings.sources),
           scopeHash: this.resolveConfiguredMemoryScopeHash(),
           chunkTokens: this.settings.chunking.tokens,
           chunkOverlap: this.settings.chunking.overlap,
@@ -213,18 +216,19 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
           ftsTokenizer: this.settings.store.fts.tokenizer,
           provenanceVersion: MEMORY_INDEX_PROVENANCE_VERSION,
         };
-        // Canonical chunk vectors also need an identity-bound size when the
-        // optional search projection is disabled or unavailable.
         const embeddingDimensions =
           this.syncProviderGeneration?.kind === "semantic"
             ? this.syncProviderGeneration.embeddingDimensions
             : undefined;
-        if (embeddingDimensions) {
+        if (savedDims) {
+          nextMeta.vectorDims = savedDims;
+        } else if (embeddingDimensions) {
           nextMeta.vectorDims = embeddingDimensions;
         } else if (this.vector.available && this.vector.dims) {
           nextMeta.vectorDims = this.vector.dims;
         }
 
+        this.cliSignal?.throwIfAborted();
         await this.database.writeMetadata(nextMeta);
         return {
           nextMeta,
@@ -234,11 +238,12 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
       if (!rebuilt) {
         return;
       }
-      // Publication attaches the finished file only after its writer closes.
       await shadow.closeShadow();
 
+      const publication = { kind: "write", signal: this.cliSignal } as const;
       await withMemoryWorkspaceLock(this.workspaceDir, async () => {
-        await withMemoryIndexGeneration(dbPath, "write", async () => {
+        await withMemoryIndexGeneration(dbPath, publication, async () => {
+          this.cliSignal?.throwIfAborted();
           const assertCurrent = () => {
             weightsChanged?.throwIfAborted();
             if (
@@ -259,7 +264,9 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
               postgresStage,
               originalRevision,
               rebuilt.vectorIndexComplete,
+              preserveSessions,
               assertCurrent,
+              this.cliSignal,
             );
             return;
           }
@@ -271,9 +278,11 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
               expectedRevision: originalRevision,
               sourceSchema: shadow.searchSchema,
               vectorIndexComplete: rebuilt.vectorIndexComplete,
+              preserveSessions,
               extensionPath: shadow.vector.extensionPath,
             },
             assertCurrent,
+            this.cliSignal ? { signal: this.cliSignal } : undefined,
           );
         });
       });
@@ -282,12 +291,8 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
       this.fts.available = shadow.fts.available;
       this.fts.loadError = shadow.fts.loadError;
       this.vector.dims = rebuilt.nextMeta.vectorDims;
-      // The replacement index rewrote every chunk, so any cached vector it now serves is a
-      // duplicate: first the rows this rebuild wrote, then the rows written before it began.
       await this.retirePublishedEmbeddingCacheRows({ writtenSince: state.startedAt });
       await this.retirePublishedEmbeddingCacheRows({ writtenBefore: state.startedAt });
-      // Rebuild writes must not evict unread hits. After publication the ordinary
-      // policy can prefer vectors no longer referenced by the replacement index.
       await this.pruneEmbeddingCacheIfNeeded(true);
       state.progress.cachePrunePending = false;
       this.clearFullReindexRetryBackoff();
@@ -298,7 +303,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
         memory: shouldRetryMemoryOnFailure,
         sessions: shouldRetrySessionsOnFailure,
       });
-      if (!(err instanceof MemoryBackgroundRebuildInterruptedError)) {
+      if (!this.cliSignal?.aborted && !(err instanceof MemoryBackgroundRebuildInterruptedError)) {
         this.recordFullReindexFailure(withEmbeddings);
       }
       throw err;

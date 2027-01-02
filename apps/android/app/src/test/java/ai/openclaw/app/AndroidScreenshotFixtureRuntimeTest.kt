@@ -538,7 +538,7 @@ class AndroidScreenshotFixtureRuntimeTest {
     listOf(
       response(request, "sessions.branches.list", branchParams()),
       response(request, "chat.history", branchParams()),
-      response(request, "sessions.list", """{"includeGlobal":true,"includeUnknown":false,"agentId":"main","limit":20}"""),
+      response(request, "sessions.list", """{"includeGlobal":true,"includeUnknown":false,"includeLastMessage":true,"agentId":"main","limit":20}"""),
     )
 
   private fun question(request: (String, String?) -> String): QuestionRecord = Json.decodeFromString<QuestionListResult>(request("question.list", "{}")).questions.single()

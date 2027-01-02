@@ -38,19 +38,16 @@ export function resolveImageGenerationModelCapabilities(
   );
 }
 
-/** Dependency seam used by image-generation runtime tests and plugin host callers. */
 type ImageGenerationRuntimeDeps = {
   getProvider?: typeof getImageGenerationProvider;
   listProviders?: typeof listImageGenerationProviders;
   getProviderEnvVars?: typeof getProviderEnvVarsCore;
   log?: Pick<typeof log, "warn">;
-  /** The requester's admitted authority for tool and Gateway callers. */
   operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
 export type { GenerateImageParams, GenerateImageRuntimeResult } from "./runtime-types.js";
 
-/** Lists image-generation providers visible for the current config. */
 export function listRuntimeImageGenerationProviders(
   params?: { config?: OpenClawConfig },
   deps: ImageGenerationRuntimeDeps = {},
@@ -153,7 +150,6 @@ async function runImageGeneration(
             `${candidate.model} does not support size, aspectRatio, or resolution overrides.`,
           );
         }
-        // An empty resolution list means this model accepts no resolution, like supportsResolution: false.
         const supportsResolution =
           supportsGeometry !== false &&
           modeCapabilities.supportsResolution !== false &&
@@ -191,8 +187,6 @@ async function runImageGeneration(
           ignoredOverrides.push({ key: "background", value: background });
           background = undefined;
         }
-        // Providers receive only supported overrides. Ignored/normalized values
-        // are returned to callers so user-facing replies can explain adjustments.
         const primary = params.agentId
           ? resolveNativeModelPrimary(params.cfg, params.agentId)
           : undefined;
@@ -236,6 +230,23 @@ async function runImageGeneration(
             `Image generation provider returned an empty image buffer at index ${emptyImageIndex}.`,
           );
         }
+        const providerAspectRatio = result.metadata?.normalizedAspectRatio;
+        if (
+          sanitized.size &&
+          result.metadata?.requestedSize === sanitized.size &&
+          typeof providerAspectRatio === "string" &&
+          (result.metadata?.aspectRatioDerivedFromSize === true ||
+            providerAspectRatio === sanitized.aspectRatio)
+        ) {
+          if (!sanitized.aspectRatio) {
+            sanitized.normalization.aspectRatio = {
+              applied: providerAspectRatio,
+              derivedFrom: "size",
+            };
+          }
+          delete sanitized.normalization.size;
+          sanitized.size = undefined;
+        }
         const providerSize = result.metadata?.normalizedSize;
         if (
           sanitized.size &&
@@ -254,7 +265,6 @@ async function runImageGeneration(
         if (params.size && sentSize && /^\d+x\d+$/.test(sentSize)) {
           const { getImageMetadata } = await import("../media/media-services.js");
           for (const image of result.images) {
-            // Keep a completed image even when its dimensions cannot be inspected.
             const dimensions = await getImageMetadata(image.buffer).catch(() => null);
             if (dimensions && `${dimensions.width}x${dimensions.height}` !== sentSize) {
               ignoredOverrides.push({ key: "size", value: params.size });

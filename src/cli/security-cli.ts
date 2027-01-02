@@ -13,6 +13,7 @@ import { formatCliCommand } from "./command-format.js";
 import { resolveCommandSecretRefsViaGateway } from "./command-secret-gateway.js";
 import { getSecurityAuditCommandSecretTargetIds } from "./command-secret-targets.js";
 import { formatDocsHelp, formatHelpExamples } from "./help-format.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
 type SecurityAuditOptions = {
   json?: boolean;
@@ -49,6 +50,7 @@ export function registerSecurityCli(program: Command) {
           ["openclaw security audit --json", "Output machine-readable JSON."],
         ])}\n${formatDocsHelp("/cli/security")}`,
     );
+  applyParentDefaultHelpAction(security.helpCommand(true));
 
   security
     .command("audit")
@@ -78,7 +80,6 @@ export function registerSecurityCli(program: Command) {
       }
       const token = normalizeOptionalString(opts.token);
       const password = normalizeOptionalString(opts.password);
-      // Explicit runtime auth overrides must include the matching credential.
       if (authMode === "token" && !token) {
         throw new Error("Invalid --auth token: pass --token <token> for audit auth override.");
       }

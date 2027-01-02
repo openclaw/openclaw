@@ -1,4 +1,3 @@
-// Genuine fork-point T -> tested merge T+1 -> resident rollback -> genuine T.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -12,13 +11,17 @@ import {
 } from "./reader-fixture.mjs";
 import { killFixtureProcessGroup, startNodeFixture } from "./release-process.mjs";
 import { inspectFixtureStores } from "./schema-store-facts.mjs";
+import { writtenSchemas } from "./written-schemas.mjs";
 
 const barrierPath = fileURLToPath(new URL("./schema-downgrade-barrier.mjs", import.meta.url));
 const positiveVersion = (value) => Number.isSafeInteger(value) && value > 0;
+const withdrawsSchema = (prior, store) =>
+  store.role === "shared" &&
+  prior?.version === 43 &&
+  store.version === writtenSchemas({ state: prior.version, agent: 0 }).state;
 const errorText = (error) => String(error?.message ?? error).slice(-4096);
 const fileSha256 = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 
-// The controller and its receipt consumer classify the same observed store facts.
 /**
  * @param {{
  *   before: ReturnType<typeof inspectFixtureStores>,
@@ -77,11 +80,10 @@ export function classifySchemaDowngrade({
       prior.role !== store.role ||
       prior.minReader !== store.minReader ||
       prior.hasMinReader !== store.hasMinReader;
-    // A newly created store has a null preimage; the resident owns its removal.
     if (prior && prior.role !== store.role) {
       fail(store.relativePath, "Candidate changed the store owner");
     }
-    if (prior && store.version < prior.version) {
+    if (prior && store.version < prior.version && !withdrawsSchema(prior, store)) {
       fail(store.relativePath, "Candidate regressed the committed schema");
     }
     if (advanced && store.version !== target) {
@@ -121,7 +123,8 @@ export function classifySchemaDowngrade({
         continue;
       }
       const restored = final.get(store.relativePath);
-      const expected = store.raised ? prior : current.get(store.relativePath);
+      const retained = current.get(store.relativePath);
+      const expected = store.raised || withdrawsSchema(prior, retained) ? prior : retained;
       if (
         !restored ||
         restored.role !== expected.role ||
@@ -141,8 +144,6 @@ export function classifySchemaDowngrade({
   if (smoke?.failureKind === "setup" || smoke?.gateway?.error) {
     fail(null, smoke.failure?.message ?? smoke.gateway?.error ?? "T reader setup failed");
   } else if (smoke && smoke.status !== "passed") {
-    // The real resident has already rolled back. No T refusal can excuse a
-    // store that should have been restored or an incompatible additive step.
     compatibilityFailures.push({
       message: smoke.failure?.message ?? "T reader smoke did not pass",
     });
@@ -186,7 +187,6 @@ async function waitForBarrier(resident, sentinel, port, readTrial, deadline) {
       assert(Number.isSafeInteger(mark.pid) && mark.pid > 0, "Invalid candidate barrier PID");
       return mark;
     } catch (error) {
-      // The small sentinel can be observed between creation and write completion.
       if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) {
         throw error;
       }
@@ -282,7 +282,6 @@ export async function runSchemaDowngrade({
       build: fixture.build,
       schemaVersions: fixture.schemaVersions,
     };
-    // These are inspection copies, never recovery preimages.
     receipt.before = inspectFixtureStores(
       fixture.stateDir,
       path.join(artifacts, "schema-downgrade-baseline"),
@@ -342,8 +341,8 @@ export async function runSchemaDowngrade({
       candidateBuild.version,
       "Candidate manifest/build version mismatch",
     );
-    const schemaVersions = manifest.openclaw?.schemaVersions;
-    assert(schemaVersions, "Candidate package is missing schema targets");
+    assert(manifest.openclaw?.schemaVersions, "Candidate package is missing schema targets");
+    const schemaVersions = writtenSchemas(manifest.openclaw.schemaVersions);
     receipt.schemaVersions = schemaVersions;
     const restoreManifestPath = path.join(
       path.dirname(path.resolve(prefix, prepared.target)),
@@ -376,7 +375,6 @@ export async function runSchemaDowngrade({
     const deadline = Date.now() + 300_000;
     while (Date.now() < deadline) {
       fs.rmSync(sentinel, { force: true });
-      // Invoke the actual resident, not T's shim: RPC clients deliberately pin forwarding.
       resident = startNodeFixture(args, residentEnv);
       const mark = await waitForBarrier(resident, sentinel, fixture.port, readTrial, deadline);
       if (!mark) {
@@ -386,8 +384,6 @@ export async function runSchemaDowngrade({
       const attempt = { barrier: mark, trial: readTrial(), exit: null, outputTail: "" };
       receipt.attempts.push(attempt);
       assert.equal(attempt.trial.phase, "trial", "Candidate reached listen outside its real trial");
-      // Resident restart mid-trial: stop the supervisor first so it cannot race the
-      // quiescent store observation by restarting a separately detached candidate.
       killFixtureProcessGroup(resident.child.pid, "SIGKILL");
       await resident.exited;
       killFixtureProcessGroup(candidatePid, "SIGKILL");
@@ -417,8 +413,6 @@ export async function runSchemaDowngrade({
         0,
         "Candidate committed schema/target verification failed",
       );
-      // Leave attempts, timestamps, slot and trial untouched. The real resident's
-      // next start decides whether to retry or roll back.
     }
     assert(
       resident && receipt.attempts.length > 0,

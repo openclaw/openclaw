@@ -1,5 +1,5 @@
 #!/bin/bash
-# Shared by app and distribution packaging so both sign with one selected identity.
+
 ELEVATION_IDENTITY="Developer ID Application: OpenClaw Foundation (FWJYW4S8P8)"
 
 select_identity() {
@@ -14,7 +14,7 @@ select_identity() {
     fi
   done
 
-  # Fallback to the first valid signing identity.
+
   available="$(security find-identity -p codesigning -v 2>/dev/null \
     | sed -n 's/.*\"\\(.*\\)\"/\\1/p')"
 

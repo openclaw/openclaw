@@ -17,7 +17,6 @@ export type NodePermissionRequest = NodePermissionDetails & {
   command: string;
 };
 
-/** Read native error details without loading the protocol schema registry in the UI. */
 export function readNodePermissionDetails(value: unknown): NodePermissionDetails | undefined {
   const record = asProtocolRecord(value);
   const state = NODE_PERMISSION_STATES.find((candidate) => candidate === record?.state);

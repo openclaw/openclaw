@@ -249,8 +249,6 @@ it.each(Object.entries(fixtures))(
         [header],
       );
       const insert = createTranscriptEventInserter(database.db, "parent");
-      // Native payload owner permits duplicate/opaque legacy rows without turning
-      // this fixture into an identity-deduplication test.
       events
         .slice(1)
         .forEach((event, index) =>

@@ -19,7 +19,6 @@ describe("Web Push notification preferences", () => {
       scheduledTaskFailed: false,
       accountSecurity: true,
     });
-    // Preferences saved before the category existed still receive security alerts.
     expect(
       normalizeWebPushNotificationPreferences({ categories: { approvalRequested: false } })
         .categories.accountSecurity,

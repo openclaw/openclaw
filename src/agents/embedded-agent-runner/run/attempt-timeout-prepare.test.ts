@@ -1,4 +1,3 @@
-// Coverage for attempt timeout ownership and cleanup.
 import { getEventListeners } from "node:events";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -118,9 +117,6 @@ describe("prepareEmbeddedAttemptTimeout", () => {
 
     expect(harness.markTimedOutByRunBudget).toHaveBeenCalledOnce();
     expect(harness.abortRun).toHaveBeenCalledWith(true);
-    // The run-budget marker must be recorded before the abort so settlement
-    // can re-confirm terminal ownership before committing partial output; the
-    // timeout callback itself never commits buffered text.
     expect(harness.markTimedOutByRunBudget.mock.invocationCallOrder[0]).toBeLessThan(
       harness.abortRun.mock.invocationCallOrder[0] ?? -1,
     );
@@ -154,10 +150,6 @@ describe("prepareEmbeddedAttemptTimeout", () => {
 
   it.each([0, 10_000_000])("pauses approvals across %i ms clock step", async (clockStep) => {
     const harness = createTimeoutHarness();
-    const observed: Array<number | undefined> = [];
-    const unsubscribe = harness.timeout.onRunAbortDeadlineChanged(() => {
-      observed.push(harness.timeout.getRunAbortDeadlineAtMs());
-    });
 
     await vi.advanceTimersByTimeAsync(30);
     vi.setSystemTime(Date.now() + clockStep);
@@ -178,15 +170,12 @@ describe("prepareEmbeddedAttemptTimeout", () => {
     emitApproval("approval-resolved", "second");
     expect(harness.timeout.getRunAbortDeadlineAtMs()).toBe(700 + clockStep);
     expectDeadlines(harness, 100, null, 700 + clockStep);
-    expect(observed).toEqual([undefined, 700 + clockStep]);
-    unsubscribe();
     await vi.advanceTimersByTimeAsync(69);
     expect(harness.abortRun).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
 
     expect(harness.markTimedOutByRunBudget).toHaveBeenCalledOnce();
     expect(harness.abortRun).toHaveBeenCalledWith(true);
-    expect(observed).toEqual([undefined, 700 + clockStep]);
   });
 
   it("pauses only the unused compaction grace budget during inline approval", async () => {

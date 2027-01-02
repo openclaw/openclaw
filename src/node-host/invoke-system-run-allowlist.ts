@@ -24,6 +24,7 @@ import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "../infra/shell-inline-command.js";
+import { isLiteralWindowsDispatch } from "../infra/windows-shell-command.js";
 import type { RunResult } from "./invoke-types.js";
 
 type SystemRunAllowlistAnalysis = ExecAllowlistAnalysis & {
@@ -59,6 +60,8 @@ export async function evaluateSystemRunAllowlist(params: {
     evaluation = await evaluateShellAllowlistWithAuthorization({
       ...context,
       command: params.shellCommand,
+      shellArgv: resolveShellWrapperTransportArgv(params.argv) ?? params.argv,
+      transportArgv: params.argv,
       env: params.env,
       platform: process.platform,
     });
@@ -69,7 +72,13 @@ export async function evaluateSystemRunAllowlist(params: {
       env: params.env,
     });
     evaluation = {
-      ...(await evaluateExecAllowlist({ ...context, analysis })),
+      ...(await evaluateExecAllowlist({
+        ...context,
+        directNode: true,
+        env: params.env,
+        analysis,
+        enforcePlannedArgv: params.security === "allowlist",
+      })),
       analysisOk: analysis.ok,
       segments: analysis.segments,
     };
@@ -82,7 +91,6 @@ export async function evaluateSystemRunAllowlist(params: {
   };
 }
 
-/** Resolve the single planned argv that can replace the caller argv after allowlist approval. */
 export function resolvePlannedAllowlistArgv(params: {
   security: ExecSecurity;
   shellCommand: string | null;
@@ -92,6 +100,7 @@ export function resolvePlannedAllowlistArgv(params: {
     allowlistSatisfied: boolean;
   };
   segments: ExecCommandSegment[];
+  segmentSatisfiedBy: ExecSegmentSatisfiedBy[];
 }): string[] | undefined | null {
   if (
     params.security !== "allowlist" ||
@@ -103,10 +112,11 @@ export function resolvePlannedAllowlistArgv(params: {
   ) {
     return undefined;
   }
-  const plannedAllowlistArgv = resolvePlannedSegmentArgv(
-    expectDefined(params.segments[0], "segments entry at 0"),
-  );
-  return plannedAllowlistArgv && plannedAllowlistArgv.length > 0 ? plannedAllowlistArgv : null;
+  const segment = expectDefined(params.segments[0], "segments entry at 0");
+  const plannedAllowlistArgv = resolvePlannedSegmentArgv(segment, {
+    safeBin: params.segmentSatisfiedBy[0] === "safeBins",
+  });
+  return plannedAllowlistArgv?.length ? plannedAllowlistArgv : null;
 }
 
 export async function resolveSystemRunExecArgv(params: {
@@ -125,6 +135,17 @@ export async function resolveSystemRunExecArgv(params: {
   authorizationPlan: ExecAuthorizationPlan | undefined;
 }): Promise<string[] | null> {
   const execArgv = params.plannedAllowlistArgv ?? params.argv;
+  const segment = params.segments[0];
+  if (
+    params.isWindows &&
+    (params.security === "allowlist" || params.policy.approvedByAsk) &&
+    params.shellCommand &&
+    segment &&
+    params.segments.length === 1 &&
+    isLiteralWindowsDispatch(params.shellCommand, segment, params.argv)
+  ) {
+    return resolvePlannedSegmentArgv(segment);
+  }
   if (
     params.security !== "allowlist" ||
     params.policy.approvedByAsk ||
@@ -142,8 +163,6 @@ export async function resolveSystemRunExecArgv(params: {
     return null;
   }
   if (params.isWindows) {
-    // Exact-path matches stay bound to the resolved executable, while the bare
-    // wildcard contract can still authorize unresolved Windows commands.
     return params.segments.length === 1
       ? resolvePlannedSegmentArgv(expectDefined(params.segments[0], "segments entry at 0"))
       : execArgv;
@@ -210,14 +229,12 @@ function replacePosixShellInlineCommand(params: {
   if (!token.endsWith(params.oldCommand)) {
     return null;
   }
-  // Combined shell flags can leave the inline command in a suffix of the same argv token.
   const rewritten = [...params.argv];
   rewritten[absoluteValueIndex] =
     token.slice(0, token.length - params.oldCommand.length) + params.nextCommand;
   return rewritten;
 }
 
-/** Mark truncated output in stderr when possible, otherwise stdout. */
 export function applyOutputTruncation(result: RunResult): void {
   if (!result.truncated) {
     return;

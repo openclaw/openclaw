@@ -17,7 +17,6 @@ export type LinkReaderTarget = { href: string; reader: ControlUiLinkReaderDescri
 export const EMPTY_LINK_READERS: readonly ControlUiLinkReaderDescriptor[] = [];
 const patterns = new WeakMap<ControlUiLinkReaderDescriptor, RegExp | null>();
 
-/** Installed plugins declare exact HTTPS hosts and bounded, anchored pathname patterns. */
 export function resolveLinkReaderTarget(
   value: string,
   readers: readonly ControlUiLinkReaderDescriptor[],
@@ -50,7 +49,6 @@ export function resolveLinkReaderTarget(
 }
 
 export function linkReaderTargetKey(target: LinkReaderTarget): string {
-  // The resolver already canonicalized href; only the fragment is non-identity.
   return target.reader.pluginId + ":" + target.reader.id + ":" + target.href.split("#", 1)[0];
 }
 
@@ -65,9 +63,6 @@ export type HoverPreviewOwner = {
 
 export function isPreviewAnchor(anchor: HTMLAnchorElement): boolean {
   const url = URL.parse(anchor.href);
-  // Repositories and public information pages use anonymous social metadata.
-  // Account/auth URLs stay unfetched.
-  // Hover, focus, and prefetch share this gate.
   if (
     url &&
     isGitHubHost(url.hostname) &&
@@ -77,7 +72,6 @@ export function isPreviewAnchor(anchor: HTMLAnchorElement): boolean {
   ) {
     return false;
   }
-  // Preview opt-out is independent of click routing (unlike link-reader-external).
   if (
     anchor.matches(
       '[download], [data-file-path], [data-session-href], .markdown-session-link, [data-link-reader-external], [data-link-reader-preview="off"]',
@@ -110,7 +104,6 @@ export function canPreviewPages(owner: HoverPreviewOwner): boolean {
   );
 }
 
-/** Plugin claims include detail-only readers; public metadata never overrides them. */
 export function resolveHoverPreviewTarget(
   anchor: HTMLAnchorElement,
   owner: HoverPreviewOwner,

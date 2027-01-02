@@ -316,6 +316,32 @@ describe("file-transfer node invoke policy", () => {
     expect(invokeNode).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [
+      "drops padding segments",
+      `/home/u/${"./".repeat(130)}notes//report.txt${"/.".repeat(40)}`,
+      "/home/u/notes/report.txt/",
+    ],
+    ["keeps a POSIX backslash", "/tmp/notes\\.", "/tmp/notes\\."],
+  ])("prompt title %s", async (_case, requested, shown) => {
+    const approvals = {
+      request: vi.fn(async () => ({ id: "approval-1", decision: "deny" })),
+    } as unknown as NonNullable<OpenClawPluginNodeInvokePolicyContext["approvals"]>;
+    const { ctx } = createCtx({
+      params: { path: requested },
+      pluginConfig: nodeConfig({ ask: "on-miss", allowReadPaths: ["/allowed/**"] }),
+      approvals,
+    });
+
+    await policy.handle(ctx);
+    expect(approvals.request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: `Read file: ${shown}`,
+        description: expect.stringContaining(`\nPath: ${requested}\n`),
+      }),
+    );
+  });
+
   it("marks node transport failures as unavailable", async () => {
     const { ctx, invokeNode } = createCtx({ params: { path: "/tmp/file.txt" } });
     invokeNode.mockResolvedValueOnce({
@@ -452,7 +478,6 @@ describe("file-transfer dir.fetch archive policy", () => {
       { ask: "always", denyPaths: [deniedPath] },
       { approvals },
     );
-    // The untrusted final response has no directory headers; preflight remains enabled.
     mockDirFetchArchive(invokeNode, root, { "private/nested/value.txt": "value" });
     vi.mocked(appendFileTransferAudit).mockClear();
 
@@ -746,7 +771,6 @@ describe.runIf(process.platform !== "win32")("file-transfer real dir.fetch polic
     const { tmpRoot, source } = await sourceFixture(filename, "literal LF payload");
     const { ctx, invokeNode } = createRealDirFetchContext({
       approved: source,
-      // A deny for the display alias must not deny the actual LF filename.
       denyPaths: [path.join(source, deniedName)],
     });
     const result = await policy.handle(ctx);

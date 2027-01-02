@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import {
   createBundledModelIdentityFactsResolver,
   createVendorModelFactsResolver,
+  createVendorModelRowResolver,
 } from "./bundled-model-identity-facts.js";
 
 const resolve = createVendorModelFactsResolver();
@@ -61,4 +62,22 @@ it("inherits nothing on the vendor's own route or an unknown model", () => {
   expect(resolve({ provider: "kilocode", id: "unknown-model", api: "openai-completions" })).toBe(
     undefined,
   );
+});
+
+it("finds the vendor row for a hosted model by canonical key, never on the vendor's own route", () => {
+  const resolveRow = createVendorModelRowResolver();
+  const row = resolveRow({ provider: "microsoft-foundry", modelId: "gpt-6.2-sol" });
+  expect(row).toMatchObject({
+    provider: "openai",
+    id: "gpt-6.2-sol",
+    reasoning: true,
+    input: ["text", "image"],
+    contextWindow: 1_050_000,
+    maxTokens: 128_000,
+    compat: { supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"] },
+    thinkingLevelMap: { xhigh: "xhigh", max: "max" },
+  });
+  expect(resolveRow({ provider: "vercel-ai-gateway", modelId: "openai/gpt-6.2-sol" })).toEqual(row);
+  expect(resolveRow({ provider: "openai", modelId: "gpt-6.2-sol" })).toBeUndefined();
+  expect(resolveRow({ provider: "microsoft-foundry", modelId: "my-deployment" })).toBeUndefined();
 });

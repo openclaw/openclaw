@@ -228,7 +228,6 @@ export default {
       expect(output).toMatch(/2 passed/u);
       const outcome = readJson(outcomeFile);
       expect(outcome, output).toEqual({
-        // Vitest's reason reflects test assertions; unhandled teardown errors set the CLI exit.
         reason: "passed",
         errors: mode === "normal" || mode === "write-failure" ? [] : [teardownTimeoutError],
       });

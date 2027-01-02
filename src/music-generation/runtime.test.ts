@@ -41,6 +41,30 @@ beforeEach(() => {
   listProviders.mockClear();
 });
 
+it.each([undefined, "wav"] as const)(
+  "reapplies %s format for the fallback model",
+  async (format) => {
+    const provider = createProvider("music", {
+      generate: {
+        supportsFormat: true,
+        supportedFormatsByModel: { first: ["mp3"], second: ["wav"] },
+      },
+    });
+    providers = [provider];
+    provider.generateMusic.mockRejectedValueOnce(new Error("primary unavailable"));
+    const result = await runGenerateMusic(
+      { autoProviderFallback: false, format },
+      { primary: "music/first", fallbacks: ["music/second"] },
+    );
+    expect(result.model).toBe("second");
+    expect(provider.generateMusic.mock.calls.map(([req]) => [req.model, req.format])).toEqual([
+      ["first", undefined],
+      ["second", format],
+    ]);
+    expect(result.ignoredOverrides).toEqual([]);
+  },
+);
+
 it("inherits the configured timeout", async () => {
   await runGenerateMusic({}, { primary: "music/track-v1", timeoutMs: 300_000 });
   expectRequest({ timeoutMs: 300_000 });
@@ -140,6 +164,103 @@ it.each([
     expect((await result).normalization).toBeUndefined();
     expectRequest({ durationSeconds: testCase.durationSeconds });
   }
+});
+
+it.each(["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"])(
+  "ignores inherited lyrics and instrumental overrides for %s",
+  async (model) => {
+    providers[0]!.capabilities = {
+      generate: {
+        supportsLyrics: false,
+        supportsInstrumental: false,
+        supportsLyricsByModel: { own: true },
+        supportsInstrumentalByModel: { own: true },
+      },
+    };
+    const result = await runGenerateMusic(
+      { lyrics: "rise up", instrumental: true, autoProviderFallback: false },
+      { primary: `music/${model}` },
+    );
+    expectRequest({ lyrics: undefined, instrumental: undefined });
+    expect(result.ignoredOverrides).toEqual([
+      { key: "lyrics", value: "rise up" },
+      { key: "instrumental", value: true },
+    ]);
+  },
+);
+
+it.each(["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"])(
+  "ignores inherited duration constraints for %s",
+  async (model) => {
+    providers[0]!.capabilities = {
+      generate: {
+        supportsDuration: true,
+        maxDurationSeconds: 30,
+        durationConstraintsByModel: { own: { minSeconds: 5, maxSeconds: 10 } },
+      },
+    };
+    const result = await runGenerateMusic(
+      { durationSeconds: 45, autoProviderFallback: false },
+      { primary: `music/${model}` },
+    );
+    expectRequest({ durationSeconds: 30 });
+    expect(result.normalization?.durationSeconds).toEqual({ requested: 45, applied: 30 });
+  },
+);
+
+it.each(["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"])(
+  "ignores inherited format overrides for %s",
+  async (model) => {
+    providers[0]!.capabilities = {
+      generate: {
+        supportsFormat: true,
+        supportedFormats: ["mp3"],
+        supportedFormatsByModel: { own: ["wav"] },
+      },
+    };
+    const result = await runGenerateMusic(
+      { format: "wav", autoProviderFallback: false },
+      { primary: `music/${model}` },
+    );
+    expectRequest({ format: undefined });
+    expect(result.ignoredOverrides).toEqual([{ key: "format", value: "wav" }]);
+  },
+);
+
+it.each(["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"])(
+  "ignores inherited edit reference limits for %s",
+  async (model) => {
+    const provider = createProvider("music", {
+      edit: { enabled: true, maxInputImages: 1, maxInputImagesByModel: { song: 0 } },
+    });
+    providers = [provider];
+    await expect(
+      runGenerateMusic(
+        {
+          inputImages: [
+            { url: "https://example.test/a.png" },
+            { url: "https://example.test/b.png" },
+          ],
+          autoProviderFallback: false,
+        },
+        { primary: `music/${model}` },
+      ),
+    ).rejects.toThrow(`music/${model} supports at most 1 reference image, 2 requested`);
+    expect(provider.generateMusic).not.toHaveBeenCalled();
+  },
+);
+
+it("skips a text-only music model when its sibling accepts the supplied cover", async () => {
+  const provider = createProvider("music", {
+    edit: { enabled: true, maxInputImages: 2, maxInputImagesByModel: { song: 0 } },
+  });
+  providers = [provider];
+  const result = await runGenerateMusic(
+    { inputImages: [{ url: "https://example.test/cover.png" }] },
+    { primary: "music/song", fallbacks: ["music/clip"] },
+  );
+  expect(provider.generateMusic).toHaveBeenCalledTimes(1);
+  expect(result.model).toBe("clip");
 });
 
 it("skips candidates with insufficient reference-image capacity", async () => {

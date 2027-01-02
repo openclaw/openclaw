@@ -29,8 +29,6 @@ import type { PluginServicesHandle } from "../plugins/services.test-support.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 
-// Real loader/publication fixture following server-plugin-reload.prepared-borrow.test.ts.
-// The declared fixture model is used for preparation only; this helper never calls inference.
 export function setupReloadModelConfig(
   workspace: string,
 ): Pick<OpenClawConfig, "agents" | "models"> {
@@ -192,9 +190,6 @@ export async function createSetupReloadPluginFixture(
           ),
         ),
       );
-      // Catalog construction temporarily retains the whole generation independently
-      // of the turn. Join that owner before measuring selective tool retention.
-      // The fixture provider declares no discovery callback and makes no requests.
       await lease.snapshot.loadFullModelCatalog?.({ refresh: true, wait: true });
       return lease;
     },

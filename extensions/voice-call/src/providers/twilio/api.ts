@@ -25,10 +25,6 @@ export class TwilioApiError extends Error {
   }
 }
 
-/**
- * Twilio's message alone is often ambiguous ("Account not allowed to call ..." covers trial
- * accounts, geo permissions and missing business profiles); the code and docs link tell them apart.
- */
 function formatTwilioErrorReference(
   code: number | undefined,
   moreInfo: string | undefined,

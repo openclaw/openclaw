@@ -29,7 +29,6 @@ describe("Setup config application feedback", () => {
           reason: "The previous plugin configuration remains active.",
           appliesWhen: "After the retained plugin work finishes.",
         };
-        // The reload owner's receipt is the external boundary of this writer test.
         const unsubscribe = registerRuntimeConfigWriteListener((event) => {
           getRuntimeConfigWriteApplication(event)?.claim()?.settle(application);
         });

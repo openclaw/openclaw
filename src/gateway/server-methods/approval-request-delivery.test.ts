@@ -38,7 +38,6 @@ async function createDeliveryFixture(
   record.approvalReviewerDeviceIds = ["reviewer-device"];
   await manager.register(record, 60_000);
   const decision = createDeferredCore<ExecApprovalDecision | null>();
-  // Persistence/decision custody is a separate owner; delivery still uses its real work tracker.
   vi.spyOn(manager, "registerDecisionHandoff").mockImplementation((_id, run) => ({
     observation: decision.promise.then((verdict) => manager.trackActiveWork(() => run(verdict))),
     abandon: () => decision.resolve(null),
@@ -119,7 +118,11 @@ async function expectAccepted(fixture: DeliveryFixture) {
 
 function expectExpired({ expire, record, respond, timing }: DeliveryFixture) {
   expect(expire).toHaveBeenCalledExactlyOnceWith(record.id, "no-approval-route");
-  expect(respond).toHaveBeenCalledExactlyOnceWith(true, { ...timing, decision: null }, undefined);
+  expect(respond).toHaveBeenCalledExactlyOnceWith(
+    true,
+    { ...timing, decision: null, deliveryRoute: "none" },
+    undefined,
+  );
 }
 
 function expectErrors(fixture: DeliveryFixture, ...messages: string[]) {

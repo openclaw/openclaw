@@ -5,7 +5,11 @@ import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setDisplayName } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { captureGatewayAuthPolicy, isGatewayAuthGrantCurrent } from "../auth-policy.js";
+import {
+  captureGatewayAuthPolicy,
+  captureGatewayCredentialAuthPolicy,
+  isGatewayAuthGrantCurrent,
+} from "../auth-policy.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "../openclaw-id/tunnel-principal.js";
 import type { OperatorScope } from "../operator-scopes.js";
 import { createRemoteControlUiIngressTestContext } from "../remote-control-ui.test-support.js";
@@ -50,6 +54,9 @@ describe("committed browser origin policy", () => {
       browserOrigin: { origin: ingress.publicOrigin, remoteControlUiIngress: ingress },
     });
     expect(isGatewayAuthGrantCurrent(policy, config)).toBe(true);
+    expect(() => captureGatewayCredentialAuthPolicy(policy)).toThrow(
+      "Contextual ingress cannot issue a durable device credential",
+    );
     current = false;
     expect(isGatewayAuthGrantCurrent(policy, config)).toBe(false);
   });
@@ -243,7 +250,6 @@ describe("committed authentication policy", () => {
       const enforced: OpenClawConfig = {
         gateway: { auth: { mode: "none" }, roles: { default: "viewer", definitions: { viewer } } },
       };
-      // Connected under the default role, which capped an admin device's scopes.
       const client = {
         ...policyClient(enforced, { role: "operator", authMethod: "none" }),
         connect: gatewayConnect(["operator.sessions.read"]),
@@ -291,7 +297,6 @@ describe("committed authentication policy", () => {
       onTestFinished(onGatewayPolicyClientInvalidated(client, revoked));
       disconnectDisallowedGatewayPolicyClients([client], structuredClone(config));
       expect(client.socket.close).not.toHaveBeenCalled();
-      // Once the owner certificate is no longer current, the person's role applies again.
       ownerCurrent = false;
       disconnectDisallowedGatewayPolicyClients([client], structuredClone(config));
       expect(client.socket.close).toHaveBeenCalledExactlyOnceWith(4001, "gateway policy changed");

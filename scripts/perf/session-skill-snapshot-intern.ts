@@ -1,11 +1,3 @@
-/**
- * Isolated decoded-entry retention microbenchmark (not Gateway residency).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-skill-snapshot-intern.ts baseline
- * Repeat with candidate; alternate launch order. --bounded retains only 128 entries;
- * --allocations enables a separate inspector pass. Each arm decodes 10,000 entries
- * with four 40-skill inventories, retains them, and reports CPU, sampled allocation,
- * full-GC heap growth, and snapshot identity/content counts. No database or provider.
- */
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";
 import os from "node:os";
@@ -82,7 +74,6 @@ observer.disconnect();
 const profile = inspector && (await inspector.post("HeapProfiler.stopSampling")).profile;
 inspector?.disconnect();
 global.gc();
-// The sampling report itself remains live in allocation mode.
 const retainedBytes = allocations ? undefined : process.memoryUsage().heapUsed - heapBefore;
 const unique = new Set(entries.map((entry) => entry.skillsSnapshot));
 const hashes = new Set(
