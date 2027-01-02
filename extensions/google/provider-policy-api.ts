@@ -4,8 +4,9 @@ import type {
   ProviderModelRouteResolution,
   ProviderResolveModelRoutesContext,
 } from "openclaw/plugin-sdk/provider-model-types";
+import { GOOGLE_NATIVE_VIDEO_MIME } from "./native-video.js";
 import { GOOGLE_PLAN_MODEL_IDS } from "./plan-models.js";
-import { isGoogleGeminiTextModelId } from "./provider-models.js";
+import { isGoogleGeminiTextModelId, resolveGoogleModelApi } from "./provider-models.js";
 import { normalizeGoogleProviderConfig } from "./provider-policy.js";
 import {
   DEFAULT_GOOGLE_API_BASE_URL,
@@ -42,6 +43,32 @@ export function supportsNativeAudioInput(ctx: {
     return ctx.api === "google-vertex" && (!ctx.baseUrl || isGoogleVertexBaseUrl(ctx.baseUrl));
   }
   return false;
+}
+
+export function supportsNativeVideoInput(ctx: {
+  provider: string;
+  modelId: string;
+  api: string;
+  baseUrl?: string;
+  mimeType?: string;
+  forDescriptionSkip?: boolean;
+  catalogRoute?: { providerConfig?: ModelProviderConfig };
+}): boolean {
+  // GenerateContent may drop even the current clip when retained images fill the request.
+  // Preprocessing cannot see that history, so keep its description as a fallback.
+  if (
+    ctx.forDescriptionSkip &&
+    (ctx.catalogRoute
+      ? resolveGoogleModelApi({ ...ctx, providerConfig: ctx.catalogRoute.providerConfig })
+      : ctx.api) !== "google-interactions"
+  ) {
+    return false;
+  }
+  return (
+    ctx.provider === "google" &&
+    (ctx.mimeType === undefined || GOOGLE_NATIVE_VIDEO_MIME.has(ctx.mimeType)) &&
+    supportsNativeAudioInput(ctx)
+  );
 }
 
 export function resolveModelRoutes(

@@ -5,7 +5,12 @@ import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
 import * as publicSurfaceLoader from "../plugins/public-surface-loader.js";
-import { resolveMediaRuntimeTimeoutMs, resolveModelEntries, resolveTimeoutMs } from "./resolve.js";
+import {
+  resolveMediaRuntimeTimeoutMs,
+  resolveModelEntries,
+  resolveTimeoutMs,
+  usesDefaultVideoUnderstanding,
+} from "./resolve.js";
 import type { MediaUnderstandingCapability } from "./types.js";
 
 const providerRegistry = new Map<string, { capabilities: MediaUnderstandingCapability[] }>([
@@ -28,6 +33,21 @@ function resolve(
     modelOverride,
   });
 }
+
+describe("usesDefaultVideoUnderstanding", () => {
+  const entry = { provider: "google", model: "gemini-3.5-flash" };
+  it.each<[string, NonNullable<OpenClawConfig["tools"]>["media"], boolean]>([
+    ["nothing", undefined, true],
+    ["an empty value", { video: { prompt: undefined } }, true],
+    ["a video endpoint", { video: { baseUrl: "https://video.example.test" } }, false],
+    ["explicit enablement", { video: { enabled: true } }, false],
+    ["a shared audio model", { models: [{ ...entry, capabilities: ["audio"] }] }, true],
+    ["a shared video model", { models: [{ ...entry, capabilities: ["video"] }] }, false],
+    ["an untagged shared model", { models: [entry] }, false],
+  ])("reads %s", (_name, media, expected) => {
+    expect(usesDefaultVideoUnderstanding({ tools: { media } })).toBe(expected);
+  });
+});
 
 describe("media timeout resolution", () => {
   it("caps configured media timeout seconds to timer-safe values", () => {

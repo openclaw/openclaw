@@ -22,6 +22,7 @@ import type {
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { isMinimaxVlmModel, isMinimaxVlmProvider } from "../agents/minimax-vlm.js";
 import { configuredModelSupportsNativeVideo } from "../agents/model-input.js";
+import type { ModelRef } from "../agents/model-selection.js";
 import {
   buildModelAliasIndex,
   inferUniqueProviderFromConfiguredModels,
@@ -41,8 +42,10 @@ import type {
 import { logVerbose, shouldLogVerbose } from "../globals.js";
 import { logWarn } from "../logger.js";
 import { classifyMediaReferenceSource } from "../media/media-reference.js";
+import { resolveBundledProviderPolicySurface } from "../plugins/provider-public-artifacts.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { MediaAttachmentCache } from "./attachments.cache.js";
+import { resolveAttachmentKind } from "./attachments.normalize.js";
 import { createAttachmentDispositions, selectAttachments } from "./attachments.select.js";
 import {
   matchesImageEntryCapability,
@@ -68,6 +71,7 @@ import {
   resolveModelEntries,
   resolveScopeDecision,
   type ResolvedMediaModelEntry,
+  usesDefaultVideoUnderstanding,
 } from "./resolve.js";
 import { runAttachmentEntries } from "./runner.attachment.js";
 import type { MediaRequestOverrides } from "./runner.entries.js";
@@ -309,6 +313,80 @@ async function activeModelSupportsNativeVision(
   return modelSupportsVision(entry);
 }
 
+/** Leaves room for images and recordings from earlier messages in the same request. */
+const NATIVE_VIDEO_ONLY_BYTES = 8 * 1024 * 1024;
+const NATIVE_VIDEO_READ_TIMEOUT_MS = 30_000;
+
+async function replyModelsReceiveVideo(params: RunCapabilityParams): Promise<boolean> {
+  if (!params.replyModels?.length) {
+    return false;
+  }
+  const { findModelInCatalog, readPreparedModelCatalog } = await loadPreparedModelCatalogApi();
+  const catalog = await readPreparedModelCatalog({
+    config: params.cfg,
+    ...(params.agentId ? { agentId: params.agentId } : {}),
+    ...(params.agentDir ? { agentDir: params.agentDir } : {}),
+    ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
+  });
+  const replyModels = params.replyModels;
+  const accepts = (mimeType?: string) =>
+    replyModels.every(({ provider, model }) => {
+      const entry = findModelInCatalog(catalog, provider, model);
+      const api = entry?.api;
+      // Conflicting catalog snapshots are not reliable enough to skip the fallback.
+      const active = params.activeModel;
+      if (
+        active?.provider === provider &&
+        active.model === model &&
+        active.api &&
+        active.api !== api
+      ) {
+        return false;
+      }
+      if (!entry || api === undefined) {
+        return false;
+      }
+      return (
+        resolveBundledProviderPolicySurface(entry.provider)?.supportsNativeVideoInput?.({
+          provider: entry.provider,
+          modelId: entry.id,
+          api,
+          baseUrl: entry.baseUrl,
+          mimeType,
+          forDescriptionSkip: true,
+          catalogRoute: { providerConfig: params.cfg.models?.providers?.[entry.provider] },
+        }) === true
+      );
+    });
+  // Reading the files only helps when every reply model can take them.
+  if (!accepts()) {
+    return false;
+  }
+  let remaining = NATIVE_VIDEO_ONLY_BYTES;
+  const mimeTypes = new Set<string>();
+  for (const attachment of params.media) {
+    if (resolveAttachmentKind(attachment) !== "video") {
+      continue;
+    }
+    // The cache checks the allowed media folders and the real format.
+    const video = attachment.path
+      ? await params.attachments
+          .getBuffer({
+            attachmentIndex: attachment.index,
+            maxBytes: remaining,
+            timeoutMs: NATIVE_VIDEO_READ_TIMEOUT_MS,
+          })
+          .catch(() => undefined)
+      : undefined;
+    if (!video?.mime) {
+      return false;
+    }
+    remaining -= video.size;
+    mimeTypes.add(video.mime);
+  }
+  return [...mimeTypes].every(accepts);
+}
+
 async function* resolveAutoMediaProviderEntries(
   params: AutoModelSelectionParams,
 ): AsyncGenerator<MediaUnderstandingModelConfig> {
@@ -492,6 +570,7 @@ type RunCapabilityParams = Omit<AutoModelSelectionParams, "providerRegistry"> & 
   execution?: MediaExecutionContext;
   config?: MediaUnderstandingConfig;
   request?: MediaRequestOverrides;
+  replyModels?: readonly ModelRef[];
 };
 
 export async function runCapability(params: RunCapabilityParams): Promise<RunCapabilityResult> {
@@ -656,6 +735,15 @@ async function runCapabilityForAttachments(
           })
         : undefined,
   });
+  if (
+    capability === "video" &&
+    activeProvider &&
+    resolvedEntries.length === 0 &&
+    usesDefaultVideoUnderstanding(cfg, config) &&
+    (await replyModelsReceiveVideo(params))
+  ) {
+    return await handOffToNativeModel(activeProvider);
+  }
   const automaticAudio = capability === "audio" && resolvedEntries.length === 0;
   if (!automaticAudio && resolvedEntries.length === 0) {
     resolvedEntries = await resolveAutoEntries({

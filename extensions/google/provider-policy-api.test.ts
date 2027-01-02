@@ -5,6 +5,7 @@ import {
   resolveFastModeSupport,
   resolveModelRoutes,
   supportsNativeAudioInput,
+  supportsNativeVideoInput,
   resolveThinkingProfile,
 } from "./provider-policy-api.js";
 
@@ -40,6 +41,12 @@ describe("google provider policy public artifact", () => {
       baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     };
     expect(supportsNativeAudioInput(gemini)).toBe(true);
+    expect(supportsNativeVideoInput(gemini)).toBe(true);
+    expect(supportsNativeVideoInput({ ...gemini, mimeType: "video/mp4" })).toBe(true);
+    expect(supportsNativeVideoInput({ ...gemini, mimeType: "video/x-msvideo" })).toBe(false);
+    expect(
+      supportsNativeVideoInput({ ...gemini, provider: "google-vertex", api: "google-vertex" }),
+    ).toBe(false);
     expect(supportsNativeAudioInput({ ...gemini, api: "google-generative-ai" })).toBe(true);
     expect(
       supportsNativeAudioInput({
@@ -448,4 +455,39 @@ describe("Google Fast mode", () => {
     expect(resolveFastModeSupport({ ...request, authMode: "api_key" })).toBe(true);
     expect(resolveFastModeSupport({ ...request, authMode: "oauth" })).toBe(false);
   });
+});
+
+it.each(["google-generative-ai", "openclaw-google-generative-ai-transport"])(
+  "retains a description without disabling native input for %s",
+  (api) => {
+    const model = {
+      provider: "google",
+      modelId: "gemini-2.5-flash",
+      api,
+      mimeType: "video/mp4",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    };
+    expect(supportsNativeVideoInput(model)).toBe(true);
+    expect(supportsNativeVideoInput({ ...model, forDescriptionSkip: true })).toBe(false);
+  },
+);
+
+it("resolves Helium catalog hints but honors an explicit GenerateContent route", () => {
+  const ctx = {
+    provider: "google",
+    modelId: "gemini-helium",
+    api: "google-generative-ai",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    mimeType: "video/mp4",
+    forDescriptionSkip: true,
+  };
+  expect(supportsNativeVideoInput({ ...ctx, catalogRoute: {} })).toBe(true);
+  expect(
+    supportsNativeVideoInput({
+      ...ctx,
+      catalogRoute: {
+        providerConfig: { api: "google-generative-ai", baseUrl: ctx.baseUrl, models: [] },
+      },
+    }),
+  ).toBe(false);
 });

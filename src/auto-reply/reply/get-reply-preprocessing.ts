@@ -3,6 +3,7 @@ import type { ActiveMediaModel } from "../../../packages/media-understanding-com
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
+import type { ModelRef } from "../../agents/model-selection.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
 import { resolveEffectiveToolFsRootExpansionAllowed } from "../../agents/tool-fs-policy.js";
 import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
@@ -52,6 +53,7 @@ export async function applyMediaUnderstandingIfNeeded(params: {
   processingMode?: "audio-only" | "files-only" | "audio-and-files";
   selfServeLocalPaths?: boolean;
   restrictToConfiguredAudio?: boolean;
+  replyModels?: readonly ModelRef[];
   recordAudioApiKeyFailures?: UserTurnTranscriptRecorder["recordAudioApiKeyFailures"];
 }): Promise<ApplyMediaUnderstandingResult | undefined> {
   if (!hasInboundMediaForUnderstanding(params.ctx)) {

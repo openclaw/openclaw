@@ -141,7 +141,7 @@ function expandPeerIds(
 
 export function resolveSessionChannelModelOverride(params: {
   cfg: OpenClawConfig;
-  sessionEntry: SessionEntry;
+  sessionEntry?: SessionEntry;
   sessionKey?: string;
   ctx?: MsgContext;
   groupResolution?: GroupKeyResolution;
@@ -161,11 +161,12 @@ export function resolveSessionChannelModelOverride(params: {
   return resolveChannelModelOverride({
     cfg,
     channel,
-    groupId: params.groupResolution?.id ?? entry.groupId ?? route?.peerId,
-    groupChatType: entry.chatType ?? ctx?.ChatType ?? route?.peerKind,
-    groupChannel: entry.groupChannel ?? ctx?.GroupChannel,
-    groupSubject: entry.subject ?? ctx?.GroupSubject,
-    parentSessionKey: ctx?.ModelParentSessionKey ?? ctx?.ParentSessionKey ?? entry.parentSessionKey,
+    groupId: params.groupResolution?.id ?? entry?.groupId ?? route?.peerId,
+    groupChatType: entry?.chatType ?? ctx?.ChatType ?? route?.peerKind,
+    groupChannel: entry?.groupChannel ?? ctx?.GroupChannel,
+    groupSubject: entry?.subject ?? ctx?.GroupSubject,
+    parentSessionKey:
+      ctx?.ModelParentSessionKey ?? ctx?.ParentSessionKey ?? entry?.parentSessionKey,
     directUserIds: [
       origin?.nativeDirectUserId,
       origin?.from,
