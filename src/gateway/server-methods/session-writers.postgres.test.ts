@@ -11,13 +11,18 @@ import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqli
 import { stageSessionPendingInput as stage } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { persistCompactionBoundaryWithSessionEntryAsync as compact } from "../../config/sessions/session-accessor.sqlite-compaction-runtime.js";
 import { loadSessionEntryForAdmission as admit } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
-import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import {
+  applySessionEntryOperation,
+  replaceSessionEntrySync,
+} from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { captureSessionPendingInputWorkerCustody as capture } from "../../config/sessions/session-accessor.sqlite-pending-inputs.js";
 import { withSessionEntryWorker as withWorker } from "../../config/sessions/session-accessor.sqlite-replacement-worker.js";
 import { createSessionActorFactory } from "../../config/sessions/session-actor-durable.js";
 import { patchSessionEntryInWorker } from "../../config/sessions/session-entry-patch.js";
 import { withSessionEntriesFromStoresInWorker as readEntries } from "../../config/sessions/session-entry-read-runtime.js";
+import { captureSessionEntrySourceAssertion } from "../../config/sessions/session-entry-source-authority.js";
 import { createUserPendingInput as userInput } from "../../config/sessions/session-pending-input.test-support.js";
+import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { readSessionTranscriptCohort as readHistory } from "../../config/sessions/session-transcript-read-cohort.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir as waitForIndex } from "../../config/sessions/session-transcript-reconcile.js";
 import { appendSessionTurnInWorker } from "../../config/sessions/session-turn.js";
@@ -483,6 +488,61 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await poll(blocked).toBe(1);
     return blocked;
   }
+  it("locks an entry patch and its sources while another chat is blocked", async () => {
+    const [a, b] = pair();
+    const [c, d] = pair();
+    const blocked = await block(a);
+    await gate!.query("SAVEPOINT target");
+    await gate!.query(
+      `select session_key from ${b.schema}.session_nodes where current_session_id=$1 for update`,
+      [b.scope.sessionId],
+    );
+    const preparing = vi.fn();
+    const source = composeSessionSourceAssertion(
+      [c, d].map(({ scope }) =>
+        captureSessionEntrySourceAssertion({
+          scope,
+          expected: { sessionId: scope.sessionId },
+          fields: ["sessionId", "label"],
+          assertCurrent: checkCurrent,
+          assertHostCurrent: preparing,
+          refuse: () => expect.fail("Source changed during the patch"),
+        }),
+      ),
+    );
+    using earlier = await reserve(d);
+    const write = (target: Chat, label: string) =>
+      track(
+        applySessionEntryOperation(
+          target.scope,
+          { kind: "fields", patch: { label } },
+          {
+            workerGuard: target === b ? { source } : {},
+            skipMaintenance: true,
+          },
+        ),
+      );
+    const queued = pending(b.scope.storePath);
+    const patch = write(b, "patched");
+    await poll(queued).toBe(1);
+    expect(preparing).not.toHaveBeenCalled();
+    earlier.release();
+    await poll(blocked).toBe(2);
+    for (const { key, scope } of [b, c, d]) {
+      const hash = createHash("sha256").update(`${key}:${scope.sessionKey}`).digest();
+      const probe = await client.query("select pg_try_advisory_xact_lock($1,$2) as free", [
+        hash.readInt32BE(0),
+        hash.readInt32BE(4),
+      ]);
+      expect(probe.rows).toEqual([{ free: false }]);
+    }
+    const later = write(c, "later");
+    await poll(queued).toBe(1);
+    await gate!.query("ROLLBACK TO target");
+    expect(await inTime(patch)).toMatchObject({ label: "patched" });
+    expect(await inTime(later)).toMatchObject({ label: "later" });
+    expect(await blocked()).toBe(1);
+  });
   it.each(["flush", "first seen"])(
     "commits tool usage (%s) while another chat is blocked",
     async (mode) => {

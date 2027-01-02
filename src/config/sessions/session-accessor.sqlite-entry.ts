@@ -50,7 +50,10 @@ import type { SessionEntryListScope } from "./session-accessor.types.js";
 import { patchSessionActorEntryInScope } from "./session-actor-entry-adapter.js";
 import { getSessionActorStorageBinding } from "./session-actor-storage-binding.js";
 import { assertCanonicalSessionKeyWrite } from "./session-canonical-row.js";
-import { readSessionEntryPatchPredicate } from "./session-entry-patch-guard.js";
+import {
+  readSessionEntryPatchPredicate,
+  sessionEntryPatchKeys,
+} from "./session-entry-patch-guard.js";
 import {
   mergeSessionEntryPatch,
   projectSessionEntryPatch,
@@ -72,12 +75,12 @@ import { buildInboundSessionCreationStamp } from "./session-entry-provenance.js"
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import { kickSessionHistoryDiskBudgetMaintenance } from "./session-history-eviction.js";
 import {
-  canPrepareSessionPredicates,
   captureExternalSessionCommitGuard,
   composeSessionSourceAssertion,
   sessionEntryCommitGuardOptions,
   prepareSessionSourceAuthority,
   runWithSessionSourceScope,
+  sessionSourcePredicateKeys,
   type PreparedSessionSourceAuthority,
   type SessionSourceAssertion,
 } from "./session-source-authority.js";
@@ -420,14 +423,12 @@ async function patchSqliteSessionEntrySnapshot(
           expectedCreationIdentity: targetIdentity,
         })
       : undefined;
-  const chatKeys =
-    useWorker &&
-    getDatabaseEngineInput("agent") &&
-    !canPrepareSessionPredicates(options.workerGuard?.source)
-      ? params.selection.kind === "entry"
-        ? [sessionKey]
-        : [sessionKey, ...params.selection.target.storeKeys]
+  const sourceAssertion = options.workerGuard?.source;
+  const sourceKeys =
+    useWorker && getDatabaseEngineInput("agent")
+      ? sessionSourcePredicateKeys(sourceAssertion)
       : undefined;
+  const chatKeys = sourceKeys && sessionEntryPatchKeys(params, sourceKeys);
   const shutdownCapture =
     captureWorker &&
     !creatingExecution &&
@@ -491,7 +492,6 @@ async function patchSqliteSessionEntrySnapshot(
       writtenSource = result.writtenSource;
       return result.entry;
     });
-  const sourceAssertion = options.workerGuard?.source;
   const stop =
     options.readStopActivity &&
     typeof params.update !== "function" &&
@@ -513,7 +513,11 @@ async function patchSqliteSessionEntrySnapshot(
           queuedExecution = result.execution;
         }
         const source = await prepareSessionSourceAuthority(sourceAssertion);
-        if (chatKeys && (source.checks.length || source.transaction)) {
+        if (
+          sourceKeys &&
+          (source.transaction ||
+            source.checks.some(({ predicate }) => !sourceKeys.includes(predicate.sessionKey)))
+        ) {
           await source.release?.();
           throw new Error("Session source changed during patch admission");
         }

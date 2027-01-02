@@ -132,6 +132,7 @@ export function captureSessionEntrySourceAssertion(params: {
   const env = captureSessionTranscriptStorageEnvironment(params.scope.env ?? process.env);
   const scope = { ...params.scope, env };
   return Object.assign(() => params.assertCurrent(), {
+    sessionSourceKeys: [scope.sessionKey],
     async prepareSessionSource(): Promise<PreparedSessionSourceAuthority> {
       params.assertHostCurrent?.();
       if (![locator, ...candidates].every(isSessionStoreReadCandidateCurrent)) {

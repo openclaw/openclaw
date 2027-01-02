@@ -105,6 +105,7 @@ export type SessionSourceAssertion = (() => void) & {
   ) => void;
   retain?: () => () => void;
   assertScopeCurrent?: () => void;
+  sessionSourceKeys?: readonly string[];
   prepareSessionSource?: () => Promise<PreparedSessionSourceAuthority>;
   prepareSessionSourceScope?: () => Promise<PreparedSessionSourceAuthority | undefined>;
   prepareSessionSourceEffect?: () => Promise<PreparedSessionSourceEffect>;
@@ -169,15 +170,29 @@ const dynamicSources = new WeakMap<
   () => SessionSourceAssertion | undefined
 >();
 
-export function canPrepareSessionPredicates(source?: SessionSourceAssertion): boolean {
+export function sessionSourcePredicateKeys(
+  source?: SessionSourceAssertion,
+): readonly string[] | undefined {
   if (!source?.prepareSessionSource) {
-    return false;
+    return [];
   }
   const select = dynamicSources.get(source);
   if (select) {
-    return canPrepareSessionPredicates(select());
+    return sessionSourcePredicateKeys(select());
   }
-  return composedSources.get(source)?.some(canPrepareSessionPredicates) ?? true;
+  const sources = composedSources.get(source);
+  if (!sources) {
+    return source.sessionSourceKeys;
+  }
+  const keys: string[] = [];
+  for (const part of sources) {
+    const selected = sessionSourcePredicateKeys(part);
+    if (!selected) {
+      return undefined;
+    }
+    keys.push(...selected);
+  }
+  return keys;
 }
 let validatedSources: Map<SessionSourceAssertion, object> | undefined;
 

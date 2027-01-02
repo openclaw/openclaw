@@ -285,6 +285,10 @@ export function withPreparedSessionSharingSource(params: {
     }
   };
   return Object.assign(assertCurrent, {
+    sessionSourceKeys: params.targets.map(
+      (target) =>
+        target.resolved?.storeKey ?? target.absentTarget?.canonicalKey ?? target.sessionKey,
+    ),
     prepareSessionSource: prepare,
     ...(boundSources.size ? { prepareSessionSourceScope: prepare } : {}),
   });
