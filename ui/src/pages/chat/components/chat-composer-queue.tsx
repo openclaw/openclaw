@@ -550,7 +550,7 @@ function ChatQueueItem(rowProps: {
       }}
       onDblClick={(event) => {
         const row = event.currentTarget;
-        if (!canEdit() || !queueDoubleClickEditRows.has(row)) {
+        if (!canEdit() || !queueDoubleClickEditRows.has(row) || row.closest("fieldset:disabled")) {
           return;
         }
         queueDoubleClickEditRows.delete(row);

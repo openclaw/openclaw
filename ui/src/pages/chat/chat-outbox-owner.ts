@@ -1,5 +1,7 @@
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
+import type { GatewayHelloOk } from "../../api/gateway.ts";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
+import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
 import { compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { adoptClosedTabOutboxes } from "../../lib/chat/outbox-adoption.ts";
@@ -19,6 +21,7 @@ import {
 import {
   outboxPayloadMatchesOwner,
   outboxStorageScope,
+  outboxStorageScopeKey,
   type StoredChatOutboxScope as Scope,
   storedChatOutboxScopeKey,
 } from "../../lib/chat/outbox-store-scope.ts";
@@ -314,6 +317,9 @@ class ChatOutboxGatewayOwner {
       .toSorted(compareChatQueueOrder);
   }
   syncHost(host: Host, options: { notify?: boolean } = {}): void {
+    if (retainsRecoveringQueue(host)) {
+      return;
+    }
     if (this.ownerGatewayKey !== outboxOwnerKey(host)) {
       chatOutboxOwner(host).syncHost(host, options);
       return;
@@ -402,7 +408,7 @@ class ChatOutboxGatewayOwner {
     }
     const adopted: Host[] = [];
     for (const pane of previous.panes) {
-      if (outboxOwnerKey(pane) !== this.ownerGatewayKey) {
+      if (outboxOwnerKey(pane) !== this.ownerGatewayKey || retainsRecoveringQueue(pane)) {
         continue;
       }
       const subscription = subscriptions.get(pane)!;
@@ -1058,4 +1064,25 @@ export function chatOutboxOwner(host: Composer): ChatOutboxGatewayOwner {
   owner.reloadRecovery.bind(host.outboxRecovery);
   owner.adoptSubscriptions(host);
   return owner;
+}
+
+function retainsRecoveringQueue(host: Host & { hello?: Partial<GatewayHelloOk> | null }): boolean {
+  const auth = host.hello?.auth;
+  if (
+    host.connected &&
+    host.client?.recoveryScopeReady === false &&
+    !host.client.offlineRecoveryRetired &&
+    auth?.recoveryScope &&
+    auth.recoveryScope === host.client.recoveryScope &&
+    hasOperatorSelfReadAccess(auth) &&
+    host.chatQueue.length
+  ) {
+    const scope = outboxStorageScopeKey(host, auth.recoveryScope);
+    return host.chatQueue.every((item) => item.storageScope === scope);
+  }
+  return false;
+}
+
+export function chatOutboxOwnerForSync(host: Host) {
+  return retainsRecoveringQueue(host) ? undefined : chatOutboxOwner(host);
 }
