@@ -5,6 +5,7 @@ import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import {
   ensureSessionDiffBaseline,
   shouldCaptureSessionDiffBaseline,
@@ -34,9 +35,14 @@ export async function withReplySessionDiffBaseline<T>(
 ): Promise<T> {
   let capture: Promise<void> | undefined;
   let captureRestored: (() => Promise<void>) | undefined;
+  let settled = true;
   const track = (pending: Promise<void>) => {
     capture = pending;
-    void pending.catch(() => {});
+    settled = false;
+    const settle = () => {
+      settled ||= capture === pending;
+    };
+    void pending.then(settle, settle);
   };
   try {
     return await run({
@@ -45,7 +51,10 @@ export async function withReplySessionDiffBaseline<T>(
         const prepare = async () => {
           try {
             await trace("reply.capture_session_diff_baseline", () =>
-              prepareReplySessionDiffBaseline(params),
+              runWithGatewayDetachedWorkContinuation(
+                () => prepareReplySessionDiffBaseline(params),
+                "session-diff-baseline",
+              ),
             );
           } catch (error) {
             if (isSessionWorkStartInvalidatedError(error)) {
@@ -77,7 +86,9 @@ export async function withReplySessionDiffBaseline<T>(
       },
     });
   } finally {
-    await capture;
+    if (settled) {
+      await capture;
+    }
   }
 }
 

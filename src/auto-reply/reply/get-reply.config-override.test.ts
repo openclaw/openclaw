@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { resolveModelRefFromString } from "../../agents/model-selection-shared.js";
@@ -14,6 +14,7 @@ import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { registerPluginCommandInRegistry } from "../../plugins/command-registration.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { getActiveGatewayRootWorkCount } from "../../process/gateway-work-admission.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { hasExecutableCommand } from "../command-detection.js";
@@ -226,15 +227,29 @@ describe("getReplyFromConfig configOverride", () => {
     expect(runState.preRunRejection).toBe("session-directive-rejected");
     expect(runReply).not.toHaveBeenCalled();
   });
-  it("rethrows baseline work-start invalidation before reply execution", async () => {
-    const { ctx } = await prepareBaselineClaimSession("invalidated-get-reply");
+  it("rethrows baseline work-start invalidation before the first tool", async () => {
+    const { ctx, sessionKey } = await prepareBaselineClaimSession("invalidated-get-reply");
+    const tool = vi.fn();
+    mockFallbackDirectiveResult(sessionKey);
+    mocks.handleInlineActions.mockResolvedValue({
+      kind: "continue",
+      directives: {},
+      cleanedBody: "hello",
+      abortedLastRun: false,
+    });
+    runReply.mockImplementationOnce(async (params) => {
+      await params.opts?.awaitSessionDiffBaseline?.();
+      tool();
+      return { text: "ok" };
+    });
     mocks.captureBaseline.mockRejectedValueOnce(
       new SessionWorkStartInvalidatedError("session changed during baseline capture"),
     );
     await expect(getReplyFromConfig(ctx, undefined, {})).rejects.toBeInstanceOf(
       SessionWorkStartInvalidatedError,
     );
-    expect(runReply).not.toHaveBeenCalled();
+    expectCallCounts(1, runReply);
+    expect(tool).not.toHaveBeenCalled();
   });
   it("uses the admitted catalog through the native SDK resolver", async () => {
     const preparedRuntime = createPreparedDispatchRuntime();
@@ -401,6 +416,33 @@ describe("getReplyFromConfig auto-fallback primary probes", () => {
       }),
     );
     runReply.mockResolvedValue({ text: "ok" });
+  });
+  it("finishes a reply without tools while the baseline capture continues", async ({ signal }) => {
+    const { ctx, sessionKey, storePath } = await prepareBaselineClaimSession("text-only-baseline");
+    const capture = createDeferred<Awaited<ReturnType<CaptureSessionDiffBaseline>>>();
+    const captureStarted = createDeferred();
+    const sessionDiff = await import("../../sessions/session-diff.js");
+    vi.spyOn(sessionDiff, "captureSessionDiffBaseline").mockImplementationOnce(() => {
+      captureStarted.resolve();
+      return capture.promise;
+    });
+    mockFallbackDirectiveResult(sessionKey);
+    runReply.mockImplementationOnce(async () => {
+      await captureStarted.promise;
+      return { text: "ok" };
+    });
+    const reply = getReplyFromConfig(ctx, undefined, makeReasoningModelConfig());
+    try {
+      await expect(withinTest(reply, signal)).resolves.toEqual({ text: "ok" });
+      expect(getActiveGatewayRootWorkCount()).toBe(1);
+    } finally {
+      capture.resolve(baseline("text-only-baseline"));
+      await reply.catch(() => undefined);
+    }
+    await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+    expect(loadSessionEntry({ storePath, sessionKey })).toMatchObject({
+      sessionDiffBaseline: { sessionId: "text-only-baseline" },
+    });
   });
   it("starts the model before baseline capture and settles it before tools and cleanup", async ({
     signal,
