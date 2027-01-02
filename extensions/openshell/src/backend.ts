@@ -209,7 +209,10 @@ function sharedDestination(context: OpenShellExecContext) {
     .digest("hex");
 }
 
-const REMOTE_MANAGED_ROOTS_EMPTY_SCRIPT = `python3 -c '
+const REMOTE_MANAGED_ROOTS_EMPTY_SCRIPT =
+  'for root in "$@"; do if [ -d "$root" ] && [ -n "$(ls -A "$root")" ]; then printf "1\\n"; exit 0; fi; done; printf "0\\n"';
+
+const SHARED_MANAGED_ROOTS_EMPTY_SCRIPT = `python3 -c '
 import os, sys
 for root in sys.argv[1:]:
     if os.path.islink(root):
@@ -1792,15 +1795,13 @@ class OpenShellSandboxBackendImpl {
   }
 
   private async remoteManagedRootsEmpty(): Promise<boolean> {
+    const shared = this.params.createParams.scopeKey === "shared";
     const result = await this.runRemoteShellScriptInternal({
-      script: REMOTE_MANAGED_ROOTS_EMPTY_SCRIPT,
+      script: shared ? SHARED_MANAGED_ROOTS_EMPTY_SCRIPT : REMOTE_MANAGED_ROOTS_EMPTY_SCRIPT,
       args: [this.params.remoteWorkspaceDir, this.params.remoteAgentWorkspaceDir],
     });
     const presence = result.stdout.toString("utf8").trim();
-    if (
-      result.code !== 0 ||
-      (this.params.createParams.scopeKey === "shared" && presence !== "0" && presence !== "1")
-    ) {
+    if (result.code !== 0 || (shared && presence !== "0" && presence !== "1")) {
       throw new Error(
         "Could not inspect the OpenShell workspace. Check access to both managed directories before retrying.",
       );

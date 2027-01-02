@@ -336,7 +336,7 @@ class RemoteShellSandboxBackendImpl {
         signal,
         remoteCommand: remoteWorkspaceAdmission(
           this.params.runtimePaths.runtimeRootDir,
-          shared ? { claim, verify } : undefined,
+          shared ? { claim, action: verify ? "verify" : "setup" } : undefined,
         ),
       });
       const presence = exists.stdout.toString("utf8").trim();

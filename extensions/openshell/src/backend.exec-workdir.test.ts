@@ -292,7 +292,7 @@ async function createAdoptedRemoteBackend(
   const workspaceDir = await createWorkspace("remote-seed");
   await writeFiles(workspaceDir, { "seed.txt": "seed" });
   sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) =>
-    sshResult(String(remoteCommand).includes("os.scandir") ? probeStdout : ""),
+    sshResult(String(remoteCommand).includes("ls -A") ? probeStdout : ""),
   );
   return await createBackend("agent:main", workspaceDir, {
     skillsWorkspaceDir,
@@ -970,6 +970,34 @@ it("checks the current shared owner again after inspecting a remote sandbox", as
   expect(seedUploadCalls()).toHaveLength(0);
 });
 
+it.skipIf(process.platform === "win32")(
+  "keeps private remote commands working without Python while shared inspection stays mandatory",
+  async () => {
+    const tools = await createWorkspace("tools");
+    for (const name of ["sh", "ls", "cat"]) {
+      await fs.symlink(`/bin/${name}`, path.join(tools, name));
+    }
+    const workspace = await createWorkspace();
+    await writeFiles(workspace, { "seed.txt": "local" });
+    resetOpenShellBackendMocks();
+    sdkMocks.remoteRoot = await createWorkspace("remote");
+    sdkMocks.remoteAgentRoot = await createWorkspace("agent");
+    await writeFiles(sdkMocks.remoteRoot, { ".note": "saved" });
+    vi.stubEnv("PATH", tools);
+    const open = (scope: string) =>
+      createBackend(scope, workspace, { mode: "remote", workspaceAccess: "none" });
+    const backend = await open("agent:main");
+    const result = await backend.runShellCommand({
+      script: 'cat "$1"',
+      args: ["/sandbox/.note"],
+    });
+    expect(result.stdout.toString()).toBe("saved");
+    await expect(open("shared")).rejects.toThrow(/python3/i);
+    expect(seedUploadCalls()).toHaveLength(0);
+    expect(sshCalls("rm -rf")).toHaveLength(0);
+  },
+);
+
 it("stops shared initialization on a failed directory probe without clearing any root", async () => {
   const dir = await createWorkspace("shared-probe");
   await writeFiles(dir, { "seed.txt": "seed" });
@@ -1078,7 +1106,7 @@ it("serializes initial seed publication across handles without serializing later
   const releaseSeed = createDeferred<void>();
   let seeded = false;
   sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) =>
-    sshResult(String(remoteCommand).includes("os.scandir") ? (seeded ? "1\n" : "0\n") : ""),
+    sshResult(String(remoteCommand).includes("ls -A") ? (seeded ? "1\n" : "0\n") : ""),
   );
   cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
     if (args[1] === "upload") {

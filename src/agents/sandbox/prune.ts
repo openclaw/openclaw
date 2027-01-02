@@ -5,18 +5,14 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
 import { listAgentWorkspaceDirs } from "../workspace-dirs.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
-import { getSandboxBackendManager, usesSandboxRuntimeReservations } from "./backend.js";
+import { getSandboxBackendManager } from "./backend.js";
 import { stopCachedBrowserBridgesForContainer } from "./browser-bridges.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
 import { withSandboxContainerLifecycle } from "./container-lifecycle.js";
 import { hasActiveContainerUsage } from "./container-usage.js";
-import {
-  dockerSandboxBackendManager,
-  podmanSandboxBackendManager,
-  prepareSharedDockerRemoval,
-} from "./docker-backend.js";
-import { removeSharedSandboxBrowser } from "./manage.js";
+import { dockerSandboxBackendManager, podmanSandboxBackendManager } from "./docker-backend.js";
+import { prepareSandboxRemoval, removeSharedSandboxBrowser } from "./manage.js";
 import {
   maybeRunSandboxRegistryHousekeeping,
   startSandboxRegistryHousekeeping,
@@ -208,10 +204,13 @@ async function pruneSandboxContainers(
       if (entry.sessionKey === "shared" && entry.backendId === "openshell" && !entry.configHash) {
         return;
       }
-      const remove =
-        entry.sessionKey === "shared" && (entry.backendId ?? "docker") === "docker"
-          ? await prepareSharedDockerRemoval(entry, false, assertRemovalCurrent, guard)
-          : undefined;
+      const { remove, reserveRuntime } = await prepareSandboxRemoval(
+        entry,
+        config,
+        false,
+        assertRemovalCurrent,
+        guard,
+      );
       return removeSandboxRegistryRuntime(
         entry,
         async (current) => {
@@ -236,7 +235,7 @@ async function pruneSandboxContainers(
           assertRemovalCurrent();
         },
         {
-          reserveRuntime: usesSandboxRuntimeReservations(entry.backendId ?? "docker"),
+          reserveRuntime,
           prune,
           guard: { ...guard, beforeLegacyApply: assertRemovalCurrent },
           preservePersistentExecs: true,

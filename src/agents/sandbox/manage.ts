@@ -1,4 +1,5 @@
 import { getRuntimeConfig } from "../../config/config.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { getSandboxBackendManager, usesSandboxRuntimeReservations } from "./backend.js";
 import type { SandboxBackendManager, SandboxBackendRuntimeInfo } from "./backend.types.js";
@@ -246,6 +247,33 @@ export async function removeSandboxRuntimeGeneration(params: {
   );
 }
 
+export async function prepareSandboxRemoval(
+  entry: SandboxRegistryEntry,
+  config: OpenClawConfig,
+  explicitRecreate: boolean,
+  assertCurrent?: () => void,
+  guard?: SandboxContainerEngine["stateGuard"],
+) {
+  const backendId = entry.backendId ?? "docker";
+  const shared = entry.sessionKey === "shared";
+  const sharedSsh = shared && backendId === "ssh";
+  if (sharedSsh && (!entry.runtimeState || entry.runtimeState === "ready")) {
+    const manager = getSandboxBackendManager(backendId, entry.sessionKey);
+    const state = await manager?.describeRuntime({ entry, config });
+    assertCurrent?.();
+    if (!state?.running || !state.configLabelMatch) {
+      throw new Error("Cannot verify the shared SSH workspace before removal.");
+    }
+  }
+  return {
+    reserveRuntime: sharedSsh || usesSandboxRuntimeReservations(backendId),
+    remove:
+      shared && backendId === "docker"
+        ? await prepareSharedDockerRemoval(entry, explicitRecreate, assertCurrent, guard)
+        : undefined,
+  };
+}
+
 export async function removeSandboxContainer(
   containerName: string,
   assertCurrent?: () => void,
@@ -263,10 +291,13 @@ export async function removeSandboxContainer(
       );
     }
     assertCurrent?.();
-    const remove =
-      backendId === "docker" && entry.sessionKey === "shared"
-        ? await prepareSharedDockerRemoval(entry, explicitRecreate, assertCurrent)
-        : undefined;
+    const { remove, reserveRuntime } = await prepareSandboxRemoval(
+      entry,
+      config,
+      explicitRecreate,
+      assertCurrent,
+    );
+    assertCurrent?.();
     await removeSandboxRegistryRuntime(
       entry,
       (current) => {
@@ -281,7 +312,7 @@ export async function removeSandboxContainer(
           agentId: resolveSandboxAgentId(current.sessionKey),
         });
       },
-      { reserveRuntime: usesSandboxRuntimeReservations(backendId) },
+      { reserveRuntime },
     );
     return;
   }

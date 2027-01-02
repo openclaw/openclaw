@@ -122,6 +122,11 @@ If the directory goes missing or another directory takes its place, OpenClaw kee
 registration and leaves the remote files alone. Have the owner restore the original
 directory before reopening the chat.
 
+If the connection drops during a verified removal, retry
+`openclaw sandbox recreate --session shared --runtime "<name>"` with the same settings.
+OpenClaw finishes removing the original directory or confirms it is already gone.
+If another directory has taken its place, OpenClaw leaves it alone.
+
 OpenClaw checks the OpenShell instance before replacing files or removing a shared sandbox.
 If the name now belongs to another instance, leave its files in place and contact its owner.
 If deletion is pending, wait for the original gateway to confirm removal before reopening the chat.

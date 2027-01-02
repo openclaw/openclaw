@@ -138,7 +138,8 @@ export async function disposeSshSandboxSession(session: SshSandboxSession): Prom
 function commandSession(session: SshSandboxSession): RemoteShellSandboxSession {
   const workspace = session.sharedWorkspace;
   const check =
-    workspace && remoteWorkspaceAdmission(workspace.root, { claim: workspace.claim, verify: true });
+    workspace &&
+    remoteWorkspaceAdmission(workspace.root, { claim: workspace.claim, action: "verify" });
   return createRemoteShellSandboxSession({
     buildCommand: ({ remoteCommand, tty }, purpose) => ({
       argv: [

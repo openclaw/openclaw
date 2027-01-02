@@ -995,6 +995,8 @@ case "$cmd" in *openclaw-sandbox-publish*) exit 33;; esac
       await expect(resolve()).rejects.toThrow(/shared SSH workspace/);
       expect(await readRegistryEntry(runtimeId)).toEqual(entry);
       await expect(fs.stat(runtimeRootDir)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(removeSandboxContainer(runtimeId)).rejects.toThrow(/shared SSH workspace/);
+      expect(await readRegistryEntry(runtimeId)).toEqual(entry);
       await fs.rename(saved, runtimeRootDir);
       {
         using restored = disposeContext(await resolve());
@@ -1008,6 +1010,48 @@ case "$cmd" in *openclaw-sandbox-publish*) exit 33;; esac
         running: true,
       });
       expect(await fs.readFile(file, "utf8")).toBe("owner");
+      const transport = await fs.readFile(command, "utf8");
+      await fs.writeFile(
+        command,
+        `#!/bin/sh
+for cmd do :; done
+/bin/sh -c "$cmd" || exit $?
+test -d "$(dirname "$0")/remote/${runtimeId}" || exit 33
+`,
+      );
+      await expect(removeSandboxContainer(runtimeId)).rejects.toThrow(/33/);
+      await expect(fs.stat(runtimeRootDir)).rejects.toMatchObject({ code: "ENOENT" });
+      await closeStateDatabaseForTest();
+      await expectRuntime(runtimeId, { runtimeState: "removing", instanceId: entry.instanceId });
+      await fs.writeFile(command, transport);
+      const offline = path.join(root, "offline");
+      await fs.rename(workspaceRoot, offline);
+      await expect(removeSandboxContainer(runtimeId)).rejects.toThrow(/shared SSH workspace/);
+      expect((await readRegistryEntry(runtimeId))?.instanceId).toBe(entry.instanceId);
+      await fs.rename(offline, workspaceRoot);
+      const replacement = path.join(root, "other");
+      await fs.rename(replacement, runtimeRootDir);
+      await fs.mkdir(path.join(runtimeRootDir, ".claim-9bbf5421-3132-42b5-ac3c-e4f04de6d3fd"), {
+        mode: 0o700,
+      });
+      await expect(removeSandboxContainer(runtimeId)).rejects.toThrow(/shared SSH workspace/);
+      await expect(resolve()).rejects.toThrow(/shared SSH workspace|being removed/);
+      expect(await fs.readFile(file, "utf8")).toBe("other");
+      expect((await readRegistryEntry(runtimeId))?.instanceId).toBe(entry.instanceId);
+      await fs.rename(runtimeRootDir, replacement);
+      await removeSandboxContainer(runtimeId);
+      await expectAbsent(runtimeId);
+      {
+        using reopened = disposeContext(await resolve());
+        expect(reopened.context?.runtimeId).toBe(runtimeId);
+        const result = await reopened.context!.backend!.runShellCommand({
+          script: 'printf new > "$1"',
+          args: [file],
+        });
+        expect(result.code).toBe(0);
+        expect(await fs.readFile(file, "utf8")).toBe("new");
+        expect((await readRegistryEntry(runtimeId))?.instanceId).not.toBe(entry.instanceId);
+      }
       await pruneImmediately();
       await expectAbsent(runtimeId);
       await expect(fs.stat(runtimeRootDir)).rejects.toMatchObject({ code: "ENOENT" });

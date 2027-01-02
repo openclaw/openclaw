@@ -14,6 +14,7 @@ import {
   createRemoteShellSandboxBackend,
   resolveRemoteShellRuntimePaths as resolveSshRuntimePaths,
 } from "./remote-shell-backend.js";
+import { remoteWorkspaceAdmission } from "./remote-shell-bootstrap-python.js";
 import type { RemoteShellSandboxSession } from "./remote-shell-transport.js";
 import { sanitizeEnvVars } from "./sanitize-env-vars.js";
 import { assertSshSandboxSecretOwnerAvailable } from "./secret-owner.js";
@@ -107,6 +108,17 @@ async function runSshRuntimeManagement(
   const runtimePaths = resolveSshRuntimePaths(cfg.ssh.workspaceRoot, entry.sessionKey);
   const session = await createSshSandboxSessionFromSettings({ ...cfg.ssh, target: cfg.ssh.target });
   try {
+    if (shared && action === "remove" && entry.runtimeState === "removing") {
+      const result = await runSshSandboxCommand({
+        session,
+        remoteCommand: remoteWorkspaceAdmission(runtimePaths.runtimeRootDir, {
+          claim: entry.instanceId,
+          action: "remove",
+        }),
+        allowFailure: true,
+      });
+      return { cfg, result };
+    }
     if (shared) {
       session.sharedWorkspace = { root: runtimePaths.runtimeRootDir, claim: entry.instanceId };
     }

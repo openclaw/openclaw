@@ -24,7 +24,8 @@ const REMOTE_WORKSPACE_CUSTODY = [
 const ADMIT_REMOTE_WORKSPACE_ROOT = [
   "import os, stat, sys",
   REMOTE_WORKSPACE_CUSTODY,
-  "verify = sys.argv[3:] == ['verify']",
+  "remove = sys.argv[3:] == ['remove']",
+  "verify = remove or sys.argv[3:] == ['verify']",
   "def unverified():",
   "    raise SystemExit('Cannot verify the shared SSH workspace. Restore the original directory, including its hidden files, before retrying.')",
   "pending = [part for part in sys.argv[1].split('/') if part]",
@@ -41,6 +42,8 @@ const ADMIT_REMOTE_WORKSPACE_ROOT = [
   "    try:",
   "        entry = os.lstat(path)",
   "    except FileNotFoundError:",
+  "        if remove and not pending:",
+  "            sys.exit(0)",
   "        if verify:",
   "            unverified()",
   "        if not pending:",
@@ -69,6 +72,8 @@ const ADMIT_REMOTE_WORKSPACE_ROOT = [
   "    try:",
   "        claim = os.lstat(os.path.join(current, sys.argv[2]))",
   "        if stat.S_ISDIR(claim.st_mode) and claim.st_uid == uid and not claim.st_mode & 0o077:",
+  "            if remove:",
+  "                os.execvp('rm', ['rm', '-rf', '--', current])",
   "            if not verify:",
   "                print('claimed')",
   "            sys.exit(0)",
@@ -81,11 +86,12 @@ const ADMIT_REMOTE_WORKSPACE_ROOT = [
 
 export function remoteWorkspaceAdmission(
   root: string,
-  shared?: { claim?: string; verify?: boolean },
+  shared?: { claim?: string; action: "setup" | "verify" | "remove" },
 ) {
   const claim = shared?.claim;
   if (
-    (shared?.verify || claim !== undefined) &&
+    shared &&
+    (shared.action !== "setup" || claim !== undefined) &&
     (!claim || !/^\.claim-[0-9a-f-]{36}$/.test(claim))
   ) {
     throw new Error(
@@ -97,7 +103,7 @@ export function remoteWorkspaceAdmission(
     "-c",
     ADMIT_REMOTE_WORKSPACE_ROOT,
     root,
-    ...(shared ? [claim ?? "", shared.verify ? "verify" : "setup"] : []),
+    ...(shared ? [claim ?? "", shared.action] : []),
   ]);
 }
 
