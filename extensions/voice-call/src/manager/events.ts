@@ -265,7 +265,7 @@ async function processEventInQueue(
           };
           await persistCallRecord(ctx.storePath, outcome, ctx.stateRuntime);
           ctx.pendingCallAdmissions.delete(retained.callId);
-          ctx.onCallUpdated?.(outcome);
+          void ctx.onCallUpdated?.(outcome);
           return { kind: "processed" };
         }
         return TerminalStates.has(retained.state)

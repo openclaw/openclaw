@@ -107,14 +107,14 @@ async function invokeGateway(
   method: string,
   params: Record<string, unknown>,
   client?: Parameters<TestGatewayHandler>[0]["client"],
+  guards = { assertMutationCurrent: () => {}, assertHandlerCurrent: () => {} },
 ) {
   const respond = vi.fn();
   await (methods.get(method) as TestGatewayHandler | undefined)?.({
     params,
     client,
     respond,
-    assertMutationCurrent: vi.fn(),
-    assertHandlerCurrent: vi.fn(),
+    ...guards,
   });
   const call = respond.mock.calls[0];
   if (!call) {
@@ -346,21 +346,15 @@ it.each(["gateway", "plugin"] as const)(
       check?.();
       return true;
     };
-    const handler = (await setupActive()).methods.get(
+    const [ok, , error] = await invokeGateway(
+      (await setupActive()).methods,
       "voicecall.confirmEnded",
-    ) as TestGatewayHandler;
-    const respond = vi.fn();
-    await handler({
-      params: { callId: "held", carrierChecked: true },
-      respond,
-      assertMutationCurrent: guard("gateway"),
-      assertHandlerCurrent: guard("plugin"),
-    });
-    expect(respond).toHaveBeenCalledWith(
-      false,
+      { callId: "held", carrierChecked: true },
       undefined,
-      expect.objectContaining({ message: expect.stringContaining("expired") }),
+      { assertMutationCurrent: guard("gateway"), assertHandlerCurrent: guard("plugin") },
     );
+    expect(ok).toBe(false);
+    expect(error?.message).toContain("expired");
   },
 );
 
@@ -597,14 +591,14 @@ it.each([
     requesterConsult: "forged",
   });
   if (scenario === "current") {
-    expect(runtimeStub.manager.initiateCall).toHaveBeenCalledWith(
+    expect(runtimeStub.manager["initiateCall"]).toHaveBeenCalledWith(
       "+15550100011",
       undefined,
       expect.objectContaining({ requesterSessionKey: key, requesterConsult: authorization }),
     );
   } else {
     expect(result.details.error).toBeTruthy();
-    expect(runtimeStub.manager.initiateCall).not.toHaveBeenCalled();
+    expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
   }
 });
 

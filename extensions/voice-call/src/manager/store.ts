@@ -336,8 +336,6 @@ export async function persistCallRecord(
       call.metadata?.requesterConsult === true
         ? {
             ...call,
-            // Released readers admit callbacks by bare E.164 equality. Keep the
-            // carrier ID searchable, but store requester destinations as tel URIs.
             to: `tel:${call.to}`,
             agentId: undefined,
             sessionKey: undefined,
