@@ -8,21 +8,24 @@ function expandHome(path) {
   return path.startsWith("~/") ? homedir() + path.slice(1) : path;
 }
 
+function readSettings(file, optional) {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    if (optional && error.code === "ENOENT") {
+      return {};
+    }
+    throw error;
+  }
+}
+
 function telegramSettings(env, optional = false) {
   const root = expandHome(
     env.TELEGRAM_E2E_STATE_DIR || join(homedir(), ".local/share/telegram-e2e-bot-to-bot"),
   );
   const directory = expandHome(env.TELEGRAM_USER_DRIVER_STATE_DIR || join(root, "user-driver"));
   const configPath = join(directory, "config.local.json");
-  let config;
-  try {
-    config = JSON.parse(readFileSync(configPath, "utf8"));
-  } catch (error) {
-    if (!optional || error.code !== "ENOENT") {
-      throw error;
-    }
-    config = {};
-  }
+  const config = readSettings(configPath, optional);
   const apiId = Number(env.TELEGRAM_USER_DRIVER_API_ID || config.apiId);
   const apiHash = env.TELEGRAM_USER_DRIVER_API_HASH || config.apiHash;
   const key = env.TELEGRAM_USER_DRIVER_DB_ENCRYPTION_KEY || config.databaseEncryptionKey;
@@ -42,7 +45,11 @@ function telegramSettings(env, optional = false) {
       env.TELEGRAM_USER_DRIVER_CHAT_ID ||
       env.TELEGRAM_E2E_GROUP_ID ||
       env.OPENCLAW_QA_TELEGRAM_GROUP_ID ||
-      String(config.defaultChatId || ""),
+      String(
+        config.defaultChatId ||
+          readSettings(join(root, "credentials.local.json"), true).groupId ||
+          "",
+      ),
   };
 }
 

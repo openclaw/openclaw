@@ -1361,11 +1361,15 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
 
     for (const text of args.preSend) {
       leaseHealth.assertHealthy();
-      const sent = await runCommand(process.execPath, [USER_DRIVER_PATH, "send", "--text", text], {
-        cwd: repoRoot,
-        env: driverEnv,
-        timeoutMs: args.timeoutMs,
-      });
+      const sent = await runCommand(
+        process.execPath,
+        [USER_DRIVER_PATH, "send", "--chat", selectedChatTarget.recorderSelector, "--text", text],
+        {
+          cwd: repoRoot,
+          env: driverEnv,
+          timeoutMs: args.timeoutMs,
+        },
+      );
       if (sent.status !== 0 || sent.timedOut) {
         throw new Error(`pre-send failed: ${sent.stderr || sent.stdout}`);
       }

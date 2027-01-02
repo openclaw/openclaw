@@ -218,6 +218,7 @@ async function composition(context, mode, acquisitionReady = Promise.resolve()) 
     `#!${process.execPath}
     const fs=require('node:fs');
     if(process.argv.includes('status')) { console.log(JSON.stringify({ok:true,authorized:true,testDc:true,tdlibVersion:'1.8.67',user:{id:123},chatId:-1001})); }
+    else if(process.argv.includes('send')) { console.log(JSON.stringify({ok:true,sentMessageId:9})); }
     else if(process.argv.includes('prepare-group')) { console.log(JSON.stringify({ok:true,groupId:'-1001',status:'created'})); }
     else if(process.argv.includes('cleanup-group')) { console.log(JSON.stringify({ok:true,groupId:'-1001',status:'deleted'})); }
     else if(${JSON.stringify(mode)}==='uncertain-send') {
@@ -444,7 +445,7 @@ async function composition(context, mode, acquisitionReady = Promise.resolve()) 
       gatewayPort,
       mockPort: 1,
       sourceGateway: false,
-      preSend: [],
+      preSend: mode === "success" ? ["history seed"] : [],
       photos: [],
       text: "fixture",
       timeoutMs: 1000,
@@ -671,6 +672,11 @@ test("uninterrupted composition completes strict readiness and drive on one leas
     /Telegram run completed before restart-stop/,
   );
   assert.equal(f.releaseCount(), 1);
+  const sends = f.children.filter(({ argv }) => argv[1] === "send");
+  assert.deepEqual(
+    sends.map(({ argv }) => argv.slice(2)),
+    [["--chat", "@sut_bot", "--text", "history seed"]],
+  );
   const evidence = fs.readFileSync(path.join(f.root, "sut-config.json"), "utf8");
   const config = JSON.parse(evidence);
   assert.equal(Object.hasOwn(config.channels.telegram, "botToken"), false);

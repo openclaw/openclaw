@@ -25,7 +25,7 @@ function fixture(t, active = ["fixture", "second"]) {
   const save = (overrides = {}) =>
     writeFileSync(path, JSON.stringify({ ...config, ...overrides }), { mode: 0o600 });
   save();
-  const env = { TELEGRAM_USER_DRIVER_STATE_DIR: root };
+  const env = { TELEGRAM_E2E_STATE_DIR: root, TELEGRAM_USER_DRIVER_STATE_DIR: root };
   const calls = [];
   const client = {
     signal: new AbortController().signal,
@@ -75,6 +75,11 @@ function fixture(t, active = ["fixture", "second"]) {
             type: { _: "userTypeRegular" },
           };
         case "getChat":
+          return {
+            _: "chat",
+            id: request.chat_id,
+            type: { _: "chatTypePrivate", user_id: request.chat_id },
+          };
         case "searchPublicChat":
           return { _: "chat", id: 42, type: { _: "chatTypePrivate", user_id: 42 } };
         default:
@@ -614,6 +619,41 @@ function deliveryFixture(t, dispatch) {
     output: join(root, "results", "result.json"),
   };
 }
+
+test("implicit sends honor the restored lease group after all explicit chat settings", async (t) => {
+  for (const [args, count, expected] of [
+    [[], 0, -71],
+    [[], 1, -72],
+    [[], 2, -73],
+    [[], 3, -74],
+    [[], 4, -75],
+    [["--chat", "-76"], 4, -76],
+  ]) {
+    const f = deliveryFixture(t, (q) => ({
+      ...delivered(201, "seed", 43, null),
+      chat_id: q.chat_id,
+    }));
+    f.save(count ? { defaultChatId: "-72" } : {});
+    const state = mkdtempSync(join(f.root, "state-"));
+    f.env.TELEGRAM_E2E_STATE_DIR = state;
+    writeFileSync(join(state, "credentials.local.json"), JSON.stringify({ groupId: "-71" }));
+    if (count >= 2) f.env.OPENCLAW_QA_TELEGRAM_GROUP_ID = "-73";
+    if (count >= 3) f.env.TELEGRAM_E2E_GROUP_ID = "-74";
+    if (count >= 4) f.env.TELEGRAM_USER_DRIVER_CHAT_ID = "-75";
+    await f.run("send", "--text", "seed", ...args);
+    assert.deepEqual(
+      f.calls.filter((q) => q._ === "getChat" || q._ === "sendMessage").map((q) => q.chat_id),
+      [expected, expected],
+    );
+  }
+  const missing = deliveryFixture(t, () => assert.fail("unexpected send"));
+  missing.save();
+  await assert.rejects(missing.run("send", "--text", "seed"), /Missing chat/u);
+  assert.equal(
+    missing.calls.some((q) => q._ === "sendMessage"),
+    false,
+  );
+});
 
 function delivered(id, text, sender = 42, reply = 10) {
   return {
