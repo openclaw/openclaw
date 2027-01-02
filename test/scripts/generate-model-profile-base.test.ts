@@ -33,6 +33,30 @@ it("reproduces every checked-in profile and defaults module byte for byte", asyn
   for (const [file, content] of outputs) {
     expect(content, file).toBe(readFileSync(path.join(root, file), "utf8"));
   }
+  const inheritedSolBindings = PLUGIN_MODEL_PROFILE_BINDINGS.filter(([profile]) =>
+    /^openai-gpt-(?:6|5-6)-sol$/u.test(profile.metadata.name),
+  );
+  expect(
+    inheritedSolBindings.map(([profile, selector]) => ({
+      id: profile.metadata.namespace + "/" + profile.metadata.name,
+      parent: profile.extends,
+      selector,
+      scope: profile.appliesTo,
+    })),
+  ).toEqual([
+    {
+      id: "openclaw/openai-gpt-6-sol",
+      parent: "openclaw/openai",
+      selector: { classId: "openclaw:openai-gpt-6-sol" },
+      scope: { providers: ["openai"], classes: ["openclaw:openai-gpt-6-sol"], tasks: ["chat"] },
+    },
+    {
+      id: "openclaw/openai-gpt-5-6-sol",
+      parent: "openclaw/openai-gpt-5",
+      selector: { classId: "openclaw:openai-gpt-5-6-sol" },
+      scope: { providers: ["openai"], classes: ["openclaw:openai-gpt-5-6-sol"], tasks: ["chat"] },
+    },
+  ]);
   const manifests = [...outputs.keys()]
     .filter((file) => file.endsWith("/openclaw.plugin.json"))
     .map((file) => {

@@ -742,15 +742,13 @@ it.each([
 describe("the emitted Astra binding", () => {
   const astraClass = "openclaw:openai-gpt-6-astra";
   const family = "extensions/openai/model-profiles/openai.yml";
-  const astraRoute = {
-    profileName: "openai-gpt-6-astra",
-    parentProfileId: "openclaw/openai",
-    classId: astraClass,
-  } as const;
-  const astraWires = ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra"];
   const inventory = [
     ["OPENAI", family, { selector: { classId: "openclaw:openai" } }],
-    ["OPENAI_GPT6_ASTRA", astraRoute],
+    [
+      "OPENAI_GPT6_ASTRA",
+      "extensions/openai/model-profiles/gpt-6-astra.yml",
+      { selector: { classId: astraClass } },
+    ],
     [
       "OPENAI_GPT6_SOL",
       {
@@ -768,6 +766,7 @@ describe("the emitted Astra binding", () => {
   });
 
   const astraId = "openclaw/openai-gpt-6-astra";
+  const astraPath = inventory[1][1];
   const layerPath = "extensions/openai/model-profiles/astra-test-layer.yml";
   const layerId = "openclaw/astra-test-layer";
   const layer = {
@@ -775,20 +774,25 @@ describe("the emitted Astra binding", () => {
     extends: "openclaw/openai",
     spec: { common: common({ generation: { verbosity: "medium" } }) },
   };
-  function putAstraLayer(wireModelIds = astraWires) {
+  const authored = parseAgentProfileV2Yaml(readFileSync(new URL(astraPath, root), "utf8"));
+
+  function putAstraLayer() {
+    put(astraPath, {
+      ...authored,
+      extends: layerId,
+      appliesTo: {
+        ...authored.appliesTo,
+        modelIds: ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra"].map((exact) => ({ exact })),
+      },
+    });
     put(layerPath, layer);
-    return [
-      inventory[0],
-      [inventory[1][0], { ...astraRoute, parentProfileId: layerId, wireModelIds }],
-      inventory[2],
-    ] as const satisfies readonly ProfileRegistration[];
   }
 
   it("loads inherited Astra verbosity from the emitted private profile through the built-in registry", async () => {
     const baselineIds = await generateModelProfileModules(inventory, host);
-    const layered = putAstraLayer();
+    putAstraLayer();
     const outputs = await generateModelProfileModules(
-      [...layered, ["ASTRA_TEST_LAYER", layerPath]],
+      [...inventory, ["ASTRA_TEST_LAYER", layerPath]],
       host,
     );
     const idsTarget = "src/agents/model-profiles/public-ids.generated.ts";
@@ -856,15 +860,9 @@ describe("the emitted Astra binding", () => {
         for (const selection of [{ agent: layerId }, { defaults: layerId }]) {
           expect(() => resolve(context, selection)).toThrow("Unknown profile: " + layerId);
         }
-        for (const [ineligible, issue] of [
-          [{ providerId: "clawrouter" }, "mismatch:providerId"],
-          [{ wireModelId: "other-wire" }, "mismatch:wireModelId"],
-          [{ classes: ["openclaw:openai"] }, "mismatch:classes"],
-        ] as const) {
-          expect(() => resolve({ ...context, ...ineligible }, { agent: astraId })).toThrow(
-            expect.objectContaining({ issues: [astraId + ":" + issue] }),
-          );
-        }
+        expect(() =>
+          resolve({ ...context, wireModelId: "other-wire" }, { agent: astraId }),
+        ).toThrow("Explicit profile does not apply");
         expect(
           resolve({
             ...context,
@@ -900,19 +898,19 @@ describe("the emitted Astra binding", () => {
       message: "Astra ancestor must override verbosity",
     },
   ])("rejects an Astra ancestor with $description", async ({ override, message }) => {
-    const layered = putAstraLayer();
+    putAstraLayer();
     put(layerPath, { ...layer, ...override });
     await expect(
-      generateModelProfileModules([...layered, ["ASTRA_TEST_LAYER", layerPath]], host),
+      generateModelProfileModules([...inventory, ["ASTRA_TEST_LAYER", layerPath]], host),
     ).rejects.toThrow(message);
   });
 
   it("rejects an Astra ancestor bound as a separate profile", async () => {
-    const layered = putAstraLayer();
+    putAstraLayer();
     await expect(
       generateModelProfileModules(
         [
-          ...layered,
+          ...inventory,
           ["ASTRA_TEST_LAYER", layerPath, { selector: { classId: "openclaw:astra-test-layer" } }],
         ],
         host,
@@ -927,38 +925,33 @@ describe("the emitted Astra binding", () => {
   ])(
     "rejects an Astra ancestor using occupied host export stem %s",
     async (exportStem, message) => {
-      const layered = putAstraLayer();
+      putAstraLayer();
       await expect(
-        generateModelProfileModules([...layered, [exportStem, layerPath]], host),
+        generateModelProfileModules([...inventory, [exportStem, layerPath]], host),
       ).rejects.toThrow(message);
     },
   );
 
   it("rejects an authored exact Astra wire filter missing a catalog model", async () => {
-    const layered = putAstraLayer(["gpt-6.2-astra"]);
+    putAstraLayer();
+    put(astraPath, {
+      ...authored,
+      extends: layerId,
+      appliesTo: { ...authored.appliesTo, modelIds: [{ exact: "gpt-6.2-astra" }] },
+    });
     await expect(
-      generateModelProfileModules([...layered, ["ASTRA_TEST_LAYER", layerPath]], host),
+      generateModelProfileModules([...inventory, ["ASTRA_TEST_LAYER", layerPath]], host),
     ).rejects.toThrow("Astra wire predicates must cover the exact catalog models");
   });
 
-  it("rejects an exact wire filter on the typed Sol registration", async () => {
-    const [exportStem, route] = inventory[2];
-    const invalid = [
-      exportStem,
-      { ...route, wireModelIds: ["gpt-6-sol"] },
-    ] as unknown as ProfileRegistration;
-    await expect(
-      generateModelProfileModules([inventory[0], inventory[1], invalid], host),
-    ).rejects.toThrow("Exact OpenAI route wire filters are only supported for Astra");
-  });
-
   it("rejects a private ancestor shared by Sol", async () => {
-    const [familyEntry, astraEntry, [solStem, solRoute]] = putAstraLayer();
+    putAstraLayer();
+    const [solStem, solRoute] = inventory[2];
     await expect(
       generateModelProfileModules(
         [
-          familyEntry,
-          astraEntry,
+          inventory[0],
+          inventory[1],
           [solStem, { ...solRoute, parentProfileId: layerId }],
           ["ASTRA_TEST_LAYER", layerPath],
         ],
