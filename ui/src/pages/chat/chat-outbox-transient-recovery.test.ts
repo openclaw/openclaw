@@ -295,7 +295,11 @@ describe("transient outbox delivery recovery", () => {
     await resumeStoredChatOutboxes(host);
     if (["reset", "replacement", "bound"].includes(cause)) {
       expect(attempts).toHaveLength(2);
-      expect(attempts[1]).toMatchObject({ expectedSessionId: sessionId });
+      expect(attempts[1]).toMatchObject({
+        expectedSessionId: sessionId,
+        expectedLeafEntryId: "before",
+        idempotencyKey: attempts[0]?.idempotencyKey,
+      });
       expect(listStoredChatOutboxes(host)[0]?.queue[0]?.sendState).toBe("held");
       return;
     }

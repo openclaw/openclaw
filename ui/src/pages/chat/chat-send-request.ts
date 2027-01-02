@@ -73,6 +73,7 @@ export async function requestChatSend(
     replyToId?: string;
     expectedLeafEntryId?: string | null;
     settingsPrepared?: boolean;
+    reviewIsCurrent?: () => boolean;
     widgetPrompt?: true;
   },
 ): Promise<ChatSendAck> {
@@ -127,6 +128,9 @@ export async function requestChatSend(
           throw new Error(state.chatError ?? t("chat.modelControls.modelsUnavailable"));
         }
         request.signal.throwIfAborted();
+        if (params.reviewIsCurrent?.() === false) {
+          throw new Error(t("chat.sendErrors.activeLeafChanged"));
+        }
       }
     }
     const dispatch = pendingReconnectDispatch(client);

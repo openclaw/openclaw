@@ -435,6 +435,7 @@ export async function sendPreparedChatQueueItem(
             ? { resentOnReconnect: true }
             : {}),
           settingsPrepared,
+          reviewIsCurrent: options?.reviewIsCurrent,
           ...(recording || sendingItem.offlineTarget
             ? { expectedSessionId: recording?.sessionId ?? sendingItem.sessionId }
             : {}),

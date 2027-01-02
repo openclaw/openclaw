@@ -4249,11 +4249,12 @@ describe("handleSendChat", () => {
     { reset: false, replay: false, advance: true },
     { reset: false, replay: false },
     { reset: true, replay: false },
+    { reset: true, replay: false, steer: true },
     { reset: true, replay: true },
     { reset: false, replay: true, outage: true },
   ])(
     "rechecks the reviewed chat after a model setting is repaired %j",
-    async ({ reset, replay, advance, outage }) => {
+    async ({ reset, replay, advance, outage, steer }) => {
       const opened = retryHistory("original", "Previous turn");
       const session = {
         ...opened.sessionInfo,
@@ -4272,6 +4273,7 @@ describe("handleSendChat", () => {
             sessionKey: "agent:main",
             sendRunId: "original",
             sendState: replay ? "waiting-reconnect" : "failed",
+            ...(steer ? { sessionId: "same-id", queueMode: "steer", sendAttempts: 1 } : {}),
             ...(replay
               ? {
                   sessionId: "same-id",
@@ -4341,7 +4343,7 @@ describe("handleSendChat", () => {
           findRequestPayload(host.request, "chat.send", "retry without history").idempotencyKey,
         ).toBe("original");
       }
-      expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(steer ? 0 : 1);
       if (advance) {
         expect(
           findRequestPayload(host.request, "chat.send", "advanced retry").expectedLeafEntryId,
