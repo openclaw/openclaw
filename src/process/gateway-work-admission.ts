@@ -32,12 +32,40 @@ export class GatewayDrainingError extends Error {
 
 const admissionLog = createSubsystemLogger("gateway/admission");
 
+export function createGatewayReloadWaiters() {
+  const waits = new WeakMap<GatewayRootWorkAdmission, Set<Promise<unknown>>>();
+  return {
+    track(result: Promise<unknown>) {
+      const root = currentRootWork.getStore();
+      if (!root) {
+        return;
+      }
+      const pending = waits.get(root) ?? new Set<Promise<unknown>>();
+      waits.set(root, pending);
+      pending.add(result);
+      const release = () => {
+        pending.delete(result);
+      };
+      void result.then(release, release);
+    },
+    run<T>(run: () => T): T {
+      const outer = reloadWaitingRoots.getStore();
+      return runWithAsyncStore(
+        reloadWaitingRoots,
+        (root) => Boolean(waits.get(root)?.size || outer?.(root)),
+        run,
+      );
+    },
+  };
+}
+
 export function runWithGatewayReloadWaitingRoot<T>(run: () => T): T {
   const current = currentRootWork.getStore();
+  const outer = reloadWaitingRoots.getStore();
   return current
     ? runWithAsyncStore(
         reloadWaitingRoots,
-        new Set([...(reloadWaitingRoots.getStore() ?? []), current]),
+        (root) => root === current || Boolean(outer?.(root)),
         run,
       )
     : run();
@@ -75,10 +103,7 @@ export type GatewayRestartSignalAdmissionLease = {
 const GATEWAY_ROOT_WORK_ORIGIN_MAX_CHARS = 80;
 const GATEWAY_SHUTDOWN_CLEANUP_ORIGIN = "shutdown-cleanup";
 
-function createGatewayRootWorkAdmission(
-  origin: string,
-  detachedWork = false,
-): GatewayRootWorkAdmissionLease {
+function allocateGatewayRootWork(origin: string): GatewayRootWorkAdmission {
   const normalizedOrigin = origin
     .trim()
     .replaceAll(/\s+/g, " ")
@@ -90,6 +115,14 @@ function createGatewayRootWorkAdmission(
     ...(subscriptionRootWork.getStore() ? { subscription: true as const } : {}),
   };
   GATEWAY_WORK_ADMISSION_STATE.activeRootWork.add(admission);
+  return admission;
+}
+
+function createGatewayRootWorkAdmission(
+  origin: string,
+  detachedWork = false,
+): GatewayRootWorkAdmissionLease {
+  const admission = allocateGatewayRootWork(origin);
   const release = createGatewayRootWorkRelease(admission);
   return {
     ownsRoot: true,
@@ -408,13 +441,28 @@ export function tryBeginGatewayIndependentRootWorkAdmission(
   return createGatewayRootWorkAdmission(origin, options.detachedWork === true);
 }
 
-async function waitForGatewayWorkAdmissionChange(signal?: AbortSignal): Promise<void> {
+export async function waitForGatewayWorkAdmissionChange(
+  signal?: AbortSignal,
+  settled?: AbortSignal,
+): Promise<void> {
   const wake = createDeferredCore();
-  GATEWAY_WORK_ADMISSION_STATE.suspendOpenWaiters.add(wake.resolve);
+  const notify = () => wake.resolve();
+  const waiters = GATEWAY_WORK_ADMISSION_STATE.suspendOpenWaiters;
+  if (
+    settled?.aborted ||
+    !isGatewayWorkAdmissionClosed() ||
+    GATEWAY_WORK_ADMISSION_STATE.restartDrainReason !== undefined
+  ) {
+    notify();
+  } else {
+    waiters.add(notify);
+    settled?.addEventListener("abort", notify, { once: true });
+  }
   try {
     await racePromiseWithAbortSignal(wake.promise, signal);
   } finally {
-    GATEWAY_WORK_ADMISSION_STATE.suspendOpenWaiters.delete(wake.resolve);
+    waiters.delete(notify);
+    settled?.removeEventListener("abort", notify);
   }
 }
 
@@ -537,7 +585,26 @@ function createGatewayRootWorkAdmissionContinuationScope(
   if (retainRoot) {
     current.references += 1;
   }
-  const releaseAdmission = retainRoot ? createGatewayRootWorkRelease(current) : undefined;
+  return wrapGatewayRootWork(
+    current,
+    retainRoot ? createGatewayRootWorkRelease(current) : undefined,
+  );
+}
+
+export function tryBeginGatewayIndependentRootWorkContinuationScope(
+  origin: string,
+): GatewayRootWorkAdmissionContinuationScope | null {
+  if (isGatewayWorkAdmissionClosed()) {
+    return null;
+  }
+  const root = allocateGatewayRootWork(origin);
+  return wrapGatewayRootWork(root, createGatewayRootWorkRelease(root));
+}
+
+function wrapGatewayRootWork(
+  current: GatewayRootWorkAdmission,
+  releaseAdmission?: () => void,
+): GatewayRootWorkAdmissionContinuationScope {
   let released = false;
   const enter = () => {
     if (released || current.released || !GATEWAY_WORK_ADMISSION_STATE.activeRootWork.has(current)) {

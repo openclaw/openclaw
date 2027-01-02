@@ -8,14 +8,14 @@ import {
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { readAgentMemoryFile } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import { expect, it, vi } from "vitest";
-import { MemoryFileWatcher } from "../memory/file-watcher.js";
-import { MemoryWatchPolicy } from "../memory/watch-policy.js";
 import {
   commitMemoryContent,
   hashMemoryContent,
   readMemoryContent,
   resolveMemoryWritePath,
-} from "../short-term-promotion-memory-write.js";
+} from "../memory-file-write.js";
+import { MemoryFileWatcher } from "../memory/file-watcher.js";
+import { MemoryWatchPolicy } from "../memory/watch-policy.js";
 import { serveMemoryFiles } from "./memory-files-worker.js";
 import { memoryWatchFixture, request } from "./memory-worker.test-support.js";
 
@@ -76,7 +76,7 @@ it.runIf(process.platform !== "win32")(
     const target = path.join(remote, "notes.md");
     const memoryPath = path.join(remote, "MEMORY.md");
     const original = "# Remote memory\n";
-    const content = `${original}- promoted note\n`;
+    const content = `${original}- imported note\n`;
     await fs.writeFile(target, original);
     await fs.symlink(target, memoryPath);
     const files = createWorkspaceMemoryFileClient({
@@ -98,6 +98,10 @@ it.runIf(process.platform !== "win32")(
       }),
     );
 
+    await fs.writeFile(path.join(remote, "DREAMS.md"), "Existing note.");
+    expect(await files.maintenance!.readDreams(path.join(gateway, "DREAMS.md"))).toBe(
+      "Existing note.",
+    );
     const resolved = await resolveMemoryWritePath(path.join(gateway, "MEMORY.md"), gateway);
     expect(await readMemoryContent(resolved, gateway)).toBe(original);
     await commitMemoryContent({
@@ -218,3 +222,55 @@ it("preserves the malformed diary error code across the remote file protocol", a
   await worker;
   expect(JSON.parse(String(output.read())).error.code).toBe("ERR_INVALID_UTF8");
 });
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "preserves strict reads and reports remote source paths",
+  async () => {
+    const remote = path.join(fixture.state.workspaceDir, "node");
+    const locked = path.join(remote, "memory", "locked");
+    await fs.mkdir(locked, { recursive: true });
+    await fs.writeFile(path.join(remote, "memory", "note.md"), "note\n");
+    const replies: string[] = [];
+    const files = createWorkspaceMemoryFileClient({
+      workspaceDir: path.join(remote, "gateway"),
+      remoteWorkspaceDir: remote,
+      signal: new AbortController().signal,
+      subscribe: async () => {},
+      request: async (line) => {
+        const output = new PassThrough();
+        await serveMemoryFiles({ workspace: remote, input: Readable.from([line]), output });
+        const reply = String(output.read());
+        replies.push(reply);
+        return reply;
+      },
+    });
+    const outside = path.join(fixture.state.workspaceDir, "outside.md");
+    await fs.writeFile(outside, "outside note");
+    await files.listFiles(remote);
+    expect(replies.at(-1)).not.toContain("unreadable");
+    await fs.chmod(locked, 0o000);
+    await fs.chmod(outside, 0o000);
+    try {
+      await expect(files.listFiles(remote)).rejects.toThrow("memory source scan failed");
+      const unreadable = vi.fn();
+      const listed = await files.listFiles(
+        remote,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        unreadable,
+      );
+      expect(listed.map((file) => path.basename(file))).toEqual(["note.md"]);
+      expect(unreadable.mock.calls).toEqual([["memory/locked", "EACCES"]]);
+      await expect(files.inspectFile(outside, remote)).rejects.toMatchObject({
+        code: "EACCES",
+        memoryPath: "../outside.md",
+      });
+    } finally {
+      await fs.chmod(locked, 0o755);
+      await fs.chmod(outside, 0o600);
+    }
+  },
+);

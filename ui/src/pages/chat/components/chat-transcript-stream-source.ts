@@ -6,9 +6,8 @@ import {
   findLiveStreamIndex,
   getChatItemsGeneration,
 } from "../chat-thread.ts";
-import { prepareChatStreamRender } from "./chat-message-markdown-view.tsx";
 import type { StreamGroupOptions } from "./chat-message-stream-view.tsx";
-import { isVisibleChatStream } from "./chat-position-projection.ts";
+import { isVisibleChatStream, prepareChatStreamRender } from "./chat-position-projection.ts";
 import { projectThreadMediaMessages } from "./chat-thread-media-gallery.ts";
 
 export function createTranscriptStreamSource(

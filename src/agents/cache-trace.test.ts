@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { createCacheTrace } from "./cache-trace.js";
 import type { StreamFn } from "./runtime/index.js";
 
@@ -20,10 +21,7 @@ describe("createCacheTrace", () => {
       vi.stubEnv("OPENCLAW_CACHE_TRACE" + key, undefined);
     }
   });
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
   function memoryTrace(
     overrides: Partial<Parameters<typeof createCacheTrace>[0]> & { env?: NodeJS.ProcessEnv } = {},
   ) {

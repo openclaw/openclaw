@@ -28,10 +28,7 @@ import {
   prepareGitHubPublicationWorkspaceOwner,
   readGitHubPublicationWorktreeOwner,
 } from "./github-publication-availability.js";
-import {
-  readGitHubPublicationFact,
-  startGitHubPublicationDiscovery,
-} from "./github-publication-discovery.js";
+import { startGitHubPublicationDiscovery } from "./github-publication-discovery.js";
 import type { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 import { prepareGitHubPublicationFact } from "./worker-environments/worker-github-binding.js";
 
@@ -393,61 +390,39 @@ it.each(["session", "identity", "discovery"])(
   },
 );
 
-it.each(["branch replacement", "turn cancellation and release"])(
-  "qualifies memory-only private worktrees without host session SQL across %s",
-  async (change) => {
-    await using fixture = await memoryFixture(
-      "agent:main:dashboard:incognito-publication-availability",
-    );
-    const { selected, location, actor } = fixture;
-    mocks.session.mockImplementation(rejectHostRead);
-    const sql = observeMainThreadSql();
-    const clock = createGatewaySchedulerClock();
-    const scheduler = createTestGatewayScheduler(clock.clock);
-    const discovery = startGitHubPublicationDiscovery({ scheduler });
-    try {
-      expect(await prepareGitHubPublicationAvailability(selected)).toBe(true);
-      if (change === "turn cancellation and release") {
-        const turn = new AbortController();
-        runWithSessionActorStorage(
-          {
-            ...location,
-            actor,
-            authority: {
-              assertCurrent: () => turn.signal.throwIfAborted(),
-              authorize() {},
-            },
-          },
-          () => readGitHubPublicationFact(selected),
-        );
-        turn.abort();
-        await actor.release();
-        await clock.wake();
-        expect(readGitHubPublicationFact(selected).available).toBe(true);
-      } else {
-        mocks.identity.mockImplementationOnce(async () => {
-          await patchSessionEntryCore(
-            {
-              agentId: "main",
-              sessionKey: selected.sessionKey,
-              storePath: location.path,
-            },
-            () => ({
-              worktree: { ...worktreeEntry(), branch: "replacement" },
-            }),
-          );
-          return identity;
-        });
-        expect(await prepareGitHubPublicationAvailability(selected)).toBe(false);
-      }
-      sql.expectIdle();
-    } finally {
-      sql.restore();
-      await discovery.stop();
-      await scheduler.stop();
-    }
-  },
-);
+it("qualifies memory-only private worktrees without host session SQL across branch replacement", async () => {
+  await using fixture = await memoryFixture(
+    "agent:main:dashboard:incognito-publication-availability",
+  );
+  const { selected, location } = fixture;
+  mocks.session.mockImplementation(rejectHostRead);
+  const sql = observeMainThreadSql();
+  const clock = createGatewaySchedulerClock();
+  const scheduler = createTestGatewayScheduler(clock.clock);
+  const discovery = startGitHubPublicationDiscovery({ scheduler });
+  try {
+    expect(await prepareGitHubPublicationAvailability(selected)).toBe(true);
+    mocks.identity.mockImplementationOnce(async () => {
+      await patchSessionEntryCore(
+        {
+          agentId: "main",
+          sessionKey: selected.sessionKey,
+          storePath: location.path,
+        },
+        () => ({
+          worktree: { ...worktreeEntry(), branch: "replacement" },
+        }),
+      );
+      return identity;
+    });
+    expect(await prepareGitHubPublicationAvailability(selected)).toBe(false);
+    sql.expectIdle();
+  } finally {
+    sql.restore();
+    await discovery.stop();
+    await scheduler.stop();
+  }
+});
 
 it("retains the memory session outside its async scope and rejects a replacement writer", async () => {
   await using fixture = await memoryFixture(

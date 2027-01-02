@@ -1,7 +1,13 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, expect, it, vi } from "vitest";
-import { defaultOptions, runPrompt, scribeSetup, setupPrompt } from "./scribes-catalog.js";
+import {
+  defaultOptions,
+  ongoingPrompt,
+  runPrompt,
+  scribeSetup,
+  setupPrompt,
+} from "./scribes-catalog.js";
 import { countScribesOn } from "./scribes-view.js";
 import {
   buttonNamed,
@@ -70,6 +76,31 @@ it.each(["same", "paged", "tagged"])("verifies saves for %s history", async (pag
     expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
     expect(invoke).not.toHaveBeenCalled();
   }
+});
+
+it("limits source checks to the open scribe and checks every source again on return", async () => {
+  const granola = { installed: true, enabled: true, authorized: false };
+  const { calls, ui, render } = fixture({ granola });
+  const inspections = () =>
+    calls.flatMap(([method, params]) =>
+      method === "plugins.inspect" ? [String(params?.pluginId)] : [],
+    );
+
+  ui.s.scribe = "granola";
+  expect((await render()).textContent).toContain("its connection isn’t ready");
+  granola.authorized = true;
+  expect((await render()).textContent).toContain("Granola connected");
+  expect(inspections()).toEqual(["granola", "granola"]);
+  expect(calls.some(([method]) => method === "agents.files.list")).toBe(false);
+  expect(calls.some(([method, p]) => method === "sessions.list" && !p?.search)).toBe(false);
+
+  calls.length = 0;
+  ui.s.scribe = "memory";
+  await render();
+  expect(inspections()).toEqual([]);
+  ui.s.scribe = "";
+  await render();
+  expect(inspections().toSorted()).toEqual(["composio", "granola", "notion", "slack"]);
 });
 
 it("asks for the Granola plugin before the Granola scribe can start", async () => {
@@ -812,7 +843,7 @@ const statusLine = (state: string, summary: string) => ({
   content: `Done.\nScribe status: ${state} — ${summary}`,
 });
 
-it.each(["dreams", "lancedb"] as const)(
+it.each(["daily-notes", "lancedb"] as const)(
   "restarts with MEMORY.md and %s despite edited text and a follow-up",
   async (second) => {
     const label = "Scribe · Learn from Memory";
@@ -825,7 +856,7 @@ it.each(["dreams", "lancedb"] as const)(
             ...userText(
               setupPrompt(scribeSetup("memory", "once", { sources: ["memory-md"] }, "UTC")),
             ),
-            __openclaw: { knowledgeMemorySources: [...sources] },
+            __openclaw: { knowledgeMemorySources: [...sources, "dreams"] },
           },
           statusLine("failed", "Store was not writable"),
           userText("What went wrong?"),
@@ -1748,6 +1779,7 @@ function settingsFixture(
   }: { id: string; label: string; schedule: { kind: string; expr: string; tz: string } },
   message: string,
   extra = {},
+  runs?: unknown[],
 ) {
   const displayName = `Scribe · Learn from ${label}`;
   const sessionKey = `s-${id}`;
@@ -1764,6 +1796,7 @@ function settingsFixture(
   const host = fixture({
     sessions: { [displayName]: { key: sessionKey, displayName } },
     jobs: [job],
+    runs,
   });
   host.ui.s.scribe = id;
   const update = (next: string) => [
@@ -1783,6 +1816,54 @@ function settingsFixture(
   ];
   return { ...host, update };
 }
+
+it.each([true, false])(
+  "estimates catch-up only from successful runs (measured: %s)",
+  async (measured) => {
+    const setup = scribeSetup("conversations", "ongoing", { scope: "all", since: "all" }, "UTC");
+    const sample = { durationMs: 60000, usage: { total_tokens: 8000 } };
+    const { render } = settingsFixture(conversations, ongoingPrompt(setup), {}, [
+      {
+        status: "ok",
+        runAtMs: reviewJob.state.lastRunAtMs,
+        summary: "Scribe status: on — 8 learned, 0 skipped, 0 incomplete, 80 remaining",
+        ...(measured ? sample : {}),
+      },
+      {
+        status: "error",
+        ts: reviewJob.state.lastRunAtMs - 60000,
+        summary: "Scribe status: on — 800 learned, 0 skipped, 0 incomplete, 80 remaining",
+        ...sample,
+      },
+    ]);
+    expect((await render()).textContent).toContain(
+      measured
+        ? "80 waiting · 480 chats per active hour · about 10 min of work at this rate · ~80K tokens to catch up"
+        : "80 waiting · Time unknown · Tokens unknown",
+    );
+  },
+);
+
+it("keeps an all-time schedule fixed until its owner chooses automatic catch-up", async () => {
+  const setup = scribeSetup("conversations", "ongoing", { scope: "all", since: "all" }, "UTC");
+  const adaptive = ongoingPrompt(setup);
+  const fixed = runPrompt(setup);
+  const missing = await settingsFixture(conversations, fixed, { sessionKey: "deleted" }).render();
+  expect(missing.textContent).not.toMatch(/Keep caught up|Replace with new/);
+  const paced = await settingsFixture(conversations, fixed, { pacing: {} }).render();
+  expect(paced.textContent).not.toMatch(/Keep caught up|Replace with new/);
+  const rolling = await settingsFixture(
+    conversations,
+    adaptive.replace("from any time", "from the last 30 days"),
+  ).render();
+  expect(rolling.textContent).not.toContain("Recovery check");
+  const { render, calls, update } = settingsFixture(conversations, fixed);
+  const view = await render();
+  expect(calls.some(([method]) => method === "cron.update")).toBe(false);
+  buttonNamed(view, "Keep caught up").click();
+  await vi.waitFor(() => expect(calls).toContainEqual(update(adaptive)));
+  expect(calls).toContainEqual(["cron.run", { id: "job-conversations", mode: "force" }]);
+});
 
 const mailRun = (sent: boolean) =>
   runPrompt(scribeSetup("mail", "ongoing", { ...defaultOptions("mail"), sent }, "UTC"));

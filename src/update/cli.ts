@@ -2,14 +2,16 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { recordCliGatewayRunFailure } from "../cli/failure-output.js";
+import { isOtherShellPackage } from "../cli/profile-launcher.js";
 import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
-import { registerSignalExitGate } from "../cli/signal-exit-barrier.js";
+import { runWithSignalExitAbort } from "../cli/signal-exit-barrier.js";
 import { isTerminalInteractive } from "../cli/terminal-interactivity.js";
 import {
   assertGlobalUpdateOwner,
   requestUpdateDowngradeConfirmation,
+  UpdatePreMutationError,
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
 import { findSystemServicePackageUnit } from "../cli/update-cli/update-command-admit-service-account.js";
@@ -22,6 +24,7 @@ import {
   prepareLocalGatewayRestartConnection,
 } from "../gateway/call.js";
 import { GatewayClientRequestError } from "../gateway/client.js";
+import { isGatewaySecretRefUnavailableError } from "../gateway/credentials.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
@@ -37,7 +40,7 @@ import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
-import { createDeferredCore } from "../shared/deferred.js";
+import { isSecretResolutionError } from "../secrets/resolve-errors.js";
 import { releaseOpenClawStateDatabaseCustody } from "../state/openclaw-state-db-cache.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { VERSION } from "../version.js";
@@ -57,8 +60,8 @@ import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
 const RUN_DEADLINE_MS = PREPARE_DEADLINE_MS + 30 * 60_000;
-const UPDATE_TIMEOUT_MESSAGE =
-  "The update did not finish in time. Run `openclaw update status` to see it.";
+const statusCommand = () => `\`${formatRecoveryCommand("openclaw update status")}\``;
+const timeoutText = () => `The update did not finish in time. Run ${statusCommand()} to see it.`;
 
 type ReleaseUpdateDeadline = { at: number; expired: Error };
 
@@ -76,13 +79,11 @@ function requireUpdateBudget(deadline: ReleaseUpdateDeadline): number {
 
 async function callGatewayBeforeDeadline<T>(
   deadline: ReleaseUpdateDeadline,
-  request: CallGatewayOptions,
+  request: CallGatewayOptions<T>,
 ): Promise<T> {
   const remaining = requireUpdateBudget(deadline);
   const controller = new AbortController();
-  const cancelDeadline = scheduleAbsoluteDeadline(deadline.at, () =>
-    controller.abort(deadline.expired),
-  );
+  const cancel = scheduleAbsoluteDeadline(deadline.at, () => controller.abort(deadline.expired));
   try {
     return await callGateway<T>({
       ...request,
@@ -94,12 +95,9 @@ async function callGatewayBeforeDeadline<T>(
       },
     });
   } catch (error) {
-    if (controller.signal.aborted && isAbortError(error)) {
-      throw deadline.expired;
-    }
-    throw error;
+    throw controller.signal.aborted && isAbortError(error) ? deadline.expired : error;
   } finally {
-    cancelDeadline();
+    cancel();
   }
 }
 
@@ -129,7 +127,7 @@ export type ReleaseUpdateOptions = {
 
 function installedPackageRetry(root: string): string {
   const quote = process.platform === "win32" ? quotePowerShellArg : quoteCliArg;
-  return formatCliCommand(`openclaw update --tag ${quote(`file:${path.resolve(root)}`)}`);
+  return formatRecoveryCommand(`openclaw update --tag ${quote(`file:${path.resolve(root)}`)}`);
 }
 
 export async function tryAdoptInstalledPackageForGateway(opts: {
@@ -164,7 +162,7 @@ export async function waitForReleaseUpdateFailure(): Promise<string | undefined>
   for (;;) {
     const trial = await readTrial();
     if (!trial) {
-      return "The update trial is no longer available. Run `openclaw update status` to see the result.";
+      return `The update trial is no longer available. Run ${statusCommand()} to see the result.`;
     }
     if (trial.phase === "committed") {
       return undefined;
@@ -184,7 +182,7 @@ export async function waitForReleaseUpdateFailure(): Promise<string | undefined>
     }
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
-      return UPDATE_TIMEOUT_MESSAGE;
+      return timeoutText();
     }
     await sleep(Math.min(POLL_MS, remaining));
   }
@@ -210,10 +208,14 @@ async function delegateInstalledPackageUpdate(
     opts.json ? defaultRuntime.error(message) : defaultRuntime.log(message);
   if (order === -1) {
     notice(
-      `The managed Gateway is newer than this installed package. It was not downgraded. To try switching to ${frontend.version}, run: ${formatCliCommand(`openclaw update --tag ${frontend.version}`)}`,
+      `The managed Gateway is newer than this installed package. It was not downgraded. To try switching to ${frontend.version}, run: ${formatRecoveryCommand(`openclaw update --tag ${frontend.version}`)}`,
+    );
+  } else if (action && !installedTarget && !sameBuild) {
+    notice(
+      `CLI and active release have different or unknown builds. Run: ${formatRecoveryCommand("openclaw update")}`,
     );
   }
-  if (sameBuild || order === -1) {
+  if ((sameBuild || order === -1) && !(action && isOtherShellPackage(opts.runningRoot))) {
     await markForwarding(opts.runningRoot, launcher).catch((error: unknown) =>
       notice(
         `The installed CLI could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
@@ -221,11 +223,6 @@ async function delegateInstalledPackageUpdate(
     );
   }
   if (action && !installedTarget) {
-    if (!sameBuild && order !== -1) {
-      notice(
-        `CLI and active release have different or unknown builds. Run: ${formatCliCommand("openclaw update")}`,
-      );
-    }
     return false;
   }
   if (installedTarget) {
@@ -279,7 +276,6 @@ export async function tryRunSystemServicePackageUpdate(
   if (
     opts.dryRun ||
     opts.run ||
-    opts.recovery ||
     opts.sourceUpdate ||
     process.env.OPENCLAW_UPDATE_POST_CORE === "1"
   ) {
@@ -301,15 +297,14 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   }
   const deadline: ReleaseUpdateDeadline = {
     at: startedAt + (opts.timeoutMs ?? RUN_DEADLINE_MS),
-    expired: new Error(UPDATE_TIMEOUT_MESSAGE),
+    expired: new UpdatePreMutationError("timeout", timeoutText()),
   };
   const switchingToPackage =
     opts.channel !== undefined &&
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
-  const prepareLocally = Boolean(
-    opts.gitTag || opts.tag || opts.firstDevSwitch || switchingToPackage,
-  );
+  const pin = opts.gitTag ?? localGitCommit(opts);
+  const prepareLocally = Boolean(pin || opts.tag || opts.firstDevSwitch || switchingToPackage);
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);
   } catch (error) {
@@ -361,7 +356,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       }
     }
   }
-  const needsUpstream = opts.sha && !localGitCommit(opts);
+  const needsUpstream = opts.sha && !pin;
   const upstreamRef = needsUpstream ? (await installStatus()).status.git?.upstream : undefined;
   if (needsUpstream && !upstreamRef) {
     throw new Error(
@@ -372,67 +367,67 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     opts.sha && upstreamRef
       ? { kind: "git" as const, upstreamRef, upstreamSha: opts.sha }
       : undefined;
-  requireUpdateBudget(deadline);
-  const channelChanged = Boolean(opts.channel && opts.channel !== opts.storedChannel);
-  let channelWritten = false;
-  const saveChannel = async () => {
-    if (channelChanged) {
-      await writeUpdateChannel(opts.channel);
-      channelWritten = true;
+  let savedChannel = opts.storedChannel;
+  const saveChannel = async (channel: UpdateChannel | undefined) => {
+    if (channel !== savedChannel) {
+      await writeUpdateChannel(channel);
+      savedChannel = channel;
     }
   };
-  if (!opts.firstDevSwitch && !opts.gitTag) {
-    await saveChannel();
+  const restoreChannel = () => saveChannel(opts.storedChannel);
+  let restartConnection: RestartConnection | undefined;
+  const admitTarget = async (current: boolean) => {
+    requireUpdateBudget(deadline);
+    restartConnection ??= opts.restart && !current ? await connectBeforeUpdate() : undefined;
+    requireUpdateBudget(deadline);
+    await saveChannel(opts.channel ?? opts.storedChannel);
+    if (remainingUpdateBudget(deadline) === 0) {
+      await restoreChannel();
+      throw deadline.expired;
+    }
+  };
+  let request: Awaited<ReturnType<typeof requestGatewayUpdate>> = null;
+  if (opts.restart && !prepareLocally) {
+    await admitTarget(false);
+    request = await requestGatewayUpdate(target, opts, deadline, restoreChannel, restartConnection);
   }
-  let request =
-    opts.restart && !prepareLocally
-      ? await requestGatewayUpdate(target, opts, deadline, undefined, channelWritten)
-      : null;
   let record: UpdateRunRecord | undefined;
   let followedActivation = request !== null;
   let expiredBeforeRestart = false;
   let lastLine = "";
   const logProgress = (run: UpdateRunRecord) => {
-    const step = run.steps.at(-1)?.step ?? run.phase;
-    const line = step.startsWith("notice:") ? run.phase : `${run.phase}: ${step}`;
-    if (!opts.json && line !== lastLine) {
+    const { step = run.phase, detail, status } = run.steps.at(-1) ?? {};
+    const isDb = step === "prepare:databases";
+    if (isDb && (run.status !== "running" || status === "failed")) {
+      return;
+    }
+    const label = isDb ? `Checking database compatibility${detail ? ` (${detail})` : ""}` : step;
+    const line =
+      step === run.phase || step.startsWith("notice:") ? run.phase : `${run.phase}: ${label}`;
+    if (line !== lastLine) {
       defaultRuntime.log(line);
       lastLine = line;
     }
   };
+  const hooks = { onProgress: logProgress, admitTarget, restoreChannel };
   try {
-    let restartConnection: RestartConnection | null | undefined;
     record = request
       ? await followRun(request.runId, request.connection, logProgress, deadline)
-      : await updateWithoutGateway(opts, deadline, installStatus, logProgress, async () => {
-          if (opts.restart) {
-            restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
-          }
-          await saveChannel();
-        });
+      : await updateWithoutGateway(opts, deadline, installStatus, hooks);
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
-      channelWritten ||= Boolean(opts.gitTag && channelChanged);
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
-      const connection = await requestLocalGatewayRestart(deadline, restartConnection).catch(
-        (error: unknown) => {
-          if (error === deadline.expired) {
-            return null;
-          }
-          throw error;
-        },
-      );
+      const connection = await requestLocalGatewayRestart(deadline, restartConnection);
       if (connection) {
         followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
-        record =
-          (await followRun(record.runId, connection, logProgress, deadline, record)) ?? record;
+        record = await followRun(record.runId, connection, logProgress, deadline, record);
         if (record && releaseAdmission) {
           record = { ...record, origin: { ...record.origin, releaseAdmission } };
         }
       }
     }
-    if (channelWritten && (record?.status === "failed" || record?.status === "rolled-back")) {
-      await writeUpdateChannel(opts.storedChannel);
+    if (record?.status === "failed" || record?.status === "rolled-back") {
+      await restoreChannel();
     }
     if (
       request &&
@@ -440,7 +435,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       opts.acceptCapabilities &&
       (record?.status === "succeeded" || record?.status === "skipped")
     ) {
-      const retry = await requestGatewayUpdate(target, opts, deadline, record);
+      const retry = await requestGatewayUpdate(target, opts, deadline, null, undefined, record);
       if (retry) {
         request = retry;
         record = await followRun(retry.runId, retry.connection, logProgress, deadline);
@@ -455,9 +450,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   } else if (
     !record ||
     (record.status === "running" && !isPendingActivation(record)) ||
-    (opts.gitTag && record.reason === "timeout")
+    (pin && record.reason === "timeout")
   ) {
-    defaultRuntime.error(UPDATE_TIMEOUT_MESSAGE);
+    defaultRuntime.error(timeoutText());
   } else if (isPendingActivation(record)) {
     const overrideWarning = record.steps.find(
       (step) => step.step === "local-overrides" && step.status === "failed",
@@ -474,14 +469,14 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     const noService = service?.installed === false && service.loadState.status === "not-loaded";
     defaultRuntime.log(
       noService
-        ? `OpenClaw ${record.after?.version} is prepared but not active: no Gateway service is installed. Start the Gateway with ${formatCliCommand("openclaw gateway run")}, or stop and rerun it if it is already running.`
+        ? `OpenClaw ${record.after?.version} is prepared but not active: no Gateway service is installed. Start the Gateway with ${formatRecoveryCommand("openclaw gateway run")}, or stop and rerun it if it is already running.`
         : !opts.restart
           ? `OpenClaw ${record.after?.version} is ready and starts the next time the Gateway starts.`
           : followedActivation
-            ? "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result."
+            ? `The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run ${statusCommand()} to see the result.`
             : expiredBeforeRestart
-              ? "The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run `openclaw update status` to see the result."
-              : "The release is prepared, but the Gateway restart could not be confirmed. Run `openclaw update status` to see the result.",
+              ? `The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run ${statusCommand()} to see the result.`
+              : `The release is prepared, but the Gateway restart could not be confirmed. Run ${statusCommand()} to see the result.`,
     );
   } else {
     const summary = renderUpdateRunSummary(record);
@@ -490,6 +485,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       if (
         !followedActivation &&
         !opts.yes &&
+        record.reason !== "interrupted" &&
+        record.reason !== "gateway-credentials-unavailable" &&
         isTerminalInteractive() &&
         process.env.OPENCLAW_UPDATE_RUN_HANDOFF !== "1"
       ) {
@@ -537,18 +534,28 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       : 1;
 }
 
+const connectBeforeUpdate = () =>
+  prepareLocalGatewayRestartConnection().catch((error: unknown) => {
+    if (!isGatewaySecretRefUnavailableError(error) && !isSecretResolutionError(error)) {
+      throw error;
+    }
+    const text = `No new version was activated. ${error.message}\nThen run the update again. Or rerun now with --no-restart to apply the update the next time the Gateway starts.`;
+    throw new UpdatePreMutationError("gateway-credentials-unavailable", text);
+  });
+
 async function requestLocalGatewayRestart(
   deadline: ReleaseUpdateDeadline,
-  prepared?: RestartConnection | null,
+  prepared?: RestartConnection,
+  reason: "activation" | "plugins" = "activation",
 ): Promise<RestartConnection | null> {
-  requireUpdateBudget(deadline);
-  const connection =
-    prepared === undefined ? await prepareLocalGatewayRestartConnection() : prepared;
-  if (!connection) {
-    return null;
-  }
+  let connection: RestartConnection | undefined;
   try {
-    const response = await callGatewayBeforeDeadline<{ ok: boolean }>(deadline, {
+    requireUpdateBudget(deadline);
+    connection = prepared ?? (await prepareLocalGatewayRestartConnection());
+    if (!connection) {
+      return null;
+    }
+    const response = await callGatewayBeforeDeadline<{ ok: boolean; message?: string }>(deadline, {
       ...connection,
       method: "gateway.restart.request",
       params: { reason: "update.run" },
@@ -556,11 +563,18 @@ async function requestLocalGatewayRestart(
       prepareDispatchCurrent: releaseOpenClawStateDatabaseCustody,
     });
     if (!response.ok) {
-      throw new Error("The Gateway refused to restart into the prepared release.");
+      throw new Error(response.message ?? "The Gateway refused the restart.");
     }
     return connection;
   } catch (error) {
-    if (isGatewayTransportError(error) || isGatewayCredentialsRequiredError(error)) {
+    if (error === deadline.expired && reason === "plugins") {
+      throw new Error(
+        `Plugin maintenance completed, but the Gateway restart could not be confirmed before the update timeout. Run ${statusCommand()} before retrying the restart.`,
+        { cause: error },
+      );
+    }
+    const unavailable = isGatewayTransportError(error) || isGatewayCredentialsRequiredError(error);
+    if (error === deadline.expired || (connection && unavailable)) {
       return null;
     }
     throw error;
@@ -571,23 +585,24 @@ async function requestGatewayUpdate(
   target: { kind: "git"; upstreamRef: string; upstreamSha: string } | undefined,
   opts: ReleaseUpdateOptions,
   deadline: ReleaseUpdateDeadline,
+  restoreChannel: (() => Promise<void>) | null,
+  prepared: RestartConnection | undefined,
   consentRetry?: UpdateRunRecord,
-  restoreChannel = false,
 ): Promise<{ runId: string; supportsConsent: boolean; connection: RestartConnection } | null> {
   const requestDeadline = consentRetry
     ? {
         ...deadline,
         expired: new Error(
-          `Capability consent could not be confirmed before the update timeout. Run \`openclaw update status\` before retrying. ${consentRetry.origin.nextAction ?? "Run `openclaw update --accept-capabilities` to retry."}`,
+          `Capability consent could not be confirmed before the update timeout. Run ${statusCommand()} before retrying. ${consentRetry.origin.nextAction ?? `Run \`${formatRecoveryCommand("openclaw update --accept-capabilities")}\` to retry.`}`,
         ),
       }
     : deadline;
   requireUpdateBudget(requestDeadline);
-  const connection = await prepareLocalGatewayRestartConnection();
+  const connection = prepared ?? (await prepareLocalGatewayRestartConnection());
   if (!connection) {
     if (consentRetry) {
       throw new Error(
-        `Capability consent was not applied because the updated Gateway is no longer local. ${consentRetry.origin.nextAction ?? "Run `openclaw update --accept-capabilities` against that installation to retry."}`,
+        `Capability consent was not applied because the updated Gateway is no longer local. ${consentRetry.origin.nextAction ?? `Run \`${formatRecoveryCommand("openclaw update --accept-capabilities")}\` against that installation to retry.`}`,
       );
     }
     return null;
@@ -620,16 +635,12 @@ async function requestGatewayUpdate(
         }
         if (consentRetry && !supportsConsent) {
           throw new Error(
-            `Capability consent was not applied because the updated Gateway does not support it. ${consentRetry.origin.nextAction ?? "Run `openclaw update --accept-capabilities` to retry."}`,
+            `Capability consent was not applied because the updated Gateway does not support it. ${consentRetry.origin.nextAction ?? `Run \`${formatRecoveryCommand("openclaw update --accept-capabilities")}\` to retry.`}`,
           );
         }
       },
-      timeoutMs: requireUpdateBudget(requestDeadline),
     });
     if (!response.runId) {
-      if (restoreChannel && !consentRetry) {
-        await writeUpdateChannel(opts.storedChannel);
-      }
       throw new Error(response.message ?? "The Gateway refused the update.");
     }
     if (!opts.json) {
@@ -638,13 +649,16 @@ async function requestGatewayUpdate(
     return { runId: response.runId, supportsConsent, connection };
   } catch (error) {
     if (isGatewayTransportError(error) && error.requestDispatched === true) {
-      throw new Error(UPDATE_TIMEOUT_MESSAGE, { cause: error });
+      throw new Error(timeoutText(), { cause: error });
     }
     if (
       !consentRetry &&
       (isGatewayTransportError(error) || isGatewayCredentialsRequiredError(error))
     ) {
       return null;
+    }
+    if (error !== requestDeadline.expired) {
+      await restoreChannel?.();
     }
     throw error;
   }
@@ -667,57 +681,61 @@ async function followRun(
     }
     return trial === null ? "none" : (trial?.phase ?? "unreadable");
   };
-  const interrupt = new AbortController();
-  const finished = createDeferredCore();
-  const stopped = `Update ${runId} keeps running in the Gateway. Run ${formatCliCommand("openclaw update status")} to see the result.`;
-  const releaseExitGate = registerSignalExitGate(finished.promise, () =>
-    interrupt.abort(new Error(stopped)),
-  );
-  try {
+  const stopped = `Update ${runId} keeps running in the Gateway. Run ${formatRecoveryCommand("openclaw update status")} to see the result.`;
+  return await runWithSignalExitAbort({ reason: new Error(stopped) }, async (signal) => {
+    const pause = (active: AbortSignal) =>
+      sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, { signal: active });
+    const poll = { method: "update.runs.get", params: { runId }, timeoutMs: 10_000 };
     while (remainingUpdateBudget(deadline) > 0) {
       try {
-        record =
-          (
-            await callGatewayBeforeDeadline<{ run: UpdateRunRecord | null }>(deadline, {
-              ...connection,
-              method: "update.runs.get",
-              params: { runId },
-              timeoutMs: 10_000,
-              signal: interrupt.signal,
-            })
-          ).run ?? prepared;
+        await callGatewayBeforeDeadline<{ run: UpdateRunRecord | null }>(deadline, {
+          ...connection,
+          ...poll,
+          signal,
+          async onResponse(request, connected, first, refresh) {
+            let response = first;
+            for (;;) {
+              record = response.run ?? prepared;
+              if (record) {
+                logProgress(record);
+                if (record.status !== "running") {
+                  return;
+                }
+              }
+              refresh?.();
+              await pause(connected);
+              requireUpdateBudget(deadline);
+              refresh?.();
+              response = await request(poll.method, poll.params, { signal: connected });
+            }
+          },
+        });
+        return record;
       } catch (error) {
-        interrupt.signal.throwIfAborted();
+        signal.throwIfAborted();
         if (error === deadline.expired) {
           break;
         }
         const restarting =
           isGatewayTransportError(error) ||
           (error instanceof GatewayClientRequestError &&
-            error.retryable &&
-            error.gatewayCode === "UNAVAILABLE");
+            error.gatewayCode === "UNAVAILABLE" &&
+            (error.retryable ||
+              error.message ===
+                "AbortError: agent run aborted for restart: code=OPENCLAW_RESTART_ABORT"));
         if (!restarting) {
           throw error;
         }
         const lock = await readUpdateLock().catch(() => null);
-        // A dead preparer with no active trial exited before any restart; failed reads keep polling.
         const phase = await readTrialPhase();
         if (!rollback && lock?.dead && ["none", "committed", "rolled-back"].includes(phase)) {
           throw new Error(
-            `The Gateway exited while preparing update ${runId}. If it does not restart on its own, start it, then run ${formatCliCommand("openclaw update status")}.`,
+            `The Gateway exited while preparing update ${runId}. If it does not restart on its own, start it, then run ${formatRecoveryCommand("openclaw update status")}.`,
             { cause: error },
           );
         }
       }
-      if (record) {
-        logProgress(record);
-        if (record.status !== "running") {
-          return record;
-        }
-      }
-      await sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, {
-        signal: interrupt.signal,
-      }).catch(() => interrupt.signal.throwIfAborted());
+      await pause(signal).catch(() => signal.throwIfAborted());
     }
     await readTrialPhase();
     if (record && rollback) {
@@ -725,23 +743,19 @@ async function followRun(
       record.verification = { rollbackOutcome: { status: "succeeded", reason: rollback } };
     }
     return record;
-  } finally {
-    releaseExitGate();
-    finished.resolve();
-  }
+  });
 }
 
 async function updateWithoutGateway(
   opts: ReleaseUpdateOptions,
   deadline: ReleaseUpdateDeadline,
   installStatus: () => ReturnType<typeof resolveStartupInstallStatus>,
-  onProgress: (record: UpdateRunRecord) => void,
-  beforeFirstSwitch: () => Promise<void>,
+  hooks: Pick<Parameters<typeof prepareUpdate>[0], "onProgress" | "admitTarget" | "restoreChannel">,
 ) {
   requireUpdateBudget(deadline);
   if (opts.firstDevSwitch) {
     opts.firstDevSwitch.assertOptions?.();
-    await beforeFirstSwitch();
+    await hooks.admitTarget?.(false);
   }
   const pin = opts.gitTag ?? localGitCommit(opts);
   const { runId } = await createUpdateRunAsync({
@@ -758,39 +772,29 @@ async function updateWithoutGateway(
       currentVersion: VERSION,
       ...(await installStatus()).status,
     }).channel;
-  const outcome = await prepareUpdate({
-    runId,
-    runningRoot: opts.runningRoot,
-    firstDevSwitch: opts.firstDevSwitch,
-    runningVersion: VERSION,
-    channel,
-    requestedChannel: opts.channel,
-    sha: opts.sha,
-    tag: opts.tag,
-    gitPin: pin
-      ? { ref: pin, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
-      : undefined,
-    timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
-    acceptCapabilities: opts.acceptCapabilities,
-    onProgress,
-  });
+  const outcome = await runWithSignalExitAbort({ hangup: true }, (signal) =>
+    prepareUpdate({
+      runId,
+      runningRoot: opts.runningRoot,
+      restart: opts.restart,
+      ...hooks,
+      firstDevSwitch: opts.firstDevSwitch,
+      runningVersion: VERSION,
+      channel,
+      requestedChannel: opts.channel,
+      sha: opts.sha,
+      tag: opts.tag,
+      gitPin: pin ? { ref: pin, yes: opts.yes, json: opts.json } : undefined,
+      timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
+      acceptCapabilities: opts.acceptCapabilities,
+      signal,
+    }),
+  );
   if (outcome.status === "failed" || (opts.firstDevSwitch && outcome.status === "pending")) {
     return outcome.record;
   }
-  if (
-    (opts.tag || opts.gitTag) &&
-    opts.restart &&
-    outcome.status === "current" &&
-    outcome.pluginsChanged
-  ) {
-    await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
-      if (error === deadline.expired) {
-        throw new Error(
-          "Plugin maintenance completed, but the Gateway restart could not be confirmed before the update timeout. Run `openclaw update status` before retrying the restart.",
-        );
-      }
-      throw error;
-    });
+  if ((opts.tag || pin) && opts.restart && outcome.status === "current" && outcome.pluginsChanged) {
+    await requestLocalGatewayRestart(deadline, undefined, "plugins");
   }
   return await getUpdateRunAsync(runId);
 }

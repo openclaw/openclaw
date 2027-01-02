@@ -30,7 +30,7 @@ const SESSION_INGESTION_MAX_SNIPPET_CHARS = 280;
 const SESSION_INGESTION_MAX_TRACKED_SCOPES = 2048;
 type BuildSessionEntryOptions = NonNullable<Parameters<typeof streamSessionEntry>[1]>;
 
-export type SessionEntryOrigin = {
+type SessionEntryOrigin = {
   agentId: string;
   sessionId: string;
   sessionKey?: string;

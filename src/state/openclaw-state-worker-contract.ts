@@ -24,7 +24,7 @@ import type { RegisteredStateWorkerOperations } from "./openclaw-state-worker-re
 
 export type OpenClawStateWorkerOperations = Omit<
   RegisteredStateWorkerOperations,
-  keyof SandboxRegistryCleanupOperations
+  "sandboxRegistry.finishRemoval"
 > &
   GitHubPublicationSourceOperations &
   RestartLifecycleWorkerOperations &

@@ -14,7 +14,7 @@ import {
   GATEWAY_CLIENT_NAMES,
 } from "../../../../packages/gateway-protocol/src/client-info.js";
 import { collectTextContentBlocks } from "../../../../src/agents/content-blocks.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
 import { resolveSessionStorePathCore } from "../../../../src/config/sessions/paths.js";
 import { loadTranscriptEventsSync } from "../../../../src/config/sessions/session-accessor.js";
 import { withEnv } from "../../../../src/test-utils/env.js";
@@ -353,7 +353,6 @@ it(
             () => {
               try {
                 clearRuntimeConfigSnapshot();
-                clearConfigCache();
                 const storePath = resolveSessionStorePathCore(gateway.cfg.session?.store, {
                   agentId: "qa",
                   env: runtimeEnv,
@@ -371,7 +370,6 @@ it(
                 ).toEqual([]);
               } finally {
                 clearRuntimeConfigSnapshot();
-                clearConfigCache();
               }
             },
           );

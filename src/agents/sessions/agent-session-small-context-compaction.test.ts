@@ -1,5 +1,7 @@
-import type { Model } from "openclaw/plugin-sdk/llm";
+import type { Context, Model, SimpleStreamOptions } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
+import { convertResponsesMessages } from "../../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
+import { buildOpenAIResponsesReasoningReplayMetadata } from "../../../packages/ai/src/transports/provider-replay-context.js";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { applyAgentCompactionSettingsFromConfig } from "../agent-settings.js";
@@ -261,6 +263,20 @@ describe("AgentSession small-context compaction", () => {
   it.each([
     { source: "recovery request", requestWindow: 8_000, limits: {}, servingWindow: 8_000 },
     {
+      source: "seed budget without a known model window",
+      requestWindow: 8_000,
+      replacementOnly: true as const,
+      limits: { contextWindow: 0 },
+      servingWindow: 8_000,
+    },
+    {
+      source: "active endpoint during seed compaction",
+      requestWindow: 128_000,
+      replacementOnly: true as const,
+      limits: { servingContextLimit },
+      servingWindow: 8_000,
+    },
+    {
       source: "fallback model",
       requestWindow: 128_000,
       limits: { contextWindow: 8_000 },
@@ -288,7 +304,7 @@ describe("AgentSession small-context compaction", () => {
     },
   ])(
     "fits checkpoint history to the active window with a limit from the $source",
-    async ({ requestWindow, limits, servingWindow }) => {
+    async ({ requestWindow, replacementOnly, limits, servingWindow }) => {
       const model = { ...testModel, contextWindow: 128_000, maxTokens: 1_024, ...limits };
       const settingsManager = smallSettings();
       const sessionManager = SessionManager.inMemory();
@@ -311,12 +327,15 @@ describe("AgentSession small-context compaction", () => {
       );
 
       await session[agentSessionAutomaticCompaction](undefined, "unresolved", {
-        requestBudget: createCompactionRequestBudget({
-          contextWindow: requestWindow,
-          reserveTokens: 1_024,
-          systemPrompt: session.agent.state.systemPrompt,
-          tools: session.agent.state.tools,
-        }),
+        requestBudget: {
+          ...createCompactionRequestBudget({
+            contextWindow: requestWindow,
+            reserveTokens: 1_024,
+            systemPrompt: session.agent.state.systemPrompt,
+            tools: session.agent.state.tools,
+          }),
+          replacementOnly,
+        },
       });
 
       expect(
@@ -370,6 +389,114 @@ describe("AgentSession small-context compaction", () => {
       expect(JSON.stringify(request?.messages[0])).toContain("Earlier project requirements.");
     },
   );
+
+  it.each([
+    ["Your input exceeds the context window of this model.", true],
+    ["INVALID_ARGUMENT: input exceeds the maximum number of tokens", true],
+    ["Temporary provider failure", false],
+    ["429: too many tokens per minute", false],
+    ["Rate limit exceeded: too many tokens per minute", false],
+  ] as const)("retries a cold checkpoint after %s", async (errorMessage, overflow) => {
+    const model = { ...testModel, contextWindow: 64_000, maxTokens: 1_024 };
+    const sessionManager = SessionManager.inMemory();
+    for (let turn = 0; turn < 12; turn += 1) {
+      await sessionManager.appendMessageAsync(
+        makeUserMessage(`Ask ${turn}. ${"detail ".repeat(500)}`, turn + 1),
+      );
+      await sessionManager.appendMessageAsync(createAssistant(model, `Answer ${turn}.`));
+    }
+    const latest = "Keep the latest request.";
+    await sessionManager.appendMessageAsync(makeUserMessage(latest, 13));
+    const { session } = await createTestSession({
+      model,
+      settingsManager: smallSettings(),
+      sessionManager,
+    });
+    const requests: string[] = [];
+    streamMocks.streamSimple.mockImplementation(
+      (activeModel: Model, context: { messages: unknown[] }) => {
+        const payload = JSON.stringify(context.messages.slice(0, -1));
+        requests.push(payload);
+        if (requests.length === 1 || (overflow && payload.length >= requests[0]!.length)) {
+          return createAssistantResultStream({
+            ...createAssistant(activeModel, [], "error"),
+            errorMessage,
+          });
+        }
+        return createAssistantResultStream(createAssistant(activeModel, checkpointText()));
+      },
+    );
+
+    await session.compact();
+
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toContain("Ask 0. detail");
+    expect(requests[1]).toContain("Ask 0. detail");
+    expect(requests[1]!.length < requests[0]!.length).toBe(overflow);
+    expect(requests[1]).toContain(latest);
+    expect(sessionManager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(
+      1,
+    );
+  });
+
+  it("drops earlier reasoning when a summary request is refused", async () => {
+    const model = { ...testModel, reasoning: true, contextWindow: 64_000, maxTokens: 1_024 };
+    const sessionManager = SessionManager.inMemory();
+    await sessionManager.appendMessageAsync(makeUserMessage("Count every shelf.", 1));
+    for (let turn = 0; turn < 8; turn += 1) {
+      const source = turn < 2 ? { ...model, baseUrl: "https://earlier.example.test" } : model;
+      const thinking = {
+        type: "thinking" as const,
+        thinking: "",
+        thinkingSignature: JSON.stringify({
+          type: "reasoning",
+          id: `rs_${turn}`,
+          summary: [],
+          encrypted_content: `sealed-${turn}`,
+        }),
+        openclawReasoningReplay: buildOpenAIResponsesReasoningReplayMetadata(source),
+      };
+      const reply = createAssistant(
+        model,
+        [thinking, { type: "toolCall", id: `call-${turn}`, name: "read", arguments: {} }],
+        "toolUse",
+      );
+      Object.assign(reply.usage, { reasoningTokens: 6_000 });
+      await sessionManager.appendMessageAsync(reply);
+      await sessionManager.appendMessageAsync(
+        makeTextToolResult(`call-${turn}`, "read", "box ".repeat(2_000), false, turn + 2),
+      );
+    }
+    await sessionManager.appendMessageAsync(makeUserMessage("Now finish.", 20));
+    const { session } = await createTestSession({
+      model,
+      settingsManager: smallSettings(),
+      sessionManager,
+    });
+    const sent: string[][] = [];
+    streamMocks.streamSimple.mockImplementation(
+      (activeModel: Model, context: Context, options?: SimpleStreamOptions) => {
+        const input = convertResponsesMessages(activeModel, context, new Set(), {
+          replayResponsesItemIds: false,
+        });
+        void options?.onPayload?.({ input }, activeModel);
+        sent.push(JSON.stringify(input).match(/sealed-\d/g) ?? []);
+        return createAssistantResultStream(
+          sent.length === 1
+            ? {
+                ...createAssistant(activeModel, [], "error"),
+                errorMessage: "Your input exceeds the context window of this model.",
+              }
+            : createAssistant(activeModel, checkpointText()),
+        );
+      },
+    );
+
+    await session.compact();
+
+    const eligible = ["sealed-2", "sealed-3", "sealed-4", "sealed-5", "sealed-6", "sealed-7"];
+    expect(sent).toEqual([eligible, []]);
+  });
 
   it("fits a manual checkpoint's quotes to the model window", async () => {
     const model = { ...testModel, contextWindow: 8_192, maxTokens: 1_024 };

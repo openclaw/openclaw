@@ -10,6 +10,7 @@ import {
 } from "../../test/helpers/promise.js";
 import { resolveSessionArchiveReadPath } from "../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { maybeRepairLegacyRuntimeFiles } from "../commands/doctor-usage-cost-cache.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -258,7 +259,6 @@ it("bounds prune writer batches and recovers partial cleanup after restart witho
     expect(readSessionCostUsageRollupRows(agentId)).toHaveLength(staleKeys.length + 1);
 
     let batches = 0;
-    let oversized = false;
     const committedKeys: string[] = [];
     const failure = new Error("Prune batch interrupted");
     const prepareLock = usageCacheSqlite.prepareSessionCostUsageRefreshLock;
@@ -275,7 +275,6 @@ it("bounds prune writer batches and recovers partial cleanup after restart witho
             );
             expect(rows.length).toBeLessThanOrEqual(1_024);
             expect(bytes <= 1024 * 1024 || rows.length === 1).toBe(true);
-            oversized ||= bytes > 1024 * 1024;
             if (++batches === 2) {
               throw failure;
             }
@@ -519,6 +518,45 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
   });
 }, 30_000);
 
+it("offers current totals before waiting for a stale session to refresh", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    setRuntimeConfigSnapshot(config);
+    const agentId = "usage-interim-totals";
+    const sessionsDir = state.sessionsDir(agentId);
+    const growingFile = path.join(sessionsDir, "growing.jsonl");
+    await fs.mkdir(sessionsDir, { recursive: true });
+    await fs.writeFile(growingFile, usageLine("before-refresh"));
+    expect(await refresh(agentId)).toBe("refreshed");
+    await fs.appendFile(growingFile, usageLine("awaiting-write"));
+
+    const held = holdRefreshWrites([agentId]);
+    const write = held.gate(agentId);
+    using _ = held.observer;
+    const onInterim = vi.fn();
+    const loading = loadCostUsageSummaryFromCache({
+      config,
+      agentId,
+      startMs: Date.parse("2026-09-18T00:00:00Z"),
+      endMs: Date.parse("2026-09-18T23:59:59Z"),
+      requestRefresh: true,
+      onInterim,
+    });
+    try {
+      await waitForHost(write.entered.promise, loading, "Refresh did not reach its host write");
+      expect(onInterim).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          totals: expect.objectContaining({ totalTokens: 10 }),
+          cacheStatus: expect.objectContaining({ status: "refreshing", staleFiles: 1 }),
+        }),
+      );
+    } finally {
+      write.release.resolve();
+      await Promise.allSettled([loading]);
+    }
+    expect((await loading).totals.totalTokens).toBe(20);
+  });
+}, 30_000);
+
 it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout", "doctor"] as const)(
   "reports the survivor as incomplete when another transcript disappears (%s)",
   async (mode) => {
@@ -536,7 +574,7 @@ it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout", "doc
       sessionCostUsageNotifications.onUpdated = published;
       const slow = path.join(dir, "slow.jsonl");
       const releaseSlow = createDeferred();
-      const slowStarted = createDeferred();
+      const slowStarted = createTestCheckpoint();
       const details = mode === "details" || mode === "mixed" || mode === "timeout";
       const selected = mode === "mixed" ? [path.join(dir, "absent.jsonl"), a, b] : [a, b];
       if (mode === "timeout") {
@@ -563,7 +601,7 @@ it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout", "doc
       );
       const options = { config, agentId, startMs: 0, endMs: Date.now() };
       const scope = new AsyncWorkScope();
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const release = createDeferred();
       let lost = a;
       let chooseFromBatch = extra > 0;
@@ -653,17 +691,13 @@ it.each(["queued", "direct", "long", "details", "mixed", "busy", "timeout", "doc
               ).toBeGreaterThanOrEqual(aggregate ? 2 : 1),
             );
           } else {
-            await awaitGateBeforeSettlement(entered.promise, reading, "Refresh skipped the file");
+            await entered.waitBefore(reading, "Refresh skipped the file");
           }
         } finally {
           release.resolve();
         }
         if (mode === "timeout") {
-          await awaitGateBeforeSettlement(
-            slowStarted.promise,
-            reading,
-            "Read skipped the pending session",
-          );
+          await slowStarted.waitBefore(reading, "Read skipped the pending session");
         }
         await expect(reading).resolves.toMatchObject({
           ...(details

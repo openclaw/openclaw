@@ -24,6 +24,10 @@
         "type": "boolean",
         "default": true
       },
+      "memoryImportId": {
+        "type": "string",
+        "pattern": "^[a-f0-9-]{36}$"
+      },
       "stores": {
         "type": "object",
         "patternProperties": {

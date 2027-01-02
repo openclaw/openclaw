@@ -4,7 +4,7 @@
 
 ## Checkout and source
 
-- **Reuse the existing base and assigned task worktree; do not clone again for main, review, or landing history.** Before the first `review-init`, run `scripts/pr workspace <pr>`. Check its physical `canonicalRoot`, `worktree`, and `artifactDirectory` against the actual file-tool read/write scope, not just shell permissions or the current task cwd. `review-init` provisions its own PR worktree sharing the base's objects. Linked task worktrees still use the canonical repository’s `.worktrees`; `OPENCLAW_PR_TOOLING_ROOT` selects dependencies only. The preflight reports paths without GitHub calls, PR locks, workflow admission, dependency installation, or checkout creation; it does not grant access.
+- **Reuse the existing base and assigned task worktree; do not clone again for main, review, or landing history.** Before the first review setup, run `scripts/pr workspace <pr>`. Check its physical `canonicalRoot`, `worktree`, and `artifactDirectory` against the actual file-tool read/write scope, not just shell permissions or the current task cwd. Review setup provisions a PR worktree sharing the base's objects. Linked task worktrees still use the canonical repository’s `.worktrees`; `OPENCLAW_PR_TOOLING_ROOT` selects dependencies only. The preflight reports paths without GitHub calls, PR locks, workflow admission, dependency installation, or checkout creation; it does not grant access.
 - For missing history, deepen the existing clone rather than making a fresh full clone. Keep `blob:none`; use the [history recovery recipe](../../../../contributing/reference/scripts/pr-tooling.md#reuse-the-base-and-fetch-only-needed-history). Managed shallow bases use their Doctor/lifecycle owner; task-owned ordinary clones can deepen just the needed refs. Diagnose a failed unshallow in place; do not clone again or remove the filter.
 - If canonical paths are outside scope, use an already operator-provisioned `.worktrees` symlink whose physical target is allowed. If none exists, a separate `--filter=blob:none` checkout with full commit history is the fallback **before init**, as described in [workspace preflight](../../../../contributing/reference/scripts/pr-tooling.md#qualify-the-workspace-before-review). Do not replace or relocate shared `.worktrees`. Never clone away an active/uncertain operation or retry an uncertain merge in a new lock namespace.
 - Dependency drift: retain the workflow binding. Use the current wrapper for [dependency materialization](../../../../contributing/reference/scripts/pr-tooling.md) and [projection recovery](landing-recovery.md#recovery-and-closeout).
@@ -14,7 +14,7 @@
 ## Open or update the PR
 
 - Current template + real body file; preserve human credit, maintainer-editable branches when safe. Fork edits: heed Actions/secrets warning.
-- Follow the [proof policy](../../openclaw-testing/SKILL.md#proof-policy), including its draft/CI route when build capacity is unavailable. Create draft first; after required build and focused proof pass, wait for non-null `mergeable`, mark ready, and verify CI attached to pushed head. Requested landing of own draft includes marking ready once those requirements pass.
+- Follow the [proof policy](../../openclaw-testing/SKILL.md#proof-policy), including its draft/CI route when build capacity is unavailable. Create draft first; on trusted checkouts run `pnpm check:changed` (covering `check:test-mock-exports`, test-inclusive scoped `tsgo`, lint, and formatting) alongside required build and focused proof before marking ready so ClawSweeper rounds are not spent on cheap local guard or test-typecheck failures. After those checks pass, wait for non-null `mergeable`, mark ready, and verify CI attached to pushed head. Requested landing of own draft includes marking ready once those requirements pass.
 - Merge-ref startup failure cannot rerun; hourly PR CI sweeper re-fires, or authorized close/reopen after verifying missing attachment.
 - No rebase just for advancing main. Refresh for conflict, failing guard, explicit request, material stale-base risk only.
 - Conflict repair: record last passing run/tested head, resolved delta, affected contracts in existing preparation evidence. Reuse unchanged-input proof; run affected checks, not every completed suite. Older run ≠ current-head CI or gate waiver. Admission succeeds → merge before optional polish/cleanup.
@@ -28,14 +28,14 @@
 
 - Red `main` = emergency within main-repair scope, not a prerequisite to an unrelated authorized landing. For that repair: fresh worktree; exact failing check + focused tests locally (Testbox only for uncovered environment need, immediate grant). Push proven fix directly to `main`, no PR/auto-merge wait; deterministic breaks and flakes alike. Ruleset refuses direct push → PR + report refusal. Rerun alone ≠ repair. Affected merge refs need fresh push after fix.
 - Main pushes run only `security-fast`; full main CI hourly.
-- Apply [focused proof and capacity rules](../../openclaw-testing/SKILL.md#proof-policy), including `pnpm test <file> --maxWorkers=1`. Leave broad suites to PR CI.
+- Apply [focused proof and capacity rules](../../openclaw-testing/SKILL.md#proof-policy).
 - Never dispatch/rerun/re-push/update branches merely for green. Fix PR-caused failures; route unrelated/pre-existing failures through the authorized exception below, without making their repair a landing dependency. Read failure classification before attribution.
 - PR CI runs every planned job to completion. `pr-failure-report` + `openclaw/ci-gate` summary classify failed jobs against newest scheduled main run:
   - **pre-existing, matching failure signatures:** no further attribution. Native admin route may cite table run id + rows as evidence.
   - **pre-existing, job name only:** signatures not compared; inspect failing tests against main run before attribution.
   - **unknown** (scope differs/no comparable main job) or **new:** treat as PR-caused until shown otherwise.
 - Name inherited failures in the PR. Apply the [authorized pre-existing-failure route](#authorized-pre-existing-failures) only when all remaining failures qualify. A promise to fix later never covers PR-caused lint, type or stale expectations.
-- For PR-caused failures follow [CI repair](../../openclaw-testing/SKILL.md#ci-failures): `pnpm test:ci-failed <pr>`, repair, `pnpm test:ci-failed <pr> --run` until passing, then push once. Never use `gh run rerun` to chase green or run the full suite locally for CI repair.
+- For PR-caused failures, follow [CI repair](../../openclaw-testing/SKILL.md#ci-failures) on a permitted host.
 
 ### Delegated CodeQL dismissal requests
 
@@ -60,26 +60,35 @@ gh api --method PATCH \
 Main-targeted PRs: ordinary native sequence below. For attributed failed CI with land scope, select the [exception route](#authorized-pre-existing-failures) before submission; do not submit an ordinary request just to provoke a rejection.
 
 ```bash
-scripts/pr review-init <pr>
-scripts/pr review-checkout-main <pr>
-scripts/pr review-checkout-pr <pr>
-scripts/pr review-artifacts-init <pr>
+scripts/pr review-setup <pr>
 # Complete .local/review.json for this exact head.
 scripts/pr review-validate-artifacts <pr>
-# Local review complete → submit with enforced GitHub gates.
+# With review complete and the published head settled, prepare with enforced GitHub gates.
 env -u OPENCLAW_TESTBOX OPENCLAW_PR_GATES_REMOTE=github scripts/pr prepare-run <pr>
 # For moving branches use --reviewed-head <reviewed-published-sha> instead of --auto-merge.
 scripts/pr merge-run <pr> --auto-merge
 ```
 
-- `review.json` owns verdict; preserve PR identity/head stamp. Record the verified simplification result in `simplification` (`performed`, exact `head`, `summary`, `evidence`); READY refuses missing, incomplete, or stale results. Validation prints summary; no separate Markdown checklist/nit sweep. Unfinished templates keep valid enums; ready recommendation `READY FOR /prepare-pr`. After every push, rerun `review-init`; checkout alone leaves stale guard. Validate from PR-head mode. Never invent success or erase failed review condition.
+- For source review, `review-setup` checks out the verified PR head and stamps the review artifacts in one command. Use `review-setup <pr> --existing-only` only for a [qualified existing review checkout](../../../../contributing/reference/scripts/pr-tooling.md#wrapper-execution-and-dependencies).
+- If you need to run the baseline first, use the explicit sequence below. Check the reported worktree and confirm that `.local/review-mode.env` records this PR in `main` mode and `HEAD` matches `REVIEW_BASELINE_SHA` before running the baseline. Use `review-checkout-main` to return to the baseline from another mode.
+
+```bash
+scripts/pr review-init <pr>
+# Run the baseline in the reported worktree.
+scripts/pr review-checkout-pr <pr>
+scripts/pr review-artifacts-init <pr>
+```
+
+- If ClawSweeper reports repeated blockers or a proposed fix would expand the PR, settle the scope before another patch. Batch the in-scope fixes and proof, then [check for an existing review of that revision](../../../../contributing/reference/pull-request-review-flow.md#clawsweeper) before requesting one.
+- Resolve outstanding review blockers and finish planned edits before `prepare-run`. Compare the live PR head with the reviewed SHA immediately before starting. If the head changes during preparation, let the native operation settle and reconcile its outcome. Refresh the review and CI evidence for the replacement head before preparing again.
+- `review.json` owns verdict; preserve PR identity/head stamp. Record the verified simplification result in `simplification` (`performed`, exact `head`, `summary`, `evidence`); READY refuses missing, incomplete, or stale results. Validation prints summary; no separate Markdown checklist/nit sweep. Unfinished templates keep valid enums; ready recommendation `READY FOR /prepare-pr`. After every push, rerun `review-setup` or repeat the explicit baseline sequence if needed to refresh the guard and artifacts. Validate from PR-head mode. Never invent success or erase failed review condition.
 - Unresolved investigated local failure: follow [test-failure investigation](../../openclaw-testing/SKILL.md#test-failure-policy), retain `tests.result: "fail"` + `tests.investigatedLocalFailures`. Exact `head`; nonempty `failures`: original `failure`, actual `reproductionAttempts`, `evidence`, `remainingUncertainty`. Attempts/evidence = nonempty string arrays; failure/uncertainty = nonempty strings. Keep evidence in PR; passing replay ≠ fix. READY allowed; substantive findings, behavior, CI, security, enforced reviews remain required. Failed CI uses separate admin policy.
 - One gate mode per invocation. Old `OPENCLAW_TESTBOX=1` cleared above for this process only. Unsupported/conflicting mode fails before PR reads, locks, evidence replacement; fix env, don't repeat review/discard proof.
 - Unset `OPENCLAW_PR_GATES_REMOTE` = `github` default; explicit selector above optional. Old full local gates: `OPENCLAW_PR_GATES_REMOTE=local`. Unset remote selector + `OPENCLAW_TESTBOX=1` retains hosted mode.
 - Run `scripts/pr` from a task-owned worktree. Older wrappers can lack the origin/main anchor or reject `github` (`supported: testbox`) after taking the PR lock. Clear the orphaned lock with `scripts/pr lock-recover`, then rerun the intended mode from a worktree.
 - Preparation binds pending gates to head, no success stamps/separate scheduled Testbox proof. Merge submits one pinned squash/auto-merge; known failed required checks reject absent admin exception. GitHub waits for `openclaw/ci-gate` (CI + applicable security review) + required reviews. Clean mergeable PR, or UNSTABLE with only superseded same-lane runs non-passing (watcher GREEN), lands immediately.
 - Stay active through publication/review/CI/accepted auto-merge until verified merge + closeout, user pause, or concrete user-input blocker. One watcher/owner; exact PR head/checks/mergeability every two to three minutes, narrow JSON. No tight loops/repeated unchanged updates. Remote change → `merge-run` reconciliation. Watcher timeout ends observation, not task; collect result, investigate, continue/supported successor under same authority. Honor user time limits/pauses/cancellations; no automatic retry instead.
-- Follow [CI repair](../../openclaw-testing/SKILL.md#ci-failures). Identify infrastructure cause before recovery. Head change requires fresh review, preparation and CI. Recover any accepted or uncertain request before replacement.
+- Follow [CI repair](../../openclaw-testing/SKILL.md#ci-failures). Identify infrastructure cause before recovery. Recover any accepted or uncertain merge request before submitting another.
 - On moving branches (including same-repo), never arm auto-merge. Wait for passing checks and CLEAN, then use `--reviewed-head` with the proven SHA, not the latest tip. Repeat affected smoke tests after material pushes.
 - GitHub's head precondition applies at submission only; collaborator push may retain auto-merge. Pushed head merged → `merge-recover ... --merged-head <SHA>` ([recovery](landing-recovery.md)); changed head ≠ originally approved head.
 

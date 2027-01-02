@@ -86,7 +86,9 @@ export function canRebasePreparedAssistantInTransaction(
   const actor = readSessionActorTransactionState(database, { sessionId });
   const admittedIsNewer = admitted !== undefined && admitted.seq > (preparedParent?.seq ?? -1);
   if (
-    actor?.transcript.complete &&
+    actor &&
+    (actor.transcript.complete ||
+      (preparedParentId !== null && actor.transcript.identities.has(preparedParentId))) &&
     ![...actor.transcript.identities.values()].some(
       (identity) => identity.event_type === "message" && identity.seq > (preparedParent?.seq ?? -1),
     )
@@ -420,6 +422,16 @@ export function readTranscriptVisibleTailEntryIdInTransaction(
   return needsPrefix || first ? resolveFromNavigation() : leafId;
 }
 
+export function assertRecordingLeaf(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  sessionId: string,
+  leaf: string | null,
+) {
+  if (readTranscriptVisibleTailEntryIdInTransaction(database, sessionId, leaf ?? "") !== leaf) {
+    throw new Error("active-leaf-changed");
+  }
+}
+
 function readActiveTranscriptAppendParentId(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
@@ -505,16 +517,13 @@ function readActiveTranscriptAppendParentId(
   return resolveFromNavigation();
 }
 
-export function readTranscriptNavigationEvents(
+function readTranscriptNavigationEvents(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
-  throughSeq?: number,
 ): unknown[] {
   const actor = readSessionActorTransactionState(database, { sessionId });
   if (actor?.transcript.complete) {
-    const rows = actor.transcript.navigation;
-    const end = throughSeq === undefined ? -1 : rows.findIndex((row) => row.seq > throughSeq);
-    return structuredClone(end === -1 ? rows : rows.slice(0, end));
+    return structuredClone(actor.transcript.navigation);
   }
   const db = getSessionKysely(database.db);
   return Array.from(
@@ -528,7 +537,6 @@ export function readTranscriptNavigationEvents(
           ),
         )
         .where("session_id", "=", sessionId)
-        .$if(throughSeq !== undefined, (query) => query.where("seq", "<=", throughSeq!))
         .orderBy("seq", "asc"),
     ),
     (row) => JSON.parse(row.event_json) as unknown,

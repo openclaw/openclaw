@@ -5,6 +5,7 @@ import type { GatewayService } from "../daemon/service.js";
 import { mockSystemAccountHome } from "../daemon/service.test-helpers.js";
 import type { GatewayHostLifecycle } from "../gateway/server-public.js";
 import { defaultRuntime } from "../runtime.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { executeSystemAgentOperation } from "./operations-execute.js";
 import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
 
@@ -85,10 +86,7 @@ describe("SystemAgent hosted gateway lifecycle", () => {
     });
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   it.each([
     { kind: "gateway-start", outcome: "already-running", summary: "Gateway already running" },

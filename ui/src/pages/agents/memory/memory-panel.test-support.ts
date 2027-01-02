@@ -10,7 +10,7 @@ import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createAgentMemory, type AgentMemoryState } from "./memory-panel-state.ts";
 import { AgentMemoryView } from "./memory-panel-view.tsx";
 
-export function contextWithRequest(request: Parameters<typeof createTestGatewayClient>[0]) {
+function contextWithRequest(request: Parameters<typeof createTestGatewayClient>[0]) {
   const { gateway, publish } = createApplicationGateway();
   publish({
     ...gateway.snapshot,
@@ -49,7 +49,7 @@ export function contextWithRequest(request: Parameters<typeof createTestGatewayC
   });
 }
 
-export function createAgentTarget(initialAgentId: string | null) {
+function createAgentTarget(initialAgentId: string | null) {
   let agentId = initialAgentId;
   const listeners = new Set<() => void>();
   return {
@@ -70,7 +70,7 @@ export function click(container: HTMLElement, selector: string) {
 }
 
 const emptyReply = () => null;
-export function requestFor(
+function requestFor(
   replies: Record<string, () => unknown>,
   fallback: (method: string) => unknown = emptyReply,
 ) {

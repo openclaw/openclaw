@@ -187,7 +187,6 @@ describe("ui package vitest config", () => {
         "ui/src/components/desktop/desktop-mobile-keyboard-retention.test.ts",
         "ui/src/pages/chat/chat-pane-retention.test.ts",
         "ui/src/pages/chat/chat-thread-retention.test.ts",
-        "ui/src/pages/chat/components/chat-transcript-layout-retention.test.ts",
         "ui/src/pages/chat/session-message-cache-retention.test.ts",
         "ui/src/pages/chat/session-snapshot-store-retention.test.ts",
         "ui/src/pages/usage/usage-page-retention.test.ts",
@@ -323,9 +322,14 @@ export default {
         const [standalone, embedded, topLevel, testOption] = reports;
         const uiRoot = path.join(process.cwd(), "ui");
         const browserProject = (projectRoot: string) =>
-          [browser, `${browser}-mock-registry`].map((name) => ({
+          [
+            browser,
+            ...(browser === "webkit"
+              ? ["webkit-outbox-quota", "webkit-draft-scan"]
+              : ["chromium-mock-registry"]),
+          ].map((name) => ({
             name,
-            isolate: name === `${browser}-mock-registry`,
+            isolate: name !== browser,
             root: projectRoot,
             viteRoot: projectRoot,
             setupFiles: [path.join(projectRoot, "src/test-helpers/dom.setup.ts")],
@@ -333,10 +337,13 @@ export default {
         expect(standalone?.projects).toEqual(browserProject(uiRoot));
         expect(new Set(standalone?.files).size).toBe(standalone?.files.length);
         expect(standalone?.files).toContain(
-          path.join(
-            uiRoot,
-            "src/pages/chat/components/chat-transcript-geometry-updates.browser.test.tsx",
-          ),
+          path.join(uiRoot, "src/lib/chat/outbox-payload-store.browser.test.ts"),
+        );
+        expect(standalone?.files).toContain(
+          path.join(uiRoot, "src/lib/chat/composer-draft-scan.browser.test.ts"),
+        );
+        expect(standalone?.files).toContain(
+          path.join(uiRoot, "src/pages/chat/components/chat-transcript-scroll.browser.test.ts"),
         );
         if (browser === "chromium") {
           expect(standalone?.files).toContain(
@@ -356,6 +363,48 @@ export default {
         expect(testOption?.projects).toEqual(browserProject(testRoot));
       }),
   );
+
+  it("isolates the WebKit quota tests", async () => {
+    const includeFile = path.join(tempDirs.make("ui-quota-selection-"), "include.json");
+    writeJson(includeFile, ["ui/src/lib/chat/outbox-payload-store.browser.test.ts"]);
+    const { createUiBrowserVitestConfig } = await import("../ui/vitest.config.ts");
+    const config = requireTestConfig(
+      createUiBrowserVitestConfig({ OPENCLAW_VITEST_INCLUDE_FILE: includeFile }, "webkit"),
+    );
+    const isolated = config.browser?.instances?.find(
+      (instance) =>
+        instance &&
+        typeof instance === "object" &&
+        "name" in instance &&
+        instance.name === "webkit-outbox-quota",
+    );
+    expect(isolated).toMatchObject({
+      include: ["src/lib/chat/outbox-payload-store.browser.test.ts"],
+      isolate: true,
+    });
+    expect(isolated).not.toHaveProperty("testNamePattern");
+  });
+
+  it("discovers isolated WebKit draft scans without a geometry name filter", async () => {
+    const includeFile = path.join(tempDirs.make("ui-draft-scan-selection-"), "include.json");
+    writeJson(includeFile, ["ui/src/lib/chat/composer-draft-scan.browser.test.ts"]);
+    const { createUiBrowserVitestConfig } = await import("../ui/vitest.config.ts");
+    const config = requireTestConfig(
+      createUiBrowserVitestConfig({ OPENCLAW_VITEST_INCLUDE_FILE: includeFile }, "webkit"),
+    );
+    const isolated = config.browser?.instances?.find(
+      (instance) =>
+        instance &&
+        typeof instance === "object" &&
+        "name" in instance &&
+        instance.name === "webkit-draft-scan",
+    );
+    expect(isolated).toMatchObject({
+      include: ["src/lib/chat/composer-draft-scan.browser.test.ts"],
+      isolate: true,
+    });
+    expect(isolated).not.toHaveProperty("testNamePattern");
+  });
 
   it("runs full-render timing budgets after ordinary UI work with one owner per entry point", async () => {
     vi.stubEnv("OPENCLAW_VITEST_INCLUDE_FILE", "");

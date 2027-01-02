@@ -1,8 +1,8 @@
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import type { UiSettings } from "../../app/settings-contract.ts";
 import {
-  areUiSessionKeysEquivalent,
-  normalizeDefaultMainSessionAliasForUi,
+  areStoredUiSessionKeysEquivalent,
+  normalizeStoredUiSessionKey,
   parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
 
@@ -13,8 +13,14 @@ type ChatBubbleSettings = Pick<
 
 export function normalizeChatBubbleSessionKeys(value: unknown): string[] | undefined {
   const keys = normalizeUniqueTrimmedStringList(value);
-  const normalized = [...new Set(keys.map(normalizeDefaultMainSessionAliasForUi))];
+  const normalized = [...new Set(keys.map(normalizeStoredUiSessionKey))];
   return normalized.length > 0 ? normalized : undefined;
+}
+
+export function isChatHomeSession(sessionKey: string, mainKey = "main"): boolean {
+  const key = normalizeStoredUiSessionKey(sessionKey);
+  const rest = parseAgentSessionKey(key)?.rest ?? key;
+  return rest === "main" || rest === mainKey.trim().toLowerCase() || key === "global";
 }
 
 export function isChatBubbleMode(
@@ -27,16 +33,14 @@ export function isChatBubbleMode(
     return false;
   }
   const includes = (keys: string[] | undefined) =>
-    keys?.some((key) => areUiSessionKeysEquivalent(key, sessionKey));
+    keys?.some((key) => areStoredUiSessionKeysEquivalent(key, sessionKey));
   if (includes(settings.chatBubbleDisabledSessionKeys)) {
     return false;
   }
   if (includes(settings.chatBubbleSessionKeys)) {
     return true;
   }
-  const key = normalizeDefaultMainSessionAliasForUi(sessionKey);
-  const rest = parseAgentSessionKey(key)?.rest ?? key;
-  return rest === "main" || rest === mainKey.trim().toLowerCase() || key === "global";
+  return isChatHomeSession(sessionKey, mainKey);
 }
 
 export function setChatBubbleMode(
@@ -44,13 +48,13 @@ export function setChatBubbleMode(
   sessionKey: string,
   enabled: boolean,
 ): Partial<UiSettings> {
-  const key = normalizeDefaultMainSessionAliasForUi(sessionKey);
+  const key = normalizeStoredUiSessionKey(sessionKey);
   if (!key) {
     return {};
   }
   const withoutSession = (keys: string[] | undefined) =>
     (normalizeChatBubbleSessionKeys(keys) ?? []).filter(
-      (candidate) => !areUiSessionKeysEquivalent(candidate, key),
+      (candidate) => !areStoredUiSessionKeysEquivalent(candidate, key),
     );
   const on = withoutSession(settings.chatBubbleSessionKeys);
   const off = withoutSession(settings.chatBubbleDisabledSessionKeys);

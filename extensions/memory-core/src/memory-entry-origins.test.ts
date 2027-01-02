@@ -4,7 +4,6 @@ import path from "node:path";
 import {
   openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
-  runOpenClawAgentWriteAdmission,
   withOpenClawAgentDatabaseWrite,
 } from "openclaw/plugin-sdk/sqlite-runtime";
 import {
@@ -12,7 +11,6 @@ import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
   closeOpenClawStateDatabaseAsync,
-  useSqliteWorkerFault,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { runSqliteImmediateTransactionSync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,8 +20,6 @@ import {
   findForgottenMemorySessionIds,
   listMemoryEntryOrigins,
   pruneMemoryEntryOrigins,
-  recordMemoryEntryOrigins,
-  reserveMemoryEntryOrigins,
   type MemoryEntryOrigin,
 } from "./memory-entry-origins.js";
 import { memoryOrigin as origin } from "./memory-forget.suite.test-support.js";
@@ -33,30 +29,15 @@ import {
   recordMemorySessionTombstonesInDatabase,
 } from "./memory-session-tombstones.js";
 import * as cpuRuntime from "./memory/manager-cpu-worker-runtime.js";
-import { buildPromotionMarker } from "./short-term-promotion-memory-write.js";
 import {
   configureMemoryCoreStateForTests,
   readMemoryForgetTombstonesForTest,
   resetMemoryCoreStateForTests,
+  seedMemoryEntryOriginsForTest,
   seedMemoryForgetTombstones,
 } from "./test-helpers.js";
 
-const reservationFault = useSqliteWorkerFault([
-  {
-    match: /^insert into memory_entry_origins /,
-    name: "reservation_write",
-    sql: `CREATE TEMP TRIGGER reservation_write BEFORE INSERT ON memory_entry_origins
-      WHEN NEW.agent_id = 'secondary' AND NEW.entry_key = 'failing'
-      BEGIN SELECT RAISE(ABORT, 'fixture reservation write rejected'); END`,
-  },
-  {
-    match: /^delete from memory_entry_origins /,
-    name: "reservation_cleanup",
-    sql: `CREATE TEMP TRIGGER reservation_cleanup BEFORE DELETE ON memory_entry_origins
-      WHEN OLD.entry_key = 'first'
-      BEGIN SELECT RAISE(ABORT, 'fixture reservation cleanup rejected'); END`,
-  },
-]);
+const promotionMarker = (key: string) => `<!-- openclaw-memory-promotion:${key} -->`;
 
 describe("memory entry origins", () => {
   let stateDir: string;
@@ -83,7 +64,7 @@ describe("memory entry origins", () => {
   const database = () =>
     requireNativeSqliteDatabase(openOpenClawAgentDatabase({ agentId: "main" }).db);
   const record = (origins: MemoryEntryOrigin[], agentId = "main") =>
-    recordMemoryEntryOrigins({ agentId, origins });
+    seedMemoryEntryOriginsForTest({ agentId, origins });
   const list = (
     filter: Omit<Parameters<typeof listMemoryEntryOrigins>[0], "agentId"> = {},
     agentId = "main",
@@ -95,11 +76,8 @@ describe("memory entry origins", () => {
   const revision = () => row("SELECT revision FROM memory_index_state WHERE id = 1");
   const seedTombstones = (sessionIds: string[], createdAt = 1_000, reason = "forgotten") =>
     seedMemoryForgetTombstones({ agentId: "main", sessionIds, createdAt, reason });
-  const prune = (
-    entryKeys: string[],
-    retainedEntryKeys = new Set<string>(),
-    workspaceDir = stateDir,
-  ) => pruneMemoryEntryOrigins({ workspaceDir, agentIds: ["main"], entryKeys, retainedEntryKeys });
+  const prune = (entryKeys: string[], retainedEntryKeys = new Set<string>()) =>
+    pruneMemoryEntryOrigins({ agentIds: ["main"], entryKeys, retainedEntryKeys });
   const remove = (
     filter: Omit<Parameters<typeof deleteMemoryEntryOriginsInDatabase>[1], "agentId">,
   ) =>
@@ -109,16 +87,6 @@ describe("memory entry origins", () => {
         ...filter,
       }),
     );
-  const reserve = (priorEntry: string, candidateKeys = ["candidate"], agentIds = ["main"]) =>
-    reserveMemoryEntryOrigins({
-      agentIds,
-      previousMemory: `${buildPromotionMarker("prior")}\n${priorEntry}\n`,
-      operations: candidateKeys.map((candidateKey) => ({
-        candidateKey,
-        action: "merged" as const,
-        priorEntries: [priorEntry],
-      })),
-    });
   const readTombstones = (sessionIds: string[]) =>
     readMemoryOriginsInWorker({
       agentId: "main",
@@ -157,31 +125,9 @@ describe("memory entry origins", () => {
     expect(db.prepare("PRAGMA user_version").get()).toEqual(version);
   });
 
-  it("keeps queued origin input and state placement with the original caller", async () => {
-    const original = origin("queued", "session-1");
-    const options = { agentId: "main", env: { ...process.env } };
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const blocker = runOpenClawAgentWriteAdmission(options, async () => {
-      entered.resolve();
-      await release.promise;
-    });
-    await entered.promise;
-    const pending = record([original]);
+  it("keeps origin read filters and state placement with the original caller", async () => {
+    await record([origin("queued", "session-1")]);
     const alternate = path.join(stateDir, "alternate-state");
-    try {
-      original.sessionId = "changed-after-queue";
-      vi.stubEnv("OPENCLAW_STATE_DIR", alternate);
-      expect(await list()).toEqual([]);
-      await expect(fs.access(resolveOpenClawAgentSqlitePath(options))).rejects.toThrow();
-    } finally {
-      release.resolve();
-      await blocker;
-      vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-      await pending;
-    }
-    await expect(pending).resolves.toEqual([origin("queued", "session-1")]);
-    expect(await list()).toEqual([origin("queued", "session-1")]);
     const dispatch = Promise.withResolvers<void>();
     const run = cpuRuntime.runMemoryOriginRead;
     const transport = vi
@@ -303,8 +249,7 @@ describe("memory entry origins", () => {
     expect(await forgotten(sessionIds, "other")).toEqual(new Set());
   });
 
-  it("rolls back only newly reserved lineage when a replacement does not commit", async () => {
-    const priorEntry = "- Keep the original deployment target.";
+  it("keeps existing lineage when deletion does not select any entries", async () => {
     const prior = Array.from({ length: 32 }, (_, index) =>
       origin("prior", `session-${String(index).padStart(2, "0")}`),
     );
@@ -320,110 +265,23 @@ describe("memory entry origins", () => {
       await expect(remove(filter)).resolves.toBe(0);
     }
     expect(await list()).toEqual(original);
-    const rollback = await reserve(priorEntry);
-    expect(await list({ entryKeys: ["candidate"] })).toEqual([
-      ...prior.map((entry) => origin("candidate", entry.sessionId)),
-      existing,
-    ]);
-
-    await rollback();
-
-    expect(await list()).toEqual(original);
   });
 
-  it.each([false, true])(
-    "settles committed agent reservations before rejecting (cleanup failure=%s)",
-    async (cleanupFails) => {
-      const prior = origin("prior", "session-1");
-      await record([prior]);
-      const secondaryPrior = {
-        ...prior,
-        agentId: "secondary",
-        sessionKey: "agent:secondary:session-1",
-      };
-      await record([secondaryPrior], "secondary");
-      reservationFault.enable(0);
-      if (cleanupFails) {
-        reservationFault.enable(1);
-      }
-      const priorEntry = "- Retain the source until publication settles.";
-      try {
-        await expect(
-          reserve(priorEntry, ["first", "failing"], ["main", "secondary"]),
-        ).rejects.toThrow(
-          cleanupFails
-            ? "fixture reservation cleanup rejected"
-            : "fixture reservation write rejected",
-        );
-        expect(await list()).toEqual(
-          cleanupFails ? [origin("first", "session-1"), prior] : [prior],
-        );
-        expect(await list({}, "secondary")).toEqual([secondaryPrior]);
-      } finally {
-        reservationFault.disable();
-      }
-    },
-  );
-
-  it("refuses compensation against a replacement of the originally reserved database", async () => {
-    const prior = origin("prior", "session-1");
-    await record([prior]);
-    const priorEntry = "- Keep the original source identity.";
-    const rollback = await reserve(priorEntry);
-    const before = await list();
-    await closeOpenClawAgentDatabasesAsync(stateDir);
-    closeOpenClawAgentDatabasesForTest();
-    const pathname = databasePath();
-    await fs.rename(pathname, `${pathname}.original`);
-    await fs.copyFile(`${pathname}.original`, pathname);
-
-    const [outcome] = await Promise.allSettled([rollback()]);
-    expect(await list()).toEqual(before);
-    expect(outcome).toMatchObject({
-      status: "rejected",
-      reason: { message: "Memory reindex shadow file changed during its owned lifetime" },
-    });
+  it("preserves indexed and retained origins when retiring staged claims", async () => {
+    const retainedEntryKeys = new Set(["current", "staged"]);
+    await record(
+      ["current", "expired", "indexed", "shared", "staged"].map((key) => origin(key, key)),
+    );
+    const db = database();
+    db.prepare(
+      "INSERT INTO memory_index_chunks (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at) VALUES (?, ?, 'memory', 1, 2, ?, 'fts-only', ?, x'', 1000)",
+    ).run(
+      "older-memory",
+      "MEMORY.md",
+      "older-memory-hash",
+      `# Memory\n${promotionMarker("indexed")}`,
+    );
+    await prune(["expired", "indexed", "shared", "staged", "current"], retainedEntryKeys);
+    expect((await list()).map((entry) => entry.entryKey)).toEqual(["current", "indexed", "staged"]);
   });
-
-  it.each(["DREAMS.md"])(
-    "preserves %s, indexed and retained origins when retiring staged claims",
-    async (diaryName) => {
-      const workspaceDir = path.join(stateDir, "workspace");
-      await fs.mkdir(workspaceDir);
-      const diaryPath = path.join(workspaceDir, diaryName);
-      await fs.writeFile(
-        diaryPath,
-        `${buildPromotionMarker("diary")}\n- Retained diary excerpt.\n`,
-      );
-      const retainedEntryKeys = new Set(["current", "staged"]);
-      await record(
-        ["current", "diary", "expired", "indexed", "shared", "staged"].map((key) =>
-          origin(key, key),
-        ),
-      );
-      const db = database();
-      db.prepare(
-        "INSERT INTO memory_index_chunks (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at) VALUES (?, ?, 'memory', 1, 2, ?, 'fts-only', ?, x'', 1000)",
-      ).run(
-        "older-memory",
-        "MEMORY.md",
-        "older-memory-hash",
-        `# Memory\n${buildPromotionMarker("indexed")}`,
-      );
-      await prune(
-        ["diary", "expired", "indexed", "shared", "staged", "current"],
-        retainedEntryKeys,
-        workspaceDir,
-      );
-      expect((await list()).map((entry) => entry.entryKey)).toEqual([
-        "current",
-        "diary",
-        "indexed",
-        "staged",
-      ]);
-      await fs.unlink(diaryPath);
-      await prune(["diary"], retainedEntryKeys, workspaceDir);
-      expect(await list({ entryKeys: ["diary"] })).toEqual([]);
-    },
-  );
 });

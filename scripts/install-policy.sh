@@ -35,7 +35,7 @@ detect_downloader() {
         DOWNLOADER="wget"
         return 0
     fi
-    installer_error "Missing downloader (curl or wget required)"
+    installer_error "Missing downloader (curl or wget required). Install curl or wget with your system package manager, then rerun the installer."
     exit 1
 }
 
@@ -75,11 +75,16 @@ warn_node_security_patch() {
     [[ "${NODE_SECURITY_WARNING_PRINTED:-0}" != 1 ]] || return 0
     [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 0
     major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}" patch="${BASH_REMATCH[3]}"
-    if { ((major == 24)) && { ((minor < 22)) || ((minor == 22 && patch < 1)); }; } ||
-        { ((major == 26)) && { ((minor < 12)) || ((minor == 12 && patch < 1)); }; }; then
-        printf '%s\n' "SECURITY WARNING: Node.js ${version} may trust TLS certificates signed with keys compromised in the October 2026 eMudhra incident. Upgrade to Node 24.22.1+ on the 24.x line or Node 26.12.1+. Continuing with this compatible runtime." >&2
-        NODE_SECURITY_WARNING_PRINTED=1
+    local risk="is affected by critical JSON.parse memory corruption (CVE-2026-143945)" upgrade="Node 24.24.0+ on the 24.x line or Node 26.15.1+"
+    if ((major == 24 && minor < 24)); then
+        risk="misses the December 9, 2026 Node.js security fixes"
+    elif [[ "$version" =~ ^27\.0\.0-alpha\.0\.[0-3]\.[0-9]+(\+|$) ]]; then
+        upgrade="Node 27.0.0-alpha.0.4.0+ or Node 26.15.1+"
+    elif ((major != 26 || minor > 15 || (minor == 15 && patch >= 1))); then
+        return 0
     fi
+    printf '%s\n' "SECURITY WARNING: Node.js ${version} is below the recommended security patch level and $risk. Upgrade to $upgrade. Restart all affected Node.js processes after upgrading. Continuing with this compatible runtime." >&2
+    NODE_SECURITY_WARNING_PRINTED=1
     return 0
 }
 
@@ -429,12 +434,12 @@ checkout_git_openclaw_ref() {
     if [[ "$ref" =~ ^[[:xdigit:]]{40}$ ]]; then
         if ! GIT_NO_LAZY_FETCH=1 git -C "$repo_dir" cat-file -e "$ref" 2>/dev/null; then
             if ! installer_step "Fetching requested commit" git -C "$repo_dir" fetch --no-tags origin "$ref"; then
-                installer_error "Could not fetch requested git commit: ${ref}"
+                installer_error "Could not fetch requested git commit: ${ref}. Check your network or authentication and that the commit exists in the repository, then retry."
                 return 1
             fi
         fi
         if ! git -C "$repo_dir" rev-parse --verify --quiet "${ref}^{commit}" >/dev/null; then
-            installer_error "Requested git version is not a commit: ${ref}"
+            installer_error "Requested git version is not a commit: ${ref}. Choose a branch, tag, or full 40-character commit SHA from the repository, then retry."
             return 1
         fi
         select_git_install_revision "$repo_dir" "$ref" "$ref" "${3:-}" "${4:-}" || return 1
@@ -452,6 +457,9 @@ checkout_git_openclaw_ref() {
         if [[ -n "$branch_worktree" ]]; then
             checkout_args=(--detach refs/heads/main)
         elif ! git -C "$repo_dir" show-ref --verify --quiet refs/heads/main; then
+            if [[ "$(git -C "$repo_dir" config --get-all remote.origin.fetch)" =~ ^[+]refs/tags/[^[:space:]]+$ ]]; then
+                git -C "$repo_dir" remote set-branches --add origin main || return 1
+            fi
             checkout_args=(-b main refs/remotes/origin/main)
             main_ref=refs/remotes/origin/main
         fi
@@ -469,12 +477,18 @@ checkout_git_openclaw_ref() {
         if [[ "$GIT_UPDATE" == "1" ]]; then
             if ! original_head="$(git -C "$repo_dir" rev-parse --verify HEAD 2>/dev/null)" ||
                ! original_status="$(git -C "$repo_dir" status --porcelain=v1 --untracked-files=all 2>/dev/null)"; then
-                installer_error "Could not record repository state before updating from origin/main"
+                local checkout_dir_hint
+                local LC_ALL=C
+                printf -v checkout_dir_hint '%q' "$repo_dir"
+                installer_error "Could not record repository state before updating from origin/main. Run git status in the checkout directory (${checkout_dir_hint}), then retry."
                 return 1
             fi
             if ! installer_step "Updating repository" git -C "$repo_dir" rebase origin/main; then
                 if verify_git_rebase_recovery "$repo_dir" "$original_head" "$original_status"; then
-                    installer_error "Could not update repository from origin/main; the checkout was restored to its pre-update state"
+                    local checkout_dir_hint
+                    local LC_ALL=C
+                    printf -v checkout_dir_hint '%q' "$repo_dir"
+                    installer_error "Could not update repository from origin/main; the checkout was restored to its pre-update state. Run git status in the checkout directory (${checkout_dir_hint}), then retry (use --no-git-update to skip the update)."
                 else
                     installer_error "Could not update repository from origin/main; checkout recovery was not verified. Run git -C \"$repo_dir\" rebase --abort and inspect the checkout before retrying"
                 fi
@@ -513,7 +527,7 @@ checkout_git_openclaw_ref() {
                 fi
                 installer_step "Fetching requested version" git -C "$repo_dir" fetch --no-tags origin "refs/tags/${ref}:refs/tags/${ref}" ${tag_depth:+"$tag_depth"}
                 if ! git -C "$repo_dir" rev-parse --verify --quiet "refs/tags/${ref}^{commit}" >/dev/null; then
-                    installer_error "Requested git version is not a commit: ${ref}"
+                    installer_error "Requested git version is not a commit: ${ref}. Choose a branch, tag, or full 40-character commit SHA from the repository, then retry."
                     return 1
                 fi
                 select_git_install_revision "$repo_dir" "$ref" "refs/tags/${ref}" "${3:-}" "${4:-}" || return 1
@@ -524,12 +538,15 @@ checkout_git_openclaw_ref() {
             probe_status=$?
         fi
         if (( probe_status != 2 )); then
-            installer_error "Could not resolve requested git ref: ${ref}"
+            installer_error "Could not resolve requested git ref: ${ref}. Check your network or authentication, then retry."
             return 1
         fi
     done
 
-    installer_error "Requested git version not found: ${ref}"
+    local checkout_dir_hint
+    local LC_ALL=C
+    printf -v checkout_dir_hint '%q' "$repo_dir"
+    installer_error "Requested git version not found: ${ref}. Check the branch, tag, or commit name (run git ls-remote --heads --tags origin in the checkout directory ${checkout_dir_hint}) or retry with --version main."
     return 1
 }
 

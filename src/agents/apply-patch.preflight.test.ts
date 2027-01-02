@@ -56,6 +56,15 @@ describe("applyPatch preflight", () => {
     },
   );
 
+  it("keeps earlier files when a host file delete names a directory", async () => {
+    const file = path.join(dir, "work.md");
+    await fs.writeFile(file, "original\n");
+    await fs.mkdir(path.join(dir, "archive"));
+    const input = patch("*** Delete File: work.md", "*** Delete File: archive");
+    await expect(execute(dir, input, false)).rejects.toThrow(/directory/);
+    expect(await fs.readFile(file, "utf8")).toBe("original\n");
+  });
+
   it.each([
     ["*** Add File: final.md\n+conflict", /already exists/],
     ["*** Delete File: draft.md", /ENOENT|not found/i],

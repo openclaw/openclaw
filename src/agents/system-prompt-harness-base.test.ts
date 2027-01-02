@@ -20,7 +20,11 @@ function sectionBody(prompt: string, heading: string) {
 
 describe("buildAgentHarnessBasePrompt", () => {
   it("renders the regular prompt's policy sections byte for byte, without turn facts", () => {
-    const regular = buildAgentSystemPrompt({ workspaceDir: "/work", toolNames });
+    const regular = buildAgentSystemPrompt({
+      workspaceDir: "/work",
+      toolNames,
+      runtimeInfo: { channel: "webchat" },
+    });
     const base = buildAgentHarnessBasePrompt({ toolNames });
 
     for (const heading of [
@@ -71,6 +75,18 @@ describe("buildAgentHarnessBasePrompt", () => {
     expect(minimal).not.toContain(guidance);
     expect(minimal).toContain(providerStyle);
     expect(build({ ...withOverride, promptMode: "none" })).not.toContain(guidance);
+  });
+
+  it("keeps approval guidance when a provider replaces tool narration", () => {
+    const toolCallStyle = "## Tool Call Style\nFollow the provider's short narration rule.";
+    const prompt = buildAgentHarnessBasePrompt({
+      toolNames,
+      promptContribution: { sectionOverrides: { tool_call_style: toolCallStyle } },
+    });
+    const tooling = sectionBody(prompt, "## Tool Call Style");
+    expect(tooling).toContain(toolCallStyle);
+    expect(tooling).toContain("Only the user sends `/approve`");
+    expect(tooling).not.toContain("Before each tool batch");
   });
 
   it("renders provider policy and gates capability guidance on the tool set", () => {

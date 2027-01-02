@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
   openOpenClawStateDatabase,
@@ -31,8 +32,7 @@ it("completes the placement while accepted provider cleanup is still pending", a
     reconcileCommitsManifest: false,
   });
   await harness.service.dispatch(REQUEST);
-  const releaseFinished = createDeferred();
-  const waitingForRelease = createDeferred();
+  const finishedGate = createEnteredGate();
   vi.spyOn(harness.environments, "reclaim").mockImplementation(async (environmentId) => {
     const attached = harness.environments.get(environmentId);
     if (!attached || attached.state !== "attached") {
@@ -48,17 +48,14 @@ it("completes the placement while accepted provider cleanup is still pending", a
     vi.mocked(harness.environments.get).mockReturnValue(destroying);
     return destroying;
   });
-  vi.mocked(harness.environments.stopTunnel).mockImplementation(async () => {
-    waitingForRelease.resolve();
-    await releaseFinished.promise;
-  });
+  vi.mocked(harness.environments.stopTunnel).mockImplementation(finishedGate.wait);
   const reclaim = harness.service.reclaim(REQUEST);
   try {
     await expect(
       withinTest(
         Promise.race([
           reclaim.then(() => "reclaimed"),
-          waitingForRelease.promise.then(() => "waited-for-release"),
+          finishedGate.entered.then(() => "waited-for-release"),
         ]),
         signal,
       ),
@@ -67,7 +64,7 @@ it("completes the placement while accepted provider cleanup is still pending", a
     expect(harness.environments.get(harness.ready.environmentId)?.state).toBe("destroying");
     expect(await placementStore.listPendingWorkspaceResultsAsync()).toEqual([]);
   } finally {
-    releaseFinished.resolve();
+    finishedGate.release();
     await reclaim;
   }
 });

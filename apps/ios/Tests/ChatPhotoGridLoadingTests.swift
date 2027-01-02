@@ -1,3 +1,4 @@
+import Observation
 import OpenClawKit
 import SwiftUI
 import UIKit
@@ -64,6 +65,73 @@ final class ChatPhotoGridLoadingTests: XCTestCase {
 
     func testReorderedConfirmationLoadsCanonicalAlbumPreviews() async throws {
         try await self.verifyAlbumConfirmation(reordered: true)
+    }
+
+    func testConfirmedAlbumPhotoRemovedOnGatewayDisappearsAfterReconnect() async throws {
+        let prefix = UUID().uuidString
+        let photos = (0..<5).map { index in
+            let bytes = UIGraphicsImageRenderer(size: CGSize(width: 900, height: 900)).pngData { context in
+                UIColor(hue: CGFloat(index) / 5, saturation: 0.7, brightness: 0.8, alpha: 1).setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 900, height: 900))
+            }
+            return OpenClawChatMessageContent.sentAttachment(
+                type: "image",
+                mimeType: "image/png",
+                fileName: "\(prefix)-\(index).png",
+                data: bytes,
+                durationSeconds: nil)
+        }
+        let local = OpenClawChatMessage(role: "user", content: photos, timestamp: 1, idempotencyKey: prefix)
+        let confirmed = photos.enumerated().map { index, photo in
+            OpenClawChatMessageContent(
+                type: "image",
+                mimeType: photo.mimeType,
+                fileName: photo.fileName,
+                url: "media://inbound/\(prefix)-\(index).png",
+                sizeBytes: photo.sizeBytes)
+        }
+        let canonical = OpenClawChatMessage(role: "user", content: confirmed, timestamp: 2, idempotencyKey: prefix)
+        let fixture = AlbumConfirmationFixture(photos: photos)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        let host = UIHostingController(rootView: AlbumConfirmationRow(message: local, fixture: fixture))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        _ = try await self.renderedPreviews(
+            local.content.prefix(4).compactMap(ChatUserImageSource.pageID),
+            in: host.view)
+
+        let adopted = try XCTUnwrap(OpenClawChatViewModel.reconcileMessageIDs(
+            previous: [local], incoming: [canonical]).first)
+        host.rootView = AlbumConfirmationRow(message: adopted, fixture: fixture)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        let confirmedIDs = canonical.content.prefix(4).compactMap(ChatUserImageSource.pageID)
+        _ = try await self.renderedPreviews(confirmedIDs, in: host.view)
+        XCTAssertTrue(fixture.thumbnailLoads.isEmpty)
+
+        // Delete photo 0 on the Gateway, disconnect, then reconnect.
+        let deletedID = try XCTUnwrap(confirmedIDs.first)
+        fixture.removedIDs.insert(deletedID)
+        fixture.offline = true
+        host.rootView = AlbumConfirmationRow(message: adopted, fixture: fixture)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+
+        fixture.offline = false
+        host.rootView = AlbumConfirmationRow(message: adopted, fixture: fixture)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        let disappeared = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            MainActor.assumeIsolated {
+                host.view.layoutIfNeeded()
+                return ChatImageViewerSources.view(for: deletedID)?.image == nil
+            }
+        }, object: nil)
+        await self.fulfillment(of: [disappeared], timeout: 5)
+        XCTAssertNotNil(ChatImageViewerSources.view(for: confirmedIDs[1])?.image)
     }
 
     private func verifyAlbumConfirmation(reordered: Bool) async throws {
@@ -154,15 +222,15 @@ final class ChatPhotoGridLoadingTests: XCTestCase {
                 sizeBytes: bytes.count,
                 content: .init(encoded))
         }
-        let ids = photos.compactMap(ChatUserImageSource.pageID)
+        let message = OpenClawChatMessage(role: "user", content: photos, timestamp: nil)
+        let ids = message.content.compactMap(ChatUserImageSource.pageID)
         XCTAssertEqual(ids.count, 9)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
         let row = ChatMessageBubble(
-            message: .init(role: "user", content: photos, timestamp: nil),
+            message: message,
             style: .standard,
             markdownVariant: .standard,
             displayOptions: [],
-            showsAssistantAvatar: false,
             contextWindowTokens: nil,
             userMessageExpanded: false,
             onToggleUserMessageExpanded: {},
@@ -192,11 +260,13 @@ final class ChatPhotoGridLoadingTests: XCTestCase {
 }
 
 @MainActor
+@Observable
 private final class AlbumConfirmationFixture {
-    var thumbnailLoads: [String] = []
-    let photos: [OpenClawChatMessageContent]
+    @ObservationIgnored var thumbnailLoads: [String] = []
+    @ObservationIgnored var removedIDs: Set<String> = []
+    @ObservationIgnored let photos: [OpenClawChatMessageContent]
 
-    let offline: Bool
+    var offline: Bool
 
     init(photos: [OpenClawChatMessageContent], offline: Bool = false) {
         self.photos = photos
@@ -218,8 +288,21 @@ private final class AlbumConfirmationFixture {
                 return OpenClawChatMediaData(data: data, mimeType: "image/png")
             },
             displayImage: { source, _, receive in
-                guard self.offline, OpenClawChatInboundMedia.canonicalSource(source) != nil else { return false }
-                await receive(.unavailable)
+                guard OpenClawChatInboundMedia.canonicalSource(source) != nil else { return false }
+                self.thumbnailLoads.append(source)
+                if self.offline {
+                    await receive(.unavailable)
+                    return true
+                }
+                if self.removedIDs.contains(source) {
+                    await receive(.removed)
+                    return true
+                }
+                guard let photo = self.photos.first(where: { source == "media://inbound/\($0.fileName ?? "")" }),
+                      let data = photo.localImageData,
+                      let cgImage = ChatMediaImageDecoder.decode(data)?.cgImage
+                else { return false }
+                await receive(.image(cgImage, replacing: false))
                 return true
             })
     }
@@ -235,7 +318,6 @@ private struct AlbumConfirmationRow: View {
             style: .standard,
             markdownVariant: .standard,
             displayOptions: [],
-            showsAssistantAvatar: false,
             contextWindowTokens: nil,
             userMessageExpanded: false,
             onToggleUserMessageExpanded: {},

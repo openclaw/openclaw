@@ -244,6 +244,10 @@ async function runPostCorePluginConvergenceWithLease(
         keepMigratedOnWarning: true,
       });
       config = migration.config;
+      if (migration.skippedForDiscovery) {
+        const { code, message } = migration.skippedForDiscovery;
+        notices.push({ reason: code ?? message, message, guidance: [] });
+      }
       // A plugin whose migration fails keeps its settings; the others still migrate.
       for (const message of migration.warnings) {
         const pluginId = updatedPluginIds.find((id) => message.startsWith(`Plugin "${id}" `));
@@ -368,7 +372,8 @@ async function runPostCorePluginConvergenceWithLease(
     installedPluginIdRecovery: recovered.recovery,
     changes: [
       ...(staleManagedNpmBundledPluginRepair?.removedPluginIds.map(
-        (pluginId) => `Removed stale managed install record for bundled plugin "${pluginId}".`,
+        (pluginId) =>
+          `Removed stale managed npm plugin package shadowing bundled plugin "${pluginId}".`,
       ) ?? []),
       ...repair.changes,
       ...peerLinkChanges,

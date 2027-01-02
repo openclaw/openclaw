@@ -9,6 +9,8 @@ import {
   loadRatchetSnapshot,
   loadRatchetSources,
   parseRatchetArgs,
+  reportRatchetWarnings,
+  reportsMainRatchets,
   parseRatchetScalar,
   resolveRatchetBase,
 } from "./lib/shrink-ratchet.mts";
@@ -110,9 +112,13 @@ export function main(argv: string[] = process.argv.slice(2), root = process.cwd(
   }
   const names = collectEnvVarNames(root, { staged });
   if (names.length !== budget) {
-    throw new Error(
-      `OPENCLAW_* count ${names.length} ${names.length < budget ? "is below" : "exceeds"} budget ${budget}; update ${BUDGET_PATH}`,
-    );
+    const message = `OPENCLAW_* count ${names.length} ${names.length < budget ? "is below" : "exceeds"} budget ${budget}; update ${BUDGET_PATH}`;
+    if (reportsMainRatchets(args)) {
+      reportRatchetWarnings(BUDGET_PATH, [
+        { title: "Environment variable count budget", entries: [message] },
+      ]);
+    }
+    throw new Error(message);
   }
   if (growth.length === 0) {
     console.log(`OPENCLAW_* count ${names.length}/${budget}`);

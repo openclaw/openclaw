@@ -1,6 +1,5 @@
 import { EventEmitter } from "node:events";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { isYes, setVerbose, setYes } from "../globals.js";
 import { PromptInputClosedError, promptYesNo } from "./prompt.js";
 
 const question = vi.fn(async () => "");
@@ -12,21 +11,12 @@ vi.mock("node:readline/promises", () => ({
 }));
 
 beforeEach(() => {
-  setYes(false);
-  setVerbose(false);
   input = new EventEmitter();
   question.mockReset();
   close.mockClear();
 });
 
 describe("promptYesNo", () => {
-  it("returns true when global --yes is set", async () => {
-    setYes(true);
-    const result = await promptYesNo("Continue?");
-    expect(result).toBe(true);
-    expect(isYes()).toBe(true);
-  });
-
   it("asks the question and respects default", async () => {
     const resultDefaultYes = await promptYesNo("Continue?", true);
     expect(resultDefaultYes).toBe(true);
@@ -38,6 +28,12 @@ describe("promptYesNo", () => {
     question.mockResolvedValueOnce("y");
     const resultYes = await promptYesNo("Continue?", false);
     expect(resultYes).toBe(true);
+  });
+
+  it("passes the caller's abort signal to readline", async () => {
+    const signal = new AbortController().signal;
+    await promptYesNo("Continue?", true, signal);
+    expect(question).toHaveBeenCalledWith("Continue? [Y/n] ", { signal });
   });
 
   it("rejects when input closes before an answer is received", async () => {

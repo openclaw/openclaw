@@ -25,10 +25,13 @@ export function selectInFlightRun(
   });
   let best: { runId: string; startedAtMs: number | undefined } | undefined;
   for (const [runId, entry] of listRpcSourceEntriesForTarget(chat)) {
+    const active = entry.input.mailbox.owner.active;
     if (
       !matchesGateway(entry.input) ||
       !resolveRpcSourceSessionProgressState(entry) ||
       entry.input.phase === "waiting" ||
+      entry.input.phase === "injecting" ||
+      (entry.input.phase === "preparing" && active && !active.result) ||
       entry.adapter.controlUiVisible === false ||
       entry.input.abortSignal.aborted ||
       entry.adapter.kind === "agent"

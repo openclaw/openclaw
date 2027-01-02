@@ -15,7 +15,9 @@ export type WorkspaceFilesystemMutation =
       relativePath: string;
       strictWorkspaceRoot?: boolean;
       boundary: "workspace" | "sandbox";
-      effect: { type: "write" | "create"; content: string } | { type: "remove" | "mkdir" };
+      effect:
+        | { type: "write" | "create"; content: string; executableBits?: number }
+        | { type: "remove" | "mkdir" };
     }
   | {
       kind: "publish" | "seed" | "purpose";
@@ -30,8 +32,10 @@ export type WorkspaceFilesystemMutation =
       sourcePath: string;
       destination: string;
       prepareDirectory?: string;
+      reuseKey?: string;
       maxBytes: number;
     }
+  | { kind: "remove-empty-input"; dir: string; directory: string }
   | { kind: "copy"; dir: string; seed?: string }
   | { kind: "git-init"; dir: string };
 
@@ -65,7 +69,12 @@ export type WorkspaceFilesystemCommand = {
 };
 
 export type WorkspaceFilesystemReply =
-  | { type: "workspace"; created: boolean; filesystem: WorkspaceFilesystemEvidence[] }
+  | {
+      type: "workspace";
+      created: boolean;
+      stagedPath?: string;
+      filesystem: WorkspaceFilesystemEvidence[];
+    }
   | {
       type: "workspace-legacy-reset";
       removedPaths: string[];

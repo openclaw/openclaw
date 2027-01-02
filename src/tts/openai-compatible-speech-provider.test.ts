@@ -1,9 +1,22 @@
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  AuthProfileMigrationRequiredError,
+  clearAuthProfileMigrationDiagnostics,
+  markAuthProfileMigrationRequired,
+} from "../agents/auth-profiles/legacy-source-diagnostic.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildTalkTtsConfig } from "../gateway/talk/handlers/speech-config.js";
 import type { SpeechProviderPlugin } from "../plugins/types.js";
 import { mockFirstObjectArg } from "../test-utils/mock-call-assertions.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createOpenAiCompatibleSpeechProvider } from "./openai-compatible-speech-provider.js";
 import type { SpeechSynthesisRequest } from "./provider-types.js";
 import { withSpeakerSelectionCompat, withSpeakerSelectionFallbackCompat } from "./speaker.js";
@@ -85,6 +98,8 @@ function mockAudioResponse(bytes = [4, 5, 6]) {
 
 describe("createOpenAiCompatibleSpeechProvider", () => {
   afterEach(() => {
+    clearRuntimeConfigSnapshot();
+    clearAuthProfileMigrationDiagnostics();
     postJsonRequestMock.mockReset();
     resolveProviderHttpRequestConfigMock.mockClear();
     providerState.provider = undefined;
@@ -262,6 +277,154 @@ describe("createOpenAiCompatibleSpeechProvider", () => {
         timeoutMs: 1000,
       }),
     ).toThrow("talk.providers.demo.apiKey");
+  });
+
+  it.each([
+    "bound",
+    "unresolved",
+    "incompatible",
+    "no-auth",
+    "speech-key",
+    "refused",
+    "different-host",
+    "different-path",
+    "different-query",
+    "literal-migration",
+    "unscoped-literal-migration",
+    "profile-migration",
+    "ambient-agent",
+    "resolved-secret",
+  ])("resolves a %s Models account before sending speech", async (type) => {
+    await withOpenClawTestState({}, async (state) => {
+      const cfg: OpenClawConfig = {
+        ...(type === "ambient-agent" ? { agents: { entries: { speaker: {} } } } : {}),
+        auth: { order: { demo: ["demo:ordered"] } },
+        models: {
+          providers: {
+            demo: {
+              baseUrl: "https://example.test/v1",
+              models: [],
+              apiKey:
+                type.endsWith("literal-migration") || type === "resolved-secret"
+                  ? "selected-key"
+                  : "demo:selected",
+              ...(type === "no-auth" ? { auth: "none", api: "openai-completions" } : {}),
+            },
+          },
+        },
+      };
+      await state.writeConfig(cfg);
+      await state.writeAuthProfiles(
+        {
+          version: 1,
+          profiles: type.endsWith("literal-migration")
+            ? {}
+            : {
+                "demo:ordered": { type: "api_key", provider: "demo", key: "wrong-account" },
+                "demo:selected": {
+                  type: "api_key",
+                  provider: type === "incompatible" ? "other" : "demo",
+                  key: type === "unresolved" ? "" : "selected-key",
+                },
+              },
+        },
+        "speaker",
+      );
+      const legacyPath = path.join(state.agentDir("speaker"), "auth-profiles.json");
+      const legacyBytes = JSON.stringify({
+        version: 1,
+        profiles: { "demo:legacy": { type: "api_key", provider: "demo", key: "legacy-key" } },
+      });
+      if (type.endsWith("literal-migration")) {
+        await writeFile(legacyPath, type === "literal-migration" ? legacyBytes : "{}");
+      }
+      if (type === "profile-migration") {
+        markAuthProfileMigrationRequired(
+          state.agentDir("speaker"),
+          new AuthProfileMigrationRequiredError({
+            agentDir: state.agentDir("speaker"),
+            sources: [{ kind: "auth-profiles", path: legacyPath }],
+            affectedProviders: ["demo"],
+          }),
+        );
+      }
+      if (type === "ambient-agent") {
+        await state.writeAuthProfiles({
+          version: 1,
+          profiles: {
+            "demo:selected": { type: "api_key", provider: "demo", key: "shared-wrong-key" },
+          },
+        });
+      }
+      if (type === "resolved-secret") {
+        const source = structuredClone(cfg);
+        if (source.models?.providers?.demo) {
+          source.models.providers.demo.apiKey = {
+            source: "env",
+            provider: "default",
+            id: "SPEECH_TEST_KEY",
+          };
+        }
+        setRuntimeConfigSnapshot(cfg, source);
+        markAuthProfileMigrationRequired(
+          state.agentDir("speaker"),
+          new AuthProfileMigrationRequiredError({
+            agentDir: state.agentDir("speaker"),
+            sources: [{ kind: "legacy-oauth", path: legacyPath }],
+            affectedProviders: null,
+          }),
+        );
+      }
+      mockAudioResponse();
+      if (type === "refused") {
+        postJsonRequestMock.mockResolvedValue({
+          response: Response.json(
+            { error: { message: "Rejected selected-key; check account access" } },
+            { status: 403, headers: { "x-request-id": "selected-key" } },
+          ),
+          release: vi.fn(async () => {}),
+        });
+      }
+      const provider = createOpenAiCompatibleSpeechProvider(demoOptions);
+      const result = provider.synthesize({
+        ...defaultRequest,
+        cfg,
+        agentDir: type === "ambient-agent" ? undefined : state.agentDir("speaker"),
+        providerConfig:
+          type === "speech-key"
+            ? { apiKey: "direct-key", baseUrl: "https://other.example.test/v1" }
+            : type === "different-host"
+              ? { baseUrl: "https://other.example.test/v1" }
+              : type === "different-path"
+                ? { baseUrl: "https://example.test/other" }
+                : type === "different-query"
+                  ? { baseUrl: "https://example.test/v1?account=other" }
+                  : {},
+      });
+      if (type === "refused") {
+        await expect(result).rejects.toMatchObject({ requestId: "***" });
+        await expect(result).rejects.toThrow(/403.*check account access/);
+        await expect(result).rejects.not.toThrow("selected-key");
+      } else {
+        await expect(result).resolves.toMatchObject({ audioBuffer: Buffer.from([4, 5, 6]) });
+        const expected =
+          type === "speech-key"
+            ? "direct-key"
+            : ["bound", "ambient-agent", "resolved-secret"].includes(type) ||
+                type.endsWith("literal-migration")
+              ? "selected-key"
+              : "demo:selected";
+        const headers = mockFirstObjectArg(postJsonRequestMock).headers;
+        expect(headers instanceof Headers && headers.get("Authorization")).toBe(
+          `Bearer ${expected}`,
+        );
+        if (type.endsWith("literal-migration")) {
+          expect(await readFile(legacyPath, "utf8")).toBe(
+            type === "literal-migration" ? legacyBytes : "{}",
+          );
+        }
+      }
+    });
   });
 
   it("maps configured extra JSON body fields into synthesis requests", async () => {

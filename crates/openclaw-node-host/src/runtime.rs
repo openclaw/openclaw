@@ -1,4 +1,5 @@
 use futures_util::FutureExt;
+use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::{hash_map::Entry, BTreeMap, BTreeSet, HashMap},
@@ -1333,7 +1334,7 @@ impl Write for LimitWriter {
     }
 }
 
-fn serialized_json_within_limit(value: &Value, maximum: usize) -> bool {
+pub(crate) fn serialized_json_within_limit<T: Serialize>(value: &T, maximum: usize) -> bool {
     serde_json::to_writer(
         LimitWriter {
             written: 0,

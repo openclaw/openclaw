@@ -45,6 +45,7 @@ import {
   captureRpcTargetForTest,
   createActiveRpcSourceForTest,
 } from "./rpc-source-fixtures.test-support.js";
+import { resolveVisibleActiveSessionRunState } from "./session-active-runs.js";
 import {
   identifiedClient,
   initializeSessionReadContext,
@@ -126,6 +127,38 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await resetSubagentRegistryForTests({ persist: false });
   resetAgentEventsForTest();
+});
+
+it("restores a channel CLI slot wait without an RPC source against the attached run", () => {
+  const sessionKey = "agent:main:channel:slot";
+  const sessionId = "channel-session";
+  const runId = "channel-run";
+  const identity = { agentId: "main", sessionKey, sessionId };
+  const reply = createReplyOperation({ ...identity, resetTriggered: false });
+  const read = () =>
+    resolveVisibleActiveSessionRunState({
+      requestedKey: sessionKey,
+      canonicalKey: sessionKey,
+      agentId: "main",
+      sessionId,
+    });
+  registerAgentRunContext(runId, identity);
+  const handle = { kind: "cli" as const, runId, cancel() {} };
+  reply.attachBackend(handle);
+  const release = registerAgentRunCapacityWait(runId, getAgentRunLifecycleGeneration());
+  try {
+    expect(read()).toMatchObject({ active: true, status: "queued" });
+    reply.detachBackend(handle);
+    reply.attachBackend({ ...handle, runId: "other-run" });
+    expect(read().status).toBeUndefined();
+    reply.attachBackend(handle);
+    release?.();
+    expect(read()).toEqual({ active: true });
+  } finally {
+    release?.();
+    reply.complete();
+    clearAgentRunContext(runId);
+  }
 });
 
 it("selects current work before pagination and represents an isolated cron run once", async () => {
@@ -247,6 +280,159 @@ it("selects current work before pagination and represents an isolated cron run o
         clearAgentRunContext(runId);
       }
     }
+  });
+});
+
+it("lists a legacy global helper under the unambiguous requester without a recorded agent", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config: OpenClawConfig = {
+      agents: { entries: { research: {} } },
+      session: { scope: "global" },
+    };
+    setRuntimeConfigSnapshot(config);
+    const { list } = sessionReader(config);
+    const key = "agent:research:subagent:retained";
+    await upsertSessionEntryCore(
+      {
+        agentId: "research",
+        sessionKey: key,
+        storePath: resolvePhysicalSessionStorePath({ agentId: "research" }, config),
+      },
+      {
+        sessionId: "legacy-helper",
+        updatedAt: 1,
+        visibility: "shared",
+        spawnedBy: "global",
+        status: "done",
+      },
+    );
+    const retained = await list({
+      spawnedBy: "global",
+      subagentView: "finished",
+      subagentRequesterAgentId: "research",
+    });
+    expect(retained.sessions.map((row) => row.key)).toEqual([key]);
+    await addReadSubagent("legacy-run", key, "global", {
+      pauseReason: "sessions_yield",
+      endedAt: 3,
+      endedReason: "subagent-complete",
+    });
+    const result = await list({
+      spawnedBy: "global",
+      agentId: "research",
+      subagentView: "working",
+    });
+    expect(result.sessions.map((row) => row.key)).toEqual([key]);
+  });
+});
+
+it("does not infer the requester of a retained global helper from its worker", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config: OpenClawConfig = {
+      agents: { ownership: "explicit", entries: { research: {}, worker: {} } },
+      session: { scope: "global" },
+    };
+    setRuntimeConfigSnapshot(config);
+    const { list } = sessionReader(config);
+    const save = (agentId: string, sessionKey: string, sessionId: string, parentId?: string) =>
+      upsertSessionEntryCore(
+        { agentId, sessionKey, storePath: resolvePhysicalSessionStorePath({ agentId }, config) },
+        {
+          sessionId,
+          updatedAt: 1,
+          visibility: "shared",
+          status: "done",
+          ...(sessionKey !== "global" ? { spawnedBy: "global", spawnedBySessionId: parentId } : {}),
+        },
+      );
+    await save("research", "global", "research-parent");
+    await save("worker", "global", "worker-parent");
+    const retained = "agent:worker:subagent:retained";
+    const unknown = "agent:worker:subagent:unknown";
+    await save("worker", retained, "helper", "research-parent");
+    await save("worker", unknown, "unknown-helper");
+    const query = { spawnedBy: "global", subagentView: "finished" } as const;
+    expect(
+      (await list({ ...query, agentId: "worker" })).sessions.map((row) => row.key).toSorted(),
+    ).toEqual([retained, unknown]);
+    expect((await list({ ...query, subagentRequesterAgentId: "worker" })).sessions).toEqual([]);
+    expect(
+      (await list({ ...query, subagentRequesterAgentId: "research" })).sessions.map(
+        (row) => row.key,
+      ),
+    ).toEqual([retained]);
+  });
+});
+
+it("keeps worker and requester filters independent across global pages", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config: OpenClawConfig = {
+      agents: { entries: { research: {}, worker: {} } },
+      session: { scope: "global" },
+    };
+    setRuntimeConfigSnapshot(config);
+    const { list } = sessionReader(config);
+    const query = { spawnedBy: "global", subagentView: "working", limit: 1 } as const;
+    const add = async (
+      agentId: string,
+      requesterAgentId: string,
+      updatedAt: number,
+      hidden = false,
+    ) => {
+      const key = `agent:${agentId}:subagent:helper-${updatedAt}`;
+      await upsertSessionEntryCore(
+        {
+          agentId,
+          sessionKey: key,
+          storePath: resolvePhysicalSessionStorePath({ agentId }, config),
+        },
+        {
+          sessionId: key,
+          updatedAt,
+          spawnedBy: "global",
+          status: "done",
+          visibility: hidden ? "draft" : "shared",
+          createdActor: { type: "human", source: "profile", id: "other@example.test" },
+        },
+      );
+      await addReadSubagent(key, key, "global", {
+        requesterAgentId,
+        childAgentId: agentId,
+        pauseReason: "sessions_yield",
+        endedAt: 3,
+        endedReason: "subagent-complete",
+      });
+      return key;
+    };
+    const local = await add("research", "research", 1);
+    const delegated = await add("worker", "research", 2);
+    const other = await add("worker", "worker", 3);
+    await add("worker", "research", 4, true);
+    const requester = { ...query, subagentRequesterAgentId: "research" };
+    const first = await list(requester);
+    expect(first).toMatchObject({
+      count: 1,
+      totalCount: 2,
+      nextOffset: 1,
+      sessions: [{ key: delegated }],
+    });
+    const workers = await list({ ...query, agentId: "worker", limit: 4 });
+    expect(workers.sessions.map((row) => row.key)).toEqual([other, delegated]);
+    expect(await list({ ...requester, offset: 1 })).toMatchObject({
+      count: 1,
+      totalCount: 2,
+      nextOffset: null,
+      sessions: [{ key: local }],
+    });
+    expect(await list({ ...requester, agentId: "worker" })).toMatchObject({
+      totalCount: 1,
+      sessions: [{ key: delegated }],
+    });
+    expect((await list({ ...query, limit: 4 })).sessions.map((row) => row.key)).toEqual([
+      other,
+      delegated,
+      local,
+    ]);
   });
 });
 

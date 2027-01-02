@@ -7,6 +7,7 @@ import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts
 import type { ModelCatalogResult } from "../api/types.ts";
 import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { installProviderFromCatalog, openProviderCatalog } from "./model-providers.test-support.ts";
 import {
   localModelName,
   loginOrigin,
@@ -95,8 +96,9 @@ suite.define(() => {
         expect(JSON.parse(listed.stdout).models).toContainEqual(
           expect.objectContaining({ name: localModelName, available: true }),
         );
+        await openProviderCatalog(page);
         await page.locator("[data-models-catalog-search]").fill(loginProvider);
-        await page.locator(`[data-models-catalog-provider="${loginProvider}"] button`).click();
+        await installProviderFromCatalog(page, loginProvider);
         const modal = page.locator("openclaw-modal-dialog");
         const link = page.locator(".wizard-step__external-link");
         await link.waitFor();

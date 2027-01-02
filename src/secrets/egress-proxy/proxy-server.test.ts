@@ -925,7 +925,7 @@ describe("secret egress proxy", () => {
 
   it.each([
     ...(["tls", "plaintext"] as const).flatMap((mode) =>
-      (["host", "port", "scheme", "network-path"] as const).map((variant) => ({ mode, variant })),
+      (["host", "port", "scheme"] as const).map((variant) => ({ mode, variant })),
     ),
     { mode: "plaintext", variant: "allowed-https" } as const,
   ])("pins $mode tunnel for $variant targets before substitution", async ({ mode, variant }) => {
@@ -934,7 +934,7 @@ describe("secret egress proxy", () => {
     const port = mode === "tls" ? originPort : httpPort;
     const scheme = mode === "tls" ? "https" : "http";
     const alternatePort =
-      variant === "port" || variant === "network-path"
+      variant === "port"
         ? await listen(
             mode === "tls"
               ? createHttpsServer(originLeaf, recordOrigin)
@@ -948,9 +948,7 @@ describe("secret egress proxy", () => {
           ? `${scheme}://127.0.0.1:${port}/other-host`
           : variant === "scheme"
             ? `${mode === "tls" ? "http" : "https"}://localhost:${port}/other-scheme`
-            : variant === "network-path"
-              ? `//localhost:${alternatePort}/network-path`
-              : `${scheme}://localhost:${alternatePort}/other-port`;
+            : `${scheme}://localhost:${alternatePort}/other-port`;
     expect(
       await requestThroughProxy({
         mode,
@@ -977,6 +975,29 @@ describe("secret egress proxy", () => {
       headers: { host: `localhost:${mode === "tls" ? originPort : httpPort}` },
     });
   });
+
+  it.each(["tls", "plaintext"] as const)(
+    "sends a // path to the %s tunnel origin, never to the host it spells",
+    async (mode) => {
+      const alternate = vi.fn<RequestListener>((_request, response) => response.end());
+      const alternatePort = await listen(
+        mode === "tls" ? createHttpsServer(originLeaf, alternate) : createServer(alternate),
+      );
+      const secret = "synthetic-double-slash-secret";
+      const key = mode === "tls" ? mintSecretSentinel(secret, { label: "double-slash" }) : "none";
+      if (mode === "tls") {
+        proxyEnv = registerSentinel(key, ["localhost"]);
+      }
+      const target = `//localhost:${alternatePort}/live?key=`;
+      expect(await requestThroughProxy({ mode, path: `${target}${key}` })).toMatchObject({
+        status: 200,
+      });
+      expect(alternate).not.toHaveBeenCalled();
+      expect(originRequests.map((request) => request.url)).toEqual([
+        `${target}${mode === "tls" ? secret : key}`,
+      ]);
+    },
+  );
 
   function captureProxySocket() {
     const listeners = vi.spyOn(net.Socket.prototype, "once");

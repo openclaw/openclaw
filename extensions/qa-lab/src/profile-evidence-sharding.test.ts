@@ -12,6 +12,7 @@ import { qaProfileEvidencePlan } from "./profile-evidence-plan.js";
 import {
   aggregateQaProfileEvidenceShards,
   createQaProfileEvidenceShardPlan,
+  matchesQaProfileEvidenceShard,
 } from "./profile-evidence-sharding.js";
 import { readQaScenarioPack } from "./scenario-catalog.js";
 import type { QaScenarioExecutionCell } from "./scenario-lane.js";
@@ -192,6 +193,15 @@ it.each(["full", "slim"] as const)(
   },
 );
 
+it("distinguishes a complete planned shard from an explicit subset or another shard", () => {
+  const [first, second] = createQaProfileEvidenceShardPlan("all").shards;
+  expect(matchesQaProfileEvidenceShard("all", first!.id, first!.scenarioIds.toReversed())).toBe(
+    true,
+  );
+  expect(matchesQaProfileEvidenceShard("all", first!.id, first!.scenarioIds.slice(1))).toBe(false);
+  expect(matchesQaProfileEvidenceShard("all", second!.id, first!.scenarioIds)).toBe(false);
+});
+
 it("partitions the real all profile while keeping exclusive live channels shard-affine", () => {
   const serialPlan = createQaProfileEvidenceShardPlan("all", 1);
   const plan = createQaProfileEvidenceShardPlan("all");
@@ -205,6 +215,7 @@ it("partitions the real all profile while keeping exclusive live channels shard-
   expect(plan.shards).toHaveLength(8);
   expect(new Set(scenarioIds).size).toBe(scenarioIds.length);
   expect(plan.shards.every((shard) => shard.scenarioIds.length > 0)).toBe(true);
+  expect(scenarioIds).not.toContain("clawhub-release-candidate-checklist");
   expect(Math.max(...plan.shards.map((shard) => shard.estimatedCost))).toBeLessThan(
     plan.shards.reduce((total, shard) => total + shard.estimatedCost, 0),
   );

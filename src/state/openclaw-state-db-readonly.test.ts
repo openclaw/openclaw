@@ -297,7 +297,7 @@ it("requires Doctor for the exact dangling Workshop index without changing its s
   });
 });
 it("reuses an idle writer but isolates its transaction", async () => {
-  await withTempDir("openclaw-state-readonly-isolated-", async (stateDir) => {
+  await withOpenClawTestState({ label: "readonly-isolated" }, async ({ stateDir }) => {
     const options = createOptions(stateDir);
     const opened = openOpenClawStateDatabase(options);
     opened.db.exec("CREATE TABLE held(value TEXT); INSERT INTO held VALUES ('original');");

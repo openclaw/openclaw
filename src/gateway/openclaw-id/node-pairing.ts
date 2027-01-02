@@ -26,11 +26,11 @@ export async function approveOpenClawIdNodePairing(params: {
   isCurrent: () => boolean;
 }) {
   const { principal } = params;
-  const description =
-    principal.kind === "node" && principal.authority
-      ? openClawIdNodeDescription(principal.peerKey)
-      : undefined;
-  if (!description || !principal.authority) {
+  if (principal.kind !== "node" || !principal.authority) {
+    return null;
+  }
+  const description = openClawIdNodeDescription(principal.peerKey);
+  if (!description) {
     return null;
   }
   if (!isOpenClawIdTunnelPrincipalCurrent(principal)) {

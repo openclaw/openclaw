@@ -139,7 +139,7 @@ it("unions native locators and aliases without dropping distinct stores", async 
   fs.mkdirSync(path.dirname(lexicalPath), { recursive: true });
   fs.copyFileSync(fixture.main.path, lexicalPath, fs.constants.COPYFILE_EXCL);
   expect(fs.realpathSync.native(locator)).toBe(fs.realpathSync.native(fixture.worker.path));
-  expect(fs.realpathSync(locator)).toBe(fs.realpathSync.native(lexicalPath));
+  expect(fs.realpathSync.native(locator)).not.toBe(fs.realpathSync.native(lexicalPath));
   const caller = databaseFixture(tempDirs.make("openclaw-preflight-caller-"));
   const callerStatePath = caller.state().path;
   closeOpenClawStateDatabaseForTest();
@@ -464,5 +464,37 @@ it.each(["state", "main"] as const)(
       ],
     });
     expect(sourceArtifacts(fixture.paths)).toEqual(before);
+  },
+);
+
+it.each([false, true])(
+  "preserves duplicate folders and checks their schema only when they contain data (used: %s)",
+  async (used) => {
+    const fixture = databaseFixture(tempDirs.make("openclaw-preflight-duplicate-"));
+    fixture.state();
+    const active = fixture.agent("scribe");
+    const copy = fixture.agentPath("former");
+    const target = supportedVersions.agent - 2;
+    fixture.close();
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.copyFileSync(active.path, copy);
+    {
+      using db = openRawDatabase(active.path);
+      db.exec(
+        `PRAGMA user_version = ${target}; UPDATE schema_meta SET schema_version = ${target} WHERE meta_key = 'primary'`,
+      );
+    }
+    if (used) {
+      using db = openRawDatabase(copy);
+      db.exec("CREATE TABLE saved_entries (value TEXT); INSERT INTO saved_entries VALUES ('keep')");
+    }
+    const before = sourceArtifacts([active.path, copy]);
+    const result = await checkTargetDatabaseSchemasForContexts(
+      { ...supportedVersions, agent: target },
+      [{ env: fixture.env, config: {} }],
+    );
+    expect(result.indeterminate).toEqual([]);
+    expect(result.incompatible.map((row) => row.path)).toEqual(used ? [copy] : []);
+    expect(sourceArtifacts([active.path, copy])).toEqual(before);
   },
 );
