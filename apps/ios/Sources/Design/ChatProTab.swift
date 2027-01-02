@@ -708,10 +708,12 @@ struct ChatProTab: View {
         guard self.selectLinkedSession != nil, !self.areSessionActionsDisabled, let model = self.viewModel else {
             return nil
         }
+        let authority = self.appModel.operatorAuthorityGeneration
         return OpenClawForwardedSessionAccess(
-            generation: self.appModel.operatorAuthorityGeneration,
+            generation: authority,
             missing: self.$unavailableSessionLinks,
-            readSend: { await self.appModel.readSentMessage(sessionKey: $0, runID: $1) },
+            readSend: { await self.appModel.readSentMessage(sessionKey: $0, runID: $1, authority: authority) },
+            resender: self.appModel.sentMessageResender,
             read: { try await self.appModel.readLinkedSession($0, model: model) })
     }
 
