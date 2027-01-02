@@ -406,7 +406,7 @@ describe("computer Gateway and node targets", () => {
     expect(listNodesMock).not.toHaveBeenCalled();
   });
 
-  it("recovers a retired Gateway on a fresh screenshot without retrying its input", async () => {
+  it("reopens a retired Gateway for plain input without replaying it, and refuses stale frames", async () => {
     const first = v2Descriptor(["screenshot", "left_click", "type"]);
     const second = v2Descriptor(["screenshot", "left_click", "type"], {
       provider: { ...first.provider, generation: "generation-2" },
@@ -439,17 +439,27 @@ describe("computer Gateway and node targets", () => {
     });
     const before = await tool.execute("before", { action: "screenshot" });
     retired = true;
-    await expect(tool.execute("input", { action: "type", text: "fixture" })).rejects.toThrow(
-      "COMPUTER_STALE_OBSERVATION",
-    );
-    expect(gatewayComputerStatusMock).toHaveBeenCalledOnce();
+    // Plain unbound input reopens the retired Gateway binding and dispatches
+    // exactly once on the new generation, like a fresh tool would; it is never
+    // replayed afterwards.
+    const typed = await tool.execute("input", { action: "type", text: "fixture" });
+    expect(typed.details).toMatchObject({ action: "type", target: "gateway" });
+    expect(gatewayComputerStatusMock).toHaveBeenCalledTimes(2);
     expect(
       callGatewayToolMock.mock.calls.filter((call) => call[2].params.action === "type"),
     ).toHaveLength(1);
+    // The reopened generation delivers a fresh post-act frame with imagery.
+    expect(typed.content.some((part) => part.type === "image")).toBe(true);
+    const typedFrameId = readFrameId(typed);
+    expect(typedFrameId).not.toBe(readFrameId(before));
     const after = await tool.execute("recover", { action: "screenshot" });
+    // The screenshot reuses the binding the plain-input probe already
+    // refreshed, so it adds no further status call.
     expect(gatewayComputerStatusMock).toHaveBeenCalledTimes(2);
-    expect(readFrameId(after)).not.toBe(readFrameId(before));
-    expect(after.content.some((part) => part.type === "image")).toBe(true);
+    // The screen is unchanged since the type's own post-act screenshot, so the
+    // recover screenshot hands back that already-delivered frame instead of a
+    // duplicate image.
+    expect(readFrameId(after)).toBe(typedFrameId);
     await expect(
       tool.execute("old-frame", {
         action: "left_click",
@@ -498,7 +508,12 @@ describe("computer Gateway and node targets", () => {
       "COMPUTER_STALE_OBSERVATION",
     );
     expect(callGatewayToolMock).toHaveBeenCalledTimes(target === "gateway" ? 2 : 1);
-    expect(gatewayComputerStatusMock).toHaveBeenCalledTimes(target === "gateway" ? 2 : 0);
+    // list_windows is a plain unbound act observation, so its pre-dispatch
+    // Gateway binding probe adds exactly one status call; snapshot-path
+    // actions (screenshot, take_control) are not probed.
+    expect(gatewayComputerStatusMock).toHaveBeenCalledTimes(
+      target === "gateway" ? (action === "list_windows" ? 3 : 2) : 0,
+    );
     expect(listNodesMock).toHaveBeenCalledTimes(target === "gateway" ? 0 : 1);
   });
 

@@ -476,6 +476,51 @@ export class ComputerToolSession {
     }
   }
 
+  /**
+   * Plain unbound input binds to no frame or observation, so before its single
+   * dispatch make sure the retained Gateway binding is still current: a driver
+   * retirement retires the retained binding with it, and the input must land
+   * on the fresh generation exactly once instead of being retried after a
+   * stale refusal. Non-Gateway targets have nothing to re-resolve.
+   */
+  private async ensureGatewayBindingCurrent(
+    binding: ComputerBinding,
+    target: ComputerTarget,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (binding.host.host !== "gateway") {
+      return;
+    }
+    let refreshed: ComputerBinding;
+    try {
+      refreshed = await resolveComputerBinding({
+        executionId: this.options.executionId,
+        target: "gateway",
+        gatewayOpts: binding.gatewayOpts,
+        signal,
+      });
+    } catch {
+      // Keep the retained binding; its dispatch surfaces real failures.
+      return;
+    }
+    const unchanged =
+      computerHostKey(refreshed.host) === computerHostKey(binding.host) &&
+      refreshed.capabilities?.provider.generation === binding.capabilities?.provider.generation;
+    if (unchanged) {
+      return;
+    }
+    this.setTarget(target);
+    this.observationState = undefined;
+    this.assertOpen();
+    signal?.throwIfAborted();
+    this.cleanupBindings.add(binding);
+    this.executionTargets.set(computerHostKey(target), refreshed);
+    this.bindCapabilities(refreshed);
+    if (binding.capabilities?.provider.generation !== refreshed.capabilities?.provider.generation) {
+      this.heldButtonTarget = undefined;
+    }
+  }
+
   private async refreshGatewayBinding(
     binding: ComputerBinding,
     target: ComputerTarget,
@@ -626,10 +671,28 @@ export class ComputerToolSession {
       }),
       signal: params.signal,
     };
+    // Plain input binds to no frame or observation, so a pre-effect stale
+    // refusal means the Gateway driver retired between calls and the retained
+    // binding is retired with it. Reopen the same configured desktop before
+    // dispatching once, like a fresh tool would. Frame- or observation-bound
+    // input keeps its stale refusal so the caller takes a fresh observation.
+    const plainUnboundInput =
+      params.resolved.frame === undefined &&
+      commandParams.observationId === undefined &&
+      commandParams.windowRef === undefined;
+    if (plainUnboundInput) {
+      // Refresh before the single dispatch so retired-binding input is never
+      // replayed after a stale refusal.
+      await this.ensureGatewayBindingCurrent(
+        this.executionTargets.get(computerHostKey(params.resolved.target))!,
+        params.resolved.target,
+        request.signal,
+      );
+    }
     let actResult: ComputerActResult;
     try {
       actResult = parseComputerActPayload(
-        isObservation
+        isObservation || plainUnboundInput
           ? await this.invokeReopeningGateway(params.resolved.target, request)
           : await this.executionTargets
               .get(computerHostKey(params.resolved.target))!

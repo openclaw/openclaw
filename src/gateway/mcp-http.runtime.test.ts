@@ -21,6 +21,7 @@ import {
   resolveMcpLoopbackPolicyTools as resolvePolicy,
   resolveMcpLoopbackScopedTools as resolveExact,
 } from "./mcp-http.runtime.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 
 const resolveGatewayScopedTools = vi.hoisted(() => vi.fn());
 const listNodes = vi.hoisted(() => vi.fn());
@@ -402,10 +403,12 @@ describe("MCP loopback Computer Use schema", () => {
     let starts = 0;
     let running = false;
     const clicks: unknown[] = [];
+    const keys: string[] = [];
     const describeDriver = () => {
       const { computerUse } = computerNode("gateway", [
         "screenshot",
         "left_click",
+        "key",
         ...(running ? ["list_windows"] : []),
       ]);
       const generation = running ? `driver-${starts}` : "declared";
@@ -435,11 +438,15 @@ describe("MCP loopback Computer Use schema", () => {
       if (request.params.action === "left_click") {
         clicks.push([request.generation, request.params.displayFrameId]);
       }
+      if (request.params.action === "key") {
+        keys.push(request.generation);
+      }
       return { payload: { ok: true } };
     });
 
     const operationalRunInstance = createOperationalRunInstanceRef("gateway-driver-lifecycle");
     const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
+    const gatewayContext = {} as GatewayRequestContext;
     resolveGatewayScopedTools.mockImplementation(({ pairedNodeComputerUse }) => ({
       agentId: "main",
       tools: [
@@ -448,7 +455,7 @@ describe("MCP loopback Computer Use schema", () => {
           sessionKey: "agent:main:main",
           operationalRunInstance,
           approvalAuthority: authority,
-          gatewayContextResolver: () => ({}) as never,
+          gatewayContextResolver: () => gatewayContext,
         }),
       ],
     }));
@@ -480,8 +487,11 @@ describe("MCP loopback Computer Use schema", () => {
       await expect(click(lastFrame)).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
       expect(clicks).toHaveLength(1);
 
+      await call({ action: "key", text: "escape" });
+      expect(keys).toEqual(["driver-2"]);
+
       await call({ action: "list_windows" });
-      await expect(click(lastFrame)).rejects.toThrow("Take a `screenshot` first");
+      await expect(click(lastFrame)).rejects.toThrow("frameId does not match");
       await click(await takeScreenshot());
       expect(clicks).toEqual([
         ["driver-1", "driver-1-frame"],
