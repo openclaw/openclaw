@@ -4,6 +4,20 @@ import { findMarkdownFileLinkSpans } from "../../packages/markdown-core/src/link
 import { parseInlineDirectives } from "../utils/directive-tags-batch.js";
 import { createInlineMediaExtractor, splitMediaOutput } from "./parse-output.js";
 
+const STANDALONE_FILE_LINK_LINE_PREFIX = /^\s*(?:[*_]+\s*)?[[<]/;
+
+function mayContainStandaloneFileLink(text: string): boolean {
+  if (!/file:|sandbox:\//i.test(text)) {
+    return false;
+  }
+  for (const line of text.split(/\r\n|\r|\n/)) {
+    if (STANDALONE_FILE_LINK_LINE_PREFIX.test(line)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function scanFileLinks(text: string, keepFileLink?: (destination: string) => boolean) {
   const links = findMarkdownFileLinkSpans(text);
   const spans: Array<(typeof links)[number] & { fileLink: true; keep: boolean }> = [];
@@ -72,20 +86,28 @@ export function splitMediaFromOutput(
         options.extractAudioDirectives === false ? false : parseInlineDirectives,
     },
     extractMarkdownImages || extractFileLinks
-      ? createInlineMediaExtractor((text) => {
-          const spans = [
-            ...(extractMarkdownImages ? findMarkdownImageSpans(text) : []),
-            ...(extractFileLinks ? scanFileLinks(text, options.keepFileLink) : []),
-          ].toSorted((left, right) => left.start - right.start);
-          let end = 0;
-          return spans.filter((span) => {
-            if (span.start < end) {
-              return false;
-            }
-            end = span.end;
-            return true;
-          });
-        }, options)
+      ? createInlineMediaExtractor(
+          (text) => {
+            const spans = [
+              ...(extractMarkdownImages ? findMarkdownImageSpans(text) : []),
+              ...(extractFileLinks ? scanFileLinks(text, options.keepFileLink) : []),
+            ].toSorted((left, right) => left.start - right.start);
+            let end = 0;
+            return spans.filter((span) => {
+              if (span.start < end) {
+                return false;
+              }
+              end = span.end;
+              return true;
+            });
+          },
+          {
+            ...options,
+            mayContainCandidate: (text) =>
+              (extractMarkdownImages && text.includes("![")) ||
+              (extractFileLinks && mayContainStandaloneFileLink(text)),
+          },
+        )
       : undefined,
   );
 }
