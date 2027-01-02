@@ -286,6 +286,19 @@ it("refuses offline reload without modifying config or dispatching a mutation", 
   expectNoCalls(gateway, configWriteMock);
 });
 
+it.each([
+  ["enable", ""],
+  ["disable", "  "],
+])("rejects a blank %s id before applying earlier ids", async (command, blank) => {
+  mockCurrentConfig(pluginConfig({ alpha: { enabled: command === "disable" } }));
+  mockPluginRegistry(["alpha"]);
+
+  await expect(runPluginCli(command, "alpha", blank)).rejects.toThrow(
+    "Plugin id must not be blank",
+  );
+  expectNoCalls(resolveGateway, configWriteMock);
+});
+
 it("applies enable in order using the previously committed config", async () => {
   mockCurrentConfig(pluginConfig(disabled("alpha", "beta")));
   mockPluginRegistry(["alpha", "beta"]);
