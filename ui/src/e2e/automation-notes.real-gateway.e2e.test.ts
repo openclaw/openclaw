@@ -77,7 +77,8 @@ suite.define(() => {
         "--json",
       ]);
       const id = String(added.id ?? record(added.job).id);
-      await cliJson(["cron", "scratch", id, "--set", "Old notes", "--json"]);
+      const before = await cliJson(["cron", "scratch", id, "--set", "Old notes", "--json"]);
+      const revision = Number(before.currentRevision);
       const browserUrl = String((await cliJson(["dashboard", "--json"])).browserUrl);
       const url = new URL("cron", browserUrl);
       url.hash = new URL(browserUrl).hash;
@@ -148,28 +149,29 @@ suite.define(() => {
           .poll(() => connections, { timeout: 60_000 })
           .toBeGreaterThan(connectionsAtDrop!);
         await waitForControlUiGatewayReady(page);
-        await page.waitForTimeout(3_000);
-        await shot("reconnected");
-        const stored = async () =>
-          record((await cliJson(["cron", "scratch", id, "--json"])).scratch).content;
-        console.log(
-          "NOTES",
-          JSON.stringify({
-            lost,
-            saves,
-            stored: await stored(),
-            shown: (await scratch.count()) ? await scratch.innerText() : null,
-            text: (await text.count()) ? await text.inputValue() : null,
-          }),
-        );
+        await expect.poll(() => scratch.getByRole("button").first().isEnabled()).toBe(true);
+        const stored = async () => {
+          const { scratch: saved, currentRevision } = await cliJson([
+            "cron",
+            "scratch",
+            id,
+            "--json",
+          ]);
+          return { content: record(saved).content, currentRevision };
+        };
         expect(await text.inputValue({ timeout: 5_000 })).toBe("My new notes");
         if (lost === "nothing") {
-          expect(await stored()).toBe("Old notes");
+          expect(await stored()).toEqual({ content: "Old notes", currentRevision: revision });
           await scratch.getByRole("button", { name: "Save scratch" }).click();
         }
         await scratch.getByText("Scratch saved.", { exact: true }).waitFor({ timeout: 10_000 });
-        expect(await stored()).toBe("My new notes");
-        expect(saves).toBe(lost === "request" ? 2 : 1);
+        await scratch.scrollIntoViewIfNeeded();
+        await shot("saved");
+        expect(await stored()).toEqual({
+          content: "My new notes",
+          currentRevision: revision + 1,
+        });
+        expect(saves).toBe(lost === "nothing" ? 1 : 2);
       });
     },
   );

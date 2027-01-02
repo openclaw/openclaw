@@ -248,11 +248,12 @@ describe("ordinary automation scratch editor", () => {
     const textarea = fillInput(editor, "textarea", "My draft");
     await settle();
     await click(editor, "Save scratch");
-    expect(request).toHaveBeenLastCalledWith("cron.scratch.set", {
+    expect(request).toHaveBeenNthCalledWith(2, "cron.scratch.set", {
       id: "ordinary-job",
       content: "My draft",
       expectedRevision: 4,
     });
+    await waitForSolid(() => expect(editor.textContent).toContain("Scratch changed"));
     expect(textarea.value).toBe("My draft");
     expect(editor.textContent).toContain(
       "Scratch changed, but your edits are still here. Copy any edits you want to keep before choosing Reload scratch.",
@@ -356,6 +357,7 @@ describe("ordinary automation scratch editor", () => {
       current = snapshot(stored, revision);
       gateway.emitSnapshot({ phase: "reconnecting" });
       lost.reject(new Error("socket closed"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
       await settle();
       expect(editor.querySelector("textarea")?.value).toBe("My draft");
       gateway.emitSnapshot({ phase: "connected" });
