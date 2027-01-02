@@ -30,6 +30,7 @@ import type {
   TranscriptEvent,
 } from "./session-accessor.sqlite-contract.js";
 import {
+  hasActiveTranscriptLabel,
   hasForkRowsStoredBeforeParents,
   iterateForkCustomRows,
   iterateUnindexedForkRows,
@@ -282,25 +283,28 @@ export function createSessionTranscriptActiveContextReader(
   const limits = normalizeBoundedContextLimits(options);
   const forkFrom = "compaction" in options ? options.forkFrom : undefined;
   return (projection: CurrentTranscriptProjection): SessionTranscriptBoundedActiveContext => {
-    const readFence = options.ignoreReadFence
-      ? undefined
-      : resolveSqliteSessionTranscriptReadFence({
-          database: projection.database,
-          ...projection.resolved,
-        });
+    const selectedBefore = options.beforeRawSeq;
+    const readFence =
+      options.ignoreReadFence || selectedBefore !== undefined
+        ? undefined
+        : resolveSqliteSessionTranscriptReadFence({
+            database: projection.database,
+            ...projection.resolved,
+          });
     const requiresFullFork =
       forkFrom !== undefined &&
       ((options.threadFork &&
         (projection.hasUnindexedPrefix || projection.state.leafEventId === null)) ||
         hasForkRowsStoredBeforeParents(projection));
-    const fence =
+    const fence: { beforeRawSeq: number; leafId?: string | null } | undefined =
       (forkFrom === "last-completed" && !requiresFullFork
         ? readLastCompletedForkCut(projection, readFence?.beforeRawSeq)
         : undefined) ??
       (readFence && {
         beforeRawSeq: readFence.beforeRawSeq,
         leafId: readFence.admission.effectiveParentId,
-      });
+      }) ??
+      (selectedBefore === undefined ? undefined : { beforeRawSeq: selectedBefore });
     const consume = (
       rows: Array<{ rawSeq: number; serializedBytes: number }>,
       messagePresence?: true,
@@ -312,7 +316,7 @@ export function createSessionTranscriptActiveContextReader(
       }
     };
     const emptySnapshot = (fullFork: boolean): SessionTranscriptBoundedActiveContext => {
-      const activeLeafEntryId = fence ? fence.leafId : projection.state.leafEventId;
+      const activeLeafEntryId = fence ? (fence.leafId ?? null) : projection.state.leafEventId;
       consume([]);
       return {
         version: projection.version,
@@ -561,7 +565,7 @@ export function createSessionTranscriptActiveContextReader(
       { by: "position", descending: true, limit: limits && limits.maxEvents + 1 },
       (stored: Kysely<ActiveTranscriptDatabase>, { ownerId, first, last }) =>
         selectActiveTranscriptMetadataRows(projection.database, stored)
-          .select(promptCheckpoint.as("prompt_checkpoint"))
+          .select(["active.message_position", promptCheckpoint.as("prompt_checkpoint")])
           .where("active.session_id", "=", ownerId)
           .where("active.active_position", ">=", first)
           .where("active.active_position", "<=", last)
@@ -725,8 +729,76 @@ export function createSessionTranscriptActiveContextReader(
       options.onOlderOmitted?.({ reason, bytes: countLoadedBytes(fitted) });
       fitted = fit(customRows);
     }
-    const contextSequences = fitted.rows.map((row) => row.seq);
-    const serializedBytes = fitted.serializedBytes;
+    const contextStart = window?.firstKeptActivePosition ?? window?.boundaryActivePosition ?? 0;
+    const dependencySequences = new Set(dependencyCandidates.map((row) => row.seq));
+    const isReplaced = ({ seq }: { seq: number }) => {
+      const row = selectedBySeq.get(seq);
+      return (
+        row !== undefined &&
+        row.message_position !== null &&
+        row.active_position < contextStart &&
+        !dependencySequences.has(seq)
+      );
+    };
+    const mayOmitReplaced =
+      options.omitReplacedMessages &&
+      (selection.truncated || fitted.truncated) &&
+      !projection.hasUnindexedPrefix &&
+      fitted.rows.some(isReplaced) &&
+      !hasActiveTranscriptLabel(projection);
+    const replies =
+      mayOmitReplaced && window?.boundaryType === "compaction"
+        ? readTranscriptInOrder(
+            projection.database.db,
+            projection.resolved.sessionId,
+            { by: "position", descending: true },
+            (stored: Kysely<ActiveTranscriptDatabase>, { ownerId, first, last }) =>
+              stored
+                .selectFrom("session_transcript_active_events as active")
+                .crossJoin("transcript_events as event")
+                .whereRef("event.session_id", "=", "active.session_id")
+                .whereRef("event.seq", "=", "active.event_seq")
+                .select([
+                  "active.event_seq",
+                  transcriptEventModelNavigationSql(projection.database.db, "event").as(
+                    "navigation_json",
+                  ),
+                ])
+                .where("active.session_id", "=", ownerId)
+                .where(
+                  "active.active_position",
+                  ">=",
+                  Math.max(first, selectedRows.at(-1)!.active_position),
+                )
+                .where("active.active_position", "<=", last)
+                .where(
+                  transcriptPredicateSql(projection.database.db, "message_role", "event"),
+                  "=",
+                  "assistant",
+                )
+                .orderBy("active.active_position", "desc"),
+          )
+        : [];
+    let latestReplySeq: number | undefined;
+    for (const row of replies) {
+      const message = asOptionalRecord(asOptionalRecord(JSON.parse(row.navigation_json))?.message);
+      if (selectedBySeq.has(row.event_seq) && !isTranscriptArtifactProvider(message?.provider)) {
+        latestReplySeq = row.event_seq;
+        break;
+      }
+    }
+    const omitsReplaced =
+      mayOmitReplaced &&
+      fitted.rows.some((row) => row.seq !== latestReplySeq && isReplaced(row)) &&
+      !hasForkRowsStoredBeforeParents(projection);
+    const contextRows = omitsReplaced
+      ? fitted.rows.filter((row) => row.seq === latestReplySeq || !isReplaced(row))
+      : fitted.rows;
+    const contextSequences = contextRows.map((row) => row.seq);
+    const serializedBytes = contextRows.reduce(
+      (total, row) => total + row.serialized_bytes,
+      headerBytes,
+    );
     if (
       materializeEvents &&
       options.maxMaterializedBytes !== undefined &&
@@ -759,7 +831,7 @@ export function createSessionTranscriptActiveContextReader(
     }
     const missingSequences = contextSequences.filter((seq) => !heldEntries.has(seq));
     const payloadSequences = header ? [header.seq, ...missingSequences] : missingSequences;
-    const sizes = new Map(fitted.rows.map((row) => [row.seq, row.serialized_bytes]));
+    const sizes = new Map(contextRows.map((row) => [row.seq, row.serialized_bytes]));
     if (header) {
       sizes.set(header.seq, headerBytes);
     }
@@ -841,6 +913,10 @@ export function createSessionTranscriptActiveContextReader(
         ) {
           opaqueParents.set(entry.parentId, previousId);
         }
+        const activeParent = omitsReplaced && parents.get(String(entry.id));
+        if (activeParent && typeof previousId === "string" && activeParent !== previousId) {
+          opaqueParents.set(activeParent, previousId);
+        }
         previousId = entry.id;
       }
       if (materializeEvents) {
@@ -869,7 +945,12 @@ export function createSessionTranscriptActiveContextReader(
       });
       return prefix ? [prefix] : [];
     });
-    const activeLeafEntryId = fence ? fence.leafId : projection.state.leafEventId;
+    const lastId = typeof previousId === "string" ? previousId : null;
+    const activeLeafEntryId = !fence
+      ? projection.state.leafEventId
+      : fence.leafId === undefined
+        ? lastId
+        : fence.leafId;
     if (activeLeafEntryId && previousId !== activeLeafEntryId) {
       opaqueParents.set(activeLeafEntryId, typeof previousId === "string" ? previousId : null);
     }
@@ -918,6 +999,14 @@ export function createSessionTranscriptActiveContextReader(
       transcriptMutationAt: version.updatedAt,
       truncated,
       ...(omittedAfterBoundary ? { omittedAfterBoundary: true as const } : {}),
+      ...(contextRows.length < fitted.rows.length
+        ? {
+            omittedReplacedMessages: {
+              beforeRawSeq: fence?.beforeRawSeq ?? version.rawSeq! + 1,
+              lastEntryId: lastId,
+            },
+          }
+        : {}),
       ...(!truncated &&
       !fence &&
       !projection.hasUnindexedPrefix &&

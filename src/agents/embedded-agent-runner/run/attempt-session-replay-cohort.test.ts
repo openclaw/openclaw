@@ -69,6 +69,36 @@ import { resolveAttemptTranscriptPolicy } from "./attempt-transcript-policy.js";
 registerAgentSessionLoopTestLifecycle();
 
 describe("transcript replay cohorts", () => {
+  it.for(["reset", "compaction", "labeled"] as const)("loads a long %s chat", async (kind) => {
+    await withInterruptedTurn(
+      false,
+      async ({ attempt, prepare, target }) => {
+        attempt.operation = "settled-tool-finalization";
+        attempt.contextTokenBudget = 1_000;
+        const writer = await SessionManager.openAsync(target, attempt.workspaceDir);
+        await writer.appendMessageAsync(makeUserMessage("x".repeat(8_000), 1));
+        const saved = await writer.appendCustomEntryAsync("openclaw.google-prompt-cache", {});
+        const replaced = (await writer.appendMessageAsync(makeUserMessage("replaced", 2)))!;
+        const kept = (await writer.appendMessageAsync(makeUserMessage("kept", 3)))!;
+        const boundary =
+          kind === "compaction"
+            ? await writer.appendCompactionAsync("Earlier work.", kept, 100)
+            : await writer.appendResetBoundaryAsync("new", kept);
+        const latest = (await writer.appendMessageAsync(makeUserMessage("latest", 4)))!;
+        if (kind === "labeled") {
+          await writer.appendLabelChangeAsync(replaced, "seen");
+        }
+        const { sessionManager } = await prepare();
+        const ids = sessionManager.getBranch().map(({ id }) => id);
+        expect(ids).toEqual(expect.arrayContaining([saved, kept, boundary, latest]));
+        expect(ids.includes(replaced)).toBe(kind === "labeled");
+        expect(sessionManager.hasLoadedTranscriptTail(latest, boundary)).toBe(true);
+        expect(sessionManager.buildSessionContext()).toEqual(writer.buildSessionContext());
+      },
+      { interruptedTurn: false },
+    );
+  });
+
   it.for(["fresh", "resumed", "compacted", "long", "tool-result-heavy", "aborted"] as const)(
     "preserves the model history and stored transcript bytes for %s runs",
     async (shape, ctx) => {

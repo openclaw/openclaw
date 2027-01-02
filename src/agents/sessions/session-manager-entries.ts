@@ -438,6 +438,9 @@ export class SessionManagerEntries extends SessionManagerAppend {
     prepareSessionManagerSync("appendLabelChange", this.persistenceTarget, this);
     this.assertTranscriptViewAvailable();
     if (!this.byId.has(targetId)) {
+      this.restoreReplacedMessagesSync();
+    }
+    if (!this.byId.has(targetId)) {
       throw new Error(`Entry ${targetId} not found`);
     }
     const entry: LabelEntry = this.createEntry({
@@ -480,11 +483,23 @@ export class SessionManagerEntries extends SessionManagerAppend {
     return entries;
   }
 
+  private async loadBranchAsync(branchFromId: string): Promise<void> {
+    await this.restoreReplacedMessagesAsync();
+    if (!this.byId.has(branchFromId)) {
+      await this.ensureCompletePersistedHistoryAsync();
+    }
+  }
+
+  private loadBranchSync(branchFromId: string): void {
+    this.restoreReplacedMessagesSync();
+    if (!this.byId.has(branchFromId)) {
+      this.ensureCompletePersistedHistory();
+    }
+  }
+
   async branchAsync(branchFromId: string): Promise<void> {
     await withSessionManagerWrite(this, async () => {
-      if (!this.byId.has(branchFromId)) {
-        await this.ensureCompletePersistedHistoryAsync();
-      }
+      await this.loadBranchAsync(branchFromId);
       this.selectBranch(branchFromId);
     });
   }
@@ -497,9 +512,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
 
   protected branchSync(branchFromId: string): void {
     this.assertTranscriptViewAvailable();
-    if (!this.byId.has(branchFromId)) {
-      this.ensureCompletePersistedHistory();
-    }
+    this.loadBranchSync(branchFromId);
     this.selectBranch(branchFromId);
   }
 
@@ -535,8 +548,8 @@ export class SessionManagerEntries extends SessionManagerAppend {
     fromHook?: boolean,
   ): Promise<string> {
     return await withSessionManagerWrite(this, async () => {
-      if (branchFromId !== null && !this.byId.has(branchFromId)) {
-        await this.ensureCompletePersistedHistoryAsync();
+      if (branchFromId !== null) {
+        await this.loadBranchAsync(branchFromId);
       }
       const entry = this.createBranchSummary(branchFromId, summary, details, fromHook);
       await this.appendEntryAsync(
@@ -558,8 +571,8 @@ export class SessionManagerEntries extends SessionManagerAppend {
     fromHook?: boolean,
   ): string {
     prepareSessionManagerSync("branchWithSummary", this.persistenceTarget, this);
-    if (branchFromId !== null && !this.byId.has(branchFromId)) {
-      this.ensureCompletePersistedHistory();
+    if (branchFromId !== null) {
+      this.loadBranchSync(branchFromId);
     }
     const entry = this.createBranchSummary(branchFromId, summary, details, fromHook);
     this.appendEntry(entry, {

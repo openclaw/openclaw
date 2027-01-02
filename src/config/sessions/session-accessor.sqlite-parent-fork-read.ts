@@ -32,6 +32,19 @@ const SKIPPED_CUSTOM_TYPES = [
 
 export type ActiveContextCut = { beforeRawSeq: number; leafId: string | null };
 
+export function hasActiveTranscriptLabel(projection: CurrentTranscriptProjection): boolean {
+  return (
+    executeSqliteQueryTakeFirstSync(
+      projection.database.db,
+      selectActiveTranscriptIdentityRows(projection.database)
+        .select("identity.seq")
+        .where("identity.session_id", "=", projection.resolved.sessionId)
+        .where("identity.event_type", "=", "label")
+        .limit(1),
+    ) !== undefined
+  );
+}
+
 export function hasForkRowsStoredBeforeParents(projection: CurrentTranscriptProjection): boolean {
   const { db } = projection.database;
   return (

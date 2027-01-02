@@ -101,7 +101,10 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
       async (admission) => {
         this.assertTranscriptWriteActive();
         if (canonical.type === "label" && !this.byId.has(canonical.targetId)) {
-          throw new Error(`Entry ${canonical.targetId} not found`);
+          await this.restoreReplacedMessagesAsync();
+          if (!this.byId.has(canonical.targetId)) {
+            throw new Error(`Entry ${canonical.targetId} not found`);
+          }
         }
         if (!preserveParent) {
           canonical.parentId = this.appendParentId;

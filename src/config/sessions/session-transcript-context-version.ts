@@ -27,3 +27,15 @@ export function sameSessionTranscriptContextVersion(
     left.updatedAt === right.updatedAt
   );
 }
+
+export function continuesSessionTranscriptSelection(
+  before: { version: SessionTranscriptContextVersion | undefined; lastEntryId?: string | null },
+  read: { version: SessionTranscriptContextVersion; activeLeafEntryId: string | null },
+): boolean {
+  return (
+    before.version !== undefined &&
+    read.version.generation === before.version.generation &&
+    (read.version.rawSeq ?? -1) >= (before.version.rawSeq ?? -1) &&
+    read.activeLeafEntryId === before.lastEntryId
+  );
+}

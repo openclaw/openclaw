@@ -1,6 +1,6 @@
 import type { SessionTranscriptBoundedActiveContext } from "../../config/sessions/session-accessor.sqlite-contract.js";
 import type { SessionEntryCohortRequest } from "../../config/sessions/session-entry-read.types.js";
-import type { SessionTranscriptContextSelection } from "../../config/sessions/session-history-read.types.js";
+import type { SessionTranscriptContextLimits } from "../../config/sessions/session-history-read.types.js";
 import type { SessionTranscriptHydrationReuse } from "../../config/sessions/session-transcript-hydration.js";
 import type { PreparedSessionTranscriptHydration } from "../../config/sessions/session-transcript-worker.types.js";
 import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
@@ -27,10 +27,13 @@ export const sessionManagerReadCacheTtlTimestamp = Symbol.for(
 export const sessionManagerReadToolResultProjectionEntries = Symbol.for(
   "openclaw.session-manager.read-tool-result-projection-entries",
 );
+export const sessionManagerOmitsReplacedMessages = Symbol.for(
+  "openclaw.session-manager.omits-replaced-messages",
+);
 
 export type CacheTtlContext = { provider?: string; modelId?: string };
 export type SessionManagerPersistenceTarget = SessionTranscriptTargetBinding;
-export type SessionManagerBoundedContextLimits = SessionTranscriptContextSelection;
+export type SessionManagerBoundedContextLimits = SessionTranscriptContextLimits;
 export type PreparedSessionTranscriptReload = PreparedSessionTranscriptHydration;
 export type SessionManagerTranscriptCohort = {
   selection: NonNullable<SessionEntryCohortRequest["transcript"]>;
@@ -47,6 +50,7 @@ export type SessionManagerBoundedView = Pick<
   | "firstKeptRanges"
   | "cacheTtlProjectionPrefixes"
   | "omittedAfterBoundary"
+  | "omittedReplacedMessages"
   | "completeActivePath"
 > & { truncated?: boolean; serializedBytes?: number };
 export type SessionManagerBoundedContext = SessionManagerBoundedView &

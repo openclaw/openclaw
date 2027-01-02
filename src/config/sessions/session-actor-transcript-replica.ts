@@ -17,7 +17,12 @@ import { freezeTranscriptSnapshot } from "./transcript-snapshot.js";
 import { isCanonicalSessionTranscriptEntry } from "./transcript-tree.js";
 
 type Bounded = Extract<PreparedSessionTranscriptHydration, { kind: "bounded" }>;
-type Limits = { maxBytes: number; maxEvents: number };
+type Limits = {
+  maxBytes: number;
+  maxEvents: number;
+  omitReplacedMessages?: true;
+  beforeRawSeq?: number;
+};
 type ContextWindow = {
   header?: SessionActorTranscriptRow;
   rows: SessionActorTranscriptRow[];
@@ -450,7 +455,10 @@ export function seedSessionActorTranscriptContext(
   limits: Limits,
   admission?: UserTurnTranscriptAdmissionReceipt,
 ): SessionActorTranscriptReplica | undefined {
-  if (!sameSessionTranscriptContextVersion(hot.transcript.version, prepared.snapshot.version)) {
+  if (
+    limits.beforeRawSeq !== undefined ||
+    !sameSessionTranscriptContextVersion(hot.transcript.version, prepared.snapshot.version)
+  ) {
     return retained;
   }
   const current: SessionActorTranscriptReplica =
@@ -628,6 +636,7 @@ export function readSessionActorTranscriptContext(
   if (
     !retained ||
     !context ||
+    limits.beforeRawSeq !== undefined ||
     retained.sessionId !== hot.entry?.sessionId ||
     !sameSessionTranscriptContextVersion(retained.version, hot.transcript.version) ||
     context.limits.maxBytes !== limits.maxBytes ||
@@ -642,7 +651,8 @@ export function readSessionActorTranscriptContext(
     return undefined;
   }
   if (!context.rows) {
-    if (JSON.stringify(context.admission) !== JSON.stringify(admission)) {
+    const held = JSON.stringify([context.limits.omitReplacedMessages, context.admission]);
+    if (held !== JSON.stringify([limits.omitReplacedMessages, admission])) {
       return undefined;
     }
     return context.exact;

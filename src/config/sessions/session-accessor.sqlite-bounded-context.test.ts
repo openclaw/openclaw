@@ -14,6 +14,7 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureRuntimeConfigAsyncReader } from "../io.runtime.js";
@@ -913,6 +914,129 @@ it("reports lost kept history by chat order when replies are stored before quest
   }
 });
 
+it.for([
+  { name: "in order", order: [0, 1, 2, 3, 4, 5, 6, 7], omitted: ["archived"] },
+  { name: "with a reply before its question", order: [0, 1, 5, 2, 3, 4, 6, 7], omitted: [] },
+])("keeps the branch without replaced messages, stored $name", async (testCase, { scope }) => {
+  const chat = [
+    storedMessage("beyond", null, "user", "beyond"),
+    { type: "model_change", id: "model", parentId: "beyond", provider: "openai", modelId: "a" },
+    storedMessage("archived", "model", "user", "archived"),
+    { type: "leaf", id: "branch", parentId: "archived", targetId: "archived" },
+    storedMessage("kept", "branch", "user", "kept"),
+    storedMessage("reply", "kept", "assistant", "reply"),
+    compaction("summary", "reply", "kept", "earlier work"),
+    {
+      type: "leaf",
+      id: "end",
+      parentId: "summary",
+      targetId: "summary",
+      appendParentId: "summary",
+    },
+  ].map((event) =>
+    Object.assign(event, { timestamp: "2026-08-30T00:00:00.000Z", appendMode: "side" }),
+  );
+  const header = { type: "session", version: CURRENT_SESSION_VERSION, id: scope.sessionId };
+  await withTranscriptWriteSequence(scope, (writer) =>
+    writer.replaceEvents([header, ...testCase.order.map((index) => chat[index]!)]),
+  );
+  await waitProjection(scope);
+  const readBranch = async (omitReplacedMessages?: true) => {
+    const limits = { maxBytes: 65_536, maxEvents: 5, omitReplacedMessages };
+    return eventIds((await SessionManager.openAsync(scope, "/tmp", limits)).getBranch());
+  };
+  const whole = await readBranch();
+  expect(whole).toEqual(["model", "archived", "kept", "reply", "summary"]);
+  expect(await readBranch(true)).toEqual(whole.filter((id) => !testCase.omitted.includes(id)));
+});
+
+it("omits replaced messages only after the background result is fitted", async ({ scope }) => {
+  const result = storedMessage("result", null, "assistant", "x".repeat(1_500));
+  Object.assign(result.message, {
+    provider: "openclaw",
+    model: "automation-result",
+    excludeFromContext: true,
+    openclawModelPlacement: "pending",
+  });
+  const chat = [
+    result,
+    storedMessage("beyond", "result", "user", "z".repeat(8_000)),
+    { type: "custom", id: "saved", parentId: "beyond", customType: "plugin", data: {} },
+    storedMessage("replaced", "saved", "user", "y".repeat(1_000)),
+    storedMessage("kept", "replaced", "user", "kept"),
+    compaction("summary", "kept", "kept", "earlier work"),
+  ].map((event) => Object.assign(event, { timestamp: "2026-08-30T00:00:00.000Z" }));
+  const header = { type: "session", version: CURRENT_SESSION_VERSION, id: scope.sessionId };
+  await withTranscriptWriteSequence(scope, (writer) => writer.replaceEvents([header, ...chat]));
+  await waitProjection(scope);
+  const read = async (maxBytes: number, omitReplacedMessages?: true) => {
+    const limits = { maxBytes, maxEvents: 5, omitReplacedMessages };
+    return eventIds((await SessionManager.openAsync(scope, "/tmp", limits)).getEntries());
+  };
+  const seen = new Set<string>();
+  for (let maxBytes = 2_600; maxBytes <= 4_600; maxBytes += 100) {
+    const whole = await read(maxBytes);
+    seen.add(whole.join(","));
+    expect(await read(maxBytes, true)).toEqual(whole.filter((id) => id !== "replaced"));
+  }
+  expect([...seen]).toEqual([
+    "result,kept,summary",
+    "result,replaced,kept,summary",
+    "result,saved,replaced,kept,summary",
+  ]);
+});
+
+it.for([
+  { role: "user" as const, ids: ["result", "kept", "summary"] },
+  { role: "assistant" as const, ids: ["result", "replaced", "kept", "summary"] },
+])(
+  "omits only a replaced $role message that the background result pushes over the limit",
+  async ({ role, ids }, { scope }) => {
+    const result = storedMessage("result", null, "assistant", "x".repeat(1_500));
+    Object.assign(result.message, {
+      provider: "openclaw",
+      model: "automation-result",
+      excludeFromContext: true,
+      openclawModelPlacement: "pending",
+    });
+    const chat = [
+      result,
+      storedMessage("oldest", "result", "user", "z".repeat(1_000)),
+      storedMessage("replaced", "oldest", role, "y".repeat(1_000)),
+      storedMessage("kept", "replaced", "user", "kept"),
+      compaction("summary", "kept", "kept", "earlier work"),
+    ].map((event) => Object.assign(event, { timestamp: "2026-08-30T00:00:00.000Z" }));
+    const header = { type: "session", version: CURRENT_SESSION_VERSION, id: scope.sessionId };
+    await withTranscriptWriteSequence(scope, (writer) => writer.replaceEvents([header, ...chat]));
+    await waitProjection(scope);
+    const limits = { maxBytes: 3_600, maxEvents: 10 };
+    const whole = boundedContext(scope, limits);
+    expect(whole.truncated).toBe(true);
+    expect(eventIds(whole.events)).toEqual([
+      scope.sessionId,
+      "result",
+      "replaced",
+      "kept",
+      "summary",
+    ]);
+    let scans = 0;
+    const statements = observeMainThreadSql({
+      onStatement(sql) {
+        scans += sql.includes("lag(") ? 1 : 0;
+      },
+    });
+    let shorter: typeof whole;
+    try {
+      shorter = boundedContext(scope, { ...limits, omitReplacedMessages: true });
+    } finally {
+      statements.restore();
+    }
+    expect(eventIds(shorter.events)).toEqual([scope.sessionId, ...ids]);
+    expect(shorter.omittedReplacedMessages !== undefined).toBe(role === "user");
+    expect(scans).toBe(role === "user" ? 1 : 0);
+  },
+);
+
 it("keeps a summary-only checkpoint restored at the event limit", async ({ scope }) => {
   await persist(scope, [user("old", null)]);
   await appendTranscriptEvent(scope, compaction("summary", "old", "summary", "earlier work"));
@@ -1223,5 +1347,47 @@ it.for(["unbounded", "reset"] as const)(
       physicalBefore.sizeBytes + 32_000,
     );
     expect(readSessionTranscriptMessageEventCount(scope)).toBe(historyBefore + 1);
+  },
+);
+
+it.for([false, true])(
+  "looks for a label before it scans the stored order: %s",
+  async (labeled, { scope }) => {
+    const label = {
+      type: "label",
+      id: "label",
+      parentId: "summary",
+      targetId: "kept",
+      label: "noted",
+    };
+    const chat = [
+      storedMessage("oldest", null, "user", "oldest"),
+      storedMessage("replaced", "oldest", "user", "replaced"),
+      storedMessage("kept", "replaced", "user", "kept"),
+      compaction("summary", "kept", "kept", "earlier work"),
+      ...(labeled ? [label] : []),
+      storedMessage("after", labeled ? "label" : "summary", "user", "after"),
+    ].map((event) => Object.assign(event, { timestamp: "2026-08-30T00:00:00.000Z" }));
+    const header = { type: "session", version: CURRENT_SESSION_VERSION, id: scope.sessionId };
+    await withTranscriptWriteSequence(scope, (writer) => writer.replaceEvents([header, ...chat]));
+    await waitProjection(scope);
+    const scans: string[] = [];
+    const statements = observeMainThreadSql({
+      onStatement(sql) {
+        if (sql.includes("lag(")) {
+          scans.push(sql);
+        }
+      },
+    });
+    try {
+      boundedContext(scope, {
+        maxBytes: 65_536,
+        maxEvents: chat.length - 1,
+        omitReplacedMessages: true,
+      });
+    } finally {
+      statements.restore();
+    }
+    expect(scans).toHaveLength(labeled ? 0 : 1);
   },
 );

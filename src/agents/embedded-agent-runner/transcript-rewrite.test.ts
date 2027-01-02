@@ -3,7 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   appendTranscriptMessage,
@@ -20,8 +20,10 @@ import {
   withSessionPendingInputPersistence,
 } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import type { SessionTranscriptContextSelection } from "../../config/sessions/session-history-read.types.js";
 import { capturePreparedTranscriptModelPromptProjection } from "../../config/sessions/session-message-rewrite.js";
 import { readSessionPendingInputReceiptsInWorker } from "../../config/sessions/session-pending-input-receipts.js";
+import { runWithSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
@@ -29,6 +31,7 @@ import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
 import { sessionManagerReadInitialContext } from "../sessions/session-manager-current-turn.js";
+import { withSelectedTranscriptReader } from "../sessions/session-manager-reader.test-support.js";
 import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
 import { textToolResult } from "../test-helpers/sparse-transcript.test-support.js";
 import { repairRejectedThinkingReplayInSessionManager } from "./thinking-replay-repair.js";
@@ -898,6 +901,340 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
         { role: "user", content: "selected" },
         { role: "user", content: "rewritten" },
       ]);
+    },
+  );
+
+  it.each([1, 2, 3])("keeps the whole chat when rewriting message %i", async (index) => {
+    const { directory, target } = await persistedTarget("gap-rewrite");
+    const full = await SessionManager.openAsync(target, directory);
+    const result = { ...assistant("result", 2), provider: "openclaw", model: "automation-result" };
+    const messages: ReturnType<typeof asAppendMessage>[] = [
+      makeUserMessage("x".repeat(4_096), 1),
+      asAppendMessage({ ...result, excludeFromContext: true, openclawModelPlacement: "pending" }),
+      makeUserMessage("replaced", 3),
+      makeUserMessage("kept", 4),
+    ];
+    const ids: string[] = [];
+    for (const message of messages) {
+      ids.push((await full.appendMessageAsync(message))!);
+    }
+    await full.appendCompactionAsync("Earlier work.", ids[3]!, 100);
+    const current = makeUserMessage("current", 5);
+    const { anchor } = await full.appendMessageWithTranscriptAnchorAsync(current);
+    const limits = { maxBytes: 4096, maxEvents: 9, omitReplacedMessages: true as const };
+    const bounded = await SessionManager.openAsync(target, directory, limits);
+    expect(bounded.getEntry(ids[2]!)).toBeUndefined();
+    const pending = bounded.getEntry(ids[1]!);
+    if (pending?.type !== "message") {
+      throw new Error("missing loaded background result");
+    }
+    const whole = await SessionManager.openAsync(target, directory, {
+      maxBytes: 4096,
+      maxEvents: 9,
+    });
+    const loaded = [...bounded.getEntries()];
+    const leaf = bounded.getLeafId();
+    expect(loaded).not.toEqual(whole.getEntries());
+    const replacements = full
+      .getBranch()
+      .flatMap((entry) =>
+        entry.type === "message" ? { entryId: entry.id, message: entry.message } : [],
+      );
+    const same = { sessionManager: bounded, replacements };
+    expect((await rewriteTranscriptEntriesInSessionManager(same)).changed).toBe(false);
+    expect(bounded.getEntries()).toEqual(loaded);
+    const changed = makeUserMessage("rewritten", index);
+    const admission = probe.admission(workerAdmission, (request, grant, admit) => {
+      if (request.stage === "commit") {
+        throw new Error("commit refused");
+      }
+      admit(request, grant);
+    });
+    try {
+      await expect(rewrite(bounded, ids[index]!, changed)).rejects.toThrow("commit refused");
+    } finally {
+      admission.mockRestore();
+    }
+    expect(bounded.getEntries()).toEqual(loaded);
+    expect(bounded.getLeafId()).toBe(leaf);
+    const again = bounded.getEntry(ids[1]!);
+    expect(again?.type === "message" && again.message).toBe(pending.message);
+    await runWithSessionTranscriptReadFence(
+      { ...anchor!, logicalTurnId: "current", role: "user" },
+      () => rewrite(bounded, ids[index]!, changed),
+    );
+    const reopened = await SessionManager.openAsync(target, directory);
+    expect(getBranchMessages(reopened)).toMatchObject([...messages.with(index, changed), current]);
+  });
+
+  it("rewrites the branch selected in a view without replaced messages", async () => {
+    const { directory, target } = await persistedTarget("selected-rewrite");
+    const full = await SessionManager.openAsync(target, directory);
+    const ids: string[] = [];
+    for (const text of ["beyond", "replaced", "kept"]) {
+      ids.push((await full.appendMessageAsync(makeUserMessage(text, 1)))!);
+    }
+    await full.appendCompactionAsync("Earlier work.", ids[2]!, 100);
+    const selected = (await full.appendMessageAsync(makeUserMessage("selected", 2)))!;
+    await full.appendMessageAsync(makeUserMessage("left behind", 3));
+    const limits = { maxBytes: 65_536, maxEvents: 5, omitReplacedMessages: true as const };
+    const bounded = await SessionManager.openAsync(target, directory, limits);
+    expect(bounded.getEntry(ids[1]!)).toBeUndefined();
+    const earlier = await SessionManager.openAsync(target, directory, limits);
+    await earlier.branchAsync(ids[2]!);
+    expect(getBranchMessages(earlier)).toMatchObject([
+      { content: "replaced" },
+      { content: "kept" },
+    ]);
+    await bounded.branchAsync(selected);
+    await rewrite(bounded, selected, makeUserMessage("rewritten", 2));
+    const reopened = await SessionManager.openAsync(target, directory);
+    expect(
+      getBranchMessages(reopened).map((message) => "content" in message && message.content),
+    ).toEqual(["beyond", "replaced", "kept", "rewritten"]);
+  });
+
+  it("reads replaced messages back once for a rewrite", async () => {
+    const { directory, target } = await persistedTarget("one-restore");
+    const full = await SessionManager.openAsync(target, directory);
+    const ids: string[] = [];
+    for (const text of ["beyond", "replaced", "kept"]) {
+      ids.push((await full.appendMessageAsync(makeUserMessage(text, 1)))!);
+    }
+    await full.appendCompactionAsync("Earlier work.", ids[2]!, 100);
+    await full.appendMessageAsync(makeUserMessage("after", 2));
+    const limits = { maxBytes: 65_536, maxEvents: 4, omitReplacedMessages: true as const };
+    const bounded = await SessionManager.openAsync(target, directory, limits);
+    expect(bounded.getEntry(ids[1]!)).toBeUndefined();
+    const restores = vi.spyOn(
+      SessionManager.prototype as unknown as { addReplacedMessages: () => void },
+      "addReplacedMessages",
+    );
+    try {
+      expect((await rewrite(bounded, ids[1]!, makeUserMessage("rewritten", 1))).changed).toBe(true);
+      expect(restores).toHaveBeenCalledOnce();
+    } finally {
+      restores.mockRestore();
+    }
+  });
+
+  it.each(["rewrite", "older entry", "sibling", "later branch", "append", "turn"])(
+    "restores replaced messages only on the branch it loaded: %s",
+    async (change) => {
+      const { directory, target } = await persistedTarget("changed-elsewhere");
+      const full = await SessionManager.openAsync(target, directory);
+      const add = async (text: string) =>
+        (await full.appendMessageAsync(makeUserMessage(text, 1)))!;
+      const beyond = await add("beyond");
+      const replaced = await add("replaced");
+      const kept = await add("kept");
+      const summary = await full.appendCompactionAsync("Earlier work.", kept, 100);
+      const later = await add("later");
+      const move = async (targetId: string) => {
+        await full.branchAsync(targetId);
+        await full.appendLeafControlAsync({ targetId, appendParentId: targetId });
+      };
+      await move(summary);
+      const limits = { maxBytes: 65_536, maxEvents: 3, omitReplacedMessages: true as const };
+      const open = () => SessionManager.openAsync(target, directory, limits);
+      const current = makeUserMessage("current", 2);
+      const turn =
+        change === "turn" ? await full.appendMessageWithTranscriptAnchorAsync(current) : undefined;
+      const inTurn = <T>(run: () => Promise<T>) =>
+        turn
+          ? runWithSessionTranscriptReadFence(
+              { ...turn.anchor!, logicalTurnId: "current", role: "user" },
+              run,
+            )
+          : run();
+      const bounded = await inTurn(open);
+      expect(bounded.getEntry(replaced)).toBeUndefined();
+      const loaded = [...bounded.getEntries()];
+      if (change === "rewrite") {
+        const events = [full.getHeader()!, ...full.getEntries()];
+        replaceTranscriptEventsSync(target, events);
+      } else if (change === "append") {
+        await add("appended");
+      } else if (!turn) {
+        await move(change === "later branch" ? later : change === "sibling" ? kept : beyond);
+        if (change === "sibling") {
+          await add("sibling");
+        }
+      }
+      await waitForSessionTranscriptProjection(target);
+      if (change === "append" || turn) {
+        await inTurn(() => bounded.branchAsync(kept));
+        expect(getBranchMessages(bounded)).toMatchObject([
+          { content: "replaced" },
+          { content: "kept" },
+        ]);
+        return;
+      }
+      const keptEntry = bounded.getEntry(kept);
+      if (keptEntry?.type !== "message") {
+        throw new Error("missing kept message");
+      }
+      const stored = await loadTranscriptEvents(target);
+      expect((await rewrite(bounded, kept, keptEntry.message)).changed).toBe(false);
+      expect(await loadTranscriptEvents(target)).toEqual(stored);
+      const refused =
+        "The saved chat was rewritten or moved to another branch. Refresh the chat and try again.";
+      expect(() => bounded.branch(kept)).toThrow(refused);
+      await expect(bounded.branchAsync(kept)).rejects.toThrow(refused);
+      expect(bounded.getEntries()).toEqual(loaded);
+    },
+  );
+
+  it.each(["branchAsync", "branch", "rewrite", "label"])(
+    "restores replaced messages when an unreadable record ends the branch: %s",
+    async (kind) => {
+      const { directory, target } = await persistedTarget("unreadable-end");
+      const full = await SessionManager.openAsync(target, directory);
+      const ids: string[] = [];
+      for (const text of ["beyond", "replaced", "kept"]) {
+        ids.push((await full.appendMessageAsync(makeUserMessage(text, 1)))!);
+      }
+      const [, replaced, kept] = ids as [string, string, string];
+      const summary = await full.appendCompactionAsync("Earlier work.", kept, 100);
+      const timestamp = new Date(1).toISOString();
+      const end = "unreadable";
+      replaceTranscriptEventsSync(target, [
+        full.getHeader()!,
+        ...full.getEntries(),
+        { type: "future-metadata", id: end, parentId: summary, timestamp },
+        { type: "leaf", id: "end", parentId: end, targetId: end, appendParentId: end, timestamp },
+      ]);
+      await waitForSessionTranscriptProjection(target);
+      const limits = { maxBytes: 65_536, maxEvents: 4, omitReplacedMessages: true as const };
+      const bounded = await SessionManager.openAsync(target, directory, limits);
+      expect(bounded.getEntry(kept)).toBeDefined();
+      expect(bounded.getEntry(replaced)).toBeUndefined();
+      expect(bounded.getAppendParentId()).toBe(end);
+      if (kind === "rewrite") {
+        await rewrite(bounded, replaced, makeUserMessage("rewritten", 1));
+      } else if (kind === "label") {
+        await bounded.appendLabelChangeAsync(replaced, "noted");
+      } else if (kind === "branch") {
+        bounded.branch(kept);
+      } else {
+        await bounded.branchAsync(kept);
+      }
+      if (kind.startsWith("branch")) {
+        expect(getBranchMessages(bounded)).toMatchObject([
+          { content: "replaced" },
+          { content: "kept" },
+        ]);
+        return;
+      }
+      const reopened = await SessionManager.openAsync(target, directory);
+      expect(getBranchMessages(reopened)).toMatchObject([
+        { content: "beyond" },
+        { content: kind === "rewrite" ? "rewritten" : "replaced" },
+        { content: "kept" },
+      ]);
+      expect(reopened.getLabel(replaced)).toBe(kind === "label" ? "noted" : undefined);
+    },
+  );
+
+  it.each(["outside a turn", "in a turn"])(
+    "saves a label on a replaced message before a later message: %s",
+    async (where) => {
+      const { directory, target } = await persistedTarget("label-order");
+      const full = await SessionManager.openAsync(target, directory);
+      const ids: string[] = [];
+      for (const text of ["beyond", "replaced", "kept"]) {
+        ids.push((await full.appendMessageAsync(makeUserMessage(text, 1)))!);
+      }
+      const summary = await full.appendCompactionAsync("Earlier work.", ids[2]!, 100);
+      await waitForSessionTranscriptProjection(target);
+      const limits = { maxBytes: 65_536, maxEvents: 3, omitReplacedMessages: true as const };
+      const save = async () => {
+        const bounded = await SessionManager.openAsync(target, directory, limits);
+        expect(bounded.getEntry(ids[1]!)).toBeUndefined();
+        return await Promise.all([
+          bounded.appendLabelChangeAsync(ids[1]!, "noted"),
+          bounded.appendMessageAsync(makeUserMessage("later", 2)),
+        ]);
+      };
+      const [label, later] =
+        where === "in a turn"
+          ? await withSelectedTranscriptReader(target, save, true)
+          : await save();
+      const reopened = await SessionManager.openAsync(target, directory);
+      expect(reopened.getEntry(label)?.parentId).toBe(summary);
+      expect(reopened.getEntry(later!)?.parentId).toBe(label);
+      expect(reopened.getLabel(ids[1]!)).toBe("noted");
+    },
+  );
+
+  it.each(["branchAsync", "branch", "branch summary", "rewrite kept", "rewrite replaced", "label"])(
+    "finds after later messages what it held: %s",
+    async (kind) => {
+      const { directory, target } = await persistedTarget("later-messages");
+      const full = await SessionManager.openAsync(target, directory);
+      const ids: string[] = [];
+      for (const text of ["beyond", "replaced", "kept"]) {
+        ids.push((await full.appendMessageAsync(makeUserMessage(text, 1)))!);
+      }
+      await full.appendCompactionAsync("Earlier work.", ids[2]!, 100);
+      await full.appendMessageAsync(makeUserMessage("after", 2));
+      await full.appendMessageAsync(makeUserMessage("after 2", 2));
+      const limits = { maxBytes: 65_536, maxEvents: 5 };
+      const open = (omitReplacedMessages?: true) => {
+        const selection: SessionTranscriptContextSelection = { ...limits, omitReplacedMessages };
+        return SessionManager.openAsync(target, directory, selection);
+      };
+      const bounded = await open(true);
+      const whole = await open();
+      expect(whole.getEntry(ids[1]!)).toBeDefined();
+      expect(bounded.getEntry(ids[1]!)).toBeUndefined();
+      const kept = bounded.getEntry(ids[2]!);
+      for (let i = 0; i < 6; i++) {
+        await bounded.appendMessageAsync(makeUserMessage("later " + i, 3));
+      }
+      const leaf = bounded.getLeafId();
+      if (kind.startsWith("rewrite")) {
+        const id = kind === "rewrite kept" ? ids[2]! : ids[1]!;
+        const result = await rewrite(bounded, id, makeUserMessage("rewritten", 1));
+        expect(result.changed).toBe(true);
+        const reopened = await SessionManager.openAsync(target, directory);
+        const texts = getBranchMessages(reopened).map((m) => "content" in m && m.content);
+        expect(texts.slice(0, 3)).toEqual(
+          kind === "rewrite kept"
+            ? ["beyond", "replaced", "rewritten"]
+            : ["beyond", "rewritten", "kept"],
+        );
+        expect(texts).toHaveLength(11);
+        return;
+      }
+      if (kind === "label") {
+        await bounded.appendLabelChangeAsync(ids[1]!, "noted");
+        const reopened = await SessionManager.openAsync(target, directory);
+        expect(reopened.getLabel(ids[1]!)).toBe("noted");
+        return;
+      }
+      if (kind === "branchAsync") {
+        await bounded.branchAsync(ids[2]!);
+      } else if (kind === "branch") {
+        bounded.branch(ids[2]!);
+      } else {
+        await bounded.branchWithSummaryAsync(ids[2]!, "summary");
+      }
+      expect(getBranchMessages(bounded).slice(0, 2)).toMatchObject([
+        { content: "replaced" },
+        { content: "kept" },
+      ]);
+      const now = bounded.getEntry(ids[2]!);
+      expect(now?.type === "message" && kept?.type === "message" && now.message).toBe(
+        kept?.type === "message" && kept.message,
+      );
+      expect(bounded.getEntry(leaf!)).toBeDefined();
+      expect(
+        bounded
+          .getEntries()
+          .map((e) => e.id)
+          .slice(0, 5),
+      ).toEqual(whole.getEntries().map((e) => e.id));
     },
   );
 
