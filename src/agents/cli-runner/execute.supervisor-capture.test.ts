@@ -484,7 +484,7 @@ it.each([
       | {
           prompt: string;
           images: readonly { data: string }[];
-          env?: Readonly<Record<string, string | undefined>>;
+          getEnv?: (name: string) => string | undefined;
         }
       | undefined;
     if (transport === "an input session") {
@@ -514,12 +514,12 @@ it.each([
     ];
     if (transport === "an input session") {
       assert(session);
-      expect(session.env?.GEMINI_SANDBOX).toBe("docker");
-      expect(session.env?.GEMINI_CLI_SYSTEM_DEFAULTS_PATH).toBe(
+      expect(session.getEnv?.("GEMINI_SANDBOX")).toBe("docker");
+      expect(session.getEnv?.("GEMINI_CLI_SYSTEM_DEFAULTS_PATH")).toBe(
         "/nonexistent/openclaw-gemini-child-defaults.json",
       );
       expect(session.prompt).toContain("[Screenshot 1]");
-      expect(session.prompt).toContain(`Attached screenshots in order: ${attached}.`);
+      expect(session.prompt).toContain(`Selected screenshot numbers: ${attached}.`);
       expect(session.images.map((image) => Buffer.from(image.data, "base64"))).toEqual(
         expectedImages,
       );
@@ -530,14 +530,14 @@ it.each([
     expect(prompt).toContain("[Screenshot 1]");
     if (savedFile === "cache-blocked") {
       expect(prompt).toContain("Earlier screenshots are unavailable.");
-      expect(prompt).not.toContain("Screenshot file references in order:");
+      expect(prompt).not.toContain("Selected screenshot numbers:");
       expect(prompt).not.toContain("Attached screenshots in order:");
     } else if (transport === "an input session") {
-      expect(prompt).toContain(`Screenshot file references in order: ${attached}.`);
+      expect(prompt).toContain(`Selected screenshot numbers: ${attached}.`);
       expect(prompt).toContain("report the screenshots as unavailable");
       expect(prompt).not.toContain("Attached screenshots in order:");
     } else {
-      expect(prompt).toContain(`Attached screenshots in order: ${attached}.`);
+      expect(prompt).toContain(`Selected screenshot numbers: ${attached}.`);
     }
     const references = [...prompt.matchAll(/(?<!\\)@((?:\\.|\S)+\.png)/gu)].flatMap(([, file]) =>
       file ? [file.replace(/\\(.)/gu, "$1")] : [],

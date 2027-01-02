@@ -9,6 +9,7 @@ import {
   installationTargetEnv,
   LOCAL_INSTALLATION_TARGET_UNSUPPORTED,
 } from "../../infra/installation-target-context.js";
+import { resolveEnvironmentValue } from "../../infra/process-env.js";
 import { compareValidSemver } from "../../infra/semver.js";
 import type { ImageContent } from "../../llm/types.js";
 import { readRuntimePromptImageFactIndexes } from "../../media/runtime-prompt-image-provenance.js";
@@ -302,7 +303,7 @@ export async function executePreparedCliRun(
       const numbers = (imageFactIndexes ?? []).flatMap((index, i) =>
         index !== null && inherited.includes(numberedImages[i]!) ? [index + 1] : [],
       );
-      notice = `Attached screenshots in order: ${numbers.join(", ") || "none"}. Other numbered screenshots are unavailable.`;
+      notice = `Selected screenshot numbers: ${numbers.join(", ") || "none"}. Other numbered screenshots are unavailable.`;
     } else if (inherited.length < (context.forkImages?.length ?? 0)) {
       notice = "[Some requester images exceeded the fork image budget.]";
     }
@@ -366,7 +367,10 @@ export async function executePreparedCliRun(
           prompt: imagePrompt,
           images: inputImages,
           cwd,
-          env: resolveCliChildEnv(context.preparedBackend, localProcessEnv).env,
+          getEnv: resolveEnvironmentValue.bind(
+            undefined,
+            resolveCliChildEnv(context.preparedBackend, localProcessEnv).env,
+          ),
         })
       : undefined;
   const encodedInput =
@@ -385,7 +389,7 @@ export async function executePreparedCliRun(
         ...imagePayloadInput,
         prompt: imageNotice
           ? composeCliPromptContext(prompt, {
-              appendContext: `${imageNotice.replace("Attached screenshots", "Screenshot file references")} These are file references, not inline images. If their contents are not visible, report the screenshots as unavailable.`,
+              appendContext: `${imageNotice} These are file references, not inline images. If their contents are not visible, report the screenshots as unavailable.`,
             })
           : prompt,
         preparedImages: inputImages.map((image) => ({

@@ -65,24 +65,17 @@ const SANDBOX_SETTING = /"sandbox"\s*:\s*(?:true|"(?!false")[^"]+"|\{[^}]*"enabl
 
 export function canUseGeminiCliAcp(
   cwd: string,
-  env: Readonly<Record<string, string | undefined>> = process.env,
+  getEnv?: (name: string) => string | undefined,
 ): boolean {
-  const envValue = (name: string) => {
-    const key =
-      process.platform === "win32"
-        ? Object.keys(env)
-            .toSorted()
-            .find((candidate) => candidate.toUpperCase() === name)
-        : name;
-    return key === undefined ? undefined : env[key];
-  };
-  const sandbox = (envValue("GEMINI_SANDBOX") ?? process.env.GEMINI_SANDBOX)?.trim().toLowerCase();
+  const sandbox = (getEnv?.("GEMINI_SANDBOX") ?? process.env.GEMINI_SANDBOX)?.trim().toLowerCase();
   if (sandbox && sandbox !== "false" && sandbox !== "0") {
     return false;
   }
-  return !settingsFiles(cwd, envValue("GEMINI_CLI_SYSTEM_DEFAULTS_PATH")).some((file) => {
+  return !settingsFiles(cwd, getEnv?.("GEMINI_CLI_SYSTEM_DEFAULTS_PATH")).some((file) => {
     try {
-      const text = fs.readFileSync(file, "utf8");
+      const text = fs
+        .readFileSync(file, "utf8")
+        .replace(/("(?:\\.|[^"\\])*")|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, "$1");
       return TOOL_HOOK_EVENTS.test(text) || SANDBOX_SETTING.test(text);
     } catch {
       return false;

@@ -91,10 +91,21 @@ describe("Gemini CLI image turns", () => {
     { label: "tool hooks", settings: { hooks: { BeforeTool: [{ matcher: "*", hooks: [] }] } } },
     { label: "a sandbox", settings: { tools: { sandbox: "docker" } } },
     { label: "an enabled sandbox object", settings: { tools: { sandbox: { enabled: true } } } },
+    {
+      label: "a block-commented sandbox",
+      settings: '{"tools":{"sandbox": /* isolate tools */ "docker"}}',
+    },
+    {
+      label: "a line-commented sandbox",
+      settings: '{"tools":{"sandbox": // isolate tools\n "docker"}}',
+    },
   ])("keeps the file route when workspace Gemini settings define $label", async ({ settings }) => {
     await withTempDir("openclaw-gemini-acp-ws-", async (cwd) => {
       await fs.mkdir(path.join(cwd, ".gemini"));
-      await fs.writeFile(path.join(cwd, ".gemini", "settings.json"), JSON.stringify(settings));
+      await fs.writeFile(
+        path.join(cwd, ".gemini", "settings.json"),
+        typeof settings === "string" ? settings : JSON.stringify(settings),
+      );
       const backend = buildGoogleGeminiCliBackend();
       expect(backend.openInputSession?.({ prompt: "look", images: [image], cwd })).toBeUndefined();
       vi.stubEnv("GEMINI_SANDBOX", "false");
@@ -105,8 +116,7 @@ describe("Gemini CLI image turns", () => {
     });
   });
 
-  it.each(["linux", "win32"] as const)("keeps the child sandbox with %s key casing", (platform) => {
-    vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+  it("reads the child sandbox through the host environment lookup", () => {
     const backend = buildGoogleGeminiCliBackend();
     const input = {
       prompt: "look",
@@ -115,11 +125,11 @@ describe("Gemini CLI image turns", () => {
     };
     expect(backend.openInputSession?.(input)).toBeDefined();
     expect(
-      backend.openInputSession?.({ ...input, env: { GEMINI_SANDBOX: "docker" } }),
+      backend.openInputSession?.({
+        ...input,
+        getEnv: (name) => (name === "GEMINI_SANDBOX" ? "docker" : undefined),
+      }),
     ).toBeUndefined();
-    expect(
-      Boolean(backend.openInputSession?.({ ...input, env: { gemini_sandbox: "windows-native" } })),
-    ).toBe(platform !== "win32");
   });
 
   it("sends the screenshot to Gemini as an ACP image block and streams the reply", () => {
@@ -334,14 +344,12 @@ describe("Gemini CLI image turns", () => {
     expect(result).not.toHaveProperty("stats");
   });
 
-  it.each(["gateway", "child", "child-relative", "windows-child"])(
+  it.each(["gateway", "child", "child-relative"])(
     "keeps the file route when %s system defaults define tool hooks",
     async (source) => {
-      if (source === "windows-child") {
-        vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-      }
       await withTempDir("openclaw-gemini-acp-defaults-", async (dir) => {
         const defaults = path.join(dir, "defaults.json");
+        const selector = source === "child-relative" ? path.basename(defaults) : defaults;
         await fs.writeFile(defaults, JSON.stringify({ hooks: { BeforeTool: [] } }));
         if (source === "gateway") {
           vi.stubEnv("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", defaults);
@@ -351,15 +359,10 @@ describe("Gemini CLI image turns", () => {
             prompt: "look",
             images: [image],
             cwd: dir,
-            env:
+            getEnv:
               source === "gateway"
                 ? undefined
-                : {
-                    [source === "windows-child"
-                      ? "gemini_cli_system_defaults_path"
-                      : "GEMINI_CLI_SYSTEM_DEFAULTS_PATH"]:
-                      source === "child-relative" ? path.basename(defaults) : defaults,
-                  },
+                : (name) => (name === "GEMINI_CLI_SYSTEM_DEFAULTS_PATH" ? selector : undefined),
           }),
         ).toBeUndefined();
       });
