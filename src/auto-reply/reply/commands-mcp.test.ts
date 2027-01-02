@@ -328,3 +328,21 @@ it.each([
     );
   },
 );
+
+it.each(["toString", "constructor", "valueOf", "hasOwnProperty", "__proto__", "missing-server"])(
+  "does not treat inherited key %s as a configured MCP server",
+  async (name) => {
+    const result = await runMcp(`/mcp show ${name}`);
+    expectText(
+      result.reply?.text,
+      [`No MCP server named "${name}" in /tmp/openclaw.json.`],
+      [`MCP server "${name}" (`, "native code", "undefined"],
+    );
+  },
+);
+
+it("shows an explicitly configured server whose name shadows Object.prototype", async () => {
+  mcpServers.set("toString", { command: "uvx", args: ["shadow-mcp"] });
+  const result = await runMcp("/mcp show toString");
+  expectText(result.reply?.text, ['MCP server "toString"', '"shadow-mcp"'], ["native code"]);
+});

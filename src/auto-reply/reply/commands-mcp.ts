@@ -36,7 +36,7 @@ async function buildMcpShowReply(name?: string): Promise<ReplyPayload> {
     return { text: `⚠️ ${loaded.error}` };
   }
   if (name) {
-    const server = loaded.mcpServers[name];
+    const server = Object.hasOwn(loaded.mcpServers, name) ? loaded.mcpServers[name] : undefined;
     if (!server) {
       return { text: `🔌 No MCP server named "${name}" in ${loaded.path}.` };
     }
