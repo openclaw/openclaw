@@ -61,6 +61,7 @@ import {
 } from "./novnc-auth.js";
 import {
   readBrowserRegistry,
+  removeSandboxRegistryGeneration,
   updateBrowserRegistry,
   type SandboxBrowserRegistryEntry,
 } from "./registry.js";
@@ -494,7 +495,9 @@ async function ensureSandboxBrowserContainer(
       if (attaching) {
         const current = await readEntry();
         if (!current || !retained || !sameSandboxRegistryGeneration(current, retained)) {
-          throw new Error("Sandbox browser generation changed before restart");
+          throw new Error(
+            "Sandbox browser registration changed. Reconnect to the sandbox browser to retry.",
+          );
         }
         expected = current;
       }
@@ -589,6 +592,7 @@ async function ensureSandboxBrowserContainer(
         if (currentState.exists) {
           await admitBrowser(currentState, true);
         }
+        const selected = retained;
         const ok = await waitForSandboxCdp({
           cdpPort: mappedCdp,
           authToken: cdpAuthToken,
@@ -596,12 +600,31 @@ async function ensureSandboxBrowserContainer(
         });
         params.assertCurrent?.();
         if (!ok) {
-          await execDocker(["rm", "-f", containerName], {
-            allowFailure: true,
-            ...commandGuard,
-          });
+          let cleanup = "Check whether the sandbox browser is still running before retrying.";
+          const current = await readEntry();
+          if (
+            currentState.exists &&
+            selected &&
+            current &&
+            sameSandboxRegistryGeneration(current, selected)
+          ) {
+            const result = await execDocker(["rm", "-f", currentState.id], {
+              allowFailure: true,
+              ...commandGuard,
+            });
+            if (result.code === 0) {
+              await removeSandboxRegistryGeneration(
+                "browser",
+                selected,
+                params.assertCurrent,
+                { allowAbsent: true },
+                params.guard,
+              );
+              cleanup = "The hung container has been forcefully removed.";
+            }
+          }
           throw new Error(
-            `Sandbox browser CDP did not become reachable on 127.0.0.1:${mappedCdp} within ${params.cfg.browser.autoStartTimeoutMs}ms. The hung container has been forcefully removed.`,
+            `Sandbox browser CDP did not become reachable on 127.0.0.1:${mappedCdp} within ${params.cfg.browser.autoStartTimeoutMs}ms. ${cleanup}`,
           );
         }
       };

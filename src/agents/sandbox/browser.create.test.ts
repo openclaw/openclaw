@@ -39,6 +39,7 @@ const dockerMocks = vi.hoisted(() => ({
 
 const registryMocks = vi.hoisted(() => ({
   readBrowserRegistry: vi.fn(),
+  removeSandboxRegistryGeneration: vi.fn(),
   updateBrowserRegistry: vi.fn(),
 }));
 
@@ -557,9 +558,9 @@ describe("sandbox browser lifecycle", () => {
       await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(
         status === 200
           ? "probe completed before bridge creation"
-          : "hung container has been forcefully removed",
+          : "Check whether the sandbox browser is still running",
       );
-
+      expect(dockerArgs("rm")).toBeUndefined();
       expect(cancels).not.toHaveLength(0);
       cancels.forEach((cancel) => expect(cancel).toHaveBeenCalledOnce());
     },
@@ -584,6 +585,7 @@ describe("sandbox browser lifecycle", () => {
             port === 9222 ? cdpPort : port === 6080 ? 49101 : null,
         );
         bridgeMocks.startBrowserBridgeServer.mockImplementationOnce(async (params) => {
+          dockerContainerState.mockResolvedValue(browserState());
           probeAdmitted.resolve();
           await params.onEnsureAttachTarget?.({});
           throw new Error("expected CDP startup to time out before bridge creation");
@@ -596,7 +598,7 @@ describe("sandbox browser lifecycle", () => {
         let startupResult: Promise<unknown> | undefined;
         try {
           vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
-          startupResult = ensureTestSandboxBrowser({ cfg })
+          startupResult = ensureTestSandboxBrowser({ cfg, ...custody(true, vi.fn()) })
             .then(
               () => new Error("Sandbox browser startup completed before the stalled request"),
               (error: unknown) => error,
@@ -620,8 +622,8 @@ describe("sandbox browser lifecycle", () => {
             `within ${cfg.browser.autoStartTimeoutMs}ms. The hung container has been forcefully removed.`,
           );
           expect(dockerMocks.execDocker).toHaveBeenCalledWith(
-            ["rm", "-f", "openclaw-sbx-browser-session-test-0661d10a"],
-            { allowFailure: true },
+            ["rm", "-f", browserState().id],
+            expect.objectContaining({ allowFailure: true }),
           );
           await withinTest(responseClosed.promise, signal);
         } catch (error) {
@@ -965,11 +967,58 @@ describe("sandbox browser lifecycle", () => {
       registryMocks.readBrowserRegistry.mockResolvedValueOnce({
         entries: [{ ...entry, dockerBindReceipts: {} }],
       });
-      await expect(attach()).rejects.toThrow("generation changed");
+      await expect(attach()).rejects.toThrow("Sandbox browser registration changed. Reconnect");
       expect(dockerCalls("start")).toHaveLength(starts + 1);
     }
     expect(entered).toHaveBeenCalledTimes(revoked ? 2 : 3);
   });
+
+  it.each(["removed", "failed", "replaced"])(
+    "retires only a confirmed browser removal after a late CDP timeout (%s)",
+    async (outcome) => {
+      const cfg = buildConfig(false);
+      cfg.browser.autoStartTimeoutMs = 50;
+      const assertCurrent = vi.fn();
+      await ensureTestSandboxBrowser({ cfg, assertCurrent, ...custody(true, assertCurrent) });
+      const stopped = browserState(false);
+      dockerContainerState.mockResolvedValue(stopped);
+      vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+        if (outcome !== "removed") {
+          dockerContainerState.mockResolvedValue({ ...browserState(), id: "c".repeat(64) });
+          execDocker.mockResolvedValue({ code: 1, stdout: "", stderr: "no such container" });
+        }
+        if (outcome === "replaced") {
+          const entry = updateBrowserRegistry.mock.calls.at(-1)?.[0];
+          registryMocks.readBrowserRegistry.mockResolvedValue({
+            entries: [{ ...entry, dockerBindReceipts: {} }],
+          });
+        }
+        return new Response(null, { status: 503 });
+      });
+      await expect(attach()).rejects.toThrow(
+        outcome === "removed"
+          ? "hung container has been forcefully removed"
+          : "Check whether the sandbox browser is still running",
+      );
+      expect(dockerArgs("rm")).toEqual(
+        outcome === "replaced" ? undefined : ["rm", "-f", stopped.id],
+      );
+      const retire = registryMocks.removeSandboxRegistryGeneration;
+      if (outcome === "removed") {
+        const restarted = updateBrowserRegistry.mock.calls.at(-1)?.[0];
+        expect(Object.keys(restarted.dockerBindReceipts)).toHaveLength(1);
+        expect(retire).toHaveBeenCalledExactlyOnceWith(
+          "browser",
+          restarted,
+          assertCurrent,
+          { allowAbsent: true },
+          undefined,
+        );
+      } else {
+        expect(retire).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it.each([true, false])(
     "retains active bridges and retires finished turns (managed=%s)",
