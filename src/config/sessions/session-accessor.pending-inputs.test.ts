@@ -186,17 +186,57 @@ afterEach(async () => {
   clearRuntimeConfigSnapshot();
 });
 
+it.each(["branch", "note"])("rejects a recording after a different assistant %s", async (kind) => {
+  await append(message("initial"), { eventId: "original" });
+  const reply =
+    kind === "branch" ? { __openclaw: { runId: "turn" } } : { model: "gateway-injected" };
+  await appendMessage(scope(), {
+    parentId: kind === "branch" ? null : "original",
+    message: { role: "assistant", content: "Other", timestamp: 101, ...reply },
+  });
+  const target = { recordingLeaf: { leaf: "original", runId: "turn" } };
+  await expect(stage("clip", target)).rejects.toThrow("active-leaf-changed");
+});
+
 it("checks the original recording leaf on both fresh writes but not an accepted replay", async () => {
   await append(message("initial"), { eventId: "original" });
-  const target = { recordingLeaf: "original" };
+  const target = { recordingLeaf: { leaf: "original", runId: "turn" } };
+  await appendMessage(scope(), {
+    eventId: "answer",
+    message: { role: "assistant", content: "Reply", timestamp: 101, __openclaw: { runId: "turn" } },
+  });
+  await expect(stage("reconnect", { recordingLeaf: "original" })).rejects.toThrow(
+    "active-leaf-changed",
+  );
+  await expect(
+    append(message("other"), { recordingLeaf: { leaf: "original", runId: "other" } }),
+  ).rejects.toThrow("active-leaf-changed");
+  const duringReply = await stage("during-reply", target);
+  expect(
+    appendTranscriptEventSync(scope(), {
+      type: "custom",
+      customType: "openclaw:bootstrap-context:full",
+      id: "complete",
+      parentId: "answer",
+      data: { timestamp: 102 },
+    }),
+  ).toMatchObject({ ok: true, value: true });
+  await expect(
+    stage("different", { recordingLeaf: { leaf: "answer", runId: "other" } }),
+  ).rejects.toThrow("active-leaf-changed");
+  const afterReply = await stage("after-reply", {
+    recordingLeaf: { leaf: "answer", runId: "turn" },
+  });
   const first = await append(message("clip"), target);
   expect(first.appended).toBe(true);
-  await expect(append(message("clip"), target)).resolves.toMatchObject({ appended: false });
+  await expect(append(message("clip"), { recordingLeaf: "original" })).resolves.toMatchObject({
+    appended: false,
+  });
   await expect(append(message("stale"), target)).rejects.toThrow("active-leaf-changed");
   await expect(stage("queued", target)).rejects.toThrow("active-leaf-changed");
   await expect(stage("empty", { recordingLeaf: null })).rejects.toThrow("active-leaf-changed");
   const valid = await stage("queued", { recordingLeaf: first.messageId });
-  expect(await pendingInputs()).toMatchObject(pendingPage([valid]));
+  expect(await pendingInputs()).toMatchObject(pendingPage([duringReply, afterReply, valid]));
 });
 
 it("keeps accepted input outside the active transcript and applies its hook once across replay and promotion", async () => {

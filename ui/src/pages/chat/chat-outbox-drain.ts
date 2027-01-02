@@ -81,6 +81,7 @@ export type QueuedChatSendOptions = PendingComposerSnapshot & {
   allowActiveRunSend?: boolean;
   idleConfirmed?: boolean;
   userInitiated?: boolean;
+  recordingRunId?: string;
   refreshTarget?: ChatRefreshSendTarget;
   queueModePendingHistory?: boolean;
   canDispatch?: () => boolean;
