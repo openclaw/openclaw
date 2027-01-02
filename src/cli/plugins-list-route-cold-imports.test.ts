@@ -13,6 +13,7 @@ import { createNonExitingRuntimeEnv } from "../test-utils/plugin-runtime-env.js"
 const testState = vi.hoisted(() => ({
   config: {} as OpenClawConfig,
   logs: [] as string[],
+  json: [] as unknown[],
 }));
 
 vi.mock("./command-execution-startup.js", () => ({
@@ -33,7 +34,7 @@ vi.mock("../runtime.js", () => ({
     ...createNonExitingRuntimeEnv(),
     log: (...args: unknown[]) => testState.logs.push(args.map(String).join(" ")),
   },
-  writeRuntimeJson: vi.fn(),
+  writeRuntimeJson: vi.fn((_runtime: unknown, value: unknown) => testState.json.push(value)),
 }));
 
 for (const module of [
@@ -71,5 +72,11 @@ it("renders the default list from metadata without loading plugin modules", asyn
   for (const text of ["Route Demo", "route-demo", "Prepared inventory metadata", "4.2.0"]) {
     expect(output).toContain(text);
   }
+  expect(isColdPluginRuntimeLoaded(fixture)).toBe(false);
+
+  await expect(tryRouteCli(["node", "openclaw", "plugins", "list", "--json"])).resolves.toBe(true);
+  expect(testState.json).toMatchObject([
+    { runtimeChecked: false, plugins: [{ id: "route-demo", status: "loaded" }] },
+  ]);
   expect(isColdPluginRuntimeLoaded(fixture)).toBe(false);
 });
