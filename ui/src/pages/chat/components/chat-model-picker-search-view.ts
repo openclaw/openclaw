@@ -30,10 +30,17 @@ type SearchMatch = { row: ChatModelSearchRow; rank: number };
 const preferenceRanks = { favorite: 0, recommended: 1, ordinary: 2, snapshot: 3 } as const;
 const preferenceCount = Object.keys(preferenceRanks).length;
 const normalizeSearch = (value: string) => value.toLocaleLowerCase().normalize("NFC");
+const normalizeId = (value: string) => value.toLowerCase().normalize("NFC");
 
-function modelMatchRank(row: ChatModelSearchRow, query: string, terms: string[]): number | null {
+function modelMatchRank(
+  row: ChatModelSearchRow,
+  query: string,
+  terms: string[],
+  asciiQuery: string | undefined,
+): number | null {
   const reference = normalizeSearch(row.reference);
-  if (row.modelId !== undefined && reference === query && reference.includes("/")) {
+  const qualified = row.modelId !== undefined && reference.includes("/");
+  if (qualified && reference === query) {
     return 0;
   }
   const name = normalizeSearch(row.name);
@@ -45,30 +52,48 @@ function modelMatchRank(row: ChatModelSearchRow, query: string, terms: string[])
   ) {
     return 1;
   }
-  if (name.startsWith(query)) {
+  const referenceId = normalizeId(row.reference);
+  if (qualified && referenceId === asciiQuery) {
     return 2;
   }
-  if (name.includes(query)) {
+  if (referenceId === asciiQuery || (row.modelId && normalizeId(row.modelId) === asciiQuery)) {
     return 3;
+  }
+  if (name.startsWith(query)) {
+    return 4;
+  }
+  if (name.includes(query)) {
+    return 5;
   }
   const keywords = normalizeSearch(row.keywords ?? "");
   if (keywords.includes(query)) {
-    return 4;
+    return 6;
   }
   const providerLabel = normalizeSearch(row.providerLabel);
   if (providerLabel.startsWith(query)) {
-    return 5;
+    return 7;
   }
   if (providerLabel.includes(query)) {
-    return 6;
+    return 8;
   }
   if (reference.includes(query)) {
-    return 7;
+    return 9;
+  }
+  if (asciiQuery && referenceId.includes(asciiQuery)) {
+    return 10;
   }
   if (terms.length > 1) {
     const text = [name, keywords, providerLabel, reference].join(" ");
     if (terms.every((term) => text.includes(term))) {
-      return 8;
+      return 11;
+    }
+    const asciiTerms = asciiQuery?.split(/\s+/u);
+    if (
+      asciiTerms?.every(
+        (term, index) => referenceId.includes(term) || text.includes(terms[index] ?? term),
+      )
+    ) {
+      return 12;
     }
   }
   return null;
@@ -115,12 +140,17 @@ export function createChatModelSearchView(
     modelProviderTab(disclosure.selected) === modelProviderTab(provider);
   const matches = createMemo(
     () => {
-      const term = normalizeSearch(query().trim());
+      const rawTerm = query().trim();
+      const term = normalizeSearch(rawTerm);
       const terms = term.split(/\s+/u);
+      const canonicalTerm = rawTerm.normalize("NFC");
+      const asciiTerm = /^\p{ASCII}+$/u.test(canonicalTerm)
+        ? canonicalTerm.toLowerCase()
+        : undefined;
       const buckets: ChatModelSearchRow[][] = [];
       for (const row of read().rows) {
         const score = term
-          ? modelMatchRank(row, term, terms)
+          ? modelMatchRank(row, term, terms, asciiTerm)
           : (
                 row.provider
                   ? providerOpen(row.provider) &&

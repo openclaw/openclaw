@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { createEffect, createRoot, createSignal } from "solid-js";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import { createChatModelSearchView } from "./chat-model-picker-search-view.ts";
 import { createChatModelSearch, type ChatModelSearchCatalog } from "./chat-model-picker-search.ts";
@@ -120,5 +120,93 @@ it("keeps canonical search ranks and highlight invalidation local", () => {
     expect(keys.map(fixture.view.isHighlighted)).toEqual([false, false, false]);
   } finally {
     fixture.dispose();
+  }
+});
+
+it("matches uppercase ASCII references under Turkish locale while keeping localized label matching", () => {
+  const toLocaleLowerCaseSpy = vi
+    .spyOn(String.prototype, "toLocaleLowerCase")
+    .mockImplementation(function (this: string) {
+      return this.replaceAll("I", "ı").replaceAll("İ", "i").toLowerCase();
+    });
+  const model = (
+    providerLabel: string,
+    modelId: string,
+    name: string,
+    preference?: "favorite",
+  ): ChatModelSearchCatalog["rows"][number] => ({
+    key: `${providerLabel}/${modelId}`,
+    list: "models",
+    name,
+    providerLabel,
+    reference: `${providerLabel}/${modelId}`,
+    modelId,
+    preference,
+    disabled: false,
+    selected: false,
+    hasShortcut: true,
+  });
+  const catalog: ChatModelSearchCatalog = {
+    providers: [],
+    lists: ["models"],
+    rows: [
+      model("mistral", "demo", "demo"),
+      model("mistral", "demo-plus", "demo plus"),
+      model("openai", "mistral-demo", "mistral demo"),
+      model("example", "other", "ITEM-ID Plus"),
+      model("example", "item-id", "widget"),
+      model("example", "tr-city", "istanbul özel"),
+      model("example", "tr-light", "ışık model"),
+      model("custom", "ışık", "Demo"),
+      model("custom", "οσ", "Demo", "favorite"),
+      model("custom", "ος", "Demo"),
+      model("LIMITED", "IŞIK", "Demo"),
+      model("vendor", "MINI", "Demo", "favorite"),
+      model("vendor", "mini", "Demo"),
+      model("vendor", "kit", "Demo"),
+    ],
+  };
+  const fixture = createRoot((dispose) => {
+    const search = createChatModelSearch();
+    const view = createChatModelSearchView(
+      search,
+      () => catalog,
+      () => {},
+    );
+    return { dispose, view, query: search.updateQuery };
+  });
+  try {
+    for (const [query, expected] of [
+      ["MISTRAL/DEMO", ["mistral/demo", "mistral/demo-plus"]],
+      ["mistral/demo", ["mistral/demo", "mistral/demo-plus"]],
+      ["ITEM-ID", ["example/item-id", "example/other"]],
+      ["MISTRAL DEMO", ["mistral/demo", "mistral/demo-plus", "openai/mistral-demo"]],
+      ["istanbul", ["example/tr-city"]],
+      ["İSTANBUL", ["example/tr-city"]],
+      ["ışık model", ["example/tr-light"]],
+      ["IŞIK MODEL", ["example/tr-light"]],
+      ["CUSTOM/IŞIK", ["custom/ışık"]],
+      ["custom/ος", ["custom/ος"]],
+      ["LIMITED", ["LIMITED/IŞIK"]],
+      ["LIMITED/IŞIK", ["LIMITED/IŞIK"]],
+      ["limited demo", ["LIMITED/IŞIK"]],
+      ["isik", []],
+      ["vendor/mini", ["vendor/mini", "vendor/MINI"]],
+      ["VENDOR/MINI", ["vendor/MINI", "vendor/mini"]],
+      ["mini", ["vendor/mini", "vendor/MINI"]],
+      ["VENDOR/KIT", ["vendor/kit"]],
+      ["VENDOR/\u212aIT", ["vendor/kit"]],
+    ] satisfies [string, string[]][]) {
+      fixture.query(query);
+      flush();
+      expect(
+        fixture.view.matches().map(({ row }) => row.key),
+        query,
+      ).toEqual(expected);
+      expect(fixture.view.highlighted(), query).toBe(expected[0]);
+    }
+  } finally {
+    fixture.dispose();
+    toLocaleLowerCaseSpy.mockRestore();
   }
 });
