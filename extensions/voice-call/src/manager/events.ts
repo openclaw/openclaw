@@ -16,7 +16,12 @@ import {
   callbacksAdmitted,
   findRecentOutboundCallback,
 } from "./callbacks.js";
-import { heldTelnyxProviders, matchesRecoveryAccount, type CallManagerContext } from "./context.js";
+import {
+  heldTelnyxProviders,
+  matchesRecoveryAccount,
+  matchesHeldOutcome,
+  type CallManagerContext,
+} from "./context.js";
 import { finalizeCall } from "./lifecycle.js";
 import { findCall } from "./lookup.js";
 import { updateCall } from "./mutations.js";
@@ -231,8 +236,20 @@ async function processEventInQueue(
       if (!call) {
         const held = ctx.pendingCallAdmissions.get(retained.callId);
         if (
+          held &&
+          event.type === "call.ended" &&
+          event.callId === retained.callId &&
+          retained.provider === "plivo" &&
+          event.direction === "outbound" &&
+          event.plivoRequestId &&
+          event.plivoRequestId === held.providerCallId &&
+          providerCallId &&
+          !ctx.providerCallIdMap.has(providerCallId)
+        ) {
+          providerCallId = event.plivoRequestId;
+        }
+        if (
           retained.metadata?.requesterConsult === true &&
-          !TerminalStates.has(retained.state) &&
           held &&
           (!held.providerCallId || held.providerCallId === providerCallId) &&
           (matchesRecoveryAccount(ctx.provider, retained) ||
@@ -247,6 +264,14 @@ async function processEventInQueue(
               event.direction !== "inbound" &&
               !ctx.providerCallIdMap.has(providerCallId)))
         ) {
+          if (TerminalStates.has(retained.state)) {
+            if (event.type !== "call.ended" || !matchesHeldOutcome(held, retained)) {
+              return { kind: "ignored" };
+            }
+            ctx.pendingCallAdmissions.delete(retained.callId);
+            void ctx.onCallUpdated?.(retained);
+            return { kind: "processed" };
+          }
           if (event.type !== "call.ended") {
             if (!retained.providerCallId) {
               const bound = { ...retained, providerCallId };

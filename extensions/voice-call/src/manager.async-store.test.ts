@@ -16,6 +16,7 @@ import { CallManager } from "./manager.js";
 import { createTestStorePath, FakeProvider, makePersistedCall } from "./manager.test-harness.js";
 import { findCallInStore } from "./manager/store.js";
 import * as callStore from "./manager/store.js";
+import { PlivoProvider } from "./providers/plivo.js";
 import { TelnyxProvider } from "./providers/telnyx.js";
 import { setVoiceCallStateRuntime } from "./runtime-state.js";
 import type { VoiceCallRuntime } from "./runtime.js";
@@ -106,6 +107,7 @@ async function createDelayedStore(
   let nextWrite: (() => Promise<void>) | undefined;
   let failPrune = false;
   let loseReceipt = false;
+  let failReceiptLookup = false;
   setVoiceCallStateRuntime({
     state: {
       resolveStateDir: () => storePath,
@@ -115,6 +117,13 @@ async function createDelayedStore(
         });
         return {
           ...store,
+          async lookup(key: string) {
+            if (options.namespace === "call-record-events" && failReceiptLookup && !loseReceipt) {
+              failReceiptLookup = false;
+              throw new Error("Synthetic unreadable receipt");
+            }
+            return store.lookup(key);
+          },
           async count() {
             if (failPrune && options.namespace === "call-record-events") {
               failPrune = false;
@@ -185,7 +194,8 @@ async function createDelayedStore(
           }),
         ),
       ),
-    loseNextReceipt() {
+    loseNextReceipt(failRead = false) {
+      failReceiptLookup = failRead;
       loseReceipt = true;
     },
     failNextPrune() {
@@ -557,6 +567,78 @@ it.each(["prune", "receipt"] as const)(
     expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
   },
 );
+
+it.each(["confirmation", "webhook"] as const)(
+  "recovers a committed outcome on later %s without replacing it",
+  async (retry) => {
+    const store = await createDelayedStore({ initialize: false });
+    await store.persist("held", "leg", {
+      metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+    });
+    store.provider.getCallStatusResult = { status: "unknown", isTerminal: false, isUnknown: true };
+    const updates = vi.fn();
+    store.manager.onCallUpdated = updates;
+    await store.initialize();
+    store.loseNextReceipt(true);
+    const event = {
+      type: "call.ended" as const,
+      callId: "held",
+      providerCallId: "leg",
+      id: "first",
+      reason: "busy" as const,
+      timestamp: Date.now(),
+    };
+    await expect(store.manager.processEvent(event)).rejects.toThrow(
+      "Synthetic lost event acknowledgement",
+    );
+    expect(store.manager.getPendingRecoveries()).toHaveLength(1);
+    expect(updates).not.toHaveBeenCalled();
+    if (retry === "confirmation") {
+      expect(await store.manager.confirmEnded("held", "wrong")).toBe(false);
+      expect(await store.manager.confirmEnded("held", "leg")).toBe(true);
+    } else {
+      await store.manager.processEvent({ ...event, id: "second", reason: "failed" });
+    }
+    expect(await store.manager.confirmEnded("held", "leg")).toBe(false);
+    expect(updates).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ state: "busy", endedAt: event.timestamp }),
+    );
+    expect(store.manager.getPendingRecoveries()).toEqual([]);
+    expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
+  },
+);
+
+it("requires the original Plivo request UUID, local call and verified outbound pair", async () => {
+  const store = await createDelayedStore({ initialize: false });
+  await store.persist("held", "request", {
+    provider: "plivo",
+    metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+  });
+  store.provider.getCallStatusResult = { status: "unknown", isTerminal: false, isUnknown: true };
+  await store.initialize();
+  const plivo = new PlivoProvider({ authId: "fixture", authToken: "fixture" });
+  const terminal = (id: string, request: string, local: string, verified: boolean) => {
+    const parsed = plivo.parseWebhookEvent(
+      {
+        method: "POST",
+        url: "https://fixture.invalid/",
+        headers: {},
+        query: { callId: local },
+        rawBody:
+          "CallUUID=call&RequestUUID=" + request + "&Direction=outbound&CallStatus=completed",
+      },
+      verified ? { verifiedRequestKey: id } : undefined,
+    );
+    return store.manager.processEvent(expectDefined(parsed.events[0], "Plivo terminal"));
+  };
+  await terminal("unverified", "request", "held", false);
+  await terminal("wrong", "other", "held", true);
+  await terminal("foreign", "request", "other", true);
+  expect(store.manager.getPendingRecoveries()).toHaveLength(1);
+  await terminal("verified", "request", "held", true);
+  expect(store.manager.getPendingRecoveries()).toEqual([]);
+  expect(await store.read("held")).toMatchObject({ state: "completed", providerCallId: "request" });
+});
 
 it("preserves the confirmed carrier result while cleanup is in flight", async () => {
   const store = await createDelayedStore({ initialize: false });

@@ -61,7 +61,7 @@ export type NormalizedEvent = {
   | { type: "call.silence"; durationMs: number }
   | { type: "call.dtmf"; digits: string }
   | { type: "call.amd"; answeredBy: string }
-  | { type: "call.ended"; reason: EndReason }
+  | { type: "call.ended"; reason: EndReason; plivoRequestId?: string }
   | { type: "call.error"; error: string; retryable?: boolean | undefined }
   | { type: "call.media-failed"; error: string }
 );

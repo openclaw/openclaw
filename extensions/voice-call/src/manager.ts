@@ -6,6 +6,7 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import type { VoiceCallConfig, VoiceCallCoreSessionConfig } from "./config.js";
 import {
   matchesRecoveryAccount,
+  matchesHeldOutcome,
   type CallEndResult,
   type CallManagerContext,
   type StreamSessionIssuer,
@@ -413,20 +414,26 @@ export class CallManager {
         !call ||
         call.callId !== callId ||
         call.metadata?.requesterConsult !== true ||
-        (call.providerCallId !== undefined && call.providerCallId !== providerCallId) ||
-        TerminalStates.has(call.state)
+        (call.providerCallId !== undefined && call.providerCallId !== providerCallId)
       ) {
         return false;
       }
-      call.providerCallId = providerCallId;
-      markRestoredCallSkipped(call, reason);
-      assertCurrent?.();
-      await persistCallRecord(
-        this.storePath,
-        call,
-        this.stateRuntime,
-        assertCurrent ? { assertCurrent } : undefined,
-      );
+      if (TerminalStates.has(call.state)) {
+        if (!matchesHeldOutcome(held, call)) {
+          return false;
+        }
+        assertCurrent?.();
+      } else {
+        call.providerCallId = providerCallId;
+        markRestoredCallSkipped(call, reason);
+        assertCurrent?.();
+        await persistCallRecord(
+          this.storePath,
+          call,
+          this.stateRuntime,
+          assertCurrent ? { assertCurrent } : undefined,
+        );
+      }
       this.pendingCallAdmissions.delete(callId);
       this.retrySettlement.delete(callId);
       this.publishCallUpdate(call);

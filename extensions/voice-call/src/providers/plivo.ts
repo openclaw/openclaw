@@ -233,6 +233,14 @@ export class PlivoProvider implements VoiceCallProvider {
         ...baseEvent,
         type: "call.ended",
         reason: callStatus,
+        ...(dedupeKey &&
+        !this.options.skipVerification &&
+        callIdOverride &&
+        requestUuid &&
+        callUuid &&
+        direction === "outbound"
+          ? { plivoRequestId: requestUuid }
+          : {}),
       };
       this.releaseCallState({
         callId: baseEvent.callId || undefined,
