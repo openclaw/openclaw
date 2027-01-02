@@ -121,14 +121,11 @@ function populateDatabase({ file, gib, cancelled }) {
 
 async function createDatabase(file, gib, signal) {
   signal.throwIfAborted();
-  // Bun commits a transaction when its callback returns, even for a pending
-  // Promise. Keep all inserts synchronous while the main thread handles signals.
   const cancelled = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   const worker = new Worker(new URL(import.meta.url), { workerData: { file, gib, cancelled } });
   const cancel = () => Atomics.store(cancelled, 0, 1);
   signal.addEventListener("abort", cancel, { once: true });
   try {
-    // Wait for rollback and close before the caller can unmount the filesystem.
     let failure;
     worker.once("error", (error) => {
       failure = error;
@@ -136,8 +133,6 @@ async function createDatabase(file, gib, signal) {
     const code = await new Promise((resolve) => {
       worker.once("exit", resolve);
     });
-    // SQLite may already be committing when cancellation reaches the worker.
-    // Once it closes, discard the unaccepted load before unmounting the image.
     if (signal.aborted) rmSync(file, { force: true });
     signal.throwIfAborted();
     if (failure) throw failure;

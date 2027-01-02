@@ -123,6 +123,11 @@ and preceding filesystem transactions settle outside the measured samples.
 Retired commits/blobs must remain inaccessible; selected source, retained
 synthetic dependencies, unchanged-file identity, and `git fsck` must pass.
 
+The optional database load runs as one synchronous transaction in a worker.
+Bun commits when the callback returns, even if it returns a pending promise.
+The main thread can signal the worker between inserts and waits for it to
+close SQLite. Cancellation during commit discards the unaccepted database.
+
 The runner waits for the mount command to finish before handling cancellation.
 It reaps descendants before waiting for their output pipes to close, so a
 surviving helper cannot keep the volume busy. The checkout observer opens the

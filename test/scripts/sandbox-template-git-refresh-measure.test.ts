@@ -173,7 +173,6 @@ describe.runIf(process.platform === "linux")("sandbox template Git refresh", () 
   it("discards an interrupted storage load before seed creation", async () => {
     const probe = fixture();
     const file = join(probe.root, "btrfs/synthetic-sessions.sqlite");
-    // Wait for dirty pages to spill so the signal lands inside the real transaction.
     await interrupt(
       probe,
       () => (statSync(file, { throwIfNoEntry: false })?.size ?? 0) > 4 * 1024 * 1024,
