@@ -125,7 +125,13 @@ export async function loadProviderUsageSummary(
               requiredAuthProfileId: opts.requiredAuthProfileId,
             });
             return unavailable
-              ? failureSnapshot(provider, INELIGIBLE_PROVIDER_AUTH_LABELS[unavailable.reasonCode])
+              ? {
+                  ...failureSnapshot(
+                    provider,
+                    INELIGIBLE_PROVIDER_AUTH_LABELS[unavailable.reasonCode],
+                  ),
+                  usageSource: "profile",
+                }
               : undefined;
           }
           const saved = auth.authProfileId

@@ -73,7 +73,7 @@ export class ModelProviderCoreLoader {
     private readonly options: {
       onStart: (reason: ModelProviderRefreshReason) => void;
       onComplete: (result: { client: GatewayBrowserClient; data: ModelProvidersData }) => void;
-      onCatalogComplete: (result: ModelProvidersCatalogData) => void;
+      onCatalogComplete: (result: Partial<ModelProvidersCatalogData>) => void;
     },
   ) {}
 
@@ -168,6 +168,10 @@ export class ModelProviderCoreLoader {
     } catch (failure) {
       if (ownsResult()) {
         this.catalogError = formatUiError(failure, "request failed");
+        this.options.onCatalogComplete({
+          catalogRequestFailed: true,
+          catalogError: this.catalogError,
+        });
       }
     } finally {
       if (this.catalogRequest === request) {

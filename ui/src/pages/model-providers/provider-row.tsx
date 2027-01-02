@@ -25,6 +25,7 @@ import {
 import { apiKeySource, profileIdentity, ProviderProfiles } from "./profiles-view.tsx";
 import {
   accountUsageMethod,
+  canProbeProvider,
   hasIndependentUsage,
   hasSeparateAccountLimits,
   isOrganizationUsage,
@@ -141,7 +142,16 @@ function ProviderCredentials(props: ProviderRowProps) {
         when={showProfiles()}
         fallback={
           <Show when={hiddenCredentialSummary(props.card)}>
-            {(summary) => <CredentialRow title={summary()} />}
+            {(summary) => (
+              <CredentialRow
+                title={summary()}
+                action={
+                  props.card.unusedLoginExpired ? (
+                    <SettingsStatus kind="danger" label={t("modelProviders.status.expired")} />
+                  ) : undefined
+                }
+              />
+            )}
           </Show>
         }
       >
@@ -537,7 +547,7 @@ function ProviderActions(props: ProviderRowProps) {
           {t("modelProviders.remove.accessAction")}
         </button>
       </Show>
-      <Show when={isProviderUsable(props.card)}>
+      <Show when={canProbeProvider(props.card)}>
         <button
           class="btn btn--sm"
           disabled={
@@ -600,6 +610,7 @@ function providerName(card: ModelProviderCard): string {
 function needsCredentialFix(card: ModelProviderCard): boolean {
   return (
     card.catalogStatus === "auth-rejected" ||
+    card.unusedLoginExpired === true ||
     (needsAuthAttention(card) && card.auth?.kind !== "expiring")
   );
 }
