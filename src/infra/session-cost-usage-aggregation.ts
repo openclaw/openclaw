@@ -1,5 +1,6 @@
 import path from "node:path";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
+import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import type { SessionActorStorageBinding } from "../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -101,7 +102,23 @@ export async function refreshCostUsageCacheForAgent(params: {
         throw new Error("Invalid usage refresh worker result");
       }
       if (result.changed || params.publish) {
-        publishSessionCostUsageUpdated(agentId);
+        let refreshedSessionIds: string[] | undefined;
+        if (batch?.length && !params.rebuildRows?.length && !forkRecount?.length) {
+          const parsedIds: string[] = [];
+          let allSqlite = true;
+          for (const file of batch) {
+            const marker = parseSqliteSessionFileMarker(file);
+            if (!marker) {
+              allSqlite = false;
+              break;
+            }
+            parsedIds.push(marker.sessionId);
+          }
+          if (allSqlite) {
+            refreshedSessionIds = parsedIds;
+          }
+        }
+        publishSessionCostUsageUpdated(agentId, false, refreshedSessionIds);
       }
       if (result.archiveSources) {
         params.onArchiveSources?.(

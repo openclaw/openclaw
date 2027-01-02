@@ -31,6 +31,10 @@ import type {
 import { listGatewayAgentsBasic } from "../agent-list.js";
 import type { SessionActorProfileIdentity } from "../session-identity-projection.js";
 import { resolveGatewaySessionDisplayName } from "../session-utils-display.js";
+import {
+  commitActivitySqlIncremental,
+  prepareActivitySqlIncremental,
+} from "./usage-result-cache.js";
 import { runUsageAgentTasks } from "./usage-session-loading.js";
 import { projectUsageCreator, type UsageSessionSelection } from "./usage-session-selection.js";
 
@@ -95,9 +99,37 @@ export async function loadUsageOverviewSqlAgents({
         );
     const loaded = await runUsageAgentTasks(
       agentIds.map((agentId) => async () => {
+        const scopeKey = params.page.creatorsOnly
+          ? JSON.stringify([
+              agentId,
+              params.startMs,
+              params.endMs,
+              params.dayBucket,
+              params.grouping,
+              params.includeUntimestamped === true,
+              params.viewer
+                ? [params.viewer.sessionCap, [...params.viewer.creatorIds].toSorted()]
+                : null,
+            ])
+          : undefined;
+        const incremental = scopeKey
+          ? prepareActivitySqlIncremental({ config: params.config, agentId, scopeKey })
+          : undefined;
+        const result = await loadUsageOverviewSqlFromCache({
+          ...params,
+          agentId,
+          ...(incremental ? { incremental } : {}),
+        });
+        if (scopeKey && incremental && !("refusal" in result)) {
+          commitActivitySqlIncremental({
+            scopeKey,
+            epoch: incremental.epoch,
+            toRevision: incremental.toRevision,
+          });
+        }
         return {
           agentId,
-          result: await loadUsageOverviewSqlFromCache({ ...params, agentId }),
+          result,
         };
       }),
     );
