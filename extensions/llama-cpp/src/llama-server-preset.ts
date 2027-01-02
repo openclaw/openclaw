@@ -1,3 +1,4 @@
+import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   DEFAULT_LLAMA_CPP_CONTEXT_SIZE,
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
@@ -97,6 +98,12 @@ const PRESET_KEY_ALIASES: Record<string, string> = {
   LLAMA_ARG_N_PARALLEL: "parallel",
   dev: "device",
   LLAMA_ARG_DEVICE: "device",
+  devd: "spec-draft-device",
+  "device-draft": "spec-draft-device",
+  ot: "override-tensor",
+  LLAMA_ARG_OVERRIDE_TENSOR: "override-tensor",
+  otd: "spec-draft-override-tensor",
+  "override-tensor-draft": "spec-draft-override-tensor",
   sm: "split-mode",
   LLAMA_ARG_SPLIT_MODE: "split-mode",
   lm: "load-mode",
@@ -145,6 +152,126 @@ export function assertMediaPresetLimits(
 
 const PRESET_SETTING_PATTERN =
   /(?<![^\r\n])([a-zA-Z_][a-zA-Z0-9_.-]*)([ \t]*=[ \t]*)([^\r\n]*?)([ \t]*(?:[;#][^\r\n]*)?)(\r\n|\n|\r|(?![\s\S]))/g;
+
+function assertCpuDevice(setting: string, value: string | undefined): void {
+  if (value !== "none") {
+    throw new Error(
+      `The managed CPU runtime cannot use ${setting}. Remove this setting or set it to none, then retry. Existing configuration is unchanged.`,
+    );
+  }
+}
+
+function modelDeviceSettings(device: string, projectorPath: unknown): Record<string, string> {
+  return {
+    device: assertIniValue(device, "llama.cpp device"),
+    ...(typeof projectorPath === "string" && projectorPath ? { "mmproj-device": device } : {}),
+  };
+}
+
+export function assertCpuModelDevices(
+  provider: ModelProviderConfig | undefined,
+  args: readonly string[] | undefined,
+  replaced?: ReadonlySet<string>,
+): void {
+  const overrides = new Set<string>();
+  for (const { setting, option, value } of cpuRouterOptions(args)) {
+    if (DEVICE_OPTIONS.has(option)) {
+      assertCpuDevice(setting, value);
+      overrides.add(option);
+    }
+  }
+  for (const { id, baseUrl, params } of provider?.models ?? []) {
+    if (replaced?.has(id) || (baseUrl && baseUrl !== provider?.baseUrl)) {
+      continue;
+    }
+    const device = params?.device;
+    if (typeof device === "string" && device) {
+      for (const option of Object.keys(modelDeviceSettings(device, params?.mmprojPath))) {
+        if (!overrides.has(option)) {
+          assertCpuDevice(`[${id}] params.device (${option})`, device);
+        }
+      }
+    }
+  }
+}
+
+const DEVICE_OPTIONS = new Set(["device", "mmproj-device", "spec-draft-device"]);
+const TENSOR_OPTIONS = new Set(["override-tensor", "spec-draft-override-tensor"]);
+
+function* cpuRouterOptions(args: readonly string[] = []) {
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!;
+    if (!arg.startsWith("-")) {
+      continue;
+    }
+    const key = arg.startsWith("--") ? arg.slice(2).replaceAll("_", "-") : arg.slice(1);
+    const option = PRESET_KEY_ALIASES[key] ?? key;
+    if (DEVICE_OPTIONS.has(option) || TENSOR_OPTIONS.has(option)) {
+      yield { setting: `router ${arg}`, option, value: args[++index] ?? "" };
+    }
+  }
+}
+
+export function resolveCpuTensorChecks(
+  preset: string,
+  args: readonly string[] = [],
+  configuredIds: readonly string[] = [],
+) {
+  const checks: { setting: string; option: string; value: string }[] = [];
+  function check(setting: string, option: string, value: string) {
+    if (DEVICE_OPTIONS.has(option)) {
+      assertCpuDevice(setting, value);
+    } else if (TENSOR_OPTIONS.has(option)) {
+      checks.push({ setting, option, value });
+    }
+  }
+  const overrides = new Set<string>();
+  for (const { setting, option, value } of cpuRouterOptions(args)) {
+    check(setting, option, value);
+    overrides.add(option);
+  }
+  const { header, sections } = readModelSections(preset);
+  function settingsFor(id: string, section = "") {
+    const settings = new Map<string, { setting: string; value: string }>();
+    for (const [, key = "", , value = ""] of section.matchAll(PRESET_SETTING_PATTERN)) {
+      const option = PRESET_KEY_ALIASES[key] ?? key;
+      if (overrides.has(option) || (!DEVICE_OPTIONS.has(option) && !TENSOR_OPTIONS.has(option))) {
+        continue;
+      }
+      const setting = `preset [${id}] ${key}`;
+      if ((settings.get(option)?.setting ?? "") <= setting) {
+        settings.set(option, { setting, value });
+      }
+    }
+    return settings;
+  }
+  const defaults = settingsFor("*", sections.get("*"));
+  const namedDefault = sections.get("default") ?? header;
+  if ([...namedDefault.matchAll(PRESET_SETTING_PATTERN)].some(([, key]) => key !== "version")) {
+    sections.set("default", namedDefault);
+  } else {
+    sections.delete("default");
+  }
+  // A retained model without a dedicated section still uses the shared settings.
+  for (const id of configuredIds) {
+    if (!sections.has(resolveModelSectionName(sections, id))) {
+      sections.set(id, "");
+    }
+  }
+  const checked = new Set<{ setting: string; value: string }>();
+  for (const [id, section] of sections) {
+    if (id === "*") {
+      continue;
+    }
+    for (const [option, entry] of new Map([...defaults, ...settingsFor(id, section)])) {
+      if (!checked.has(entry)) {
+        check(entry.setting, option, entry.value);
+        checked.add(entry);
+      }
+    }
+  }
+  return checks;
+}
 
 function readSettingKeys(section: string | undefined): Set<string> {
   return new Set(
@@ -458,8 +585,7 @@ export function buildLlamaServerPreset(
           : {}),
         ...(model.device
           ? {
-              device: assertIniValue(model.device, "llama.cpp device"),
-              "mmproj-device": assertIniValue(model.device, "llama.cpp projector device"),
+              ...modelDeviceSettings(model.device, model.projectorPath),
               "split-mode": "none",
             }
           : {}),

@@ -244,3 +244,17 @@ it("refreshes a cached media model while preserving chat without inventing embed
   expect(fetch).not.toHaveBeenCalled();
   expect(install).not.toHaveBeenCalled();
 });
+
+it("does not add a projector device when refreshing a text-only chat on CPU", async () => {
+  const modelPath = path.join(tempRoot, "chat.gguf");
+  await fs.writeFile(modelPath, "GGUF");
+  await fs.writeFile(presetPath, activeChat);
+  localService.args.push("--device", "none");
+  await ensureManagedLlamaServerForChat({
+    provider,
+    model: { id: "chat", params: { modelPath, device: "Vulkan0" } },
+  });
+  const preset = await fs.readFile(presetPath, "utf8");
+  expect(preset).toContain("device = Vulkan0");
+  expect(preset).not.toContain("mmproj-device");
+});

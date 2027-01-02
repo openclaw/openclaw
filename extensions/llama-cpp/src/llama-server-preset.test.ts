@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildLlamaServerPreset,
   removeManagedLlamaCppDraft,
+  resolveCpuTensorChecks,
   type LlamaServerPresetOptions,
 } from "./llama-server-preset.js";
 import { prepareManagedLlamaServer } from "./managed-server.js";
@@ -331,4 +332,56 @@ describe("settings appended to a model section", () => {
     expect(chat).toMatch(/^jinja = true\n; OpenClaw managed draft companion/mu);
     expect(chat).toMatch(/\n; End of OpenClaw managed draft companion\n\n$/u);
   });
+});
+
+it("validates every router argument before applying worker overrides", () => {
+  expect(() => resolveCpuTensorChecks("", ["-dev", "Vulkan0", "--device", "none"])).toThrow(
+    "router -dev",
+  );
+  expect(
+    resolveCpuTensorChecks("", ["-ot", "a=Vulkan0", "--override-tensor", "b=CPU"]).map(
+      ({ value }) => value,
+    ),
+  ).toEqual(["a=Vulkan0", "b=CPU"]);
+});
+
+it("checks named default options as a worker, not as defaults for other models", () => {
+  const preset =
+    "version = 1\n[*]\not = shared=CPU\n[default]\nLLAMA_ARG_OVERRIDE_TENSOR = chat=Vulkan0\n[other]\nmodel = /other.gguf";
+  expect(resolveCpuTensorChecks(preset).map(({ value }) => value)).toEqual([
+    "chat=Vulkan0",
+    "shared=CPU",
+  ]);
+  expect(() => resolveCpuTensorChecks("dev = Vulkan0\n[*]\ndevice = none\n[other]\n")).toThrow(
+    "[default] dev",
+  );
+});
+
+it("replaces the implicit default worker when an explicit [default] follows", () => {
+  const preset = "device = Vulkan0\not = stale=Vulkan0\n[default]\nmodel = /chat.gguf\n";
+  expect(resolveCpuTensorChecks(preset)).toEqual([]);
+});
+
+it("checks inherited CPU options only where a model still uses them", () => {
+  const preset = [
+    "version = 1",
+    "[*]",
+    "device = Vulkan0",
+    "override-tensor = blk.*=Vulkan0",
+    "[chat]",
+    "dev = none",
+    "ot = blk.*=CPU",
+    "[embedding]",
+    "device = none",
+    "override-tensor = other.*=CPU",
+  ].join("\n");
+  expect(resolveCpuTensorChecks(preset).map(({ value }) => value)).toEqual([
+    "blk.*=CPU",
+    "other.*=CPU",
+  ]);
+  expect(() => resolveCpuTensorChecks(preset + "\n[vision]\n")).toThrow("device");
+  expect(() => resolveCpuTensorChecks(preset, [], ["other"])).toThrow("device");
+  expect(
+    resolveCpuTensorChecks(preset + "\n[vision]\ndev = none").map(({ value }) => value),
+  ).toContain("blk.*=Vulkan0");
 });

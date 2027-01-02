@@ -20,9 +20,17 @@ import {
   preserveLlamaCppEmbeddingModel,
 } from "./embedding-config.js";
 import { detectLlamaCppHardware, formatLlamaCppMemory } from "./hardware.js";
-import { resolveManagedLlamaServerPaths, selectLlamaServerAsset } from "./llama-server-assets.js";
+import {
+  findManagedLlamaServerAsset,
+  resolveManagedLlamaServerPaths,
+  selectLlamaServerAsset,
+} from "./llama-server-assets.js";
 import { ensureLlamaServerInstalled } from "./llama-server-install.js";
-import { assertMediaPresetLimits, type ManagedLlamaModel } from "./llama-server-preset.js";
+import {
+  assertCpuModelDevices,
+  assertMediaPresetLimits,
+  type ManagedLlamaModel,
+} from "./llama-server-preset.js";
 import {
   ensureLlamaCppModel,
   prepareManagedLlamaServer,
@@ -109,6 +117,10 @@ export async function runLlamaCppMediaSetup(
     return { profiles: [] };
   }
   const asset = selectLlamaServerAsset(hardware.platform, hardware.arch, { kind: "cpu" });
+  const command = existing?.localService?.command;
+  const switchesFromVulkan =
+    command &&
+    findManagedLlamaServerAsset(command, hardware.platform, hardware.arch)?.backend === "vulkan";
   const degraded =
     hardware.accelerator.kind === "cpu"
       ? undefined
@@ -172,10 +184,12 @@ export async function runLlamaCppMediaSetup(
       ),
       `llama.cpp runtime: ${runtimeBytes.toLocaleString()} bytes${runtimeCached ? " (cached; version will be verified)" : " download"}.`,
       `Total download: ${formatLlamaCppMemory(downloads.reduce((total, artifact) => total + artifact.expectedSize, 0) + (runtimeCached ? 0 : runtimeBytes))}; required free disk including runtime staging: ${formatLlamaCppMemory(recommendation.requiredDiskBytes)}.`,
-      "Load one model at a time; switching between chat, embeddings, OCR and vision may add latency. Existing chat defaults, inventory and embeddings are preserved.",
+      "Load one model at a time; switching between chat, embeddings, OCR and vision may add latency. Existing chat defaults, inventory and embedding models are preserved.",
       "Replace image-understanding routes and the image tool default with local vision, without remote fallbacks. OCR is selected explicitly with local_image task=ocr; ambiguous tasks use vision.",
       "These image inference routes stay local. Original images remain available; an existing cloud chat model can still receive them under its normal native-vision policy.",
-      "Download, verify real OCR and spatial image understanding, then activate?",
+      switchesFromVulkan
+        ? "Activate local OCR and vision and switch shared llama.cpp chat and embeddings from AMD Vulkan to CPU? Decline to keep Vulkan."
+        : "Download, verify real OCR and spatial image understanding, then activate?",
     ]
       .filter(Boolean)
       .join("\n"),
@@ -184,13 +198,19 @@ export async function runLlamaCppMediaSetup(
   if (!consent) {
     return { profiles: [] };
   }
+  const selectedIds = new Set(recipes.map((recipe) => recipe.id));
+  assertCpuModelDevices(existing, existing?.localService?.args, selectedIds);
   const progress = ctx.prompter.progress("Preparing local OCR and vision…");
   let presetPath: string | undefined;
   let verificationDir: string | undefined;
   let verified = false;
   try {
     ctx.assertCurrent?.();
-    await ensureLlamaServerInstalled({ asset, signal: ctx.signal });
+    await ensureLlamaServerInstalled({
+      asset,
+      localService: existing?.localService,
+      signal: ctx.signal,
+    });
     const device = "none";
     for (const artifact of artifacts) {
       ctx.assertCurrent?.();
@@ -236,7 +256,6 @@ export async function runLlamaCppMediaSetup(
       signal: ctx.signal,
     });
     presetPath = resolveLlamaCppPresetPath(managed);
-    const selectedIds = new Set(recipes.map((recipe) => recipe.id));
     const provider = buildLlamaCppProviderConfig({
       existing,
       managed,

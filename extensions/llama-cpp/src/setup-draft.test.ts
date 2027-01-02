@@ -24,6 +24,7 @@ it.each([
   "declined",
   "failed-download",
   "failed-runtime",
+  "failed-fallback",
   "expert-preset",
   "expert-env",
 ])(
@@ -107,10 +108,16 @@ it.each([
         LLAMA_ARG_SPEC_TYPE: "none",
       };
     }
-    if (scenario === "failed-runtime") {
-      mocks.ensureServerInstalled.mockImplementation(async ({ asset }) => {
+    if (scenario === "kept-on" || scenario === "failed-fallback") {
+      ctx.config.models!.providers!["llama-cpp"]!.localService!.env = { LLAMA_ARG_DEVICE: "CUDA0" };
+    }
+    if (scenario === "failed-runtime" || scenario === "failed-fallback") {
+      mocks.ensureServerInstalled.mockImplementation(async ({ asset, localService }) => {
         if (asset.backend === "cuda") {
           throw new Error("missing libcuda.so.1");
+        }
+        if (localService.env?.LLAMA_ARG_DEVICE === "CUDA0") {
+          throw new Error("invalid device: CUDA0");
         }
         return { command: path.join(tempRoot, "llama-server"), asset };
       });
@@ -134,6 +141,15 @@ it.each([
       expect(mocks.ensureModel.mock.calls.some(([input]) => input.download)).toBe(false);
       return;
     }
+    if (scenario === "failed-fallback") {
+      await expect(setup).rejects.toThrow("invalid device: CUDA0");
+      expect(mocks.ensureServerInstalled.mock.calls.map(([input]) => input.asset.backend)).toEqual([
+        "cuda",
+        "cpu",
+      ]);
+      expect(mocks.prepareServer).not.toHaveBeenCalled();
+      return;
+    }
     const result = await setup;
     const question = select.mock.calls[0]?.[0] as
       | {
@@ -143,6 +159,20 @@ it.each([
         }
       | undefined;
     const enabled = ["qualified", "cached", "kept-on"].includes(scenario);
+    if (scenario === "kept-on") {
+      expect(mocks.ensureServerInstalled).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          asset: expect.objectContaining({ backend: "cuda" }),
+          localService: expect.objectContaining({ env: { LLAMA_ARG_DEVICE: "CUDA0" } }),
+        }),
+      );
+    }
+    if (scenario.startsWith("failed-")) {
+      expect(mocks.ensureServerInstalled.mock.calls.map(([input]) => input.asset.backend)).toEqual([
+        "cuda",
+        "cpu",
+      ]);
+    }
     expect(mocks.prepareServer.mock.calls.at(-1)![0].asset.backend).toBe(enabled ? "cuda" : "cpu");
     if (scenario === "first-setup") {
       expect(question).toBeUndefined();

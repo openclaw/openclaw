@@ -25,7 +25,7 @@ export type LlamaServerArchive = {
 export type LlamaServerAsset = LlamaServerArchive & {
   platform: NodeJS.Platform;
   arch: string;
-  backend: "metal" | "cpu" | "cuda";
+  backend: "metal" | "cpu" | "cuda" | "vulkan";
   executable: string;
   dependencies?: readonly LlamaServerDependency[];
 };
@@ -160,6 +160,18 @@ const LLAMA_SERVER_ASSETS: LlamaServerAsset[] = [
   {
     platform: "linux",
     arch: "x64",
+    backend: "vulkan",
+    archive: "tar.gz",
+    archiveRoot: `llama-${LLAMA_SERVER_RELEASE}`,
+    name: `llama-${LLAMA_SERVER_RELEASE}-bin-ubuntu-vulkan-x64.tar.gz`,
+    sha256: "75b7044df1232bd5bc78ffc753f14a5a44d9f3b5c67228b6103705c57084d02d",
+    sizeBytes: 37_166_104,
+    executable: "llama-server",
+    regularFileAliases: LINUX_ALIASES,
+  },
+  {
+    platform: "linux",
+    arch: "x64",
     backend: "cuda",
     archive: "tar.gz",
     archiveRoot: `llama-${LLAMA_SERVER_RELEASE}`,
@@ -249,7 +261,7 @@ export function selectLlamaServerAsset(
   platform: NodeJS.Platform = process.platform,
   arch: string = process.arch,
   acceleration?:
-    | { kind: "cpu" | "metal" }
+    | { kind: "cpu" | "metal" | "vulkan" }
     | {
         kind: "cuda";
         devices: readonly { driverVersion: string; computeCapability?: number }[];
@@ -311,10 +323,18 @@ export function resolveManagedLlamaServerPaths(asset = selectLlamaServerAsset())
   command: string;
   presetPath: string;
 } {
+  const suffix =
+    asset.backend === "cuda"
+      ? asset.platform === "linux"
+        ? "-cuda-12.8"
+        : "-cuda-12.4"
+      : asset.backend === "vulkan"
+        ? "-vulkan"
+        : "";
   const installDir = path.join(
     resolveLlamaCppDataDir(),
     LLAMA_SERVER_RELEASE,
-    `${asset.platform}-${asset.arch}${asset.backend === "cuda" ? (asset.platform === "linux" ? "-cuda-12.8" : "-cuda-12.4") : ""}`,
+    `${asset.platform}-${asset.arch}${suffix}`,
   );
   return {
     installDir,

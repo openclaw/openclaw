@@ -14,6 +14,8 @@ import {
 } from "openclaw/plugin-sdk/archive";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { pathEntryExists } from "openclaw/plugin-sdk/path-existence-runtime";
+import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { resolveLlamaCppDataDir } from "./defaults.js";
@@ -372,13 +374,15 @@ export async function downloadVerifiedFile(params: {
   }
 }
 
+type ServerLaunch = { cwd?: string; env: NodeJS.ProcessEnv; killSignal: NodeJS.Signals };
+
 export async function runServerCommand(
   command: string,
   args: string[],
   signal?: AbortSignal,
   timeoutMs = PROBE_TIMEOUT_MS,
   formatError: (error: Error, stderr: string) => Error = formatRuntimeDependencyError,
-  launch?: { cwd?: string; env: NodeJS.ProcessEnv; killSignal: NodeJS.Signals },
+  launch?: ServerLaunch,
 ): Promise<string> {
   return await new Promise((resolve, reject) => {
     if (launch) {
@@ -423,8 +427,12 @@ function formatRuntimeDependencyError(error: unknown): Error {
   return formatLlamaServerRuntimeError(error);
 }
 
-function queryServerVersion(command: string, signal?: AbortSignal): Promise<string> {
-  return runServerCommand(command, ["--version"], signal, VERSION_TIMEOUT_MS);
+export function queryServerVersion(
+  command: string,
+  signal?: AbortSignal,
+  launch?: ServerLaunch,
+): Promise<string> {
+  return runServerCommand(command, ["--version"], signal, VERSION_TIMEOUT_MS, undefined, launch);
 }
 
 function validateServerVersionOutput(command: string, version: string): void {
@@ -441,32 +449,69 @@ function validateServerVersionOutput(command: string, version: string): void {
 
 export const CUDA_DEVICE_PATTERN = /^\s*CUDA\d+: .+\(\d+ MiB, \d+ MiB free\)$/mu;
 
-async function validateCudaServer(
+function hasUnambiguousRadeon(devices: string): boolean {
+  const vulkan = devices.split(/\r?\n/u).filter((line) => /^\s*Vulkan\d+:/iu.test(line));
+  return (
+    vulkan.length === 1 &&
+    /^\s*Vulkan\d+: (?:AMD )?Radeon\b.*\(\d+ MiB, \d+ MiB free\)\s*$/iu.test(vulkan[0] ?? "")
+  );
+}
+
+export function resolveServerLaunch({
+  localService,
+}: LlamaServerInstallOptions): ServerLaunch | undefined {
+  return localService
+    ? {
+        cwd: localService.cwd,
+        env: { ...process.env, ...localService.env },
+        killSignal: "SIGKILL",
+      }
+    : undefined;
+}
+
+async function validateServerDevices(
   command: string,
   asset: LlamaServerAsset,
-  signal?: AbortSignal,
+  options: LlamaServerInstallOptions,
 ): Promise<void> {
-  if (asset.backend === "cuda") {
-    const devices = await runServerCommand(command, ["--list-devices"], signal);
-    if (!CUDA_DEVICE_PATTERN.test(devices)) {
-      throw new Error(
-        "The verified llama-server could not initialize an NVIDIA CUDA device. Update the NVIDIA driver and rerun setup, or configure a compatible llama-server manually. CPU fallback was not activated.",
-      );
-    }
+  if (asset.backend !== "cuda" && asset.backend !== "vulkan") {
+    return;
+  }
+  const devices = await runServerCommand(
+    command,
+    ["--list-devices"],
+    options.signal,
+    undefined,
+    undefined,
+    resolveServerLaunch(options),
+  );
+  if (asset.backend === "vulkan" && !hasUnambiguousRadeon(devices)) {
+    throw new Error(
+      "Managed AMD Vulkan requires exactly one Vulkan device, an AMD Radeon. Check the driver, render device permissions, and localService.env, or rerun setup and choose CPU.",
+    );
+  }
+  if (asset.backend === "cuda" && !CUDA_DEVICE_PATTERN.test(devices)) {
+    throw new Error(
+      "The verified llama-server could not initialize an NVIDIA CUDA device. Update the NVIDIA driver and rerun setup, or configure a compatible llama-server manually. CPU fallback was not activated.",
+    );
   }
 }
 
 async function validateInstalledServer(
   command: string,
   asset: LlamaServerAsset,
-  signal?: AbortSignal,
+  options: LlamaServerInstallOptions,
 ): Promise<void> {
-  validateServerVersionOutput(command, await queryServerVersion(command, signal));
-  await validateCudaServer(command, asset, signal);
+  validateServerVersionOutput(
+    command,
+    await queryServerVersion(command, options.signal, resolveServerLaunch(options)),
+  );
+  await validateServerDevices(command, asset, options);
 }
 
 type LlamaServerInstallOptions = {
   asset?: LlamaServerAsset;
+  localService?: ModelProviderConfig["localService"];
   signal?: AbortSignal;
   onProgress?: LlamaDownloadProgress;
 };
@@ -520,7 +565,7 @@ async function installLlamaServer(
       .catch(() => false)
   ) {
     try {
-      await validateInstalledServer(command, asset, options.signal);
+      await validateInstalledServer(command, asset, options);
     } catch (error) {
       await assertSupportedMacosRuntime(asset, options.signal, error);
       throw error;
@@ -665,10 +710,21 @@ async function installLlamaServer(
     }
     options.signal?.throwIfAborted();
     await fsp.chmod(extractedCommand, 0o755);
+    const service = options.localService;
+    const stagedOptions =
+      service?.cwd &&
+      path.relative(service.cwd, installDir) === "" &&
+      !(await pathEntryExists(installDir))
+        ? { ...options, localService: { ...service, cwd: extractedRoot } }
+        : options;
     if (windowsRuntimeDependencies.length > 0) {
       let version: string;
       try {
-        version = await queryServerVersion(extractedCommand, options.signal);
+        version = await queryServerVersion(
+          extractedCommand,
+          options.signal,
+          resolveServerLaunch(stagedOptions),
+        );
       } catch (startupError) {
         options.signal?.throwIfAborted();
         try {
@@ -680,16 +736,20 @@ async function installLlamaServer(
           throw formatVcRuntimeFallbackError(startupError, stagingError);
         }
         try {
-          version = await queryServerVersion(extractedCommand, options.signal);
+          version = await queryServerVersion(
+            extractedCommand,
+            options.signal,
+            resolveServerLaunch(stagedOptions),
+          );
         } catch (retryError) {
           options.signal?.throwIfAborted();
           throw formatVcRuntimeFallbackError(startupError, retryError);
         }
       }
       validateServerVersionOutput(extractedCommand, version);
-      await validateCudaServer(extractedCommand, asset, options.signal);
+      await validateServerDevices(extractedCommand, asset, stagedOptions);
     } else {
-      await validateInstalledServer(extractedCommand, asset, options.signal);
+      await validateInstalledServer(extractedCommand, asset, stagedOptions);
     }
     await fsp.mkdir(path.dirname(installDir), { recursive: true });
     options.signal?.throwIfAborted();
