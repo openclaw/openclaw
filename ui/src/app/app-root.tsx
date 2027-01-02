@@ -671,6 +671,22 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
               />
             </LazyRootBoundary>
           </Match>
+          <Match when={!connected() && runtime.browserSignInPending}>
+            <ConnectingSplash
+              status={t("common.signingIn")}
+              action={
+                <Show when={runtime.cancelBrowserSignIn}>
+                  <button
+                    type="button"
+                    class="btn btn--ghost"
+                    onClick={() => runtime.cancelBrowserSignIn?.()}
+                  >
+                    {t("common.signInManually")}
+                  </button>
+                </Show>
+              }
+            />
+          </Match>
           <Match when={showLoginGate()}>
             <Login />
           </Match>

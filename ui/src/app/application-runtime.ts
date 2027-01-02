@@ -10,6 +10,8 @@ export type ApplicationRuntime = {
   readonly router: ApplicationRouter;
   readonly documentMode: ControlUiDocumentMode | null;
   readonly readOnlyConfig?: ReadOnlyConfigNotice;
+  readonly browserSignInPending?: boolean;
+  readonly cancelBrowserSignIn?: () => void;
   readonly warmBoot: boolean;
   readonly focusLocation: ControlUiFocusLocation | null;
   readonly pendingGatewayConnection: {

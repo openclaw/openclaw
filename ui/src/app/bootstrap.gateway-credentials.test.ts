@@ -3,6 +3,7 @@
 
 import { webcrypto } from "node:crypto";
 import type { ConnectParams } from "@openclaw/gateway-client/browser";
+import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import {
@@ -467,6 +468,8 @@ describe("pending Gateway credentials", () => {
       }
 
       rejectAuth(store, authCode);
+      flush();
+      expect(runtime!.browserSignInPending).toBe(true);
 
       await vi.waitFor(() =>
         expect(store.gateway.connection.bootstrapToken).toBe("owner-bootstrap"),
@@ -482,7 +485,54 @@ describe("pending Gateway credentials", () => {
         }),
       );
       expect(store.current().testOptions.bootstrapProfile).toBe("owner");
+      flush();
+      expect(runtime!.browserSignInPending).toBe(true);
       expect(window.location.href).toBe(initialUrl);
+    },
+  );
+
+  it("cancels a stalled handoff before manual login and ignores a late credential", async () => {
+    window.history.replaceState({}, "", "/settings/appearance");
+    const store = useGateway();
+    const response = createDeferred<Response>();
+    const fetchMock = mockBrowserHandoff().mockReturnValue(response.promise);
+    await startDocument();
+    rejectAuth(store, ConnectErrorDetailCodes.AUTH_TOKEN_MISSING);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    flush();
+    expect(runtime!.cancelBrowserSignIn).toBeDefined();
+    runtime!.cancelBrowserSignIn?.();
+    flush();
+    expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    expect(runtime!.browserSignInPending).toBe(false);
+    expect(store.gateway.snapshot.lastErrorCode).toBe(ConnectErrorDetailCodes.AUTH_TOKEN_MISSING);
+    response.resolve(Response.json({ bootstrapToken: "late", bootstrapProfile: "owner" }));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(store.clients).toHaveLength(1);
+  });
+
+  it.each(["failed handoff", "rejected bootstrap"])(
+    "restores manual login after a %s",
+    async (failure) => {
+      window.history.replaceState({}, "", "/settings/appearance");
+      const store = useGateway();
+      const fetchMock = mockBrowserHandoff();
+      if (failure === "failed handoff") {
+        fetchMock.mockResolvedValue(new Response(null, { status: 404 }));
+      }
+      await startDocument();
+      rejectAuth(store, ConnectErrorDetailCodes.AUTH_TOKEN_MISSING);
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+      if (failure === "rejected bootstrap") {
+        await vi.waitFor(() => expect(store.clients).toHaveLength(2));
+        rejectAuth(store, ConnectErrorDetailCodes.AUTH_BOOTSTRAP_TOKEN_INVALID);
+      }
+      flush();
+      expect(runtime!.browserSignInPending).toBe(false);
+      expect(store.gateway.snapshot.phase).toBe("stopped");
+      expect(store.gateway.snapshot.lastError).toBeTruthy();
     },
   );
 
@@ -516,6 +566,8 @@ describe("pending Gateway credentials", () => {
         setTimeout(resolve, 0);
       });
 
+      flush();
+      expect(runtime!.browserSignInPending).toBe(false);
       expect(fetchMock).not.toHaveBeenCalled();
       expect(store.clients).toHaveLength(1);
     },

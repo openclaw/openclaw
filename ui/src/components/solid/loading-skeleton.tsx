@@ -116,6 +116,7 @@ export function loadingRoute() {
 
 export function ConnectingSplash(props: {
   status?: string;
+  action?: SolidJSX.Element;
   renderContent?: () => SolidJSX.Element;
 }) {
   const route = loadingRoute();
@@ -133,12 +134,9 @@ export function ConnectingSplash(props: {
         <div class="connect-splash__main">
           <LoadingSkeleton composer={route === "chat"} renderContent={props.renderContent} />
           {props.status && !props.renderContent ? (
-            <span
-              class="connect-splash__status"
-              aria-hidden="true"
-              onMouseDown={(event) => event.stopPropagation()}
-            >
-              {props.status}
+            <span class="connect-splash__status" onMouseDown={(event) => event.stopPropagation()}>
+              <span aria-hidden="true">{props.status}</span>
+              {props.action}
             </span>
           ) : null}
         </div>

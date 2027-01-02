@@ -1,7 +1,7 @@
-import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { readResponseTextWithLimit } from "../lib/response-body.ts";
+import { canRequestBrowserBootstrap } from "./gateway-store.credentials.ts";
 import type { ApplicationGateway, ApplicationGatewaySnapshot } from "./gateway.ts";
 
 const BROWSER_BOOTSTRAP_PATH = "/.well-known/openclaw/browser-bootstrap";
@@ -10,29 +10,19 @@ const BROWSER_BOOTSTRAP_TIMEOUT_MS = 45_000;
 export function startBrowserBootstrapRecovery(
   gateway: ApplicationGateway,
   basePath: string,
+  onSettled: (connecting: boolean) => void,
+  abort = new AbortController(),
 ): () => void {
-  const location = globalThis.location;
   const revision = gateway.connectionRevision;
-  const connection = gateway.connection;
-  if (
-    location?.protocol !== "https:" ||
-    gatewayCredentialScope(connection.gatewayUrl) !==
-      gatewayCredentialScope(`wss://${location.host}${basePath}`) ||
-    connection.token ||
-    connection.password ||
-    connection.bootstrapToken
-  ) {
-    return () => {};
-  }
-  const gatewayUrl = new URL(connection.gatewayUrl);
-  if (gatewayUrl.username || gatewayUrl.password || gatewayUrl.hash) {
+  if (!canRequestBrowserBootstrap(gateway.connection, basePath)) {
+    onSettled(false);
     return () => {};
   }
 
-  const abort = new AbortController();
   let attempted = false;
   let initialClient = gateway.snapshot.client;
   const recover = async () => {
+    let connecting = false;
     const timeout = globalThis.setTimeout(() => abort.abort(), BROWSER_BOOTSTRAP_TIMEOUT_MS);
     try {
       const response = await fetch(`${basePath}${BROWSER_BOOTSTRAP_PATH}`, {
@@ -72,10 +62,12 @@ export function startBrowserBootstrapRecovery(
           bootstrapToken: bootstrap.bootstrapToken,
           bootstrapProfile: bootstrap.bootstrapProfile,
         });
+        connecting = true;
       }
     } catch {
     } finally {
       globalThis.clearTimeout(timeout);
+      onSettled(connecting);
     }
   };
   const onSnapshot = (snapshot: ApplicationGatewaySnapshot) => {

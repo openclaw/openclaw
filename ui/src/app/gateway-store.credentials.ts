@@ -25,6 +25,25 @@ type GatewayCredentials = Pick<
 > &
   Pick<GatewayBrowserClientOptions, "offlineRecoveryAuth">;
 
+export function canRequestBrowserBootstrap(
+  connection: ApplicationGatewayConnection,
+  basePath: string,
+) {
+  const location = globalThis.location;
+  if (
+    location?.protocol !== "https:" ||
+    gatewayCredentialScope(connection.gatewayUrl) !==
+      gatewayCredentialScope(`wss://${location.host}${basePath}`) ||
+    connection.token ||
+    connection.password ||
+    connection.bootstrapToken
+  ) {
+    return false;
+  }
+  const gatewayUrl = new URL(connection.gatewayUrl);
+  return !gatewayUrl.username && !gatewayUrl.password && !gatewayUrl.hash;
+}
+
 export function readCredentialBootRecord(
   connection: Pick<
     ApplicationGatewayConnection,

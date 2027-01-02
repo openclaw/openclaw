@@ -1,6 +1,7 @@
 import "./boot-capabilities.ts";
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import type { RouteLocation, RouterHistory } from "@openclaw/uirouter";
+import { createSignal } from "solid-js";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { isSettingsTakeover } from "../app-navigation.ts";
@@ -68,6 +69,7 @@ import { createScopeUpgradeCapability } from "./device-scope-upgrade.ts";
 import type { EarlyApplicationGateway } from "./early-gateway.ts";
 import { startGatewayPageActivation } from "./gateway-page-activation.ts";
 import { startGatewayPresenceActivity } from "./gateway-presence-activity.ts";
+import { canRequestBrowserBootstrap } from "./gateway-store.credentials.ts";
 import { createApplicationGateway } from "./gateway-store.ts";
 import { createGuestWelcome } from "./guest-welcome-handle.ts";
 import { startControlUiInteractionTiming } from "./interaction-timing.ts";
@@ -441,6 +443,11 @@ export function bootstrapApplication(
   let browserBootstrapAttempted = Boolean(
     hasPendingGateway || startup.nativeClient || startup.pendingBootstrapToken,
   );
+  const [browserSignIn, setBrowserSignIn] = createSignal<{
+    client: GatewayBrowserClient;
+    phase: "stopped" | "connecting";
+    cancel?: () => void;
+  } | null>(null);
   const initialConnectionRevision = gateway.connectionRevision;
   let firstConfigConnection = true;
   const stopPostConnect = gateway.subscribe((snapshot) => {
@@ -454,16 +461,36 @@ export function bootstrapApplication(
         snapshot.lastErrorCode === ConnectErrorDetailCodes.AUTH_PASSWORD_MISSING)
     ) {
       browserBootstrapAttempted = true;
-      startupLifecycle.trackDisposer(
-        import("./browser-bootstrap.runtime.ts").then(({ startBrowserBootstrapRecovery }) =>
-          gateway.snapshot.client === snapshot.client &&
-          gateway.connectionRevision === initialConnectionRevision &&
-          !startupLifecycle.signal.aborted
-            ? startBrowserBootstrapRecovery(gateway, basePath)
-            : () => {},
-        ),
-        () => {},
-      );
+      if (
+        snapshot.client &&
+        gateway.connectionRevision === initialConnectionRevision &&
+        canRequestBrowserBootstrap(gateway.connection, basePath)
+      ) {
+        const abort = new AbortController();
+        setBrowserSignIn({
+          client: snapshot.client,
+          phase: "stopped",
+          cancel: () => {
+            abort.abort();
+            setBrowserSignIn(null);
+          },
+        });
+        const finish = (connecting: boolean) => {
+          const client = gateway.snapshot.client;
+          setBrowserSignIn(connecting && client ? { client, phase: "connecting" } : null);
+        };
+        startupLifecycle.trackDisposer(
+          import("./browser-bootstrap.runtime.ts").then(({ startBrowserBootstrapRecovery }) =>
+            gateway.snapshot.client === snapshot.client &&
+            gateway.connectionRevision === initialConnectionRevision &&
+            !startupLifecycle.signal.aborted &&
+            !abort.signal.aborted
+              ? startBrowserBootstrapRecovery(gateway, basePath, finish, abort)
+              : () => {},
+          ),
+          () => finish(false),
+        );
+      }
     }
     if (snapshot.phase !== "connected" || !snapshot.client) {
       lastPostConnectClient = null;
@@ -472,6 +499,7 @@ export function bootstrapApplication(
     }
     const client = snapshot.client;
     if (lastPostConnectClient !== client) {
+      setBrowserSignIn(null);
       lastPostConnectClient = client;
       const ifNeeded = firstConfigConnection;
       firstConfigConnection = false;
@@ -636,6 +664,17 @@ export function bootstrapApplication(
     navigateAppLink: (url) => navigateApplicationLink(context, url),
     get readOnlyConfig() {
       return isDocumentGateway() ? config.current.readOnlyConfig : undefined;
+    },
+    get browserSignInPending() {
+      const pending = browserSignIn();
+      return (
+        pending !== null &&
+        pending.client === gateway.snapshot.client &&
+        pending.phase === gateway.snapshot.phase
+      );
+    },
+    get cancelBrowserSignIn() {
+      return browserSignIn()?.cancel;
     },
     get warmBoot() {
       return warmBoot && gateway.connectionRevision === warmBootConnectionRevision;
