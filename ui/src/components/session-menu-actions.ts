@@ -28,6 +28,7 @@ export type SessionMenuData = {
   label: string;
   placementAction?: "dispatch" | "move" | "retry";
   target?: { key: string; agentId?: string };
+  row?: GatewaySessionRow;
   sessionId: string | null;
   isChild?: boolean;
   pinnable?: boolean;
@@ -141,8 +142,10 @@ export class SessionMenuActions {
   }
 
   private sourceRow(): GatewaySessionRow | undefined {
-    const key = this.readState().session.target?.key;
-    return this.context?.sessions.state.result?.sessions.find((row) => row.key === key);
+    const { row, target } = this.readState().session;
+    return (
+      row ?? this.context?.sessions.state.result?.sessions.find(({ key }) => key === target?.key)
+    );
   }
 
   get handedOver(): boolean {

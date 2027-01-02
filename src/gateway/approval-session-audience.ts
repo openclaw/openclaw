@@ -72,11 +72,8 @@ async function resolveApprovalSessionAudience(
     )
       .map((parent) => canonicalize(parent, sessionKey))
       .filter((candidate): candidate is string => Boolean(candidate));
-    if (registryParents.length > 0) {
-      for (const parentSessionKey of registryParents) {
-        enqueue(parentSessionKey);
-      }
-      continue;
+    for (const parentSessionKey of registryParents) {
+      enqueue(parentSessionKey);
     }
     const parsed = parseAgentSessionKey(sessionKey);
     const target =
@@ -98,6 +95,9 @@ async function resolveApprovalSessionAudience(
         });
     if (storedLineage?.$reportsToParent) {
       enqueue(canonicalize(storedLineage.$sidebarParentKey, sessionKey));
+    }
+    if (registryParents.length > 0) {
+      continue;
     }
     const parentSessionKey = storedLineage?.parentSessionKey?.trim()
       ? storedLineage.parentSessionKey

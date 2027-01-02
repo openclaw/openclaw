@@ -66,7 +66,7 @@ import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./typ
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
 
 function filterSidebarParent(
-  entry: { $sidebarParentKey?: string },
+  entry: { $sidebarParentKey?: string; $reportsToParent?: true },
   agentId: string,
   { context, client }: Pick<GatewayRequestHandlerOptions, "context" | "client">,
 ) {
@@ -81,6 +81,7 @@ function filterSidebarParent(
       prepareSessionRowSharing(projection.getPolicyConfig(), client).canReadTarget(parent.target);
     if (!readable) {
       delete entry.$sidebarParentKey;
+      delete entry.$reportsToParent;
     }
   }
 }

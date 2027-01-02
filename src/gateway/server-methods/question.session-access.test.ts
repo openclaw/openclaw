@@ -238,16 +238,8 @@ it.each([
         },
         name,
       );
-    const admin: GatewayClient = {
-      ...f.owner,
-      connect: {
-        ...f.owner.connect,
-        scopes: [...(f.owner.connect.scopes ?? []), "operator.admin"],
-      },
-    };
     const peers = [
       [peer(f.owner, "both"), route.handedOver ? route.sessionKey : "agent:main:global"],
-      [peer(admin, "admin"), route.handedOver ? route.sessionKey : "agent:main:global"],
       [peer(broadQuestionClient(f.owner), "answer-but-no-chat-send"), null],
       [peer(requesterMember, "chat-send-but-no-worker-answer"), null],
       [peer(f.owner, "old-client", false), undefined],

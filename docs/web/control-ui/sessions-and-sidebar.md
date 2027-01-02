@@ -193,8 +193,9 @@ does not change.
 
 To let another chat of the same agent supervise a chat, open its menu and choose **Hand over
 to another chat…**. Its questions and approvals then also appear in the supervisor chat, and
-work the supervisor sends with `sessions_send` reports back there. Work you start in the
-handed-over chat yourself sends no result to the supervisor. Handing over removes the chat from its
+work the supervisor sends with `sessions_send` reports back there, unless it joins a reply the
+chat is already writing. Work you start in the handed-over chat yourself sends no result to
+the supervisor. Handing over removes the chat from its
 group. Choose **Take back** to make it independent again.
 
 Subagent runs are not rows: open **Subagents** on the parent, or use

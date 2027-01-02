@@ -26,17 +26,22 @@ const row = (name: string, fields: Partial<GatewaySessionRow> = {}): GatewaySess
 });
 const HAND_OVER = "Hand over to another chat…";
 
-async function menuFor(source: GatewaySessionRow, others: GatewaySessionRow[]) {
+async function menuFor(
+  source: GatewaySessionRow,
+  others: GatewaySessionRow[],
+  listed = [source, ...others],
+) {
   const gateway = createGatewayHarness(createTestGatewayClient(vi.fn()));
   gateway.publish({ hello: gatewayHelloForMethods(["sessions.patch"]) });
   const sessions = createSessionsHarness("main", []);
   const list = sessions.sessions.state.result!;
-  sessions.publish({ result: { ...list, sessions: [source, ...others] } });
+  sessions.publish({ result: { ...list, sessions: listed } });
   const onAction = vi.fn();
   const menu = await mountMenu({
     context: createContext(gateway.gateway, sessions.sessions),
     session: {
       target: { key: source.key, agentId: "main" },
+      row: source,
     },
     onAction,
   });
@@ -55,6 +60,12 @@ describe("handing a chat over from its menu", () => {
     expect(menuItemLabels(await openSubmenu(menu, HAND_OVER))).toEqual(["supervisor"]);
     await selectMenuValue(menu, `hand-over:${encodeURIComponent(key("supervisor"))}`);
     expect(onAction).toHaveBeenCalledWith({ kind: "hand-over", parentKey: key("supervisor") });
+  });
+
+  it("works for a chat outside the loaded list", async () => {
+    const supervisor = row("supervisor");
+    const { menu } = await menuFor(row("older"), [], [supervisor]);
+    expect(menuItemLabels(await openSubmenu(menu, HAND_OVER))).toEqual(["supervisor"]);
   });
 
   it("says so when no chat can take it", async () => {

@@ -271,6 +271,17 @@ export function handleQuestionPromptEvent(
     state.onChange();
     return true;
   }
+  if (event.event === "sessions.changed") {
+    const change = isRecord(event.payload) ? event.payload : {};
+    const asked = [...state.prompts.values()].some(
+      (prompt) => prompt.status === "pending" && prompt.sessionKey === change.sessionKey,
+    );
+    if (state.client && asked && change.reason === "patch") {
+      invalidateQuestionList(state.client);
+      refreshPendingQuestionsWithRetry(state, state.client);
+    }
+    return false;
+  }
   if (event.event !== "question.resolved") {
     return false;
   }

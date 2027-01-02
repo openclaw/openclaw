@@ -145,6 +145,17 @@ it("canonicalizes and bounds the breadth-first audience using current lineage", 
     ],
     ["child", { child: registered("child", "former-supervisor") }, ["child"]],
     [
+      "child",
+      {
+        child: registered("creator", "creator", {
+          $sidebarParentKey: "supervisor",
+          $reportsToParent: true,
+          parentSessionKey: "stale-parent",
+        }),
+      },
+      ["child", "creator", "supervisor"],
+    ],
+    [
       "agent:work:child",
       { child: registered("main", "agent:ops:main") },
       ["child", "main", "agent:ops:main"],
