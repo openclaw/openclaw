@@ -34,6 +34,7 @@ import {
   requireCronAgentId,
   printCronJson,
   printCronList,
+  readCronStatus,
   warnIfCronSchedulerDisabled,
 } from "./shared.js";
 import { normalizeCronSessionTargetOption, parseCronThreadIdOption } from "./thread-id-shared.js";
@@ -45,7 +46,7 @@ export function registerCronStatusCommand(cron: Command) {
       .description("Show automations scheduler status")
       .action(async (opts) => {
         try {
-          const res = await callGatewayFromCli("cron.status", opts, {});
+          const res = await readCronStatus(opts);
           printCronJson(res);
         } catch (err) {
           handleCronCliError(err);

@@ -1,4 +1,8 @@
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   errorShape,
   validateCronGetParams,
@@ -132,11 +136,15 @@ export const cronHandlers: GatewayRequestHandlers = {
   "cron.list": cronListHandler,
   "cron.listSuspended": cronListSuspendedHandler,
   "cron.reauthorize": cronReauthorizeHandler,
-  "cron.status": async ({ params, respond, context }) => {
+  "cron.status": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateCronStatusParams, "cron.status", respond)) {
       return;
     }
-    respond(true, await context.cron.status(), undefined);
+    const { disabledBy, ...status } = await context.cron.status();
+    const includeDisabledBy =
+      disabledBy !== undefined &&
+      hasGatewayClientCap(client?.connect?.caps, GATEWAY_CLIENT_CAPS.CRON_DISABLED_BY);
+    respond(true, includeDisabledBy ? { ...status, disabledBy } : status, undefined);
   },
   "cron.get": scopedCronJobHandler(
     "cron.get",

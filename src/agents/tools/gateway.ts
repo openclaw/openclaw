@@ -546,6 +546,7 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     ...(method === "chat.history"
       ? { caps: [GATEWAY_CLIENT_CAPS.CHAT_HISTORY_QUEUE_OBSERVATION] }
       : {}),
+    ...(method === "cron.status" ? { caps: [GATEWAY_CLIENT_CAPS.CRON_DISABLED_BY] } : {}),
     ...(method === "computer.status" ? { caps: [GATEWAY_SERVER_CAPS.COMPUTER_RUN_STEPS] } : {}),
     requiredCapabilities:
       (nodeInvoke?.command === "system.run" || nodeInvoke?.command === "system.run.prepare") &&

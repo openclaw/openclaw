@@ -9,6 +9,7 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { readCronJobNotFoundError } from "../../../packages/gateway-protocol/src/gateway-error-details.js";
 import { truncateToVisibleWidth, visibleWidth } from "../../../packages/terminal-core/src/ansi.js";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
@@ -358,21 +359,34 @@ export function requireCronJobId(id: unknown, accepted = "Pass it positionally."
   return jobId;
 }
 
+export async function readCronStatus(opts: GatewayRpcOpts): Promise<unknown> {
+  return await callGatewayFromCli(
+    "cron.status",
+    opts,
+    {},
+    {
+      caps: [GATEWAY_CLIENT_CAPS.CRON_DISABLED_BY],
+    },
+  );
+}
+
 function formatCronEnableHint(disabledBy: readonly string[] = []): string {
   const byConfig = disabledBy.includes("cron.enabled");
   const byEnv = disabledBy.includes("OPENCLAW_SKIP_CRON");
+  const removeEnv =
+    "remove `OPENCLAW_SKIP_CRON=1` where the Gateway gets it (its launch environment, a `.env` file, or `env.vars` in the Gateway config)";
   if (byConfig && !byEnv) {
     return "To enable automatic runs, set `cron.enabled: true` (or remove `cron.enabled: false`) in the Gateway config. If automatic config reload is off, restart the Gateway.";
   }
   if (byEnv && !byConfig) {
-    return "To enable automatic runs, remove `OPENCLAW_SKIP_CRON=1` from the Gateway's launch environment and restart the Gateway.";
+    return `To enable automatic runs, ${removeEnv} and restart the Gateway.`;
   }
-  return "To enable automatic runs, set `cron.enabled: true` (or remove `cron.enabled: false`), remove `OPENCLAW_SKIP_CRON=1` from the Gateway's launch environment, and restart the Gateway.";
+  return `To enable automatic runs, set \`cron.enabled: true\` (or remove \`cron.enabled: false\`), ${removeEnv}, and restart the Gateway.`;
 }
 
 export async function warnIfCronSchedulerDisabled(opts: GatewayRpcOpts): Promise<boolean> {
   try {
-    const res = (await callGatewayFromCli("cron.status", opts, {})) as {
+    const res = (await readCronStatus(opts)) as {
       enabled?: boolean;
       disabledBy?: readonly string[];
       storePath?: string;

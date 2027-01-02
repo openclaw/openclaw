@@ -556,6 +556,19 @@ it.each([true, false])("shows upcoming runs only when scheduling, enabled=%s", a
   }
 });
 
+it("asks the Gateway what turned scheduling off", async () => {
+  const status = { enabled: false, disabledBy: ["cron.enabled"] };
+  rpc.mockResolvedValueOnce(status);
+  await runCron(["status"]);
+  expect(rpc).toHaveBeenCalledWith(
+    "cron.status",
+    expect.anything(),
+    {},
+    { caps: ["cron-disabled-by"] },
+  );
+  expect(runtime.writeJson).toHaveBeenCalledWith(status);
+});
+
 it.each([
   {
     disabledBy: ["cron.enabled"],
@@ -564,7 +577,7 @@ it.each([
   },
   {
     disabledBy: ["OPENCLAW_SKIP_CRON"],
-    names: ["remove `OPENCLAW_SKIP_CRON=1`"],
+    names: ["remove `OPENCLAW_SKIP_CRON=1`", "`.env` file", "`env.vars`"],
     omits: ["cron.enabled"],
   },
   {
@@ -573,11 +586,13 @@ it.each([
     omits: [],
   },
 ])("names only what turned scheduling off: $disabledBy", async ({ disabledBy, names, omits }) => {
+  const caps = ["cron-disabled-by"];
   rpc.mockImplementation(async (method: string) =>
     method === "cron.status" ? { enabled: false, disabledBy } : { ok: true },
   );
   await runCron(["enable", "job-1"]);
   expectIncludes(output("error"), "scheduler is disabled", "restart the Gateway", ...names);
+  expect(rpc).toHaveBeenCalledWith("cron.status", expect.anything(), {}, { caps });
   for (const omitted of omits) {
     expect(output("error")).not.toContain(omitted);
   }

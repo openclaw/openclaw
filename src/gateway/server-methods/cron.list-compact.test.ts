@@ -1,11 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import type { CronListParams } from "../../../packages/gateway-protocol/src/index.js";
+import type { CronStatusSummary } from "../../cron/service/state.js";
 import { CronStoreSelectionRequiredError } from "../../cron/store/selection-error.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withLocalGatewayRequestScope } from "../local-request-context.js";
+import { dispatchGatewayMethodInProcess } from "../server-plugin-in-process-dispatch.js";
 import { cronHandlers } from "./cron.js";
-import { createCronJob } from "./cron.validation.test-support.js";
+import { createCronCallerClient, createCronJob } from "./cron.validation.test-support.js";
 import { withPreparedGatewayRead } from "./prepared-read.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
@@ -173,5 +175,49 @@ it("lists compact attention facts without automation definitions", async () => {
     expect(Buffer.byteLength(JSON.stringify(compact))).toBeLessThan(
       Buffer.byteLength(JSON.stringify(full.mock.calls[0]?.[1])) / 5,
     );
+  });
+});
+
+it("sends the scheduler-off reason only to callers that support it", async () => {
+  await withLocalGatewayRequestScope({ deps: {}, getRuntimeConfig: () => ({}) }, async () => {
+    const context = expectDefined(
+      getPluginRuntimeGatewayRequestScope()?.context,
+      "local Gateway context",
+    );
+    const status: CronStatusSummary = {
+      enabled: false,
+      triggersEnabled: true,
+      storePath: "/state/openclaw.sqlite",
+      storage: "sqlite",
+      sqlitePath: "/state/openclaw.sqlite",
+      jobs: 1,
+      reauthorizationRequired: 0,
+      nextWakeAtMs: null,
+    };
+    const disabledBy = ["OPENCLAW_SKIP_CRON"] as const;
+    vi.spyOn(context.cron, "status").mockResolvedValue({ ...status, disabledBy });
+    const read = async (caps?: string[]) => {
+      const respond = vi.fn();
+      const client = createCronCallerClient("main");
+      client.connect.caps = caps;
+      await expectDefined(
+        cronHandlers["cron.status"],
+        "status handler",
+      )({
+        req: { type: "req", id: "status", method: "cron.status" },
+        params: {},
+        context,
+        client,
+        respond,
+        isWebchatConnect: () => false,
+      });
+      return respond.mock.calls[0]?.[1];
+    };
+    expect(await read()).toEqual(status);
+    expect(await read(["personal-session-pins"])).toEqual(status);
+    expect(await read(["cron-disabled-by"])).toEqual({ ...status, disabledBy });
+    expect(
+      await dispatchGatewayMethodInProcess("cron.status", {}, { forceSyntheticClient: true }),
+    ).toEqual({ ...status, disabledBy });
   });
 });

@@ -143,6 +143,7 @@ describe("gateway tool defaults", () => {
   it.each([
     ["computer.status", { probe: false }, "computer-run-steps"],
     ["chat.history", { sessionKey: "agent:main:main" }, "chat-history-queue-observation"],
+    ["cron.status", {}, "cron-disabled-by"],
   ] as const)("advertises the capability for %s", async (method, params, cap) => {
     await callGatewayTool(method, {}, params);
     expect(capturedGatewayCall().caps).toContain(cap);
