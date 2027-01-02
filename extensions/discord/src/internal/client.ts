@@ -314,9 +314,11 @@ export class Client {
   }
 
   async fetchThreadMember(threadId: string, userId: string) {
-    return await this.fetchCachedEntity(`thread-member:${threadId}:${userId}`, () =>
-      getThreadMember(this.rest, threadId, userId),
-    );
+    const key = `thread-member:${threadId}:${userId}`;
+    const { member } = await this.fetchCachedEntity(key, async () => ({
+      member: getThreadMember(this.rest, threadId, userId),
+    }));
+    return await member;
   }
 
   async fetchGuildEmojis<T>(guildId: string, fetcher: () => Promise<T>): Promise<T> {

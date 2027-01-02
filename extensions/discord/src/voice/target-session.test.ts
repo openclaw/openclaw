@@ -210,12 +210,21 @@ defineDiscordVoiceTests((h) => {
     expect(await voice.chat(ALICE)).toBe(own);
   });
 
+  function startClock() {
+    h.vi.useFakeTimers({ toFake: ["performance"] });
+    onTestFinished(() => {
+      h.vi.useRealTimers();
+    });
+  }
+
   it("uses the voice channel's chat while the target's name is unknown", async () => {
+    startClock();
     const voice = await join({ channels: { projects: listed } });
     voice.entry.agentSessionContext.groupChannel = undefined;
     voice.unavailable.add(TARGET);
     expect(await voice.chat(ALICE)).toBe(own);
     voice.unavailable.clear();
+    h.vi.advanceTimersByTime(10_000);
     expect(await voice.chat(ALICE)).toBe(shared);
   });
 
@@ -337,12 +346,24 @@ defineDiscordVoiceTests((h) => {
     expect(await voice.chat(ALICE)).toBe(shared);
   });
 
+  it("asks once for a speaker whose access can't be checked and tries again later", async () => {
+    startClock();
+    const voice = await join({});
+    voice.entry.guildName = "Guild";
+    voice.client.fetchGuild.mockClear();
+    voice.client.fetchGuild.mockRejectedValueOnce(new Error("Discord is unavailable"));
+    for (let check = 0; check < 3; check += 1) {
+      expect(await voice.chat(ALICE)).toBe(own);
+    }
+    expect(voice.client.fetchGuild).toHaveBeenCalledOnce();
+    expect(await voice.chat(BOB)).toBe(shared);
+    h.vi.advanceTimersByTime(10_000);
+    expect(await voice.chat(ALICE)).toBe(shared);
+  });
+
   it("answers in the voice channel's chat while access can't be checked", async () => {
     const voice = await join({});
     voice.entry.guildName = "Guild";
-    voice.client.fetchGuild.mockRejectedValueOnce(new Error("Discord is unavailable"));
-    expect(await voice.chat(ALICE)).toBe(own);
-    expect(await voice.chat(ALICE)).toBe(shared);
     const asked = createDeferred<void>();
     voice.client.fetchGuild.mockImplementation(() => {
       asked.resolve();

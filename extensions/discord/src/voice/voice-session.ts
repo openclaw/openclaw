@@ -269,7 +269,7 @@ export class DiscordVoiceSessions {
         peer: { kind: "channel", id: sessionChannelId },
       });
       route = voiceRoute;
-      const ownSession = { route, agentSessionContext };
+      const ownSession = { route, agentSessionContext, retryAt: new Map<string, number>() };
       const agentSession = routeParams.voiceConfig?.agentSession;
       if (agentSession?.mode === "target") {
         const target = agentSession.target?.trim();

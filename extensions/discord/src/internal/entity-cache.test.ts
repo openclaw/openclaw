@@ -97,3 +97,14 @@ it.each([
   await client.fetchGuild("g2");
   expect(get).toHaveBeenCalledTimes(3);
 });
+
+it("keeps a missing thread member for the cache TTL", async () => {
+  get.mockRejectedValue(new Error("Unknown Member"));
+  for (let check = 0; check < 3; check += 1) {
+    await expect(client.fetchThreadMember("t1", "u1")).rejects.toThrow("Unknown Member");
+  }
+  expect(get).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(30_000);
+  get.mockResolvedValue({ user_id: "u1" });
+  await expect(client.fetchThreadMember("t1", "u1")).resolves.toEqual({ user_id: "u1" });
+});

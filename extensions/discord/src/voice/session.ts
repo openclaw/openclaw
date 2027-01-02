@@ -98,7 +98,7 @@ export type VoiceGuildLifecycle =
   | { status: "stopped"; generation: number; reason: string };
 
 export type VoiceSessionEntry = {
-  voiceSession?: VoiceRealtimeSpeakerContext["session"];
+  voiceSession?: VoiceRealtimeSpeakerContext["session"] & { retryAt: Map<string, number> };
   targetUserId?: string;
   generation: number;
   captureOnly: boolean;
