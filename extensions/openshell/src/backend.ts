@@ -786,7 +786,10 @@ class OpenShellSandboxBackendImpl {
       };
       if (cfg.workspaceAccess !== "rw" && this.params.execContext.config.mode === "remote") {
         handle.skillRuntimeTransport.publish = (params) =>
-          this.runRuntimeProbeOperation(() => this.publishRemoteSkill(params), params.signal);
+          this.runRuntimeProbeOperation(
+            () => this.publishRemoteSkillAfterSeed(params),
+            params.signal,
+          );
       }
     }
     this.handle = handle;
@@ -862,7 +865,7 @@ class OpenShellSandboxBackendImpl {
     };
   }
 
-  private async publishRemoteSkill({
+  private async publishRemoteSkillAfterSeed({
     destination,
     files,
     signal,
@@ -882,8 +885,6 @@ class OpenShellSandboxBackendImpl {
     ) {
       throw new Error("OpenShell skill destination escapes the workspace");
     }
-    // Remote mode seeds once, before qualification. Only add the selected tree
-    // after that seed. The rest of the workspace belongs to the guest.
     const run = async (lines: string[]) => {
       signal.throwIfAborted();
       const result = await this.runRemoteShellScriptInternal({

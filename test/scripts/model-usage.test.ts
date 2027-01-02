@@ -31,16 +31,14 @@ beforeAll(() => {
   generate();
   reader = path.join(build, "skills/model-usage/scripts/json-reader.mjs");
   expect(fs.readFileSync(reader, "utf8")).toContain("Copyright (c) Microsoft");
-  // Released jobs call this file directly on Python-only PATHs. Preparing
-  // the JavaScript reader must leave the saved entry point byte-for-byte intact.
-  const saved = path.join(path.dirname(reader), "model_usage.py");
+  const savedPythonEntry = path.join(path.dirname(reader), "model_usage.py");
   const original = fs.readFileSync("skills/model-usage/scripts/model_usage.py");
-  expect(fs.readFileSync(saved)).toEqual(original);
+  expect(fs.readFileSync(savedPythonEntry)).toEqual(original);
   generate("--check");
   fs.unlinkSync(reader);
   expect(() => generate("--check")).toThrow(/json-reader\.mjs is missing/u);
   generate();
-  expect(fs.readFileSync(saved)).toEqual(original);
+  expect(fs.readFileSync(savedPythonEntry)).toEqual(original);
 });
 
 function run(args: string[], input = "", cwd = createTempDir("openclaw-model-usage-")) {

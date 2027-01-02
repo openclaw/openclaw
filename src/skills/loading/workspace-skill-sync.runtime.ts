@@ -1444,10 +1444,8 @@ export async function syncWorkspaceSkills(params: {
       survivingPlans.push({ destinationPath, entry });
     }
     if (params.sandboxRuntime) {
-      const publish = params.sandboxRuntime.backend?.skillRuntimeTransport?.publish;
-      if (publish) {
-        // A remote workspace can outlive its host snapshot. Bind the selection
-        // only after the remote owner accepts those same verified bytes.
+      const publishSelection = params.sandboxRuntime.backend?.skillRuntimeTransport?.publish;
+      if (publishSelection) {
         for (const [identity, usage] of retainedUsage) {
           const folder = path.dirname(usage.readPath);
           const expected = selectedRuntime.get(identity)?.revision ?? usage.sourceRevision;
@@ -1458,7 +1456,11 @@ export async function syncWorkspaceSkills(params: {
               throw new Error("The selected sandbox skill changed before delivery.");
             }
             const { signal } = createSkillRuntimeBudget(params.sandboxRuntime.signal);
-            await publish({ destination: path.basename(folder), files: bundle.files, signal });
+            await publishSelection({
+              destination: path.basename(folder),
+              files: bundle.files,
+              signal,
+            });
             signal.throwIfAborted();
           } catch (error) {
             assertCurrent?.();

@@ -990,9 +990,14 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     }
     await writeFiles(guest, { "seed.txt": "guest edits", "skills/ordinary/file": "keep" });
     await writeFiles(workspaceDir, { "unrelated.txt": "not part of selection" });
-    const file = (path: string, contents: string, executable = false) => {
+    const file = (relativePath: string, contents: string, executable = false) => {
       const bytes = Buffer.from(contents);
-      return { path, bytes, sha256: createHash("sha256").update(bytes).digest("hex"), executable };
+      return {
+        path: relativePath,
+        bytes,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        executable,
+      };
     };
     const request = {
       destination: "demo-v1",
