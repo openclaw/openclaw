@@ -108,6 +108,8 @@ describe("chat composer steering queue", () => {
     const slashPreview = find(slashQueue.container, "text")!;
     expect(slashPreview.querySelectorAll(".chat-composer-skill")).toHaveLength(1);
     expect(slashPreview.textContent).toBe("PR Review fix $review-pr");
+    const colon = renderQueue({ queue: [waiting("d", 4, { text: "/skill:review-pr now" })] });
+    expect(find(colon.container, "text")?.textContent).toBe("/skill:PR Review now");
   });
 
   it("keeps inline mentions on the server-backed queue without editing controls", () => {

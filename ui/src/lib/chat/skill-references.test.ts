@@ -37,6 +37,8 @@ describe("readLeadingSkillCommand", () => {
   it.each([
     ["/review-pr fix the tests", "/review-pr", 0],
     ["/review-pr", "/review-pr", 0],
+    ["/review-pr: fix", "/review-pr", 0],
+    ["/review-pr:fix", "/review-pr", 0],
     ["  /review-pr\nmore", "/review-pr", 2],
     ["/REVIEW-PR now", "/REVIEW-PR", 0],
     ["/technical_documentation", "/technical_documentation", 0],
@@ -50,6 +52,8 @@ describe("readLeadingSkillCommand", () => {
   it.each([
     ["/skill review-pr x", "review-pr", "Review PR"],
     ["/skill review_pr", "review_pr", "Review PR"],
+    ["/skill:review-pr now", "review-pr", "Review PR"],
+    ["/skill : review-pr", "review-pr", "Review PR"],
     ["/SKILL\ttechnical-documentation please", "technical-documentation", "Technical Docs"],
     ["/skill\nreview-pr", "review-pr", "Review PR"],
     ["/skill\u00a0review-pr", "review-pr", "Review PR"],
@@ -78,7 +82,9 @@ describe("readLeadingSkillCommand", () => {
     "/usr/local/bin",
     "/tmp/x",
     "/review-pr/x",
-    "/review-pr: fix",
+    "/skill review-pr: fix",
+    "/skill\n:review-pr",
+    "/skill:review-pr/path",
     "/review-pr.",
     "and/or",
     "https://x/y",

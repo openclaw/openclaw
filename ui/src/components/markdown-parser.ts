@@ -5,7 +5,7 @@ import MarkdownIt, {
 } from "markdown-it";
 import markdownItCjkFriendly from "markdown-it-cjk-friendly";
 import { escapeHtml } from "../../../src/shared/html-escape.js";
-import { SKILL_REFERENCE_TOKEN } from "../lib/chat/skill-reference-token.ts";
+import { GENERIC_SKILL_COMMAND, SKILL_REFERENCE_TOKEN } from "../lib/chat/skill-reference-token.ts";
 import { fileKindForPath, shortestFileLabels } from "./file-kind.ts";
 import { isGitHubHost } from "./github-link-eligibility.ts";
 import {
@@ -63,29 +63,44 @@ type MarkdownFileLinkDecoration = {
 const PROGRESS_HTML_RE = /^(?:<progress(?:\s[^<>]*)?>\s*(?:<\/progress>)?|<\/progress>)$/iu;
 
 function replaceLeadingSkillCommand(state: StateCore, literal: string, label: string) {
-  const [open, inline] = state.tokens;
-  const children = inline?.children;
+  const [open, inline, , nextOpen, nextInline] = state.tokens;
+  let children = inline?.children;
   if (open?.type !== "paragraph_open" || inline?.type !== "inline" || !children) {
     return;
   }
-  const name = literal.slice(/^\/skill\s+/iu.exec(literal)?.[0].length ?? 0);
-  const multiline = /[\r\n]/u.test(literal);
-  const index = multiline ? 2 : 0;
-  if (
-    multiline &&
-    (children[0]?.type !== "text" ||
-      !/^\/skill\s*$/iu.test(children[0].content) ||
-      !["softbreak", "hardbreak"].includes(children[1]?.type ?? ""))
-  ) {
-    return;
+  const name = GENERIC_SKILL_COMMAND.exec(literal)?.[1] ?? literal;
+  const breaks = literal.match(/\r\n?|\n/gu)?.length ?? 0;
+  let index = 0;
+  if (breaks) {
+    const head = children[0];
+    if (
+      head?.type !== "text" ||
+      head.content.trimEnd() !== literal.slice(0, -name.length).trimEnd()
+    ) {
+      return;
+    }
+    if (breaks === 1 && ["softbreak", "hardbreak"].includes(children[1]?.type ?? "")) {
+      index = 2;
+    } else if (
+      children.length === 1 &&
+      nextOpen?.type === "paragraph_open" &&
+      nextInline?.type === "inline" &&
+      nextInline.children &&
+      inline.map &&
+      nextInline.map?.[0] === inline.map[0] + breaks
+    ) {
+      children = nextInline.children;
+    } else {
+      return;
+    }
   }
   const text = children[index];
-  const expected = multiline ? name : literal;
+  const expected = breaks ? name : literal;
   if (text?.type !== "text" || !text.content.startsWith(expected)) {
     return;
   }
   const rest = text.content.slice(expected.length);
-  if (rest && !/^\s/u.test(rest)) {
+  if (rest && !/^\s/u.test(rest) && !(name === literal && rest.startsWith(":"))) {
     return;
   }
   const chip = new state.Token("skill_reference", "", 0);

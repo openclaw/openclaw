@@ -2,6 +2,7 @@ import { findMarkdownLinkDestinations } from "../../../../packages/markdown-core
 import { mayHaveMarkdownWebLinks } from "../../components/markdown-link-boundary.ts";
 import { matchMarkdownHttpLinks } from "../../components/markdown-link-matcher.ts";
 
+export const GENERIC_SKILL_COMMAND = /^\/skill(?:[^\S\n]*:\s*|\s+)([^\s/]+)(?=\s|$)/iu;
 export const SKILL_REFERENCE_TOKEN = /\$([-a-zA-Z0-9_:]*)/gu;
 
 export function isEscapedReference(value: string, dollar: number): boolean {

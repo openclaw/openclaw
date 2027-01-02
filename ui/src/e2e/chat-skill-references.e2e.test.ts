@@ -147,10 +147,33 @@ suite.define(() => {
       prompt:
         "check /usr/local/bin and/or https://example.com/review-pr $100 $HOME `/review-pr` $status_report",
     },
-    { invocation: "/skill status-report", label: "Status Report", prompt: "summarize" },
+    {
+      invocation: "/skill status-report",
+      label: "Status Report",
+      prompt: "summarize",
+      expected: "/skill Status Report summarize",
+    },
+    {
+      invocation: "/review-pr:",
+      label: "Review PR",
+      prompt: "check this",
+      expected: "Review PR: check this",
+    },
+    {
+      invocation: "/skill:status-report",
+      label: "Status Report",
+      prompt: "summarize",
+      expected: "/skill:Status Report summarize",
+    },
+    {
+      invocation: "/skill\n\nstatus-report",
+      label: "Status Report",
+      prompt: "summarize",
+      expected: "/skill Status Report summarize",
+    },
   ])(
     "decorates $invocation in the composer and sent bubble without rewriting the request",
-    async ({ invocation, label, prompt }) => {
+    async ({ invocation, label, prompt, expected }) => {
       const artifactDir = process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR?.trim()
         ? createControlUiE2eArtifactDir("chat-slash-skill-references")
         : undefined;
@@ -217,8 +240,8 @@ suite.define(() => {
           .toEqual([label]);
         await screenshot("slash-skill-bubble.png", bubble);
         const text = await bubble.locator(".chat-text").textContent();
-        if (invocation === "/skill status-report") {
-          expect(text).toContain("/skill Status Report summarize");
+        if (expected) {
+          expect(text?.replace(/\s+/gu, " ")).toContain(expected);
           return;
         }
         expect(text).toContain("/usr/local/bin");

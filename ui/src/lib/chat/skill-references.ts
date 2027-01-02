@@ -6,7 +6,11 @@ import {
   SLASH_COMMANDS,
   type SlashCommandDef,
 } from "./commands.ts";
-import { SKILL_REFERENCE_TOKEN, isEscapedReference } from "./skill-reference-token.ts";
+import {
+  GENERIC_SKILL_COMMAND,
+  SKILL_REFERENCE_TOKEN,
+  isEscapedReference,
+} from "./skill-reference-token.ts";
 
 export { subscribeSlashCommands } from "./commands.ts";
 
@@ -24,14 +28,13 @@ export function readLeadingSkillCommand(
   value: string,
   commands: readonly SlashCommandDef[],
 ): ComposerSkillReference | undefined {
-  const head = /^\s*\/([^\s/]+)(?=\s|$)/u.exec(value);
+  const head = /^\s*\/([^\s/:]+)(?=[\s:]|$)/u.exec(value);
   if (!head) {
     return undefined;
   }
   const token = head[1]!.toLowerCase();
   const invocation = head[0].length - head[1]!.length - 1;
-  const argument =
-    token === "skill" ? /^\s+([^\s/]+)(?=\s|$)/u.exec(value.slice(head[0].length)) : null;
+  const argument = token === "skill" ? GENERIC_SKILL_COMMAND.exec(value.slice(invocation)) : null;
   const command =
     token === "skill"
       ? argument &&
@@ -43,7 +46,7 @@ export function readLeadingSkillCommand(
   if (!command) {
     return undefined;
   }
-  const end = head[0].length + (argument?.[0].length ?? 0);
+  const end = argument ? invocation + argument[0].length : head[0].length;
   const start = argument ? end - argument[1]!.length : invocation;
   return { start, end, invocation, name: command.name, label: getSkillDisplayName(command) };
 }
