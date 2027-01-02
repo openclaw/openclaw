@@ -75,7 +75,6 @@ const warmMcp = vi.hoisted(() => {
   return state;
 });
 
-// Keep real catalog construction and provider preparation; only supply the already-warm catalog.
 vi.mock("./agent-bundle-mcp-tools.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./agent-bundle-mcp-tools.js")>();
   return {
@@ -120,7 +119,6 @@ const curatedId = "chat-latest";
 const persistedId = "Persisted-Session-Model";
 
 function ownerCount() {
-  // Reuse the existing owner API without importing the harness that mocks preparation.
   const api = (globalThis as Record<PropertyKey, unknown>)[
     Symbol.for("openclaw.preparedModelRuntimeTestApi")
   ] as { getPreparedModelRuntimeOwnerCountForTest(): number };
@@ -845,7 +843,6 @@ it("isolates catalog-only and selected-runtime generations", async () => {
         api: "openai-completions",
       });
       expect(resolved.error).toBeUndefined();
-      // Loading B must not lend hooks to A: a generation miss remains authoritative.
       const catalogResolved = await resolveFixtureModel(fixture, catalogLease.snapshot);
       expect(catalogResolved.model).toBeUndefined();
       expect(catalogResolved.error).toContain(`Unknown model: ${provider}/${pinnedId}`);

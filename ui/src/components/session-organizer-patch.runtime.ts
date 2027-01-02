@@ -2,13 +2,17 @@ import { t } from "../i18n/index.ts";
 import { registerSessionOrganizationSharedEnglish } from "../i18n/locales/en-session-organization-shared.ts";
 import "../lib/sessions/session-mutation-operations.runtime.ts";
 import { isSessionDeferredPatch, type SessionPatchOptions } from "../lib/sessions/patch.ts";
+import { expectedSessionPlacement } from "../lib/sessions/placement-guards.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
 import type {
   SidebarSessionMutationResult,
   SidebarSessionMutationScope,
   SidebarSessionPatch,
 } from "./app-sidebar-session-types.ts";
-import { requireSessionMutationAccess } from "./session-organizer-batch-mutations.ts";
+import {
+  notifySessionAutomationChange,
+  requireSessionMutationAccess,
+} from "./session-organizer-batch-mutations.ts";
 import type { SessionActionHost, SessionActionRow } from "./session-organizer-batch-mutations.ts";
 import { withSessionWorkspaceRecovery } from "./session-workspace-recovery.runtime.ts";
 
@@ -17,20 +21,24 @@ registerSessionOrganizationSharedEnglish();
 export async function patchSession(
   host: SessionActionHost,
   session: SessionActionRow,
-  patch: SidebarSessionPatch,
+  requested: SidebarSessionPatch,
   scope: SidebarSessionMutationScope,
   refresh: {
     deferListRefresh?: boolean;
     sessionScope?: boolean;
+    previewSidebarRoot?: boolean;
     onConfirmed?: SessionPatchOptions["onConfirmed"];
     onDeferredSettled?: SessionPatchOptions["onDeferredSettled"];
-    /** Return true when the caller presents this attempt's rejection locally. */
     handleError?: (error: unknown) => boolean;
   } = {},
 ): Promise<SidebarSessionMutationResult> {
   if (!host.sessionData.isSessionMutationScopeCurrent(scope)) {
     return "stale";
   }
+  const patch =
+    requested.sidebarParentKey === undefined
+      ? requested
+      : { ...expectedSessionPlacement(session), ...requested };
   const agentId = resolveUiSessionRowAgentId(session, scope.selectedAgentId);
   const requestParams = {
     key: session.key,
@@ -61,8 +69,8 @@ export async function patchSession(
   }
   try {
     const snapshot = scope.gateway.snapshot;
-    const queuedArchive =
-      patch.archived === true &&
+    const queuedLifecycle =
+      typeof patch.archived === "boolean" &&
       (snapshot.phase !== "connected" ||
         snapshot.deferredIntentCount ||
         snapshot.deferredIntentDraining);
@@ -71,10 +79,22 @@ export async function patchSession(
         agentId,
         ...(session.sessionId ? { expectedSessionId: session.sessionId } : {}),
         ...(refresh.deferListRefresh ? { deferListRefresh: true } : {}),
-        ...(queuedArchive || refresh.onConfirmed
+        ...(refresh.previewSidebarRoot ? { previewSidebarRoot: true } : {}),
+        ...(queuedLifecycle || refresh.onConfirmed
           ? {
               onConfirmed: (result) => {
-                if (queuedArchive) {
+                if (
+                  queuedLifecycle &&
+                  typeof patch.archived === "boolean" &&
+                  host.sessionData.isSessionMutationScopeCurrent(scope)
+                ) {
+                  notifySessionAutomationChange(host, scope, session, patch.archived, result);
+                }
+                if (
+                  queuedLifecycle &&
+                  patch.archived &&
+                  host.sessionData.isSessionMutationScopeCurrent(scope)
+                ) {
                   host.pruneSidebarSessionEntry(session.key);
                 }
                 refresh.onConfirmed?.(result);
@@ -104,6 +124,9 @@ export async function patchSession(
     }
     if ("queued" in patched) {
       return "completed";
+    }
+    if (!queuedLifecycle && typeof patch.archived === "boolean") {
+      notifySessionAutomationChange(host, scope, session, patch.archived, patched);
     }
     if (patch.pinned === false || patch.archived === true) {
       host.pruneSidebarSessionEntry(session.key);

@@ -1,6 +1,9 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { MemorySearchManager } from "../../../packages/memory-host-sdk/src/host/search-manager.types.js";
-import { AgentSelectionRequiredError } from "../../agents/agent-scope-config.js";
+import {
+  AgentSelectionRequiredError,
+  resolveAgentOperationAgentId,
+} from "../../agents/agent-scope-config.js";
 import { listAgentIds, resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type {
@@ -79,8 +82,6 @@ function resolveSearchOptions(
 }
 
 function hasUsableAgentIdInput(value: string): boolean {
-  // A valid suffix exposes whether the input contributes any canonical id characters
-  // without allowing normalizeAgentId's empty-input fallback to select `main`.
   return normalizeAgentId(`${value}a`) !== "a";
 }
 
@@ -136,7 +137,6 @@ async function searchMemory(options: GatewayRequestHandlerOptions, assertCurrent
     return;
   }
   const requestedAgentId = hasAgentId ? normalizeAgentId(record.agentId as string) : null;
-  // Read-scoped input must not bootstrap state or index files for invented agent namespaces.
   if (requestedAgentId !== null && !listAgentIds(cfg).includes(requestedAgentId)) {
     respondError(respond, ErrorCodes.INVALID_REQUEST, "unknown agentId");
     return;
@@ -144,10 +144,13 @@ async function searchMemory(options: GatewayRequestHandlerOptions, assertCurrent
   let agentId = requestedAgentId;
   if (!agentId) {
     try {
-      agentId = resolveDefaultAgentId(cfg, {
+      const selectionContext = {
         surface: "memory search",
         hint: "Pass agentId to select a configured agent.",
-      });
+      };
+      agentId = assertCurrent
+        ? resolveAgentOperationAgentId(cfg, undefined, selectionContext)
+        : resolveDefaultAgentId(cfg, selectionContext);
     } catch (error) {
       if (!(error instanceof AgentSelectionRequiredError)) {
         throw error;
@@ -159,7 +162,6 @@ async function searchMemory(options: GatewayRequestHandlerOptions, assertCurrent
   if (refuseAgentOutsideRole(options.client, cfg, agentId, respond)) {
     return;
   }
-  // Only a native owner is asked for its backend; a legacy runtime keeps its manager calls.
   const backend = isActiveMemoryProviderNative({ cfg, agentId })
     ? resolveActiveMemoryBackendConfig({ cfg, agentId })
     : null;
@@ -173,7 +175,6 @@ async function searchMemory(options: GatewayRequestHandlerOptions, assertCurrent
   }
   let acquired: Awaited<ReturnType<typeof getActiveMemorySearchManagerCore>> | undefined;
   const readScope = assertCurrent ? captureChannelReadScope() : undefined;
-  // Register before acquisition so revoked reads still close the returned manager.
   readScope?.registerResource({
     key: "memory-search-manager",
     settle: async () => {
@@ -181,8 +182,6 @@ async function searchMemory(options: GatewayRequestHandlerOptions, assertCurrent
     },
   });
   try {
-    // Resident reads borrow the service-owned index; explicit CLI reads retain
-    // their transient manager and read-scope cleanup.
     acquired = await getActiveMemorySearchManagerCore({
       cfg,
       agentId,
@@ -262,7 +261,6 @@ async function searchMemory(options: GatewayRequestHandlerOptions, assertCurrent
   }
 }
 
-/** Operator-scoped search over the active agent memory index. */
 export const memorySearchHandlers: GatewayRequestHandlers = {
   "memory.get": async (options) => {
     const { memoryProviderHandlers } = await import("./memory-provider.js");

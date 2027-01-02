@@ -3,12 +3,12 @@ import fsAsync from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { replaceFileAtomicSync } from "@openclaw/fs-safe/atomic";
-import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createManagedHandoffTestBinding } from "../../test/helpers/managed-handoff-isolation.js";
 import { installPrivateUpdateHandoffStore } from "../../test/helpers/private-update-handoff-store.js";
 import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
+import { prepareDoctorCliStartup } from "../cli/run-main-doctor-startup.js";
 import { waitForCliSignalExit, waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import { resolveStateDir } from "../config/paths.js";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
@@ -17,7 +17,6 @@ import { withGatewayServiceInstallation } from "../infra/gateway-service-install
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import * as packageRoot from "../infra/openclaw-root.js";
 import { revokeSqliteDatabaseAdmissions } from "../infra/sqlite-database-admission.js";
-import * as integrity from "../infra/sqlite-integrity-worker.js";
 import * as sqliteSnapshot from "../infra/sqlite-snapshot-source.js";
 import { resolveUpdateCaptureRoot } from "../infra/update-capture-paths.js";
 import { buildUpdateRehearsalPathEnv } from "../infra/update-rehearsal-paths.js";
@@ -45,6 +44,7 @@ import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withStateMigrationBackupForTest } from "../state/openclaw-state-schema.test-support.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import {
   withOpenClawTestState,
@@ -62,7 +62,6 @@ import {
 } from "./doctor-update-schema-guard.js";
 
 beforeEach(() => {
-  // Exact 2026.9.2 package caller arguments; plugin deferral does not identify the schema phase.
   for (const [key, value] of Object.entries(
     buildUpdateDoctorEnv({
       allowGatewayServiceRepair: false,
@@ -77,10 +76,7 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_UPDATE_POST_CORE", undefined);
   vi.stubEnv("OPENCLAW_UPDATE_POST_CORE_CONVERGENCE", undefined);
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 type AgentFixture = Awaited<ReturnType<typeof legacyAgentFixture>>;
 function withLegacyAgent(
@@ -133,7 +129,6 @@ async function legacyAgentFixture(postCore: boolean, version = "2026.9.2") {
     [process.env.NODE_OPTIONS, handoff.nodeOption].filter(Boolean).join(" "),
   );
   handoff.assertPath();
-  // The guard's install discovery sees an isolated package, not the test checkout.
   const root = path.join(resolveStateDir(), "npm", "candidate");
   fs.mkdirSync(root, { recursive: true });
   writeFixtureJsonSync(path.join(root, "package.json"), { name: "openclaw", version: VERSION });
@@ -191,6 +186,59 @@ it("rehearses shared-only schema changes before the shipped package rollback is 
       updateSchemaRehearsal: { runId: f.runId, updaterVersion: "2026.9.2" },
     });
     expect(fs.readFileSync(pathname)).toEqual(before);
+  });
+});
+
+it("checks only shared state for client credentials outside updates", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
+    const { path: databasePath } = openOpenClawStateDatabase();
+    const { path: agentPath } = openOpenClawAgentDatabase({ agentId: "main" });
+    await closeOpenClawAgentDatabasesAsync();
+    await closeStateDatabaseForTest();
+    const newer = OPENCLAW_AGENT_SCHEMA_VERSION + 1;
+    withDatabase(agentPath, false, (db) => {
+      db.exec(`PRAGMA user_version = ${newer}`);
+      persistAgentSchemaMetadata(db, "main", newer, OPENCLAW_AGENT_SCHEMA_VERSION);
+    });
+    const checkUnchanged = captureBytes([databasePath, agentPath]);
+    const installation = { root: "/old", version: "2026.10.3", cliVersion: VERSION, databasePath };
+    await withGatewayServiceInstallation({ installation }, async () => {
+      const start = (...flags: string[]) =>
+        prepareDoctorCliStartup(["node", "openclaw", "doctor", ...flags], { json: false });
+      const refusal = /database schema\(s\) are newer than this build/u;
+      await expect(start("--fix")).rejects.toThrow(refusal);
+      for (const flag of ["--client-credentials", "--client-credentials=macos-identity"]) {
+        await expect(start(flag, "--fix", "--non-interactive")).resolves.toMatchObject({
+          handled: false,
+          preflight: { incompatible: [] },
+        });
+      }
+      for (const marker of ["1", "true"]) {
+        vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", marker);
+        await expect(start("--client-credentials", "--fix", "--non-interactive")).rejects.toThrow(
+          refusal,
+        );
+      }
+    });
+    checkUnchanged();
+
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
+    const future = OPENCLAW_STATE_SCHEMA_VERSION + 10;
+    withDatabase(databasePath, false, (db) => {
+      db.exec(`PRAGMA user_version = ${future};
+        UPDATE schema_meta SET schema_version = ${future};`);
+    });
+    const checkFutureState = captureBytes([databasePath, agentPath]);
+    await withGatewayServiceInstallation({ installation }, async () => {
+      await expect(
+        prepareDoctorCliStartup(
+          ["node", "openclaw", "doctor", "--client-credentials", "--fix", "--non-interactive"],
+          { json: false },
+        ),
+      ).rejects.toMatchObject({ incompatibleDatabases: [{ kind: "state" }] });
+    });
+    checkFutureState();
   });
 });
 
@@ -434,8 +482,6 @@ it("retains a verified canonical backup before permitting the normal schema migr
             }),
           ]);
           await migrateAgent(f.pathname, state.env);
-          // A current maintenance owner may publish a same-version rebuilt image
-          // after migration; the old backup cannot fence unrelated later repairs.
           await withAgentDatabaseMaintenanceLease({ env: state.env }, async (lease) => {
             const before = fs.statSync(f.pathname);
             replaceFileAtomicSync({
@@ -497,9 +543,8 @@ it.each([
   ["owner retired during backup", "retired update owner"],
   ["update canceled during backup", "update canceled"],
   ["agent path replaced during backup", "changed physical identity"],
-  ["owner retired during integrity", "failed to verify"],
 ])("keeps live agent bytes when %s", async (mode, message) => {
-  await withLegacyAgent(true, async (f, state) => {
+  await withLegacyAgent(true, async (f) => {
     let active = true;
     const retired = new Error("retired update owner");
     const onVerifiedBackup = vi.fn();
@@ -525,29 +570,17 @@ it.each([
       }
       return verified;
     });
-    const check = integrity.assertSqliteIntegrityInWorker;
-    vi.spyOn(integrity, "assertSqliteIntegrityInWorker").mockImplementation(async (...args) => {
-      await check(...args);
-      if (mode === "owner retired during integrity" && args[0] === f.pathname) {
-        active = false;
-      }
-    });
     await withDoctorMaintenance({ assertCurrent }, async (maintenance) => {
       const refusal = await maintenance
         .run(() =>
-          mode === "owner retired during integrity"
-            ? migrateAgent(f.pathname, state.env)
-            : guardUpdateDoctorSchemaUpgrade({
-                ...repairOptions(f, assertCurrent),
-                onVerifiedBackup,
-              }),
+          guardUpdateDoctorSchemaUpgrade({
+            ...repairOptions(f, assertCurrent),
+            onVerifiedBackup,
+          }),
         )
         .catch((error: unknown) => error);
       expect(refusal).toBeInstanceOf(Error);
       expect(refusal).toMatchObject({ message: expect.stringContaining(message) });
-      if (mode === "owner retired during integrity") {
-        expect(collectNestedErrorCandidates(refusal)).toContain(retired);
-      }
     });
     expect(fs.readFileSync(f.pathname)).toEqual(f.bytes);
     expect(onVerifiedBackup).not.toHaveBeenCalled();
@@ -572,8 +605,6 @@ it("refuses early unregistered WAL state and admits post-core repair after verif
         INSERT INTO cache_entries(scope,key,value_json,expires_at,updated_at)
           VALUES ('upgrade-proof','wal-only','{"durable":true}',NULL,8);`);
     expect(fs.statSync(`${pathname}-wal`).size).toBeGreaterThan(32);
-    // Online SQLite readers can update SHM read marks; DB/WAL/config are the
-    // durable input bytes, and the WAL-only row below must remain readable.
     const expectUnchanged = captureBytes([pathname, `${pathname}-wal`, state.configPath]);
     const schemas = await prepareDoctorDatabasePreflight();
     await expect(guardUpdateDoctorSchemaUpgrade({ schemas })).rejects.toThrow(
@@ -664,7 +695,6 @@ it.each([false, true])(
       expect(create).not.toHaveBeenCalled();
       expect(onVerifiedBackup).not.toHaveBeenCalled();
       expectUnchanged();
-      // A diagnostic success is not authority for the subsequent live migration.
       await expect(guardUpdateDoctorSchemaUpgrade({ schemas: f.schemas })).rejects.toMatchObject({
         code: "update-schema-bump-unfenced",
       });

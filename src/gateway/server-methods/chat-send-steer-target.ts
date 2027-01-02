@@ -6,7 +6,6 @@ import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { RespondFn } from "./response-types.js";
 
-/** A message to people never steers a run. Retain even an absent target across placement waits. */
 export function captureChatSendReplyTargets(
   request: NormalizedChatSendRequest,
   steer: ReplyMessageInjectionTarget | undefined,
@@ -16,13 +15,15 @@ export function captureChatSendReplyTargets(
     expectedActiveReplyOperation: entry?.input.mailbox.owner.active,
     target: request.activeSteer
       ? steer
-      : entry?.input.policy.mode === "steer" && !request.humanAddressed && !request.participating
+      : entry?.input.policy.mode === "steer" &&
+          !entry.input.mailbox.owner.active?.backendReadinessHeld &&
+          !request.humanAddressed &&
+          !request.participating
         ? captureCurrentReplyMessageInjectionTarget(entry.input.mailbox.owner.id)
         : undefined,
   };
 }
 
-/** Capture the exact backend synchronously, before admission can yield. */
 export function prepareActiveSteerInput(
   request: { activeSteer?: { runId: string } },
   session: Omit<Parameters<typeof captureSessionActiveSteerTarget>[0], "runId" | "sessionId"> & {

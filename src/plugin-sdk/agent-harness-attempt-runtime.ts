@@ -28,10 +28,19 @@ import { emitAgentEvent } from "../infra/agent-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { AssistantMessage, ToolResultMessage, Usage } from "../llm/types.js";
 
-// Official harness runtime-update failures share the host lifecycle error identity.
-export { AgentHarnessRuntimeUpdateRequiredError };
+export { resolveCompatibleCyberAccessProgram } from "../shared/model-access-program.js";
+export {
+  consumesCyberAccessPrograms,
+  resolveTurnCyberAccessProgram,
+} from "../agents/model-catalog-access-programs.js";
 
-/** Own cancellation admission without interpreting a backend's native stop receipt. */
+export { AgentHarnessRuntimeUpdateRequiredError };
+export { checkPluginRuntimeRefreshPending } from "../agents/plugin-runtime-refresh.js";
+export {
+  reportAgentHarnessUnconsumedUserInput,
+  runWithAgentHarnessUserInputContinuation,
+} from "../agents/harness/user-input-continuation.js";
+
 export function createAgentHarnessAttemptCancellation(params: {
   upstreamSignal?: AbortSignal;
   onAttemptAbort?: () => void;
@@ -53,8 +62,6 @@ export function createAgentHarnessAttemptCancellation(params: {
       }
       return;
     }
-    // A controller can call the native cancel hook before this signal's listener.
-    // Keep the upstream cause, especially a hard timeout, in either callback order.
     const abortReason = params.upstreamSignal?.aborted ? params.upstreamSignal.reason : reason;
     notifyAttemptAbort();
     params.state.explicitCancellationObserved = true;
@@ -101,13 +108,8 @@ type Deadline = {
   timeoutMs: number;
 };
 
-/** Tracks execution and local settlement against their original absolute deadlines. */
 export function createAgentHarnessAttemptDeadlineController(params: {
   startedAtMs: number;
-  /**
-   * Captured alongside startedAtMs, before asynchronous attempt preparation.
-   * Official runtime plugins released before 2026.10.6 omit it.
-   */
   startedAtMonotonicMs?: number;
   timeoutMs: number;
   settlementTimeoutMs: number;
@@ -117,8 +119,6 @@ export function createAgentHarnessAttemptDeadlineController(params: {
   ) => void;
   onTimeout: (timeout: AgentHarnessAttemptTimeout) => void;
 }) {
-  // Older version-bound plugins still pass only the epoch start; anchor it to the
-  // monotonic clock once so their admitted budget survives instead of becoming NaN.
   const providedMonotonicMs = params.startedAtMonotonicMs;
   const startedAtMonotonicMs =
     providedMonotonicMs !== undefined && Number.isFinite(providedMonotonicMs)
@@ -130,7 +130,6 @@ export function createAgentHarnessAttemptDeadlineController(params: {
   const armDeadline = (next: Deadline) => {
     clearTimeout(timer);
     deadline = next;
-    // Queue receipts remain epoch-based; only execution elapsed time is monotonic.
     const deadlineAtMs = next.startedAtMs + next.timeoutMs;
     params.onDeadlineChanged?.({ kind: "bounded", deadlineAtMs });
     const nowMs = next.kind === "execution" ? performance.now() : Date.now();
@@ -181,8 +180,6 @@ export function createAgentHarnessAttemptDeadlineController(params: {
       if (deadline.kind === "closed" || deadline.kind === "settlement") {
         return;
       }
-      // Native receipt or an explicit local terminal result ends execution, not
-      // projection. The first boundary owns the absolute settlement deadline.
       armDeadline({
         kind: "settlement",
         startedAtMs,
@@ -193,7 +190,6 @@ export function createAgentHarnessAttemptDeadlineController(params: {
   };
 }
 
-/** Observer failures cannot interrupt the authoritative native attempt. */
 export async function emitAgentHarnessAttemptEvent(
   attempt: Pick<EmbeddedRunAttemptParams, "runId" | "sessionKey" | "onAgentEvent">,
   event: AgentHarnessAttemptEvent,
@@ -220,7 +216,6 @@ export async function emitAgentHarnessAttemptEvent(
   }
 }
 
-/** Share event bookkeeping while the backend decides whether a native handoff suppresses it. */
 export function createAgentHarnessAttemptLifecycle(params: {
   attempt: Pick<
     EmbeddedRunAttemptParams,
@@ -253,7 +248,6 @@ export function createAgentHarnessAttemptLifecycle(params: {
       const { provider, modelId: model } = params.attempt;
       const policyDenial =
         data.error instanceof AgentHarnessModelRequestPolicyError ? data.error : undefined;
-      // Host-created errors own their codes; clients act on them (for example, a new session).
       const hostCode =
         policyDenial?.code ??
         (data.error instanceof AgentHarnessRuntimeUpdateRequiredError
@@ -311,7 +305,6 @@ type AgentHarnessAttemptExecutionPhase = Parameters<
   NonNullable<EmbeddedRunAttemptParams["onExecutionPhase"]>
 >[0];
 
-/** Preserve a supported effort, otherwise prefer the next higher effort. */
 export function selectSupportedReasoningEffort<TEffort extends string>(params: {
   requested: TEffort;
   supportedEfforts: readonly string[];
@@ -329,11 +322,6 @@ export function selectSupportedReasoningEffort<TEffort extends string>(params: {
   );
 }
 
-/**
- * Bound harness transcript reads with the embedded runner's guard, so harness history also moves
- * only at compaction. Past the guard, tool-result bodies are omitted before older turns drop.
- * @param _contextTokenBudget Deprecated and ignored: the bound no longer depends on the budget.
- */
 export function resolveAgentHarnessHistoryLimits(
   _contextTokenBudget?: number,
 ): SessionModelContextLimits {
@@ -343,13 +331,11 @@ export function resolveAgentHarnessHistoryLimits(
 export function shouldIncludeAgentHarnessRuntimeContext(
   params: Pick<AgentHarnessAttemptParamsV2, "bootstrapContextMode" | "bootstrapContextRunKind">,
 ): boolean {
-  // Lightweight cron runs can be exact commands; preserve their user input byte-for-byte.
   return !(
     params.bootstrapContextMode === "lightweight" && params.bootstrapContextRunKind === "cron"
   );
 }
 
-/** The backend selects the prompt workspace and supplies its admitted tool names. */
 export function resolveAgentWorkspaceMemoryRouting(params: {
   config: OpenClawConfig | undefined;
   agentId: string | undefined;
@@ -509,7 +495,6 @@ export class AgentHarnessProjectionSettlement<
             if (!isActive()) {
               return;
             }
-            // Presentation callbacks do not synchronously drain their own invocation.
             const completion = (async () => {
               try {
                 await callback(...args);
@@ -554,8 +539,8 @@ export class AgentHarnessProjectionSettlement<
   }
 }
 
-/** Production-private attempt lifecycle mechanics for official harness plugins. */
 export { buildCurrentInboundPrompt } from "../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+export { buildModelProfileReport } from "../agents/system-prompt-profile-report.js";
 
 export {
   NativeToolOutputAccumulator,
@@ -568,3 +553,9 @@ export {
 export { makeZeroUsageSnapshot } from "../agents/usage.js";
 export { resolveStoredSessionPermissionPolicy } from "../agents/tool-fs-policy.js";
 export { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+export { emitAgentEventWithAssistantSourceIfCurrent } from "../infra/agent-events.js";
+export { isAgentHarnessThinkLevelClampAllowed } from "../agents/harness/think-level-clamp-scope.js";
+export {
+  normalizeThinkLevel,
+  selectSupportedThinkingLevel,
+} from "../auto-reply/thinking.shared.js";

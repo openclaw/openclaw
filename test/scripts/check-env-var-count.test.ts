@@ -39,17 +39,29 @@ function createRepo(files: Record<string, string> = {}, initialCount?: number) {
   return { root, git, write, commit, setCount, check, collect };
 }
 
-it("blocks unrecorded CI names while recorded budget growth only warns", () => {
-  const { root, check, write } = createRepo({}, 0);
-  write("src/runtime.ts", "process.env.OPENCLAW_CANARY;\n");
+it("rejects count drift on main and release branches while reporting budget growth in CI", () => {
+  const { root, check, write, setCount } = createRepo({}, 1);
+  setCount(2, 1);
   vi.stubEnv("GITHUB_ACTIONS", "true");
   vi.stubEnv("GITHUB_STEP_SUMMARY", path.join(root, "summary.md"));
-  expect(() => check("--base", "HEAD")).toThrow(/count 1 exceeds budget 0/u);
-  write(budgetPath, "1\n");
-  expect(check("--base", "HEAD")).toBe(1);
-  expect(fs.readFileSync(path.join(root, "summary.md"), "utf8")).toContain("grew from 0 to 1");
+  vi.stubEnv("GITHUB_EVENT_NAME", "pull_request");
+  vi.stubEnv("GITHUB_BASE_REF", "main");
+  expect(() => check("--base", "HEAD")).toThrow(/count 2 exceeds budget 1/u);
+  expect(fs.readFileSync(path.join(root, "summary.md"), "utf8")).toContain(
+    "count 2 exceeds budget 1",
+  );
+  setCount(0, 1);
+  expect(() => check("--base", "HEAD")).toThrow(/count 0 is below budget 1/u);
+  write(budgetPath, "invalid\n");
+  expect(() => check("--base", "HEAD")).toThrow(/non-negative integer/u);
+  setCount(2, 1);
+  vi.stubEnv("GITHUB_BASE_REF", "release/2026.11.4");
+  expect(() => check("--base", "HEAD")).toThrow(/count 2 exceeds budget 1/u);
+  setCount(2);
+  expect(check("--base", "HEAD")).toBe(2);
+  expect(fs.readFileSync(path.join(root, "summary.md"), "utf8")).toContain("grew from 1 to 2");
   vi.stubEnv("GITHUB_ACTIONS", "");
-  expect(() => check("--base", "HEAD")).toThrow(/budget grew from 0 to 1/u);
+  expect(() => check("--base", "HEAD")).toThrow(/budget grew from 1 to 2/u);
   write(budgetPath, "invalid\n");
   expect(() => check("--base", "HEAD")).toThrow(/non-negative integer/u);
 });

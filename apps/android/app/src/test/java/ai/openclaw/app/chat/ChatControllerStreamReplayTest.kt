@@ -2,9 +2,12 @@ package ai.openclaw.app.chat
 
 import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayErrorDetails
+import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.ui.chat.ChatTimelineItem
+import ai.openclaw.app.ui.chat.EmptyChatState
 import ai.openclaw.app.ui.chat.buildTimeline
+import ai.openclaw.app.ui.chat.emptyChatState
 import ai.openclaw.app.ui.chat.prepareChatHistory
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -226,8 +229,9 @@ class ChatControllerStreamReplayTest {
           assertTrue(followup.await())
           controller.abort()
           runCurrent()
+          // Stop ends the older reply; the follow-up admitted behind it keeps running.
           assertEquals(
-            setOf("z-original", "a-followup"),
+            setOf("z-original"),
             gateway.calls
               .filter { it.method == "chat.abort" }
               .map {
@@ -361,10 +365,10 @@ class ChatControllerStreamReplayTest {
 
         fun toolGroups(): Map<String, List<String?>> =
           prepareChatHistory(controller.messages.value, owner.sessionKey, owner.sessionKey)
-            .buildTimeline(controller.pendingRunCount.value, controller.toolActivities.value, null)
+            .buildTimeline(controller.pendingRunCount.value, controller.toolActivities.value.calls, null)
             .items
             .filterIsInstance<ChatTimelineItem.ToolActivity>()
-            .associate { it.disclosureKey to it.tools.map { tool -> tool.toolCallId } }
+            .associate { it.disclosureKey to it.tools.map { it.activity }.map { tool -> tool.toolCallId } }
         val expected = mapOf("z-original:user" to listOf("original-tool"), "a-followup:user" to listOf("followup-tool"))
         val followup = async { send("a-followup") }
         try {
@@ -375,7 +379,7 @@ class ChatControllerStreamReplayTest {
           runCurrent()
           assertTrue("History remains delayed while both prompts are optimistic", controller.historyLoading.value)
           assertEquals(2, controller.messages.value.size)
-          assertEquals(2, controller.toolActivities.value.size)
+          assertEquals(2, controller.toolActivities.value.calls.size)
           assertEquals(expected, toolGroups())
           val originalPrompt = controller.messages.value.single { it.idempotencyKey == "a-followup:user" }
           text("a-followup")
@@ -991,11 +995,11 @@ class ChatControllerStreamReplayTest {
             .single()
             .runId,
         )
-        assertEquals(2, controller.toolActivities.value.size)
+        assertEquals(2, controller.toolActivities.value.calls.size)
         terminal("z-original", "lifecycle-end")
         assertEquals(
           "a-followup",
-          controller.toolActivities.value
+          controller.toolActivities.value.calls
             .single()
             .runId,
         )
@@ -1042,7 +1046,9 @@ class ChatControllerStreamReplayTest {
         """{"sessionKey":"main","runId":"$runId","ts":13,"stream":"tool","data":{"phase":"result","name":"edit","toolCallId":"tool-1","isError":true}}""",
       )
       assertTrue(controller.pendingToolCalls.value.isEmpty())
-      val completed = controller.toolActivities.value.single()
+      val completed =
+        controller.toolActivities.value.calls
+          .single()
       assertTrue(completed.isComplete)
       assertEquals(true, completed.isError)
       assertEquals(runId, completed.runId)
@@ -1138,6 +1144,109 @@ class ChatControllerStreamReplayTest {
       assertEquals(historyCallsAfterLiveLoad, gateway.callCount("chat.history"))
       assertFalse(controller.historyLoading.value)
       assertEquals(listOf("assistant" to "main transcript"), transcript(controller))
+    }
+
+  private fun emptyState(controller: ChatController) =
+    emptyChatState(
+      historyLoading = controller.historyLoading.value,
+      historyAccess = controller.historyAccess.value,
+      healthOk = controller.healthOk.value,
+      gatewayOffline = false,
+    )
+
+  private fun refuseHistory(gateway: ScriptedGateway) =
+    gateway.respond("chat.history") {
+      throw GatewayRequestRejected(
+        ErrorShape("UNAVAILABLE", "history refused", GatewayErrorDetails(null, false, null, retryable = true, retryAfterMs = 250), retryable = true),
+      )
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun persistentHistoryRefusalLeavesChatUnloadedUntilRefreshSucceeds() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      val controller = newController(gateway)
+      refuseHistory(gateway)
+      controller.load("main")
+      advanceUntilIdle()
+
+      assertEquals(6, gateway.callCount("chat.history"))
+      assertFalse(controller.historyLoading.value)
+      assertEquals("UNAVAILABLE: history refused", controller.errorText.value)
+      assertFalse(controller.healthOk.value)
+      assertEquals(EmptyChatState.HistoryUnavailable, emptyState(controller))
+
+      gateway.respond("chat.history") { throw GatewayRequestOutcomeUnknown("request timeout") }
+      controller.refresh()
+      advanceUntilIdle()
+      assertEquals(EmptyChatState.NotReady, emptyState(controller))
+
+      gateway.respondWith("chat.history", historyResponse(sessionId = "session-main", messages = emptyList()))
+      controller.refresh()
+      advanceUntilIdle()
+
+      assertEquals(EmptyChatState.Ready, emptyState(controller))
+      assertNull(controller.errorText.value)
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun refusedReloadAfterRewindEndsTheLoadItReplaced() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      val controller = newController(gateway)
+      val rewind = """{"sessionKey":"main","agentId":"main","reason":"rewind"}"""
+      refuseHistory(gateway)
+      controller.load("main")
+      runCurrent()
+      assertTrue(controller.historyLoading.value)
+      controller.handleGatewayEvent("sessions.changed", rewind)
+      advanceUntilIdle()
+
+      assertFalse(controller.historyLoading.value)
+      assertEquals("UNAVAILABLE: history refused", controller.errorText.value)
+      assertEquals(EmptyChatState.HistoryUnavailable, emptyState(controller))
+
+      gateway.respondWith("chat.history", historyResponse(sessionId = "session-main", messages = listOf(ReplayHistoryMessage("assistant", "kept", 1_000))))
+      controller.handleGatewayEvent("sessions.changed", rewind)
+      advanceUntilIdle()
+      assertEquals(listOf("assistant" to "kept"), transcript(controller))
+      assertNull(controller.errorText.value)
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun refusedRefreshOfAnEmptyChatReplacesItsStarterPrompts() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      val controller = newController(gateway)
+      val empty = historyResponse(sessionId = "session-main", messages = emptyList())
+      gateway.respondWith("chat.history", empty)
+      controller.load("main")
+      advanceUntilIdle()
+      assertEquals(EmptyChatState.Ready, emptyState(controller))
+
+      gateway.respond("chat.history") { throw GatewayRequestOutcomeUnknown("request timeout") }
+      val readsBeforeEvent = gateway.callCount("chat.history")
+      controller.handleGatewayEvent("sessions.changed", """{"sessionKey":"main","agentId":"main","phase":"message"}""")
+      advanceUntilIdle()
+      assertTrue(gateway.callCount("chat.history") > readsBeforeEvent)
+      assertEquals(EmptyChatState.Ready, emptyState(controller))
+
+      refuseHistory(gateway)
+      controller.refresh()
+      runCurrent()
+      assertTrue(controller.historyLoading.value)
+      assertEquals(EmptyChatState.Ready, emptyState(controller))
+      advanceUntilIdle()
+      assertTrue(controller.healthOk.value)
+      assertEquals(EmptyChatState.HistoryUnavailable, emptyState(controller))
+
+      gateway.respondWith("chat.history", empty)
+      controller.refresh()
+      advanceUntilIdle()
+      assertEquals(EmptyChatState.Ready, emptyState(controller))
     }
 
   @Test

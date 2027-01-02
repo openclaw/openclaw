@@ -40,7 +40,6 @@ vi.mock("../supervisor/service-child-group-ownership.js", async (importOriginal)
   },
   isProcessGroupGoneByCensusAsync: async (...args: unknown[]) => boundary.groupGone(...args),
 }));
-// A nested PID namespace with the parent's /proc mounted reports another PID for /proc/self.
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   const readlinkSync = ((...args: Parameters<typeof actual.readlinkSync>) =>
@@ -98,6 +97,57 @@ it.skipIf(process.platform === "win32").each(["owned", "moved-group", "unknown-b
     } else {
       expect(kill).not.toHaveBeenCalled();
     }
+  },
+);
+
+it.skipIf(process.platform !== "linux").each(["empty", "unavailable"])(
+  "retains and escalates a kernel-visible broker group when its census is %s",
+  async (census) => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const pid = 123456789;
+    if (census === "unavailable") {
+      boundary.census.mockImplementation(() => {
+        throw new Error("census unavailable");
+      });
+    } else {
+      boundary.census.mockReturnValue([]);
+    }
+    boundary.delay.mockImplementation(
+      (ms: number) =>
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, ms);
+        }),
+    );
+    let alive = true;
+    const kill = vi.spyOn(process, "kill").mockImplementation((_pid, signal) => {
+      if (signal === 0 && !alive) {
+        throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      }
+      return true;
+    });
+    const cleanup = terminateBrokerProcessGroup(pid);
+    let settled = false;
+    void cleanup.settled.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+      expect(kill).toHaveBeenCalledWith(-pid, "SIGTERM");
+      await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS);
+      expect(kill).toHaveBeenCalledWith(-pid, "SIGKILL");
+      expect(settled).toBe(false);
+    } finally {
+      alive = false;
+      await vi.advanceTimersByTimeAsync(50);
+      await cleanup.settled.catch(() => {});
+    }
+    await expect(cleanup.settled).resolves.toBeUndefined();
   },
 );
 
@@ -171,7 +221,6 @@ it.skipIf(process.platform === "win32").each([-60_000, 60_000])(
 
 describe.skipIf(process.platform !== "linux")("denied negative-PID signals", () => {
   const pgid = 123456789;
-  // The impossible group the denial canary signals: the kernel answers it with ESRCH.
   const canaryGroup = -(4_194_304 + 1);
   const deadlineMs = GRACEFUL_CANCEL_TIMEOUT_MS + 2_100;
   const errno = (code: string) =>
@@ -184,7 +233,6 @@ describe.skipIf(process.platform !== "linux")("denied negative-PID signals", () 
   const memberSignals = (kill: { mock: { calls: Parameters<typeof process.kill>[] } }) =>
     kill.mock.calls.filter(([target, signal]) => target > 0 && signal !== 0);
 
-  // One process table backs the census reader and the extinction predicate, as /proc does.
   function useProcessTable(pids: number[], afterRead?: () => void) {
     const live = new Set(pids);
     boundary.census.mockImplementation(() => {
@@ -230,7 +278,6 @@ describe.skipIf(process.platform !== "linux")("denied negative-PID signals", () 
     });
     const outcome = settle(terminateBrokerProcessGroup(pgid).settled);
     await vi.advanceTimersByTimeAsync(deadlineMs);
-    // A kernel group kill reaches every signalable member, so one refusal must not skip the rest.
     expect(memberSignals(kill)).toContainEqual([222, "SIGTERM"]);
     expect(await outcome).toMatchObject({ cause: { code: "EPERM", syscall: "kill" } });
     expect(boundary.syncCensus).not.toHaveBeenCalled();
@@ -239,7 +286,6 @@ describe.skipIf(process.platform !== "linux")("denied negative-PID signals", () 
 
   it("classifies a denial with the signal that failed, not with signal 0", async () => {
     const live = useProcessTable([111]);
-    // A filter that allows probes but denies real group signals, canary included.
     const kill = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
       if (pid === canaryGroup && signal === 0) {
         throw errno("ESRCH");
@@ -264,7 +310,6 @@ describe.skipIf(process.platform !== "linux")("denied negative-PID signals", () 
     const live = useProcessTable([pgid]);
     const kill = denyGroupSignals((pid, signal) => {
       if (pid === pgid + 1 && signal === "SIGKILL") {
-        // The leader ignores SIGTERM; the group only empties once the late joiner is killed.
         live.clear();
       }
     });
@@ -275,7 +320,6 @@ describe.skipIf(process.platform !== "linux")("denied negative-PID signals", () 
     live.add(pgid + 1);
     await vi.advanceTimersByTimeAsync(deadlineMs);
     expect(await outcome).toBe("settled");
-    // Each member is signaled once per phase, however many ticks repeat it.
     expect(memberSignals(kill)).toEqual([
       [pgid, "SIGTERM"],
       [pgid, "SIGKILL"],
@@ -293,10 +337,8 @@ describe.skipIf(process.platform !== "linux")("denied negative-PID signals", () 
       terminateLostBrokerChild(pgid, true, { pid: pgid, startedAt: 7 }).settled,
     );
     await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS);
-    // Like the private group, the retained group keeps ticking and still sends SIGKILL after the grace.
     expect(kill).toHaveBeenCalledWith(-pgid, "SIGKILL");
     await vi.advanceTimersByTimeAsync(deadlineMs);
-    // An unreadable process table is never treated as an empty group, and nothing is signaled blind.
     expect(await outcome).toMatchObject({ cause: unavailable });
     expect(memberSignals(kill)).toEqual([]);
   });
@@ -340,7 +382,6 @@ describe.skipIf(process.platform !== "linux")("denied negative-PID signals", () 
     denyGroupSignals(() => {});
     const outcome = settle(terminateLostBrokerChild(pgid, true).settled);
     await vi.advanceTimersByTimeAsync(deadlineMs);
-    // The agent-core wait still reports the group alive, but the group owner proves it gone.
     expect(await outcome).toBe("settled");
     expect(exited).toHaveBeenCalled();
     expect(boundary.syncCensus).not.toHaveBeenCalled();

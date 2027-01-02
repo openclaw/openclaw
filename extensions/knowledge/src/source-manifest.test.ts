@@ -149,8 +149,6 @@ it("source manifests are deterministic, content-private, and produce overlap-awa
 const DISCRAWL_SCHEMA =
   "CREATE TABLE channels(id TEXT,guild_id TEXT,name TEXT,thread_parent_id TEXT); CREATE TABLE members(guild_id TEXT,user_id TEXT,username TEXT,global_name TEXT,display_name TEXT,nick TEXT,bot INTEGER); CREATE TABLE messages(id TEXT,guild_id TEXT,channel_id TEXT,author_id TEXT,message_type TEXT,created_at TEXT,edited_at TEXT,deleted_at TEXT,content TEXT,normalized_content TEXT,reply_to_message_id TEXT,pinned INTEGER,has_attachments INTEGER); CREATE TABLE message_attachments(message_id TEXT,attachment_id TEXT,content_sha256 TEXT,fetch_status TEXT);";
 
-// Seed a guild-10 Discrawl archive and put a fake `discrawl` CLI reporting it on
-// PATH; returns an exporter that runs the adapter and parses its JSONL output.
 async function archive(seed: (db: DatabaseSync) => void) {
   const dir = tempDirs.make("knowledge-source-ingest-");
   const database = path.join(dir, "discrawl.sqlite");
@@ -185,8 +183,6 @@ it("Discrawl adapter resolves a stable channel, bounds instants, emits attachmen
     const member = db.prepare("INSERT INTO members VALUES(?,?,?,?,?,?,?)");
     member.run("10", "40", "handle", "Global Name", "Display Name", "Nick", 0);
     const message = db.prepare("INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
-    // Offset bounds must select the actual instants, including the exact lower
-    // boundary and excluding the upper boundary at archive nanosecond precision.
     for (const [id, channelId, at] of [
       ["30", "20", "2026-09-27T10:00:00Z"],
       ["thread", "21", "2026-09-27T11:00:00Z"],
@@ -222,7 +218,6 @@ it("Discrawl adapter resolves a stable channel, bounds instants, emits attachmen
   const threaded = await exportRows(...day, "--threads", "include");
   const names = threaded.flatMap((msg) => [msg.id, msg.payload.thread_name ?? null]);
   expect(names).toStrictEqual(["start", null, "30", null, "thread", "release plan", "last", null]);
-  // A rejected export prints only its error and keeps the previous output.
   await expect(exportRows("#missing", day[1], day[2])).rejects.toMatchObject({
     stderr: "Channel name resolved to 0 rows; supply --channel with the stable channel ID\n",
   });

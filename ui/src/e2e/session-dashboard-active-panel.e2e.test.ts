@@ -72,12 +72,7 @@ suite.define(() => {
               { timestamp: 1700000000000 + index },
             ),
           ),
-          featureMethods: [
-            "board.get",
-            "chat.metadata",
-            "chat.startup",
-            "sessions.companion.state",
-          ],
+          featureMethods: ["board.get", "chat.metadata", "chat.startup", "sessions.diff"],
           methodResponses: {
             "board.get": {
               ...boardSnapshot,
@@ -166,7 +161,6 @@ suite.define(() => {
         expect((await conversation.boundingBox())!.width).toBeCloseTo(width, 0);
         const restoredAnchor = await captureTopVisibleVirtualRow(thread);
         expect(restoredAnchor?.key).toBe(anchor.key);
-        // Fractional line heights may round the restored offset within one CSS pixel.
         expect(Math.abs(restoredAnchor!.viewportTop - anchor.viewportTop)).toBeLessThanOrEqual(1);
         await selectChatLayoutAction(page, "Focus");
         await conversation.waitFor({ state: "hidden" });
@@ -181,11 +175,6 @@ suite.define(() => {
         await panels.click();
         await conversation.waitFor();
         expect(await composer.inputValue()).toBe(draft);
-        await page.keyboard.press("ControlOrMeta+Shift+S");
-        await page.locator('[data-panel-slot="companion"]:not([hidden])').waitFor();
-        await dashboard.waitFor();
-        await page.keyboard.press("ControlOrMeta+Shift+S");
-        await conversation.waitFor();
         await page.setViewportSize({ width: 390, height: 844 });
         await page.locator(".agent-chat__header--mobile").waitFor();
         const mobileHost = page.locator(".chat-mobile-host");
@@ -226,26 +215,18 @@ suite.define(() => {
             boardPresentation: "split",
           },
         ],
-        featureMethods: ["board.get", "chat.metadata", "chat.startup", "sessions.companion.state"],
+        featureMethods: ["board.get", "chat.metadata", "chat.startup", "sessions.diff"],
         methodResponses: {
           "board.get": boardSnapshot,
-          "sessions.companion.state": {
-            exchanges: [
-              {
-                question: "What should I check?",
-                answer: "Keep this side conversation visible.",
-                ts: 1_000,
-              },
-            ],
-          },
+          "sessions.diff": { sessionKey, files: [], additions: 0, deletions: 0 },
         },
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey, "dashboard"));
       await page.locator(".board-session-surface").waitFor();
       for (const { main, side, view } of [
-        { main: "Chat", side: "Side chat", view: "split" },
+        { main: "Chat", side: "Review", view: "split" },
         { main: "Chat", side: "Files", view: "split" },
-        { main: "Dashboard", side: "Side chat", view: "split" },
+        { main: "Dashboard", side: "Review", view: "split" },
         { main: "Dashboard", side: "Files", view: "split" },
         { main: "Chat", side: "Files", view: "closed side" },
         { main: "Chat", side: "Files", view: "focused Files" },
@@ -264,12 +245,9 @@ suite.define(() => {
         await mainPanel.waitFor();
         await openChatSidePanelType(page, side);
         const selectedTab = page.getByRole("tab", { name: side, exact: true });
-        const answer = page
-          .locator("openclaw-chat-session-rail")
-          .getByText("Keep this side conversation visible.", { exact: true });
         await expect.poll(() => selectedTab.getAttribute("aria-selected")).toBe("true");
-        if (side === "Side chat") {
-          await answer.waitFor();
+        if (side === "Review") {
+          await page.locator('[data-panel-slot="detail"]:not([hidden])').waitFor();
         }
         if (view === "closed side") {
           await selectChatLayoutAction(page, /^(Side panel|Minimize side panel)$/);
@@ -295,8 +273,8 @@ suite.define(() => {
         }
         await selectedTab.waitFor();
         await expect.poll(() => selectedTab.getAttribute("aria-selected")).toBe("true");
-        if (side === "Side chat") {
-          await answer.waitFor();
+        if (side === "Review") {
+          await page.locator('[data-panel-slot="detail"]:not([hidden])').waitFor();
         }
       }
     });

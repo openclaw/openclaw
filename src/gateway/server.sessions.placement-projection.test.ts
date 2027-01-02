@@ -137,7 +137,7 @@ async function describePlacement(
 }
 
 function failedPlacement(
-  overrides: Partial<Extract<WorkerSessionPlacementRecord, { state: "failed" }>> = {},
+  overrides: Partial<Extract<WorkerSessionPlacementRecord, { state: "failed" }>>,
 ) {
   return {
     ...activePlacementRecord(),
@@ -149,6 +149,68 @@ function failedPlacement(
     ...overrides,
   } satisfies WorkerSessionPlacementRecord;
 }
+
+test("sessions.list filters devices before counting and paging, including retired bindings", async () => {
+  await createSessionStoreDir();
+  await writeSessionStore({
+    entries: {
+      main: { sessionId: "sess-main", updatedAt: 500, execNode: "stale" },
+      "agent:main:local": { sessionId: "local", updatedAt: 400 },
+      "agent:main:new": {
+        sessionId: "new",
+        updatedAt: 300,
+        execNode: "studio",
+        category: "Review",
+      },
+      "agent:main:old": {
+        sessionId: "old",
+        updatedAt: 200,
+        execNode: "studio",
+        category: "Review",
+      },
+      "agent:main:removed": {
+        sessionId: "removed",
+        updatedAt: 100,
+        execNode: "retired",
+        archivedAt: 101,
+      },
+    },
+  });
+  const context = placementContext(activePlacementRecord(), {
+    ownerEpoch: 12,
+    state: "attached",
+    providerId: "device",
+    profileId: "device:paired",
+    nodeDeviceId: "runner",
+    attachedSessionIds: ["sess-main"],
+  });
+  const list = async (environmentId: string, options: Record<string, unknown> = {}) => {
+    const result = await directSessionReq<{
+      sessions: GatewaySessionRow[];
+      totalCount: number;
+      nextOffset: number | null;
+    }>("sessions.list", { environmentId, limit: 1, ...options }, { context });
+    expect(result.ok).toBe(true);
+    return {
+      ids: result.payload?.sessions.map((row) => row.sessionId),
+      count: result.payload?.totalCount,
+      next: result.payload?.nextOffset,
+    };
+  };
+  expect(await list("node:studio", { group: "Review" })).toEqual({
+    ids: ["new"],
+    count: 2,
+    next: 1,
+  });
+  expect(await list("node:studio", { offset: 1 })).toEqual({ ids: ["old"], count: 2, next: null });
+  expect((await list("node:studio", { search: "old" })).ids).toEqual(["old"]);
+  expect((await list("gateway")).ids).toEqual(["local"]);
+  expect((await list("node:retired", { archived: true })).ids).toEqual(["removed"]);
+  expect((await list("node:stale")).ids).toEqual([]);
+  for (const id of ["env-placement", "node:paired", "node:runner"]) {
+    expect((await list(id)).ids).toEqual(["sess-main"]);
+  }
+});
 
 test.each([
   { name: "matching owner epoch", ownerEpoch: 12, expectedIdentity: true },
@@ -288,7 +350,6 @@ test.each([
 );
 
 function seedFailedPlacementWithRetainedResult(database: OpenClawStateDatabase, sessionId: string) {
-  // Older terminal rows can retain unaccepted results beyond the active generation.
   runOpenClawStateWriteTransaction(
     ({ db }) => {
       db.prepare(`UPDATE worker_session_placements SET turn_claim_owner = NULL,

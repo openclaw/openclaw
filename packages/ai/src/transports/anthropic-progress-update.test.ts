@@ -20,7 +20,6 @@ const { buildGuardedModelFetchMock, guardedFetchMock } = vi.hoisted(() => ({
 
 let createAnthropicMessagesTransportStreamFn: typeof import("./anthropic-transport-stream.js").createAnthropicMessagesTransportStreamFn;
 
-// Mirrors the signature layout Opus 5.5 returns: field 2 > 1 > 8 holds the block kind.
 function signedAs(kind: string): string {
   const field = (number: number, bytes: number[]) => [(number << 3) | 2, bytes.length, ...bytes];
   const label = [...new TextEncoder().encode(kind)];
@@ -147,7 +146,6 @@ describe("Anthropic progress updates", () => {
       ],
     ]);
 
-    // Without thinking replay, a completed turn's update stays ordinary text.
     const completed = {
       ...assistant,
       stopReason: "stop" as const,
@@ -155,5 +153,19 @@ describe("Anthropic progress updates", () => {
     };
     await streamRequest([question, completed, makeUserMessage("thanks", 3)], false);
     expect(sentAssistantContent()).toEqual([[{ type: "text", text: update }]]);
+  });
+
+  it("handles 64-bit and malformed varints in progress-update signatures", async () => {
+    const hi = Array<number>(9).fill(0xff);
+    const raw = atob(updateSignature);
+    const sig = (v: number[]) => btoa(String.fromCharCode(0x18, ...v) + raw);
+    const sigs = [sig([0x80, 0xc8, 0xe2, 0xe1, 0xc1, 0x33]), sig([...hi, 1]), sig([...hi, 2])];
+    const sse = [...sigs, btoa(raw + String.fromCharCode(0x18, 0x80))].flatMap((signature, i) => [
+      anthropicContentBlockStart(i, { type: "thinking", thinking: update, signature }),
+      { type: "content_block_stop", index: i },
+    ]);
+    guardedFetchMock.mockResolvedValueOnce(createSseResponse([...sse, { type: "message_stop" }]));
+    const types = (await streamRequest()).result.content.map((block) => block.type);
+    expect(types).toEqual(["text", "text", "thinking", "thinking"]);
   });
 });

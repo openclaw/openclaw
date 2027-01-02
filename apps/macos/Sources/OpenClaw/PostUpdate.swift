@@ -8,6 +8,8 @@ import SwiftUI
 @MainActor
 @Observable
 final class PostUpdateModel {
+    nonisolated static let gatewayUpdateFailureTitle = String(localized: "Gateway update needs help")
+
     enum Phase: Equatable {
         case checking
         case updating
@@ -66,6 +68,7 @@ struct PostUpdateRuntimeContext {
     let installedCLI: GatewayLaunchAgentManager.InstalledServiceCLI?
     let ownsManagedRuntime: Bool
     var localCompanionVerified = false
+    var pausedRuntime: BundledRuntime?
 }
 
 struct PostUpdateGatewayResolution {
@@ -143,13 +146,31 @@ final class PostUpdateController: NSObject, NSWindowDelegate {
     static let supportURL = URL(string: "https://community.openclaw.ai/")!
 
     let model = PostUpdateModel()
-    private var receipt: PostAppUpdateReceipt?
+    private var receipt: PostAppUpdateReceipt? {
+        didSet {
+            if self.task != nil, (oldValue?.needsRuntimeRecovery ?? false) != self.isRecoveringRuntime {
+                GatewayProcessManager.shared.refreshEnvironmentStatus(force: true)
+            }
+        }
+    }
+
     private var supersededCanonicalCheckpoint: PostAppUpdateReceipt?
     private var window: NSWindow?
-    private var task: Task<Void, Never>?
+    private var task: Task<Void, Never>? {
+        didSet {
+            if self.receipt?.needsRuntimeRecovery == true {
+                GatewayProcessManager.shared.refreshEnvironmentStatus(force: true)
+            }
+        }
+    }
+
     private var retryNodeMigration = false
     private var retryCoreRepair = false
     private var migrationOnlyLaunchCheck = false
+
+    var isRecoveringRuntime: Bool {
+        self.task != nil && self.receipt?.needsRuntimeRecovery == true
+    }
 
     @discardableResult
     func startIfNeeded(profile: AppProfile = .current) -> Bool {
@@ -191,6 +212,15 @@ final class PostUpdateController: NSObject, NSWindowDelegate {
         if let pending { return pending }
         guard let appVersion = appVersion?.nonEmpty else { return nil }
         return PostAppUpdateReceipt(fromVersion: appVersion, toVersion: appVersion, recordedAt: Date())
+    }
+
+    func resumeDeferredLauncherUpdate() {
+        guard self.model.phase == .deferred else { return }
+        guard Self.currentBundledRuntimeIsReady() else {
+            self.fail(message: String(localized: "The bundled Gateway update could not finish."), details: nil)
+            return
+        }
+        self.startIfNeeded()
     }
 
     func retry() {
@@ -944,7 +974,7 @@ final class PostUpdateController: NSObject, NSWindowDelegate {
         self.model.phase = .failed
         self.model.title = connectionMode == .remote
             ? String(localized: "Finishing your OpenClaw update")
-            : String(localized: "Gateway update needs help")
+            : PostUpdateModel.gatewayUpdateFailureTitle
         self.model.message = message
         self.model.details = details
     }
@@ -960,18 +990,23 @@ extension PostUpdateController {
         receipt: PostAppUpdateReceipt,
         repairingNodeMigration: Bool) async throws -> PostUpdateGatewayResolution
     {
+        let manager = GatewayProcessManager.shared
         let bundled = BundledRuntime.isBundledApp
         if bundled {
-            await GatewayProcessManager.shared.waitForStartupAttempt()
+            await manager.waitForStartupAttempt()
             if repairingNodeMigration || connectionMode == .local || AppStateStore.shared
                 .hostsLocalGatewayWithRemotePrimary
             {
-                try GatewayProcessManager.shared.loadRetainedServiceForResume()
+                try manager.loadRetainedServiceForResume()
             }
         }
-        let usesSeededGateway = GatewayProcessManager.shared.usesSeededGateway
-        let companionVerified = GatewayProcessManager.shared.nodeMigrationCompleted || Self
-            .currentBundledRuntimeIsReady()
+        var usesSeededGateway = manager.usesSeededGateway
+        if usesSeededGateway, connectionMode == .remote, !repairingNodeMigration,
+           let local = GatewayLaunchAgentManager.installedServiceCLI() ?? manager.retainedServiceCLI
+        {
+            usesSeededGateway = CLIInstaller.managedSetupPolicyAllowsUpdate(cli: local)
+        }
+        let companionVerified = manager.nodeMigrationCompleted || Self.currentBundledRuntimeIsReady()
         let prepareCompanion = !repairingNodeMigration && connectionMode == .remote && bundled && usesSeededGateway &&
             !companionVerified
         var context: PostUpdateRuntimeContext
@@ -989,7 +1024,19 @@ extension PostUpdateController {
                 prepareLocalCompanion: prepareCompanion,
                 serviceInstalled: true)
         }
+        if self.migrationOnlyLaunchCheck, AppStateStore.shared.isPaused, context.connectionMode == .local,
+           !context.hasService, context.installedCLI?.selectsRelease == true,
+           let runtime = try? BundledRuntime.seeded()
+        {
+            context.pausedRuntime = try? BundledRuntime.resolve(root: runtime.root, bundle: .main)
+        }
         context.localCompanionVerified = companionVerified
+        if companionVerified, context.connectionMode == .local, context.installedCLI?.selectsRelease == true {
+            let servicePID = await GatewayLaunchAgentManager.runningGatewayPID()
+            let listener = await PortGuardian.shared.describe(port: GatewayEnvironment.gatewayPort())
+            context.localCompanionVerified = GatewayProcessManager.serviceOwnsListener(
+                listenerPID: listener?.pid, managedServicePID: servicePID)
+        }
         return await Self.resolveGatewayAction(
             context: context, receipt: receipt, reconciliationOnly: self.migrationOnlyLaunchCheck)
         {
@@ -1076,11 +1123,18 @@ extension PostUpdateController {
         if remote, !context.hasService {
             action = .none
         } else if !remote, context.bundledApp, context.usesSeededGateway,
-                  !context.hasService || context.ownsManagedRuntime
+                  context.ownsManagedRuntime || (!context.hasService && context.installedCLI == nil)
         {
-            if context.localCompanionVerified, reconciliationOnly {
+            let launcherOwnsActivation = context.installedCLI?.selectsRelease == true &&
+                !receipt.coreUpdatePending && !receipt.setupRecovery
+            let pausedLauncherIsCurrent = context.pausedRuntime.map {
+                context.installedCLI?.matchesBundledRuntime($0) == true
+            } ?? false
+            if reconciliationOnly, context.localCompanionVerified || pausedLauncherIsCurrent {
                 action = .none
-            } else if context.localCompanionVerified, receipt.needsOnlyNotificationForVerifiedBundle {
+            } else if context.localCompanionVerified,
+                      launcherOwnsActivation || receipt.needsOnlyNotificationForVerifiedBundle
+            {
                 action = .notify
             } else {
                 action = .prepareBundledRuntime

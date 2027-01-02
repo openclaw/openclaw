@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Viewer copy loads with Desktop; shell and setup labels stay in the startup catalog.
 const enDesktop = {
   desktop: {
     title: en.desktop.title,

@@ -75,6 +75,20 @@ function draft(page: HTMLElement, value: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
   return input;
 }
+it("shows a session limit warning and clears it when the store returns under budget", async () => {
+  const warning =
+    "main: 12 MiB on disk / budget 8 MiB (4 MiB over). Enforce attempts to reclaim space.";
+  const { page, request, reply } = await mount({
+    ...inventory(7),
+    sessionMaintenanceWarnings: [warning],
+  });
+  await waitText(page, warning);
+  request.mockImplementation(reply("sessions.storage.status", async () => inventory(8)));
+  click(page, "Refresh");
+  await waitText(page, "8 uncompressed");
+  expect(page.textContent).not.toContain(warning);
+});
+
 it("retains expanded agent inventory rows across refreshes and updates reordered agent values", async () => {
   const initial = inventory(7);
   initial.agents.push({ ...initial.agents[0]!, agentId: "research", hotTranscripts: 3 });

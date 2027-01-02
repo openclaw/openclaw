@@ -17,6 +17,11 @@ import {
   getSubagentRunByRunId,
   resetSubagentRegistryForTests,
 } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
+import {
+  onTrustedInternalDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+} from "../infra/diagnostic-events.js";
+import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
 import {
   findSessionControllerEntry,
@@ -32,10 +37,6 @@ import {
 } from "./server.subagent-stop-settlement.product.test-support.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 
-// The main session delegates to a runner subagent, which spawns four leaves and yields.
-// Leaves settle while the runner answers a follow-up. A second follow-up queues behind
-// the runner's settle wake, so the runner's newest run is no longer the one that yielded.
-// In the accepted settle turn the runner writes a marker through the real write tool.
 const ROOT = "ROOT-TASK: delegate the check to a runner.";
 const ROOT_FOLLOWUP = "ROOT-FOLLOWUP: send the runner a follow-up.";
 const RUNNER = "RUNNER-TASK: delegate the leaf check, wait for it, then report.";
@@ -79,8 +80,6 @@ function newInputText(all: Item[], previousInput?: Item[]): string[] {
   const last = all.findLastIndex(
     (item) => item?.type === "function_call_output" || item?.role === "assistant",
   );
-  // A stopped or failed turn can leave its input in history without an assistant reply.
-  // When the request extends that exact input, only the appended messages are new.
   const retained =
     previousInput &&
     previousInput.length < all.length &&
@@ -94,19 +93,16 @@ function newInputText(all: Item[], previousInput?: Item[]): string[] {
 function deliveredLeafAnswers(input: string[], leaves: SpawnReceipt[]): string[] {
   const text = input.join("\n");
   const pendingRows = input.flatMap((message) => {
-    // Responses carries the runtime's conversation-data fragment as a JSON string.
     const snapshot = message
       .split("\n")
-      .find((line) => line.startsWith('"') && line.includes("## Child results awaiting delivery"));
+      .find((line) => line.startsWith('"') && line.includes("## Child Results Awaiting Delivery"));
     const data: unknown = snapshot ? JSON.parse(snapshot) : message;
     const section =
-      typeof data === "string" ? data.split("## Child results awaiting delivery\n")[1] : undefined;
+      typeof data === "string" ? data.split("## Child Results Awaiting Delivery\n")[1] : undefined;
     return section?.split("\n\n", 1)[0]?.split("\n") ?? [];
   });
   return LEAF_ANSWERS.flatMap((answer, index) => {
     const copies = text.split(answer).length - 1;
-    // Other turns can see the retained result before its settle wake. A second
-    // copy alongside the delivery, or a repeated delivery, must still count.
     if (
       copies === 1 &&
       pendingRows.some(
@@ -273,7 +269,6 @@ async function startModel(markerPath: string, ending: Revocation) {
   };
 }
 
-/** Resolves once the observed registry state is published. */
 async function untilPublished<T>(signal: AbortSignal, find: () => T | undefined): Promise<T> {
   const found = createDeferred<T>();
   const check = () => {
@@ -337,6 +332,18 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
         });
       const wait = (runId: string) =>
         gateway.client.request<{ status: string }>("agent.wait", { runId, timeoutMs: 30_000 });
+      const completed = new Map<string, DiagnosticTraceContext>();
+      const harnesses = new Map<string, DiagnosticTraceContext>();
+      const unsubscribe = onTrustedInternalDiagnosticEvent(
+        (event) => {
+          if (event.type === "run.completed" && event.runId && event.trace) {
+            completed.set(event.runId, event.trace);
+          } else if (event.type === "harness.run.started" && event.runId && event.trace) {
+            harnesses.set(event.runId, event.trace);
+          }
+        },
+        { include: ["run.completed", "harness.run.started"] },
+      );
       try {
         await within(gateway.server.startupSettled);
         await wait((await send(ROOT)).runId);
@@ -353,7 +360,6 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
           "busy runner session",
         );
         model.releaseLeaf();
-        // The settle wake replaces the yielded run while the follow-up still runs.
         const settleRun = await untilPublished(signal, () =>
           [...subagentRuns.values()].find(
             (run) =>
@@ -362,14 +368,11 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
           ),
         );
         model.firstSettleQueued();
-        // A second follow-up queues behind the settle wake as the runner's newest run.
         await send(ROOT_FOLLOWUP);
         expect(await within(model.secondFollowupReceipt)).toMatchObject({
           status: "accepted",
           targetDisposition: "queued",
         });
-        // Only the first wake's leaves can already name its blocker. Other results
-        // may be delivered in a later wake, after the busy requester replies.
         model.control.firstWake = await untilPublished(signal, () => {
           const batch = leaves.flatMap((leaf, index) => {
             const row = getSubagentRunByRunId(leaf.runId);
@@ -398,7 +401,6 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
         expect(await within(model.settleAccepted), "provider run for the first queued wake").toBe(
           settleRun.runId,
         );
-        // Reset and Stop must leave even a later wake's already-finished leaf successful.
         for (const leaf of leaves) {
           await untilPublished(signal, () => getSubagentRunByRunId(leaf.runId)?.execution.outcome);
         }
@@ -440,7 +442,6 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
             expectedAnswers.push({ answer: LEAF_ANSWERS[index]!, runId: delivery?.runId });
           }
         }
-        // Once the leaves have settled, join any remaining runner work before reading its full trace.
         await within(captureSessionControllerSettlement({ target }) ?? Promise.resolve());
         if (requiresDelivery) {
           expect(
@@ -448,11 +449,28 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
             "complete provider deliveries after runner settlement",
           ).toEqual(expectedAnswers);
         } else {
-          // Revocation can leave a child undelivered. Each answer that reached the runner counts once.
           const answers = model.receivedAnswers.map(({ answer }) => answer);
           expect(answers, "duplicate child delivery after revocation").toEqual([
             ...new Set(answers),
           ]);
+        }
+        if (revocation === "none") {
+          await waitForDiagnosticEventsDrained();
+          const harness = expectDefined(harnesses.get(settleRun.runId), "queued wake harness");
+          const run = expectDefined(completed.get(settleRun.runId), "queued wake run");
+          const queuedChildren = leaves.filter(
+            (_, index) => expectedAnswers[index]?.runId === settleRun.runId,
+          );
+          expect(queuedChildren.map((child) => completed.get(child.runId))).toContainEqual(
+            expect.objectContaining({
+              traceId: harness.traceId,
+              spanId: expectDefined(harness.parentSpanId, "wake harness parent"),
+            }),
+          );
+          expect(run).toMatchObject({
+            traceId: harness.traceId,
+            parentSpanId: expectDefined(harness.spanId, "wake harness span"),
+          });
         }
         const history = await gateway.client.request<{ messages: Array<{ customType?: string }> }>(
           "chat.history",
@@ -470,6 +488,7 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
           failedReplies: revocation === "model error" ? 1 : 0,
         });
       } finally {
+        unsubscribe();
         model.allowEffect();
         model.allowFollowupReply();
         model.releaseLeaf();

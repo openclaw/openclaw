@@ -101,7 +101,6 @@ it.each([
         await write.entered;
         persistence = registration.entry.adapter.projectSessionTerminalPersistence;
         expect(persistence).toBeDefined();
-        // Actual runtime cleanup closes tools immediately while the queued write is still pending.
         registration.cleanup();
         admission.close();
         expect(validateAgentRunDelegatedAuthority(authority)).toBe(false);
@@ -126,7 +125,6 @@ it.each([
             abortedLastRun: true,
           });
         }
-        // The cancellation is not a provider failure and must not add a failure notice.
         expect(await loadTranscriptEvents(target)).not.toContainEqual(
           expect.objectContaining({ customType: "run-failed-before-reply" }),
         );

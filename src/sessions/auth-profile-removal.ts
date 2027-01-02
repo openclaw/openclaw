@@ -9,7 +9,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { prepareOpenClawAgentDatabaseRegistrySnapshotRead } from "../state/openclaw-agent-db-registry-listing.js";
 
-/** Release only references to credentials whose owning store confirmed removal. */
 export async function clearRemovedSessionAuthProfiles(params: {
   cfg: OpenClawConfig;
   removedByAgent: ReadonlyMap<string, ReadonlySet<string>>;
@@ -73,8 +72,6 @@ export async function clearRemovedSessionAuthProfiles(params: {
                 readConsistency: "latest",
               },
             )) {
-              // A physical store can hold several agents. Unscoped sentinel rows belong
-              // to the physical owner; qualified rows retain their logical agent.
               const sessionKeys = entries
                 .filter(
                   ({ sessionKey, entry }) =>
@@ -136,7 +133,6 @@ export async function clearRemovedSessionAuthProfiles(params: {
                               authProfileOverrideCompactionCount: undefined,
                             }
                           : {}),
-                        // Keep model rollback while preventing it from restoring a deleted account.
                         ...(clearPrevious
                           ? {
                               modelFallback: {

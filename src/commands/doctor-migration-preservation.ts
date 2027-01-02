@@ -36,7 +36,6 @@ function readWitness(
   }
 }
 
-/** Read-only cold evidence. It cannot admit a migration, start a service, or replace originals. */
 export async function inspectDoctorMigrationPreservation(params: {
   original: UpdateRecoveryBaselineRef;
   candidate: UpdateRecoveryBaselineRef;

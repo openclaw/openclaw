@@ -232,8 +232,6 @@ it.each(["OPENCLAW_AGENT_DIR", "PI_CODING_AGENT_DIR"] as const)(
     });
 
     if (overrideKey === "OPENCLAW_AGENT_DIR") {
-      // This key also selects the shipped live shared-auth source. Its malformed
-      // database refuses live discovery; the copied plan never authorized it.
       expect(byId(result.stepReceipts, "migration-detection")).toMatchObject({
         outcome: "refused",
         requiredness: "required",

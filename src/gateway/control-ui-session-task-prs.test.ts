@@ -33,7 +33,7 @@ import { prepareTaskPublicationSessions } from "./control-ui-session-task-prs.js
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import { insertRepositoryGitHubPublicationFixture } from "./github-publication-store.test-support.js";
 import { repositoryGitHubPublicationDigest } from "./github-repository-publication.kernel.js";
-import { handleGatewayRequest } from "./server-methods.js";
+import { startExactAuthorizationRequest } from "./server-methods.authorization.test-support.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import * as records from "./session-row-projection-record.js";
 
@@ -87,11 +87,22 @@ function receipt(
   row.request_digest = repositoryGitHubPublicationDigest(row);
   insertRepositoryGitHubPublicationFixture(row, () => {});
 }
-function snapshots(socket = fixture.socket): ControlUiSessionPullRequestSnapshot[] {
+function deliveries(
+  socket = fixture.socket,
+): Record<string, ControlUiSessionPullRequestSnapshot>[] {
   return socket.send.mock.calls
     .map(([raw]) => JSON.parse(String(raw)))
     .filter((frame) => frame.event === "controlUi.sessionPullRequests.changed")
-    .map((frame) => frame.payload.sessions[sessionKey]);
+    .map((frame) => frame.payload.sessions);
+}
+function snapshots(socket = fixture.socket) {
+  return deliveries(socket).map((sessions) => {
+    const snapshot = sessions[sessionKey];
+    if (!snapshot) {
+      throw new Error("Expected a snapshot for the watched session");
+    }
+    return snapshot;
+  });
 }
 const latest = () => snapshots().at(-1);
 const taskNumbers = () => latest()?.taskPullRequests?.map((pr) => pr.number);
@@ -143,22 +154,19 @@ it("retires watcher currency on owner publications", async () => {
   target.assertCurrent!();
   const captures = vi.spyOn(projection, "capture");
   try {
-    // A new lineage revision must recheck the audience, not reconstruct an unchanged source.
     await f.seed("agent:main:currency-unrelated", f.profile.id);
     await projection.ensureMaterialized();
-    const selections = vi.spyOn(projection, "selectEntries");
+    const memberships = vi.spyOn(projection, "hasMembership");
     try {
       expect(await read()).toBe(target);
-      // The qualified leaf has no children; only the parent needs a selection.
-      expect(selections).toHaveBeenCalledTimes(1);
-      // Unrelated display churn must not reacquire the retained task audience.
       await f.seed("agent:main:currency-unrelated", f.profile.id, { label: "Updated" });
       await projection.ensureMaterialized();
       captures.mockClear();
       expect(await read()).toBe(target);
+      expect(memberships).not.toHaveBeenCalled();
       expect(captures.mock.calls.map(([query]) => query.key)).toEqual([sessionKey]);
     } finally {
-      selections.mockRestore();
+      memberships.mockRestore();
     }
 
     const admissions = listAgentDatabaseAdmissionRefusals();
@@ -193,7 +201,6 @@ it("retires watcher currency on owner publications", async () => {
       sessionKey,
     ]);
 
-    // Publishing the same config object still advances the owner's revision.
     const cfg = f.context.getRuntimeConfig();
     cfg.gateway!.roles!.definitions.reader!.scopes = [];
     setRuntimeConfigSnapshot(cfg);
@@ -230,7 +237,6 @@ it("refreshes task audience authority after descendant visibility and profile me
   const narrowed = (await read())!;
   expect(narrowed.taskReceipts?.sessions).toHaveLength(4);
 
-  // A later validation must prepare fresh aliases, even when the viewer ID is unchanged.
   mergeProfiles(fixture.other.id, fixture.profile.id);
   prepareGatewayRecipientProfile(fixture.client);
   expect(() => narrowed.assertCurrent!()).toThrow("Task pull-request audience changed");
@@ -288,7 +294,6 @@ it("keeps task publication audiences isolated and refreshes descendant lineage",
   expect(() => restricted.assertCurrent()).toThrow("Task pull-request audience changed");
   retained.assertCurrent();
 
-  // Permissions consume the replacement row even when lineage itself is unchanged.
   await fixture.seed(hidden, fixture.profile.id, {
     parentSessionKey: sessionKey,
     visibility: "shared",
@@ -327,7 +332,6 @@ it("keeps task publication audiences isolated and refreshes descendant lineage",
   );
   try {
     publishSubagentRunChanges();
-    // No intervening describe/read may prepare the registry's deferred parent indexes.
     expect(
       prepareTaskPublicationSessions(projection, current, () => allowsShared).sessions,
     ).toEqual(expected([child, leaf, sessionKey]));
@@ -452,23 +456,140 @@ it("projects three descendant receipts without mixing the parent's current branc
   expect(latest()?.taskPullRequests?.every((pr) => pr.pullRequest?.state === "closed")).toBe(true);
 });
 
-async function passive(client = fixture.client) {
-  const respond = vi.fn();
-  await handleGatewayRequest({
-    req: {
-      type: "req",
-      id: "passive",
-      method: "controlUi.sessionPullRequests.subscribe",
-      params: { sessionKeys: [], passiveSessionKeys: [sessionKey] },
-    },
-    client,
-    context: fixture.context,
-    isWebchatConnect: () => false,
-    respond,
-  });
+async function passive(client = fixture.client, passiveSessionKeys = [sessionKey]) {
+  const { request, respond } = startExactAuthorizationRequest(
+    "controlUi.sessionPullRequests.subscribe",
+    { sessionKeys: [], passiveSessionKeys },
+    { client, context: fixture.context },
+    "passive",
+  );
+  await request;
   expect(respond).toHaveBeenCalledWith(true, { subscribed: true }, undefined);
   await fixture.subscriptions.pollNow();
 }
+
+it.each([false, true])(
+  "sends only populated initial receipt snapshots across 42 sidebar watches (saved=%s)",
+  async (saved) => {
+    const keys = [sessionKey];
+    for (let i = 1; i < 42; i++) {
+      const key = "agent:main:sidebar-" + i;
+      await fixture.seed(key);
+      keys.push(key);
+    }
+    if (saved) {
+      receipt(sessionKey, 73);
+    }
+    const offline = stubOffline();
+    const observe = async (reader: Pick<typeof fixture, "client" | "socket">) => {
+      reader.socket.send.mockClear();
+      await passive(reader.client, keys);
+      expect(deliveries(reader.socket).map(Object.keys)).toEqual(saved ? [[sessionKey]] : []);
+      expect(snapshots(reader.socket)).toMatchObject(
+        saved ? [{ branchRead: false, taskPullRequests: [{ number: 73 }] }] : [],
+      );
+    };
+    await observe(fixture);
+    await fixture.subscribe([]);
+    await observe(fixture);
+    await observe(fixture.addReader("fresh"));
+    expect(offline).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["pause", "replace", "pause then replace"] as const)(
+  "clears a withdrawn badge once for a returning viewer but not a fresh reader after %s",
+  async (mode) => {
+    const other = "agent:main:other-sidebar";
+    const keys = [sessionKey];
+    if (mode !== "pause") {
+      await fixture.seed(other);
+      keys.push(other);
+    }
+    const child = "agent:main:prior-publication";
+    await fixture.seed(child, fixture.other.id, { parentSessionKey: sessionKey });
+    receipt(child, 73);
+    await passive(fixture.client, keys);
+    expect(taskNumbers()).toEqual([73]);
+    if (mode !== "replace") {
+      await fixture.subscribe([]);
+    }
+    if (mode !== "pause") {
+      await passive(fixture.client, [other]);
+    }
+    await fixture.seed(child, fixture.other.id, {
+      parentSessionKey: sessionKey,
+      visibility: "draft",
+      updatedAt: 2,
+    });
+    const fresh = fixture.addReader("fresh");
+    await passive(fresh.client);
+    expect(snapshots(fresh.socket)).toEqual([]);
+    await passive(fixture.client, keys);
+    expect(snapshots()).toHaveLength(2);
+    expect(latest()).toMatchObject({
+      branchRead: false,
+      taskPullRequests: [],
+      taskPullRequestCount: 0,
+    });
+    await fixture.subscribe([]);
+    await passive(fixture.client, keys);
+    expect(snapshots()).toHaveLength(2);
+  },
+);
+
+it("delivers one empty recovery when an unrelated receipt follows a failed first passive read", async () => {
+  const other = "agent:main:unrelated";
+  await fixture.seed(other);
+  const read = stateReads.executeExistingOpenClawStateRead;
+  const failReceipts: typeof read = async (options, command, readOptions) => {
+    if (command.type === "githubPublications.taskReceipts") {
+      throw new Error("Receipt read unavailable");
+    }
+    return read(options, command, readOptions);
+  };
+  const reads = vi
+    .spyOn(stateReads, "executeExistingOpenClawStateRead")
+    .mockImplementation(failReceipts);
+  await passive();
+  reads.mockRestore();
+  expect(snapshots()).toMatchObject([{ status: "unavailable" }]);
+  receipt(other, 73);
+  await vi.waitFor(() => expect(latest()?.status).toBe("ready"));
+  receipt(other, 74);
+  await passive();
+  expect(snapshots()).toMatchObject([
+    { status: "unavailable" },
+    { status: "ready", branchRead: false, taskPullRequestCount: 0, taskPullRequests: [] },
+  ]);
+});
+
+it("recovers a rate-limited passive row only for the reader that received the warning", async () => {
+  await fixture.seedRepository();
+  const other = "agent:main:other";
+  await fixture.seed(other);
+  vi.stubGlobal("fetch", async () => githubJson({}, 429));
+  await fixture.subscribe();
+  await fixture.subscriptions.pollNow();
+  await passive();
+  expect(latest()).toMatchObject({
+    status: "rate-limited",
+    branchRead: false,
+    taskPullRequestCount: 0,
+  });
+  await passive(fixture.client, [other]);
+  const fresh = fixture.addReader("fresh");
+  await passive(fresh.client);
+  expect(deliveries(fresh.socket)).toEqual([]);
+  fixture.socket.send.mockClear();
+  await passive();
+  expect(snapshots()).toMatchObject([
+    { status: "ready", branchRead: false, taskPullRequestCount: 0 },
+  ]);
+  await fixture.subscribe([]);
+  await passive();
+  expect(snapshots()).toHaveLength(1);
+});
 
 it("does not recheck unrelated PR audiences for owner-certified metadata writes", async () => {
   const unrelated = "agent:main:metadata-only";
@@ -480,7 +601,6 @@ it("does not recheck unrelated PR audiences for owner-certified metadata writes"
   await nextTurn();
   await nextTurn();
   expect(captures.mock.calls.filter(([query]) => query.key === sessionKey)).toEqual([]);
-  // The changed root still reconciles its own source, and a real receipt still delivers.
   await fixture.seed(sessionKey, fixture.profile.id, { updatedAt: 2 });
   await nextTurn();
   await nextTurn();
@@ -494,8 +614,11 @@ it("reads own and nested receipts without a checkout, refreshes on commit, and n
   const grandchild = "agent:main:grandchild";
   await fixture.seed(child, fixture.profile.id, { parentSessionKey: sessionKey });
   await fixture.seed(grandchild, fixture.profile.id, { parentSessionKey: child });
+  const attached = "agent:main:attached";
+  await fixture.seed(attached);
   receipt(sessionKey, 1);
   receipt(grandchild, 2);
+  receipt(attached, 4);
   const fetcher = stubOffline("No GitHub allowed for passive rows");
   const reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
   await passive();
@@ -516,6 +639,8 @@ it("reads own and nested receipts without a checkout, refreshes on commit, and n
   ).toHaveLength(work);
   receipt(child, 3);
   await vi.waitFor(() => expect(latest()?.taskPullRequestCount).toBe(3));
+  await fixture.seed(attached, fixture.profile.id, { parentSessionKey: child });
+  await vi.waitFor(() => expect(taskNumbers()?.toSorted()).toEqual([1, 2, 3, 4]));
   expect(fetcher).not.toHaveBeenCalled();
 });
 
@@ -539,7 +664,6 @@ it.each([false, true])(
     const git = vi.spyOn(gitReads, "runGitReadOperation");
     const networkCalls = fetcher.mock.calls.length;
     if (watchPassively) {
-      // Another browser may already retain this profile's passive audience cell.
       await passive(fixture.addReader("passive-peer").client);
       await passive();
       expect(latest()).toMatchObject({
@@ -550,7 +674,6 @@ it.each([false, true])(
         pullRequestCount: 26,
       });
     }
-    // This overlap is outside the preview: counting only visible URLs is incorrect.
     receipt(sessionKey, 40, "passive-overlap", { updated_at_ms: 1 });
     await vi.waitFor(() =>
       expect(latest()).toMatchObject({
@@ -693,9 +816,7 @@ it("gives passive rows the PR state an active viewer already verified, without G
   await fixture.subscriptions.pollNow();
   expect(latest()?.taskPullRequests?.[0]?.pullRequest?.state).toBe("merged");
   const verifiedReads = fetcher.mock.calls.length;
-  // The retained passive audience learns the verified state without its own lookup.
   await vi.waitFor(() => expect(phoneLatest()?.state).toBe("merged"));
-  // Passive pushes carry the state chip only, not diff stats or CI rollups.
   expect(Object.keys(phoneLatest() ?? {}).toSorted()).toEqual([
     "branch",
     "number",
@@ -705,7 +826,6 @@ it("gives passive rows the PR state an active viewer already verified, without G
     "title",
     "url",
   ]);
-  // A reconnecting sidebar receives it too.
   const reconnected = fixture.addReader("phone-reconnected");
   await passive(reconnected.client);
   expect(snapshots(reconnected.socket).at(-1)?.taskPullRequests?.[0]?.pullRequest?.state).toBe(
@@ -733,4 +853,78 @@ it("keeps a known cold URL when GitHub metadata fails, and ignores a replaced se
   });
   await fixture.subscriptions.pollNow();
   await vi.waitFor(() => expect(latest()?.taskPullRequestCount).toBe(0));
+});
+
+it("reuses unrestricted task publication lineage selection across connections and isolates interleaved targets", async () => {
+  const otherKey = "agent:main:dashboard:interleaved-target";
+  const childA = "agent:main:subagent:child-a";
+  const childB = "agent:main:subagent:child-b";
+  await fixture.seed(childA, fixture.profile.id, {
+    sessionId: "child-a-id",
+    spawnedBy: sessionKey,
+    updatedAt: 2,
+  });
+  await fixture.seed(otherKey, fixture.profile.id, {
+    sessionId: "other-root-id",
+    updatedAt: 3,
+  });
+  await fixture.seed(childB, fixture.profile.id, {
+    sessionId: "child-b-id",
+    spawnedBy: otherKey,
+    updatedAt: 4,
+  });
+  const projection = getSessionRowProjection(fixture.context)!;
+  await projection.ensureMaterialized();
+  const rootA = projection.describe({ key: sessionKey, agentId: "main" })!;
+  const rootB = projection.describe({ key: otherKey, agentId: "main" })!;
+
+  const selectSpy = vi.spyOn(projection, "selectEntries");
+  const watcherA1 = prepareTaskPublicationSessions(projection, rootA, () => undefined);
+  const watcherA2 = prepareTaskPublicationSessions(projection, rootA, () => undefined);
+  const watcherB1 = prepareTaskPublicationSessions(projection, rootB, () => undefined);
+  const watcherB2 = prepareTaskPublicationSessions(projection, rootB, () => undefined);
+
+  expect(watcherA1.sessions.map((entry) => entry.sessionKey)).toEqual(
+    [sessionKey, childA].toSorted(),
+  );
+  expect(watcherA2.sessions).toBe(watcherA1.sessions);
+  expect(watcherB1.sessions.map((entry) => entry.sessionKey)).toEqual(
+    [otherKey, childB].toSorted(),
+  );
+  expect(watcherB2.sessions).toBe(watcherB1.sessions);
+  // Each root's child lookup should only run once across both connections at the same revision.
+  const callsForRootA = selectSpy.mock.calls.filter(
+    ([query]) =>
+      (query as { parentSessionKey?: { key?: string } }).parentSessionKey?.key === sessionKey,
+  );
+  const callsForRootB = selectSpy.mock.calls.filter(
+    ([query]) =>
+      (query as { parentSessionKey?: { key?: string } }).parentSessionKey?.key === otherKey,
+  );
+  expect(callsForRootA).toHaveLength(1);
+  expect(callsForRootB).toHaveLength(1);
+
+  await fixture.seed("agent:main:dashboard:unrelated-bump", fixture.profile.id, {
+    parentSessionKey: "agent:main:dashboard",
+    sessionId: "unrelated-bump-id",
+    updatedAt: 5,
+  });
+  await projection.ensureMaterialized();
+  selectSpy.mockClear();
+  watcherA1.assertCurrent();
+  watcherB1.assertCurrent();
+  watcherA2.assertCurrent();
+  watcherB2.assertCurrent();
+  expect(
+    selectSpy.mock.calls.filter(
+      ([query]) =>
+        (query as { parentSessionKey?: { key?: string } }).parentSessionKey?.key === sessionKey,
+    ),
+  ).toHaveLength(1);
+  expect(
+    selectSpy.mock.calls.filter(
+      ([query]) =>
+        (query as { parentSessionKey?: { key?: string } }).parentSessionKey?.key === otherKey,
+    ),
+  ).toHaveLength(1);
 });

@@ -1,25 +1,10 @@
-/** Core-private adapter for the bundled Browser plugin's attached worker runtime. */
 import { execFile } from "node:child_process";
 import type { AnyAgentTool } from "../agents/tools/common.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadBundledPluginPublicSurfaceModuleSyncCore } from "../plugin-sdk/facade-loader.js";
 import type { WorkerBrowserLaunchDescriptor } from "./launch-descriptor.js";
 
 const WORKER_BROWSER_LAUNCH_TIMEOUT_MS = 30_000;
 const WORKER_BROWSER_LAUNCH_OUTPUT_LIMIT_BYTES = 64 * 1024;
-
-export function createWorkerBrowserToolDefinition(descriptor: WorkerBrowserLaunchDescriptor) {
-  const runtime = loadBundledPluginPublicSurfaceModuleSyncCore<{
-    createBrowserToolDefinition(
-      options: { sandboxBridgeUrl: string; allowHostControl: boolean },
-      getConfig: () => OpenClawConfig,
-    ): { metadata: Omit<AnyAgentTool, "execute"> };
-  }>({ dirName: "browser", artifactBasename: "runtime-api.js", trackedPluginId: "browser" });
-  return runtime.createBrowserToolDefinition(
-    { sandboxBridgeUrl: descriptor.cdpUrl, allowHostControl: false },
-    () => ({ plugins: { enabled: false } }),
-  ).metadata;
-}
 
 export type WorkerBrowserRuntime = {
   createAttachedBrowserToolRuntime: (params: {
@@ -70,7 +55,6 @@ function runWorkerBrowserLauncher(descriptor: WorkerBrowserLaunchDescriptor): Pr
   });
 }
 
-/** Materialize the exact bundled Browser runtime; no descriptor-controlled plugin path is used. */
 export async function createWorkerBrowserToolRuntime(
   params: CreateWorkerBrowserToolRuntimeParams,
 ): Promise<WorkerBrowserToolRuntime> {

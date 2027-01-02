@@ -76,8 +76,6 @@ function resolveDashboardCapabilityIds(
     .filter((value) => value !== null);
 }
 
-// Returns one surface item per line so the reference template can render a list.
-// STE bans the semicolon, so these items must never be joined into one sentence.
 export function resolvePluginSurface(manifest: PluginSurfaceManifest): string[] {
   const parts: string[] = [];
   if (Array.isArray(manifest.channels) && manifest.channels.length > 0) {

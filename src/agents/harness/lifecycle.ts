@@ -1,4 +1,3 @@
-import { readGoalContinuationContext } from "../../auto-reply/reply/goal-continuation-return.js";
 import { getRuntimeConfigSnapshot } from "../../config/config.js";
 import { assertContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import { truncateDiagnosticContent } from "../../infra/diagnostic-content.js";
@@ -30,6 +29,7 @@ import type { EmbeddedRunAttemptResult } from "../embedded-agent-runner/run/type
 import { copyCoreTtsAttemptResultProvenance } from "../tools/tts-tool-result-provenance.js";
 import { subscribeAgentCommentaryDiagnostics } from "./commentary-diagnostics.js";
 import { recordAgentHarnessPreflightOwner } from "./errors.js";
+import { emitHarnessRunStarted } from "./run-diagnostics.js";
 import {
   EmptySettledTurnFinalizationError,
   type PreparedSettledTurnFinalizationResult,
@@ -59,7 +59,6 @@ type AgentRunCompletion = {
 };
 type AgentRunMessageContent = { userPrompt?: string; finalResponse?: string };
 
-/** Gated, bounded prompt/answer for child run.completed, like embedded and CLI runs. */
 function agentRunMessageContent(
   prompt: string | undefined,
   assistant?: Parameters<typeof resolveFinalMessageRawText>[0],
@@ -128,8 +127,6 @@ function normalizeAgentHarnessAttemptResult(
     timedOutDuringToolExecution,
     ...canonical
   } = result;
-  // Legacy harnesses omit the field and report this attempt only through lastAssistant.
-  // Explicit undefined is the current contract's no-response fact and must survive unchanged.
   const currentAttemptProvenance = Object.hasOwn(result, "currentAttemptAssistant")
     ? { currentAttemptAssistant: result.currentAttemptAssistant }
     : result.lastAssistant
@@ -247,8 +244,6 @@ function emitAgentHarnessRunCompleted(params: {
     : completion.outcome === "blocked"
       ? "error"
       : completion.outcome;
-  // A classified (non-thrown) failure carries its error on result.terminal;
-  // forward the message so the error span shows more than a bare category.
   const errorMessage =
     outcome === "error" ? diagnosticErrorMessage(terminal.promptError) : undefined;
   const harnessContent = agentRunMessageContent(
@@ -261,6 +256,14 @@ function emitAgentHarnessRunCompleted(params: {
       ...agentHarnessDiagnosticBase(harness, attemptParams, trace ?? result.diagnosticTrace),
       durationMs: Date.now() - startedAt,
       outcome,
+      ...(outcome === "error"
+        ? {
+            errorCategory:
+              completion.outcome === "blocked"
+                ? "hook_block"
+                : diagnosticErrorCategory(terminal.promptError),
+          }
+        : {}),
       ...(result.agentHarnessResultClassification
         ? { resultClassification: result.agentHarnessResultClassification }
         : {}),
@@ -293,17 +296,9 @@ function createAgentHarnessLifecycleDiagnostics(
     contentPolicy.inputMessages && params.prompt
       ? { userPrompt: truncateDiagnosticContent(params.prompt) }
       : undefined;
-  emitTrustedDiagnosticEventWithPrivateData(
-    {
-      type: "harness.run.started",
-      ...agentHarnessDiagnosticBase(harness, params, trace),
-    },
-    harnessContent ? { harnessContent } : undefined,
-  );
-  const unsubscribe = subscribeAgentCommentaryDiagnostics(
-    params.config,
-    agentHarnessDiagnosticBase(harness, params, trace),
-  );
+  const harnessBase = agentHarnessDiagnosticBase(harness, params, trace);
+  emitHarnessRunStarted(harnessBase, harnessContent);
+  const unsubscribe = subscribeAgentCommentaryDiagnostics(params.config, harnessBase);
   const complete = (completion: AgentRunCompletion, classifyMissingError = false) =>
     emitAgentRunCompleted(
       params,
@@ -377,8 +372,6 @@ export async function runAgentHarnessLifecycleAttempt(
 ): Promise<EmbeddedRunAttemptResult> {
   let result: EmbeddedRunAttemptResult;
   const diagnostics = createAgentHarnessLifecycleDiagnostics(harness, params);
-  // Every harness attempt dispatches through here. Its declaration binds only this attempt:
-  // the first send latches it, and an attempt that never sent clears it when it ends.
   const transcriptOwner =
     params.userTurnTranscriptRecorder &&
     getUserTurnTranscriptAdmissionOwner(params.userTurnTranscriptRecorder);
@@ -388,19 +381,12 @@ export async function runAgentHarnessLifecycleAttempt(
     diagnostics.startAgentRun();
     const runAndClassify = async () => {
       diagnostics.setPhase("send");
-      const currentInboundContext = readGoalContinuationContext(params);
-      const rawResult = await execute(
-        currentInboundContext ? { ...params, currentInboundContext } : params,
-      );
+      const rawResult = await execute(params);
       diagnostics.setPhase("resolve");
-      // Classification happens inside the diagnostic phase so failures identify
-      // whether they came from send or result resolution.
       let classifiedResult: AgentHarnessAttemptResult;
       if (!harness.classify) {
         classifiedResult = { ...rawResult, agentHarnessId: harness.id };
       } else {
-        // Reclassify from the raw result so retries or wrappers cannot preserve an
-        // obsolete classification from an earlier harness.
         const {
           agentHarnessResultClassification: _previousClassification,
           ...resultWithoutPrevious
@@ -434,6 +420,14 @@ export async function runAgentHarnessLifecycleAttempt(
   } finally {
     diagnostics.unsubscribe();
     transcriptOwner?.declarePromptProjection(undefined);
+  }
+
+  if (
+    result.terminal.kind === "failed" &&
+    result.replayMetadata?.replaySafe &&
+    !result.replayMetadata.hadPotentialSideEffects
+  ) {
+    recordAgentHarnessPreflightOwner(result.terminal.error, harness.id);
   }
 
   diagnostics.complete({

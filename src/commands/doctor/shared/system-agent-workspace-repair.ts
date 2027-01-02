@@ -1,4 +1,3 @@
-// Doctor repair that records one workspace for a system agent whose turns resolve two.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { listAgentIds } from "../../../agents/agent-roster.js";
@@ -23,13 +22,9 @@ import { normalizeAgentId } from "../../../routing/session-key.js";
 import { shortenHomePath } from "../../../utils.js";
 import type { DoctorConfigMutationResult } from "./config-mutation-state.js";
 
-// Copies a system agent's files from the shared root into its own workspace before Doctor pins it.
 type WorkspaceRestorePlan = {
-  /** Relative paths copied from the root; seeded template files in the target are replaced. */
   copies: string[];
-  /** Relative paths of symbolic links recreated in the target, pointing where the root's do. */
   links: string[];
-  /** Relative paths customized differently in both directories; the target keeps its own. */
   conflicts: string[];
 };
 
@@ -43,7 +38,6 @@ async function planFile(from: string, to: string, rel: string, plan: WorkspaceRe
     return;
   }
   const targetPath = path.join(to, rel);
-  // A linked file in the target is kept: copying over it would write to the link's destination.
   if ((await lstatIfExists(targetPath, "ENOENT"))?.isSymbolicLink()) {
     plan.conflicts.push(rel);
     return;
@@ -76,7 +70,6 @@ async function planTree(from: string, to: string, rel: string, plan: WorkspaceRe
     ignoreMissingPath(error);
     return;
   }
-  // A linked or non-directory target is kept whole: descending would write through it.
   const target = await lstatIfExists(path.join(to, rel), "ENOENT");
   if (target && !target.isDirectory()) {
     plan.conflicts.push(rel);
@@ -122,29 +115,18 @@ function describeRestore(params: {
   return lines;
 }
 
-/**
- * An unpinned system agent in an explicit roster resolves its persona, bootstrap, and memory files
- * to its own directory, while its files may sit in the launch workspace. Doctor pins one of the two
- * after copying the agent's files into it. With `agents.defaults.workspace` set, the Gateway already
- * runs the agent in its own directory and the root holds sibling workspaces, so that directory is
- * pinned. Without it, the Gateway runs the agent in the launch workspace, which is pinned so the
- * working directory does not move; when another agent owns that workspace, Doctor only warns. No file is moved or deleted and a customized file in the pinned
- * directory is never replaced. Without `applyFiles` the pin is left out while files must be copied.
- */
 export async function repairSystemAgentWorkspacePin(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
   options: {
     includeOwnsRoster?: boolean;
     authoredDefaultWorkspace?: string;
-    /** Copy files now (Doctor repair); otherwise describe the copy and leave the pin out. */
     applyFiles?: boolean;
   } = {},
 ): Promise<
   DoctorConfigMutationResult & {
     warnings?: string[];
     explicitSetPaths?: string[][];
-    /** Rerun with `applyFiles` once the operator confirms; this preview left the pin out. */
     restorePending?: true;
   }
 > {
@@ -155,7 +137,6 @@ export async function repairSystemAgentWorkspacePin(
   if (!agentId || !entryKey || resolveAgentEntry(cfg, agentId)?.workspace?.trim()) {
     return unchanged;
   }
-  // Mirrors the launch workspace Gateway startup prepares for this agent's turns.
   const launchDir =
     tryResolveConfiguredAgentWorkspaceDir(cfg, env) ?? resolveDefaultAgentWorkspaceDir(env);
   const agentDir = resolveAgentWorkspaceDir(cfg, agentId, env);
@@ -163,13 +144,11 @@ export async function repairSystemAgentWorkspacePin(
     return unchanged;
   }
   const configPath = `agents.entries.${entryKey}.workspace`;
-  // Files in a workspace another agent already resolves to belong to that agent.
   const launchOwned = listAgentIds(cfg).some(
     (id) => id !== agentId && resolveAgentWorkspaceDir(cfg, id, env) === launchDir,
   );
   const keepLaunch = !cfg.agents?.defaults?.workspace?.trim();
   if (keepLaunch && launchOwned) {
-    // Either pin would move the Gateway working directory, ending stored CLI conversations.
     return {
       ...unchanged,
       warnings: [
@@ -181,10 +160,6 @@ export async function repairSystemAgentWorkspacePin(
   const restore: WorkspaceRestorePlan = { copies: [], links: [], conflicts: [] };
   try {
     if (!launchOwned) {
-      /**
-       * Lists the persona, memory, and skill files (and links under memory/ and skills/) `from` holds
-       * that `to` lacks or still has as a seed.
-       */
       for (const name of [...GENERATED_WORKSPACE_BOOTSTRAP_FILENAMES, DEFAULT_MEMORY_FILENAME]) {
         await planFile(from, to, name, restore);
       }
@@ -200,11 +175,6 @@ export async function repairSystemAgentWorkspacePin(
       ],
     };
   }
-  /**
-   * Pin `<root>/<agentId>` with the root spelled as authored (`${VAR}`, `~/x`) so a later change
-   * to the root moves defaults and pin together; fall back to the resolved path when the authored
-   * spelling does not resolve to the same directory.
-   */
   let workspace = to;
   if (!keepLaunch) {
     const authoredRoot = options.authoredDefaultWorkspace ?? cfg.agents?.defaults?.workspace;
@@ -226,9 +196,7 @@ export async function repairSystemAgentWorkspacePin(
         if (resolveAgentWorkspaceDir(probe, agentId, env) === agentDir) {
           workspace = pin;
         }
-      } catch {
-        // Keep the resolved agent directory when the authored root cannot be resolved.
-      }
+      } catch {}
     }
   }
   const copied = [...restore.copies, ...restore.links];
@@ -251,8 +219,6 @@ export async function repairSystemAgentWorkspacePin(
   }
   if (options.applyFiles !== true) {
     if (copied.length > 0) {
-      // The config stays unpinned until the copy runs: --fix, or this repair rerun with
-      // applyFiles once the operator accepts the preview.
       return {
         ...unchanged,
         restorePending: true,
@@ -261,11 +227,9 @@ export async function repairSystemAgentWorkspacePin(
     }
   } else {
     try {
-      /** Copies the planned files; the root keeps every original and no customized target is replaced. */
       for (const rel of restore.copies) {
         const target = path.join(to, rel);
         await fs.mkdir(path.dirname(target), { recursive: true });
-        // A seeded template is replaced; any other target must still be absent.
         await fs.copyFile(
           path.join(from, rel),
           target,
@@ -276,7 +240,6 @@ export async function repairSystemAgentWorkspacePin(
         const source = path.join(from, rel);
         const target = path.join(to, rel);
         await fs.mkdir(path.dirname(target), { recursive: true });
-        // An absolute target keeps a relative link pointing where it did from the root.
         await fs.symlink(path.resolve(path.dirname(source), await fs.readlink(source)), target);
       }
     } catch (error) {

@@ -1,6 +1,7 @@
 import {
   defaultRangeExtractor,
   elementScroll,
+  measureElement,
   observeElementOffset,
   observeElementRect,
   Virtualizer,
@@ -10,8 +11,6 @@ import { createMemo, createSignal, onSettled, useContext } from "solid-js";
 import { createLayoutMeasurement } from "../lib/reactive/layout-measurement.ts";
 import { SidebarScrollContext } from "./sidebar-context-controller.ts";
 
-/** Roster headers have a fixed 44px track and a 2px gap. The shared sidebar
- * scroll owner retains the offset; the roster only limits mounted row content. */
 export function createSidebarRosterWindow<T extends { id: string }>(
   cards: () => readonly T[],
   activeId: () => string | undefined,
@@ -20,22 +19,31 @@ export function createSidebarRosterWindow<T extends { id: string }>(
   let list: HTMLDivElement;
   const [focusedId, setFocusedId] = createSignal<string>();
   const [itemsInView, setItemsInView] = createSignal<VirtualItem[]>([]);
-  // Standalone renderer consumers without the shared sidebar have no viewport.
   if (!scroll) {
     return {
       bind: (element: HTMLDivElement) => (list = element),
       cards,
       height: () => undefined,
       position: (_id: string) => undefined,
+      index: (_id: string) => undefined,
+      measure: () => (_element: HTMLElement) => {},
       focus: (_id: string) => {},
     };
   }
   const viewport = () => scroll.element();
   const publish = () => setItemsInView(virtualizer.getVirtualItems());
-  const virtualizer = new Virtualizer<HTMLElement, HTMLDivElement>({
+  const virtualizer = new Virtualizer<HTMLElement, HTMLElement>({
     count: 0,
     getScrollElement: () => viewport() ?? null,
     estimateSize: () => 46,
+    measureElement: (element, entry, instance) => {
+      const height = measureElement(element, entry, instance);
+      const index = instance.indexFromElement(element);
+      return height > 0
+        ? height
+        : (instance.itemSizeCache.get(instance.options.getItemKey(index)) ??
+            instance.options.estimateSize(index));
+    },
     observeElementRect,
     observeElementOffset,
     scrollToFn: elementScroll,
@@ -87,9 +95,20 @@ export function createSidebarRosterWindow<T extends { id: string }>(
   return {
     bind: (element: HTMLDivElement) => (list = element),
     cards: () => cards().filter((card) => items().has(card.id)),
-    // Reserve the complete fixed-height list before mount, including when the
-    // parent restores its scroll position during the first reactive settle.
-    height: () => `${cards().length * 46}px`,
+    height: () => {
+      itemsInView();
+      return `${virtualizer.getTotalSize()}px`;
+    },
+    index: (id: string) => items().get(id)?.index,
+    measure: () => {
+      let element: HTMLElement;
+      onSettled(() => {
+        if (element.hasAttribute("data-index")) {
+          virtualizer.measureElement(element);
+        }
+      });
+      return (node: HTMLElement) => (element = node);
+    },
     position: (id: string) => {
       const item = items().get(id);
       return item ? `${item.start - virtualizer.options.scrollMargin}px` : undefined;

@@ -25,7 +25,6 @@ vi.mock("node:worker_threads", async (importOriginal) => {
   return observeWorkerConstructors(actual, workers);
 });
 
-// Keep the real pool and transport; substitute only the explicit failure boundary.
 vi.mock("./worker-task-pool.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./worker-task-pool.js")>();
   class CountedPool extends actual.WorkerTaskPool<Uint8Array<ArrayBuffer>, Uint8Array> {

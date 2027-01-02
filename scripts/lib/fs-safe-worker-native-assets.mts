@@ -10,9 +10,8 @@ export type WorkerNativeAsset = { fileName: string; source: Buffer; sha256: stri
 const registryUrl = "https://registry.npmjs.org/";
 const assetsByIdentity = new Map<string, Promise<WorkerNativeAsset[]>>();
 const nativeLoad =
-  "const loaded = runNativeInitialization(() => require(nativePackageForTarget(target)));";
+  "const loaded = runNativeInitialization(() => getModuleRequire()(nativePackageForTarget(target)));";
 
-/** Use the dependency's existing exact pins; no package installation or host-native lookup. */
 async function resolveWorkerNativePins(rootDir: string, manifestPath: string, optional = false) {
   const lockPath = path.join(rootDir, "pnpm-lock.yaml");
   let manifestSource: string;
@@ -54,8 +53,6 @@ async function resolveWorkerNativePins(rootDir: string, manifestPath: string, op
       };
     });
   } catch (error) {
-    // Historical metadata may not describe this cache. Its actual build still owns
-    // qualification; skipping an optional seed must not accept mismatched bytes.
     if (optional) {
       return [];
     }
@@ -69,7 +66,6 @@ function verifyWorkerNativeArchive(bytes: Buffer, integrity: string, name: strin
   }
 }
 
-/** Admit only lock-pinned public package bytes, never the surrounding host artifact cache. */
 export async function copyWorkerNativeArchiveCache(
   rootDir: string,
   snapshot: string,
@@ -108,13 +104,11 @@ export async function copyWorkerNativeArchiveCache(
       return { pin, bytes };
     }),
   );
-  // Check every present archive even when another is absent. Never copy a partial set.
   const admitted = archives.filter((archive) => archive !== undefined);
   if (admitted.length !== pins.length) {
     return [];
   }
   const cache = path.join(snapshot, ".artifacts", "worker-native-assets");
-  // Source admission excludes .artifacts; never adopt preexisting snapshot state.
   await fs.mkdir(path.dirname(cache), { mode: 0o700 });
   await fs.mkdir(cache, { mode: 0o700 });
   for (const archive of admitted) {
@@ -152,26 +146,35 @@ export async function prepareWorkerDarwinNativeAssets(rootDir: string, manifestP
         const cacheMiss = bytes === undefined;
         if (bytes === undefined) {
           const slug = name.slice(name.lastIndexOf("/") + 1);
-          const response = await fetch(`${registryUrl}${name}/-/${slug}-${version}.tgz`, {
-            redirect: "error",
-            signal: AbortSignal.timeout(60_000),
-          });
-          if (!response.ok || !response.body) {
-            await response.body?.cancel();
-            throw new Error(
-              `Worker native package download failed: ${name} HTTP ${response.status}`,
-            );
-          }
-          const downloaded: Uint8Array[] = [];
-          let size = 0;
-          for await (const chunk of response.body) {
-            size += chunk.byteLength;
-            if (size > 32 * 1024 * 1024) {
-              throw new Error(`Worker native package archive exceeds its byte limit: ${name}`);
+          try {
+            const response = await fetch(`${registryUrl}${name}/-/${slug}-${version}.tgz`, {
+              redirect: "error",
+            });
+            if (!response.ok || !response.body) {
+              await response.body?.cancel();
+              throw new Error(
+                `Worker native package download failed: ${name} HTTP ${response.status}`,
+              );
             }
-            downloaded.push(chunk);
+            const downloaded: Uint8Array[] = [];
+            let size = 0;
+            for await (const chunk of response.body) {
+              size += chunk.byteLength;
+              if (size > 32 * 1024 * 1024) {
+                throw new Error(`Worker native package archive exceeds its byte limit: ${name}`);
+              }
+              downloaded.push(chunk);
+            }
+            bytes = Buffer.concat(downloaded);
+          } catch (cause) {
+            const reason =
+              cause instanceof Error && cause.cause instanceof Error
+                ? ` (${String(cause.cause)})`
+                : "";
+            throw new Error(`Could not download ${name}@${version}: ${String(cause)}${reason}`, {
+              cause,
+            });
           }
-          bytes = Buffer.concat(downloaded);
         }
         verifyWorkerNativeArchive(bytes, integrity, name);
         if (cacheMiss) {
@@ -215,7 +218,6 @@ export async function prepareWorkerDarwinNativeAssets(rootDir: string, manifestP
   return pending;
 }
 
-/** Keep the native loader inside the admitted archive; never resolve an installed host package. */
 export function transformWorkerDarwinNativeLoader(code: string, assets: WorkerNativeAsset[]) {
   if (code.split(nativeLoad).length !== 2) {
     throw new Error("fs-safe native loader changed; update the worker deploy transform");
@@ -238,7 +240,7 @@ ${code.replace(
   if (workerNativeHash("sha256").update(workerNativeBytes(location)).digest("hex") !== asset.sha256) {
     throw new Error("Worker fs-safe native asset integrity mismatch");
   }
-  return require(workerNativePath(location));
+  return getModuleRequire()(workerNativePath(location));
 });`,
 )}`;
 }

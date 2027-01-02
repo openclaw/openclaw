@@ -1,9 +1,12 @@
-// Public file-oriented media-understanding runtime for image, audio, video, and
-// structured extraction calls outside normal channel message handling.
 import path from "node:path";
-import { kindFromMime, mimeTypeFromFilePath } from "@openclaw/media-core/mime";
+import {
+  isTextMistakenForMedia,
+  kindFromMime,
+  mimeTypeFromFilePath,
+} from "@openclaw/media-core/mime";
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
+import { isMediaUnderstandingSkipError } from "../../packages/media-understanding-common/src/errors.js";
 import {
   findDecisionReason,
   normalizeDecisionReason,
@@ -35,8 +38,9 @@ import {
   resolveMaxBytes,
   resolveMediaRuntimeTimeoutMs,
   resolveModelEntries,
+  resolveScopeDecision,
 } from "./resolve.js";
-import type { MediaRequestOverrides } from "./runner.entries.js";
+import { trimOutput, type MediaRequestOverrides } from "./runner.entries.js";
 import {
   buildProviderRegistry,
   createMediaAttachmentCache,
@@ -71,8 +75,6 @@ function buildFileContext(
     "filePath" | "mediaUrl" | "mime" | "capability" | "scopeContext"
   >,
 ) {
-  // Runtime file calls reuse message-context media plumbing so scope, local roots, and
-  // remote URL handling stay identical to normal channel-triggered media understanding.
   const scopeFields = {
     ...(params.scopeContext?.sessionKey ? { SessionKey: params.scopeContext.sessionKey } : {}),
     ...(params.scopeContext?.channel
@@ -115,7 +117,6 @@ function resolveFileLocalRoots(filePath: string): string[] | undefined {
   return isRemoteMediaReference(filePath) ? undefined : [path.dirname(filePath)];
 }
 
-/** Runs media understanding for one local file or remote URL and returns the first matching output. */
 export async function runMediaUnderstandingFile(
   params: RunMediaUnderstandingFileParams,
   execution?: MediaExecutionContext,
@@ -190,7 +191,9 @@ async function runFileInScope(
       },
     };
   }
-  const providerRegistry = execution?.providerRegistry ?? buildProviderRegistry(undefined, cfg);
+  let providerRegistry = execution?.providerRegistry;
+  const resolveProviderRegistry = () =>
+    (providerRegistry ??= buildProviderRegistry(undefined, cfg));
   const agentDir =
     params.agentDir ?? (params.agentId ? resolveAgentDir(cfg, params.agentId) : undefined);
   const cache = createMediaAttachmentCache(attachments, {
@@ -199,6 +202,48 @@ async function runFileInScope(
   });
 
   try {
+    const [attachment] = attachments;
+    if (
+      params.capability === "image" &&
+      attachment?.path &&
+      !attachment.mime &&
+      !mimeTypeFromFilePath(attachment.path) &&
+      resolveScopeDecision({ scope: config.scope, ctx }) !== "deny"
+    ) {
+      const entries = resolveModelEntries({
+        cfg,
+        capability: "image",
+        config,
+        providerRegistry: resolveProviderRegistry(),
+      });
+      const maxBytes = entries.length
+        ? Math.max(
+            ...entries.map(({ entry }) =>
+              resolveMaxBytes({ cfg, capability: "image", config, entry }),
+            ),
+          )
+        : resolveMaxBytes({ cfg, capability: "image", config, entry: {} });
+      try {
+        const media = await cache.getBuffer({
+          attachmentIndex: attachment.index,
+          maxBytes,
+          timeoutMs: resolveMediaRuntimeTimeoutMs(params.timeoutMs),
+          signal: execution?.signal,
+        });
+        if (
+          media.classification.class === "image" &&
+          media.mime &&
+          !isTextMistakenForMedia(media.buffer, media.mime)
+        ) {
+          attachment.mime = media.mime;
+        }
+      } catch (error) {
+        execution?.signal.throwIfAborted();
+        if (!isMediaUnderstandingSkipError(error)) {
+          throw error;
+        }
+      }
+    }
     const result = await runCapability({
       capability: params.capability,
       cfg,
@@ -208,7 +253,7 @@ async function runFileInScope(
       ...(params.agentId ? { agentId: params.agentId } : {}),
       ...(agentDir ? { agentDir } : {}),
       ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
-      providerRegistry,
+      providerRegistry: resolveProviderRegistry,
       config,
       activeModel: params.activeModel,
       request: { ...request, timeoutMs: params.timeoutMs },
@@ -258,10 +303,11 @@ function resolvePinnedImageEntry(
     providerRegistry,
     modelOverride,
   });
-  return selected?.entry;
+  return selected?.configuredModelIndex === undefined
+    ? selected?.entry
+    : cfg.tools?.media?.models?.[selected.configuredModelIndex];
 }
 
-/** Reads and normalizes image input once before explicit-model fallback attempts. */
 export async function prepareImageDescriptionInput(
   params: PrepareImageDescriptionInputParams,
   execution?: MediaExecutionContext,
@@ -301,7 +347,6 @@ export async function prepareImageDescriptionInput(
     image = {
       buffer: media.buffer,
       fileName: media.fileName,
-      // Capture the cache MIME and caller fallback before releasing its temporary files.
       mime: media.mime ?? concreteMime(input.mime),
     };
   } finally {
@@ -334,7 +379,7 @@ export async function describePreparedImageWithModel(
   if ((params.image.originalByteLength ?? params.image.buffer.length) > maxBytes) {
     throw maxBytesError({ attachmentIndex: 0, maxBytes });
   }
-  const { timeoutMs, prompt } = resolveEntryRunOptions({
+  const { maxChars, timeoutMs, prompt } = resolveEntryRunOptions({
     capability: "image",
     cfg: params.cfg,
     entry: entry ?? {},
@@ -362,7 +407,7 @@ export async function describePreparedImageWithModel(
     params.resolveModelRequest,
   );
   assertMediaExecutionCurrent(execution);
-  return await describeImage({
+  const result = await describeImage({
     requestEndpoint,
     profile: entry?.profile,
     preferredProfile: entry?.preferredProfile,
@@ -371,7 +416,7 @@ export async function describePreparedImageWithModel(
     mime: image.mime,
     provider: params.provider,
     model: params.model,
-    prompt: params.prompt ?? prompt,
+    prompt,
     maxTokens: params.maxTokens,
     timeoutMs,
     ...(execution ? { signal: execution.signal } : {}),
@@ -380,9 +425,9 @@ export async function describePreparedImageWithModel(
     agentDir,
     ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
   });
+  return { ...result, text: trimOutput(result.text, maxChars) };
 }
 
-/** Describes one image with an explicit provider/model, bypassing configured media model selection. */
 export async function describeImageFileWithModel(params: DescribeImageFileWithModelParams) {
   const image = await prepareImageDescriptionInput({ ...params, modelCandidates: [params] });
   return await describePreparedImageWithModel({
@@ -421,13 +466,16 @@ export async function extractStructuredWithModel(params: ExtractStructuredWithMo
 }
 
 export async function describeVideoFile(
-  params: DescribeVideoFileParams,
+  params: DescribeVideoFileParams & Pick<MediaRequestOverrides, "resolveModelRequest">,
   execution?: MediaExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
-  return await runFile({ ...params, capability: "video" }, {}, execution);
+  return await runFile(
+    { ...params, capability: "video" },
+    { resolveModelRequest: params.resolveModelRequest },
+    execution,
+  );
 }
 
-/** Prepares the largest input that any configured transcription fallback can accept. */
 function selectAudioInputBudget(
   cfg: OpenClawConfig,
 ): { enabled: false } | { enabled: true; maxBytes: number } {
@@ -442,7 +490,6 @@ function selectAudioInputBudget(
     config,
     providerRegistry: buildProviderRegistry(undefined, cfg),
   }).map(({ entry }) => entry);
-  // Auto-detected provider and CLI entries inherit the capability limit.
   const candidates = entries.length > 0 ? entries : [{}];
   return {
     enabled: true,
@@ -457,11 +504,9 @@ export async function resolveAudioInputBudget(params: { cfg: OpenClawConfig }) {
 }
 
 function audioBudgetRegistryOwner() {
-  // Capability resolution prefers the request's retained registry over the live registry.
   return getPluginRuntimeGatewayRequestScope()?.pluginRegistry ?? getActivePluginRegistryVersion();
 }
 
-/** Prepare at setup so a speaker can be admitted synchronously under the current config. */
 export function createAudioInputBudgetReader(readConfig: () => OpenClawConfig) {
   let cfg = readConfig();
   let budget = selectAudioInputBudget(cfg);
@@ -469,7 +514,6 @@ export function createAudioInputBudgetReader(readConfig: () => OpenClawConfig) {
   return () => {
     const current = readConfig();
     const currentRegistry = audioBudgetRegistryOwner();
-    // Config and installed provider capabilities both affect the eligible fallback sizes.
     if (cfg !== current || registry !== currentRegistry) {
       budget = selectAudioInputBudget(current);
       cfg = current;
@@ -480,13 +524,14 @@ export function createAudioInputBudgetReader(readConfig: () => OpenClawConfig) {
 }
 
 type AudioFileRequest = TranscribeAudioFileParams &
-  Pick<MediaRequestOverrides, "resolveModelBearerToken">;
+  Pick<MediaRequestOverrides, "resolveModelBearerToken" | "resolveModelRequest">;
 
 function audioRequest(params: AudioFileRequest): MediaRequestOverrides {
   return {
     prompt: params.prompt?.trim() || params.prompt || undefined,
     language: params.language || undefined,
     resolveModelBearerToken: params.resolveModelBearerToken,
+    resolveModelRequest: params.resolveModelRequest,
   };
 }
 
@@ -497,7 +542,6 @@ export async function transcribeAudioFile(
   return await runFile({ ...params, capability: "audio" }, audioRequest(params), execution);
 }
 
-/** `infer audio transcribe` / `infer video describe --model`: only the requested model receives the file. */
 export async function runMediaFileWithModel(
   params: AudioFileRequest & {
     capability: "audio" | "video";

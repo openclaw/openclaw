@@ -1,6 +1,7 @@
 import type { StreamFn } from "../../../agents/runtime/index.js";
 import type { ProviderWrapStreamFnContext } from "../../../plugin-sdk/plugin-entry.js";
 import {
+  copyAssistantEventTimes,
   mapAssistantMessageStream,
   wrapProviderPayloadHook,
 } from "../../../plugin-sdk/provider-stream-shared.js";
@@ -154,9 +155,7 @@ function transformCall(
       }
       call.arguments = serialized ? JSON.stringify(args) : args;
     }
-  } catch {
-    // Leave partial or malformed arguments unchanged for normal validation.
-  }
+  } catch {}
 }
 
 function aliasWebSearch(payload: Record<string, unknown>): string | undefined {
@@ -213,24 +212,24 @@ export function createOpenCodeResponsesStreamWrapper(ctx: ProviderWrapStreamFnCo
         return finalPayload;
       }),
     });
+    const restoreTool = (tool: ToolCall) => transformCall(tool, state, false);
     return mapAssistantMessageStream(maybeStream, (stream) => ({
       async *[Symbol.asyncIterator]() {
         for await (const event of stream) {
           const restored = { ...event };
+          copyAssistantEventTimes(event, restored, false, restoreTool);
           if ("partial" in restored && restored.partial) {
             restored.partial = restoreMessage(restored.partial, state);
           }
           if (restored.type === "toolcall_delta") {
             const call = restored.partial.content[restored.contentIndex];
             if (call?.type === "toolCall" && (state.fields.get(call.name)?.length ?? 0) > 0) {
-              // Dynamic-record wire JSON is not prefix-compatible with restored object JSON.
-              // Defer argument bytes so consumers emit one canonical payload at toolcall_end.
               restored.delta = "";
               delete call.partialJson;
             }
           } else if (restored.type === "toolcall_end") {
             restored.toolCall = { ...restored.toolCall };
-            transformCall(restored.toolCall, state, false);
+            restoreTool(restored.toolCall);
           } else if (restored.type === "done") {
             restored.message = restoreMessage(restored.message, state);
           } else if (restored.type === "error") {

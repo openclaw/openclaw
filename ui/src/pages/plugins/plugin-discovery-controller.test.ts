@@ -12,6 +12,7 @@ import {
   createGatewayRequestMock,
   createTestGatewayClient,
 } from "../../test-helpers/gateway-client.ts";
+import { pluginDiscoverySelectionFromSearch } from "./discovery-selection.ts";
 import { createPluginDiscovery } from "./plugin-discovery.ts";
 
 function entry(
@@ -143,7 +144,6 @@ it("cancels pending reads and the search debounce when its owner is disposed", a
   discovery.updateQuery("memory");
   const debounceRead = discovery.read().reads.browse;
   dispose();
-  // Readiness retires immediately, while run() retains the actual transport settlement.
   await expect(Promise.all([browseRead, debounceRead])).resolves.toEqual([null, null]);
   expect(signal?.aborted).toBe(true);
   pending.resolve({ items: [entry(2)] });
@@ -209,7 +209,6 @@ it("continues only sparse shelves without blocking the overview or replacing a f
   const healthy = Array.from({ length: 8 }, (_, index) =>
     entry(index + 1, { categories: ["tools"] }),
   );
-  // A visible installed category pin occupies a preview slot; no continuation is needed.
   healthy[0]!.catalog.categoryRanks = { tools: 0 };
   healthy[0]!.local = { ...disabled.local };
   const extra = entry(9, { categories: ["models"], featured: true });
@@ -228,12 +227,11 @@ it("continues only sparse shelves without blocking the overview or replacing a f
     { intent: "all", pageSize: 100 },
     { intent: "all", category: "models", cursor: "models-more", pageSize: 100 },
   ]);
-  await discovery.selectCategory("tools");
+  await discovery.select({ intent: "all", category: "tools" });
   later.resolve({ items: [extra, ...reserve] });
   await setImmediate();
   expect(read().result?.items).toEqual(healthy);
-  await discovery.selectCategory(null);
-  // Keep the fetched candidates: inventory arriving later may hide the first eight.
+  await discovery.select({ intent: "all", category: null });
   expect(read().result?.items).toEqual(expect.arrayContaining([extra, ...reserve]));
   expect(read().featured).toEqual([]);
   expect(request).toHaveBeenCalledTimes(3);
@@ -284,8 +282,6 @@ it("uses fresh inventory to refill a shelf and ignores an old continuation after
   expect(signal?.aborted).toBe(true);
   stale.resolve({ items: [entry(99, { categories: ["memory"] })] });
   await setImmediate();
-  // Even an unlimited series of empty pages with advancing cursors stops, without upgrading
-  // a best-effort continuation into a foreground error or retrying on inventory publication.
   discovery.inventoryChanged();
   expect(request).toHaveBeenCalledTimes(6);
   expect(read().result?.items).toEqual(items);
@@ -299,7 +295,7 @@ it("counts only settled manual searches across refresh, filters and connection i
     items: [entry(1)],
     nextCursor: "unsupported-search-page",
   }));
-  await discovery.selectIntent("official");
+  await discovery.select({ intent: "trending", category: null });
   request.mockClear();
   discovery.updateQuery("m");
   expect(read().intent).toBe("all");
@@ -330,9 +326,9 @@ it("counts only settled manual searches across refresh, filters and connection i
 
   request.mockClear();
   await discovery.refresh();
-  await discovery.selectCategory("memory");
+  await discovery.select({ intent: "all", category: "memory" });
   await vi.advanceTimersByTimeAsync(0);
-  await discovery.selectIntent("official");
+  await discovery.select({ intent: "trending", category: null });
   await vi.advanceTimersByTimeAsync(0);
   await settleQuery(discovery, "");
   for (const [, params] of request.mock.calls) {
@@ -352,6 +348,35 @@ it("counts only settled manual searches across refresh, filters and connection i
   discovery.disconnect();
   await vi.advanceTimersByTimeAsync(250);
   expect(request).not.toHaveBeenCalled();
+});
+
+it("keeps the Official filter and its category while searching", async () => {
+  vi.useFakeTimers();
+  const { discovery, request, read } = setup([], async () => ({ items: [entry(1)] }));
+  await discovery.select({ intent: "official", category: "web", capabilities: "web-fetch" });
+  request.mockClear();
+
+  await settleQuery(discovery, "reader");
+
+  expect(read()).toMatchObject({ intent: "official", category: "web", capabilities: "web-fetch" });
+  expect(request).toHaveBeenCalledExactlyOnceWith(
+    "plugins.catalog.browse",
+    {
+      intent: "official",
+      category: "web",
+      capabilities: "web-fetch",
+      query: "reader",
+      pageSize: 100,
+      searchSource: "openclaw-control-ui",
+    },
+    expect.anything(),
+  );
+
+  await discovery.select({ intent: "official", category: "web" });
+  request.mockClear();
+  await settleQuery(discovery, "readers");
+  expect(read()).toMatchObject({ intent: "official", category: "web" });
+  expect(request.mock.lastCall?.[1]).toMatchObject({ intent: "official", category: "web" });
 });
 
 it("restores the loaded overview immediately when clearing search and retires late results", async () => {
@@ -385,9 +410,9 @@ it.each(["category", "featured"] as const)(
     vi.useFakeTimers();
     const { discovery, request, read } = setup([{ items: [entry(2)] }, { items: [entry(1)] }]);
     if (filter === "category") {
-      await discovery.selectCategory("memory");
+      await discovery.select({ intent: "all", category: "memory" });
     } else {
-      await discovery.selectIntent(filter);
+      await discovery.select({ intent: filter, category: null });
     }
     discovery.updateQuery("test");
     await settleQuery(discovery, "");
@@ -463,6 +488,40 @@ it("retries a degraded overview when returning from search", async () => {
   expect(read().remoteError).toBeNull();
 });
 
+it("keeps capability and category filters when searching", async () => {
+  vi.useFakeTimers();
+  const { discovery, request } = setup([{ items: [] }, { items: [entry(1)] }]);
+  await discovery.select({ intent: "all", category: "web", capabilities: "web-search" });
+  await settleQuery(discovery, "pages");
+  expect(request.mock.lastCall?.[1]).toEqual({
+    intent: "all",
+    category: "web",
+    capabilities: "web-search",
+    query: "pages",
+    searchSource: "openclaw-control-ui",
+    pageSize: 100,
+  });
+});
+
+it("keeps Official category pins ahead of downloads across pages", async () => {
+  const pin = entry(1, { official: true, categoryRanks: { web: 0 }, downloads: 1 });
+  const popular = entry(2, { official: true, downloads: 100 });
+  const more = entry(3, { official: true, downloads: 200 });
+  const { discovery, read, request } = setup([
+    { items: [popular, pin], nextCursor: "curated-next" },
+    { items: [more] },
+  ]);
+  await discovery.select({ intent: "official", category: "web" });
+  expect(read().result?.items).toEqual([pin, popular]);
+  await discovery.loadMore();
+  expect(request.mock.lastCall?.[1]).toMatchObject({
+    intent: "official",
+    category: "web",
+    cursor: "curated-next",
+  });
+  expect(read().result?.items).toEqual([pin, more, popular]);
+});
+
 it("loads bounded pages only on expansion and preserves category pin ordering", async () => {
   const pinned = entry(1, { categoryRanks: { tools: 0 } });
   const popular = entry(2, { downloads: 100 });
@@ -478,12 +537,15 @@ it("loads bounded pages only on expansion and preserves category pin ordering", 
     { items: firstPage, nextCursor: "catalog-page-2" },
     { items: [promoted] },
   ]);
-  await discovery.selectCategory("tools");
+  const selection = pluginDiscoverySelectionFromSearch(
+    "?category=tools&capabilities=web-fetch,unknown,web-fetch,tools",
+  );
+  await discovery.select(selection);
   expect(read().result?.items).toHaveLength(100);
   expect(read().result?.items.slice(0, 3)).toEqual([pinned, official, popular]);
   expect(request).toHaveBeenCalledExactlyOnceWith(
     "plugins.catalog.browse",
-    { intent: "all", category: "tools", pageSize: 100 },
+    { intent: "all", category: "tools", capabilities: "tools,web-fetch", pageSize: 100 },
     expect.anything(),
   );
   await discovery.loadMore();
@@ -492,9 +554,91 @@ it("loads bounded pages only on expansion and preserves category pin ordering", 
   expect(request).toHaveBeenCalledTimes(2);
   expect(request).toHaveBeenLastCalledWith(
     "plugins.catalog.browse",
-    { intent: "all", category: "tools", cursor: "catalog-page-2", pageSize: 100 },
+    {
+      intent: "all",
+      category: "tools",
+      capabilities: "tools,web-fetch",
+      cursor: "catalog-page-2",
+      pageSize: 100,
+    },
     expect.anything(),
   );
+});
+
+it.each(["continue", "refresh", "cancel"] as const)(
+  "honors the registry retry delay for %s",
+  async (action) => {
+    vi.useFakeTimers();
+    const { discovery, request } = setup([
+      {
+        items: [],
+        nextCursor: "unfinished",
+        manualContinuation: true,
+        remoteError: "Limited",
+        capabilityFilterIncomplete: "unavailable",
+        retryAfterMs: 9000,
+      },
+      { items: [entry(1)] },
+    ]);
+    await discovery.select({ intent: "all", category: "web", capabilities: "web-fetch" });
+    await vi.advanceTimersByTimeAsync(4000);
+    const retry = action === "refresh" ? discovery.refresh() : discovery.loadMore();
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(request).toHaveBeenCalledTimes(1);
+    if (action === "cancel") {
+      discovery.disconnect();
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    await retry;
+    expect(request).toHaveBeenCalledTimes(action === "cancel" ? 1 : 2);
+    if (action !== "cancel") {
+      expect(request.mock.lastCall?.[1]).toEqual({
+        intent: "all",
+        category: "web",
+        capabilities: "web-fetch",
+        pageSize: 100,
+        ...(action === "continue" ? { cursor: "unfinished" } : {}),
+      });
+    }
+  },
+);
+
+it("can continue an empty filtered window before and after results arrive", async () => {
+  const { discovery, read } = setup([
+    {
+      items: [entry(1)],
+      nextCursor: "a",
+      manualContinuation: true,
+      capabilityFilterIncomplete: "unsupported",
+    },
+    { items: [], nextCursor: "a", manualContinuation: true },
+    { items: [entry(1)], nextCursor: "b" },
+    {
+      items: [],
+      nextCursor: "c",
+      manualContinuation: true,
+      capabilityFilterIncomplete: "unavailable",
+    },
+    { items: [entry(2)] },
+  ]);
+  await discovery.select({ intent: "all", category: "web", capabilities: "web-fetch" });
+  expect(read().result?.manualContinuation).toBe(true);
+  await discovery.loadMore();
+  expect(read().result).toMatchObject({
+    items: [entry(1)],
+    nextCursor: "a",
+    manualContinuation: true,
+  });
+  await discovery.loadMore();
+  expect(read().result?.manualContinuation).toBeUndefined();
+  await discovery.loadMore();
+  expect(read().result?.manualContinuation).toBe(true);
+  expect(read().result?.items).toEqual([entry(1)]);
+  await discovery.loadMore();
+  expect(read().result).toEqual({
+    items: [entry(1), entry(2)],
+    capabilityFilterIncomplete: "unavailable",
+  });
 });
 
 it("replaces a first-page local placeholder with later published Media metadata", async () => {
@@ -509,7 +653,7 @@ it("replaces a first-page local placeholder with later published Media metadata"
     { items: [placeholder], nextCursor: "catalog-page-2" },
     { items: [published] },
   ]);
-  await discovery.selectCategory("media");
+  await discovery.select({ intent: "all", category: "media" });
   await discovery.loadMore();
   expect(read().result?.items).toEqual([published]);
 });
@@ -529,7 +673,7 @@ it("preserves category navigation when a filtered view reconnects", async () => 
   );
 
   await discovery.refresh();
-  await discovery.selectCategory("channels");
+  await discovery.select({ intent: "all", category: "channels" });
   discovery.invalidate();
   expect(read().categories).toEqual([]);
   await discovery.ensureCategories();

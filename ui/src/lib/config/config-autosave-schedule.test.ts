@@ -12,7 +12,6 @@ afterEach(() => {
 
 it("reports a save coming while its debounce waits and while it queues behind a write", async () => {
   const { runtimeConfig, state, firstSet } = await pendingAutoSave();
-  // The running write reports itself through the save status.
   expect(state.configAutoSaveScheduled).toBe(false);
 
   runtimeConfig.patchForm(["count"], 3);

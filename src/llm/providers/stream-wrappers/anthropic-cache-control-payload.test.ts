@@ -1,4 +1,3 @@
-// Anthropic cache-control payload tests cover cache metadata preservation.
 import { applyAnthropicEphemeralCacheControlMarkers } from "@openclaw/ai/transports";
 import { describe, expect, it } from "vitest";
 

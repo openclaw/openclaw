@@ -44,7 +44,6 @@ it("replays a shipped plan replacing SQLite, adding a sidecar, and removing an o
   }
   fs.writeFileSync(nextSidecar, '{"upgraded":true}');
   fs.writeFileSync(removed, "obsolete");
-  // This is the durable plan shape written by shipped copy-and-swap upgrades.
   const plan = {
     appVersion,
     ops: [
@@ -91,8 +90,6 @@ it("retains the WAL commit from a shipped interrupted plan before the startup gu
   fs.mkdirSync(path.dirname(next), { recursive: true });
   fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, JSON.stringify({ gateway: { mode: "local" } }));
 
-  // Produce a real WAL-only commit and a coherent staged image, as the shipped
-  // private migration did. The live main is deliberately the pre-commit image.
   {
     using source = new DatabaseSync(path.join(root, "source.sqlite"));
     source.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
@@ -127,8 +124,6 @@ it("retains the WAL commit from a shipped interrupted plan before the startup gu
     ],
   };
   fs.writeFileSync(path.join(workDir, "plan.json"), JSON.stringify(plan));
-  // Exact interruption point: applyPlan already preserved/removed the WAL and
-  // removed SHM, but has not renamed the coherent staged database into place.
   fs.linkSync(`${live}-wal`, `${live}-wal.pre-${appVersion}`);
   fs.rmSync(`${live}-wal`);
   fs.rmSync(`${live}-shm`);

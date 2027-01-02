@@ -1,4 +1,3 @@
-/** Controller-to-cron regression: watchdog stop facts reach persisted run history. */
 import { describe, expect, it, vi } from "vitest";
 import { CommandLaneTaskTimeoutError } from "../../process/command-queue.js";
 import { CommandLane } from "../../process/lanes.js";
@@ -13,7 +12,6 @@ import * as harness from "./run.test-harness.js";
 
 const runCron = await harness.loadRunCronIsolatedAgentTurn();
 
-/** Fail the mocked model call after recording facts on the live controller operation. */
 function stopOwnOperation(
   record: (operation: ReplyOperation) => void,
   error: Error = new Error("Reply operation stalled"),
@@ -48,19 +46,40 @@ describe("runCronIsolatedAgentTurn watchdog cause", () => {
     },
   );
 
+  it("keeps the caller abort reason in diagnostics when the agent throws during cleanup", async () => {
+    const controller = new AbortController();
+    const reason = "Stopped by the caller";
+    harness.runWithModelFallbackMock.mockImplementationOnce(async () => {
+      controller.abort(reason);
+      throw new Error("Late cleanup failure");
+    });
+
+    const result = await runCron({
+      ...makeIsolatedAgentParamsFixture(),
+      abortSignal: controller.signal,
+    });
+
+    expect(result).toMatchObject({
+      status: "error",
+      error: reason,
+      diagnostics: { summary: reason, entries: [{ source: "cron-setup", message: reason }] },
+    });
+  });
+
   it.each([false, true])(
     "preserves a nested-lane timeout without caller abort (user stop=%s)",
     async (userStop) => {
+      const timeout = new CommandLaneTaskTimeoutError(CommandLane.CronNested, {
+        cause: "owner-deadline",
+        elapsedMs: 1000,
+        taskBudgetMs: 1000,
+      });
       harness.mockRunCronFallbackPassthrough();
       harness.runEmbeddedAgentMock.mockImplementationOnce(async () => {
         if (userStop) {
           getCurrentSessionControllerOwner()!.abortByUser();
         }
-        throw new CommandLaneTaskTimeoutError(CommandLane.CronNested, {
-          cause: "owner-deadline",
-          elapsedMs: 1000,
-          taskBudgetMs: 1000,
-        });
+        throw timeout;
       });
       const signal = new AbortController().signal;
       const result = await runCron({ ...makeIsolatedAgentParamsFixture(), abortSignal: signal });
@@ -68,6 +87,7 @@ describe("runCronIsolatedAgentTurn watchdog cause", () => {
       expect(result).toMatchObject({
         status: "error",
         errorClassification: userStop ? { kind: "aborted" } : { kind: "reason", reason: "timeout" },
+        diagnostics: { summary: userStop ? result.error : timeout.message },
       });
       expect(
         resolveTransientCronRetryDecision({ ...result, error: result.error, consecutiveErrors: 1 })
@@ -177,7 +197,6 @@ describe("runCronIsolatedAgentTurn watchdog cause", () => {
   it("ignores the classification when the operation recorded a rate-limited stop", async () => {
     stopOwnOperation((operation) => {
       operation.recoveryClassification = "semantic_stall";
-      // abortForStall records the stop fact; mirror it on the live operation.
       Object.defineProperty(operation, "staleExpiryReason", { value: "rate_limited" });
     }, new Error("Rate limited by anthropic; retrying in 30s."));
 

@@ -13,7 +13,7 @@ import { StrokeIcon } from "../../../components/solid/stroke-icon.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import "../../../components/tooltip.ts";
 import { sessionParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
-import { redactLoginFailureError } from "../../../lib/connection-hints.ts";
+import { redactLoginFailureError } from "../../../lib/format-error.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../../../lib/keyboard-shortcut-contract.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -38,6 +38,7 @@ import {
   ChatSessionSharing,
   ChatSessionSharingPlaceholder,
 } from "./chat-session-sharing.solid.tsx";
+import { SideChatSwitcher } from "./side-chat-switcher-lazy.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
@@ -71,10 +72,7 @@ function DetailsGlyph() {
 }
 
 export function ChatPaneHeader(props: ChatPaneHeaderProps) {
-  // Pane activation must not replace the pointer target before its click.
   const detailsGlyph = <DetailsGlyph />;
-  // One retained picker follows Dashboard between its side and main surfaces.
-  // Its facts come directly from this reactive native header projection.
   const dashboardControls = (
     <ChatDashboardMenu
       {...props}
@@ -374,7 +372,7 @@ function ChatPaneHeaderChrome(
                   }
                 >
                   <div class="chat-pane__connection">
-                    {/* Visual only: the app shell's live region owns connection announcements. */}
+                    {}
                     <span class="chat-pane__connection-state">
                       <span
                         class={[
@@ -406,9 +404,7 @@ function ChatPaneHeaderChrome(
                           />
                         </Show>
                       </span>
-                      {props.savedConversation
-                        ? t("chat.savedConversation", { status: t(`connection.${kind()}`) })
-                        : t(`connection.${kind()}`)}
+                      {t(`connection.${kind()}`)}
                     </span>
                     <Show when={canRetryGatewayStatus(kind()) && props.gatewayStatus?.onRetry}>
                       <span class="chat-pane__connection-divider" aria-hidden="true" />
@@ -446,7 +442,7 @@ function ChatPaneHeaderChrome(
             {(sharing) => <ChatSessionSharing {...sharing()} />}
           </Show>
           {props.details}
-          {/* The observed row (and its menu) retires offline; cached Details stays local. */}
+          {}
           <Show
             when={
               !props.session &&
@@ -497,7 +493,8 @@ function ChatPaneHeaderChrome(
             />
           </Show>
         </div>
-        {/* Inactive panes hide session actions, but must keep their close control. */}
+        {}
+        <SideChatSwitcher model={!mobile() && props.sideChats ? props.sideChats : undefined} />
         <Show when={!props.mergedChrome && props.onClosePane}>
           <IconButton
             class="chat-pane__close"

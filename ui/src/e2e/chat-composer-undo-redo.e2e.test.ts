@@ -1,6 +1,3 @@
-// Composer native undo/redo regression: the controlled `.value` binding must
-// not re-apply the textarea value after native input, which clobbers the
-// browser's undo/redo bookkeeping.
 import type { Page } from "playwright";
 import { beforeAll, expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -15,12 +12,15 @@ const COMPOSER_TEXTAREA = ".agent-chat__composer-combobox > textarea";
 const TYPED_TEXT = "hello world test";
 
 let page: Page;
+let gateway: Awaited<ReturnType<typeof installMockGateway>>;
 
 suite.define(() => {
   beforeAll(async () => {
-    const context = await suite.newBrowserContext({});
+    const context = await suite.newBrowserContext({
+      permissions: ["clipboard-read", "clipboard-write"],
+    });
     page = await context.newPage();
-    await installMockGateway(page);
+    gateway = await installMockGateway(page);
     await page.goto(`${suite.server.baseUrl}chat/main`, {
       waitUntil: "domcontentloaded",
       timeout: 30_000,
@@ -41,9 +41,26 @@ suite.define(() => {
     await page.keyboard.press("ControlOrMeta+z");
     expect(await textarea.inputValue()).toBe(TYPED_TEXT);
 
-    // Redo must re-apply the deletion, exactly like a native textarea.
     await page.keyboard.press("ControlOrMeta+Shift+z");
     expect(await textarea.inputValue()).toBe("");
+  });
+
+  it("sends only the restored draft after undoing a long paste over its ending", async () => {
+    const textarea = page.locator(COMPOSER_TEXTAREA);
+    const draft = "Please translate the old ending.";
+    const pasted = "The coastal path follows the harbour. ".repeat(30).trim();
+    await textarea.click();
+    await page.keyboard.type(draft);
+    await page.keyboard.press("ControlOrMeta+Shift+ArrowLeft");
+    await page.evaluate((text) => navigator.clipboard.writeText(text), pasted);
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect.poll(() => textarea.inputValue()).not.toBe(draft);
+
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => textarea.inputValue()).toBe(draft);
+    await page.getByRole("button", { name: "Send message", exact: true }).click();
+    const request = await gateway.waitForRequest("chat.send");
+    expect(request.params).toMatchObject({ message: draft });
   });
 
   it("shrinks a capped draft when removing its scrollbar allows fewer wrapped lines", async () => {

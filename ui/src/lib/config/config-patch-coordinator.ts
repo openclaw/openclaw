@@ -15,20 +15,19 @@ export function createConfigPatchCoordinator(options: {
   dispatch: (task: (onSubmitted: ConfigSubmissionObserver) => Promise<boolean>) => Promise<boolean>;
   appliedRefresh: AppliedConfigRefresh;
   reconcileDraft: () => void;
+  confirmLost: (client: RuntimeConfigState["client"], patch: unknown) => Promise<boolean>;
   scheduleAutoSave: () => void;
 }) {
   const { state } = options;
-  // Recovery belongs to the rejected operation, not the unchanged whole-form
-  // draft. The write owner clears it when that connection or intent is retired.
   let failedPatch: (() => ConfigPatchBuildResult) | null = null;
   const queue = (
     resolveOptions: () => ConfigPatchBuildResult,
     onFailureReported?: () => void,
   ): Promise<boolean> => {
     options.appliedRefresh.cancel();
+    let confirmLost: (() => Promise<boolean>) | undefined;
     return options
       .dispatch(async (onSubmitted) => {
-        // A drained autosave can start its own refresh while this patch waits.
         options.appliedRefresh.cancel();
         const client = state.client;
         const epoch = currentConfigConnectionEpoch(state);
@@ -44,6 +43,9 @@ export function createConfigPatchCoordinator(options: {
             return false;
           }
           const outcome = await patchConfig(state, resolved.options, onSubmitted);
+          if (outcome === "start-refusal-handled") {
+            return false;
+          }
           const patched = outcome === "saved";
           if (isCurrentConfigConnection(state, client, epoch)) {
             failedPatch = patched ? null : resolveOptions;
@@ -52,13 +54,16 @@ export function createConfigPatchCoordinator(options: {
             } else if (outcome === "reported-failure") {
               onFailureReported?.();
             }
+          } else {
+            confirmLost = () => options.confirmLost(client, resolved.options.raw);
           }
           return patched;
         } finally {
           options.appliedRefresh.reconcile();
         }
       })
-      .finally(options.scheduleAutoSave);
+      .finally(options.scheduleAutoSave)
+      .then((patched) => confirmLost?.() ?? patched);
   };
   return {
     queue,

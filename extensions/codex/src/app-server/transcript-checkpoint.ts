@@ -6,22 +6,27 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
-import { applyCodexTranscriptTaint } from "./transcript-mirror-attestation.js";
+import { isMirroredAgentMessage } from "./transcript-mirror-attestation.js";
+import type { CodexCheckpointMirrorState } from "./transcript-mirror-write.js";
 import { codexTranscriptMirrorRuntime } from "./transcript-mirror.js";
 import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
 
 export type CodexTranscriptCheckpointEntry = {
   read: () => AgentMessage | undefined;
-  ready?: () => boolean;
+  ready?: (steering: boolean) => boolean;
+  saved?: () => void;
+  refused?: () => boolean;
 };
 
-/** Commits completed work in receipt order without waiting for the enclosing turn. */
 export class CodexTranscriptCheckpoint {
+  readonly omittedMirrorIdentities = new Set<string>();
   private readonly pending: CodexTranscriptCheckpointEntry[] = [];
   private readonly commentaryItemIds = new Set<string>();
   private lastTimestamp = 0;
   private writing = Promise.resolve();
-  private tainted = false;
+  private readonly mirrorState: CodexCheckpointMirrorState = {
+    tainted: false,
+  };
   private state: "open" | "closed" | "abandoned" = "open";
 
   constructor(
@@ -31,8 +36,6 @@ export class CodexTranscriptCheckpoint {
   ) {}
 
   nextTimestamp = (): number => {
-    // Reasoning, commentary, and tool mirrors share this clock so equal wall-clock values
-    // still preserve the app-server receipt order in the durable transcript.
     this.lastTimestamp = Math.max(Date.now(), this.lastTimestamp + 1);
     return this.lastTimestamp;
   };
@@ -68,59 +71,100 @@ export class CodexTranscriptCheckpoint {
   }
 
   flush(close = false): Promise<void> {
-    if (this.state !== "open") {
-      return this.writing;
+    if (this.state === "open") {
+      this.state = close ? "closed" : "open";
+      void this.queue(close ? "close" : "ready").catch(() => undefined);
     }
-    this.state = close ? "closed" : "open";
-    this.writing = this.writing.then(async () => {
-      // An unfinished commentary item or linked raw patch output owns its place
-      // in history. Later work cannot overtake it; teardown records what arrived.
-      const blocked = close ? -1 : this.pending.findIndex((entry) => entry.ready?.() === false);
-      const count = blocked < 0 ? this.pending.length : blocked;
-      if (count === 0) {
-        return;
-      }
-      const taint = { tainted: this.tainted };
-      const messages = this.pending.slice(0, count).flatMap((entry) => {
-        const message = entry.read();
-        return message
-          ? [
-              projectAgentHarnessTranscriptMessageForDisplay({
-                hidden: this.params.privateCompletion === true || this.params.trigger === "memory",
-                inputProvenance: this.params.inputProvenance,
-                message: applyCodexTranscriptTaint(message, taint),
-              }),
-            ]
-          : [];
+    return this.writing;
+  }
+
+  flushForSteer(assertSteeringActive: () => void): Promise<void> {
+    return this.state === "open" ? this.queue("steer", assertSteeringActive) : this.writing;
+  }
+
+  private queue(mode: "ready" | "steer" | "close", assertCurrent?: () => void): Promise<void> {
+    const attempt = () => this.write(mode, assertCurrent);
+    const write = this.writing.then(() =>
+      mode === "steer" ? attempt().catch(attempt) : attempt(),
+    );
+    this.writing = write.catch((error: unknown) => {
+      embeddedAgentLog.warn("failed to checkpoint codex app-server transcript", {
+        runId: this.params.runId,
+        sessionId: this.params.sessionId,
+        error: formatErrorMessage(error),
       });
-      try {
-        await codexTranscriptMirrorRuntime.mirror({
-          assertWriteCurrent: createNativeSessionBindingScope(() => {
-            if (this.state === "abandoned") {
-              throw new Error("Codex transcript checkpoint was retired before write");
-            }
-          }).assertLegacyCurrent,
-          ...this.params.sessionTarget,
-          sessionId: this.params.sessionId,
-          cwd: this.params.workspaceDir,
-          messages,
-          idempotencyScope: `codex-app-server:${this.threadId}`,
-          runId: this.params.runId,
-          runMirrorIdentityPrefix: `${this.turnId}:`,
-          config: this.params.config,
-        });
-        this.pending.splice(0, count);
-        this.tainted = taint.tainted;
-      } catch (error) {
-        // Keep the pending prefix for the next observed boundary/final mirror.
-        // Persistence failure must not turn completed tool work into a retry.
-        embeddedAgentLog.warn("failed to checkpoint codex app-server transcript", {
-          runId: this.params.runId,
-          sessionId: this.params.sessionId,
-          error: formatErrorMessage(error),
-        });
+      if (mode === "steer") {
+        const kept = this.pending.filter((entry) => !entry.refused?.());
+        this.pending.splice(0, this.pending.length, ...kept);
       }
     });
-    return this.writing;
+    return write;
+  }
+
+  private async write(
+    mode: "ready" | "steer" | "close",
+    assertCurrent?: () => void,
+  ): Promise<void> {
+    const blocked =
+      mode === "ready" ? this.pending.findIndex((entry) => entry.ready?.(false) === false) : -1;
+    const entries = this.pending
+      .slice(0, blocked < 0 ? undefined : blocked)
+      .filter((entry) => mode !== "steer" || entry.ready?.(true) !== false);
+    if (entries.length === 0) {
+      return;
+    }
+    const messages: AgentMessage[] = [];
+    const positions: number[] = [];
+    for (const [index, entry] of entries.entries()) {
+      const message = entry.read();
+      if (message && isMirroredAgentMessage(message)) {
+        messages.push(
+          projectAgentHarnessTranscriptMessageForDisplay({
+            hidden: this.params.privateCompletion === true || this.params.trigger === "memory",
+            privateCompletion: this.params.privateCompletion,
+            inputProvenance: this.params.inputProvenance,
+            message,
+          }),
+        );
+        positions.push(index + 1);
+      }
+    }
+    let settledEntries = 0;
+    let settledMessages = 0;
+    const settle = (end: number) => {
+      for (const entry of entries.slice(settledEntries, end)) {
+        this.pending.splice(this.pending.indexOf(entry), 1);
+        entry.saved?.();
+      }
+      settledEntries = end;
+    };
+    await codexTranscriptMirrorRuntime.mirror({
+      assertWriteCurrent: createNativeSessionBindingScope(() => {
+        if (this.state === "abandoned") {
+          throw new Error("Codex transcript checkpoint was retired before write");
+        }
+        assertCurrent?.();
+      }).assertLegacyCurrent,
+      ...this.params.sessionTarget,
+      sessionId: this.params.sessionId,
+      cwd: this.params.workspaceDir,
+      messages,
+      idempotencyScope: `codex-app-server:${this.threadId}`,
+      runId: this.params.runId,
+      runMirrorIdentityPrefix: `${this.turnId}:`,
+      prepareAssistantTranscriptMessage: this.params.prepareAssistantTranscriptMessage,
+      config: this.params.config,
+      omittedMirrorIdentities: this.omittedMirrorIdentities,
+      checkpoint: {
+        state: this.mirrorState,
+        advance: (progress) => {
+          settledMessages += progress;
+          settle(positions[settledMessages - 1]!);
+        },
+      },
+    });
+    if (this.state !== "abandoned") {
+      settle(entries.length);
+    }
   }
 }

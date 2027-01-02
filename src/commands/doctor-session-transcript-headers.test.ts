@@ -24,6 +24,7 @@ const note = vi.hoisted(() => vi.fn());
 
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note }));
 
+import { timedMessageEvent } from "../config/sessions/transcript-message.test-support.js";
 import {
   checkSessionTranscriptHeaderRepairPending,
   noteSessionTranscriptHeaderHealth,
@@ -35,13 +36,7 @@ const SESSION_KEY = "agent:main:headerless-session";
 const SPAWNED_CWD = "/workspace/headerless-child";
 
 function message(content = "hello", id = "user-1", parentId: string | null = null) {
-  return {
-    type: "message",
-    id,
-    parentId,
-    timestamp: "2026-07-15T21:23:03.698Z",
-    message: { role: "user", content },
-  };
+  return timedMessageEvent(id, parentId, "2026-07-15T21:23:03.698Z", { role: "user", content });
 }
 
 describe("doctor SQLite session transcript header repair", () => {
@@ -144,7 +139,6 @@ describe("doctor SQLite session transcript header repair", () => {
       "require doctor/import migration before runtime use",
     );
 
-    // The --fix check finds the same work without writing; plain Doctor never repairs.
     const storeBeforeCheck = snapshotStoreFiles(state.stateDir);
     await expect(pending()).resolves.toBe("work");
     await expect(pending(false)).resolves.toBe("none");
@@ -180,7 +174,6 @@ describe("doctor SQLite session transcript header repair", () => {
       cwd: SPAWNED_CWD,
       timestamp: new Date(beforeRows[0]?.createdAt ?? 0).toISOString(),
     });
-    // Exact event JSON below also preserves ids, parents, and the leaf target.
     expect(repairedRows.slice(1).map((row) => row.createdAt)).toEqual(
       beforeRows.map((row) => row.createdAt),
     );

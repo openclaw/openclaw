@@ -5,7 +5,6 @@ vi.mock("node:url", async (importOriginal) => {
   const url = await importOriginal<typeof import("node:url")>();
   return {
     ...url,
-    // Exercise Node's Windows conversion on every host, without a production test seam.
     fileURLToPath: (value: string | URL) => url.fileURLToPath(value, { windows: true }),
   };
 });

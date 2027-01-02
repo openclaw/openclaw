@@ -105,6 +105,50 @@ it("retains direct dependency resource reads for dedicated Doctor callbacks", as
   });
 });
 
+it.skipIf(Boolean(process.versions.bun))(
+  "captures package files without declared dependencies the contract never imports",
+  async () => {
+    const rootDir = fs.realpathSync(dirs.make("doctor-declared-dependency-"));
+    writeTree(rootDir, {
+      "package.json": { type: "module", dependencies: { "unused-runtime": "1.0.0" } },
+      "node_modules/unused-runtime/package.json": { name: "unused-runtime", main: "index.mjs" },
+      "node_modules/unused-runtime/index.mjs": "export const runtime = true;",
+      "runtime.mjs": "import 'unused-runtime';",
+      "asset.txt": "packaged",
+      "doctor-contract-api.mjs": `import { readFileSync } from 'node:fs';
+    export const stateMigrations = [{
+      id: 'asset-state', label: 'Package asset',
+      detectLegacyState() {
+        return { preview: [readFileSync(new URL('./asset.txt', import.meta.url), 'utf8')] };
+      },
+      migrateLegacyState() { return { changes: [], warnings: [] }; },
+    }];`,
+    });
+    const record = createPluginManifestRecordFixture({
+      id: "declared-dependency-fixture",
+      rootDir,
+      source: path.join(rootDir, "doctor-contract-api.mjs"),
+      origin: "config",
+      doctorContract: { stateMigrations: [{ id: "asset-state" }] },
+    });
+    const metrics = createPluginGenerationMetrics();
+    await using cache = createPluginCache();
+    const entries = await withPluginGenerationMetrics(metrics, () =>
+      withPluginCache(cache, () =>
+        readPluginDoctorContracts({
+          surface: "stateMigrations",
+          manifestRegistry: { plugins: [record], diagnostics: [] },
+        }),
+      ),
+    );
+    const entry = expectDefined(entries[0], "Doctor migration");
+    expect(await entry.migration.detectLegacyState(migrationInput(rootDir))).toEqual({
+      preview: ["packaged"],
+    });
+    expect(metrics.dependencyFiles).toBe(0);
+  },
+);
+
 it("keeps other plugin migrations available after a dependency link cannot be created", async () => {
   const roots = [dirs.make("doctor-link-failure-"), dirs.make("doctor-link-healthy-")];
   const dependency = dirs.make("doctor-link-dependency-");
@@ -213,3 +257,92 @@ it("prepares selected diagnostic sources before returning their contracts", asyn
     }),
   );
 });
+
+it.skipIf(Boolean(process.versions.bun)).each([
+  { scope: "official lazy state", official: true, eager: false },
+  { scope: "official config dependency", official: true, eager: true },
+  { scope: "third-party lazy state", official: false, eager: false },
+  { scope: "official dynamic config dependency", official: true, eager: false, dynamic: true },
+])(
+  "pins dependencies at the owning Doctor surface: $scope",
+  async ({ official, eager, dynamic }) => {
+    const modules = fs.realpathSync(dirs.make("doctor-config-repair-"));
+    const rootDir = path.join(modules, "node_modules", "@openclaw", "fixture");
+    const dependency = "node_modules/state-only/schema.json";
+    writeTree(modules, {
+      "node_modules/state-only/package.json": {
+        name: "state-only",
+        type: "module",
+        main: "index.js",
+      },
+      "node_modules/state-only/index.js": `import fs from "node:fs";
+        export const read = () => fs.readFileSync(new URL("./schema.json", import.meta.url), "utf8");`,
+      [dependency]: "before",
+    });
+    writeTree(rootDir, {
+      "package.json": { type: "module", dependencies: { "state-only": "1.0.0" } },
+      "dist/doctor-contract-api.js": `import { rule } from "./.setup/rule.mjs";
+        export const legacyConfigRules = [rule];
+        export const stateMigrations = [{
+          id: "state", label: "State",
+          async detectLegacyState() { return {preview: [(await import("./.setup/state.mjs")).read()]}; },
+          migrateLegacyState() { return {changes: [], warnings: []}; },
+        }];`,
+      "dist/.setup/rule.mjs": eager
+        ? `import { read } from "state-only"; export const rule = {path: ["obsolete"], message: read()};`
+        : dynamic
+          ? `export const rule = {path: ["obsolete"], message: "retired", match(callback) {
+          import("./state.mjs").then(m => callback(m.read()), callback); return true;
+        }};`
+          : `export const rule = {path: ["obsolete"], message: "retired"};`,
+      "dist/.setup/state.mjs": `export { read } from "state-only";`,
+    });
+    const record = createPluginManifestRecordFixture({
+      id: "fixture",
+      rootDir,
+      source: path.join(rootDir, "dist/index.js"),
+      origin: "global",
+      trustedOfficialInstall: official,
+      doctorContract: { configRepair: true, stateMigrations: [{ id: "state" }] },
+    });
+    const manifestRegistry = { plugins: [record], diagnostics: [] };
+    const metrics = createPluginGenerationMetrics();
+    await using cache = createPluginCache();
+    await withPluginGenerationMetrics(metrics, () =>
+      withPluginCache(cache, () =>
+        withPluginGenerationSourceCustody(async () => {
+          const config = await readPluginDoctorContracts({
+            surface: "configRepair",
+            manifestRegistry,
+          });
+          expect(config.legacyConfigRules()).toMatchObject([
+            { path: ["obsolete"], message: eager ? "before" : "retired" },
+          ]);
+          const configCopies = metrics.dependencyFiles;
+          const entries = await readPluginDoctorContracts({
+            surface: "stateMigrations",
+            manifestRegistry,
+          });
+          const entry = expectDefined(entries[0], "migration");
+          writeTree(modules, { [dependency]: "after" });
+          expect(await entry.migration.detectLegacyState(migrationInput(rootDir))).toEqual({
+            preview: ["before"],
+          });
+          if (dynamic) {
+            const match = expectDefined(config.legacyConfigRules()[0]?.match, "config callback");
+            expect(
+              await new Promise((resolve) => {
+                match(resolve, {});
+              }),
+            ).toBe("before");
+          }
+          if (official && !eager && !dynamic) {
+            expect(configCopies).toBe(0);
+          } else {
+            expect(configCopies).toBeGreaterThan(0);
+          }
+        }),
+      ),
+    );
+  },
+);

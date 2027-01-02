@@ -1,5 +1,3 @@
-// The native writer records which watched rows a write actually changed, deletions included.
-// A write it cannot account for completely is reported as unknown and invalidates every row.
 import type { DatabaseSync } from "node:sqlite";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
@@ -51,7 +49,6 @@ const replaceTriggers = renderSqliteTempTriggers(
   new Set(rowTriggers.map(({ name }) => name)),
 );
 
-/** Install or restore tracking on an admitted shared-state writer. */
 export function installSqliteRowWatch(
   database: DatabaseSync,
   native: NativeSqlite,
@@ -72,7 +69,6 @@ export function installSqliteRowWatch(
         const record = sqliteDatabaseAdmissionState.dataWriters.get(database);
         if (write && record) {
           const scope = sqliteWatchedRowScope(String(table), String(key));
-          // Only receipts registered before the native write can be current during settlement.
           if (record.writeScopes.has(scope) || !hasCurrentScopeMap(record)) {
             write.rows.add(scope);
           }
@@ -87,12 +83,9 @@ export function installSqliteRowWatch(
       registered ? replaceTriggers : createTriggers,
     );
     state.coverage.set(database, "ready");
-  } catch {
-    // The main schema is already committed. Unobserved writes invalidate all row receipts.
-  }
+  } catch {}
 }
 
-/** Only a settled local schema change can require another trigger installation. */
 export function hasPendingSqliteRowWatchSchema(database: DatabaseSync): boolean {
   return state.coverage.get(database) === "schema-pending";
 }
@@ -101,7 +94,6 @@ export function forgetSqliteRowWatch(database: DatabaseSync): void {
   state.coverage.delete(database);
 }
 
-/** Every statement of one write must be watched for its row list to be complete. */
 export function noteSqliteRowWatchStatement(
   database: DatabaseSync,
   schemaChange: boolean,
@@ -111,7 +103,6 @@ export function noteSqliteRowWatchStatement(
   if (!coverage) {
     return;
   }
-  // A table rebuild can drop this connection's triggers before the batch exposes a commit.
   if (schemaChange) {
     state.coverage.set(database, "schema-pending");
   }
@@ -122,7 +113,6 @@ export function noteSqliteRowWatchStatement(
   }
 }
 
-/** A compound control can commit and begin again before the observer sees settlement. */
 export function settleSqliteRowWatchControl(
   database: DatabaseSync,
   control: SqliteTransactionControl,
@@ -142,7 +132,6 @@ function hasCurrentScopeMap(record: Admission): boolean {
   return record.writeScopeRevision === readSqliteDatabaseGeneration(record, "writeScopeRevision");
 }
 
-/** Publish observed changes before the native writer clears its unsettled-write count. */
 export function settleSqliteRowWatchWrite(database: DatabaseSync, record?: Admission): void {
   let write = state.writes.get(database);
   state.writes.delete(database);
@@ -150,8 +139,6 @@ export function settleSqliteRowWatchWrite(database: DatabaseSync, record?: Admis
     return;
   }
   if (write?.rows.size && !hasCurrentScopeMap(record)) {
-    // A job normally receives the current scope map on dispatch. A later registration can
-    // race that handoff; recover its exact cells through the same admission exchange.
     try {
       exchangeSqliteDatabaseAdmission(record);
     } catch {

@@ -76,7 +76,6 @@ module.exports = { id: ${JSON.stringify(PROVIDER_ID)}, register(api) {
   const observer = observeWorkers((worker) => {
     const post = worker.postMessage.bind(worker);
     vi.spyOn(worker, "postMessage").mockImplementation((message, ...rest) => {
-      // The real worker transport owns this private envelope; retain counts, not its payload.
       const task = (message as { input?: PreparedModelCatalogWorkerTask }).input;
       if (task?.value && "pluginMetadataSnapshot" in task.value) {
         metadataTransfers++;
@@ -152,7 +151,6 @@ module.exports = { id: ${JSON.stringify(PROVIDER_ID)}, register(api) {
 it("sends only current published catalog bytes and preserves scoped prices on a reused worker", async () => {
   const fixture = await createCatalogFixture(makeTempDir, 0);
   stubCatalogEnv(fixture.env);
-  // A manifest provider accepts published models without runtime discovery replacing its rows.
   writeFixtureFiles(path.join(fixture.root, "plugin"), {
     "index.cjs": `module.exports = { id: ${JSON.stringify(PLUGIN_ID)}, register() {} };`,
     "openclaw.plugin.json": {
@@ -266,9 +264,7 @@ it("sends only current published catalog bytes and preserves scoped prices on a 
       },
     };
     expect(publishRemoteModelCatalogSnapshot(next, remote)).toBe(true);
-    // The same worker inherited the first revision. It must decode the second from the task.
     expect(await loadPrice(createWorker())).toBe(7);
-    // The old owner no longer has published bytes. Its direct snapshot still wins over the new pair.
     expect(await loadPrice(first)).toBe(3);
     expect(await loadPrice(withRemoteModelCatalogSnapshot(null, createWorker))).toBeUndefined();
     expect(threads.size).toBe(1);

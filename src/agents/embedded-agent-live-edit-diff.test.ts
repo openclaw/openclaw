@@ -43,7 +43,6 @@ it("bounds cumulative argument assembly before parsing across CLI and embedded c
   readPartialJson.mockClear();
   updateLiveEditDiffProgressFromInput(state, { ...input, toolCallId: "overflow" });
   expect(readPartialJson).not.toHaveBeenCalled();
-  // The embedded completion adapter releases the same counter owner's budget.
   updateLiveEditDiffProgress(state, { type: "toolcall_end", toolCall: { id: "call-0" } });
   updateLiveEditDiffProgressFromInput(state, { ...input, toolCallId: "overflow" });
   expect(readPartialJson).toHaveBeenCalledTimes(1);

@@ -28,8 +28,9 @@ TELEGRAM_E2E_SKILL_DIR="${TELEGRAM_E2E_SKILL_DIR:-$PWD/.agents/skills/telegram-e
 export TELEGRAM_E2E_SKILL_DIR
 ```
 
-Verify `node`, `uv`, and a dependency-ready runtime for the exact ref before
-leasing a credential. The runner uses built `dist/entry.js`; `--source-gateway`
+Verify Node, `tar`, and the built code for the exact ref. [Prepare and probe
+the pinned TDLib runtime](features/runtime-reference.md#manual-driver-operation)
+before leasing a credential. The runner uses built `dist/entry.js`; `--source-gateway`
 uses the repository's development launcher when a dependency-ready source run
 is appropriate. It runs core and the Telegram plugin from TypeScript source;
 other plugins, including the model provider, use built output when it exists,
@@ -37,26 +38,7 @@ so rebuild before claiming their changes. The live run must not implicitly
 install or build. Only the `mock` backend needs
 `scripts/e2e/mock-openai-server.mjs`.
 
-Convex access can come from either:
-
-- An existing authenticated CLI with access to the published broker deployment.
-  From `qa/convex-credential-broker`, discovery tries `convex`, then
-  `bunx --no-install convex`, then `npx --offline --no --ignore-scripts convex`.
-  Each launcher gets one 15-second `env --deployment <broker> get` lookup for
-  the CI secret. The helper uses the repository's existing broker binding;
-  no local `CONVEX_DEPLOYMENT`, project-selection file, or dashboard lookup is needed.
-  The secret stays in process memory.
-- Both `OPENCLAW_QA_CONVEX_SITE_URL` and `OPENCLAW_QA_CONVEX_SECRET_CI`, supplied
-  privately to the doctor or runner process by the existing credential owner.
-
-Check available launchers, existing authentication, and broker-project access
-before declaring credentials missing. An authenticated launcher with
-no CI variable needs broker configuration, not another login. Ask the user for
-authentication only when no existing launcher can authenticate and the broker
-pair is unavailable. Do not install or log in on the user's behalf. A timeout or
-network failure is not evidence that credentials are missing.
-Bun's `--no-install` missing-binary error means that launcher is unavailable;
-discovery continues to the next installed launcher.
+Use an authenticated CLI with access to the published Convex broker or have the credential owner privately supply both `OPENCLAW_QA_CONVEX_SITE_URL` and `OPENCLAW_QA_CONVEX_SECRET_CI`. The helper keeps secrets in memory. Follow [launcher diagnostics](features/runtime-reference.md#convex-launcher-diagnostics) before declaring credentials missing or asking for authentication. Do not install or log in on the user's behalf.
 
 The standalone doctor needs no local HTTP listener, Gateway build, or model
 backend: it checks the leased TDLib user and calls Telegram’s official Test Bot
@@ -102,11 +84,7 @@ node "$TELEGRAM_E2E_SKILL_DIR/scripts/telegram-test-doctor.mjs"
 ```
 
 Require `ok: true`, `botApiTransport: "direct-https"`, and `botApiProxy: false`.
-The doctor defaults to DM readiness; `--chat <target>` checks a selected group
-through the same direct Test Bot API route. It releases its diagnostic lease
-and does not start product
-proof. Preserve setup failures and repair their cause before trying again;
-rotating unchanged credentials to hunt for a pass is not a repair.
+The doctor checks DMs by default or a group with `--chat <target>`, then releases its lease. Preserve and diagnose failures; never rotate unchanged credentials to hunt for a pass.
 
 Create a durable proof directory outside runner scratch:
 

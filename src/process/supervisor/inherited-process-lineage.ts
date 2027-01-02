@@ -1,7 +1,5 @@
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 
-// Lineage is process state. A source host can load this module twice (its own graph and
-// a dist plugin's natively aliased SDK); both copies must see one binding.
 const inherited = resolveGlobalSingleton(
   Symbol.for("openclaw.inheritedProcessLineage"),
   (): { fds?: readonly number[]; nativeProcessOwner?: string } => ({}),

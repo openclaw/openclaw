@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
+import * as cliProfile from "../cli/profile.js";
 import { waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import { UpdateFinalizationLifecycle } from "../cli/update-cli/update-finalization-lifecycle.js";
 import { GatewayServiceStopUnsafeError } from "../daemon/service-inspection-error.js";
@@ -60,7 +61,6 @@ it.each([false, true])(
       restartFails ? "synthetic service start failure" : "Doctor interrupted by SIGINT",
     );
     await drain;
-    // Forced termination cannot print a finalizer's recovery instructions.
     expect(stoppedOutput).toMatch(
       /repair children have exited.*openclaw doctor --fix.*After repair succeeds.*openclaw gateway status --deep.*openclaw gateway start/s,
     );
@@ -105,7 +105,6 @@ function executeEvidence(pathname: string, sql: string) {
 }
 
 function fingerprintReads() {
-  // These SQLite fixtures exercise generation settlement without native engine inspection.
   vi.spyOn(databaseBackup, "readBackupEngine").mockReturnValue({ engine: "sqlite" });
   vi.spyOn(updateState, "readUpdateDatabaseGenerationPairIsolated").mockImplementation(
     async (paths) => readUpdatePhysicalDatabaseGenerationPair(paths),
@@ -197,8 +196,6 @@ it("refuses automatic restore after a NOCOW physical replacement during Doctor m
   await maintenance!.repairSqliteNoCow([pathname]);
   await maintenance!.release();
   expect(rewrite).toHaveBeenCalledOnce();
-  // Independent SQLite writers are not excluded during the rewrite, so even this
-  // Doctor-owned replacement cannot be attributed and must not be auto-restored.
   expect(maintenance!.databaseWrites).toEqual({
     unchanged: false,
     fromGenerations: generations,
@@ -673,7 +670,6 @@ it.each(["acquired", "native-revoked", "install-drift"] as const)(
       return await stop(params);
     });
     boundary.resume.mockImplementation(async () => {
-      // Windows autostart recovery retains the caller assertion supplied at stop.
       capturedStopAdmission?.();
     });
     boundary.authority.mockImplementation(() => {
@@ -767,10 +763,9 @@ it.each([false, true])(
     });
     await maintenance!.finish({});
     expectCalls(0, "restart", "health");
-    // A legacy update parent restarts its own stop; only public repair names the next step.
     expect(maintenance!.warnings).toEqual(
       reportStoppedService
-        ? [expect.stringMatching(/Gateway service is stopped.*openclaw gateway start/)]
+        ? [expect.stringMatching(/already stopped when this repair ran.*openclaw gateway start/)]
         : [],
     );
   },
@@ -782,6 +777,30 @@ const leaseCode = "agent-database-lease-active";
 const leaseFact = { check: "doctor", code: leaseCode, message: leaseGuidance };
 const privateCause =
   "private-lease-class /synthetic/private-state/private.db token=fixture-only-token alice@example.invalid";
+
+it.each([
+  ["work", "work", undefined, "openclaw --profile work doctor --fix"],
+  ["default", "default", undefined, "openclaw --profile default doctor --fix"],
+  [undefined, "work", undefined, "openclaw doctor --fix"],
+  [undefined, undefined, "lab", "openclaw --container lab doctor --fix"],
+] as const)(
+  "keeps the lease retry scoped to CLI profile %s, environment %s and container %s",
+  async (selected, profile, container, command) => {
+    vi.spyOn(cliProfile, "getSelectedCliProfile").mockReturnValue(selected);
+    vi.stubEnv("OPENCLAW_PROFILE", profile);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
+    boundary.external.mockReturnValue(true);
+    boundary.lease.mockImplementation(() => {
+      throw new OpenClawAgentDatabaseLeaseActiveError(privateCause);
+    });
+
+    const refusal: unknown = await begin().catch((error: unknown) => error);
+    const message = expect.stringContaining(`then rerun ${command}.`);
+    expect(refusal).toMatchObject({ message });
+    expect(collectUpdateDoctorFailureFacts(refusal)).toEqual([{ ...leaseFact, message }]);
+    expectCalls(0, "stop", "restart");
+  },
+);
 
 it("refuses an external active agent lease before serving-Gateway coordinator contention", async () => {
   boundary.external.mockReturnValue(true);
@@ -916,7 +935,6 @@ it("carries an actual typed lease refusal through Doctor IPC, finalization and p
   if (!result?.failureFacts) {
     throw new Error("Missing Doctor refusal result");
   }
-  // Model the existing parent conversion after reading the child's error result.
   const parentError = new UpdateDoctorError(leaseGuidance, result.failureFacts, { exitCode: 1 });
   vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
   const lifecycle = new UpdateFinalizationLifecycle(false, 5_000, () => {});
@@ -931,7 +949,6 @@ it("carries an actual typed lease refusal through Doctor IPC, finalization and p
     "typed-refusal-run",
     { status: "failed" },
     expect.anything(),
-    // The finalization owner also hands its settled outcome to the update-result reporter.
     expect.any(Function),
   );
   const failed = boundary.step.mock.calls

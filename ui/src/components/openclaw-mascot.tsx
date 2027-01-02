@@ -33,7 +33,6 @@ defineSolidBridge<Props>(
         const { MascotAnimator } = await import("./mascot-animator.ts");
         return new MascotAnimator();
       } catch {
-        // Optional motion can fail independently; the same canvas keeps its static pose.
         return undefined;
       }
     });
@@ -46,7 +45,6 @@ defineSolidBridge<Props>(
     let animationFrame = 0;
     let visible = typeof IntersectionObserver === "undefined";
     let canvas: HTMLCanvasElement | undefined;
-    // Native frame/observer callbacks consume the last committed canvas inputs.
     let drawingSize = 120;
     let stillPose: MascotPose | undefined;
     let playbackEnabled = false;
@@ -94,10 +92,12 @@ defineSolidBridge<Props>(
       animationFrame = window.requestAnimationFrame(renderFrame);
     };
     const syncPlayback = () => {
-      if (visible && playbackEnabled) {
+      const { nativeWindowActive: native, windowBlurred } = document.documentElement.dataset;
+      const active = native === undefined ? windowBlurred === undefined : native === "true";
+      if (active && visible && playbackEnabled) {
         setAnimationRequested(true);
       }
-      if (!shouldAnimate()) {
+      if (!active || !shouldAnimate()) {
         stopAnimation();
         if (stillPose) {
           drawPose(stillPose);
@@ -124,7 +124,6 @@ defineSolidBridge<Props>(
         stillPose = motionReduced || !animator ? staticMascotPose(currentMood) : undefined;
         playbackEnabled =
           currentBranding.brandIcon === "claw" && !motionReduced && documentIsVisible;
-        // Visibility changes resume playback without resetting the tease timestamp.
         if (current !== previous?.[0] || animator !== previous?.[3]) {
           const time = performance.now() / 1_000;
           animator?.setMood(currentMood, time);
@@ -148,9 +147,15 @@ defineSolidBridge<Props>(
         ["data-theme-mode", "data-theme-mascot"],
         () => setThemeRevision((value) => value + 1),
       );
+      const stopWindow = observeDocumentRootAttributes(
+        document,
+        ["data-window-blurred", "data-native-window-active"],
+        syncPlayback,
+      );
       draw(performance.now() / 1_000);
       syncPlayback();
       return () => {
+        stopWindow();
         stopTheme();
         stopAnimation();
       };

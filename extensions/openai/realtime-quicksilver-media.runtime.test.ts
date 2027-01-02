@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import {
+  OpenAIQuicksilverAudioClock,
   OpenAIQuicksilverPendingAudio,
   OPENAI_QUICKSILVER_RELAY_FRAME_BYTES,
 } from "./realtime-quicksilver-audio-buffer.js";
@@ -150,7 +151,27 @@ function useAudioTimers() {
 }
 
 describe("GPT-Live werift audio peer", () => {
-  it("retains the newest five seconds through delayed peer adoption and the RTP pump", async () => {
+  it.each([false, true])(
+    "stops the old catch-up tick after synchronous teardown (restart: %s)",
+    (restart) => {
+      vi.useFakeTimers();
+      const send = vi.fn().mockImplementationOnce(() => {
+        clock.stop();
+        if (restart) {
+          clock.start();
+        }
+      });
+      const clock = new OpenAIQuicksilverAudioClock(
+        send,
+        () => 21 * OPENAI_QUICKSILVER_RELAY_FRAME_BYTES,
+      );
+      clock.start();
+      clock.stop();
+      expect(send).toHaveBeenCalledTimes(restart ? 3 : 1);
+    },
+  );
+
+  it("retains the newest five seconds through peer adoption and drains them at twice real time", async () => {
     vi.useFakeTimers();
     const pending = Promise.withResolvers<OpenAIQuicksilverAudioPeer>();
     const createPeer = vi.fn(
@@ -196,7 +217,9 @@ describe("GPT-Live werift audio peer", () => {
       expect(testBridge.pendingAudio).toHaveLength(0);
       copy.mockRestore();
       testPeer.state.peer.connectionStateChange.execute("connected");
-      await vi.advanceTimersByTimeAsync(4_980);
+      await vi.advanceTimersByTimeAsync(2_660);
+      expect(testPeer.pendingAudio).not.toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(20);
       expect(testPeer.pendingAudio).toHaveLength(0);
       expect(
         frames.mock.results.flatMap((result) =>
@@ -278,7 +301,6 @@ describe("GPT-Live werift audio peer", () => {
     const relayPcm = Buffer.concat(onAudio.mock.calls.map(([audio]) => audio));
     expect(send).toHaveBeenCalledTimes(3);
     expect(onError).not.toHaveBeenCalled();
-    // The streaming filter retains seven samples until the next packet.
     expect(relayPcm).toHaveLength((3 * 480 - 7) * 2);
     expect(
       Math.max(
@@ -305,8 +327,6 @@ describe("GPT-Live werift audio peer", () => {
     expect(vi.getTimerCount()).toBe(1);
 
     peer.clearOutputAudio();
-    // Advance Opus/sequence state while discarding output, rather than
-    // forgetting the stream and admitting a late pre-clear packet as fresh.
     expect(decodeOrder).toEqual(expected);
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(80);
@@ -318,7 +338,6 @@ describe("GPT-Live werift audio peer", () => {
     receive(3);
     expect(decodeOrder).toEqual([...expected, 3]);
     expect(onAudio).toHaveBeenCalledTimes(2);
-    // A fresh silent packet must not release the filter's old audible tail.
     expect(onAudio.mock.calls[1]?.[0]).toEqual(Buffer.alloc((480 - 7) * 2));
 
     receive(5);
@@ -433,7 +452,6 @@ describe("GPT-Live werift audio peer", () => {
     useAudioTimers();
     const scheduleTimeout = globalThis.setTimeout;
     const scheduleInterval = globalThis.setInterval;
-    // Both timer APIs incur the same scheduler lateness; only a deadline can compensate.
     vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) =>
       scheduleTimeout(callback, (delay ?? 0) + 1, ...args),
     );

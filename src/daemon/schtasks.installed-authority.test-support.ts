@@ -24,7 +24,6 @@ type Admission = Pick<
   "serviceEnv" | "serviceUpdateVerdict" | "serviceManagerUid"
 >;
 
-/** Native autostart control only; the installed lifecycle owns this stopped Task and cleanup. */
 export async function inspectInstalledTaskAuthority(params: {
   task: InstalledTask;
   foreignInstallRoot: string;
@@ -223,7 +222,6 @@ export async function inspectInstalledTaskAuthority(params: {
             retained.serviceUpdateVerdict.refreshDefinition,
         );
         await registerDisabled(scripts.reassigned, "reassigned");
-        // Same-root refresh is legitimate after update; do not manufacture a restrictive verdict.
         await createWindowsTaskAutoStartGuard({
           root: packageRoot(task.installRoot),
           before: retained,
@@ -245,7 +243,6 @@ export async function inspectInstalledTaskAuthority(params: {
         await saved.restore();
         await recordProgress("authority:definition-restored");
         assert.deepEqual(await fs.readFile(task.configPath), originalConfig);
-        // The snapshot checks config, launcher, and all generated scripts against filesBefore.
         await snapshot("restored");
       },
       "Native autostart authority fixture failed",

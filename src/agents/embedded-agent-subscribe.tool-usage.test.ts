@@ -26,6 +26,7 @@ function recordingSink() {
     record: vi.fn(),
     bindTranscript: vi.fn(),
     takeAppend: vi.fn(),
+    rolledBack: vi.fn(),
     committed: vi.fn(),
     settle: vi.fn(async () => {}),
   } satisfies RunToolUsageRecorder;
@@ -114,7 +115,6 @@ describe("usage at the embedded completion boundary", () => {
       await runtime.call("openclaw:core:exec", {}, { parentToolCallId: "code-mode" });
       await direct("exec", "code-mode");
       await runtime.call("mcp:bundle-mcp:lookup", {}, { parentToolCallId: "remote" });
-      // The same-named MCP lookalike counts under its own exact identity.
       expect(recorder.record.mock.calls).toEqual([
         ["openclaw:notes:lookup"],
         ["openclaw:notes:lookup"],
@@ -158,7 +158,6 @@ describe("usage at the embedded completion boundary", () => {
     expect(recorder.record).not.toHaveBeenCalled();
     const call = { toolName: "lookup", toolCallId: "successful" };
     await handleToolExecutionStart(ctx, { type: "tool_execution_start", ...call, args: {} });
-    // A permission refresh cannot reattribute an already-started call to its replacement.
     ctx.params.toolUsageIdsByName = new Map([["lookup", "openclaw:replacement:lookup"]]);
     await endTool(ctx, { ...call, executionStarted: true, result: { details: { ok: true } } });
     expect(recorder.record.mock.calls).toEqual([["openclaw:notes:lookup"]]);

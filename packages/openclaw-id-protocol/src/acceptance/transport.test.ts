@@ -1,4 +1,3 @@
-// Spec section 11 acceptance tests 1, 2, 6 and 7 (client and transport side).
 import { describe, expect, it } from "vitest";
 import { linkClaw } from "../authority/state.js";
 import { descriptorEvidence, type ClawDescriptor } from "../discovery/descriptor.js";
@@ -107,10 +106,8 @@ describe(acceptanceTitle(2), () => {
     const [n, e, toE, toN] = await Promise.all(
       [1, 2, 3, 4].map((fill) => generateEphemeralKey(new Uint8Array(32).fill(fill))),
     );
-    // N -> relay: commit(eph_N). Relay -> E: its own commitment to toE (fixed before it sees eph_E).
     const commitN = await sasCommitment(n!.publicKey, start);
     const commitToE = await sasCommitment(toE!.publicKey, start);
-    // E's view: peer key toE; N's view: peer key toN (fixed before the relay sees eph_N).
     const transcriptE = await sasTranscript({
       start,
       commit: commitToE,

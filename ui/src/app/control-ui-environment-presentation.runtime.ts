@@ -67,7 +67,12 @@ let faviconShape: AgentTabIconShape = "square";
 let personalPreview: string | null = null;
 let touchSource: HTMLImageElement | string | null = null;
 let touchRequest = 0;
-let iconPreviews: Readonly<{ favicon: string | null; appleTouch: string | null }> = {
+let iconPreviews: Readonly<{
+  baseSvg: string | null;
+  favicon: string | null;
+  appleTouch: string | null;
+}> = {
+  baseSvg: null,
   favicon: null,
   appleTouch: null,
 };
@@ -78,7 +83,6 @@ export const controlUiIconPreviews = {
   subscribe: previewChanges.subscribe,
 };
 
-/** Decoded personal artwork is always rasterized here, including when idle. */
 export function applyControlUiFaviconImage(
   image: HTMLImageElement | null,
   shape: AgentTabIconShape = "square",
@@ -89,13 +93,11 @@ export function applyControlUiFaviconImage(
   try {
     personalPreview = image ? rasterizeFavicon(image, shape, "", "") : null;
   } catch (error) {
-    // A cross-origin or unreadable image must not retire the shipped fallback.
     console.warn("[openclaw] favicon artwork could not be composed", error);
     personalPreview = null;
   }
   faviconImage = personalPreview ? image : null;
   faviconShape = personalPreview ? shape : "square";
-  // Decoded personal images never enter the cached default-source loader.
   syncControlUiFavicon();
 }
 let faviconPalette: ReturnType<typeof resolveFaviconPalette> | undefined;
@@ -163,10 +165,6 @@ function resolveFaviconPalette() {
   return { baseSvg, color, ring };
 }
 
-export function controlUiFaviconBaseSvg(): string | null {
-  return (faviconPalette ??= resolveFaviconPalette()).baseSvg;
-}
-
 export function syncControlUiFavicon(): void {
   const { baseSvg, color, ring } = (faviconPalette ??= resolveFaviconPalette());
   syncIconPreviews(baseSvg);
@@ -182,7 +180,6 @@ export function syncControlUiFavicon(): void {
       }
       continue;
     }
-    // Snapshot only the static asset; theme and environment bases are rebuilt from the palette.
     icon.dataset.openclawOriginalFavicon ??= JSON.stringify([
       icon.getAttribute("href"),
       icon.getAttribute("type"),
@@ -211,7 +208,6 @@ export function syncControlUiFavicon(): void {
     }
     void composeFavicon(href, type, color, ring, image, shape).then(
       (result) => {
-        // Asset decoding may finish after idle, a palette change, or a context teardown.
         if (icon.isConnected && faviconRequests.get(icon) === request) {
           icon.href = result.href;
           icon.type = result.type;
@@ -232,43 +228,47 @@ export function syncControlUiFavicon(): void {
   }
 }
 
-function publishIconPreviews(favicon: string | null, appleTouch: string | null): void {
+function publishIconPreviews(baseSvg: string | null, appleTouch: string | null): void {
+  const favicon = personalPreview ?? baseSvg;
   if (iconPreviews.appleTouch !== appleTouch) {
     const touchIcon = controlUiDocumentHead().appleTouchIcon;
     if (touchIcon) {
       touchIcon.link.href = appleTouch ?? touchIcon.defaultHref;
     }
   }
-  if (iconPreviews.favicon !== favicon || iconPreviews.appleTouch !== appleTouch) {
-    iconPreviews = { favicon, appleTouch };
+  if (
+    iconPreviews.baseSvg !== baseSvg ||
+    iconPreviews.favicon !== favicon ||
+    iconPreviews.appleTouch !== appleTouch
+  ) {
+    iconPreviews = { baseSvg, favicon, appleTouch };
     previewChanges.publish();
   }
 }
 
 function syncIconPreviews(baseSvg: string | null): void {
-  const favicon = personalPreview ?? baseSvg;
   const source = faviconImage ?? baseSvg;
   if (touchSource === source) {
-    publishIconPreviews(favicon, iconPreviews.appleTouch);
+    publishIconPreviews(baseSvg, iconPreviews.appleTouch);
     return;
   }
   touchSource = source;
   const request = ++touchRequest;
   if (typeof source === "string") {
-    publishIconPreviews(favicon, null);
+    publishIconPreviews(baseSvg, null);
     const image = new Image();
     image.src = source;
     void image.decode().then(
       () => {
         if (request === touchRequest) {
-          publishIconPreviews(iconPreviews.favicon, rasterizeAppleTouchIcon(image));
+          publishIconPreviews(baseSvg, rasterizeAppleTouchIcon(image));
         }
       },
-      () => {}, // Keep the shipped touch icon on a decode failure.
+      () => {},
     );
     return;
   }
-  publishIconPreviews(favicon, source ? rasterizeAppleTouchIcon(source) : null);
+  publishIconPreviews(baseSvg, source ? rasterizeAppleTouchIcon(source) : null);
 }
 
 type FaviconSource = { svg: Element } | { image: HTMLImageElement };
@@ -281,7 +281,6 @@ async function loadSource(href: string, type: string | null): Promise<FaviconSou
     if (!response.ok) {
       throw new Error(`Favicon loading failed (${response.status})`);
     }
-    // Validate the fetched SVG's parser document, which is separate from the application's DOM.
     const parsed = new DOMParser().parseFromString(await response.text(), "image/svg+xml");
     const svg = parsed.documentElement;
     if (
@@ -323,7 +322,6 @@ async function composeFavicon(
     const dot = svg.firstElementChild!;
     dot.setAttribute("fill", color);
     dot.setAttribute("stroke", ring);
-    // Keep SMIL in the favicon document; SVG images cannot load external images.
     const artwork = document.importNode(source.svg, true);
     artwork.setAttribute("x", "0");
     artwork.setAttribute("y", "0");
@@ -368,7 +366,6 @@ function rasterizeAppleTouchIcon(image: HTMLImageElement): string | null {
   try {
     const size = 180;
     const { canvas, context } = squareCanvas(size);
-    // Keep the PNG square and opaque. iOS supplies its own mask.
     context.fillStyle = "#20242c";
     context.fillRect(0, 0, size, size);
     drawIconArtwork(context, image, size);
@@ -408,9 +405,6 @@ function rasterizeFavicon(
 }
 
 function svgFavicon(png: string): string {
-  // Firefox batches icon candidates and prefers SVG over PNG, even when that
-  // SVG was a default briefly restored before the personal image decoded. Keep
-  // personal artwork SVG-preferred too; only our rasterized bytes are embedded.
   const svg = `<svg xmlns="${SVG_NAMESPACE}" viewBox="0 0 32 32" width="32" height="32"><image width="32" height="32" href="${png}"/></svg>`;
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }

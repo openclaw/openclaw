@@ -1,0 +1,25 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: openai-realtime-conversation
+extends: openclaw/base
+appliesTo:
+  providers: [openai]
+  runtimes: [embedded]
+  tasks: [realtime]
+  classes: ["openclaw:openai-realtime-conversation"]
+spec:
+  common:
+    behavior:
+      realtime:
+        mode: conversation
+        voice: alloy
+        inputTranscriptionModel: gpt-4o-mini-transcribe
+        turnDetection:
+          mode: server-vad
+          threshold: 0.5
+          prefixPaddingMs: 300
+          silenceDurationMs: 500
+          createResponse: true
+          interruptResponse: true

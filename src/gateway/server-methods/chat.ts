@@ -22,6 +22,10 @@ import { assertValidParams } from "./validation.js";
 
 export const chatHandlers: GatewayRequestHandlers = {
   ...chatHistoryHandlers,
+  "chat.imageUpload": async (request) => {
+    const { receiveChatImage } = await import("../chat-image-upload.js");
+    await receiveChatImage(request);
+  },
   "chat.videoUpload": async ({ params, client, context, respond }) => {
     const { sessionKey, agentId, idempotencyKey, size, index } = params;
     if (
@@ -74,8 +78,6 @@ export const chatHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateChatToolTitlesParams, "chat.toolTitles", respond)) {
       return;
     }
-    // Keep the shipped disabled response until a versioned protocol removal;
-    // older clients stop asking, while current clients read the tool call title.
     respond(true, { titles: {}, disabled: true });
   },
   "chat.inject": async (options) => {

@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import { resolveAgentDir, resolveSessionAgentId } from "../../agents/agent-scope.js";
+import { minPositiveContextTokens } from "../../agents/context-cache.js";
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import {
   classifyCompactionReason,
@@ -15,10 +16,14 @@ import { resolveOwnerPromptNumbers } from "../../agents/owner-display.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
+import { isAcpSessionKey, resolveSessionDispatchKind } from "../../sessions/session-key-utils.js";
 import { matchCommandPrefix, rejectUnauthorizedCommand } from "./command-gates.js";
+import { resolveBoundAcpThreadSessionKey } from "./commands-acp/targets.js";
+import { resolveCommandContextModel } from "./commands-context-model.js";
 import type { CommandHandler, CommandHandlerResult } from "./commands-types.js";
 import { createCompactionNoticePayload } from "./compaction-notice.js";
 import { stripMentions } from "./mentions.js";
@@ -42,7 +47,6 @@ function formatCompactionReason(reason?: string): string | undefined {
   if (!label) {
     return text;
   }
-  // Engines may explain a known outcome after a colon, e.g. "nothing to compact: <why>".
   const separator = text.indexOf(":");
   const detail = separator === -1 ? undefined : normalizeOptionalString(text.slice(separator + 1));
   return detail ? `${label} (${detail})` : label;
@@ -80,6 +84,15 @@ function resolveManualCompactContextModelId(params: { provider: string; model: s
   return model;
 }
 
+function isPendingCompaction(details: unknown): boolean {
+  return (
+    typeof details === "object" &&
+    details !== null &&
+    "pending" in details &&
+    details.pending === true
+  );
+}
+
 export async function handleCompactCommand(
   params: Parameters<CommandHandler>[0],
   _allowTextCommands: boolean,
@@ -98,6 +111,14 @@ export async function handleCompactCommand(
     : (params.sessionStore?.[params.sessionKey] ?? params.sessionEntry);
   if (!targetSessionEntry?.sessionId) {
     return compactionUnavailable("missing session id");
+  }
+  if (
+    resolveSessionDispatchKind(params.sessionKey, targetSessionEntry) === "acp" ||
+    isAcpSessionKey(await resolveBoundAcpThreadSessionKey(params))
+  ) {
+    return compactionUnavailable(
+      "this conversation is bound to an ACP harness, which manages its own context; nothing was compacted",
+    );
   }
   const runtime = await import("./commands-compact.runtime.js");
   const sessionId = targetSessionEntry.sessionId;
@@ -128,25 +149,31 @@ export async function handleCompactCommand(
   const liveContextTokens = floorPositiveFiniteNumber(params.contextTokens);
   const model = normalizeOptionalString(params.model);
   const provider = normalizeOptionalString(params.provider);
+  const modelId =
+    model && provider ? resolveManualCompactContextModelId({ provider, model }) : undefined;
   const configuredContextTokens =
-    model && provider
+    modelId && provider
       ? resolveContextTokensForModel({
           cfg: params.cfg,
           provider,
-          model: resolveManualCompactContextModelId({ provider, model }),
+          model: modelId,
           allowAsyncLoad: false,
         })
       : undefined;
-  const configuredBudget =
-    configuredContextTokens !== undefined && configuredContextTokens > 0
-      ? Math.floor(configuredContextTokens)
+  const selected = targetSessionEntry.contextWindow;
+  const profile =
+    selected && modelId
+      ? (await resolveCommandContextModel(params, sessionAgentId, targetSessionEntry, modelId))
+          .profile
       : undefined;
   const contextTokenBudget =
-    configuredBudget !== undefined
-      ? liveContextTokens !== undefined
-        ? Math.min(liveContextTokens, configuredBudget)
-        : configuredBudget
-      : (liveContextTokens ?? floorPositiveFiniteNumber(targetSessionEntry.contextTokens));
+    minPositiveContextTokens(
+      liveContextTokens,
+      floorPositiveFiniteNumber(configuredContextTokens),
+      profile && profile.contextWindow === selected
+        ? floorPositiveFiniteNumber(profile.contextTokens)
+        : undefined,
+    ) ?? floorPositiveFiniteNumber(targetSessionEntry.contextTokens);
   const compactionStorePath = resolveSessionStorePathForScope({
     agentId: sessionAgentId,
     sessionKey: params.sessionKey,
@@ -205,6 +232,7 @@ export async function handleCompactCommand(
     return await runtime.runSessionMutation({
       target,
       kind: "compaction",
+      allowPendingInputs: true,
       policy: "preempt",
       signal,
       preempt: {
@@ -235,7 +263,6 @@ export async function handleCompactCommand(
           (operation) => !operation.result && runtime.isReplyOperationAbortable(operation),
         );
         if (abortable.length > 0) {
-          // The mutation fences successors while these captured producers receive their natural grace.
           const settled = await runtime.waitForSessionControllerSettlement(
             Promise.all(abortable.map((operation) => operation.ownerSettlement)).then(
               () => undefined,
@@ -274,7 +301,6 @@ export async function handleCompactCommand(
           return failure;
         }
         assertOwnerBeforeAcceptance();
-        // Prepare one current row at compaction dispatch; write receipts keep its guard live.
         const prepared = await prepareCurrentEntry();
         if (!prepared) {
           return compactionUnavailable("command session changed", interruptionNotice);
@@ -296,7 +322,6 @@ export async function handleCompactCommand(
           params.commandInvocationSignal?.throwIfAborted();
           currentRead?.assertCurrent();
         };
-        // Keep read-only preflight retryable; adopt before the first compaction effect.
         if (!ingressAdopted) {
           params.opts?.turnAdoptionLifecycle?.abortSignal?.throwIfAborted();
           await params.opts?.turnAdoptionLifecycle?.onAdopted();
@@ -330,7 +355,7 @@ export async function handleCompactCommand(
             groupId: expectedSession.groupId,
             groupChannel: expectedSession.groupChannel,
             groupSpace: expectedSession.space,
-            spawnedBy: expectedSession.spawnedBy,
+            spawnedBy: resolveSessionLimitSource(expectedSession).sessionKey,
             senderId: params.command.senderId,
             senderName: params.ctx.SenderName,
             senderUsername: params.ctx.SenderUsername,
@@ -340,9 +365,6 @@ export async function handleCompactCommand(
             workspaceDir: params.workspaceDir,
             agentDir: sessionAgentDir,
             config: params.cfg,
-            // Group session keys carry no account identity, so without this manual
-            // /compact resolves the root history limit while prompt preparation used the
-            // account limit.
             agentAccountId: params.ctx.AccountId,
             conversationRoutePeerId: params.ctx.ConversationRoutePeerId,
             chatType: normalizeChatType(params.ctx.ChatType),
@@ -378,7 +400,6 @@ export async function handleCompactCommand(
               compactionAccepted = true;
               currentRead?.release();
               currentRead = undefined;
-              // Update the expectation before identity observers run, not from public result metadata.
               expectedSession = accepted.entry;
               if (params.sessionStore) {
                 params.sessionStore[params.sessionKey] = accepted.entry;
@@ -397,8 +418,11 @@ export async function handleCompactCommand(
 
         const tokensAfterCompaction = result.result?.tokensAfter;
         const didCompact = result.ok && result.compacted;
-        let compactLabel =
-          result.ok || isBenignCompactionSkipResult(result)
+        const pending =
+          result.ok && !result.compacted && isPendingCompaction(result.result?.details);
+        let compactLabel = pending
+          ? "Compaction sent"
+          : result.ok || isBenignCompactionSkipResult(result)
             ? "Compaction skipped"
             : "Compaction failed";
         if (didCompact) {
@@ -430,7 +454,8 @@ export async function handleCompactCommand(
         }
         const totalTokens = didCompact
           ? tokensAfterCompaction
-          : runtime.resolveFreshSessionTotalTokens(targetSessionEntry);
+          : (pending && result.result?.tokensBefore) ||
+            runtime.resolveFreshSessionTotalTokens(targetSessionEntry);
         const contextSummary = runtime.formatContextUsageShort(
           totalTokens !== undefined && totalTokens > 0 ? totalTokens : null,
           contextTokenBudget ?? null,

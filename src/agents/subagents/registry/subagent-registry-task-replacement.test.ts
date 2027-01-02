@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { runSubagentStateWorkerOperation, useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -50,6 +49,7 @@ import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js"
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
 import {
   adoptPausedSubagentRunForFollowUp,
+  adoptRestartRetainedSubagentRun,
   registerSubagentRun,
   replaceSubagentRunAfterSteerCore,
 } from "./subagent-registry.js";
@@ -118,6 +118,22 @@ function updateRun(
   });
 }
 
+async function interruptRun(runId: string) {
+  const previous = subagentRuns.get(runId)!;
+  const error = "subagent run lost active execution context";
+  await updateRun(previous.runId, (draft) => {
+    draft.execution = {
+      ...draft.execution,
+      status: "terminal",
+      endedAt: Date.now(),
+      outcome: { status: "error", error },
+    };
+    draft.completion = { required: true, resultText: null };
+  });
+  await fixture.settle();
+  return { previous, error };
+}
+
 it("keeps the parent's observed CLI tools for a resumed child but not a new task on its session", async () => {
   const childSessionKey = "agent:main:subagent:cli-child";
   const identity = { sessionId: "child", lifecycleRevision: "original" };
@@ -126,8 +142,9 @@ it("keeps the parent's observed CLI tools for a resumed child but not a new task
     completionTarget: "parent",
   });
   const sessionKey = "agent:main:main";
-  const provider = "qwen-cli";
-  const ctx = buildPreparedContext({ sessionKey, provider });
+  const backend = "qwen-cli";
+  const provider = "qwen";
+  const ctx = buildPreparedContext({ sessionKey, provider: backend });
   ctx.cliMcpCatalog = { schemaHash: "original-schema", toolsAllow: ["read"] };
   ctx.systemPromptReport = buildSystemPromptReport({
     sessionKey,
@@ -163,10 +180,11 @@ it("keeps the parent's observed CLI tools for a resumed child but not a new task
       {
         sessionId: ctx.params.sessionId,
         updatedAt: 1,
+        modelProvider: provider,
         systemPromptReport: ctx.systemPromptReport,
-        cliSessionIds: { [provider]: "native" },
+        cliSessionIds: { [backend]: "native" },
       },
-      provider,
+      backend,
     )?.cliToolAvailability;
   const tools = { native: [], openClaw: ["read"] };
   expect(replay()).toEqual(tools);
@@ -185,6 +203,39 @@ it("keeps the parent's observed CLI tools for a resumed child but not a new task
   expect(replay()).toEqual(tools);
   await register("unrelated", childSessionKey, identity.sessionId, { sessionEntry: identity });
   expect(replay()).toBeUndefined();
+});
+
+it("saves only the tool limit each run of a waiting helper was started with", async () => {
+  const childSessionKey = "agent:main:subagent:tool-limit";
+  const sessionId = "tool-limit-session";
+  const pause = (runId: string) =>
+    updateRun(runId, (row) => {
+      row.pauseReason = "sessions_yield";
+      row.execution = { ...row.execution, status: "terminal", endedAt: 1 };
+    });
+  await writeSession(childSessionKey, sessionId);
+  await register("started", childSessionKey, sessionId, { expectsCompletionMessage: true });
+  await pause("started");
+  await expect(
+    adoptPausedSubagentRunForFollowUp({
+      childSessionKey,
+      sessionEntry: { sessionId },
+      runId: "without-tools",
+      task: "summarize",
+      toolsAllow: [],
+    }),
+  ).resolves.toBe(true);
+  expect(subagentRuns.get("without-tools")?.toolsAllow).toEqual([]);
+
+  await pause("without-tools");
+  await expect(
+    adoptRestartRetainedSubagentRun({ childSessionKey, runId: "restarted" }),
+  ).resolves.toBe(true);
+  expect(subagentRuns.get("restarted")?.toolsAllow).toEqual([]);
+
+  await expect(replaceRun("restarted", "woken")).resolves.toBe(true);
+  expect(subagentRuns.get("woken")).toBeDefined();
+  expect(subagentRuns.get("woken")?.toolsAllow).toBeUndefined();
 });
 
 it("ignores an unregistered emitter instead of rewriting terminal tasks sharing its session", async () => {
@@ -211,6 +262,9 @@ it("ignores an unregistered emitter instead of rewriting terminal tasks sharing 
       draft.cleanupHandled = true;
     });
   await freeze(previousRunId, "The predecessor answer.", 1);
+  await updateRun(previousRunId, (draft) => {
+    draft.recoveryReceipts = [["original-pause", 1, 1, "resume", "accepted"]];
+  });
   expect(
     await replaceRun(previousRunId, nextRunId, {
       expected: subagentRuns.get(previousRunId),
@@ -221,6 +275,10 @@ it("ignores an unregistered emitter instead of rewriting terminal tasks sharing 
   await freeze(nextRunId, "The successor answer.", 2);
   await fixture.settle();
   const before = loadSubagentRegistryFromSqlite();
+  expect(before.get(previousRunId)?.recoveryReceipts).toEqual([
+    ["original-pause", 1, 1, "resume", "accepted"],
+  ]);
+  expect(before.get(nextRunId)?.recoveryReceipts).toBeUndefined();
   const previousCompletion = structuredClone(before.get(previousRunId)?.completion);
   const nextCompletion = structuredClone(before.get(nextRunId)?.completion);
   expect(previousCompletion?.resultText).toBe("The predecessor answer.");
@@ -358,7 +416,6 @@ it("hydrates a cold durable source before advancing its replacement generation",
       outcome: { status: "ok" },
     };
   });
-  // Evict only the resident value; its canonical row remains the replacement source.
   subagentRuns.delete("cold-predecessor");
   expect(loadSubagentRegistryFromSqlite().get("cold-predecessor")?.generation).toBe(2);
   expect(
@@ -437,7 +494,6 @@ it.each(["end", "error"] as const)(
     const childSessionKey = "agent:main:subagent:late-owner-terminal";
     const sessionId = "late-owner-terminal-session";
     const storePath = await writeSession(childSessionKey, sessionId);
-    // Required completion reserves its real requester before the mocked transport runs.
     await writeSession("agent:main:main", "late-owner-requester-session");
     await register("timeout-predecessor", childSessionKey, sessionId, {
       sessionEntry: loadSessionEntry({ storePath, sessionKey: childSessionKey }),
@@ -455,7 +511,10 @@ it.each(["end", "error"] as const)(
       sessionId,
       ownerEpoch: 1,
     });
-    let placement = await placementStore.startDispatch(placementIdentity);
+    let placement = await placementStore.startDispatch({
+      ...placementIdentity,
+      executionMode: "worker-turn",
+    });
     for (const transition of [
       { from: "requested", to: "provisioning", patch: { environmentId: "timeout-worker" } },
       { from: "provisioning", to: "syncing", patch: { workerBundleHash: "b".repeat(64) } },
@@ -613,18 +672,7 @@ it.each(["successor", "source retirement"] as const)(
       spawnMode: "session",
       expectsCompletionMessage: true,
     });
-    const previous = subagentRuns.get("rollback-predecessor")!;
-    const error = "subagent run lost active execution context";
-    await updateRun(previous.runId, (draft) => {
-      draft.execution = {
-        ...draft.execution,
-        status: "terminal",
-        endedAt: Date.now(),
-        outcome: { status: "error", error },
-      };
-      draft.completion = { required: true, resultText: null };
-    });
-    await fixture.settle();
+    const { previous } = await interruptRun("rollback-predecessor");
     await updateRun(previous.runId, (draft) => {
       draft.collect = true;
       draft.swarmRequesterSessionKey = "agent:main:main";
@@ -701,18 +749,7 @@ it("rearms native execution for a failed run's successor", async () => {
   await updateRun("interrupted-task-old", (draft) => {
     draft.taskRunId = undefined;
   });
-  const previous = subagentRuns.get("interrupted-task-old")!;
-  const error = "subagent run lost active execution context";
-  await updateRun(previous.runId, (draft) => {
-    draft.execution = {
-      ...draft.execution,
-      status: "terminal",
-      endedAt: Date.now(),
-      outcome: { status: "error", error },
-    };
-    draft.completion = { required: true, resultText: null };
-  });
-  await fixture.settle();
+  const { previous, error } = await interruptRun("interrupted-task-old");
   expect(loadSubagentRegistryFromSqlite().get(previous.runId)).toMatchObject({
     task: "Resume interrupted work",
     execution: { status: "terminal", outcome: { status: "error", error } },
@@ -1027,7 +1064,6 @@ it("reuses a settled terminal-error replacement run id on retry while still reje
     draft.execution = { ...draft.execution, status: "terminal", endedAt: pausedEndedAt };
   });
 
-  // Seed a settled terminal-error row at the deterministic settle run id (same child session).
   await register(settleRunId, childSessionKey, sessionId, { task: "failed attempt" });
   await updateRun(settleRunId, (draft) => {
     draft.execution = {
@@ -1044,7 +1080,6 @@ it("reuses a settled terminal-error replacement run id on retry while still reje
   });
   const failedGeneration = subagentRuns.get(settleRunId)?.generation ?? 0;
 
-  // Retry adopting the paused run with the same deterministic settle run id succeeds cleanly.
   await expect(
     replaceRun(pausedRunId, settleRunId, {
       allowEndedSource: true,
@@ -1064,7 +1099,6 @@ it("reuses a settled terminal-error replacement run id on retry while still reje
   });
   expect(replaced?.generation).toBeGreaterThan(failedGeneration);
 
-  // Active (running) collision must still be rejected.
   const secondPausedId = "paused-parent-run-2";
   await register(secondPausedId, childSessionKey, sessionId, { task: "second parent" });
   await updateRun(secondPausedId, (draft) => {
@@ -1075,7 +1109,6 @@ it("reuses a settled terminal-error replacement run id on retry while still reje
     "Replacement subagent id already exists",
   );
 
-  // Terminal ok collision must still be rejected.
   const okCollisionId = "collision-terminal-ok";
   await register(okCollisionId, childSessionKey, sessionId, { task: "completed ok" });
   await updateRun(okCollisionId, (draft) => {
@@ -1091,7 +1124,6 @@ it("reuses a settled terminal-error replacement run id on retry while still reje
     replaceRun(secondPausedId, okCollisionId, { allowEndedSource: true }),
   ).rejects.toThrow("Replacement subagent id already exists");
 
-  // Unsettled (cleanupHandled=false) terminal error collision must still be rejected.
   const unsettledErrorId = "collision-unsettled-error";
   await register(unsettledErrorId, childSessionKey, sessionId, { task: "unsettled error" });
   await updateRun(unsettledErrorId, (draft) => {
@@ -1108,7 +1140,6 @@ it("reuses a settled terminal-error replacement run id on retry while still reje
     replaceRun(secondPausedId, unsettledErrorId, { allowEndedSource: true }),
   ).rejects.toThrow("Replacement subagent id already exists");
 
-  // Terminal error belonging to a different child session must still be rejected.
   const foreignErrorId = "collision-foreign-error";
   await register(foreignErrorId, otherSessionKey, "retry-collision-other-session", {
     task: "other session error",

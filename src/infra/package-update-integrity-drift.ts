@@ -1,6 +1,5 @@
 import type { BigIntStats } from "node:fs";
 
-// Stat comparison and metadata-only drift policy for package tree scans.
 const STAT_FIELDS = [
   "dev",
   "ino",
@@ -17,11 +16,6 @@ export function packageStatUnchanged(left: BigIntStats, right: BigIntStats): boo
   return left.ino !== 0n && STAT_FIELDS.every((field) => left[field] === right[field]);
 }
 
-/**
- * Attribute, ACL and extended-attribute writes, same-mode chmod and hard-link
- * changes move only the change time and link count. A content write also moves
- * size or mtime, so such drift is accepted only after the bytes are confirmed.
- */
 export function packageStatMetadataOnlyDrift(left: BigIntStats, right: BigIntStats): boolean {
   return (
     left.ino !== 0n &&
@@ -50,16 +44,6 @@ export type PackageMetadataDriftChange = "contents" | "target" | "children";
 
 type Observation = { file: string; stat: BigIntStats };
 
-/**
- * Final sweep of a package tree scan: every observed entry must still match
- * its stat. Backup, sync, indexing and security tools change attributes
- * without writing bytes, so drift in only the change time or link count
- * re-reads that entry, after every strict refusal and in traversal order, and
- * is accepted when the bytes, link target or entry names the scan recorded
- * still hold. If an indexer touched every entry, this repeats the scan's
- * reads once under the reader's deadline. Accepted observations take the new
- * stat so later owner checks compare it.
- */
 export async function sweepPackageTreeObservations(
   observed: readonly Observation[],
   io: {
@@ -81,7 +65,6 @@ export async function sweepPackageTreeObservations(
 ): Promise<PackageMetadataDrift[]> {
   const changed = async ({ file, relative, current }: PackageMetadataDrift) => {
     if (current.isFile()) {
-      // npm's hidden lockfile is outside the digest and records no bytes.
       const expected = io.recorded(relative)?.get("sha256");
       const actual = expected && (await io.hash(file, current));
       return actual === expected ? undefined : "contents";
@@ -112,7 +95,6 @@ export async function sweepPackageTreeObservations(
         return { file, relative, stat, current, observation };
       }),
     );
-    // Preserve traversal-order refusals, even when a later read times out first.
     for (const result of results) {
       if (result.status === "rejected") {
         throw result.reason;

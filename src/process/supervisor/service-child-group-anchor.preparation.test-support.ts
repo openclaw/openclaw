@@ -166,7 +166,6 @@ export function createHeldAnchorPreparation(
   const exited = createDeferred<{ code: number | null; signal: NodeJS.Signals | null }>();
   child.once("exit", (code, signal) => exited.resolve({ code, signal }));
   child.once("error", exited.reject);
-  // Native Node can omit aggregate close after explicit IPC disconnect with extra pipes.
   const closed = waitForAnchorClosure(child, exited.promise);
   const control = child.stdio[3];
   const lineage = child.stdio[4];

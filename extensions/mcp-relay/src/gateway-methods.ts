@@ -153,7 +153,6 @@ export function registerMcpRelayConnectRoute(api: OpenClawPluginApi, relayUrl: s
           res.end("Invalid connection link. Start connecting again from your app.");
           return;
         }
-        // This public redirect reveals no request details. The destination uses normal Control UI auth.
         const query = new URLSearchParams({
           plugin: "mcp-relay",
           id: "connected-apps",

@@ -1,6 +1,6 @@
-// Fetch capture and the standalone proxy share the same per-exchange redaction policy.
 import { isHeadersLike, type HeadersLike } from "../infra/fetch-headers.js";
 import {
+  collectPrefixedSecretValues,
   collectRequestHeaderSecretValues,
   createExactSecretValueRedactor,
 } from "../infra/request-header-secrets.js";
@@ -100,9 +100,10 @@ export function prepareCaptureRequestHeaders(
       }
     }
   }
-  const values = collectRequestHeaderSecretValues(sensitiveHeaders, {
-    includeCookieComponents: true,
-  });
+  const values = [
+    ...collectRequestHeaderSecretValues(sensitiveHeaders, { includeCookieComponents: true }),
+    ...collectPrefixedSecretValues(entries.flatMap(([, value]) => value ?? [])),
+  ];
   const redactHeaderValues = values.length ? createExactSecretValueRedactor(values) : undefined;
   return {
     ...redactHeaderEntries(entries, (name) => sensitiveNames.has(name), redactHeaderValues),

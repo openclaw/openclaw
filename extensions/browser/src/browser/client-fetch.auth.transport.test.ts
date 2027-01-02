@@ -16,7 +16,6 @@ const { fetchBrowserJson } = await import("./client-fetch.js");
 
 describe("fetchBrowserJson automatic auth over loopback HTTP", () => {
   beforeEach(() => {
-    // Match existing real-HTTP browser fixtures; never route synthetic auth to a proxy.
     for (const key of ["ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY"]) {
       vi.stubEnv(key, "");
       vi.stubEnv(key.toLowerCase(), "");

@@ -100,7 +100,6 @@ function publicationFixture(releaseVersion = "2026.9.4") {
   io.write("CHANGELOG.md", "Working tree content must not be published.\n");
   fs.mkdirSync(join(root, ".release-harness/scripts/lib"), { recursive: true });
   io.json(".release-harness/package.json", { version: "2026.9.5" });
-  // The publisher harness is its own pinned checkout, not part of the candidate.
   io.write(".release-harness/CHANGELOG.md", "# Changelog\n\n" + frozenNotes("2026.9.5") + "\n");
   const harnessGit = fixtureGit(
     join(root, ".release-harness"),
@@ -128,11 +127,11 @@ function publicationFixture(releaseVersion = "2026.9.4") {
   }
   for (const source of [
     "scripts/full-release-validation-policy.mjs",
+    "scripts/lib/release-manifest-recovery.mts",
     "scripts/lib/release-manifest-waivers.mts",
   ]) {
     fs.symlinkSync(join(repository, source), join(root, ".release-harness", source));
   }
-  // Publication installs tooling in the harness, then links the frozen target cwd to it.
   fs.symlinkSync(
     join(repository, "node_modules"),
     join(root, ".release-harness/node_modules"),
@@ -245,12 +244,63 @@ canonical_release_body_matches "$NOTES_FILE"
   },
 );
 
+it.each(["draft edit", "finalization"])(
+  "preserves a concurrent %s before updating release notes",
+  (change) => {
+    const root = createTempDir("release-publish-drift-");
+    const { write } = files(root);
+    const snapshot = write(
+      "release.json",
+      JSON.stringify({ isDraft: true, body: "Initial notes" }),
+    );
+    const changed = write(
+      "changed.json",
+      JSON.stringify(
+        change === "draft edit"
+          ? { isDraft: true, body: "Editorial notes" }
+          : { isDraft: false, body: "Initial notes" },
+      ),
+    );
+    const result = runBash(
+      root,
+      `
+source "$OWNER_SCRIPT"
+verify_release_tag_target() { :; }
+gh() {
+  if [[ "$1 $2" == "release view" ]]; then
+    cat "$SNAPSHOT"
+    cp "$CHANGED" "$SNAPSHOT"
+    return
+  fi
+  touch "$RUNNER_TEMP/mutated"
+}
+create_or_update_github_release
+`,
+      {
+        PATH: process.env.PATH,
+        OWNER_SCRIPT: resolve("scripts/lib/release-publish-children.sh"),
+        RELEASE_TAG: "v2026.9.2",
+        GITHUB_REPOSITORY: "fixture/repository",
+        RELEASE_NPM_DIST_TAG: "latest",
+        GITHUB_STEP_SUMMARY: join(root, "summary"),
+        prepared_release_notes_file: write("notes.md", "Canonical notes"),
+        SNAPSHOT: snapshot,
+        CHANGED: changed,
+      },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("changed");
+    expect(fs.existsSync(join(root, "mutated"))).toBe(false);
+  },
+);
+
 it.each<[string, string, string?, string?]>([
   ["draft", "latest", "edit"],
   ["draft", "beta", "edit"],
   ["missing", "latest", "create"],
   ["public", "latest"],
   ["diverged-public", "latest"],
+  ["diverged-public", "latest", undefined, "append_release_proof_to_github_release"],
   ["docs", "latest", undefined, "create_or_update_github_release"],
   ["docs", "latest", undefined, "append_release_proof_to_github_release"],
 ])(
@@ -266,7 +316,12 @@ it.each<[string, string, string?, string?]>([
       `
 source "$OWNER_SCRIPT"
 verify_release_tag_target() { :; }
-canonical_release_body_matches() { [[ "$EXISTING" != diverged-public ]]; }
+canonical_release_body_matches() {
+  if [[ "$EXISTING" == diverged-public ]]; then
+    echo 'Unexpected release body' >&2
+    return 1
+  fi
+}
 gh() {
   if [[ "$1 $2" == "release view" ]]; then
     [[ "$EXISTING" != missing ]] || return 1
@@ -299,6 +354,9 @@ prepared_release_notes_file="$NOTES_FILE"
     expect(result.status, result.stderr).toBe(existing === "diverged-public" || docsOwned ? 1 : 0);
     if (docsOwned) {
       expect(result.stderr).toContain("Release body belongs to post-docs publication");
+    }
+    if (existing === "diverged-public") {
+      expect(result.stderr).toContain("Unexpected release body");
     }
     if (!command) {
       expect(fs.existsSync(commands)).toBe(false);

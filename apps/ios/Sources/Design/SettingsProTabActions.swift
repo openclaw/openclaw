@@ -72,8 +72,13 @@ extension SettingsProTab {
             await gatewayController.connectActiveGateway()
         }
         if case let .failed(message) = result {
-            gatewayActionStatusText = message
+            self.gatewayActionStatusText = Self.gatewayActionFailure(
+                message, for: self.gatewayRegistry.activeStableID, appModel: self.appModel)
         }
+    }
+
+    static func gatewayActionFailure(_ message: String, for stableID: String?, appModel: NodeAppModel) -> String? {
+        appModel.lookupFailure(for: stableID) == nil ? message : nil
     }
 
     func switchGateway(to entry: GatewaySettingsStore.GatewayRegistryEntry) async {
@@ -94,7 +99,8 @@ extension SettingsProTab {
                 instanceId: self.instanceId.trimmingCharacters(in: .whitespacesAndNewlines),
                 allowManualOverride: false)
         case let .failed(message):
-            self.gatewayActionStatusText = message
+            self.gatewayActionStatusText = Self.gatewayActionFailure(
+                message, for: entry.stableID, appModel: self.appModel)
         case .superseded:
             self.gatewayActionStatusText = nil
         }
@@ -233,7 +239,7 @@ extension SettingsProTab {
             format: String(
                 localized: "Setup link loaded for %@:%@ (%@). Tap Connect to apply."),
             link.host,
-            link.port.formatted(),
+            String(link.port),
             security)
     }
 
@@ -373,7 +379,7 @@ extension SettingsProTab {
         self.setupStatusText = String(
             format: String(localized: "QR loaded. Connecting to %@:%@…"),
             link.host,
-            link.port.formatted())
+            String(link.port))
         let host = self.manualGatewayHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard self.resolvedManualPort(host: host) != nil else {
             self.setupStatusText = String(localized: "Enter a valid port.")
@@ -633,10 +639,9 @@ extension SettingsProTab {
 
     func title(for route: SettingsRoute) -> String {
         switch route {
-        case .deviceSettings: String(localized: "Device Settings")
-        case .voiceAndTalk: String(localized: "Voice & Talk")
-        case .permissions: String(localized: "Permissions")
-        case .accessories: String(localized: "Accessories")
+        case .deviceSettings, .voiceAndTalk, .notifications, .liveActivities, .permissions, .accessories:
+            Self.deviceTitle(for: route)
+        case .appearance: String(localized: "Appearance")
         case .chatPreferences: String(localized: "Chat")
         case .coding: String(localized: "Coding")
         case .storage: String(localized: "Storage")
@@ -644,21 +649,26 @@ extension SettingsProTab {
         case .skills: String(localized: "Skills")
         case .plugins: String(localized: "Plugins")
         case .advanced: String(localized: "Advanced")
-        case .gateway:
-            self.gatewayRegistry.entries.first {
-                GatewayStableIdentifier.matches(
-                    $0.stableID,
-                    self.appModel.activeGatewayConnectConfig?.effectiveStableID ??
-                        self.appModel.connectedGatewayID ?? self.gatewayRegistry.activeStableID)
-            }.map(self.gatewayRegistry.compactName) ?? String(localized: "Connection")
+        case .gateway: String(localized: "Gateway")
         case .gatewayDetails: String(localized: "Connection details")
         case .appleWatch: String(localized: "Apple Watch")
-        case .liveActivities: String(localized: "Live Activities")
         case .espSetup: String(localized: "ESP device setup")
         case .approvals: String(localized: "Approvals")
         case .diagnostics: String(localized: "Diagnostics")
         case .licenses: String(localized: "Licenses")
         case .about: String(localized: "About")
+        }
+    }
+
+    /// Pages about this iPhone, split out so each title switch stays readable.
+    private static func deviceTitle(for route: SettingsRoute) -> String {
+        switch route {
+        case .voiceAndTalk: String(localized: "Voice & Talk")
+        case .notifications: String(localized: "Notifications")
+        case .liveActivities: String(localized: "Live Activities")
+        case .permissions: String(localized: "Permissions")
+        case .accessories: String(localized: "Accessories")
+        default: String(localized: "Device Settings")
         }
     }
 

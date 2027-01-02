@@ -7,6 +7,9 @@ import { i18n } from "../../../i18n/index.ts";
 import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { restorePropertyDescriptor } from "../../../test-helpers/property-descriptor.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
+import { createInitializationContext } from "../chat-application-context.test-support.ts";
+import { createRenderTestChatPane } from "../chat-pane.test-support.ts";
+import { applySessionApprovalEvent } from "../session-approval-projection.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
 import { ChatActivityPills } from "./chat-activity-pills.tsx";
 import { publication } from "./chat-pull-requests.test-support.ts";
@@ -49,34 +52,128 @@ function mountPills(initial: Partial<ChatActivityPillsProps>) {
   };
 }
 
-it("reports a pursuing goal only after execution is confirmed and opens its current destination", () => {
+it("follows live goal state across a yield and opens the same goal", () => {
   const onOpen = vi.fn();
-  const initial = { value: goal, executionConfirmed: false, onOpen };
-  const view = mountPills({ goal: initial });
-  expect(view.button("Goal active: Verify the release")).toBeTruthy();
-  expect(view.queryByRole("button", { name: /Pursuing goal/ })).toBeNull();
-
-  view.update({ goal: { ...initial, executionConfirmed: true } });
-  const button = view.button("Pursuing goal: Verify the release");
+  const initial = { value: goal, onOpen };
+  const view = mountPills({ goal: { ...initial, goalRunState: "continuing" } });
+  const button = view.button("Continuing: Verify the release");
+  expect(button.querySelector(".text-shimmer")).not.toBeNull();
   button.click();
   expect(onOpen).toHaveBeenCalledExactlyOnceWith(button);
-
-  view.update({ goal: initial });
-  expect(view.button("Goal active: Verify the release")).toBeTruthy();
-  expect(view.queryByRole("button", { name: /Pursuing goal/ })).toBeNull();
+  const goalContext = {
+    selectedSession: { key: "main", kind: "direct" as const, updatedAt: 1, goal },
+    waitingApproval: true,
+  };
+  view.update({ goal: { ...initial, goalRunState: "continuing", goalContext } });
+  expect(
+    view.button("Waiting for approval: Verify the release").querySelector(".text-shimmer"),
+  ).toBeNull();
+  view.update({ goal: { ...initial, goalRunState: "waiting" } });
+  expect(view.button("Waiting: Verify the release").querySelector(".text-shimmer")).toBeNull();
+  view.update({ goal: { ...initial, goalRunState: "idle" } });
+  expect(view.button("Paused until next reply: Verify the release")).toBeTruthy();
 });
 
-it("keeps an unconfirmed goal resume openable", () => {
+it("tracks the goal's own plugin approval behind an older child card until resolution", () => {
+  const pane = createRenderTestChatPane();
+  pane.sessionKey = "agent:main:parent";
+  const state = pane.initialize(createInitializationContext());
+  const request = { command: "Review notes", sessionKey: state.sessionKey };
+  const own = { id: "own", kind: "plugin" as const, request, createdAtMs: 2, expiresAtMs: 10_000 };
+  const child = {
+    ...own,
+    id: "child",
+    createdAtMs: 1,
+    sourceSessionKey: "agent:main:subagent:child",
+  };
+  const selectedSession = { key: state.sessionKey, kind: "direct" as const, updatedAt: 1, goal };
+  const view = mountPills({});
+  const update = () => {
+    pane.render();
+    expect(pane.chatProps?.inlineApproval?.id).toBe(child.id);
+    const goalContext = { ...pane.chatProps, selectedSession };
+    view.update({
+      goal: { value: goal, onOpen: vi.fn(), goalRunState: "continuing", goalContext },
+    });
+  };
+  state.chatSessionApprovalQueue = [child, own];
+  update();
+  expect(
+    view.button("Waiting for approval: Verify the release").querySelector(".text-shimmer"),
+  ).toBeNull();
+  state.chatSessionApprovalQueue = [child];
+  update();
+  expect(
+    view.button("Continuing: Verify the release").querySelector(".text-shimmer"),
+  ).not.toBeNull();
+});
+
+it("tracks the participant's creator approval until settlement or expiry", async () => {
+  vi.useFakeTimers();
+  try {
+    const pane = createRenderTestChatPane();
+    pane.sessionKey = "agent:main:parent";
+    const context = createInitializationContext();
+    context.gateway.snapshot.selfUser = { id: "pat", name: "Pat" };
+    const state = pane.initialize(context);
+    state.connected = true;
+    const sessionKey = state.sessionKey;
+    const event = {
+      phase: "participant",
+      sessionKey,
+      approvalId: "approval",
+      participantId: "pat",
+      runId: "run",
+      updatedAtMs: Date.now(),
+      expiresAtMs: Date.now() + 5_000,
+      status: "pending",
+    };
+    const view = mountPills({});
+    const show = (patch: Partial<typeof event>, children = 0) => {
+      applySessionApprovalEvent(state, { ...event, ...patch });
+      pane.render();
+      const selectedSession = {
+        key: sessionKey,
+        kind: "direct" as const,
+        updatedAt: 1,
+        goal,
+        goalWaitingChildren: children,
+      };
+      view.update({
+        goal: {
+          value: goal,
+          onOpen: vi.fn(),
+          goalRunState: children ? "waiting" : "continuing",
+          goalContext: { ...pane.chatProps, selectedSession },
+        },
+      });
+    };
+    show({ sessionKey: "agent:main:elsewhere" });
+    expect(view.button(/Continuing/)).toBeDefined();
+    show({});
+    expect(view.button(/Waiting for approval/).querySelector(".text-shimmer")).toBeNull();
+    show({ status: "terminal" });
+    expect(view.button(/Continuing/)).toBeDefined();
+    show({ approvalId: "next" }, 3);
+    expect(view.button(/Waiting for approval/)).toBeDefined();
+    await vi.advanceTimersByTimeAsync(5_000);
+    flush();
+    expect(view.button(/Waiting for 3 subagents/)).toBeDefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps a pending goal resume openable", () => {
   const onOpen = vi.fn();
   const view = mountPills({
     goal: {
       value: goal,
-      executionConfirmed: false,
-      recovery: { pending: false, goalId: goal.id, action: "resume", onCheck: async () => false },
+      pending: { goalId: goal.id, action: "resume" },
       onOpen,
     },
   });
-  const button = view.button("Couldn’t confirm the goal resumed: Verify the release");
+  const button = view.button("Resuming goal…: Verify the release");
   button.click();
   expect(onOpen).toHaveBeenCalledExactlyOnceWith(button);
 });
@@ -130,11 +227,76 @@ it("preserves Markdown-only progress refresh outcomes and clears them after reco
   expect(onOpen).toHaveBeenCalledExactlyOnceWith(button);
 });
 
+it("keeps saved step status in the progress pill during later work", () => {
+  const progress: NonNullable<ChatActivityPillsProps["progress"]> = {
+    card: {
+      sessionKey: "agent:main:progress",
+      revision: 1,
+      updatedAt: 100,
+      steps: [{ step: "Compare inputs", status: "pending" }],
+    },
+    pane: {
+      connected: true,
+      selectedSession: {
+        key: "agent:main:progress",
+        kind: "direct",
+        status: "running",
+        startedAt: 200,
+        hasActiveRun: true,
+      },
+    },
+    hasActiveRun: true,
+    onOpen: vi.fn(),
+  };
+  const view = mountPills({ progress, navigate: false });
+  for (const [status, sessionStatus, hasActiveSubagentRun, label, spinning] of [
+    ["pending", "running", false, "Pending", false],
+    ["completed", "running", false, "Completed", false],
+    ["in_progress", "running", false, "Running", true],
+    ["in_progress", "queued", false, "Queued", false],
+    ["in_progress", "queued", true, "Running", true],
+  ] as const) {
+    view.update({
+      progress: {
+        ...progress,
+        card: { ...progress.card, steps: [{ step: "Compare inputs", status }] },
+        pane: {
+          ...progress.pane,
+          subagentParentKey: progress.pane.selectedSession!.key,
+          subagentSessionsHydrated: true,
+          subagentSessionsPending: false,
+          subagentSessions: hasActiveSubagentRun
+            ? [
+                {
+                  key: "agent:main:subagent:comparison",
+                  kind: "direct",
+                  spawnedBy: progress.pane.selectedSession!.key,
+                  status: "running",
+                  hasActiveRun: true,
+                },
+              ]
+            : [],
+          selectedSession: {
+            ...progress.pane.selectedSession!,
+            status: sessionStatus,
+            hasActiveSubagentRun,
+          },
+        },
+      },
+    });
+    const button = view.button(/Compare inputs/);
+    expect(button.getAttribute("aria-label")).toContain(label);
+    expect(button.getAttribute("title")).toContain(label);
+    expect(button.querySelector(".activity-pill__spinner") !== null).toBe(spinning);
+    expect(button.querySelector(".activity-pill__spinner--running") !== null).toBe(spinning);
+  }
+});
+
 it("retains the goal action while approval hides subagent activity, then restores it", () => {
   const onGoal = vi.fn();
   const onSubagents = vi.fn();
   const view = mountPills({
-    goal: { value: goal, executionConfirmed: false, onOpen: onGoal },
+    goal: { value: goal, onOpen: onGoal },
     subagents: {
       activities: [
         {

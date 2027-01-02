@@ -18,7 +18,6 @@ export function classifyProviderPluginError(
   context: ProviderSpecificErrorContext,
 ): ProviderFailoverReason | null {
   const { providerPlugin, ...providerContext } = context;
-  // Presentation has no provider owner; explicit absence must not trigger discovery.
   if (providerPlugin === null) {
     return null;
   }

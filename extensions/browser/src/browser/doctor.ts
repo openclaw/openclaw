@@ -92,7 +92,6 @@ export function buildBrowserDoctorReport(params: {
       ? params.extensionVersion
       : undefined;
     const bundledVersion = chromeExtensionManifest.version;
-    // Chrome treats absent version components as zero, so trailing zeroes do not indicate drift.
     const mismatch = Boolean(
       runningVersion &&
       runningVersion.replace(/(?:\.0)+$/, "") !== bundledVersion.replace(/(?:\.0)+$/, ""),

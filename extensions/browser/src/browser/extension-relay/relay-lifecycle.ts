@@ -1,8 +1,4 @@
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
-/**
- * Extension relay lifecycle: one owned listener or authenticated borrowed lease
- * per extension-driver profile in the browser control runtime.
- */
 import { extractErrorCode } from "openclaw/plugin-sdk/security-runtime";
 import { resolveProfile, type ResolvedBrowserProfile } from "../config.js";
 import {
@@ -51,10 +47,6 @@ function applyInternalRelayToken(
   return resolved;
 }
 
-/**
- * Reconcile each profile's relay against its current port, host key, and auth policy.
- * Key rotation and config changes retire the old relay before binding its replacement.
- */
 export async function ensureExtensionRelayForProfile(
   state: BrowserServerState,
   profile: ResolvedBrowserProfile,
@@ -64,8 +56,6 @@ export async function ensureExtensionRelayForProfile(
   if (!isBrowserRuntimeRunning(state)) {
     throw new Error("Browser runtime is stopping");
   }
-  // The host-local HMAC key can rotate while Browser control stays up.
-  // Resolve one canonical desired profile after adopting the live key.
   const { ensureExtensionRelayToken } = await import("./relay-auth.js");
   const token = await ensureExtensionRelayToken();
   if (state.resolved.extensionRelayToken !== token) {
@@ -79,7 +69,6 @@ export async function ensureExtensionRelayForProfile(
   ) {
     throw new Error(`Extension relay profile "${profile.name}" changed during startup.`);
   }
-  // Keep the active request's shared profile object aligned with the relay.
   Object.assign(profile, desiredProfile);
 
   const runtime = getOrCreateProfileRuntime(state, desiredProfile);
@@ -97,7 +86,6 @@ export async function ensureExtensionRelayForProfile(
       pending.token !== token ||
       pending.allowLegacyAuth !== state.resolved.extensionRelay.allowLegacyAuth)
   ) {
-    // A changed startup request can retry after the current attempt settles.
     throw new Error(`Extension relay profile "${profile.name}" changed during startup.`);
   }
 
@@ -145,7 +133,6 @@ async function ensureDesiredRelay(params: {
           existing.allowLegacyAuth === state.resolved.extensionRelay.allowLegacyAuth;
         if (matches && existing.ownership === "borrowed" && existing.client.connected) {
           try {
-            // Reuse requires a response; an unread retirement notice can invalidate a live socket.
             await existing.client.status();
           } catch (error) {
             if (existing.client.connected) {
@@ -164,7 +151,6 @@ async function ensureDesiredRelay(params: {
           }
           return existing;
         }
-        // Never drop the exact old handle until close succeeds; shutdown can retry it.
         actor.cleanupRelays.add(existing);
         await existing.close();
         actor.cleanupRelays.delete(existing);
@@ -275,7 +261,6 @@ async function ensureDesiredRelay(params: {
   });
 }
 
-/** Start configured relays before browser requests; individual failures leave Browser control up. */
 export async function startConfiguredExtensionRelays(state: BrowserServerState): Promise<void> {
   for (const [name, profile] of Object.entries(state.resolved.profiles)) {
     if (profile.driver !== "extension") {
@@ -293,7 +278,6 @@ export async function startConfiguredExtensionRelays(state: BrowserServerState):
   }
 }
 
-/** Stop every running relay (runtime shutdown). */
 export async function stopExtensionRelays(state: BrowserServerState): Promise<void> {
   const map = state.extensionRelays;
   if (!map) {

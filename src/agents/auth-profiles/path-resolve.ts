@@ -1,7 +1,3 @@
-/**
- * Auth profile path resolution.
- * Centralizes canonical shared SQLite and cross-agent OAuth refresh lock paths.
- */
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir } from "../../config/paths.js";
@@ -13,7 +9,6 @@ import type { SharedAuthStoreOwnership } from "./types.js";
 export const SHARED_AUTH_STORE_STATE_KEY = "auth.sharedStore";
 const SHARED_AUTH_STORE_OWNERSHIP_CACHE_LIMIT = 256;
 
-/** Pure producer facts; capturing a supplied runtime snapshot must not open SQLite. */
 export type AuthProfileOwnerScope = { stateDir: string; sharedMainDir: string };
 
 export function captureAuthProfileOwnerScope(
@@ -25,9 +20,6 @@ export function captureAuthProfileOwnerScope(
   };
 }
 
-// Explicit env callers can address another state root in the same process.
-// Pin each root once so later row changes require an owner-controlled restart.
-// Worker entrypoints and plugin SDK chunks must consume the same published owner.
 const sharedAuthStoreOwnershipByDatabasePath = resolveGlobalSingleton(
   Symbol.for("openclaw.sharedAuthStoreOwnershipByDatabasePath"),
   () => new Map<string, SharedAuthStoreOwnership>(),
@@ -72,7 +64,6 @@ export function getSharedAuthStoreOwnershipAtPath(
   return sharedAuthStoreOwnershipByDatabasePath.get(databasePath);
 }
 
-/** Only cold preparation is bounded; explicit commits and reloads keep their existing policy. */
 export function cacheSharedAuthStoreOwnershipAtPath(
   databasePath: string,
   value: unknown,
@@ -87,7 +78,6 @@ export function cacheSharedAuthStoreOwnershipAtPath(
   return ownership;
 }
 
-/** Consume the process-stable owner prepared by the auth lifecycle. Never opens SQLite. */
 export function resolveSharedAuthStoreOwnership(
   env: NodeJS.ProcessEnv = process.env,
 ): SharedAuthStoreOwnership {
@@ -101,7 +91,6 @@ export function resolveSharedAuthStoreOwnership(
   );
 }
 
-/** Install a committed shared-store ownership fact without rereading SQLite. */
 export function noteCommittedSharedAuthStoreOwnership(
   ownership: SharedAuthStoreOwnership,
   env: NodeJS.ProcessEnv = process.env,
@@ -117,7 +106,6 @@ export function noteCommittedSharedAuthStoreOwnershipAtPath(
   sharedAuthStoreOwnershipByDatabasePath.set(databasePath, ownership);
 }
 
-/** Resolve the canonical shared auth database path. */
 export function resolveSharedAuthStorePath(env: NodeJS.ProcessEnv = process.env): string {
   if (resolveSharedAuthStoreOwnership(env).location === "state-db") {
     return resolveOpenClawStateSqlitePath(env);
@@ -125,23 +113,6 @@ export function resolveSharedAuthStorePath(env: NodeJS.ProcessEnv = process.env)
   return path.join(resolveSharedMainAuthAgentDir(env), "openclaw-agent.sqlite");
 }
 
-/**
- * Resolve the path of the cross-agent, per-profile OAuth refresh coordination
- * lock. The filename digests a JSON tuple of `[provider, profileId]` so it is
- * filesystem-safe for arbitrary unicode/control-character inputs and always
- * bounded in length. Tuple encoding makes it impossible to collide two distinct
- * `(provider, profileId)` pairs by separator-sensitive string concatenation.
- *
- * This lock is the serialization point that prevents the `refresh_token_reused`
- * storm when N agents share one OAuth profile: every agent
- * that attempts a refresh acquires this same file lock, so only one HTTP
- * refresh is in-flight at a time and peers can adopt the resulting fresh
- * credentials instead of racing against a single-use refresh token.
- *
- * The key intentionally includes `provider` so that two profiles that
- * happen to share a `profileId` across providers (operator-renamed profile,
- * test fixture, etc.) do not needlessly serialize against each other.
- */
 export function resolveOAuthRefreshLockPath(
   provider: string,
   profileId: string,
@@ -158,8 +129,6 @@ function oauthLockPathDigest(value: string): string {
   const prime = 0x100000001b3n;
   const mask = 0xffffffffffffffffn;
 
-  // This is not a credential hash. It is only a stable, bounded filename for
-  // local lock sharding; a collision would serialize unrelated refreshes.
   for (const byte of Buffer.from(value, "utf8")) {
     const octet = BigInt(byte);
     left = ((left ^ octet) * prime) & mask;

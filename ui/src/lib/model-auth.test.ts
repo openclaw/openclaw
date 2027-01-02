@@ -61,7 +61,6 @@ it.each([-3_600_000, 3_600_000])(
     await read();
     for (const boundary of [expiresAt - 24 * 60 * 60_000, expiresAt - 5 * 60_000, expiresAt]) {
       vi.setSystemTime(boundary - 1);
-      // Re-prime usage freshness before checking the earlier credential deadline.
       await read();
       const before = request.mock.calls.length;
       await read();
@@ -199,7 +198,7 @@ it("keeps an alias's API key when the worst-status record lacks one", () => {
   const apiKey = { source: "env" as const, envVar: "GEMINI_API_KEY" };
   const [merged] = listEffectiveModelAuthProviders([
     provider({ provider: "google", status: "static", apiKey }),
-    provider({ provider: "google-gemini-cli", status: "missing" }),
+    provider({ provider: "GOOGLE", status: "missing" }),
   ]);
   expect(merged?.apiKey).toEqual(apiKey);
 });

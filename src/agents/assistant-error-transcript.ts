@@ -1,6 +1,5 @@
 import type { AgentMessage } from "./runtime/index.js";
 
-/** Defers failed-attempt display without changing the append-only transcript. */
 export function createAssistantErrorTranscript() {
   const streamOutputs = new WeakMap<AgentMessage, (visible: boolean) => void>();
   let pending:

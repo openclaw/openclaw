@@ -38,7 +38,7 @@ vi.mock("../components/board/board-document.tsx", () => ({
 }));
 // mock-isolation: root panel inputs do not require an emulator or terminal session owner.
 vi.mock("../components/terminal/terminal-panel-registration.tsx", () => ({
-  TerminalPanelHost: (props: NativeProps<Partial<TerminalInputs>>) => (
+  FocusTerminalPanel: (props: NativeProps<Partial<TerminalInputs>>) => (
     <openclaw-terminal-panel
       ref={props.ref}
       prop:client={props.client}
@@ -463,7 +463,6 @@ describe("warm boot app root", () => {
     publish();
     const nested = document.createElement("div");
     container.append(nested);
-    // A descendant can mount another Solid root while Gateway admission is queued.
     const nestedView = mountSolid(() => <span />, { container: nested });
     await settleRootContent();
     nestedView.unmount();
@@ -489,7 +488,6 @@ describe("warm boot app root", () => {
     const connect = vi.spyOn(runtime!.context.gateway, "connect").mockImplementation(() => {});
     gate.props.onGatewayUrlChange("wss://edited.example");
     gate.props.onBrowserPaired("wss://issuing.example");
-    // No session credentials, so the stored device token for that Gateway is selected.
     expect(connect).toHaveBeenCalledWith({
       gatewayUrl: "wss://issuing.example",
       token: "",

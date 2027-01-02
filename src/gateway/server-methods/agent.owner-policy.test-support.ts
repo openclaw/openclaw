@@ -145,7 +145,6 @@ export function registerAgentOwnerPolicyCases(): void {
 
   type OriginOptions = {
     authenticatedProfile?: true;
-    /** Profile of the admitted operator authority the caller already holds. */
     admittedAs?: string;
     requesterOrigin?: RequesterOrigin;
     ownerAllowFrom?: string[];
@@ -172,8 +171,6 @@ export function registerAgentOwnerPolicyCases(): void {
     expectedOwner: boolean,
     options: OriginOptions = {},
   ) => ({ name, admin, expectedOwner, ...options });
-  // Owner status is the admitted grant's owner bit, or an asserted channel owner's config match.
-  // Scopes without admission grant nothing.
   it.each([
     row("admitted admin CLI", true, true, { admittedAs: "gateway-owner" }),
     row("admitted write CLI", false, false, { admittedAs: "gateway-owner" }),

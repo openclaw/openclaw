@@ -8,11 +8,7 @@ import { parseAgentSessionKey } from "../routing/session-key.js";
 
 export type DiscordReadAccountFor = (target: string) => string | undefined;
 
-/** A Control UI turn has no native bot account. Do not reinterpret a real Discord creator's default. */
-export function isDashboardDiscordRead(
-  policy?: ScheduledToolPolicyContext,
-  restoredDashboard = false,
-): boolean {
+export function isDashboardDiscordRead(policy?: ScheduledToolPolicyContext): boolean {
   if (policy?.mode !== "account" || policy.ownerAccountId !== DEFAULT_ACCOUNT_ID) {
     return false;
   }
@@ -20,15 +16,10 @@ export function isDashboardDiscordRead(
   return (
     origin?.kind === "control-ui" ||
     (origin?.kind === "local" &&
-      parseAgentSessionKey(policy.ownerSessionKey)?.rest.startsWith("dashboard:") === true) ||
-    (restoredDashboard &&
-      (origin === undefined ||
-        origin.kind === "unknown" ||
-        (origin.kind === "external" && origin.channel === "webchat")))
+      parseAgentSessionKey(policy.ownerSessionKey)?.rest.startsWith("dashboard:") === true)
   );
 }
 
-/** Use Discord's history target precedence. All other actions retain their original account policy. */
 export function scheduledDiscordReadAccount(
   grant: { discordReadAccountFor?: DiscordReadAccountFor } | undefined,
   action: unknown,

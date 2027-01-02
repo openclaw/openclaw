@@ -1,4 +1,3 @@
-import type { JSX } from "@solidjs/web";
 import { createMemo, For, onSettled, Show } from "solid-js";
 import type {
   SessionCatalog,
@@ -8,7 +7,7 @@ import type {
 import { normalizeCatalogTimestamp } from "../../../packages/gateway-protocol/src/public-session-catalog.ts";
 import { normalizeSessionColorValue } from "../../../packages/gateway-protocol/src/session-agent-status.js";
 import { formatUiError } from "../lib/format-error.ts";
-import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
+import { handleContextMenuEvent, handleMacControlClick } from "../lib/keyboard-shortcuts.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { buildCatalogSessionKey, type CatalogSessionKey } from "../lib/sessions/catalog-key.ts";
@@ -37,12 +36,8 @@ import { hasProviderBrandIcon } from "./provider-icon-data.ts";
 import { Icon } from "./solid/icon.tsx";
 import { renderNewSessionLink as NewSessionLink } from "./solid/new-session-link.tsx";
 import { ProviderBrandIcon } from "./solid/provider-icon.tsx";
-import {
-  SessionGlyph,
-  SessionRowBadges,
-  sessionRunVisibility,
-} from "./solid/session-presentation.tsx";
-// Rendering and applying a cursor page share the catalog's lazy entry. Its data owner stays usable on its own.
+import { SessionGlyph, SessionRowBadges } from "./solid/session-presentation.tsx";
+import { SidebarSessionActions } from "./solid/sidebar-session-actions.tsx";
 export { applySessionCatalogPage } from "./app-sidebar-session-catalog-pages.ts";
 export {
   memoizedSidebarCatalogRows,
@@ -50,8 +45,6 @@ export {
 } from "./app-sidebar-session-catalog-row.ts";
 
 export function renderSessionCatalogGroups(params: SessionCatalogGroupsParams) {
-  // Adopted rows use canonical local labels and title snapshots; native catalog
-  // refreshes must not rename them or replace the regular session presentation.
   return renderCatalogGroup(
     () => params.catalog,
     () => params.snapshot.projectedRows,
@@ -168,9 +161,7 @@ function renderCatalogHostGroup(
       params.host.sidebarMenus.catalogMenu.open(catalogMenu(), x, y, trigger);
     const CatalogRow = () => {
       const controls: CatalogRowControls = {};
-      const openMenuFromEvent: JSX.EventHandler<HTMLDivElement, MouseEvent | KeyboardEvent> = (
-        event,
-      ) =>
+      const openMenuFromEvent = (event: MouseEvent | KeyboardEvent) =>
         handleContextMenuEvent(
           event,
           event instanceof KeyboardEvent ? (controls.catalogMenu ?? null) : null,
@@ -217,6 +208,9 @@ function renderCatalogHostGroup(
             class="sidebar-recent-session__link"
             aria-current={active() ? "page" : undefined}
             onClick={(event: MouseEvent) =>
+              !handleMacControlClick(event, openMenuFromEvent, () =>
+                params.host.sidebarMenus.catalogMenu.isOpenFor(catalogKey()),
+              ) &&
               handleNavigationClick(event, () => {
                 if (params.snapshot.catalogOpenTarget === "terminal" && canOpenTerminal()) {
                   openCatalogSessionInTerminal(
@@ -236,13 +230,7 @@ function renderCatalogHostGroup(
             }
           >
             <span class="sidebar-session-indicator">
-              {running() ? (
-                <SessionGlyph
-                  content={undefined}
-                  running={running()}
-                  runVisibility={sessionRunVisibility}
-                />
-              ) : undefined}
+              {running() ? <SessionGlyph content={undefined} running={running()} /> : undefined}
             </span>
             <span class="sidebar-recent-session__text">
               <span class="sidebar-recent-session__title-row"> {marqueeLabel} </span>
@@ -253,27 +241,18 @@ function renderCatalogHostGroup(
               </span>
             </span>
           </a>
-          <span class="sidebar-recent-session__aside session-row-aside">
-            <span class="session-row-actions">
-              <button
-                ref={(node) => (controls.catalogMenu = node)}
-                class="session-action"
-                data-catalog-session-menu="true"
-                type="button"
-                aria-label={`${t("chat.sidebar.openSessionMenu")}: ${label()}`}
-                aria-haspopup="menu"
-                aria-expanded={menuOpen() ? "true" : "false"}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  const trigger = event.currentTarget;
-                  const rect = trigger.getBoundingClientRect();
-                  openMenu(rect.right, rect.bottom + 4, trigger);
-                }}
-              >
-                <Icon name="moreHorizontal" />
-              </button>
-            </span>
-          </span>
+          <SidebarSessionActions
+            label={label}
+            expanded={menuOpen}
+            triggerRef={(node) => {
+              node.dataset.catalogSessionMenu = "true";
+              controls.catalogMenu = node;
+            }}
+            onMenu={(trigger) => {
+              const rect = trigger.getBoundingClientRect();
+              openMenu(rect.right, rect.bottom + 4, trigger);
+            }}
+          />
         </div>
       );
     };
@@ -347,7 +326,6 @@ function renderCatalogHostGroup(
   }
   const flatSessions = createMemo(() => projectGroups()?.ungrouped ?? readHost().sessions);
   const flatSectionId = () => catalogSection(params, readHost().hostId).id;
-  // Gateway errors stay on the catalog header; node headings remain so remote rows keep their owner.
   const showHostHeading = createMemo(() => readHost().kind !== "gateway");
   return (
     <section class="sidebar-session-catalog-host" data-session-catalog-host={readHost().hostId}>
@@ -466,7 +444,6 @@ function renderCatalogGroup(
     if (!hosts[0]?.nextCursor) {
       return false;
     }
-    // Only a single displayed list can duplicate the catalog-wide action.
     const host = visibleHosts[0];
     if (!host || host.sessions.length <= CATALOG_SESSION_GROUP_LIMIT) {
       return true;

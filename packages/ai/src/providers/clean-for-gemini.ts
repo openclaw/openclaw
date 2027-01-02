@@ -10,9 +10,7 @@ import {
 } from "./tool-schema-depth.js";
 import { extendSchemaDefs, type SchemaDefs } from "./tool-schema-refs.js";
 
-// Keywords that Cloud Code Assist API rejects (not compliant with their JSON Schema subset)
 export const GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS = new Set([
-  // Serialized optional-property metadata is not part of Google's Schema message.
   "~optional",
   "patternProperties",
   "additionalProperties",
@@ -21,11 +19,8 @@ export const GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS = new Set([
   "$ref",
   "$defs",
   "definitions",
-  // Non-standard (OpenAPI) keyword; Claude validators reject it.
   "examples",
 
-  // Cloud Code Assist appears to validate tool schemas more strictly/quirkily than
-  // draft 2020-12 in practice; these constraints frequently trigger 400s.
   "minLength",
   "maxLength",
   "minimum",
@@ -39,9 +34,6 @@ export const GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS = new Set([
   "minProperties",
   "maxProperties",
 
-  // JSON Schema composition keywords not supported by OpenAPI 3.0 subset.
-  // `const` is handled separately (converted to enum) in the cleaning loop,
-  // but `not` has no safe equivalent and must be stripped.
   "not",
 ]);
 
@@ -173,7 +165,6 @@ function tryResolveLocalRef(ref: string, defs: SchemaDefs | undefined): unknown 
   return defs[table].get(name);
 }
 
-// Gemini rejects object schemas whose `required` entries do not exist in `properties`.
 function sanitizeRequiredFields(schema: Record<string, unknown>): Record<string, unknown> {
   if (!Array.isArray(schema.required)) {
     return schema;
@@ -284,8 +275,6 @@ function cleanSchemaForGeminiWithDefs(
       }
 
       if (key === "const" || key === "enum") {
-        // Google accepts string enum entries only on string schemas. Keep other declared types
-        // and drop their enum so tool argument generation and runtime validation still agree.
         const type = isStringArray(obj.type)
           ? obj.type.find((entry) => entry !== "null")
           : obj.type;
@@ -307,7 +296,6 @@ function cleanSchemaForGeminiWithDefs(
         continue;
       }
 
-      // Google's schema validator rejects "required": [] — omit empty arrays.
       if (key === "required" && Array.isArray(value) && value.length === 0) {
         continue;
       }
@@ -316,7 +304,6 @@ function cleanSchemaForGeminiWithDefs(
         continue;
       }
       if (key === "type" && isStringArray(value)) {
-        // Gemini needs one type; use the same representative choice as union flattening.
         const type = value.find((entry) => entry !== "null");
         if (type) {
           cleaned.type = type;
@@ -332,7 +319,6 @@ function cleanSchemaForGeminiWithDefs(
           }
           cleaned[key] = Object.fromEntries(entries);
         } else {
-          // Malformed property maps must not reach downstream Object.* operations.
           cleaned[key] = {};
         }
       } else if ((key === "items" || key === "allOf") && Array.isArray(value)) {
@@ -359,11 +345,6 @@ function cleanSchemaForGeminiWithDefs(
   });
 }
 
-/**
- * Last-resort flattening for anyOf/oneOf arrays that could not be simplified
- * by the initial union pass. Picks a representative type so the schema is
- * accepted by Google's restricted JSON Schema validation.
- */
 function flattenUnionFallback(
   obj: Record<string, unknown>,
   variants: unknown[],

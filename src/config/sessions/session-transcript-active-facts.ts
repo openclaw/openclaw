@@ -6,11 +6,7 @@ import {
   jsonPathValue,
   jsonType,
 } from "../../infra/database-engine/json-values.js";
-import {
-  createSqliteQueryCache,
-  getNodeSqliteKysely,
-  prepareSqliteQuerySync,
-} from "../../infra/kysely-sync.js";
+import { prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
@@ -20,6 +16,7 @@ import {
   type TranscriptPayloadRecord,
   type TranscriptPayloadAlias,
 } from "./transcript-payload.js";
+import { createTranscriptQueryCache, getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export type SessionTranscriptActiveFacts = { serializedBytes: number } & (
   | { dependencyNavigationJson: string }
@@ -43,7 +40,6 @@ type FactsInput = {
   message_role: string | null;
 };
 
-/** Exceptional legacy shapes keep projection failures at the existing read boundary. */
 export function transcriptDependencyFactsProjectableSql(
   database: EngineConnection,
   alias: TranscriptPayloadAlias,
@@ -66,7 +62,6 @@ export function transcriptDependencyFactsProjectableSql(
       AND ${jsonType(database, identity, sql.lit("$.data"))} = 'text' THEN 0 ELSE 1 END`;
 }
 
-/** The PG caller can depend on its active-row RETURNING CTE before inserting children. */
 export function buildSessionTranscriptActiveFactsInsert(
   database: EngineConnection,
   sessionId: string | RawBuilder<string>,
@@ -77,7 +72,7 @@ export function buildSessionTranscriptActiveFactsInsert(
   activeReturning = false,
   finalized = false,
 ) {
-  const db = getNodeSqliteKysely<DB>(database);
+  const db = getTranscriptKysely<DB>(database);
   const readNavigation = (row: SessionTranscriptActiveFactsRow) => {
     const facts = row.facts!;
     return "dependencyNavigationJson" in facts ? facts.dependencyNavigationJson : null;
@@ -137,7 +132,6 @@ export function buildSessionTranscriptActiveFactsInsert(
         /* kysely-allow-raw: each fixed VALUES tuple contains bound writer facts only. */ sql`(${sql.join(
           columns.map((column) => {
             const value = parameter((rows) => sourceFields[column](rows[index]!));
-            // The column list owns each binding's native type, including all-NULL batches.
             return postgres
               ? /* kysely-allow-raw: the closed input-column set selects only PG bigint or text casts. */ sql`${value}::${sql.raw(numeric.has(column) ? "bigint" : "text")}`
               : value;
@@ -190,7 +184,7 @@ export function buildSessionTranscriptActiveFactsInsert(
 }
 
 type FactsWrite = { sessionId: string; rows: readonly SessionTranscriptActiveFactsRow[] };
-const activeFactsWrites = createSqliteQueryCache((database: EngineConnection) => {
+const activeFactsWrites = createTranscriptQueryCache((database: EngineConnection) => {
   const prepare = (count: number, finalized: boolean) =>
     prepareSqliteQuerySync<FactsWrite>(database, (parameter) =>
       buildSessionTranscriptActiveFactsInsert(
@@ -207,7 +201,6 @@ const activeFactsWrites = createSqliteQueryCache((database: EngineConnection) =>
   return {
     forCount(count: number, finalized: boolean) {
       const mode = finalized ? 1 : 0;
-      // Keep only single/full templates for each input shape, never every partial chunk.
       return count === 1
         ? (singles[mode] ??= prepare(count, finalized))
         : count === TRANSCRIPT_INSERT_BATCH_SIZE

@@ -6,7 +6,6 @@ import { readSessionTranscriptWatermark } from "../../config/sessions/session-ac
 import type { SessionTranscriptAnchorFacts } from "../../config/sessions/session-transcript-anchor-read.types.js";
 import { isSameOpenClawAgentDatabasePath } from "../../state/openclaw-agent-db.paths.js";
 
-/** Match prepared evidence to the current session without querying its transcript. */
 export function resolveChatReplyTranscriptStart(
   session: Pick<PreparedReplyTranscriptStart, "agentId" | "sessionKey"> & {
     backingSessionId?: string;
@@ -38,7 +37,6 @@ export function resolveChatReplyTranscriptStart(
   };
 }
 
-/** Released SDK producers may still omit transcript facts until the next SDK major. */
 export function resolveLegacyChatReplyTranscriptStart(
   session: Parameters<typeof resolveChatReplyTranscriptStart>[0],
   current: Parameters<typeof resolveChatReplyTranscriptStart>[1],
@@ -62,7 +60,6 @@ export function resolveLegacyChatReplyTranscriptStart(
   return resolveChatReplyTranscriptStart(session, current, prepared);
 }
 
-/** Decide receipt coverage from one current anchor snapshot and the observed transcript bounds. */
 export function resolveChatReplyDeliveryFromAnchors(params: {
   facts: SessionTranscriptAnchorFacts;
   admissionId: string;

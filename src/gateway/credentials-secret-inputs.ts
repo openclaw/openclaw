@@ -1,4 +1,3 @@
-// Resolves SecretRefs before applying Gateway credential precedence rules.
 import {
   cloneConfigWithResolutionFacts,
   resolveConfigSecretRef,
@@ -56,27 +55,23 @@ async function resolveConfiguredGatewaySecretInput(params: {
       value: ref ?? configuredValue,
       env: params.env,
       normalize: trimToUndefined,
-      onResolveRefError: (error) => {
+      onResolveRefError: (error, failedRef) => {
         if (isSecretResolutionError(error) && error.code === "SECRET_REF_REDACTED_VALUE") {
           throw error;
         }
-        // Credentials cannot fix a state database that needs maintenance or a newer build.
         const maintenanceError = findStartupMaintenanceRequiredError(error);
         if (maintenanceError) {
           throw maintenanceError;
         }
-        // Credentials cannot fix a provider this process cannot read; keep provider detail out of CLI output.
         if (
           isProviderScopedSecretResolutionError(error) ||
           (isSecretResolutionError(error) && error.code === "SECRET_REF_PROVIDER_ERROR")
         ) {
           throw new GatewaySecretRefUnavailableError(params.path, "provider-unavailable");
         }
-        throw new GatewaySecretRefUnavailableError(params.path);
+        throw new GatewaySecretRefUnavailableError(params.path, undefined, failedRef);
       },
     });
-  // CLI RPC paths defer storage selection, so read store refs from a PostgreSQL state family
-  // instead of the default SQLite store. SQLite state and selected processes keep their path.
   const value =
     ref?.source === "store" &&
     !getDatabaseEngineSelection() &&
@@ -171,8 +166,6 @@ function canGatewaySecretInputPathWin(params: {
       value: undefined,
     });
   }
-  // Inject one path at a time so normal credential precedence decides whether
-  // that secret ref is on the active auth path without resolving real secrets.
   assignResolvedGatewaySecretInput({
     config: probeConfig,
     path: params.path,
@@ -198,7 +191,6 @@ function canGatewaySecretInputPathWin(params: {
   }
 }
 
-/** Test whether resolving a configured secret-ref path could affect selected credentials. */
 export function gatewaySecretInputPathCanWin(
   params: GatewayCredentialSecretInputOptions & { path: SupportedGatewaySecretInputPath },
 ): boolean {
@@ -214,7 +206,6 @@ export function gatewaySecretInputPathCanWin(
   });
 }
 
-/** Resolve only secret refs that can win, then select Gateway credentials. */
 export async function resolveGatewayCredentialsWithSecretInputs(
   params: GatewayCredentialSecretInputOptions,
 ): Promise<{ token?: string; password?: string }> {
@@ -243,8 +234,6 @@ export async function resolveGatewayCredentialsWithSecretInputs(
       if (isSecretResolutionError(error) && error.code === "SECRET_REF_REDACTED_VALUE") {
         throw error;
       }
-      // Keep scanning candidate paths so unresolved higher-priority refs do not
-      // prevent valid fallback refs from being considered.
     }
   }
   const resolvedPaths = new Set<SupportedGatewaySecretInputPath>();
@@ -262,8 +251,6 @@ export async function resolveGatewayCredentialsWithSecretInputs(
       if (resolvedConfig === config) {
         resolvedConfig = cloneConfigWithResolutionFacts(config);
       }
-      // Resolve refs lazily on demand as a backstop for precedence cases the
-      // optimistic scan skipped, but stop if the same path loops.
       await resolvePath(path);
       resolvedPaths.add(path);
     }

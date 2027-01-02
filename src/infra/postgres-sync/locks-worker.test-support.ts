@@ -18,10 +18,11 @@ export type PostgresLockWorkerInput = Record<
 > & {
   gates: SharedArrayBuffer;
   admissions: SqliteDatabaseAdmissions;
-  mode: "single" | "worker" | "deferred";
+  mode: "single" | "worker" | "deferred" | "maintenance";
   holdStatement?: boolean;
   holdAdmission?: boolean;
   holdRead?: boolean;
+  reuse?: boolean;
 };
 const input: PostgresLockWorkerInput = workerData;
 if (!parentPort) {
@@ -41,7 +42,8 @@ const post = (event: string, fields: object = {}) => port.postMessage({ event, .
 try {
   installSqliteDatabaseAdmissions(input.admissions);
   using anchor = openNodeSqliteDatabase(input.path);
-  const db = new PostgresSyncConnection(input.connection, input.schema, anchor, input.storeId);
+  const { connection, schema, storeId, reuse } = input;
+  const db = new PostgresSyncConnection(connection, schema, anchor, storeId, { reuse });
   try {
     post("ready");
     wait(0);
@@ -57,7 +59,18 @@ try {
       }
       return db.prepare("INSERT INTO events (id) VALUES (?)").run(input.id);
     };
-    if (input.mode === "single") {
+    let reused: boolean | undefined;
+    if (input.mode === "maintenance") {
+      const backend = () => db.prepare("SELECT pg_backend_pid() AS pid").get()?.pid;
+      const initial = backend();
+      const hold = () => {
+        post("statement", { value: Number(initial) });
+        wait(2);
+      };
+      db.runTransaction(hold, { maintenance: true });
+      db.releaseIdleTransport();
+      reused = backend() === initial;
+    } else if (input.mode === "single") {
       runSqliteSingleStatementSync(db, statement);
     } else if (input.mode === "deferred") {
       post("admission");
@@ -77,7 +90,7 @@ try {
         statement,
       );
     }
-    post("done", { before, after: token() });
+    post("done", { before, after: token(), reused });
   } finally {
     db.close();
   }

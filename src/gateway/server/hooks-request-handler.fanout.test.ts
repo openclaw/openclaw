@@ -25,8 +25,8 @@ function completedDispatch(runId: string): HookAgentDispatchResult {
   };
 }
 
-vi.mock("../hooks.js", async () => ({
-  ...(await vi.importActual<typeof import("../hooks.js")>("../hooks.js")),
+vi.mock("../http-common.js", async () => ({
+  ...(await vi.importActual<typeof import("../http-common.js")>("../http-common.js")),
   readJsonBody: readJsonBodyMock,
 }));
 
