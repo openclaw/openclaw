@@ -18,6 +18,7 @@ import { configureAiTransportHost, getAiTransportHost } from "../../../../packag
 import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/anthropic.js";
 import { makeCompletionsChunk } from "../../../../packages/ai/src/transports/openai-completions.test-support.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
+import * as memoryFlushCycle from "../../../auto-reply/reply/memory-flush-cycle.js";
 import {
   loadSessionEntry,
   upsertSessionEntryCore,
@@ -4323,6 +4324,35 @@ describe("idle summary held by keep-warm", () => {
       expect(heldFor(f.manager)).toBeUndefined();
       await nextTurn();
       expect(loadSessionEntry(f.scope)?.idleSummary).toMatchObject(mark);
+    },
+  );
+
+  it.each(["saved notes", "last reply"] as const)(
+    "still compacts when the %s cannot be looked up",
+    async (lookup) => {
+      const notesDue = lookup === "saved notes";
+      const checkpoint = vi.fn(async () => "flushed");
+      const f = await idleSession({ endedAt: Date.now(), beforeBoundaryCompaction: checkpoint });
+      const failing = notesDue
+        ? vi.spyOn(memoryFlushCycle, "areMemoryNotesSettled")
+        : vi.spyOn(transcriptAnchors, "readActiveTranscriptEntryAnchorAsync");
+      failing.mockRejectedValueOnce(new Error("database is busy"));
+      if (notesDue) {
+        expectDefined(heldFor(f.manager), "held summary").notesDue = true;
+      } else {
+        promptCacheKeepWarmState.held.clear();
+        replies = ["summary"];
+      }
+      try {
+        await expect(f.prepareRequest(7_000)).rejects.toMatchObject({
+          name: "RequestBoundaryCompactedSignal",
+        });
+      } finally {
+        failing.mockRestore();
+      }
+      expect(compactionEntries(f.manager)).toHaveLength(1);
+      expect(checkpoint).toHaveBeenCalledTimes(notesDue ? 0 : 1);
+      expect(loadSessionEntry(f.scope)?.idleSummary?.notesOwed).toBe(notesDue || undefined);
     },
   );
 

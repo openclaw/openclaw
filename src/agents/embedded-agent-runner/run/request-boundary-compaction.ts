@@ -452,17 +452,25 @@ export function createRequestBoundaryCompaction(params: {
       if (idle ? !idle.notesDue : !replaced && !params.beforeBoundaryCompaction) {
         return undefined;
       }
+      const ignoreFailedRead = (error: unknown): undefined => {
+        assertActive();
+        log.warn(`Compacting without a lookup for memory notes: ${formatErrorMessage(error)}`);
+      };
       const source =
         params.savesNotesAfterTurn === false
           ? undefined
-          : (idle?.source ?? replaced ?? (await readLastReplyAnchor()));
+          : (idle?.source ?? replaced ?? (await readLastReplyAnchor().catch(ignoreFailedRead)));
       if (!source) {
         await runBoundaryMemoryCheckpoint();
         return undefined;
       }
       const { areMemoryNotesSettled } =
         await import("../../../auto-reply/reply/memory-flush-cycle.js");
-      if (await areMemoryNotesSettled({ ...source, abortSignal: requestOptions.signal })) {
+      const settled = await areMemoryNotesSettled({
+        ...source,
+        abortSignal: requestOptions.signal,
+      }).catch(ignoreFailedRead);
+      if (settled) {
         return undefined;
       }
       const endedAt = Date.now();
