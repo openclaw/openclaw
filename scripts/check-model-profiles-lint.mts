@@ -175,28 +175,28 @@ function readAuthoredAstraRoute(source: string | undefined) {
   ) {
     return undefined;
   }
-  const wires = routeFields.get("wireModelIds");
-  const modelIds: { exact: string }[] = [];
-  if (wires) {
-    if (wires.type !== "ArrayExpression" || !wires.elements.length) {
-      return undefined;
-    }
-    for (const wire of wires.elements) {
-      if (wire?.type !== "StringLiteral" || !wire.value || wire.value.trim() !== wire.value) {
-        return undefined;
-      }
-      modelIds.push({ exact: wire.value });
-    }
+  return { parent: parent.value, classId: classId.value };
+}
+
+function matchesCompiledAstraScope(value: unknown, classId: string) {
+  if (!record(value)) {
+    return false;
   }
-  return {
-    parent: parent.value,
-    appliesTo: {
-      providers: ["openai"],
-      classes: [classId.value],
-      tasks: ["chat"],
-      ...(wires ? { modelIds } : {}),
-    },
-  };
+  const { modelIds, ...scope } = value;
+  return (
+    isDeepStrictEqual(scope, { providers: ["openai"], classes: [classId], tasks: ["chat"] }) &&
+    (modelIds === undefined ||
+      (Array.isArray(modelIds) &&
+        modelIds.length > 0 &&
+        modelIds.every(
+          (model) =>
+            record(model) &&
+            Object.keys(model).length === 1 &&
+            typeof model.exact === "string" &&
+            model.exact.length > 0 &&
+            model.exact.trim() === model.exact,
+        )))
+  );
 }
 
 function compiledAncestors(sources: Map<string, string>, registry: Map<string, Profile>) {
@@ -275,7 +275,7 @@ function compiledAncestors(sources: Map<string, string>, registry: Map<string, P
         resource.extends === authoredAstra.parent &&
         resource.requiredOwners === undefined &&
         isDeepStrictEqual(resource.spec, {}) &&
-        isDeepStrictEqual(resource.appliesTo, authoredAstra.appliesTo)
+        matchesCompiledAstraScope(resource.appliesTo, authoredAstra.classId)
       ) {
         compiledOnlyAstra = resource;
       }

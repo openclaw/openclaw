@@ -261,16 +261,24 @@ it("admits a matching Astra private layer through its compiled-only public route
     spec: {},
   };
   const astraClass = "openclaw:openai-gpt-6-astra";
-  function declareAstra(parentProfileId = astra.extends, wireModelIds?: string[]) {
-    const route = {
-      profileName: astra.metadata.name,
-      parentProfileId,
-      classId: astraClass,
-      wireModelIds,
-    };
+  const wireModelIds = ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra"];
+  function declareAstra(parentProfileId = astra.extends, wireSource?: string) {
+    const fields = [
+      "profileName: " + JSON.stringify(astra.metadata.name),
+      "parentProfileId: " + JSON.stringify(parentProfileId),
+      "classId: " + JSON.stringify(astraClass),
+    ];
+    if (wireSource) {
+      fields.push("wireModelIds: " + wireSource);
+    }
     write(
       authored,
-      "export const OPENAI_GPT_6_ASTRA_PROFILE_ROUTE = " + JSON.stringify(route) + " as const;",
+      "export const OPENAI_GPT_6_ASTRA_MODEL_IDS = " +
+        JSON.stringify(wireModelIds) +
+        " as const;\n" +
+        "export const OPENAI_GPT_6_ASTRA_PROFILE_ROUTE = { " +
+        fields.join(", ") +
+        " } as const;",
     );
   }
   function emit(classId: string, appliesTo: Record<string, unknown> = astra.appliesTo) {
@@ -307,15 +315,16 @@ it("admits a matching Astra private layer through its compiled-only public route
   }
   emit(astraClass);
   check(0);
-  const wireModelIds = ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra"];
   emit(astraClass, {
     ...astra.appliesTo,
     modelIds: wireModelIds.map((exact) => ({ exact })),
   });
-  declareAstra(astra.extends, wireModelIds);
+  declareAstra(astra.extends, JSON.stringify(wireModelIds));
+  check(0);
+  declareAstra(astra.extends, "OPENAI_GPT_6_ASTRA_MODEL_IDS");
   check(0);
   commit();
-  declareAstra("openclaw/openai", wireModelIds);
+  declareAstra("openclaw/openai", "OPENAI_GPT_6_ASTRA_MODEL_IDS");
   expect(check(1)).toContain("[no-scalar-leaf-wrapper]");
   check(0, "--staged");
   git("add", authored);
