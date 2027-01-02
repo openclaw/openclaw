@@ -331,6 +331,7 @@ export async function buildBrowserGatewayConnectPlan({
             : []),
           "inline-widgets",
           "invite-pending-profiles",
+          "model-listing-expiry",
           "model-selection-policy",
           "model-wait-status",
           LONG_OPERATION_RECEIPTS,

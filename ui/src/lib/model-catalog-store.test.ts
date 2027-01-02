@@ -65,6 +65,41 @@ describe("model catalog display cache", () => {
     },
   );
 
+  it("does not cache discovery-only choices without listing evidence", async () => {
+    const model = { provider: "xai", name: "Grok 5 Beta", id: "grok-5-beta" };
+    const client = createTestGatewayClient(
+      createGatewayRequestMock().mockResolvedValue({ models: [prepared, model] }),
+    );
+    expect((await loadModelCatalog(client, {})).models).toEqual([prepared]);
+    expect(peekModelCatalog(client, {})?.models).toEqual([prepared]);
+  });
+
+  it.each([
+    ["provider", "other", true],
+    ["native", "xai", true],
+    ["native", undefined, true],
+    ["provider", undefined, false],
+    ["provider", "xai", false],
+  ] as const)("scopes listing failures to %s/%s", async (acquisition, provider, visible) => {
+    const model = {
+      provider: "xai",
+      name: "Grok 5 Beta",
+      id: "grok-5-beta",
+      listingValidUntil: Date.now() + 60000,
+    };
+    const request = createGatewayRequestMock().mockResolvedValue({
+      models: [prepared, model],
+      refreshFailed: true,
+      refreshFailures: [{ acquisition, provider }],
+    });
+    const client = createTestGatewayClient(request);
+    const result = await loadModelCatalog(client, {});
+    const expected = visible ? [prepared, model] : [prepared];
+    expect(result.models).toEqual(expected);
+    expect(peekModelCatalog(client, {}, { allowStale: true })?.models).toEqual(expected);
+    clearModelCatalogCache(client);
+  });
+
   it("drops stale listings during refresh without borrowing another profile's evidence", async () => {
     const one = { authProfileId: "example:one" };
     const two = { authProfileId: "example:two" };

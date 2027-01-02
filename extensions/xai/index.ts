@@ -43,6 +43,7 @@ import {
   createLazyXaiVideoGenerationProvider,
 } from "./lazy-capability-provider-factories.js";
 import { normalizeNativeXaiModelId } from "./model-compat.js";
+import { XAI_GROK_5_BETA } from "./model-id.js";
 import { applyXaiConfig, XAI_DEFAULT_MODEL_REF } from "./onboard.js";
 import {
   buildLiveXaiOAuthProvider,
@@ -434,6 +435,9 @@ export default defineSingleProviderPluginEntry({
                   authMode: selectedAuth.mode === "token" ? "token" : "oauth",
                 })
               : await buildLiveXaiProvider(selectedAuth);
+            const listedModelIds = provider.models
+              .filter((model) => model.inference?.chat !== false)
+              .map((model) => model.id);
             return {
               ...xaiCatalogResult(provider, ctx),
               outcomes: [
@@ -441,10 +445,10 @@ export default defineSingleProviderPluginEntry({
                   provider: PROVIDER_ID,
                   profileId: selectedAuth.profileId,
                   status: "ready",
-                  listingValidUntil: Date.now() + XAI_MODELS_CACHE_TTL_MS,
-                  listedModelIds: provider.models
-                    .filter((model) => model.inference?.chat !== false)
-                    .map((model) => model.id),
+                  ...(listedModelIds.includes(XAI_GROK_5_BETA)
+                    ? { listingValidUntil: Date.now() + XAI_MODELS_CACHE_TTL_MS }
+                    : {}),
+                  listedModelIds,
                 },
               ],
             };

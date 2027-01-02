@@ -44,6 +44,25 @@ it("projects startup and decision catalog tiers per recipient without rewriting 
   expect(model.runtimeChoices?.[0]?.effectiveFastMode).toBe("ultrafast");
 });
 
+it("only sends expiring rows to clients that enforce listing expiry", () => {
+  const stable = { provider: "xai", id: "grok-4.7", name: "Stable" };
+  const gated = { ...stable, id: "grok-5-beta", listingValidUntil: Date.now() + 60000 };
+  const catalog = { models: [stable, gated], decisionModels: [gated] };
+  const connect = gatewayConnect(["operator.read"]);
+  for (const caps of [[], ["ultrafast"]]) {
+    const client = { connect: { ...connect, caps } };
+    expect(projectModelFastModeCatalog(catalog, client)).toEqual({
+      models: [stable],
+      decisionModels: [],
+    });
+    expect(
+      projectModelFastModeCatalog(catalog, {
+        connect: { ...connect, caps: [...caps, "model-listing-expiry"] },
+      }),
+    ).toEqual(catalog);
+  }
+});
+
 it("retains catalog rows and runtime choices that need no legacy speed conversion", () => {
   const legacy: GatewayClient = { connect: gatewayConnect(["operator.read"]) };
   const unchanged: ModelChoice = {

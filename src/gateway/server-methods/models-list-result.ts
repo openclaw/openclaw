@@ -306,7 +306,10 @@ export async function prepareModelsListResult({
     await withCurrentReadAuthority(authority, () => {});
     const { routeVariants, providerOutcomes, entries: snapshotEntries } = projector.snapshot;
     const pickerListing = createPickerListingPolicy(metadataSnapshot);
-    const allRows = dedupeModelCatalogEntries([...preparedCatalog.catalog, ...snapshotEntries]);
+    const allRows = dedupeModelCatalogEntries([
+      ...preparedCatalog.catalog.filter((entry) => pickerListing(entry)),
+      ...snapshotEntries,
+    ]);
     const catalog = allRows.filter((entry) => entry.inference?.chat !== false);
     const { evaluateNative } = projector;
     const { normalizeProvider, providerFilter, matchesProvider } = createModelsListProviderFilter({

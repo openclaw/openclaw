@@ -855,6 +855,7 @@ describe("xai provider plugin", () => {
       const result = await registeredProvider.catalog?.run(ctx);
       assert(result && "provider" in result);
       expect(result.provider.models).toMatchObject([{ id, contextWindow }]);
+      expect(result.outcomes?.[0]?.listingValidUntil !== undefined).toBe(id === "grok-5-beta");
       expect(result.outcomes).toMatchObject([
         { provider: "xai", status: "ready", profileId: "xai:one", listedModelIds: [id] },
       ]);

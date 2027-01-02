@@ -34,7 +34,10 @@ import {
   createModelAuthAvailabilityResolver,
   type ModelAuthAvailabilityEvaluation,
 } from "./model-auth-availability.js";
-import { createAccountCatalogOutcomes } from "./model-catalog-account-outcomes.js";
+import {
+  createAccountCatalogOutcomes,
+  createPickerListingPolicy,
+} from "./model-catalog-account-outcomes.js";
 import { scopeModelCatalogAuth } from "./model-catalog-auth-scope.js";
 import { createUnlistedClaudeCliWildcardCheck } from "./model-catalog-cli-wildcard.js";
 import { resolveCatalogDecisionRuntime } from "./model-catalog-decision-runtime.js";
@@ -271,6 +274,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     snapshot.providerOutcomes?.filter((outcome) => !isExcludedProfile(outcome.profileId)),
   );
   const providerOutcomes = accountOutcomes.outcomes;
+  const pickerListing = createPickerListingPolicy(metadataSnapshot);
   const statusSource = snapshot;
   snapshot = {
     ...snapshot,
@@ -290,18 +294,20 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     config: params.cfg,
     env: process.env,
   });
-  const { evaluateNative: nativeEvaluator, variantsOf } = prepareModelCatalogView({
-    ...params,
-    snapshot,
-    workspaceDir,
-    profileProvider,
-    resolveOpenAIProviderRoutes,
-  });
-  const evaluateNative: typeof nativeEvaluator = (entry, host, runtimeId) =>
+  const prepareView = () =>
+    prepareModelCatalogView({
+      ...params,
+      snapshot,
+      workspaceDir,
+      profileProvider,
+      resolveOpenAIProviderRoutes,
+    });
+  let catalogView = prepareView();
+  const evaluateNative: typeof catalogView.evaluateNative = (entry, host, runtimeId) =>
     preferredProfilesByProvider.has(normalizeProviderId(entry.provider)) ||
     configuredPinForEntry(entry)
       ? host
-      : nativeEvaluator(entry, host, runtimeId);
+      : catalogView.evaluateNative(entry, host, runtimeId);
   const authValidUntil = resolveAuthStoreReadOnlyValidUntil(authStore, Date.now());
   const isPluginAuthProvider = (provider: string) =>
     resolveProviderAuthScope({
@@ -563,6 +569,26 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
         ) {
           return;
         }
+        const selectedDiscoveryRow = (entry: ModelCatalogEntry) =>
+          normalizeProviderId(entry.provider) === providerId &&
+          !pickerListing(entry) &&
+          (pinnedProfileForEntry(entry) ?? selectedProfileId) === profileId;
+        const selectedRows = acquired.outcomes
+          .flatMap((outcome) => outcome.listedEntries ?? [])
+          .filter(selectedDiscoveryRow);
+        if (
+          selectedRows.length ||
+          snapshot.entries.some(selectedDiscoveryRow) ||
+          snapshot.routeVariants.some(selectedDiscoveryRow)
+        ) {
+          const projectRows = (rows: ModelCatalogEntry[]) => [
+            ...rows.filter((entry) => !selectedDiscoveryRow(entry)),
+            ...selectedRows,
+          ];
+          snapshot.entries = projectRows(snapshot.entries);
+          snapshot.routeVariants = projectRows(snapshot.routeVariants);
+          catalogView = prepareView();
+        }
         for (const provider of evaluations.keys()) {
           if (provider === providerId || normalizeAuthProvider(provider) === providerId) {
             evaluations.delete(provider);
@@ -618,7 +644,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     prepareRuntimeVariant(
       entry: ModelCatalogEntry,
       runtimeId: string,
-      variants: readonly ModelCatalogEntry[] = variantsOf(entry) ?? [entry],
+      variants: readonly ModelCatalogEntry[] = catalogView.variantsOf(entry) ?? [entry],
     ) {
       const { entry: runtimeEntry, variants: runtimeVariants } = selectModelCatalogRuntimeEntry({
         entry,

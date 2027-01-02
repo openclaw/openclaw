@@ -2,6 +2,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ModelsListParams } from "../../../packages/gateway-protocol/src/index.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../api/gateway.ts";
 import type { ModelCatalogResult } from "../api/types.ts";
+import { hasCurrentModelListing } from "./chat/model-ref.ts";
 import {
   hasUiSessionDefaults,
   parseAgentSessionKey,
@@ -184,15 +185,25 @@ export function currentModelListings(
   result: ModelCatalogResult,
   stale = false,
 ): ModelCatalogResult {
-  const now = Date.now();
-  const models = result.models.filter(
-    (model) =>
-      model.listingValidUntil === undefined ||
-      (!stale &&
-        !result.refreshFailed &&
-        model.listingValidUntil > now &&
-        !result.pendingProviders?.includes(model.provider)),
-  );
+  const models = result.models.filter((model) => {
+    if (!hasCurrentModelListing(model)) {
+      return false;
+    }
+    if (model.listingValidUntil === undefined) {
+      return true;
+    }
+    const provider = model.provider.trim().toLowerCase();
+    return (
+      !stale &&
+      !(result.refreshFailed && !result.refreshFailures?.length) &&
+      !result.pendingProviders?.some((id) => id.trim().toLowerCase() === provider) &&
+      !result.refreshFailures?.some(
+        (failure) =>
+          failure.acquisition === "provider" &&
+          (!failure.provider?.trim() || failure.provider.trim().toLowerCase() === provider),
+      )
+    );
+  });
   return models.length === result.models.length ? result : { ...result, models };
 }
 
