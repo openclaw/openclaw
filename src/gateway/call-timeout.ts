@@ -6,7 +6,10 @@ import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
 import type { CallGatewayBaseOptions } from "./call-options.js";
 import { MODEL_RUN_OUTPUT } from "./events.js";
 
-export function resolveGatewayCallTimeout(timeoutValue: unknown): {
+export function resolveGatewayCallTimeout(
+  timeoutValue: unknown,
+  startupDeadlineMs = Infinity,
+): {
   timeoutMs: number | null;
   startupTimeoutMs: number;
   safeTimerTimeoutMs: number;
@@ -23,7 +26,10 @@ export function resolveGatewayCallTimeout(timeoutValue: unknown): {
       : 10_000;
   const explicitTimeoutMs =
     typeof timeoutValue === "number" && Number.isFinite(timeoutValue) ? timeoutValue : undefined;
-  const startupTimeoutMs = explicitTimeoutMs ?? defaultTimeoutMs;
+  const startupTimeoutMs = Math.min(
+    explicitTimeoutMs ?? defaultTimeoutMs,
+    Math.max(1, startupDeadlineMs - Date.now()),
+  );
   const timeoutMs = timeoutValue === null ? null : (explicitTimeoutMs ?? defaultTimeoutMs);
   const safeTimerTimeoutMs = resolveSafeTimeoutDelayMs(timeoutMs ?? startupTimeoutMs);
   return { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs };

@@ -97,6 +97,29 @@ it("prints the complete merge result as JSON", async () => {
   expect(output.mock.calls).toEqual([[`${JSON.stringify(result, null, 2)}\n`]]);
 });
 
+const badMergeReplies = [
+  undefined,
+  null,
+  {},
+  { profile: null },
+  { profile: {} },
+  { profile: { id: 123 } },
+  { profile: { id: "  " } },
+];
+it.each(badMergeReplies)(
+  "rejects malformed users.merge reply %j before writing text or JSON",
+  async (response) => {
+    const { output, run } = createProgram(response);
+    const message = "Invalid users.merge response: missing survivor profile ID";
+    const err = { message };
+    await expect(run("merge", "p-retired", "--into", "p-survivor")).rejects.toMatchObject(err);
+    await expect(run("merge", "p-retired", "--into", "p-survivor", "--json")).rejects.toMatchObject(
+      err,
+    );
+    expect(output).not.toHaveBeenCalled();
+  },
+);
+
 it("prints nothing when users list settles after Ctrl+C", async () => {
   const work = new AsyncWorkScope();
   const { output, run } = createProgram({ profiles: [] });

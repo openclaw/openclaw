@@ -24,7 +24,10 @@ import { setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import type { QueuedChatSendOptions, QueuedChatSendResult } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { CHAT_OUTBOX_RETRY_DEFAULT_MS, retryableGatewayDelayMs } from "./chat-outbox-retry.ts";
+import {
+  CHAT_OUTBOX_RETRY_DEFAULT_MS,
+  retryableGatewayDelayMs,
+} from "./chat-outbox-retry-delay.ts";
 import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
 import { isActiveLeafChangedError } from "./chat-send-ack.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
@@ -76,10 +79,7 @@ export function settleQueuedChatSendFailure(
   const setState = deliveryStateWriter(host, storageMode, id);
   const reason =
     err instanceof GatewayRequestError ? asOptionalRecord(err.details)?.reason : undefined;
-  const refusedFirstMessage =
-    err instanceof GatewayRequestError &&
-    queued.retryLifecycleRevision === undefined &&
-    !queued.expectedLeafEntryId;
+  const refusedFirstMessage = err instanceof GatewayRequestError && !queued.expectedLeafEntryId;
   const rejectionState =
     reason === "chat-request-conflict"
       ? "held"
@@ -141,7 +141,6 @@ export function settleQueuedChatSendFailure(
       ...item,
       sendState: "held",
       sendError: error,
-      retryLifecycleRevision: item.retryLifecycleRevision ?? null,
     }));
     if (!held) {
       return storageFailed();
@@ -169,10 +168,6 @@ export function settleQueuedChatSendFailure(
         ? updateQueuedSendItem(host, storageMode, id, (item) => ({
             ...item,
             admissionPending: true,
-            retryLifecycleRevision:
-              item.retryLifecycleRevision !== undefined
-                ? item.retryLifecycleRevision
-                : err.lifecycleRevision,
             expectedLeafEntryId: err.expectedLeafEntryId,
             sendState: "waiting-reconnect",
             sendError: undefined,
@@ -194,9 +189,7 @@ export function settleQueuedChatSendFailure(
     !(err instanceof GatewayRequestError) &&
     err.message === "gateway not connected";
   const safelyRejected = failedBeforeTransport || retryDelayMs !== null;
-  const rejectedRetry =
-    safelyRejected && queued.retryLifecycleRevision !== undefined && !queued.sendAttempts;
-  if (recoverable && !rejectedRetry) {
+  if (recoverable) {
     if (!readQueuedMessageById(host, id)) {
       finishSending();
       return "pending";
@@ -207,13 +200,15 @@ export function settleQueuedChatSendFailure(
           sendRequestStartedAtMs: queued.sendRequestStartedAtMs,
         }
       : {};
+    const expectedWait =
+      isGatewayRestartUnavailableError(err) || isGatewaySuspendUnavailableError(err);
     if (storageMode === "memory") {
       const restore = failedBeforeTransport && restoreComposer();
       if (!restore) {
         const waiting = updateQueuedSendItem(host, storageMode, id, (item) => ({
           ...item,
           ...rollbackAttempt,
-          sendError: undefined,
+          sendError: expectedWait ? undefined : error,
           sendState: "waiting-reconnect",
         }));
         if (!waiting) {
@@ -228,8 +223,6 @@ export function settleQueuedChatSendFailure(
       }
       return restore ? "failed" : "pending";
     }
-    const expectedWait =
-      isGatewayRestartUnavailableError(err) || isGatewaySuspendUnavailableError(err);
     const waiting = updateQueuedMessage(host, id, (item) => ({
       ...item,
       ...rollbackAttempt,

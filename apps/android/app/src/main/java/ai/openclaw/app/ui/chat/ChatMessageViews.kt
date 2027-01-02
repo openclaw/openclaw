@@ -358,6 +358,7 @@ internal fun ChatMessageAttachmentGroup(
   loadImage: suspend (String) -> GatewayLoadedImage?,
   photoSlots: Semaphore,
   modifier: Modifier = Modifier,
+  waitingForHealth: Boolean = false,
 ) {
   val runs = remember(parts) { chatAttachmentRuns(parts) }
   Column(
@@ -373,6 +374,7 @@ internal fun ChatMessageAttachmentGroup(
               photos = remember(run) { run.map(ChatMessageContent::toChatPhoto) },
               user = user,
               resolverReady = resolverReady,
+              waitingForHealth = waitingForHealth,
               inboundMediaBasePath = inboundMediaBasePath,
               loadImage = loadImage,
               slots = photoSlots,

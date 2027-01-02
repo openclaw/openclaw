@@ -4,6 +4,7 @@ import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-con
 import { wrapToolWithBeforeToolCallHook } from "../../agents/agent-tools.before-tool-call.js";
 import {
   createCatalogCodeModeHarness,
+  observeCodeModeBridgeWait,
   pluginToolWithExecute,
   resetCodeModeTestState,
 } from "../../agents/code-mode.test-support.js";
@@ -339,8 +340,12 @@ describe("runReplyAgent stalled turn continuation", () => {
     await settleStalledOwner(stalled);
   });
 
-  it("settles a real Code Mode bridge that never replies at the quiet-tool bound and drains newer input", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
+  it("settles a real Code Mode bridge that never replies at the quiet-tool bound and drains newer input", async ({
+    signal,
+  }) => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    using _ = vi.spyOn(performance, "now").mockImplementation(() => Date.now());
+    using bridgeWait = observeCodeModeBridgeWait();
     const bridgeStarted = createTestCheckpoint();
     const toolSettled = createDeferred<unknown>();
     const bridge = pluginToolWithExecute("never_reply", "Never replies", async () => {
@@ -378,13 +383,22 @@ describe("runReplyAgent stalled turn continuation", () => {
     );
     try {
       const stalled = await createStalledRun();
-      await bridgeStarted.waitBefore(stalled.run, "Code Mode settled before the bridge started");
+      await bridgeStarted.waitBefore(
+        stalled.run,
+        "Code Mode settled before the bridge started",
+        signal,
+      );
+      await bridgeWait.waitBefore(
+        stalled.run,
+        "Code Mode settled before it waited for the bridge",
+        signal,
+      );
       const startedAt = Date.now();
       const queued = createQueuedRequest(stalled, { senderId: "traveler", to: "12345" });
       expect(enqueueFollowupRun(queueKey, queued, settings, "message-id", drainedRuns, false)).toBe(
         true,
       );
-      vi.setSystemTime(startedAt + SESSION_WATCHDOG_QUIET_TOOL_MS - 1);
+      await vi.advanceTimersByTimeAsync(SESSION_WATCHDOG_QUIET_TOOL_MS - 1);
       await stalled.operation.watchdog.tick();
       expect(stalled.operation.result).toBeNull();
       expect(drainedRuns).not.toHaveBeenCalled();

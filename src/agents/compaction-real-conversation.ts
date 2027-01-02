@@ -90,25 +90,6 @@ function createRealConversationFactClassifier(): (fact: RealConversationMessageF
   };
 }
 
-export function isRealConversationMessage(
-  message: AgentMessage,
-  messages: AgentMessage[],
-  index: number,
-): boolean {
-  const fact = collectRealConversationMessageFact(message);
-  if (!fact.toolResult) {
-    return fact.real;
-  }
-  const start = Math.max(0, index - TOOL_RESULT_REAL_CONVERSATION_LOOKBACK);
-  for (let i = index - 1; i >= start; i -= 1) {
-    const candidate = messages[i];
-    if (candidate && collectRealConversationMessageFact(candidate).anchor) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export function createRealConversationClassifier(): (message: AgentMessage) => boolean {
   const classify = createRealConversationFactClassifier();
   return (message) => classify(collectRealConversationMessageFact(message));

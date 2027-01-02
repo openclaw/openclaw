@@ -11,13 +11,13 @@ import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-bu
 import { resolveRunStartupPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
 import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
-import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { appendProviderErrorDetail } from "../../agents/failover/assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "../../agents/failover/classify.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import { renderRateLimitOrOverloadedCopy } from "../../agents/failover/user-copy.js";
+import { appendCurrentInboundContext } from "../../agents/internal-runtime-context.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { leaseMcpAppModelContextForSessionTurn } from "../../agents/mcp-ui-resource.js";
 import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
@@ -559,17 +559,21 @@ async function executeAgentTurnInternalLoop(
     for (const payload of runResult.payloads ?? []) {
       const metadata = getReplyPayloadMetadata(payload);
       const failure = metadata?.providerFailure;
-      if (
-        !payload.isError ||
-        !metadata?.terminalProviderError ||
-        metadata.precedingInputAnswer ||
-        (failure?.reason !== "server_error" && failure?.reason !== "overloaded")
-      ) {
+      if (!payload.isError || !failure?.reason || metadata?.precedingInputAnswer) {
+        continue;
+      }
+      const failedSummary = runResult.meta?.error?.kind === "compaction_failure";
+      const shared = failedSummary
+        ? failure.reason === "auth" || failure.reason === "auth_permanent"
+        : metadata?.terminalProviderError &&
+          (failure.reason === "server_error" || failure.reason === "overloaded");
+      if (!shared) {
         continue;
       }
       const raw = failure.rawError ?? "";
       const error = new FailoverError(raw, {
         reason: failure.reason,
+        code: failedSummary ? failure.code : undefined,
         rateLimitResetAt: failure.rateLimitResetAt,
         rateLimitRetriesExhausted: failure.rateLimitRetriesExhausted,
       });

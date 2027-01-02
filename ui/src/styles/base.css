@@ -201,7 +201,6 @@
   --warn-subtle: rgba(245, 158, 11, 0.08);
   --presence-idle: #f59e0b;
   --danger: #f87171;
-  --danger-muted: rgba(248, 113, 113, 0.75);
   --danger-subtle: rgba(248, 113, 113, 0.08);
   --info: #60a5fa;
   --status-running: var(--accent);
@@ -221,8 +220,6 @@
   --control-ui-transition-fast: 75ms;
   --control-ui-focus-ring: solid 0.1875rem var(--ring);
   --control-ui-focus-ring-offset: 0.0625rem;
-
-  --grid-line: rgba(255, 255, 255, 0.03);
 
   --hljs-comment: var(--muted);
   --hljs-link: color-mix(in srgb, var(--accent-2) 70%, var(--text));
@@ -627,7 +624,6 @@
   --warn: #92400e;
   --warn-subtle: rgba(146, 64, 14, 0.08);
   --danger: #b91c1c;
-  --danger-muted: rgba(185, 28, 28, 0.75);
   --danger-subtle: rgba(185, 28, 28, 0.08);
   --info: #1d4ed8;
   --info-subtle: rgba(29, 78, 216, 0.08);
@@ -641,8 +637,6 @@
   --focus: rgba(189, 69, 49, 0.15);
   --focus-ring: 0 0 0 2px var(--bg), 0 0 0 3px color-mix(in srgb, var(--ring) 70%, transparent);
   --focus-glow: 0 0 0 2px var(--bg), 0 0 0 3px var(--ring), 0 0 12px var(--accent-glow);
-
-  --grid-line: rgba(60, 42, 24, 0.05);
 
   --hljs-comment: var(--muted-strong);
   --user-code-bg: color-mix(in srgb, var(--bg) 50%, transparent);

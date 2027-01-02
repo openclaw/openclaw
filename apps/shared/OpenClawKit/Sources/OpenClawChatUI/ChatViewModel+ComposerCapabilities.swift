@@ -347,8 +347,7 @@ extension OpenClawChatViewModel {
         {
             self.composerCapabilityState.missedChanges = true
         }
-        let force = !self.composerCapabilityOwnerMatches || self.composerCapabilityErrorMessage != nil ||
-            self.composerCapabilityState.missedChanges
+        let force = !self.composerCapabilityOwnerMatches || self.composerCapabilityErrorMessage != nil
         // Closing the sheet cancels its task. The read must still finish, or it counts as failed.
         await Task { await self.loadComposerCapabilities(force: force) }.value
     }
@@ -358,10 +357,18 @@ extension OpenClawChatViewModel {
         let ownerID = self.composerCapabilityOwnerID
         if !force,
            self.composerCapabilityState.ownerID == ownerID,
+           !self.composerCapabilityState.missedChanges,
            self.composerCapabilityState.phase == .loaded || self.composerCapabilityState.phase == .loading
         {
             return
         }
+        if !force,
+           let inFlight = self.composerCapabilityState.inFlightLoad,
+           inFlight.ownerID == ownerID
+        {
+            return
+        }
+        self.composerCapabilityState.inFlightLoad?.task.cancel()
         self.composerCapabilityState.loadGeneration &+= 1
         let loadGeneration = self.composerCapabilityState.loadGeneration
         if !self.composerCapabilityOwnerMatches {
@@ -374,7 +381,9 @@ extension OpenClawChatViewModel {
         self.composerCapabilityState.errorMessage = nil
         let target = self.currentModelPatchTarget()
         let agentID = target.agentID ?? OpenClawChatSessionKey.agentID(from: target.canonicalSessionKey)
-        if !force, let lastRead = self.composerCapabilityState.lastRead, lastRead.agentID == agentID {
+        if !force, !self.composerCapabilityState.missedChanges,
+           let lastRead = self.composerCapabilityState.lastRead, lastRead.agentID == agentID
+        {
             self.composerCapabilityState.reusesLastRead = true
             self.composerCapabilityState.catalog = lastRead.catalog
             self.composerCapabilityState.addRows = ChatComposerAddRows(lastRead.catalog)
@@ -385,29 +394,40 @@ extension OpenClawChatViewModel {
         self.composerCapabilityState.reusesLastRead = false
         self.composerCapabilityState.lastRead = nil
         let isLocalDraft = self.isLocalComposerDraft
-        let catalog = await self.transport.loadComposerCapabilityCatalog(
-            sessionKey: target.canonicalSessionKey,
-            agentID: target.agentID,
-            isLocalDraft: isLocalDraft)
-        guard self.composerCapabilityState.loadGeneration == loadGeneration,
-              self.composerCapabilityOwnerID == ownerID,
-              self.currentModelPatchTarget() == target
-        else { return }
-        self.composerCapabilityState.missedChanges = false
-        self.composerCapabilityState.catalog = catalog
-        self.composerCapabilityState.addRows = ChatComposerAddRows(catalog)
-        self.composerCapabilityState.phase = catalog.permissionMutationAvailable ||
-            catalog.skillsAvailable || catalog.connectorsAvailable || catalog.toolAccessAvailable
-            ? .loaded
-            : .failed
-        if self.composerCapabilityState.phase == .failed {
-            self.composerCapabilityState.errorMessage = String(localized: "Composer capabilities are unavailable.")
-        } else {
-            self.composerCapabilityState.errorMessage = catalog.loadFailureMessage
-            if let agentID, !isLocalDraft, catalog.loadFailureMessage == nil {
-                self.composerCapabilityState.lastRead = (agentID, catalog)
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.composerCapabilityState.inFlightLoad?.generation == loadGeneration {
+                    self.composerCapabilityState.inFlightLoad = nil
+                }
+            }
+            let catalog = await self.transport.loadComposerCapabilityCatalog(
+                sessionKey: target.canonicalSessionKey,
+                agentID: target.agentID,
+                isLocalDraft: isLocalDraft)
+            guard !Task.isCancelled,
+                  self.composerCapabilityState.loadGeneration == loadGeneration,
+                  self.composerCapabilityOwnerID == ownerID,
+                  self.currentModelPatchTarget() == target
+            else { return }
+            self.composerCapabilityState.missedChanges = false
+            self.composerCapabilityState.catalog = catalog
+            self.composerCapabilityState.addRows = ChatComposerAddRows(catalog)
+            self.composerCapabilityState.phase = catalog.permissionMutationAvailable ||
+                catalog.skillsAvailable || catalog.connectorsAvailable || catalog.toolAccessAvailable
+                ? .loaded
+                : .failed
+            if self.composerCapabilityState.phase == .failed {
+                self.composerCapabilityState.errorMessage = String(localized: "Composer capabilities are unavailable.")
+            } else {
+                self.composerCapabilityState.errorMessage = catalog.loadFailureMessage
+                if let agentID, !isLocalDraft, catalog.loadFailureMessage == nil {
+                    self.composerCapabilityState.lastRead = (agentID, catalog)
+                }
             }
         }
+        self.composerCapabilityState.inFlightLoad = (loadGeneration, ownerID, task)
+        await task.value
     }
 
     /// Health recovery retries a snapshot that never loaded on a healthy route: one loaded before the
@@ -425,6 +445,8 @@ extension OpenClawChatViewModel {
     }
 
     func invalidateComposerCapabilities(keepingCatalog: Bool = false, switchingChat: Bool = false) {
+        self.composerCapabilityState.inFlightLoad?.task.cancel()
+        self.composerCapabilityState.inFlightLoad = nil
         if !switchingChat { self.composerCapabilityState.lastRead = nil }
         self.capabilityPatchFailureRevisionsByTarget.removeAll()
         self.capabilityPatchFailureMessagesByTarget.removeAll()

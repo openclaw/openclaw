@@ -1465,9 +1465,21 @@ describe("mutable file operand binding", () => {
     async () => {
       await withTempDir("openclaw-script-words-", async (rawCwd) => {
         const cwd = fs.realpathSync(rawCwd);
-        for (const name of ["pipefail", "pipefail2", "-x", "-x[1]", "-x'[1]'"]) {
+        for (const name of ["pipefail", "pipefail2", "-x", "-x1", "-x'[1]'"]) {
           fs.writeFileSync(path.join(cwd, name), "# inert");
         }
+        const quoted = { kind: "shell", text: "sh - -x'[1]' report" } as const;
+        expect(await prepareSystemRunMutableFileBinding({ command: quoted, cwd })).toMatchObject({
+          ok: false,
+        });
+        const literal = path.join(cwd, "-x[1]");
+        fs.writeFileSync(literal, "# selected");
+        const binding = await bind(quoted, cwd);
+        expect(scriptPaths(binding)).toEqual([literal]);
+        fs.writeFileSync(path.join(cwd, "-x'[1]'"), "# unrelated");
+        await expectRevalidation(binding, cwd);
+        fs.writeFileSync(literal, "# replacement");
+        await expectRevalidation(binding, cwd, false);
         for (const text of [
           "bash -o pipefail* - -x report",
           "command bash -o pipefail* - -x report",
@@ -1475,7 +1487,7 @@ describe("mutable file operand binding", () => {
           "bash -o pipefail* -c 'sh - -x report'",
           "/bin/bash -o pipefail* -c 'echo okay'",
           "bash -o pipefail*",
-          "sh - -x'[1]' report",
+          "sh - -x[1] report",
         ]) {
           expect(
             await prepareSystemRunMutableFileBinding({ command: { kind: "shell", text }, cwd }),

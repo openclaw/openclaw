@@ -22,7 +22,7 @@ import { readStandaloneClaudeLimitReset } from "../../shared/claude-cli-usage-li
 import { formatProviderRejectionMarkdown } from "../../shared/provider-rejection-text.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
-  API_KEY_EXPIRED_USER_TEXT,
+  formatApiKeyExpiredText,
   ASSISTANT_REQUEST_FAILURE_COPY,
   ERROR_DETAILS_HINT,
   ERROR_DETAILS_SEPARATOR,
@@ -47,6 +47,7 @@ import {
   readValidationContent,
 } from "../embedded-agent-helpers/thinking-rejection.js";
 import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
+import { resolveProviderDisplayName } from "../provider-display-name.js";
 import { failoverReasonFromClassification } from "./classification-rules.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
 import { isContextOverflowErrorFromTables } from "./context-overflow-tables.js";
@@ -118,10 +119,11 @@ export const MODEL_MEMORY_FAILURE_NOTICE = `⚠️ ${MODEL_MEMORY_FAILURE_COPY}`
 
 export function renderSpecificProviderAccessFailureCopy(
   failure: ReturnType<typeof classifySpecificProviderAccessFailure>,
+  provider?: string,
 ): string | undefined {
   if (failure === API_KEY_EXPIRED_ERROR_CODE) {
     // Keep the existing plain-channel and recorded-copy forms in sync.
-    return `⚠️ ${API_KEY_EXPIRED_USER_TEXT}`;
+    return formatApiKeyExpiredText(provider && resolveProviderDisplayName(provider));
   }
   return failure && renderClassifiedAssistantRequestFailureCopy({ code: failure });
 }
@@ -471,6 +473,8 @@ export function appendProviderErrorDetail(
   return appendSanitizedErrorDetail(copy, plain || message, shared);
 }
 
+const CONTEXT_COMMAND_TEXT = " Use /context detail to reduce fixed context, ";
+
 function appendSanitizedErrorDetail(
   copy: string,
   message: string | undefined,
@@ -483,7 +487,11 @@ function appendSanitizedErrorDetail(
         ? sanitizeSharedErrorMessage(message)
         : sanitizeProviderErrorMessage(message)
             .split(PUBLIC_SETTINGS_ADDRESS)
-            .map((part, index) => (index % 2 ? part : stripIdentifiers(part)))
+            .map((part, index) =>
+              index % 2
+                ? part
+                : part.split(CONTEXT_COMMAND_TEXT).map(stripIdentifiers).join(CONTEXT_COMMAND_TEXT),
+            )
             .join("");
   return !detail ||
     copy.includes(ERROR_DETAILS_SEPARATOR) ||
@@ -837,7 +845,6 @@ export function renderRecordedAssistantFailureCopy(
   }
   for (const copy of [
     MODEL_REQUEST_POLICY_DENIED_TEXT,
-    API_KEY_EXPIRED_USER_TEXT,
     MODEL_MEMORY_FAILURE_COPY,
     HISTORY_SUMMARY_FAILED_MESSAGE,
     ...ASSISTANT_REQUEST_FAILURE_COPY,

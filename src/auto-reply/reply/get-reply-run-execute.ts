@@ -62,7 +62,7 @@ import {
 } from "./get-reply-run-helpers.js";
 import { prepareQueuedOriginDelivery } from "./get-reply-run-queue.js";
 import {
-  bindQueuedPersonalCronEditor,
+  bindLinkedSenderReadmission,
   createReplyCronAuthorityFactory,
   resolveReplyPersonalCronProfileId,
   logReplyCronOwnerWithoutAuthority,
@@ -472,16 +472,19 @@ export async function executePreparedReplyRun(
       ? (opts?.runId ?? crypto.randomUUID())
       : undefined;
   const inheritedCronCreatorAuthorityCapability = opts?.cronCreatorAuthorityCapability;
-  const createChannelCronAuthority =
+  const channelCronParams =
     !inheritedCronCreatorAuthorityCapability && freshChannelCronAuthorityTurn && messageProvider
-      ? createReplyCronAuthorityFactory(sessionCtx, {
+      ? {
           personalProfileId,
           creationSession: preparedSessionState.sessionEntry,
           channel: messageProvider,
           senderId: sessionCtx.SenderId,
           accountId: ctx.AccountId ?? sessionCtx.AccountId,
-        })
+          chatType: replyRoute.chatType,
+        }
       : undefined;
+  const createChannelCronAuthority =
+    channelCronParams && createReplyCronAuthorityFactory(sessionCtx, channelCronParams);
   if (authorityRunId && !inheritedCronCreatorAuthorityCapability && !createChannelCronAuthority) {
     logReplyCronOwnerWithoutAuthority(sessionCtx, {
       channel: messageProvider,
@@ -495,14 +498,9 @@ export async function executePreparedReplyRun(
   const followupRun = {
     disableCollectBatching: Boolean(opts?.operatorAuthority?.participationCeiling),
     createChannelCronAuthority,
-    createPersonalCronEditor: bindQueuedPersonalCronEditor(
-      !isRoomEvent &&
-        !inputProvenance &&
-        !opts?.scheduledAutomation &&
-        !opts?.suppressNextUserMessagePersistence
-        ? (inheritedCronCreatorAuthorityCapability?.personalProfileId ?? personalProfileId)
-        : undefined,
-    ),
+    readmitCronAuthority: channelCronParams
+      ? bindLinkedSenderReadmission(channelCronParams)
+      : inheritedCronCreatorAuthorityCapability?.readmit,
     groupParticipation:
       groupParticipation && !hasInboundAudio(sessionCtx)
         ? { ...groupParticipation, promptComponentByMode: assessedConversationContextByMode }
@@ -606,7 +604,12 @@ export async function executePreparedReplyRun(
       runtimePolicySessionKey,
       messageProvider,
       mediaNormalizationOwner: opts?.mediaNormalizationOwner,
-      clientCaps: ctx.GatewayClientCaps,
+      clientCaps:
+        ctx.GatewayClientCaps ??
+        (ctx.ReplayedUserInput &&
+        opts?.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui"
+          ? ["inline-widgets"]
+          : undefined),
       ...resolveTurnPersonalProfiles(
         sessionKey,
         preparedSessionState.sessionEntry,
@@ -658,7 +661,7 @@ export async function executePreparedReplyRun(
       mcpRequesterProfileId:
         !ctx.InternalTurnSource && (!inputProvenance || inputProvenance.kind === "external_user")
           ? getCommandSenderAuthority(ctx)?.()
-          : undefined,
+          : opts?.internalEventExecution?.mcpRequesterProfileId,
       traceAuthorized: senderIsOwner || (ctx.GatewayClientScopes ?? []).includes("operator.admin"),
       traceLevelOverride: params.directives.traceLevel,
       verboseLevelOverride: params.directives.verboseLevel,

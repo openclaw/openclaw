@@ -9,6 +9,7 @@ import {
   resolveClaudeSonnet5ModelIdentity,
 } from "openclaw/plugin-sdk/claude-model-runtime";
 import type { ProviderModelProfileClassesContext } from "openclaw/plugin-sdk/plugin-entry";
+import { ANTHROPIC_OPUS_PROFILE_ROUTES } from "./model-profile-routes.js";
 
 type ClaudeModelRef = Parameters<typeof resolveClaudeOpus5ModelIdentity>[0];
 type ClaudeReleaseBinding = {
@@ -18,8 +19,8 @@ type ClaudeReleaseBinding = {
 };
 
 function opusSonnetBinding(isOpus: boolean, release: "5" | "5-6"): ClaudeReleaseBinding {
-  const legacyName = `anthropic-opus-sonnet-${release}`;
-  const name = isOpus ? `anthropic-opus-${release}` : legacyName;
+  const { profileName, parentName: legacyName } = ANTHROPIC_OPUS_PROFILE_ROUTES[release];
+  const name = isOpus ? profileName : legacyName;
   return { name, autoClass: isOpus ? name : `${legacyName}-default`, legacyName };
 }
 

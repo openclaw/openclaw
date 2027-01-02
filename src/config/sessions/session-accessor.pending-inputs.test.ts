@@ -391,7 +391,7 @@ it("rolls transcript promotion and custody consumption back together", async () 
   expect(await readPending(receipt.inputId)).toBeUndefined();
 });
 
-async function stageDeferredChat(recordingRevision?: string) {
+async function stageDeferredChat(recordingRevision?: string, idempotencyKey?: string) {
   const runId = "deferred-chat";
   await upsertSessionEntryCore(scope(), { sessionId, updatedAt: 1, activeWriterRunId: runId });
   const recoverySource = {
@@ -402,13 +402,18 @@ async function stageDeferredChat(recordingRevision?: string) {
     target: { ...scope(), config: {}, sessionEntry: undefined },
     message: {
       ...message(runId, "Original"),
+      ...(idempotencyKey && { idempotencyKey }),
       ...(recordingRevision ? { __openclaw: { chatSendRuntime: { recordingRevision } } } : {}),
     },
     beforeMessageWrite: ({ message: input }) => ({ ...input, content: "Approved" }),
   });
-  expect(await recorder.stageApproved?.({ runId, recoverySource, assertCurrent: () => {} })).toBe(
-    true,
-  );
+  expect(
+    await recorder.stageApproved?.({
+      runId,
+      ...(!idempotencyKey && { recoverySource }),
+      assertCurrent: () => {},
+    }),
+  ).toBe(true);
   const resumeAfterRestart = {
     sourceRunId: runId,
     admittedSource: recoverySource,
@@ -428,6 +433,30 @@ it.each([undefined, "clip"])("recovers approved chat (recording: %s)", async (re
   expect(await submitted(`${runId}:user`)).toMatchObject({ content: "Approved" });
   expect(loadExactSessionEntry(scope())?.entry.resumeAfterRestart).toEqual(resumeAfterRestart);
 });
+
+it.each([false, true])(
+  "commits channel chat recovery with the transcript (blocked: %s)",
+  async (blocked) => {
+    const key = "channel-user:v1:telegram:1001:10";
+    const { recorder, resumeAfterRestart } = await stageDeferredChat(undefined, key);
+    const approved = recorder.getPendingInputMessage?.();
+    assert.isDefined(approved);
+    if (blocked) {
+      recorder.markBlocked();
+    }
+    custodyFault.enable();
+    await expect(recorder.withPendingInput?.(() => append(approved))).rejects.toThrow(
+      "consume failed",
+    );
+    expect(loadExactSessionEntry(scope())?.entry.resumeAfterRestart).toBeUndefined();
+    custodyFault.disable();
+    await recorder.withPendingInput?.(() => append(approved));
+    await closeOpenClawAgentDatabasesAsync();
+    expect(loadExactSessionEntry(scope())?.entry.resumeAfterRestart).toEqual(
+      blocked ? undefined : resumeAfterRestart,
+    );
+  },
+);
 
 it("keeps an unsent recording excluded without scheduling chat recovery", async () => {
   const { recorder, runId } = await stageDeferredChat("clip");

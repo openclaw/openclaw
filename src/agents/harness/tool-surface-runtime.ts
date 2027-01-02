@@ -1,7 +1,11 @@
 import type { AgentToolSurfacePresentation } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
+import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
-import { finalizeAgentToolAvailability } from "../agent-tool-availability.js";
+import {
+  finalizeAgentToolAvailability,
+  isAgentToolExecutionAvailable,
+} from "../agent-tool-availability.js";
 import type { HookContext } from "../agent-tools.before-tool-call.js";
 import {
   CODE_MODE_EXEC_TOOL_NAME,
@@ -11,9 +15,18 @@ import {
 } from "../code-mode.js";
 import { mergeForcedEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { gateEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tools-allow-gate.js";
+import {
+  resolveExecDefaultsAsync,
+  type ExecPolicyOverrides,
+  type ResolveExecDefaultsParams,
+} from "../exec-defaults.js";
+import { resolveExecToolConfig, resolveModelExecCeilings } from "../lazy-exec-tool.js";
 import { filterLocalModelLeanTools } from "../local-model-lean.js";
 import { createParticipationToolGate } from "../participation-ceiling.js";
+import { prepareCoreToolPolicy } from "../prepared-tool-surface.js";
 import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
+import { projectEffectiveExecPolicy } from "../session-permission-exec-mode.js";
+import { createToolPolicyMatcher } from "../tool-policy-match.js";
 import { filterRuntimeCompatibleTools } from "../tool-schema-projection.js";
 import { boundPreparedToolSearchConfig, copyToolSearchConfig } from "../tool-search-config.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../tool-search-protocol.js";
@@ -33,7 +46,17 @@ const CODE_MODE_CONTROL_ALLOWLIST_NAMES = [CODE_MODE_EXEC_TOOL_NAME, CODE_MODE_W
 type PreparedToolSurface = Pick<
   Parameters<typeof createCodeModeTools>[0],
   "abortSignal" | "executeTool" | "toolExecutionAllow" | "codeModeSkills"
-> & { preserveToolNames: Iterable<string> };
+> &
+  Pick<
+    Parameters<typeof prepareCoreToolPolicy>[0],
+    "sessionPermissionPolicy" | "requireWorkspaceOnly"
+  > & {
+    preserveToolNames: Iterable<string>;
+    sandboxedWorkspace?: boolean;
+    scheduledExecTarget?: ScheduledToolPolicyContext["execTarget"];
+    execOverrides?: Parameters<typeof projectEffectiveExecPolicy>[0]["overrides"];
+    pinnedTools?: readonly { name: string }[];
+  };
 
 export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   AgentToolSurfacePlanParams,
@@ -58,23 +81,72 @@ export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   sourceReplyDeliveryMode?: string;
 };
 
+type ModelToolPlan = ReturnType<
+  typeof import("../tool-surface-model-plan.js").resolveAgentToolSurfacePlan
+>;
+
 type PreparedPlan = Pick<
-  ReturnType<typeof import("../tool-surface-model-plan.js").resolveAgentToolSurfacePlan>,
+  ModelToolPlan,
   | "codeModeConfig"
   | "codeModeControlsEnabled"
   | "toolSearchControlsEnabled"
   | "toolSearchConfig"
   | "toolSearchRuntimeConfig"
 > & {
-  toolSearchProfileDefaults:
-    | ReturnType<
-        typeof import("../tool-surface-model-plan.js").resolveAgentToolSurfacePlan
-      >["toolSearchProfileDefaults"]
-    | undefined;
+  editorPreference?: ModelToolPlan["editorPreference"];
+  toolSearchProfileDefaults: ModelToolPlan["toolSearchProfileDefaults"] | undefined;
   agentScope?: Pick<AgentToolSurfacePlanParams, "agentId" | "config">;
   toolSearchEnabledOverride?: boolean;
   exactGrantDisabledControls?: boolean;
 };
+
+export async function resolveEditorExecPolicy(
+  params: ResolveExecDefaultsParams,
+): Promise<ExecPolicyOverrides> {
+  try {
+    const exec = await resolveExecDefaultsAsync(params);
+    return { host: exec.effectiveHost, security: exec.security, ask: exec.ask };
+  } catch {
+    return { security: "deny" };
+  }
+}
+
+function hasCallableCoreTool(tools: AnyAgentTool[], name: string) {
+  return tools.some(
+    (tool) => tool.name === name && !getPluginToolMeta(tool) && isAgentToolExecutionAvailable(tool),
+  );
+}
+
+function resolveHiddenEditors(
+  tools: AnyAgentTool[],
+  preference: NonNullable<PreparedPlan["editorPreference"]>,
+  preserveToolNames: Iterable<string>,
+  pinnedTools: PreparedToolSurface["pinnedTools"],
+  deferSelection: boolean,
+) {
+  const patch = ["apply_patch"];
+  const editWrite = ["edit", "write"];
+  const [preferred, hidden] =
+    preference === "apply_patch" ? [patch, editWrite] : [editWrite, patch];
+  if (
+    pinnedTools?.some((tool) => hidden.includes(tool.name)) &&
+    (!deferSelection || !preferred.every((name) => pinnedTools.some((tool) => tool.name === name)))
+  ) {
+    return undefined;
+  }
+  if (!preferred.every((name) => hasCallableCoreTool(tools, name))) {
+    return undefined;
+  }
+  const allow = [...preserveToolNames];
+  if (allow.length && hidden.some(createToolPolicyMatcher({ allow }, false))) {
+    return undefined;
+  }
+  return new Set(
+    tools
+      .filter((tool) => hidden.includes(tool.name) && !getPluginToolMeta(tool))
+      .map((tool) => tool.name),
+  );
+}
 
 export function prepareAgentHarnessToolSurface(
   input: AgentHarnessToolSurfaceRuntimeParams,
@@ -177,6 +249,67 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
     let effectiveTools = prepared
       ? projectedUncompactedTools
       : filterRuntimeCompatibleTools(projectedUncompactedTools).tools;
+    const deferSelection = Boolean(
+      plan.editorPreference && (prepared?.pinnedTools || hasGlobalHooks("before_prompt_build")),
+    );
+    let hiddenEditors =
+      plan.editorPreference &&
+      resolveHiddenEditors(
+        effectiveTools,
+        plan.editorPreference,
+        preserveToolNames ?? preserveRuntimeTools(),
+        prepared?.pinnedTools,
+        deferSelection,
+      );
+    if (hiddenEditors?.size && plan.editorPreference === "apply_patch") {
+      const scope = prepareCoreToolPolicy({
+        config: params.config,
+        agentId: params.agentId,
+        trigger: params.trigger,
+        pluginExecutionAuthority,
+        sessionPermissionPolicy: prepared?.sessionPermissionPolicy,
+        requireWorkspaceOnly: prepared?.requireWorkspaceOnly,
+      });
+      if (scope.applyPatchWorkspaceOnly && !scope.workspaceOnly) {
+        hiddenEditors = undefined;
+      }
+    }
+    if (hiddenEditors?.size) {
+      const agent = { cfg: params.config, agentId: params.agentId };
+      const exec = projectEffectiveExecPolicy({
+        base: resolveExecToolConfig(agent),
+        overrides: prepared?.execOverrides,
+        permissionPolicy: prepared?.sessionPermissionPolicy,
+        participationCeiling: pluginExecutionAuthority?.participationCeiling,
+        scheduledExecTarget:
+          prepared?.scheduledExecTarget ?? params.scheduledToolPolicy?.execTarget,
+        modelExecCeilings: resolveModelExecCeilings({
+          ...agent,
+          modelProvider: params.modelProvider,
+          modelId: params.modelId,
+        }),
+      });
+      if (
+        prepared?.sandboxedWorkspace ||
+        !hasCallableCoreTool(effectiveTools, "exec") ||
+        (exec.security !== undefined && exec.security !== "full") ||
+        (exec.ask !== undefined && exec.ask !== "off") ||
+        exec.host === "node" ||
+        exec.host === "sandbox" ||
+        exec.participationDenyMisses
+      ) {
+        hiddenEditors =
+          hiddenEditors.has("edit") && hasCallableCoreTool(effectiveTools, "write")
+            ? new Set(["edit"])
+            : undefined;
+      }
+    }
+    const deferredEditors = deferSelection ? hiddenEditors : undefined;
+    if (hiddenEditors?.size && !deferredEditors) {
+      effectiveTools = effectiveTools.filter(
+        (tool) => !hiddenEditors?.has(tool.name) || getPluginToolMeta(tool) !== undefined,
+      );
+    }
     const codeModeSkills = prepared?.codeModeSkills ?? presentation?.skills;
     const createControls = codeModeControlsEnabled
       ? createCodeModeTools
@@ -240,7 +373,10 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
       catalog: compacted,
       projectedTools: projectedCompactedTools,
       diagnostics: schemaProjection.diagnostics,
+      hiddenEditors,
+      deferredEditors,
       promptToolPolicy: createAgentHarnessPromptToolPolicy({
+        deferredEditors,
         diagnosticIdentity: params,
         tools: effectiveTools,
         catalogRef: toolSearchCatalogRef,
