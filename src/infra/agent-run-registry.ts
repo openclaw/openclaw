@@ -358,9 +358,6 @@ export function claimAgentRunDelegatedAuthority(
     return active;
   }
   const existing = state.contexts.get(runId)?.delegatedAuthority;
-  if (existing) {
-    releaseAgentRunContext(runId, existing.claimId);
-  }
   const claimId = claimAgentRunContext(
     runId,
     { lifecycleGeneration, lastActiveAt: Date.now() },
@@ -374,6 +371,13 @@ export function claimAgentRunDelegatedAuthority(
   );
   if (!claimId) {
     throw new Error("agent run delegated authority could not claim the operational execution");
+  }
+  // Candidate transition: claim before releasing the predecessor so the owner
+  // set never empties between the two claims. An empty set clears a
+  // claim-created context immediately, which would drop the
+  // transcriptContinuation handoff before the next candidate's CLI admission.
+  if (existing) {
+    releaseAgentRunContext(runId, existing.claimId);
   }
   const authority = Object.freeze({
     operationalRunInstance: currentInstance,

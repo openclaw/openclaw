@@ -102,7 +102,12 @@ export function storeRunContext(
   context.eventState = { seq: 0 };
   context.modelCallSequence = { value: 0 };
   context.projectMemoryBudget = undefined;
-  context.transcriptContinuation = undefined;
+  // A replacement (predecessor present) continues the same logical run, so an
+  // in-flight transcript-continuation handoff must survive the re-store; a
+  // fresh registration starts clean. The end-of-turn clear in
+  // releaseRunEntryTurnState remains the deliberate final wipe.
+  context.transcriptContinuation =
+    context.transcriptContinuation ?? predecessor?.transcriptContinuation;
   context.reactivelyRefreshedAccounts = undefined;
   context.registeredAt ??= Date.now();
   registryState.contexts.set(runId, context);

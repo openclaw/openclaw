@@ -7,10 +7,7 @@ import type {
   ModelFallbackRuntimeContext,
   ModelFallbackStepHandler,
 } from "./model-fallback-attempt.js";
-import type {
-  ModelFallbackCandidate,
-  ModelFallbackRouteResolution,
-} from "./model-fallback.types.js";
+import type { ModelFallbackRouteResolution } from "./model-fallback.types.js";
 import type { ModelManifestNormalizationContext } from "./model-ref-shared.js";
 import type { SessionSuspensionParams } from "./session-suspension.js";
 
@@ -24,7 +21,6 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   stickyRefusalFallback?: boolean;
   userLockedAuthProfileId?: string;
   resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
-  prepareCandidateChain?: (candidates: readonly ModelFallbackCandidate[]) => Promise<void> | void;
   lane?: string;
   agentDir?: string;
   fallbacksOverride?: string[];

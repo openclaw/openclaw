@@ -2,7 +2,6 @@ import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { formatThinkingLevelClampNotice } from "../../auto-reply/thinking.shared.js";
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
-import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   captureAgentRunLifecycleGeneration,
@@ -20,7 +19,6 @@ import {
   readRunAccessProgramPolicy,
 } from "../admitted-run-context.js";
 import { createAssistantErrorTranscript } from "../assistant-error-transcript.js";
-import { resolveCliBackendConfig } from "../cli-backends.js";
 import { isFailoverError, resolveModelFallbackError } from "../failover-error.js";
 import { isFallbackCandidateSkipped } from "../fallback-skip-cache.js";
 import { createContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
@@ -30,11 +28,11 @@ import {
 } from "../harness/context-engine-turn-attempt.js";
 import { resolveAgentHarnessPolicy } from "../harness/policy.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
-import { selectAgentHarness } from "../harness/selection.js";
 import { clearLiveModelSwitchPending, LiveSessionModelSwitchError } from "../live-model-switch.js";
 import { resolveModelCandidateChain } from "../model-fallback-candidates.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { forgetStickyRefusalFallback } from "../model-fallback-sticky.js";
+import { isTranscriptContinuationUnsupportedError } from "../model-fallback-transcript-error.js";
 import {
   isProviderRefusalFailoverCode,
   PROVIDER_REFUSAL_FAILOVER_LABEL,
@@ -90,6 +88,23 @@ import type {
 import type { RunModelWorkState } from "./run/retry-budget.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "./types.js";
 import { createUsageAccumulator } from "./usage-accumulator.js";
+
+/**
+ * The failover-target candidate failure surfaces as the failover conversion
+ * that keeps the typed transcript rejection as its cause (mirroring the
+ * runner's cause unwrap). Walk a bounded cause chain so the catch preserves
+ * the typed rejection's identity instead of swallowing it as generic failover.
+ */
+function isTypedTranscriptRejectionDeep(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 3 && current; depth += 1) {
+    if (isTranscriptContinuationUnsupportedError(current)) {
+      return true;
+    }
+    current = (current as { cause?: unknown } | null | undefined)?.cause;
+  }
+  return false;
+}
 
 export type { EmbeddedAgentRunEntryTerminal } from "./run-entry-terminal.js";
 export type { RunEntryCandidateOptions } from "./run-entry.types.js";
@@ -387,62 +402,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         stickySessionFallback,
         abortSignal: params.abortSignal,
         resolveAgentHarnessRuntimeOverride: resolveCandidateRuntime,
-        prepareCandidateChain: async (candidates) => {
-          for (const candidate of candidates) {
-            try {
-              const agentHarnessRuntimeOverride = resolveCandidateRuntime(
-                candidate.provider,
-                candidate.model,
-              );
-              await prepareHarnessRuntime({
-                provider: candidate.provider,
-                model: candidate.model,
-                ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
-              });
-              const route = resolveCandidateRoute(
-                candidate.provider,
-                candidate.model,
-                agentHarnessRuntimeOverride,
-                candidate.configuredFallbackProfileId,
-              );
-              const backend =
-                route.kind === "cli"
-                  ? resolveCliBackendConfig(route.backend, params.selection.cfg, {
-                      agentId: params.identity.agentId,
-                    })
-                  : undefined;
-              const host =
-                route.kind === "cli"
-                  ? buildGenericCliContextEngineHostSupport({
-                      backendId: backend?.id ?? route.backend,
-                      ...(backend?.contextEngineHostCapabilities
-                        ? { capabilities: backend.contextEngineHostCapabilities }
-                        : {}),
-                    })
-                  : (() => {
-                      const harness = selectAgentHarness({
-                        ...harnessContext(candidate.provider, candidate.model),
-                        agentHarnessRuntimeOverride,
-                      });
-                      return {
-                        id: `agent-harness:${harness.id}`,
-                        label: `agent harness "${harness.id}"`,
-                        capabilities: harness.contextEngineHostCapabilities ?? [],
-                      };
-                    })();
-              contextEngineLogicalTurnLease.selectForHost({
-                host,
-                operation: "agent-run",
-                requiresDurableCommit: false,
-              });
-            } catch {
-              contextEngineLogicalTurnLease.degradeBeforeStart(
-                "a model fallback candidate harness could not be validated before dispatch",
-              );
-              return;
-            }
-          }
-        },
         prepareAgentHarnessRuntime: prepareHarnessRuntime,
         startsOver: async () => {
           if (!(await modelWorkState.offline) || params.abortSignal?.aborted) {
@@ -619,11 +578,19 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               }
               planningTarget = redirected;
             }
+            await prepareHarnessRuntime({ ...planningTarget, agentHarnessRuntimeOverride });
             const plan = await planCandidate(
               planningTarget.provider,
               planningTarget.model,
               agentHarnessRuntimeOverride,
             );
+            // Compatibility is checked by each runtime's own context-engine
+            // admission (embedded: admitEmbeddedContextEngine in run-loop; CLI:
+            // prepareCliContextEngine), after model redirects and the
+            // transcript-continuation guard. An incompatible host raises
+            // ContextEngineHostIncompatibilityError from inside the runtime,
+            // which the fallback loop records as a typed route_unavailable skip.
+            await contextEngineLogicalTurnLease.rebind();
             let meteredWorkStarted = false;
             const candidate = { runtime: plan.runtime, cli: route.kind === "cli" };
             const result = await params
@@ -906,6 +873,12 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           restoreOriginalRefusal();
         }
       } catch (error) {
+        // A typed transcript rejection from the failover-target search must
+        // keep its identity: swallow only generic failover errors here and
+        // let the existing attempt catch register the rejection verbatim.
+        if (isTypedTranscriptRejectionDeep(error)) {
+          throw error;
+        }
         const resolution = resolveModelFallbackError(error, {
           provider: target.provider,
           model: target.model,

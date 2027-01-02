@@ -58,20 +58,6 @@ export function setupRunEntryTestState() {
     state.runWithModelFallback
       .mockReset()
       .mockImplementation(async (params: FallbackRunnerParams) => {
-        await params.prepareCandidateChain?.([
-          {
-            provider: params.provider,
-            model: params.model,
-            routeOrigin: "requested",
-            routeResolution: "raw",
-          },
-          {
-            provider: "fallback-provider",
-            model: "fallback-model",
-            routeOrigin: "configured-fallback",
-            routeResolution: "raw",
-          },
-        ]);
         await params.prepareAgentHarnessRuntime?.({
           provider: params.provider,
           model: params.model,

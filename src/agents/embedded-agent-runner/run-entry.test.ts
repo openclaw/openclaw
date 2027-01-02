@@ -243,9 +243,8 @@ describe("runEmbeddedAgentEntry", () => {
     });
 
     expect(routes).toEqual([{ kind: "embedded" }, { kind: "cli", backend: "fallback-provider" }]);
-    expect(state.selectAgentHarness.mock.calls.map(([call]) => call.provider)).toEqual([
-      "primary-provider",
-    ]);
+    // Candidate hosts are admitted by their prepared runtime, not a pre-dispatch harness scan.
+    expect(state.selectAgentHarness.mock.calls.map(([call]) => call.provider)).toEqual([]);
   });
 
   it("returns a switch from a worker backup to its starting model to the retry owner", async () => {
@@ -299,7 +298,7 @@ describe("runEmbeddedAgentEntry", () => {
     expect(runCandidate).toHaveBeenCalledOnce();
   });
 
-  it("registers lazy harness plugins before selecting preflight hosts", async () => {
+  it("ensures lazy harness plugins while preparing each candidate runtime", async () => {
     const events: string[] = [];
     state.ensureSelectedAgentHarnessPlugin.mockImplementation(async (params: unknown) => {
       events.push(`ensure:${(params as { provider: string }).provider}`);
@@ -320,12 +319,8 @@ describe("runEmbeddedAgentEntry", () => {
       },
     });
 
-    expect(events).toEqual([
-      "ensure:primary-provider",
-      "select:primary-provider",
-      "ensure:fallback-provider",
-      "select:fallback-provider",
-    ]);
+    // Plugins are ensured per prepared candidate; no pre-dispatch harness scan selects hosts.
+    expect(events).toEqual(["ensure:primary-provider", "ensure:fallback-provider"]);
   });
 
   it("leaves maintenance fallback classification to thrown candidate errors", async () => {

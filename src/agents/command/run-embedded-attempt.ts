@@ -44,6 +44,10 @@ import {
   hasNewGeneratedMediaTaskForSessionKey,
 } from "../media-generation-activity.js";
 import { findModelInCatalog } from "../model-catalog-lookup.js";
+import {
+  isTranscriptContinuationUnsupportedError,
+  type TranscriptContinuationUnsupportedError,
+} from "../model-fallback-transcript-error.js";
 import { resolveEffectiveModelFallbacks } from "../model-selection-config.js";
 import { createModelVisibilityPolicy } from "../model-visibility-policy.js";
 import {
@@ -84,6 +88,35 @@ import {
 } from "./session-helpers.js";
 const log = createSubsystemLogger("agents/agent-command");
 const MAX_LIVE_SWITCH_RETRIES = 5;
+
+/**
+ * A typed transcript rejection that escapes the embedded entry can arrive
+ * wrapped, for example as an AggregateError raised by failed requester
+ * settlement, or behind a bounded cause chain. Resolve the typed instance so
+ * the verbatim rejection outranks generic shared failure copy at the
+ * terminal instead of being flattened into rate-limit diagnostics.
+ */
+function resolveTranscriptRejectionDeep(
+  error: unknown,
+): TranscriptContinuationUnsupportedError | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 3 && current; depth += 1) {
+    if (isTranscriptContinuationUnsupportedError(current)) {
+      return current;
+    }
+    const aggregate = current as { errors?: unknown[] } | null | undefined;
+    if (Array.isArray(aggregate?.errors)) {
+      const inner = aggregate.errors.find((candidate) =>
+        isTranscriptContinuationUnsupportedError(candidate),
+      );
+      if (inner) {
+        return inner;
+      }
+    }
+    current = (current as { cause?: unknown } | null | undefined)?.cause;
+  }
+  return undefined;
+}
 
 export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptParams) {
   const { isSubagentLane, runTimeoutOverrideMs } = params.prepared;

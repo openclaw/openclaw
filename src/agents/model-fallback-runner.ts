@@ -21,7 +21,11 @@ import {
   isFallbackCandidateSkipped,
   markFallbackCandidateSkipped,
 } from "./fallback-skip-cache.js";
-import { isAgentHarnessPreflightError, isMissingAgentHarnessError } from "./harness/errors.js";
+import {
+  ContextEngineHostIncompatibilityError,
+  isAgentHarnessPreflightError,
+  isMissingAgentHarnessError,
+} from "./harness/errors.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
 import {
   appendFailedCandidateAttempt,
@@ -60,6 +64,7 @@ import { planModelFallback } from "./model-fallback-plan.js";
 import type { RunWithModelFallbackParams } from "./model-fallback-runner.types.js";
 import { TranscriptContinuationUnsupportedError } from "./model-fallback-transcript-continuation.js";
 import {
+  isProviderRefusalFailoverCode,
   isProviderRefusalFallbackAttempt,
   MODEL_FALLBACK_SKIPPED_CODE,
   type FallbackAttempt,
@@ -88,6 +93,24 @@ function flushDeferredSessionSuspension(state: DeferredSessionSuspensionState): 
   }
   state.pending = undefined;
   void suspendSession(pending);
+}
+
+/**
+ * The CLI turn-admission transcript guard throws the typed rejection, but the
+ * candidate failure surfaces as the failover conversion that keeps that error
+ * as its cause. Unwrap it so the fallback chain can register the rejection.
+ */
+function unwrapTranscriptContinuationCause(
+  err: unknown,
+): TranscriptContinuationUnsupportedError | undefined {
+  let current: unknown = err;
+  for (let depth = 0; depth < 3 && current; depth += 1) {
+    if (current instanceof TranscriptContinuationUnsupportedError) {
+      return current;
+    }
+    current = (current as { cause?: unknown } | null | undefined)?.cause;
+  }
+  return undefined;
 }
 
 export async function runWithModelFallback<T>(
@@ -123,7 +146,6 @@ async function runWithModelFallbackInternal<T>(
   }
   using stickyFallback = plan.stickyFallback;
   stickyFallback?.logAttempt();
-  await params.prepareCandidateChain?.(plan.candidates);
   const userLockedAuthProfileId = params.userLockedAuthProfileId?.trim() || undefined;
   const authRuntime =
     !params.skipAuthProfileRuntime &&
@@ -154,6 +176,7 @@ async function runWithModelFallbackInternal<T>(
   let selectionChanged = false;
   let latestClassifiedResult: ModelFallbackClassifiedResult<T> | undefined;
   let exhaustionResult: ModelFallbackExhaustionResult<T> | undefined;
+  let exhaustionResultCode: string | undefined;
   const cooldownProbeUsedProviders = new Set<string>();
   const tlsFailedProviders = new Set<string>();
   const notifyFallbackStep: ModelFallbackStepHandler = async (step) => {
@@ -421,6 +444,7 @@ async function runWithModelFallbackInternal<T>(
           error: unknown;
           classifiedResult?: ModelFallbackClassifiedResult<T>;
           exhaustionResult?: ModelFallbackExhaustionResult<T>;
+          classificationCode?: string;
         };
     try {
       attemptRun = await runFallbackAttempt({
@@ -522,16 +546,25 @@ async function runWithModelFallbackInternal<T>(
       (!exhaustionResult || attemptRun.exhaustionResult.priority >= exhaustionResult.priority)
     ) {
       exhaustionResult = attemptRun.exhaustionResult;
+      exhaustionResultCode = attemptRun.classificationCode;
     }
     const failoverContext = { ...candidateRef, ...runAttribution };
-    if (err instanceof TranscriptContinuationUnsupportedError) {
-      err.cause ??= lastError;
-      transcriptRejection ??= { ...candidateRef, error: err };
-      pushSkippedAttempt("route_unavailable", { error: err.message });
+    const transcriptContinuationCause = unwrapTranscriptContinuationCause(err);
+    if (transcriptContinuationCause || err instanceof ContextEngineHostIncompatibilityError) {
+      if (transcriptContinuationCause) {
+        transcriptContinuationCause.cause ??= lastError;
+        transcriptRejection ??= { ...candidateRef, error: transcriptContinuationCause };
+      }
+      const skippedHost =
+        transcriptContinuationCause ??
+        (err instanceof ContextEngineHostIncompatibilityError ? err : undefined);
+      pushSkippedAttempt("route_unavailable", {
+        error: skippedHost?.message ?? String(err),
+      });
       await observeCandidateDecision("skip_candidate", {
         reason: "route_unavailable",
-        code: err.code,
-        error: err.message,
+        code: skippedHost?.code,
+        error: skippedHost?.message ?? String(err),
       });
       continue;
     }
@@ -659,7 +692,7 @@ async function runWithModelFallbackInternal<T>(
 
   if (
     transcriptRejection &&
-    !(exhaustionResult && attempts.some(isProviderRefusalFallbackAttempt))
+    !(exhaustionResult && isProviderRefusalFailoverCode(exhaustionResultCode))
   ) {
     logModelFallbackChainStopped({
       reason: "transcript_not_continuable",

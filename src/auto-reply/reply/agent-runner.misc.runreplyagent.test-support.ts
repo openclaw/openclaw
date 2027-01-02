@@ -244,12 +244,6 @@ vi.mock("./private-message-tool-final.js", async (importOriginal) => {
   return { ...actual, warnPrivateMessageToolFinal: warnPrivateFinalSpy };
 });
 
-type RunWithModelFallbackParams = TestModelFallbackRunnerParams & {
-  prepareCandidateChain?: (
-    candidates: ReadonlyArray<{ provider: string; model: string }>,
-  ) => Promise<void> | void;
-};
-
 function setupAgentRunnerMocks(): void {
   rootDir = tempDirs.make("openclaw-run-reply-agent-");
   vi.useRealTimers();
@@ -278,8 +272,7 @@ function setupAgentRunnerMocks(): void {
   loadCronStoreMock.mockReset();
   loadCronStoreMock.mockResolvedValue({ version: 1, jobs: [] });
 
-  runWithModelFallbackMock.mockImplementation(async (params: RunWithModelFallbackParams) => {
-    await params.prepareCandidateChain?.([{ provider: params.provider, model: params.model }]);
+  runWithModelFallbackMock.mockImplementation(async (params: TestModelFallbackRunnerParams) => {
     const result = await runInitialModelFallbackAttempt(params);
     return {
       result,
@@ -348,20 +341,22 @@ export function registerRawTracePayloadTest({
       }),
     );
 
-    runWithModelFallbackMock.mockImplementationOnce(async (params: RunWithModelFallbackParams) => ({
-      result: await runFallbackModelAttempt(params, "anthropic", "claude", "timeout"),
-      provider: "anthropic",
-      model: "claude",
-      attempts: [
-        {
-          provider: "openai",
-          model: "gpt-5.5",
-          error: "LLM request timed out.",
-          reason: "timeout",
-          status: 408,
-        },
-      ],
-    }));
+    runWithModelFallbackMock.mockImplementationOnce(
+      async (args: TestModelFallbackRunnerParams) => ({
+        result: await runFallbackModelAttempt(args, "anthropic", "claude", "timeout"),
+        provider: "anthropic",
+        model: "claude",
+        attempts: [
+          {
+            provider: "openai",
+            model: "gpt-5.5",
+            error: "LLM request timed out.",
+            reason: "timeout",
+            status: 408,
+          },
+        ],
+      }),
+    );
     runEmbeddedAgentMock.mockImplementationOnce(async () => {
       return {
         payloads: [{ text: "Visible reply" }],

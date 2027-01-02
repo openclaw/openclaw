@@ -55,6 +55,7 @@ import {
   isProviderAuthError,
 } from "../../agents/model-auth-runtime-shared.js";
 import { TranscriptContinuationUnsupportedError } from "../../agents/model-fallback-transcript-continuation.js";
+import { isTranscriptContinuationUnsupportedError } from "../../agents/model-fallback-transcript-error.js";
 import {
   createMissingReplyNotice,
   isRequiredReplyExpectation,
@@ -257,7 +258,7 @@ export function buildExternalRunFailureReply(
 ): ExternalRunFailureReply {
   const message = typeof input === "string" ? input : input.message;
   const error = typeof input === "string" ? undefined : input.error;
-  if (error instanceof TranscriptContinuationUnsupportedError) {
+  if (isTranscriptContinuationUnsupportedError(error)) {
     const cause = renderSharedProviderFailureCopy({
       reason: describeFailoverError(error.cause).reason,
       owner: false,
@@ -265,7 +266,15 @@ export function buildExternalRunFailureReply(
     });
     const explanation =
       "The backup couldn't continue from the saved conversation. Restarting could repeat completed actions.";
-    return { text: cause ? `${cause} ${explanation}` : explanation, isGenericRunnerFailure: false };
+    // The transcript rejection is the terminal identity even when the
+    // instance crossed a module boundary (code+name based match); the
+    // wrapped provider cause (rate limit or otherwise) stays diagnostic.
+    const text = error.message
+      ? `${error.message} ${explanation}`
+      : cause
+        ? `${cause} ${explanation}`
+        : explanation;
+    return { text, isGenericRunnerFailure: false };
   }
   const normalizedMessage = collapseRepeatedFailureDetail(message);
   const removedCredential = collectErrorGraphCandidates(error, readErrorCauses).find(

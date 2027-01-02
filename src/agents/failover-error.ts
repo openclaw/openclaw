@@ -48,6 +48,7 @@ import {
 } from "./harness/errors.js";
 import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
+import { isTranscriptContinuationUnsupportedError } from "./model-fallback-transcript-error.js";
 import {
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePluginGenerationSupersededError,
@@ -674,6 +675,27 @@ type ModelFallbackErrorResolution =
     }
   | { kind: "unknown"; error: unknown };
 
+/**
+ * Rate-limit exhaustion copy is diagnostic, never terminal identity: when the
+ * caught error is (or wraps) a TranscriptContinuationUnsupportedError, its
+ * verbatim message must stay the terminal error text so downstream
+ * transcript-rejection classification keeps the typed identity intact.
+ */
+function resolveRateLimitExhaustionTerminalMessage(
+  context: FailoverErrorContext | undefined,
+  err: unknown,
+  message: string,
+): string {
+  if (isTranscriptContinuationUnsupportedError(err)) {
+    return message;
+  }
+  const cause = (err as { cause?: unknown } | null | undefined)?.cause;
+  if (isTranscriptContinuationUnsupportedError(cause)) {
+    return message;
+  }
+  return renderRateLimitRetryExhaustion(context?.rateLimitRetriesExhausted) ?? message;
+}
+
 export function coerceToFailoverError(
   err: unknown,
   context?: FailoverErrorContext,
@@ -692,7 +714,7 @@ export function coerceToFailoverError(
     ) {
       const message = typeof err.message === "string" ? err.message : String(err);
       const enriched = new FailoverError(
-        renderRateLimitRetryExhaustion(context?.rateLimitRetriesExhausted) ?? message,
+        resolveRateLimitExhaustionTerminalMessage(context, err, message),
         {
           reason: err.reason,
           provider: err.provider,
@@ -755,27 +777,24 @@ export function coerceToFailoverError(
     Boolean(context?.sessionId) && (reason === "rate_limit" || reason === "billing");
 
   return withAgentTerminalSnapshot(
-    new FailoverError(
-      renderRateLimitRetryExhaustion(context?.rateLimitRetriesExhausted) ?? message,
-      {
-        reason,
-        rateLimitRetriesExhausted: context?.rateLimitRetriesExhausted,
-        rateLimitResetAt:
-          structuredResetAt ?? (retryAfterMs === undefined ? undefined : Date.now() + retryAfterMs),
-        provider: context?.provider ?? signal.provider,
-        model: context?.model,
-        profileId: context?.profileId,
-        authMode: context?.authMode,
-        sessionId: context?.sessionId,
-        lane: context?.lane,
-        status,
-        code,
-        rawError: message,
-        cause: err instanceof Error ? err : undefined,
-        timeout: context?.timeout,
-        suspend: shouldSuspend,
-      },
-    ),
+    new FailoverError(resolveRateLimitExhaustionTerminalMessage(context, err, message), {
+      reason,
+      rateLimitRetriesExhausted: context?.rateLimitRetriesExhausted,
+      rateLimitResetAt:
+        structuredResetAt ?? (retryAfterMs === undefined ? undefined : Date.now() + retryAfterMs),
+      provider: context?.provider ?? signal.provider,
+      model: context?.model,
+      profileId: context?.profileId,
+      authMode: context?.authMode,
+      sessionId: context?.sessionId,
+      lane: context?.lane,
+      status,
+      code,
+      rawError: message,
+      cause: err instanceof Error ? err : undefined,
+      timeout: context?.timeout,
+      suspend: shouldSuspend,
+    }),
     readAgentTerminalSnapshot(err),
   );
 }

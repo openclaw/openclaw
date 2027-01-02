@@ -251,6 +251,7 @@ export async function runFallbackAttempt<T>(
       error: unknown;
       classifiedResult?: ModelFallbackClassifiedResult<T>;
       exhaustionResult?: ModelFallbackExhaustionResult<T>;
+      classificationCode?: string;
     }
 > {
   if (params.attempt > 1) {
@@ -343,8 +344,11 @@ export async function runFallbackAttempt<T>(
     classification &&
     "preserveResultOnExhaustion" in classification &&
     classification.preserveResultOnExhaustion === true;
+  const classificationCode =
+    classification && "code" in classification ? classification.code : undefined;
   return {
     error: attemptError,
+    classificationCode,
     classifiedResult: buildClassifiedResult(),
     ...(preserveResultOnExhaustion
       ? {
