@@ -85,6 +85,7 @@ async function runDefaultMemoryFlush(sessionEntry: SessionEntry, overrides: Flus
     recoveryContextTokenBudget,
     checkpointTurnId = "turn",
     checkpointedCycle,
+    acceptEarlierFlush,
     ...rest
   } = overrides;
   const cfg = withTestModelContextTokens({
@@ -105,7 +106,13 @@ async function runDefaultMemoryFlush(sessionEntry: SessionEntry, overrides: Flus
   return await runMemoryFlushIfNeeded(
     recoveryContextTokenBudget === undefined
       ? params
-      : { ...params, recoveryContextTokenBudget, checkpointTurnId, checkpointedCycle },
+      : {
+          ...params,
+          recoveryContextTokenBudget,
+          checkpointTurnId,
+          checkpointedCycle,
+          acceptEarlierFlush,
+        },
   );
 }
 
