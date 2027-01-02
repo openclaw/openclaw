@@ -305,6 +305,77 @@ it("keeps settled fenced code out of shared resolver scans for adjacent prose", 
   expect(markdownOwnershipWork.scannedCharacters - before).toBe(expectedTailCharacters);
 });
 
+it("keeps settled prose and code out of shared resolver scans for growing blocks", () => {
+  const paragraph = "Lead `code` " + "prose ".repeat(1600).trimEnd();
+  const indented = "    " + "const line = 1234567890;\n    ".repeat(400) + "done";
+  const shapes: Array<{
+    prefix: string;
+    sep: string;
+    start: string;
+    regions: (fullLength: number) => Array<{ start: number; end: number; block: boolean }>;
+  }> = [
+    ...["- Assemble", "1. Assemble", "> Quoted", "# Heading"].map((start) => ({
+      prefix: paragraph,
+      sep: "\n",
+      start,
+      regions: () => [{ start: 5, end: 11, block: false }],
+    })),
+    {
+      prefix: paragraph,
+      sep: "\n",
+      start: "~~~text",
+      regions: (fullLength) => [
+        { start: 5, end: 11, block: false },
+        { start: paragraph.length + 1, end: fullLength, block: true },
+      ],
+    },
+    {
+      prefix: paragraph,
+      sep: "\n\n",
+      start: "    const x = 1;",
+      regions: (fullLength) => [
+        { start: 5, end: 11, block: false },
+        { start: paragraph.length + 2, end: fullLength, block: true },
+      ],
+    },
+    ...["1. Assemble", "2027 report"].map((start) => ({
+      prefix: indented,
+      sep: "\n",
+      start,
+      regions: () => [{ start: 0, end: indented.length, block: true }],
+    })),
+  ];
+
+  for (const shape of shapes) {
+    const resolve = createCodeRegionResolver();
+    let tail = shape.start;
+    let source = `${shape.prefix}${shape.sep}${tail}`;
+    expect(resolve(source)).toEqual(shape.regions(source.length));
+    const before = markdownOwnershipWork.scannedCharacters;
+    let expectedTailCharacters = 0;
+    for (let i = 0; i < 64; i++) {
+      tail += " word";
+      expectedTailCharacters += tail.length;
+      source = `${shape.prefix}${shape.sep}${tail}`;
+      expect(resolve(source)).toEqual(shape.regions(source.length));
+    }
+    expect(markdownOwnershipWork.scannedCharacters - before).toBe(expectedTailCharacters);
+    expect(resolve(source)).toEqual(findCodeOwnership(source).regions);
+  }
+
+  for (const sequence of [
+    ["    log\n2. Build\n\n   - A\n1.", "]", "\n\n    log\n2. Next\n\n   - A", "\n\n    - A"],
+    ["    log\n2. Build\n\n   - A\n---", "]", "\n\n    log\n2. Next\n\n   - A", "\n\n    - A"],
+  ]) {
+    const resolve = createCodeRegionResolver();
+    let source = "";
+    for (const chunk of sequence) {
+      source += chunk;
+      expect(resolve(source)).toEqual(findCodeOwnership(source).regions);
+    }
+  }
+});
+
 it("keeps long definition scans off ordinary apostrophes after unresolved images", () => {
   const stream = createTextProjection([duplicateParagraphTextFilter]);
   const initial = "Ready.\n\nReady.\n\n![label `x`][missing] " + "word ".repeat(500);

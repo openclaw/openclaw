@@ -578,26 +578,80 @@ function isClosedTopLevelFence(tail: string, region: { start: number; end: numbe
   return /^(?:```|~~~)/u.test(source) && !scanFenceSpans(source).state.open;
 }
 
+function stepBackLineBreak(text: string, index: number) {
+  if (index > 0 && text[index - 1] === "\n") {
+    return index > 1 && text[index - 2] === "\r" ? index - 2 : index - 1;
+  }
+  return index > 0 && text[index - 1] === "\r" ? index - 1 : index;
+}
+
+function precedingNonBlankBlock(text: string, minStart: number, end: number) {
+  let cursor = Math.max(minStart, stepBackLineBreak(text, end));
+  while (cursor > minStart) {
+    const lineStart = Math.max(
+      minStart,
+      Math.max(text.lastIndexOf("\n", cursor - 1), text.lastIndexOf("\r", cursor - 1)) + 1,
+    );
+    if (!/^[ \t]*$/u.test(text.slice(lineStart, cursor))) {
+      break;
+    }
+    cursor = Math.max(minStart, stepBackLineBreak(text, lineStart));
+  }
+  let blockStart = cursor;
+  while (blockStart > minStart) {
+    const lineEnd =
+      blockStart === cursor ? cursor : Math.max(minStart, stepBackLineBreak(text, blockStart));
+    if (lineEnd <= minStart && blockStart !== cursor) {
+      break;
+    }
+    const lineStart = Math.max(
+      minStart,
+      Math.max(text.lastIndexOf("\n", lineEnd - 1), text.lastIndexOf("\r", lineEnd - 1)) + 1,
+    );
+    if (/^[ \t]*$/u.test(text.slice(lineStart, lineEnd))) {
+      break;
+    }
+    blockStart = lineStart;
+  }
+  return text.slice(blockStart, cursor);
+}
+
+function isProvisionalAdjacentBlockLine(line: string) {
+  return (
+    /^[ \t]*$/u.test(line) ||
+    /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/u.test(line) ||
+    /^ {0,3}(?:[-+*]|\d{1,9}[.)]|#{1,6})$/u.test(line)
+  );
+}
+
 function adjustScanLineStart(
   tail: string,
   lineStart: number,
   regions: readonly { start: number; end: number; block: boolean }[],
 ) {
   const line = tail.slice(lineStart);
-  const adjacent = !/\r?\n[ \t]*\r?\n$/u.test(tail.slice(0, lineStart));
+  const adjacent = !/(?:\r\n|\n|\r)[ \t]*(?:\r\n|\n|\r)$/u.test(tail.slice(0, lineStart));
   const lastCode = regions.findLast((region) => region.block && region.end <= lineStart);
   const closedTopLevelFence = Boolean(lastCode && isClosedTopLevelFence(tail, lastCode));
   if (
     lastCode &&
     closedTopLevelFence &&
-    /^(?:\r?\n[ \t]*)*$/u.test(tail.slice(lastCode.end, lineStart))
+    /^(?:(?:\r\n|\n|\r)[ \t]*)*$/u.test(tail.slice(lastCode.end, lineStart))
   ) {
     return lineStart;
   }
   const fallback =
     lastCode && closedTopLevelFence ? lastCode.end + lineEndingWidth(tail, lastCode.end) : 0;
   if (/^(?: {4}| {0,3}\t)/u.test(line)) {
-    return fallback;
+    if (
+      adjacent ||
+      /^(?:[ \t]|(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$))/mu.test(
+        precedingNonBlankBlock(tail, fallback, lineStart),
+      )
+    ) {
+      return fallback;
+    }
+    return lineStart;
   }
   if (!adjacent) {
     return lineStart;
@@ -605,7 +659,7 @@ function adjustScanLineStart(
   const prevCode =
     lastCode &&
     lineStart - lastCode.end <= 2 &&
-    /^(?:\r?\n)?$/u.test(tail.slice(lastCode.end, lineStart))
+    /^(?:\r\n|\n|\r)?$/u.test(tail.slice(lastCode.end, lineStart))
       ? lastCode
       : undefined;
   if (prevCode) {
@@ -615,7 +669,11 @@ function adjustScanLineStart(
         tail.lastIndexOf("\r", prevCode.start - 1),
       ) + 1;
     if (/^(?: {4}| {0,3}\t)/u.test(tail.slice(prevLineStart, prevCode.start + 4))) {
-      return /^ {0,3}(?:\d|[ \t]*$)/u.test(line) ? fallback : lineStart;
+      return /^ {0,3}(?:(?!1[.)](?:[ \t\r\n]|$))\d{1,9}(?:[.)](?:[ \t\r\n]|$)|$)|[ \t]*$)/u.test(
+        line,
+      )
+        ? fallback
+        : lineStart;
     }
     const source = tail.slice(prevLineStart, prevCode.end);
     const stripped = source.includes(">")
@@ -623,9 +681,7 @@ function adjustScanLineStart(
       : tail.slice(prevCode.start, prevCode.end);
     return scanFenceSpans(stripped).state.open ? fallback : lineStart;
   }
-  return !line.includes("\n") && /^(?: {0,3}(?:[-+*_=~`#>|]|\d{1,9}(?:[.)]|$))|[ \t]*$)/u.test(line)
-    ? fallback
-    : lineStart;
+  return !/[\r\n]/u.test(line) && isProvisionalAdjacentBlockLine(line) ? fallback : lineStart;
 }
 
 function skipHorizontalWhitespace(text: string, start: number) {
