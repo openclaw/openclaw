@@ -8,6 +8,7 @@ import {
   hasSharedRateLimitEvidence,
   resolveRetryAfterMs,
 } from "../agents/failover/retry-evidence.js";
+import { resolveProviderManagesOwnAvailability } from "../plugins/provider-availability-policy.js";
 import { AsyncContext } from "../shared/async-context.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -468,11 +469,26 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
         retryDeadline.pendingUntil = undefined;
       }
     },
-    observe: key && !inherited ? observeProviderRateLimit.bind(undefined, scope, key) : undefined,
+    observe:
+      key && !inherited
+        ? observeProviderRateLimit.bind(
+            undefined,
+            model.provider,
+            scope,
+            key,
+            Boolean(organization),
+          )
+        : undefined,
   };
 }
 
-function observeProviderRateLimit(scope: string, key: string, message: AssistantMessage): void {
+function observeProviderRateLimit(
+  provider: string,
+  scope: string,
+  key: string,
+  requestOrganization: boolean,
+  message: AssistantMessage,
+): void {
   if (message.stopReason !== "error" || message.retryAfterMs === null) {
     return;
   }
@@ -482,6 +498,9 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
   }
   const sharedScope = hasSharedRateLimitEvidence(message.errorMessage);
   const existing = gates.get(key);
+  const knownShared =
+    existing?.probe === "shared" ||
+    [...(existing?.keys ?? [])].some((gateKey) => gateKey.startsWith(`${scope}:org:`));
   if (existing && sharedScope) {
     existing.probe = "shared";
   } else if (existing?.probe === "checking") {
@@ -496,6 +515,15 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
   }
   const org = message.errorMessage?.match(/\bin organization\s+(\S+)\s+on tokens per min/i)?.[1];
   const orgKey = org ? `${scope}:org:${sha256Hex(org)}` : undefined;
+  const floor =
+    sharedTpm ||
+    sharedScope ||
+    orgKey ||
+    requestOrganization ||
+    knownShared ||
+    !resolveProviderManagesOwnAvailability(provider)
+      ? delay
+      : 60_000;
   const gate: Gate = existing ?? {
     keys: new Set([key]),
     retryAt: 0,
@@ -515,7 +543,7 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
   if (sharedScope || orgKey) {
     gate.probe = "shared";
   }
-  gate.retryAt = Math.max(gate.retryAt, monotonicNow() + Math.max(0, delay));
+  gate.retryAt = Math.max(gate.retryAt, monotonicNow() + Math.max(0, floor));
   gate.expiresAt = gate.retryAt + 60_000;
   for (const waiter of gate.queue.slice()) {
     notify(waiter);

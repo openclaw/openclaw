@@ -226,7 +226,7 @@ Before a fallback, OpenClaw retries the same model:
 | Other temporary failure                            | 8, within 90 seconds by default             | 30 seconds          |
 | Temporary auth failure                             | One refresh, then the next account or model |                     |
 
-**Waiting for a limit.** The status reads **Waiting for rate limit**. When the provider's wait is longer than `retry.provider.maxRetryDelayMs`, the turn fails at once and shows the model and reset time. Choose another model, or set `agents.defaults.model.fallbacks`.
+**Waiting for a limit.** The status reads **Waiting for rate limit**. A wait over `retry.provider.maxRetryDelayMs` fails the turn at once with the model and reset time. Choose another model, or set `agents.defaults.model.fallbacks`. Self-managed providers like ClawRouter are held at most a minute unless the limit is organization- or provider-wide.
 
 **Retry settings.** `retry.provider.maxRetries` in `settings.json` applies to embedded and local Codex, Copilot, and Muse runs. `0` disables retries. Rate limits allow at most 16 attempts. Only the embedded runtime uses `retry.provider.maxRetryWindowMs`, `retry.provider.maxRetryDelayMs`, and `retry.provider.timeoutMs`. See [Retry policy](/concepts/retry#configuration).
 
