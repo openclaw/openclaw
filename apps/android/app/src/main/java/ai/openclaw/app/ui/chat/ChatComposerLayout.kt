@@ -13,7 +13,6 @@ import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.ui.design.ClawActionButton
-import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawSnackbarAbove
 import ai.openclaw.app.ui.design.ClawTheme
@@ -36,7 +35,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
@@ -50,7 +48,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -60,7 +57,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -90,17 +86,17 @@ import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.paneTitle
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -112,7 +108,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import java.util.Locale
@@ -169,10 +164,17 @@ internal fun minimumChatInputHeight(): Dp {
   }
 }
 
+@Composable
+private fun stackedLineHeight(): Dp {
+  val lineHeight = minimumChatLineHeight(chatDraftStyle())
+  return with(LocalDensity.current) { lineHeight.toDp() } + ClawTheme.spacing.touchTarget + 6.dp
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ChatComposer(
   owner: ChatComposerOwner,
+  onInputPositioned: (LayoutCoordinates) -> Unit,
   agentName: String?,
   ownerReady: Boolean,
   compactHeight: Boolean,
@@ -197,6 +199,7 @@ internal fun ChatComposer(
   gatewayName: String,
   offlineStatus: String,
   activeRunCount: Int,
+  stopping: Boolean,
   shareStaging: Boolean,
   sendInFlight: Boolean,
   shareImportNotice: NativeText?,
@@ -210,7 +213,8 @@ internal fun ChatComposer(
   onOpenAttachments: () -> Unit,
   onRemoveAttachment: (String) -> Unit,
   onRetryAttachment: (String) -> Unit,
-  shareReview: @Composable () -> Unit,
+  shareNotices: @Composable (Modifier) -> Unit,
+  shareDestination: (@Composable (onOpenDetails: (() -> Unit)?) -> Unit)?,
   voiceNoteState: VoiceNoteRecorderState,
   voiceNoteElapsedMs: Long,
   voiceNoteLevel: Float,
@@ -233,6 +237,7 @@ internal fun ChatComposer(
   onRetryConnection: () -> Unit,
   onAbort: () -> Unit,
   onSend: () -> Unit,
+  onOpenSendOptions: (() -> Unit)?,
 ) {
   val value = readValue()
   val lastPrimaryActionTap = remember(owner) { mutableLongStateOf(-PRIMARY_ACTION_REPEAT_TAP_WINDOW_MS) }
@@ -243,19 +248,22 @@ internal fun ChatComposer(
     }
   val dictationActive = dictationState.isActive
   val hasContent = value.trim().isNotEmpty() || attachments.isNotEmpty()
+  val openSendOptions = onOpenSendOptions?.takeIf { chatMessageCanSteer(value) }
   // Offline sends queue durably too (text, images, and voice notes), so the gate is identical
   // to the connected one; admission errors keep the draft when the durable queue refuses it.
+  // Writing can start before the destination is known; sending cannot.
   val sendEnabled =
-    chatComposerSendEnabled(
-      voiceNoteState = voiceNoteState,
-      talkActive = talkActive,
-      hasContent = hasContent,
-      shareStaging = shareStaging || attachments.any { it.preparation != AttachmentPreparation.Ready },
-      sendInFlight = sendInFlight,
-      dictationActive = dictationActive,
-      modelUnavailable = modelUnavailableMessage != null,
-      workspaceBlocked = workspaceBlocksSend,
-    )
+    owner.routingVerified &&
+      chatComposerSendEnabled(
+        voiceNoteState = voiceNoteState,
+        talkActive = talkActive,
+        hasContent = hasContent,
+        shareStaging = shareStaging || attachments.any { it.preparation != AttachmentPreparation.Ready },
+        sendInFlight = sendInFlight,
+        dictationActive = dictationActive,
+        modelUnavailable = modelUnavailableMessage != null,
+        workspaceBlocked = workspaceBlocksSend,
+      )
 
   val auxiliaryContent: @Composable (Dp, Dp) -> Unit = { paneWidth, availableHeight ->
     composerNotices()
@@ -266,6 +274,8 @@ internal fun ChatComposer(
         }
       }
     }
+    shareNotices(if (detailsExpanded) Modifier.padding(horizontal = 10.dp) else Modifier)
+    if (detailsExpanded) shareDestination?.invoke(null)
     // Short panes keep their height for the text being written; files stay reachable in Details.
     if ((compactHeight || detailsExpanded) && attachments.isNotEmpty()) ChatDraftAttachments(attachments, onRemove = onRemoveAttachment, onRetry = onRetryAttachment)
     ChatComposerSuggestions(
@@ -297,7 +307,7 @@ internal fun ChatComposer(
     activityPills()
   }
 
-  val inputContent: @Composable RowScope.(Dp) -> Unit = { paneWidth ->
+  val inputContent: @Composable RowScope.(Dp, Boolean) -> Unit = { paneWidth, singleRow ->
     val inputEnabled = ownerReady && !detailsExpanded
     val onOpenDetails: (() -> Unit)? = if (compactHeight) ({ onDetailsExpandedChange(true) }) else null
     val hardwareEnterHandler = remember { PhysicalChatSendKeyHandler() }
@@ -333,12 +343,14 @@ internal fun ChatComposer(
     val expanded =
       editorFocused || value.isNotEmpty() || attachments.isNotEmpty() || dictationActive || shareStaging || sendInFlight ||
         (compactHeight && offlineNotice != ChatOfflineNoticeKind.None)
+    val showSecondaryControls = expanded && (!singleRow || paneWidth >= 600.dp)
     ComposerSurface(
       radius = if (expanded) ClawTheme.radii.editor else ClawTheme.radii.sheet,
-      modifier = Modifier.weight(1f).testTag("chat-composer-surface"),
+      modifier = Modifier.weight(1f).onGloballyPositioned(onInputPositioned).testTag("chat-composer-surface"),
     ) {
       ChatComposerFrame(
-        expanded = expanded,
+        stacked = expanded && (!singleRow || dictationActive),
+        showMiddle = showSecondaryControls || (expanded && offlineNotice != ChatOfflineNoticeKind.None),
         attachments = { if (attachments.isNotEmpty() && !dictationActive && !compactHeight && !detailsExpanded) ChatDraftAttachments(attachments, onRemove = onRemoveAttachment, onRetry = onRetryAttachment) },
         editor = {
           ChatTextFieldValueAdapter(
@@ -499,7 +511,7 @@ internal fun ChatComposer(
             )
             if (attachments.size > 1) ChatAttachmentTotal(attachments.size)
           }
-          if (expanded) {
+          if (showSecondaryControls) {
             ClawPlainIconButton(
               ImageVector.vectorResource(R.drawable.ic_symbol_verified_user),
               nativeString("Chat permissions: \$mode", permissionLabel),
@@ -562,14 +574,18 @@ internal fun ChatComposer(
                   lastPrimaryActionTap.longValue = SystemClock.uptimeMillis()
                   onSend()
                 },
+                onLongClickLabel = openSendOptions?.let { nativeString("Send options") },
+                onLongClick = openSendOptions,
               )
             }
 
             ChatComposerPrimaryAction.Stop -> {
               ClawActionButton(
                 icon = ImageVector.vectorResource(R.drawable.ic_symbol_stop),
-                contentDescription = nativeString("Stop response"),
+                contentDescription = nativeString(if (stopping) "Stopping…" else "Stop response"),
                 neutral = true,
+                enabled = !stopping,
+                loading = stopping,
                 onClick = {
                   if (replacementActionReady()) {
                     lastPrimaryActionTap.longValue = SystemClock.uptimeMillis()
@@ -616,26 +632,29 @@ internal fun ChatComposer(
           }
         }
       }
-      if (!compactHeight && !detailsExpanded) shareReview()
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = gutter).heightIn(max = inputHeightLimit),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        if (voiceNoteState is VoiceNoteRecorderState.Recording || voiceNoteState is VoiceNoteRecorderState.Preparing) {
-          ComposerSurface(ClawTheme.radii.editor, Modifier.weight(1f)) {
-            Box(Modifier.padding(start = 4.dp, top = 2.dp, end = 4.dp, bottom = 4.dp)) {
-              ChatVoiceNoteRow(
-                elapsedMs = voiceNoteElapsedMs,
-                level = voiceNoteLevel,
-                preparing = voiceNoteState is VoiceNoteRecorderState.Preparing,
-                onCancel = onCancelVoiceNote,
-                onSend = onSendVoiceNote,
-              )
+      if (!detailsExpanded) shareDestination?.invoke(if (compactHeight) ({ onDetailsExpandedChange(true) }) else null)
+      BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = gutter).heightIn(max = inputHeightLimit)) {
+        val singleRow = compactHeight && shareDestination != null && maxHeight < stackedLineHeight()
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          if (voiceNoteState is VoiceNoteRecorderState.Recording || voiceNoteState is VoiceNoteRecorderState.Preparing) {
+            ComposerSurface(ClawTheme.radii.editor, Modifier.weight(1f)) {
+              Box(Modifier.padding(start = 4.dp, top = 2.dp, end = 4.dp, bottom = 4.dp)) {
+                ChatVoiceNoteRow(
+                  elapsedMs = voiceNoteElapsedMs,
+                  level = voiceNoteLevel,
+                  preparing = voiceNoteState is VoiceNoteRecorderState.Preparing,
+                  onCancel = onCancelVoiceNote,
+                  onSend = onSendVoiceNote,
+                )
+              }
             }
+          } else {
+            key(owner.gatewayStableId, owner.agentId, owner.sessionKey) { inputContent(paneWidth, singleRow) }
           }
-        } else {
-          key(owner.gatewayStableId, owner.agentId, owner.sessionKey) { inputContent(paneWidth) }
         }
       }
     }
@@ -691,7 +710,8 @@ private fun ComposerSurface(
 /** One set of children for both shapes: moving the editor instead of remounting it keeps its text composition and cursor. */
 @Composable
 private fun ChatComposerFrame(
-  expanded: Boolean,
+  stacked: Boolean,
+  showMiddle: Boolean,
   attachments: @Composable () -> Unit,
   editor: @Composable () -> Unit,
   capture: (@Composable () -> Unit)?,
@@ -709,7 +729,7 @@ private fun ChatComposerFrame(
       Box(contentAlignment = Alignment.CenterEnd) {
         if (capture != null) {
           capture()
-        } else if (expanded) {
+        } else if (showMiddle) {
           middle()
         }
       }
@@ -725,7 +745,7 @@ private fun ChatComposerFrame(
     val endPart = endItem.measure(loose)
     val controls = if (capture == null) maxOf(startPart.height, endPart.height) else 52.dp.roundToPx()
     val between = (width - edge * 2 - startPart.width - endPart.width).coerceAtLeast(0)
-    if (expanded) {
+    if (stacked) {
       val top = 2.dp.roundToPx()
       val side = edge + 14.dp.roundToPx()
       val attachmentsPart = attachmentsItem.measure(Constraints.fixedWidth(width - edge * 2))
@@ -745,13 +765,22 @@ private fun ChatComposerFrame(
         endPart.placeRelative(width - edge - endPart.width, row + (controls - endPart.height) / 2)
       }
     } else {
-      val room = if (constraints.hasBoundedHeight) (constraints.maxHeight - edge * 2).coerceAtLeast(0) else Constraints.Infinity
-      val editorPart = editorItem.measure(Constraints.fixedWidth(between).copy(maxHeight = room))
-      val row = maxOf(controls, editorPart.height)
-      layout(width, row + edge * 2) {
-        editorPart.placeRelative(edge + startPart.width, edge + (row - editorPart.height) / 2)
-        startPart.placeRelative(edge, edge + (row - startPart.height) / 2)
-        endPart.placeRelative(width - edge - endPart.width, edge + (row - endPart.height) / 2)
+      val middlePart = middleItem.measure(Constraints(maxWidth = between / 3, maxHeight = controls))
+      val editorWidth = between - middlePart.width
+      val activityPart = activityItem.measure(Constraints(maxWidth = editorWidth))
+      val verticalEdge = ((constraints.maxHeight - controls) / 2).coerceIn(0, edge)
+      val room =
+        if (constraints.hasBoundedHeight) (constraints.maxHeight - verticalEdge * 2 - activityPart.height).coerceAtLeast(0) else Constraints.Infinity
+      val editorPart = editorItem.measure(Constraints.fixedWidth(editorWidth).copy(maxHeight = room))
+      val content = editorPart.height + activityPart.height
+      val row = maxOf(controls, content)
+      layout(width, row + verticalEdge * 2) {
+        val top = verticalEdge + (row - content) / 2
+        editorPart.placeRelative(edge + startPart.width, top)
+        activityPart.placeRelative(edge + startPart.width, top + editorPart.height)
+        middlePart.placeRelative(edge + startPart.width + editorWidth, verticalEdge + (row - middlePart.height) / 2)
+        startPart.placeRelative(edge, verticalEdge + (row - startPart.height) / 2)
+        endPart.placeRelative(width - edge - endPart.width, verticalEdge + (row - endPart.height) / 2)
       }
     }
   }

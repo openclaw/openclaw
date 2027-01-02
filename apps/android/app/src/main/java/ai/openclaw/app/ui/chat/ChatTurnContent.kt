@@ -110,6 +110,7 @@ internal fun ChatBubble(
   /** Set when someone else wrote this request. */
   peer: ChatPeer? = null,
   interrupted: Boolean = false,
+  delivery: ChatMessageDelivery? = null,
   reactions: List<ChatReactionSummary> = emptyList(),
   reactionViewerId: String? = null,
   onReact: ((String, String, Boolean) -> Unit)? = null,
@@ -206,6 +207,7 @@ internal fun ChatBubble(
       )
     },
     footer = {
+      delivery?.let { it.label() }
       if (onReadFull != null && (folded || truncated)) {
         ChatMoreButton(nativeString("Show full message"), Modifier, PaddingValues(vertical = 14.dp), onReadFull)
       }
@@ -237,6 +239,7 @@ internal fun ChatBubble(
     groups.forEach { parts ->
       if (parts.first().isDetachedChatAttachment()) {
         ChatMessageAttachmentGroup(
+          modifier = if (delivery?.mediaPending == true) Modifier.alpha(CHAT_PENDING_MEDIA_ALPHA) else Modifier,
           parts = parts,
           user = isUser && peer == null,
           resolverReady = inlineWidgetResolverReady,

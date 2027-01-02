@@ -4,6 +4,7 @@ import ai.openclaw.app.GatewayExecApprovalRecord
 import ai.openclaw.app.chat.ChatCommandReviewStatus
 import ai.openclaw.app.chat.ChatConnectorSignInRequest
 import ai.openclaw.app.chat.ChatDeliveryMirror
+import ai.openclaw.app.chat.ChatDisplayOptions
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatMessageOrigin
@@ -249,6 +250,7 @@ internal fun PreparedChatHistory.buildTimeline(
   approvals: List<GatewayExecApprovalRecord> = emptyList(),
   activeRunId: String? = null,
   subagentRunning: Boolean = false,
+  display: ChatDisplayOptions = ChatDisplayOptions(),
 ): ChatTimeline {
   val stream = streamingAssistantText?.trim()?.takeIf { it.isNotEmpty() }
   val latestTurnLive = pendingRunCount > 0 || pendingToolCalls.any { !it.isComplete } || stream != null
@@ -296,6 +298,7 @@ internal fun PreparedChatHistory.buildTimeline(
   val permissionNotice = nodePermission?.takeIf { outboxItems.isEmpty() }?.let(ChatTimelineItem::NodePermission)
   val activity =
     projectToolActivity(sourceItems, pendingToolCalls)
+      .withDisplayOptions(display)
       .withLiveActivity()
       .withAutomaticReviews()
       .withIncomingGroups()

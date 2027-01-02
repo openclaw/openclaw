@@ -236,6 +236,8 @@ data class ChatToolActivity(
   @kotlinx.serialization.Transient val connectorSignIn: ChatConnectorSignInRequest? = null,
   @kotlinx.serialization.Transient val nodePermission: ChatNodePermission? = null,
   val reviews: List<ChatCommandReview> = emptyList(),
+  /** Confirmed by the Gateway when this call saved an automation. */
+  val createdAutomationId: String? = null,
 )
 
 @Serializable
@@ -450,6 +452,8 @@ internal data class ChatActiveRunPresentation(
   val clockKey: String? = null,
   val outputTokens: Long? = null,
   val thinking: Boolean = false,
+  /** Stop was requested for this run and the reply has not ended yet. */
+  val stopping: Boolean = false,
 )
 
 internal data class ChatMessageHit(
@@ -501,6 +505,10 @@ data class ChatSessionEntry(
   val worktreeState: String? = null,
   val sharingRole: String? = null,
   val visibility: String? = null,
+  /** What an invited person may do here. Absent for the owner and for chats nobody was invited to. */
+  val invitedAccess: String? = null,
+  /** The person who decides here: an assigned owner, or whoever created the chat. */
+  val ownerName: String? = null,
   val hasSharingRoleMetadata: Boolean = sharingRole != null,
   val hasVisibilityMetadata: Boolean = visibility != null,
   val unread: Boolean? = null,
@@ -543,6 +551,8 @@ data class ChatSessionEntry(
   val contextTokens: Long? = null,
   val estimatedCostUsd: Double? = null,
   val hasContextUsageMetadata: Boolean = totalTokens != null || totalTokensFresh != null || contextTokens != null,
+  /** How the Gateway treats a message sent while a reply is running, unless the message says otherwise. */
+  val effectiveQueueMode: String? = null,
   val hasActiveRun: Boolean? = null,
   val activeRunIds: List<String>? = null,
   val hasActiveRunMetadata: Boolean = hasActiveRun != null || activeRunIds != null,
@@ -552,6 +562,8 @@ data class ChatSessionEntry(
   val sidebarRoot: Boolean? = null,
   val worktreeId: String? = null,
   val hasWorktreeMetadata: Boolean = worktreeId != null,
+  val device: ChatSessionDevice? = null,
+  val hasDeviceMetadata: Boolean = device != null,
   val spawnDepth: Int? = null,
   val forkedFromParent: Boolean? = null,
   val spawnedBy: String? = null,
@@ -695,7 +707,9 @@ data class ChatHistory(
   internal val loadedOlder: Boolean = false,
   internal val gap: ChatHistoryGap? = null,
   internal val pendingInputIds: Set<String> = emptySet(),
-  internal val consumedInputIds: Set<String> = emptySet(),
+  internal val pendingReceiptIds: Set<String> = emptySet(),
+  internal val cancelledReceiptIds: Set<String> = emptySet(),
+  internal val consumedInputEntries: Map<String, String> = emptyMap(),
   internal val knownInputIds: Set<String> = emptySet(),
 ) {
   internal fun oldestPagingRow(): ChatMessage? {

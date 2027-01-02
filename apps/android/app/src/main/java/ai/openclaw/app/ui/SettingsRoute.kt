@@ -27,6 +27,7 @@ internal enum class SettingsRoute(
   Home(nativeText("Settings"), ClawIcons.Settings, null),
   Profile(nativeText("Profile"), ClawIcons.Profile, SettingsCategory.Phone),
   Chat(nativeText("Chat"), ClawIcons.Chat, SettingsCategory.Phone),
+  FollowUps(nativeText("Follow-ups"), ClawIcons.Chat, SettingsCategory.Phone),
   Verbosity(nativeText("Verbosity"), ClawIcons.Chat, SettingsCategory.Phone),
   EndPullShortcut(nativeText("Swipe up shortcut"), ClawIcons.Chat, SettingsCategory.Phone),
   Voice(nativeText("Voice & Talk"), ClawIcons.Mic, SettingsCategory.Phone),

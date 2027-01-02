@@ -30,6 +30,7 @@ internal fun ChatSettingsScreen(
   val display by viewModel.chatDisplayOptions.collectAsState()
   val wrapCode by viewModel.chatWrapCodeLines.collectAsState()
   val taskProgress by viewModel.chatTaskProgress.enabled.collectAsState()
+  val followUpMode by viewModel.chatFollowUpMode.collectAsState()
   val connected by viewModel.isConnected.collectAsState()
   val endPull by viewModel.chatEndPullEnabled.collectAsState()
   val destination by viewModel.chatEndPullDestination.collectAsState()
@@ -43,8 +44,9 @@ internal fun ChatSettingsScreen(
       SettingsSwitchRow(nativeString("Wrap code lines"), wrapCode, viewModel::setChatWrapCodeLines)
       SettingsSwitchRow(nativeString("Task progress"), taskProgress, viewModel::setChatTaskProgressVisible)
     }
-    if (connected || gateways.isNotEmpty()) {
-      SettingsGroup(nativeString("Messages")) { VerbosityRow(viewModel, connected, onOpenRoute) }
+    SettingsGroup(nativeString("Messages")) {
+      SettingsRow(SettingsRoute.FollowUps.title.resolveNativeTextResource(), value = chatFollowUpModeLabel(followUpMode), onClick = { onOpenRoute(SettingsRoute.FollowUps) })
+      if (connected || gateways.isNotEmpty()) VerbosityRow(viewModel, connected, onOpenRoute)
     }
     SettingsGroup {
       SettingsSwitchRow(
@@ -71,7 +73,7 @@ internal fun EndPullShortcutSettingsScreen(
   val selected by viewModel.chatEndPullDestination.collectAsState()
   SettingsPage(title = SettingsRoute.EndPullShortcut.title.resolveNativeTextResource(), onBack = onBack) {
     SettingsGroup(nativeString("Open after the last message"), exclusive = true) {
-      (ChatEndPullDestination.entries - ChatEndPullDestination.ChatInfo).forEach { destination ->
+      ChatEndPullDestination.entries.forEach { destination ->
         SettingsRadioRow(
           title = endPullLabel(destination),
           icon =
@@ -105,7 +107,7 @@ internal fun chatEndPullTarget(
   val hasMessages by remember(viewModel) { viewModel.chatMessages.map { it.isNotEmpty() }.distinctUntilChanged() }.collectAsState(initial = false)
   val connected by viewModel.isConnected.collectAsState()
   val homeKey = viewModel.homeSessionKey()
-  val destination = choice.availableFrom(isMainChat = homeKey == null || sessionKey == homeKey, hasMessages = hasMessages && connected, hasInfo = false)
+  val destination = choice.availableFrom(isMainChat = homeKey == null || sessionKey == homeKey, hasMessages = hasMessages && connected, hasInfo = hasMessages)
   val openSessions by rememberUpdatedState(onOpenSessions)
   val openChatInfo by rememberUpdatedState(onOpenChatInfo)
   return remember(viewModel, destination, homeKey) {

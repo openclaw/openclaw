@@ -113,14 +113,17 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   const pending = (path: string) => () => state.queues.get(path)?.pending.length ?? 0;
   const blockerSql = "select pid from pg_stat_activity where $1=any(pg_blocking_pids(pid))";
   let gate: Client | undefined;
+  async function lockWindow(locker: Client, target: Chat) {
+    const sql = `select session_id from ${target.schema}.session_windows where session_id=$1 for update`;
+    expect((await locker.query(sql, [target.scope.sessionId])).rowCount).toBe(1);
+  }
   async function hold(...targets: Chat[]) {
     await Promise.all(targets.map((target) => send(target, "seed")));
     gate = new Client({ connectionString: connection });
     await gate.connect();
     await gate.query("BEGIN");
     for (const target of targets) {
-      const sql = `select session_id from ${target.schema}.session_windows where session_id=$1 for update`;
-      expect((await gate.query(sql, [target.scope.sessionId])).rowCount).toBe(1);
+      await lockWindow(gate, target);
     }
     const { rows } = await gate.query<{ pid: number }>("select pg_backend_pid() as pid");
     return () => blockedBy(rows[0]!.pid);
@@ -334,44 +337,54 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       other.release();
       await other.done;
       using held = busy ? await reserve(b, writer) : undefined;
-      const { sessionKey, agentId } = a.scope;
-      const selection = { kind: "entry" as const, sessionKey, exact: true };
-      const label = randomUUID();
-      let committed: number | undefined;
-      const result = await inTime(
-        patchSessionEntryInWorker({
-          database: dbFor(a),
-          agentId,
-          selection,
-          chatKeys: [sessionKey],
-          assertCurrent: checkCurrent,
-          reduction: {
-            selection,
-            sessionKey,
-            operationLabel: "session-entry.patch",
-            validateCanonicalKeys: true,
-            operation: { kind: "fields", patch: { label } },
-          },
-          prepare: async () => undefined,
-          onCommitted: () => {
-            committed = state.writer.getStore()?.index;
-          },
-        }),
-      );
-      expect(result).toMatchObject({ entry: { label } });
-      expect(committed).toBe(held ? other.index : writer);
+      expect(await patchAndReadAdmittedWriter(a)).toBe(held ? other.index : writer);
     },
   );
-  it("keeps sequential chats on the most recently released writer", async () => {
-    const indices: number[] = [];
-    for (let i = 0; i < 6; i++) {
-      const held = await reserve();
-      indices.push(held.index);
-      held.release();
-      await held.done;
-    }
-    expect(new Set(indices).size).toBe(1);
-  });
+  async function patchAndReadAdmittedWriter(a: Chat, label = randomUUID()) {
+    const { sessionKey, agentId } = a.scope;
+    const selection = { kind: "entry" as const, sessionKey, exact: true };
+    let admittedWriter: number | undefined;
+    const result = await inTime(
+      patchSessionEntryInWorker({
+        database: dbFor(a),
+        agentId,
+        selection,
+        chatKeys: [sessionKey],
+        assertCurrent: checkCurrent,
+        reduction: {
+          selection,
+          sessionKey,
+          operationLabel: "session-entry.patch",
+          validateCanonicalKeys: true,
+          operation: { kind: "fields", patch: { label } },
+        },
+        prepare: async () => undefined,
+        onCommitted: () => {
+          admittedWriter = state.writer.getStore()?.index;
+        },
+      }),
+    );
+    expect(result).toMatchObject({ entry: { label } });
+    return admittedWriter;
+  }
+  it.each([false, true])(
+    "reserves a writer and saves the label after the queue drains (dedicated: %s)",
+    async (dedicated) => {
+      using _ = vi.spyOn(sqlite, "captureSqliteWorkerClosePolicy").mockReturnValue(!dedicated);
+      const [a, b] = pair();
+      using last = await reserve(a, 2);
+      expect(last.index).toBe(2);
+      const drained = state.queues.get(b.scope.storePath)?.drainPromise;
+      assert(drained);
+      last.release();
+      await Promise.all([last.done, drained]);
+      expect(state.queues.has(b.scope.storePath)).toBe(false);
+      const label = randomUUID();
+      expect(await patchAndReadAdmittedWriter(b, label)).toBe(dedicated ? 0 : 2);
+      const sql = `select label from ${b.schema}.session_nodes where current_session_id=$1`;
+      expect((await client.query(sql, [b.scope.sessionId])).rows).toEqual([{ label }]);
+    },
+  );
   it("hands off twice after releasing the original borrower", async () => {
     const { entry: previous, databaseClaim: first } = await admit(chat().scope);
     const current = { sessionId: randomUUID() };
@@ -631,42 +644,83 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       });
     },
   );
-  it("replies to Stop and saves C as killed while A and B are blocked", async () => {
-    const runId = randomUUID();
-    const [a, b, c] = [...pair(), chat({ runId })] as const;
-    const blocked = await block(a, b);
-    void send(b, "blocked B");
-    const { sessionId, sessionKey, agentId } = c.scope;
-    const active = rpc.createActiveRun(sessionKey, { agentId, sessionId, runId });
-    const context = rpc.createChatAbortContext({ getRuntimeConfig, sources: [[runId, active]] });
-    const { chatRunState } = context;
-    const params = createSubscriptionTestFixture().createParams();
-    const { toolEventRecipients } = chatRunState;
-    const subs = startGatewayEventSubscriptions({ ...params, chatRunState, toolEventRecipients });
-    try {
-      await poll(blocked).toBe(2);
-      const blockedAtStop = await blocked();
-      const row = { status: "killed", run: runId };
-      const request = { sessionKey, runId };
-      const admin = { connect: { scopes: ["operator.admin"] } };
-      const stop = rpc.invokeChatAbortHandler({ handler, context, request, client: admin });
-      let replied = false;
-      const reply = stop.then(({ mock }) => {
-        replied = mock.calls.some(([ok, r]) => ok && isRecord(r) && Boolean(r.aborted));
-      });
-      void track(reply);
-      await poll(async () => {
-        const sql = `select status,entry_json::jsonb->>'lastRunId' as run from ${c.schema}.session_nodes where current_session_id=$1`;
-        const saved = await client.query(sql, [sessionId]);
-        return { blockedAtStop, replied, row: saved.rows[0], blocked: await blocked() };
-      }).toEqual({ blockedAtStop: 2, replied: true, row, blocked: 2 });
-    } finally {
-      await gate?.query("ROLLBACK");
-      await subs.agentUnsub();
-      subs.transcriptUnsub();
-      subs.lifecycleUnsub();
-    }
-  });
+  it.each([2, 3])(
+    "replies to Stop and saves the run as killed with %i writers blocked",
+    async (count) => {
+      const runId = randomUUID();
+      const [a, b] = pair();
+      const d = chat({ runId });
+      const { sessionId, sessionKey, agentId } = d.scope;
+      const activity = Date.now();
+      const message = { role: "assistant", content: "visible reply", timestamp: activity };
+      await appendSessionTurnInWorker(
+        { ...d.scope, path: d.scope.storePath },
+        {
+          expectedSessionId: sessionId,
+          sessionFile: sessionKey,
+          messages: [{ message }],
+          touchSessionEntry: false,
+        },
+        {},
+        async () => expect.fail("Unexpected native append"),
+      );
+      const sql = `select status, entry_json::jsonb->>'lastRunId' as run, last_activity_at::float8 as activity from ${d.schema}.session_nodes where current_session_id=$1`;
+      const saved = async () =>
+        (await client.query<{ activity: number | null }>(sql, [sessionId])).rows[0]!;
+      expect((await saved()).activity ?? 0).toBeLessThan(activity);
+      const queued = count === 3 ? pair() : [];
+      const c = count === 3 ? chat() : undefined;
+      if (c) {
+        await send(c, "seed");
+      }
+      const blocked = await block(a, b, ...queued);
+      void send(b, "blocked B");
+      if (c) {
+        await gate!.query("SAVEPOINT release_c");
+        await lockWindow(gate!, c);
+        void send(c, "blocked C");
+      }
+      const active = rpc.createActiveRun(sessionKey, { agentId, sessionId, runId });
+      const context = rpc.createChatAbortContext({ getRuntimeConfig, sources: [[runId, active]] });
+      const { chatRunState } = context;
+      const params = createSubscriptionTestFixture().createParams();
+      const { toolEventRecipients } = chatRunState;
+      const subs = startGatewayEventSubscriptions({ ...params, chatRunState, toolEventRecipients });
+      try {
+        await poll(blocked).toBe(count);
+        for (const target of queued) {
+          void send(target, "ordinary");
+        }
+        const waiting = () =>
+          (state.queues.get(d.scope.storePath)?.postgresWriters ?? state).waiting.length;
+        if (c) {
+          await poll(waiting).toBe(queued.length);
+        }
+        const blockedAtStop = await blocked();
+        const row = { status: "killed", run: runId, activity };
+        const request = { sessionKey, runId };
+        const admin = { connect: { scopes: ["operator.admin"] } };
+        const stop = rpc.invokeChatAbortHandler({ handler, context, request, client: admin });
+        let replied = false;
+        const reply = stop.then(({ mock }) => {
+          replied = mock.calls.some(([ok, r]) => ok && isRecord(r) && Boolean(r.aborted));
+        });
+        void track(reply);
+        if (c) {
+          await poll(waiting).toBe(queued.length + 1);
+          await gate!.query("ROLLBACK TO SAVEPOINT release_c");
+        }
+        await poll(async () => {
+          return { blockedAtStop, replied, row: await saved(), blocked: await blocked() };
+        }).toEqual({ blockedAtStop: count, replied: true, row, blocked: count });
+      } finally {
+        await gate?.query("ROLLBACK");
+        await subs.agentUnsub();
+        subs.transcriptUnsub();
+        subs.lifecycleUnsub();
+      }
+    },
+  );
   function boundary({ scope }: Chat, parentId: string, initializeEntry = false) {
     const base = { id: randomUUID(), parentId, timestamp: new Date().toISOString() };
     const summary = { summary: "summary", firstKeptEntryId: parentId, tokensBefore: 1 };

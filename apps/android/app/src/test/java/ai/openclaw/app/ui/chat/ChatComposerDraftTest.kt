@@ -2,10 +2,8 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.ChatDraft
 import ai.openclaw.app.ChatDraftPlacement
-import ai.openclaw.app.ChatShareDraft
-import ai.openclaw.app.SharedAttachment
-import ai.openclaw.app.SharedAttachmentKind
-import ai.openclaw.app.UnsupportedSharedAttachmentException
+import ai.openclaw.app.SkippedAttachment
+import ai.openclaw.app.SkippedAttachmentReason
 import ai.openclaw.app.chat.CHAT_COMPOSER_MAX_IMAGE_DECODED_BYTES
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatHumanMention
@@ -16,15 +14,11 @@ import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.chat.resolveChatComposerRoutingOwner
 import ai.openclaw.app.claimChatDraftForOwner
-import android.net.Uri
 import androidx.compose.runtime.saveable.SaverScope
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -186,6 +180,12 @@ class ChatComposerDraftTest {
 
     assertEquals("first draft", restored[first])
     assertEquals("second draft", restored[second])
+
+    // The notice belongs to words that came back untouched, not to what the person writes next.
+    assertTrue(restored.isRestored(first))
+    restored[first] = "first draft, edited"
+    assertFalse(restored.isRestored(first))
+    assertTrue(restored.isRestored(second))
   }
 
   @Test
@@ -624,10 +624,10 @@ class ChatComposerDraftTest {
   }
 
   @Test
-  fun replacementDraftReplacesExistingComposerText() {
-    val draft = ChatDraft(text = "repeat this", placement = ChatDraftPlacement.Replace)
+  fun assistantPromptFollowsExistingComposerText() {
+    val draft = ChatDraft(text = "Check the links", placement = ChatDraftPlacement.AfterExisting)
 
-    assertEquals("repeat this", mergeChatDraft(draft, "existing text"))
+    assertEquals("existing text\n\nCheck the links", mergeChatDraft(draft, "existing text"))
   }
 
   @Test
@@ -690,76 +690,6 @@ class ChatComposerDraftTest {
       mergeSharedChatText(sharedText = null, currentInput = "existing draft"),
     )
   }
-
-  @Test
-  fun unreadableSharedImageDoesNotDiscardOtherStagedContent() =
-    runBlocking {
-      val readable = Uri.parse("content://photos/readable")
-      val unreadable = Uri.parse("content://photos/unreadable")
-      val draft =
-        ChatShareDraft(
-          id = 1,
-          text = "caption",
-          attachments = listOf(sharedAttachment(readable), sharedAttachment(unreadable)),
-          droppedAttachmentCount = 0,
-        )
-
-      val staged =
-        stageChatShareDraft(draft) { attachment ->
-          if (attachment.uri == unreadable) error("provider read failed")
-          pendingAttachment(attachment.uri.toString())
-        }
-
-      assertEquals("caption", staged.text)
-      assertEquals(listOf(readable.toString()), staged.attachments.map { it.id })
-      assertEquals(1, staged.failedAttachmentCount)
-      assertEquals(0, staged.droppedAttachmentCount)
-    }
-
-  @Test
-  fun screenDisposalCancellationLeavesShareUnstaged() {
-    val draft =
-      ChatShareDraft(
-        id = 1,
-        text = null,
-        attachments = listOf(sharedAttachment(Uri.parse("content://photos/slow"))),
-        droppedAttachmentCount = 0,
-      )
-
-    assertThrows(CancellationException::class.java) {
-      runBlocking {
-        stageChatShareDraft(draft) { throw CancellationException("screen disposed") }
-      }
-    }
-  }
-
-  @Test
-  fun repeatedSharesRespectExistingComposerAttachmentLimit() =
-    runBlocking {
-      val owner = ChatComposerOwner("gateway", "main", "agent:main:device")
-      val store = ChatComposerAttachmentStore()
-      val current = (1..7).map { pendingAttachment("existing-$it") }
-      val uris = (1..3).map { Uri.parse("content://photos/shared/$it") }
-      val draft =
-        ChatShareDraft(
-          id = 1,
-          text = null,
-          attachments = uris.map(::sharedAttachment),
-          droppedAttachmentCount = 0,
-        )
-
-      val staged =
-        stageChatShareDraft(draft) { attachment ->
-          pendingAttachment(attachment.uri.toString())
-        }
-
-      assertEquals(uris.map(Uri::toString), staged.attachments.map { it.id })
-      assertEquals(0, staged.droppedAttachmentCount)
-      store.add(owner, current)
-      val omitted = store.add(owner, staged.attachments)
-      assertEquals(CHAT_COMPOSER_MAX_ATTACHMENTS, store.get(owner).size)
-      assertEquals(2, staged.droppedAttachmentCount + omitted)
-    }
 
   @Test
   fun sharedAttachmentsMergeWithAnInFlightPickerImportAtTheComposerOwner() {
@@ -839,41 +769,45 @@ class ChatComposerDraftTest {
   }
 
   @Test
-  fun shareOmissionsDistinguishUnsupportedTypesFromAnOtherwiseFullDraft() =
-    runBlocking {
-      val owner = ChatComposerOwner("gateway", "main", "main")
-      val state = ChatComposerStateStore()
-      val existing = (1..CHAT_COMPOSER_MAX_ATTACHMENTS).map { pendingAttachment("existing-$it") }
-      state.addAttachments(owner, existing)
-      state.textDrafts[owner] = "existing draft"
-      val rejected = sharedAttachment(Uri.parse("content://photos/rejected"))
-      val accepted = sharedAttachment(Uri.parse("content://photos/accepted"))
-      val draft = ChatShareDraft(id = 1, text = null, attachments = listOf(rejected), droppedAttachmentCount = 1, unsupportedAttachmentCount = 1)
-      val batches =
-        listOf(
-          listOf(rejected) to setOf(ChatComposerAttachmentNotice.UnsupportedType),
-          listOf(rejected, accepted) to setOf(ChatComposerAttachmentNotice.UnsupportedType, ChatComposerAttachmentNotice.Attachment),
-        )
-      for ((batch, expected) in batches) {
-        val staged =
-          stageChatShareDraft(draft.copy(attachments = batch)) { attachment ->
-            if (attachment == rejected) throw UnsupportedSharedAttachmentException()
-            pendingAttachment("new")
-          }
-        assertEquals(2, staged.unsupportedAttachmentCount)
-        assertEquals(2, staged.droppedAttachmentCount)
-        state.addAttachments(
-          owner,
-          staged.attachments,
-          omittedBeforeAdmission = staged.droppedAttachmentCount + staged.failedAttachmentCount,
-          unsupportedCount = staged.unsupportedAttachmentCount,
-        )
-        assertEquals(expected, state.attachmentNotices.value[owner])
-        assertEquals(existing, state.attachments.value[owner])
-        assertEquals("existing draft", state.textDrafts[owner])
-        state.clearAttachmentOmission(owner)
+  fun shareNamesEveryFileLeftOutAndKeepsTheRest() {
+    val owner = ChatComposerOwner("gateway", "main", "main")
+    val state = ChatComposerStateStore()
+    state.addAttachments(owner, (1..CHAT_COMPOSER_MAX_ATTACHMENTS - 3).map { pendingAttachment("existing-$it") })
+    state.textDrafts[owner] = "existing draft"
+    state.addShareReview(owner, listOf(SkippedAttachment("Cover.psd", SkippedAttachmentReason.UnsupportedType)))
+    val items =
+      listOf("photo" to "Sunset.jpg", "video" to "Launch.mp4", "expired" to "", "extra" to "Notes.md").map { (id, name) ->
+        pendingAttachment(id).copy(fileName = name, base64 = "", preparation = AttachmentPreparation.Preparing) to ChatAttachmentSource { pendingAttachment(id) }
       }
-    }
+
+    assertEquals(listOf("photo", "video", "expired"), state.stageImport(state.beginImport(owner), items, 0, 0, 0))
+    state.completePreparation("photo", pendingAttachment("photo"))
+    state.rejectPreparation("video", ChatComposerAttachmentNotice.Attachment, SkippedAttachmentReason.TooLarge)
+    state.rejectPreparation("expired", ChatComposerAttachmentNotice.Attachment, SkippedAttachmentReason.AccessEnded)
+
+    assertEquals(
+      listOf(
+        "Skipped Cover.psd · Unsupported file type",
+        "Skipped Notes.md · Up to 8 attachments",
+        "Skipped Launch.mp4 · Too large",
+        "Skipped 1 file · Access ended. Share again.",
+      ),
+      skippedAttachmentLines(
+        state.shareReviews.value
+          .getValue(owner)
+          .skipped,
+      ),
+    )
+    assertEquals(
+      "photo",
+      state.attachments.value
+        .getValue(owner)
+        .last()
+        .id,
+    )
+    assertEquals("existing draft", state.textDrafts[owner])
+    assertTrue(state.attachmentNotices.value.isEmpty())
+  }
 
   @Test
   fun attachmentAdmissionEnforcesBase64AndDecodedBudgets() {
@@ -1231,12 +1165,5 @@ class ChatComposerDraftTest {
       fileName = "$id.jpg",
       mimeType = "image/jpeg",
       base64 = base64,
-    )
-
-  private fun sharedAttachment(uri: Uri): SharedAttachment =
-    SharedAttachment(
-      uri = uri,
-      kind = SharedAttachmentKind.Image,
-      mimeType = "image/jpeg",
     )
 }

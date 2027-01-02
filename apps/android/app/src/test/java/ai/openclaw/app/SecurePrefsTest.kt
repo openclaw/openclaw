@@ -666,6 +666,24 @@ class SecurePrefsTest {
   }
 
   @Test
+  fun hiddenPullRequestsSurviveRestartsAndUnreadableValues() {
+    val context = RuntimeEnvironment.getApplication()
+    val plainPrefs = context.getSharedPreferences("openclaw.node", Context.MODE_PRIVATE)
+    for (stored in listOf(null, "", "not json", """{"later":"format"}""")) {
+      plainPrefs
+        .edit()
+        .clear()
+        .putString("chat.hiddenPullRequests", stored)
+        .commit()
+      assertEquals(emptyList<String>(), testPrefs(context).hiddenChatPullRequests.value)
+    }
+    testPrefs(context).setChatPullRequestHidden("gateway|main|chat|openclaw/openclaw#1", true)
+    assertEquals(listOf("gateway|main|chat|openclaw/openclaw#1"), testPrefs(context).hiddenChatPullRequests.value)
+    testPrefs(context).setChatPullRequestHidden("gateway|main|chat|openclaw/openclaw#1", false)
+    assertEquals(emptyList<String>(), testPrefs(context).hiddenChatPullRequests.value)
+  }
+
+  @Test
   fun modelRecents_dedupesToFrontAndCapsAtFive() {
     val context = RuntimeEnvironment.getApplication()
     val plainPrefs = context.getSharedPreferences("openclaw.node", Context.MODE_PRIVATE)

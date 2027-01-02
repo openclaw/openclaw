@@ -205,8 +205,7 @@ fun ShellScreen(
               onClose = closeSidebar,
               onOpenSessionActions = sessionActions::openMenu,
               onNewSession = {
-                viewModel.startNewChat(worktree = false)
-                openChat()
+                if (viewModel.startNewChat()) openChat()
               },
               onOpenSearch = { commandOpen = true },
               onSelectAgent = { agentId ->

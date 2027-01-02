@@ -5,11 +5,14 @@ import ai.openclaw.app.chat.ChatAgentSessionSelectionOwner
 import ai.openclaw.app.chat.ChatCacheScope
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
+import ai.openclaw.app.chat.ChatFollowUpMode
 import ai.openclaw.app.chat.ChatHumanMention
+import ai.openclaw.app.chat.ChatPullRequests
 import ai.openclaw.app.chat.ChatReactionAccess
 import ai.openclaw.app.chat.ChatSessionDeletion
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSessionMessageSubscription
+import ai.openclaw.app.chat.ChatSessionPeople
 import ai.openclaw.app.chat.ChatTranscriptCache
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.ChatWidgetSurfaceUrls
@@ -1285,6 +1288,10 @@ class NodeRuntime internal constructor(
   val cronStatus: StateFlow<GatewayCronStatus> = _cronStatus.asStateFlow()
   private val _cronJobs = MutableStateFlow<List<GatewayCronJobSummary>>(emptyList())
   val cronJobs: StateFlow<List<GatewayCronJobSummary>> = _cronJobs.asStateFlow()
+  private val _cronJobRevisions = MutableStateFlow<Map<String, Int>>(emptyMap())
+
+  /** Changes the Gateway has announced per automation, for views that show only a few of them. */
+  val cronJobRevisions: StateFlow<Map<String, Int>> = _cronJobRevisions.asStateFlow()
   private val _cronRefreshing = MutableStateFlow(false)
   val cronRefreshing: StateFlow<Boolean> = _cronRefreshing.asStateFlow()
   private val _cronErrorText = MutableStateFlow<NativeText?>(null)
@@ -1458,6 +1465,8 @@ class NodeRuntime internal constructor(
   }
 
   private val gatewayStatusLock = Any()
+  internal val chatPeople = ChatSessionPeople(scope, json)
+  internal val chatPullRequests = ChatPullRequests(scope, json)
 
   private val operatorSession: GatewaySession =
     GatewaySession(
@@ -1503,8 +1512,14 @@ class NodeRuntime internal constructor(
           publishAgentDiscoveryUnavailable("Loading available agents…")
         }
         refreshAgents()
+        operatorSession.captureRequestLease()?.let {
+          chatPeople.connect(it, operatorSession.sessionRouting, hello.hasMultiplePeople)
+          chatPullRequests.connect(it, operatorSession.sessionRouting)
+        }
       },
       onDisconnected = { message ->
+        chatPeople.disconnect()
+        chatPullRequests.disconnect()
         operatorAgentBootstrapJob?.cancel()
         operatorAgentBootstrapJob = null
         if (wearRealtimeTalkControllerLazy.isInitialized()) wearRealtimeTalkController.abort()
@@ -2136,12 +2151,17 @@ class NodeRuntime internal constructor(
               else -> true
             }
           },
-          gatewayAdvertisesCapability = { _ -> true },
+          gatewayAdvertisesCapability = { it != "chat-input-custody-v1" },
         )
       }
     }.also {
       it.applyMainSessionKey(_mainSessionKey.value)
     }
+
+  init {
+    chat.onSessionApprovalReplay = { replay -> (replay["participantApprovals"] as? JsonArray)?.let(chatPeople::replayApprovals) }
+    scope.launch { chat.reactionViewerId.collect(chatPeople::setViewer) }
+  }
 
   private val messageSpeechControllerLazy =
     lazy {
@@ -5877,6 +5897,7 @@ class NodeRuntime internal constructor(
           prefs.clearGatewayCustomHeaders(normalized)
           prefs.clearGatewayTlsFingerprint(normalized)
           prefs.clearNotificationForwardingSessionKey(normalized)
+          prefs.saveGatewayProfileId(normalized, null)
         }.onFailure { err ->
           runCatching { clientDatabases.cancelGatewayRemoval(normalized) }
           Log.e("OpenClawRuntime", "Failed to retire forgotten gateway authentication", err)
@@ -6117,9 +6138,9 @@ class NodeRuntime internal constructor(
       agentId = agentId,
     )
 
-  fun startNewChat(worktree: Boolean = false) {
+  fun startNewChat(worktree: Boolean = false): Boolean {
     retirePendingChatSelection()
-    chat.startNewChat(worktree = worktree)
+    return chat.startNewChat(worktree = worktree)
   }
 
   fun toggleMessageSpeech(
@@ -6152,6 +6173,9 @@ class NodeRuntime internal constructor(
     idempotencyKey: String,
     mentions: List<ChatHumanMention> = emptyList(),
     canAdmit: () -> Boolean = { true },
+    followUpMode: ChatFollowUpMode = ChatFollowUpMode.Automatic,
+    replyToId: String? = null,
+    onSaved: () -> Unit = {},
   ): Boolean =
     chat.sendMessageAwaitAcceptance(
       message = message,
@@ -6161,6 +6185,9 @@ class NodeRuntime internal constructor(
       idempotencyKey = idempotencyKey,
       mentions = mentions,
       canAdmit = canAdmit,
+      followUpMode = followUpMode,
+      replyToId = replyToId,
+      onSaved = onSaved,
     )
 
   internal suspend fun openConversationNotificationTarget(
@@ -6305,6 +6332,9 @@ class NodeRuntime internal constructor(
     if (event == "update.available") {
       _gatewayUpdateAvailable.value = parseGatewayUpdateAvailable(payloadJson)
     }
+    if (event == "cron") {
+      parseJsonParamsObject(payloadJson).nonBlankString("jobId")?.let { id -> _cronJobRevisions.update { it + (id to (it[id] ?: 0) + 1) } }
+    }
     if (event == GatewayEvent.VoicewakeChanged.rawValue) {
       applyVoiceWakeWords(payloadJson)
     }
@@ -6387,6 +6417,10 @@ class NodeRuntime internal constructor(
       wearRealtimeTalkController.handleGatewayEvent(event, payloadJson)
     }
     chat.handleGatewayEvent(event, payloadJson)
+    payloadJson?.let {
+      chatPeople.handleEvent(event, it)
+      chatPullRequests.handleEvent(event, it)
+    }
     if (event == "chat" && !payloadJson.isNullOrBlank()) {
       runCatching { json.parseToJsonElement(payloadJson) }
         .getOrNull()
@@ -7310,7 +7344,10 @@ class NodeRuntime internal constructor(
           ?.get("id")
           .asStringOrNull()
       lease.commitIfCurrent {
-        publishGatewayData(gatewayScope) { chat.setReactionViewerId(profileId) }
+        publishGatewayData(gatewayScope) {
+          prefs.saveGatewayProfileId(gatewayScope.stableId, profileId)
+          chat.setReactionViewerId(profileId)
+        }
       }
       profileId
     } catch (cancelled: CancellationException) {
@@ -7420,6 +7457,21 @@ class NodeRuntime internal constructor(
     if (written && key == "ui.accent") refreshBrandingFromGateway()
     return written
   }
+
+  /** One connection for a chat detail, so a reconnect never redirects its answer or its action. */
+  internal fun captureChatRequestLease(gatewayStableId: String): GatewaySession.RequestLease? =
+    when (mode) {
+      NodeRuntimeMode.Live -> {
+        operatorSession.captureRequestLease(gatewayStableId)
+      }
+
+      NodeRuntimeMode.ScreenshotFixture -> {
+        GatewaySession.RequestLease(endpointStableId = AndroidScreenshotFixture.gatewayId) { method, paramsJson, _, withEnqueue ->
+          withEnqueue {}
+          screenshotRequester(method, paramsJson)
+        }
+      }
+    }
 
   /** Loads the bounded uncommitted checkout snapshot for the native Review viewer. */
   suspend fun loadSessionDiff(

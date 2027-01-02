@@ -2,8 +2,10 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.GatewayExecApprovalRecord
 import ai.openclaw.app.R
+import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
+import ai.openclaw.app.chat.ChatDisplayOptions
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatHistoryPart
@@ -21,6 +23,7 @@ import ai.openclaw.app.chat.ChatSubagent
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.ChatWorkspaceConflict
 import ai.openclaw.app.chat.MessageSpeechState
+import ai.openclaw.app.chat.isLocalChatKey
 import ai.openclaw.app.chat.pendingConnectorSignIns
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
@@ -68,6 +71,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -142,6 +146,7 @@ internal fun ChatMessageList(
   prepareFullMessageRead: (ChatMessage) -> ChatController.FullMessageRead?,
   session: ChatSessionEntry?,
   messages: List<ChatMessage>,
+  display: ChatDisplayOptions,
   sideAnswers: Map<String, String>,
   messageReactions: Map<String, List<ChatReactionSummary>>,
   reactionViewerId: String?,
@@ -159,6 +164,8 @@ internal fun ChatMessageList(
   localSendAdmission: String?,
   activeRunCount: Int,
   waitingForApproval: Boolean,
+  replyPhase: ChatReplyPhase,
+  messageDelivery: (ChatMessage) -> ChatMessageDelivery?,
   activeRunId: String?,
   activeRunThinking: Boolean,
   pendingToolCalls: List<ChatPendingToolCall>,
@@ -173,8 +180,9 @@ internal fun ChatMessageList(
   showRecovery: Boolean,
   outboxItems: List<ChatOutboxItem>,
   recoveryOutboxItems: List<ChatOutboxItem>,
-  onRetryOutbox: (String) -> Unit,
+  onRetryOutbox: (id: String, text: String?) -> Unit,
   onDeleteOutbox: (String) -> Unit,
+  onOpenDelivery: (ChatOutboxItem) -> Unit,
   onResolveQuestion: (ChatQuestionPrompt, Map<String, List<String>>) -> Unit,
   onQuestionDraftChanged: (ChatQuestionPrompt, (ChatQuestionDraft) -> ChatQuestionDraft) -> Unit,
   onSkipQuestion: (ChatQuestionPrompt) -> Unit,
@@ -200,8 +208,11 @@ internal fun ChatMessageList(
   conversationStatus: @Composable () -> Unit,
   nodePermissionRetryEnabled: Boolean = false,
   onRetryNodePermission: (String) -> Unit = {},
-  browser: @Composable (Dp) -> Unit,
   detailsExpanded: Boolean,
+  browserTabs: Map<String, ChatBrowserTab>,
+  onOpenBrowserTab: (ChatBrowserTab) -> Unit,
+  turnAutomations: Map<String, List<String>>,
+  automationReceipts: @Composable (List<String>) -> Unit,
   header: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
   composer: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
 ) {
@@ -219,7 +230,7 @@ internal fun ChatMessageList(
   var openActivity by rememberSaveable(fullMessageOwner, selectionGeneration) { mutableStateOf<String?>(null) }
   val connectorSignIns = remember(messages) { pendingConnectorSignIns(messages) }
   val timeline =
-    remember(history, connectorSignIns, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, approvals, streamingAssistantText, outboxItems, recoveryOutboxItems) {
+    remember(history, connectorSignIns, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, approvals, streamingAssistantText, outboxItems, recoveryOutboxItems, display) {
       history
         .buildTimeline(
           pendingRunCount = activeRunCount,
@@ -232,6 +243,7 @@ internal fun ChatMessageList(
           approvals = approvals,
           activeRunId = activeRunId,
           subagentRunning = subagentRunning && !gatewayOffline && healthOk,
+          display = display,
         )
     }
   val readerScroll =
@@ -291,6 +303,7 @@ internal fun ChatMessageList(
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
     transcript = { dockGap, headerInset ->
+      SideEffect { anchors.readingTop = { with(density) { headerInset().toPx() } } }
       val readers = remember(fullMessageOwner, readerScroll.navigation) { ChatReaders(onQuoteText, readerScroll.navigation::pause) }
       CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation, LocalChatReaders provides readers) {
         readers.Sheet()
@@ -305,39 +318,53 @@ internal fun ChatMessageList(
           val foldBefore = remember(fullMessageOwner, messages.any { it.role == "assistant" }) { messages.lastOrNull { it.role == "assistant" }?.timestampMs }
           val messageBubble: @Composable (ChatTimelineItem.Message) -> Unit = { item ->
             val longReply = item.message.role == "assistant" && isLongChatReply(item.message.content)
-            ChatBubble(
-              messageId = item.message.id,
-              entryId = item.message.entryId,
-              role = item.message.role,
-              live = false,
-              content = item.message.content.filter { it.toolActivity == null },
-              agentName = agentName,
-              details = chatMessageDetails(item.message),
-              interrupted = item.message.interrupted,
-              reactions = messageReactions[item.message.entryId].orEmpty(),
-              reactionViewerId = reactionViewerId,
-              onReact = onReact,
-              onReplyMessage = onReplyMessage,
-              sessionActionsEnabled = sessionActionsEnabled,
-              onRewindMessage = onRewindMessage,
-              onForkMessage = onForkMessage,
-              speechState = speechState,
-              onToggleListen = onToggleListen,
-              inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
-              embedScriptsAllowed = embedScriptsAllowed,
-              inlineWidgetResolverReady = healthOk,
-              resolveInlineWidgetResource = resolveInlineWidgetResource,
-              loadImageArtifact = loadImageArtifact,
-              loadMediaArtifact = loadMediaArtifact,
-              inboundMediaBasePath = inboundMediaBasePath,
-              peer = peers[item.message.id],
-              onReadFull = { openFullMessage(item.message) }.takeIf { item.message.canReadFullMessage || longReply },
-              fullContent = if (item.message.canReadFullMessage) loadedMessage(item.message) else item.message.content,
-              truncated = item.message.canReadFullMessage,
-              folded = (item.message.canReadFullMessage || longReply) && (item.message.timestampMs ?: Long.MAX_VALUE) < (foldBefore ?: Long.MIN_VALUE),
-            )
+            val bubble: @Composable () -> Unit = {
+              ChatBubble(
+                messageId = item.message.id,
+                entryId = item.message.entryId,
+                role = item.message.role,
+                live = false,
+                content = item.message.content.filter { it.toolActivity == null },
+                agentName = agentName,
+                details = chatMessageDetails(item.message),
+                interrupted = item.message.interrupted,
+                delivery = messageDelivery(item.message),
+                reactions = messageReactions[item.message.entryId].orEmpty(),
+                reactionViewerId = reactionViewerId,
+                onReact = onReact,
+                onReplyMessage = onReplyMessage,
+                sessionActionsEnabled = sessionActionsEnabled,
+                onRewindMessage = onRewindMessage,
+                onForkMessage = onForkMessage,
+                speechState = speechState,
+                onToggleListen = onToggleListen,
+                inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
+                embedScriptsAllowed = embedScriptsAllowed,
+                inlineWidgetResolverReady = healthOk,
+                resolveInlineWidgetResource = resolveInlineWidgetResource,
+                loadImageArtifact = loadImageArtifact,
+                loadMediaArtifact = loadMediaArtifact,
+                inboundMediaBasePath = inboundMediaBasePath,
+                peer = peers[item.message.id],
+                onReadFull = { openFullMessage(item.message) }.takeIf { item.message.canReadFullMessage || longReply },
+                fullContent = if (item.message.canReadFullMessage) loadedMessage(item.message) else item.message.content,
+                truncated = item.message.canReadFullMessage,
+                folded = (item.message.canReadFullMessage || longReply) && (item.message.timestampMs ?: Long.MAX_VALUE) < (foldBefore ?: Long.MIN_VALUE),
+              )
+            }
+            val browserTab = browserTabs[item.message.id]
+            val automations = turnAutomations[item.message.id]
+            if (browserTab == null && automations == null) {
+              bubble()
+            } else {
+              Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                bubble()
+                automations?.let { automationReceipts(it) }
+                browserTab?.let { tab -> ChatBrowserRow(tab, onOpen = { onOpenBrowserTab(tab) }) }
+              }
+            }
           }
-          ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize()) {
+          Box(Modifier.fillMaxSize()) {
             LazyColumn(
               modifier =
                 Modifier
@@ -440,11 +467,12 @@ internal fun ChatMessageList(
                     }
 
                     is ChatTimelineItem.OutboxCommand -> {
-                      ChatOutboxBubble(
+                      ChatFailedMessage(
                         item = item.item,
                         loadImagePreview = loadOutboxImagePreview,
-                        onRetry = { onRetryOutbox(item.item.id) },
-                        onDelete = { onDeleteOutbox(item.item.id) },
+                        onRetry = { text -> onRetryOutbox(item.item.id, text) },
+                        onDiscard = { onDeleteOutbox(item.item.id) },
+                        onOpenDelivery = { onOpenDelivery(item.item) },
                       )
                     }
 
@@ -453,7 +481,7 @@ internal fun ChatMessageList(
                         item = item.item,
                         loadImagePreview = loadOutboxImagePreview,
                         retryEnabled = false,
-                        onRetry = { onRetryOutbox(item.item.id) },
+                        onRetry = { onRetryOutbox(item.item.id, null) },
                         onDelete = { onDeleteOutbox(item.item.id) },
                       )
                     }
@@ -547,7 +575,11 @@ internal fun ChatMessageList(
                     }
 
                     ChatTimelineItem.Thinking -> {
-                      if (!waitingForApproval) ChatWorkingLine(activeRunThinking)
+                      if (replyPhase == ChatReplyPhase.Stopping) {
+                        ChatStoppingLabel()
+                      } else if (replyPhase == ChatReplyPhase.Working && !waitingForApproval) {
+                        ChatWorkingLine(activeRunThinking)
+                      }
                     }
                   }
                 }
@@ -574,7 +606,7 @@ internal fun ChatMessageList(
             }
             ChatEndPullIndicator(endPull, Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp - dockGap))
             if (timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
-              val empty = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline)
+              val empty = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline, startedHere = session == null && isLocalChatKey(sessionKey))
               if (empty != EmptyChatState.GatewayOffline || showRecovery) {
                 EmptyChatBody(
                   state = empty,
@@ -718,8 +750,11 @@ internal fun emptyChatState(
   historyAccess: ChatHistoryAccess,
   healthOk: Boolean,
   gatewayOffline: Boolean,
+  // Nothing to load: the conversation begins with the first message, online or not.
+  startedHere: Boolean = false,
 ): EmptyChatState =
   when {
+    startedHere -> EmptyChatState.Ready
     healthOk && historyAccess == ChatHistoryAccess.Loaded -> EmptyChatState.Ready
     gatewayOffline -> EmptyChatState.GatewayOffline
     historyLoading -> EmptyChatState.Loading
