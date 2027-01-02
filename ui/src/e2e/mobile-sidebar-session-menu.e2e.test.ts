@@ -463,6 +463,30 @@ suite.define(() => {
     },
   );
 
+  it("unpins a session at the bottom edge of the mobile drawer", async () => {
+    await suite.withPage(pageOptions(390, 426, true), async ({ page }) => {
+      const sessions = Array.from({ length: 7 }, (_, i) =>
+        sessionRow(`agent:main:pin-${i}`, `Chat ${i}`, 7 - i),
+      );
+      const keys = sessions.map((session) => session.key);
+      await seedSidebarSettings(page, suite.server.baseUrl, {
+        railShortcuts: keys.map((key) => `session:${key}`),
+      });
+      await installMockGateway(page, { sessionKey: keys[0]!, sessions });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, keys[0]!));
+      await openDrawer(page, true);
+
+      const pins = page.locator('[data-session-section="pinned"] [data-session-key]');
+      await pins.last().locator("[data-sidebar-session-menu]").tap();
+      await menuItem(page, "Unpin session").tap();
+      await expect
+        .poll(() =>
+          pins.evaluateAll((rows) => rows.map((row) => row.getAttribute("data-session-key"))),
+        )
+        .toEqual(keys.slice(0, -1));
+    });
+  });
+
   it.each(["coarse", "fine"] as const)(
     "keeps roster mobile menus clear of titles and child toggles with a %s pointer",
     async (pointer) => {

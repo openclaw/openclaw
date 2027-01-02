@@ -113,7 +113,7 @@
       }
 
       .shell-nav {
-        transform: translateX(0);
+        transform: none;
         opacity: 1;
         pointer-events: auto;
         transition-duration: var(--motion-sheet-duration), 140ms;
