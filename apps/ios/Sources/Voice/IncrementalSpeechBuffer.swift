@@ -9,12 +9,18 @@ struct IncrementalSpeechBuffer {
 
     private static let softBoundaryMinChars = 72
 
+    private let splitsLongSentences: Bool
+
     private(set) var latestText: String = ""
     private(set) var directive: TalkDirective?
     private(set) var segmentStarts: [Int] = []
     private(set) var correctedFrom: Int?
     private var spokenOffset: Int = 0
     private var inCodeBlock = false
+
+    init(splitsLongSentences: Bool = true) {
+        self.splitsLongSentences = splitsLongSentences
+    }
 
     mutating func ingest(text: String, isFinal: Bool) -> [String] {
         self.correctedFrom = nil
@@ -96,7 +102,7 @@ struct IncrementalSpeechBuffer {
                 let currentChar = chars[idx]
                 buffer.append(currentChar)
                 if Self.isBoundary(at: idx, in: chars, isFinal: isFinal) ||
-                    Self.isSoftBoundary(currentChar, bufferedChars: buffer.count)
+                    (self.splitsLongSentences && Self.isSoftBoundary(currentChar, bufferedChars: buffer.count))
                 {
                     lastBoundary = idx + 1
                     bufferAtBoundary = buffer

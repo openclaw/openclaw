@@ -65,6 +65,14 @@ struct TalkModeIncrementalSpeechBufferTests {
         #expect(buffer.correctedFrom == 4)
     }
 
+    @Test func `a long sentence can wait for its end`() {
+        let sentence = "I went through the whole list twice and fixed every entry that still pointed to the old address."
+        var buffer = IncrementalSpeechBuffer(splitsLongSentences: false)
+
+        #expect(buffer.ingest(text: String(sentence.prefix(90)), isFinal: false).isEmpty)
+        #expect(buffer.ingest(text: sentence + " It", isFinal: false) == [sentence])
+    }
+
     @Test func `a dropped line break does not repeat the sentence`() {
         var buffer = IncrementalSpeechBuffer()
 

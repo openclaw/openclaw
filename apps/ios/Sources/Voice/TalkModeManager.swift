@@ -381,6 +381,7 @@ final class TalkModeManager {
 
     private let allowSimulatorCapture: Bool
     private let gatewaySpeechSynthesizerOverride: (any TalkGatewaySpeechSynthesizing)?
+    private let systemVoiceOverride: (@MainActor (String) async throws -> Void)?
     private let audioSessionDeactivationAction: (@MainActor () throws -> Void)?
     private var audioSessionIsActive = false
 
@@ -479,7 +480,7 @@ final class TalkModeManager {
     private var incrementalSpeechTask: Task<Void, Never>?
     private var incrementalSpeechTasksByGeneration: [Int: Task<Void, Never>] = [:]
     private var incrementalSpeechActive = false
-    private var incrementalSpeechUsed = false
+    private var incrementalSpeechFirstStart: Int?
     /// Set when an incremental segment fails to play to its end; the reply chime must not follow.
     private var incrementalSpeechIncomplete = false
     private var incrementalSpeechLanguages = TalkSpeechLanguageSelection(
@@ -639,6 +640,7 @@ final class TalkModeManager {
         gatewaySpeechSynthesizer: (any TalkGatewaySpeechSynthesizing)? = nil,
         audioSessionDeactivationAction: (@MainActor () throws -> Void)? = nil,
         chimePlaybackOverride: (@MainActor (TalkChimeLifecycle.Cue) async -> Void)? = nil,
+        systemVoiceOverride: (@MainActor (String) async throws -> Void)? = nil,
         recognitionFinalizationSleep: @escaping @Sendable () async throws -> Void = {
             try await Task.sleep(for: .seconds(2))
         })
@@ -647,6 +649,7 @@ final class TalkModeManager {
         UserDefaults.standard.removeObject(forKey: "talk.speechLocale")
         self.allowSimulatorCapture = allowSimulatorCapture
         self.chimePlaybackOverride = chimePlaybackOverride
+        self.systemVoiceOverride = systemVoiceOverride
         self.gatewaySpeechSynthesizerOverride = gatewaySpeechSynthesizer
         self.audioSessionDeactivationAction = audioSessionDeactivationAction
         self.recognitionFinalizationSleep = recognitionFinalizationSleep
@@ -3614,6 +3617,7 @@ final class TalkModeManager {
     private func playSystemVoice(text: String, language: String?) async throws {
         self.startSpeechInterruptionRecognitionIfNeeded()
         self.setStatus(String(localized: "Speaking (System)…"), phase: .speaking)
+        if let systemVoiceOverride { return try await systemVoiceOverride(text) }
         try await TalkSystemSpeechSynthesizer.shared.speak(text: text, language: language)
     }
 
@@ -3747,13 +3751,14 @@ final class TalkModeManager {
         self.speechGeneration &+= 1
         self.cancelIncrementalSpeech()
         self.incrementalSpeechActive = true
-        self.incrementalSpeechUsed = false
+        self.incrementalSpeechFirstStart = nil
         self.incrementalSpeechIncomplete = false
         self.incrementalGatewaySpeechFailed = false
         self.incrementalSpeechLanguages = TalkSpeechLocale.resolvedLanguages(
             directiveLanguage: nil,
             gatewaySelection: self.gatewaySpeechLocaleID)
-        self.incrementalSpeechBuffer = IncrementalSpeechBuffer()
+        self.incrementalSpeechBuffer = IncrementalSpeechBuffer(
+            splitsLongSentences: !self.runtimeRoute.usesGatewayTalkSpeak)
     }
 
     private func cancelIncrementalSpeech() {
@@ -3803,6 +3808,9 @@ final class TalkModeManager {
                 self.incrementalSpeechPrefetch = nil
             }
             self.incrementalSpeechQueue.removeAll { $0.start >= corrected }
+            if let first = self.incrementalSpeechFirstStart, first >= corrected {
+                self.incrementalSpeechFirstStart = nil
+            }
             if let upNext = self.incrementalSpeechUpNext, upNext.start >= corrected {
                 self.incrementalSpeechUpNext = nil
             }
@@ -3813,7 +3821,9 @@ final class TalkModeManager {
     }
 
     private func withdrawIncrementalSpeech() {
-        self.incrementalSpeechBuffer = IncrementalSpeechBuffer()
+        self.incrementalSpeechFirstStart = nil
+        self.incrementalSpeechBuffer = IncrementalSpeechBuffer(
+            splitsLongSentences: !self.runtimeRoute.usesGatewayTalkSpeak)
         self.incrementalSpeechQueue.removeAll()
         self.incrementalSpeechUpNext = nil
         self.incrementalSpeechPrefetch?.task.cancel()
@@ -3833,10 +3843,9 @@ final class TalkModeManager {
 
     private func enqueueIncrementalSpeech(_ text: String) {
         guard let trimmed = text.trimmedNonEmpty else { return }
-        self.incrementalSpeechQueue.append(.init(
-            text: trimmed,
-            start: self.incrementalSpeechBuffer.segmentStarts.last ?? 0))
-        self.incrementalSpeechUsed = true
+        let start = self.incrementalSpeechBuffer.segmentStarts.last ?? 0
+        self.incrementalSpeechQueue.append(.init(text: trimmed, start: start))
+        self.incrementalSpeechFirstStart = self.incrementalSpeechFirstStart ?? start
         if self.incrementalSpeechTask == nil {
             self.startIncrementalSpeechTask()
         } else if let context = self.incrementalSpeechPrefetchContext {
@@ -3930,15 +3939,18 @@ final class TalkModeManager {
                 segment: segment,
                 context: context,
                 task: Task { [weak self] in
-                    guard let audio = try? await self?.synthesizeGatewaySpeech(
-                        text: segment,
-                        directive: context.directive,
-                        voiceId: context.voiceId,
-                        modelId: context.modelId,
-                        outputFormat: context.outputFormat,
-                        context: gatewayContext)
-                    else { return nil }
-                    return .gateway(audio)
+                    guard let self else { return nil }
+                    do {
+                        return try await .gateway(self.synthesizeGatewaySpeech(
+                            text: segment,
+                            directive: context.directive,
+                            voiceId: context.voiceId,
+                            modelId: context.modelId,
+                            outputFormat: context.outputFormat,
+                            context: gatewayContext))
+                    } catch {
+                        return Task.isCancelled || error is CancellationError ? nil : .gatewayFailed(error)
+                    }
                 })
             return
         }
@@ -4032,7 +4044,7 @@ final class TalkModeManager {
         await self.finishIncrementalSpeech()
         guard self.isCurrentSpeechGeneration(speechGeneration) else { return false }
         self.commitIncrementalOverride()
-        if !self.incrementalSpeechUsed {
+        if self.incrementalSpeechFirstStart == nil {
             // A reply with no incremental segment (for example a single-line JSON reply) is spoken whole.
             let played = await self.playAssistant(text: text, context: gatewayContext)
             if !played { self.incrementalSpeechIncomplete = true }
@@ -4246,9 +4258,12 @@ final class TalkModeManager {
         if !self.incrementalGatewaySpeechFailed {
             do {
                 let audio: TalkGatewaySpeechAudio
-                if case let .gateway(prefetched) = prefetchedAudio {
+                switch prefetchedAudio {
+                case let .gateway(prefetched):
                     audio = prefetched
-                } else {
+                case let .gatewayFailed(error):
+                    throw error
+                case .elevenLabs, nil:
                     self.setStatus(String(localized: "Generating voice…"), phase: .speaking)
                     audio = try await self.synthesizeGatewaySpeech(
                         text: text,
@@ -4266,6 +4281,7 @@ final class TalkModeManager {
             } catch {
                 guard self.isCurrentSpeechGeneration(speechGeneration), !self.incrementalPlaybackWithdrawn
                 else { return false }
+                guard hasStarted || self.incrementalSpeechUpNext != nil else { return true }
                 self.incrementalGatewaySpeechFailed = true
                 self.cancelIncrementalPrefetch()
                 let errorMessage = error.localizedDescription
@@ -5368,4 +5384,5 @@ private struct IncrementalSpeechPrefetchState {
 private enum IncrementalPrefetchedAudio: Sendable {
     case elevenLabs(chunks: [Data], outputFormat: String?)
     case gateway(TalkGatewaySpeechAudio)
+    case gatewayFailed(any Error)
 }

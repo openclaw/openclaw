@@ -41,7 +41,27 @@ final class TalkTranscriptCompletionTests: XCTestCase {
         try await self.checkTranscriptCompletion(.withdrawnWhileSpeaking)
     }
 
+    func testAWithdrawnReplyIsReplacedByASingleLineOfJSON() async throws {
+        try await self.checkTranscriptCompletion(.withdrawnForJSON)
+    }
+
+    func testACorrectionToOnlyCodeStillGetsItsSpokenNotice() async throws {
+        try await self.checkTranscriptCompletion(.correctedToCode)
+    }
+
+    func testAFailedNextPartGoesStraightToTheSystemVoice() async throws {
+        try await self.checkTranscriptCompletion(.nextPartFails)
+    }
+
+    func testAFailureOfACorrectedSentenceKeepsTheGatewayVoice() async throws {
+        try await self.checkTranscriptCompletion(.correctedFetchFails)
+    }
+
     private enum Outcome: Sendable {
+        case withdrawnForJSON
+        case correctedToCode
+        case nextPartFails
+        case correctedFetchFails
         case finalBeforeAcknowledgement
         case aborted
         case corrected
@@ -59,10 +79,12 @@ final class TalkTranscriptCompletionTests: XCTestCase {
         let requests = TranscriptRequestCapture()
         let synthesizer = TranscriptSpeechSynthesizer()
         let player = TranscriptAudioPlayer()
+        let systemVoice = TranscriptSystemVoice()
         let manager = TalkModeManager(
             allowSimulatorCapture: true,
             gatewaySpeechSynthesizer: synthesizer,
-            chimePlaybackOverride: { _ in })
+            chimePlaybackOverride: { _ in },
+            systemVoiceOverride: { systemVoice.texts.append($0) })
         manager.bufferedPlayer = player
         manager.setPushToTalkAudioOwnershipEndHandler { _ in released.fulfill() }
         let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
@@ -160,6 +182,37 @@ final class TalkTranscriptCompletionTests: XCTestCase {
                 synthesizer.release()
                 try await Task.sleep(for: .milliseconds(100))
                 try await stream("", state: "aborted") { manager._test_finishingPushToTalkCaptureId() == nil }
+            case .withdrawnForJSON:
+                synthesizer.holdsNext = true
+                try await stream("Checking. Now") { synthesizer.texts.count == 1 }
+                try await stream("Checking. Looking. Now") { manager._test_queuedSpeechSegmentCount() == 1 }
+                try await stream("", replace: true) { manager._test_queuedSpeechSegmentCount() == 0 }
+                synthesizer.release()
+                try await stream(#"{"status":"ready"}"#, state: "final") { player.payloads.count == 1 }
+            case .correctedToCode:
+                synthesizer.holdsNext = true
+                try await stream("Checking. Now") { synthesizer.texts.count == 1 }
+                try socket.emitReceiveSuccess(.data(Self.chatEvent(
+                    runID: runID, state: "final", text: "```\nlet a = 1\n```", sequence: sequence + 1)))
+                synthesizer.release()
+            case .nextPartFails:
+                player.holdsPlayback = true
+                try socket.emitReceiveSuccess(.data(Self.chatEvent(
+                    runID: runID, state: "delta", text: String(Self.longSentence.prefix(90)), sequence: 1)))
+                sequence = 1
+                try await stream("\(Self.longSentence) I") { player.isHeld }
+                synthesizer.failsNext = true
+                let text = "\(Self.longSentence) I also sorted it."
+                try await stream(text) { synthesizer.texts.count == 2 }
+                try socket.emitReceiveSuccess(.data(Self.chatEvent(
+                    runID: runID, state: "final", text: text, sequence: sequence + 1)))
+                player.releasePlayback()
+            case .correctedFetchFails:
+                synthesizer.holdsNext = true
+                synthesizer.failsNext = true
+                try await stream("The total is 12. It") { synthesizer.texts.count == 1 }
+                try await stream("The total is 15. It is paid.", state: "final") { synthesizer.texts.count == 2 }
+                synthesizer.release()
             case .withdrawnWhileSpeaking:
                 player.holdsPlayback = true
                 try await stream("Checking. Now") { player.isHeld }
@@ -231,6 +284,17 @@ final class TalkTranscriptCompletionTests: XCTestCase {
                 XCTAssertEqual(player.spokenTexts, ["Here is the result.", "The total is 15. It is paid."])
             } else if outcome == .withdrawn {
                 XCTAssertEqual(player.spokenTexts, [])
+            } else if outcome == .withdrawnForJSON {
+                XCTAssertEqual(player.spokenTexts, [#"{"status":"ready"}"#])
+            } else if outcome == .correctedToCode {
+                XCTAssertEqual(synthesizer.texts.count, 2, "A reply that is only code still gets its spoken notice")
+            } else if outcome == .nextPartFails {
+                XCTAssertEqual(synthesizer.texts, [Self.longSentence, "I also sorted it."])
+                XCTAssertEqual(player.spokenTexts, [Self.longSentence])
+                XCTAssertEqual(systemVoice.texts, ["I also sorted it."])
+            } else if outcome == .correctedFetchFails {
+                XCTAssertEqual(player.spokenTexts, ["The total is 15. It is paid."])
+                XCTAssertEqual(systemVoice.texts, [])
             } else if outcome == .withdrawnWhileSpeaking {
                 XCTAssertEqual(player.spokenTexts, ["Checking.", "All done."])
             } else if outcome == .correctedWhileFetching {
@@ -260,6 +324,9 @@ final class TalkTranscriptCompletionTests: XCTestCase {
             "type": "res", "id": id, "ok": true, "payload": payload,
         ])
     }
+
+    private static let longSentence =
+        "I went through the whole list twice and fixed every entry that still pointed to the old address."
 
     private nonisolated static func finalEvent(runID: String, text: String, sequence: Int) throws -> Data {
         try self.chatEvent(runID: runID, state: "final", text: text, sequence: sequence)
@@ -304,14 +371,18 @@ private actor TranscriptRequestCapture {
 private final class TranscriptSpeechSynthesizer: TalkGatewaySpeechSynthesizing {
     private(set) var texts: [String] = []
     var holdsNext = false
+    var failsNext = false
     private var held: CheckedContinuation<Void, Never>?
 
     func synthesize(_ request: TalkGatewaySpeechRequest) async throws -> TalkGatewaySpeechAudio {
         self.texts.append(request.text)
+        let fails = self.failsNext
+        self.failsNext = false
         if self.holdsNext {
             self.holdsNext = false
             await withCheckedContinuation { self.held = $0 }
         }
+        if fails { throw URLError(.timedOut) }
         return TalkGatewaySpeechAudio(data: Data(request.text.utf8), provider: "xiaomi", outputFormat: "mp3")
     }
 
@@ -319,6 +390,11 @@ private final class TranscriptSpeechSynthesizer: TalkGatewaySpeechSynthesizing {
         self.held?.resume()
         self.held = nil
     }
+}
+
+@MainActor
+private final class TranscriptSystemVoice {
+    var texts: [String] = []
 }
 
 @MainActor
