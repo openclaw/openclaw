@@ -201,6 +201,7 @@ it.each([
     mocks.callGateway.mockResolvedValueOnce({
       file: "/logs/gateway.log",
       cursor: 8,
+      size: 0,
       lines: ["rpc line"],
     });
   }
@@ -265,7 +266,7 @@ it("joins cancelled journal recovery before releasing command resources", async 
       probeStarted.resolve(extra?.signal);
       await finishProbe.promise;
       order.push("probe settled");
-      return { cursor: 10, lines: ["late recovery line"] };
+      return { file: "/logs/gateway.log", cursor: 10, size: 0, lines: ["late recovery line"] };
     });
   mocks.readService.mockResolvedValue({ status: "running", pid: 2557 });
   mocks.readJournal

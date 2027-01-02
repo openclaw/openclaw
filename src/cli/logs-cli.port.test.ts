@@ -58,7 +58,12 @@ async function withLogsGateway(
             const payload =
               frame.method === "connect"
                 ? buildMinimalGatewayHelloOkPayload({ methods: ["logs.tail"] })
-                : { file: "selected-gateway.log", cursor: 1, lines: ["selected local log"] };
+                : {
+                    file: "selected-gateway.log",
+                    cursor: 1,
+                    size: 0,
+                    lines: ["selected local log"],
+                  };
             sendMinimalGatewayResponse(socket, frame.id, payload);
           }
         });

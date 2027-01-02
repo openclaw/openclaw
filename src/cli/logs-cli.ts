@@ -11,13 +11,17 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
+import { Value } from "typebox/value";
 import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { readConnectPairingRequiredMessage } from "../../packages/gateway-protocol/src/connect-error-details.js";
 import { isGatewayRestartUnavailableError } from "../../packages/gateway-protocol/src/restart-unavailable.js";
-import type { LogsTailResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import {
+  LogsTailResultSchema,
+  type LogsTailResult,
+} from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { clearActiveProgressLine } from "../../packages/terminal-core/src/progress-line.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { createSafeStreamWriter } from "../../packages/terminal-core/src/stream-writer.js";
@@ -101,6 +105,8 @@ const JOURNAL_FALLBACK_NOTICE =
 const JOURNAL_CURSOR_PREFIX = "-- cursor: ";
 const LOGS_MAX_LIMIT = 5000;
 const LOGS_MAX_BYTES = 1_000_000;
+const INVALID_LOGS_TAIL_REPLY =
+  "Gateway logs.tail reply did not include a valid log page. Try again, or contact the Gateway administrator if the problem persists.";
 
 async function fetchGatewayLogs(
   opts: LogsRequestOptions,
@@ -125,10 +131,10 @@ async function fetchGatewayLogs(
     params.follow,
   );
   params.signal?.throwIfAborted();
-  if (!payload || typeof payload !== "object") {
-    throw new Error("Unexpected logs.tail response");
+  if (!Value.Check(LogsTailResultSchema, payload)) {
+    throwExpectedCliError(INVALID_LOGS_TAIL_REPLY);
   }
-  return payload as LogsTailPayload;
+  return payload;
 }
 
 function shouldUseLocalLogsFallback(opts: LogsRequestOptions, error: unknown): boolean {

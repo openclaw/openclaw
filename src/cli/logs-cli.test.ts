@@ -28,7 +28,7 @@ function journalPage(line: string, cursor: string) {
 
 const logFile = "/tmp/openclaw.log";
 function logPage(lines: string[], cursor?: number, extra = {}) {
-  return { file: logFile, lines, ...(cursor === undefined ? {} : { cursor }), ...extra };
+  return { file: logFile, cursor: cursor ?? 0, size: 0, lines, ...extra };
 }
 const recoveredLine = "rpc recovered line";
 
@@ -138,6 +138,8 @@ it.each([
     await withTty(process.stdout, async () => {
       callGatewayFromCli.mockResolvedValueOnce({
         file: "/tmp/openclaw.log",
+        cursor: 0,
+        size: 0,
         lines: ["2025-01-01T12:00:00.000Z", undefined, "", "invalid-date"].map((timestamp) =>
           JSON.stringify({
             time: timestamp,
@@ -231,6 +233,8 @@ it.each([
       });
       callGatewayFromCli.mockResolvedValueOnce({
         file: `/tmp/${esc}[2Jopenclaw.log`,
+        cursor: 0,
+        size: 0,
         lines: [parsed, `${esc}[2Kraw${esc}]52;c;QQ==\u0007 line\u0085`],
       });
       const { stdout } = await run(args);
@@ -267,16 +271,20 @@ it.each([
 
 it("renders terminal control bytes in journal fallback source metadata inertly", async () => {
   const esc = "\u001b";
-  callGatewayFromCli.mockResolvedValueOnce({
-    sourceKind: "journal",
-    localFallback: true,
-    source: `journal${esc}]0;owned\u0007`,
-    service: { pid: 7, unit: `openclaw${esc}[2J.service` },
-    lines: [`${esc}[2Kline`],
-  });
-  const { stdout } = await run(["--plain", "--no-color"]);
+  useJournal();
+  callGatewayFromCli.mockRejectedValueOnce(transientCloseError());
+  execFileUtf8Tail.mockResolvedValueOnce(journalPage(`${esc}[2Kline`, "abc"));
+  const { stdout } = await runFailure([
+    "--follow",
+    "--plain",
+    "--no-color",
+    "--interval",
+    "1",
+    "--timeout",
+    "10",
+  ]);
   expect(hasTerminalControl(stdout.replaceAll("\n", ""))).toBe(false);
-  expectText(stdout, ["Log source: journal", "Service Unit: openclaw.service", "line"]);
+  expectText(stdout, ["Log source: journalctl", "Service Unit: openclaw-gateway.service", "line"]);
 });
 
 it.each([
@@ -603,4 +611,104 @@ it("routes terminal reset to stderr in --follow --json so stdout stays parseable
   expect(stdout).not.toContain("\x1b[");
 
   expect(stderr).toContain("\x1b[");
+});
+
+const INVALID_LOGS_TAIL_REPLY =
+  "Gateway logs.tail reply did not include a valid log page. Try again, or contact the Gateway administrator if the problem persists.";
+
+it.each([
+  { name: "null", reply: null },
+  { name: "empty object", reply: {} },
+  { name: "array", reply: [] },
+  { name: "non-array lines", reply: { file: logFile, lines: "one line" } },
+  { name: "non-string line", reply: { file: logFile, lines: [123] } },
+  { name: "numeric file", reply: { file: 123, lines: [] } },
+  { name: "blank file", reply: { file: " ", lines: [] } },
+  { name: "negative cursor", reply: { file: logFile, cursor: -1, lines: [] } },
+  { name: "fractional size", reply: { file: logFile, size: 1.5, lines: [] } },
+  { name: "negative skippedBytes", reply: { file: logFile, skippedBytes: -1, lines: [] } },
+  { name: "string truncated", reply: { file: logFile, truncated: "yes", lines: [] } },
+  { name: "string reset", reply: { file: logFile, reset: "no", lines: [] } },
+  { name: "unknown sourceKind", reply: { file: logFile, sourceKind: "stream", lines: [] } },
+  { name: "string source", reply: { file: logFile, source: 123, lines: [] } },
+  { name: "non-record service", reply: { file: logFile, service: "unit", lines: [] } },
+  { name: "string service pid", reply: { file: logFile, service: { pid: "7" }, lines: [] } },
+  { name: "numeric service unit", reply: { file: logFile, service: { unit: 7 }, lines: [] } },
+  { name: "string localFallback", reply: { file: logFile, localFallback: "yes", lines: [] } },
+])("rejects malformed logs.tail replies: $name", async ({ reply }) => {
+  callGatewayFromCli.mockResolvedValueOnce(reply);
+  const { stdout, stderr } = await runFailure(["--plain"]);
+  expect(stdout).toBe("");
+  expect(stderr).toContain(INVALID_LOGS_TAIL_REPLY);
+  expect(stderr).not.toContain("Unexpected logs.tail response");
+});
+
+it.each(["text", "json"])("rejects malformed logs.tail replies in %s mode", async (mode) => {
+  callGatewayFromCli.mockResolvedValueOnce({ file: logFile, lines: "not-an-array" });
+  const { stdout, stderr } = await runFailure([mode === "json" ? "--json" : "--plain"]);
+  expect(stdout).toBe("");
+  if (mode === "json") {
+    const parsed = JSON.parse(stderr.trim()) as Record<string, unknown>;
+    expect(parsed).toMatchObject({ type: "error", message: INVALID_LOGS_TAIL_REPLY });
+  } else {
+    expect(stderr).toContain(INVALID_LOGS_TAIL_REPLY);
+  }
+});
+
+it.each([
+  { name: "missing cursor", reply: { file: logFile, size: 0, lines: ["valid line"] } },
+  { name: "missing size", reply: { file: logFile, cursor: 0, lines: ["valid line"] } },
+  { name: "missing file", reply: { cursor: 0, size: 0, lines: ["valid line"] } },
+  { name: "string cursor", reply: { file: logFile, cursor: "1", size: 0, lines: ["valid line"] } },
+  {
+    name: "journal metadata",
+    reply: {
+      sourceKind: "journal",
+      localFallback: true,
+      source: "journalctl --user --boot",
+      service: { pid: 7, unit: "openclaw-gateway.service" },
+      lines: ["journal line"],
+    },
+  },
+])("rejects a Gateway logs.tail reply with $name", async ({ reply }) => {
+  callGatewayFromCli.mockResolvedValueOnce(reply);
+  const { stdout, stderr } = await runFailure(["--plain", "--no-color"]);
+  expect(stdout).toBe("");
+  expect(stderr).toContain(INVALID_LOGS_TAIL_REPLY);
+});
+
+it("rejects a malformed follow page after a valid page without printing or polling it", async () => {
+  callGatewayFromCli
+    .mockResolvedValueOnce(logPage(["valid first page"], 5))
+    .mockResolvedValueOnce({ file: logFile, cursor: "1", size: 0, lines: ["malformed page"] });
+  const { stdout, stderr } = await runFailure([
+    "--follow",
+    "--json",
+    "--interval",
+    "1",
+    "--timeout",
+    "50",
+  ]);
+  expect(stdout).toContain("valid first page");
+  expect(stdout).not.toContain("malformed page");
+  const errorLine = stderr
+    .trim()
+    .split("\n")
+    .map((line) => {
+      try {
+        return JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        return null;
+      }
+    })
+    .find((entry) => entry?.type === "error");
+  expect(errorLine?.message).toBe(INVALID_LOGS_TAIL_REPLY);
+  expect(callGatewayFromCli).toHaveBeenCalledTimes(2);
+  expectGatewayPoll(2, 5);
+});
+
+it("accepts a schema-valid logs.tail reply with file, cursor, and size", async () => {
+  callGatewayFromCli.mockResolvedValueOnce(logPage(["valid line"], 7, { size: 123 }));
+  const { stdout } = await run(["--plain", "--no-color"]);
+  expectText(stdout, ["Log file:", "valid line"]);
 });
