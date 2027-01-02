@@ -144,7 +144,7 @@ export async function freshTarget(github, context, number) {
   return { ...pr, locked: issue.locked, closed_by: issue.closed_by };
 }
 
-async function repositoryPermission(io, login) {
+export async function repositoryPermission(io, login) {
   try {
     const { data } = await io.call(io.github.rest.repos.getCollaboratorPermissionLevel, {
       username: login,
@@ -661,7 +661,7 @@ function matchingCiHandoff(pr, matching, unexecuted) {
     const since = approvalSince || time(run.created_at);
     return replacement
       ? { released: time(replacement.created_at), approvalSince: since, approvalIntervals }
-      : { task: "authorize CI", since, approvalIntervals };
+      : { task: "authorize CI", since, approvalIntervals, runId: run.id };
   }
   return pr.base?.repo?.id ? { forkRun: run, approvalSince, approvalIntervals } : {};
 }

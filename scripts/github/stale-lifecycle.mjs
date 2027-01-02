@@ -294,6 +294,7 @@ function reviewMarker(snapshot) {
   }
   return {
     ...assignment,
+    commentId: latest.id,
     reviews: history.reviews,
     previousHeadAt: history.previousHeadAt ?? assignment.priorHeadAt,
     publishedAt: time(latest.updated_at),
@@ -862,12 +863,11 @@ function removedInterval(
   return UNKNOWN_HANDOFF;
 }
 
-function labelHandoff(snapshot, witnesses) {
+function labelHandoff(snapshot, witnesses, marker = snapshot.pr.head && reviewMarker(snapshot)) {
   const { pr } = snapshot;
   if (!pr.head) {
     return issueHandoff(snapshot);
   }
-  const marker = reviewMarker(snapshot);
   const handoff = prLabelHandoff(snapshot, witnesses, marker);
   if (!handoff.released) {
     return handoff;
@@ -1026,8 +1026,7 @@ function overlappingReviewStart(snapshot, marker, handoff) {
   return Math.min(handoff.since, currentHeadWait(snapshot, marker, applied, status, before));
 }
 
-function reminderStart(snapshot, ci, handoff) {
-  const marker = reviewMarker(snapshot);
+function reminderStart(snapshot, ci, handoff, marker) {
   const reviewStart = overlappingReviewStart(snapshot, marker, handoff);
   let since = reviewStart ?? Infinity;
   const intervals = [
@@ -1150,6 +1149,10 @@ function executedCiProof(snapshot, statusesOnly = false) {
 }
 
 export function verifiedReadyHandoff(snapshot, now = Date.now()) {
+  return readyHandoff(snapshot, now);
+}
+
+function readyHandoff(snapshot, now, observed) {
   const { pr } = snapshot;
   const labels = labelsOf(pr);
   if (pr.state !== "open" || pr.merged || pr.draft || !labels.includes(READY_FOR_MAINTAINER)) {
@@ -1170,7 +1173,7 @@ export function verifiedReadyHandoff(snapshot, now = Date.now()) {
   ) {
     return { state: "not-ready" };
   }
-  const marker = reviewMarker(snapshot);
+  const marker = observed ? observed.marker : reviewMarker(snapshot);
   if (marker?.head === pr.head.sha && marker.state !== "ready") {
     return { state: "not-ready" };
   }
@@ -1190,10 +1193,13 @@ export function verifiedReadyHandoff(snapshot, now = Date.now()) {
   ) {
     return { state: "unknown", reason: "current checks or author review are unresolved" };
   }
-  const handoff = labelHandoff(
-    snapshot,
-    headWitnesses(snapshot).toSorted((a, b) => a.at - b.at),
-  );
+  const handoff =
+    observed?.handoff ??
+    labelHandoff(
+      snapshot,
+      headWitnesses(snapshot).toSorted((a, b) => a.at - b.at),
+      marker,
+    );
   if (
     handoff.task !== "review" ||
     !handoff.since ||
@@ -1204,6 +1210,57 @@ export function verifiedReadyHandoff(snapshot, now = Date.now()) {
     return { state: "unknown", reason: "no verified ready handoff" };
   }
   return { state: "ready", since: handoff.since };
+}
+
+function pendingHandoff(snapshot, witnesses) {
+  const ci = snapshot.ci ?? ciHandoff(snapshot);
+  const marker = snapshot.pr.head ? reviewMarker(snapshot) : null;
+  const handoff = labelHandoff(snapshot, witnesses, marker);
+  const { task } = ci.task ? ci : handoff;
+  return {
+    ci,
+    handoff,
+    marker,
+    task,
+    since: task ? reminderStart(snapshot, ci, handoff, marker) : undefined,
+  };
+}
+
+export function verifiedMaintainerWait(snapshot, now) {
+  const { pr } = snapshot;
+  if (snapshot.unstable || snapshot.historyProtection || snapshot.activityProtection) {
+    return { state: "unknown" };
+  }
+  if (pr.state !== "open" || pr.merged || pr.draft || securityProtection(snapshot.comments, pr)) {
+    return { state: "not-ready" };
+  }
+  const observed = pendingHandoff(
+    snapshot,
+    headWitnesses(snapshot).toSorted((a, b) => a.at - b.at),
+  );
+  const { ci, handoff, marker, task, since } = observed;
+  if (ci.protection) {
+    return { state: "unknown" };
+  }
+  if (!task) {
+    return { state: handoff.protection ? "unknown" : "not-ready" };
+  }
+  if (!ci.task && labelsOf(pr).includes(READY_FOR_MAINTAINER)) {
+    const readiness = readyHandoff(snapshot, now, observed);
+    if (readiness.state !== "ready") {
+      return readiness;
+    }
+  }
+  if (!since || since < time(pr.created_at) || since > now || ci.since > now || marker?.at > now) {
+    return { state: "unknown" };
+  }
+  return {
+    state: "ready",
+    task,
+    since,
+    runId: ci.runId,
+    commentId: handoff.task && marker?.commentId,
+  };
 }
 
 export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) {
@@ -1233,12 +1290,9 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
     return result("preserve", protectedReason);
   }
   const witnesses = head ? headWitnesses(snapshot).toSorted((a, b) => a.at - b.at) : [];
-  const ci = snapshot.ci ?? ciHandoff(snapshot);
-  const handoff = labelHandoff(snapshot, witnesses);
-  const pending = ci.task ? ci : handoff;
-  if (pending.task) {
-    const since = reminderStart(snapshot, ci, handoff);
-    return result("preserve", "maintainer-handoff", { task: pending.task, since });
+  const { ci, handoff, task, since } = pendingHandoff(snapshot, witnesses);
+  if (task) {
+    return result("preserve", "maintainer-handoff", { task, since });
   }
   if (ci.protection || handoff.protection) {
     return result("preserve", ci.protection || handoff.protection);

@@ -606,6 +606,7 @@ const repositoryScriptEntries = [
   // Security Review stages these entrypoints from isolated checkout attempts.
   "scripts/github/security-review-event.mjs!",
   "scripts/github/security-review.mjs!",
+  "scripts/github/maintainer-queue.mjs!",
   "scripts/sync-labels.ts!",
   "scripts/test-built-bundled-channel-entry-smoke.mts!",
   // The artifact producer invokes this shared test compiler owner by path.

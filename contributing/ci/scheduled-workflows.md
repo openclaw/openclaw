@@ -1078,6 +1078,39 @@ inactivity window. An old warning cannot close the item. The scheduled scan,
 exact backfills and final mutation checks all use the same rules. Reason-driven
 responses such as spam are separate.
 
+#### Read the full PR queue
+
+The Stale summary skips new PRs and shows only the current scan. For an
+inventory, use the read-only [queue producer](../../scripts/github/maintainer-queue.mjs)
+with a trusted GitHub Script client and the source checkout's commit in
+`context.sha`. No scheduled job or GitHub write is required.
+
+```js
+const { maintainerQueuePages } = await import(
+  `${process.env.GITHUB_WORKSPACE}/scripts/github/maintainer-queue.mjs`
+);
+const pages = await Array.fromAsync(maintainerQueuePages({ github, context }));
+const complete = pages.at(-1).complete;
+const rows = pages.flatMap((page) => page.rows).sort((a, b) => a.since.localeCompare(b.since));
+```
+
+Read once per refresh, not per viewer. Keep the [page metadata](../../scripts/github/maintainer-queue.d.mts)
+with the rows. Each page covers up to 100 open PRs, including drafts and
+nonmatches in the scanned count. Only the last page of an uninterrupted,
+gap-free scan from the beginning can confirm full coverage. Show partial
+results as partial, with the refresh time and coverage. An interrupted page
+can be retried from its `after` cursor; a suffix alone is not the backlog.
+Keep output within the reader's access scope and recheck GitHub before acting.
+
+All verified waits appear from day zero, even beyond the ten protected slots.
+At 7, 14, 21 and 30 days, flag the wait, surface it to the area, check for a
+blocker and follow up for a decision, respectively. An assignment doesn't
+resolve a wait. To own a deferral, a repository writer posts a standalone PR
+comment `Defer maintainer review of <full-head-sha> until YYYY-MM-DD`.
+Only unedited decisions from this wait count. The row stays visible and
+resumes its age-based action at midnight UTC on the revisit date. This does
+not change stale protection, capacity, reviewer requests or merge eligibility.
+
 #### Notices and closure
 
 Warnings name the full 7- or 14-day grace after the message and reopening/hold
