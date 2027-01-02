@@ -120,6 +120,15 @@ it.each([
     omitTarget: true,
   },
   {
+    name: "Slack root sender",
+    source: "telegram",
+    sourceAccount: "dnd",
+    requested: "slack",
+    channel: "slack",
+    expected: "dnd",
+    bound: false,
+  },
+  {
     name: "source-less Slack binding",
     source: undefined,
     sourceAccount: undefined,
@@ -168,7 +177,7 @@ it.each([
             channel === "signal"
               ? ["default", "office", "ops"]
               : channel === "slack"
-                ? ["ops", "alerts"]
+                ? ["default", "ops", "alerts"]
                 : ["ops", "broken"],
           defaultAccountId: () =>
             channel === "slack" ? "alerts" : channel === "signal" || bound ? "default" : "ops",
@@ -181,7 +190,10 @@ it.each([
         sendText: async ({ accountId, cfg }) => {
           if (
             channel === "slack" &&
-            typeof cfg.channels?.slack?.accounts?.[accountId ?? "default"]?.botToken !== "string"
+            typeof (
+              cfg.channels?.slack?.accounts?.[accountId ?? "default"]?.botToken ??
+              cfg.channels?.slack?.botToken
+            ) !== "string"
           ) {
             throw new Error("Selected Slack account token is unresolved");
           }
@@ -207,6 +219,7 @@ it.each([
       channels: {
         slack: {
           enabled: true,
+          botToken: "synthetic-root-token",
           defaultAccount: "alerts",
           accounts: {
             ops: {
