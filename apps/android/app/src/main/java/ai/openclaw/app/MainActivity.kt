@@ -157,6 +157,9 @@ class MainActivity : AppCompatActivity() {
     if (!readyViewModel.claimInitialIntentRouting()) {
       pendingIntentRouter.discardInitialIntent()
     }
+    (application as NodeApp).conversationNotificationLaunchStore.takeRejectedReplies().forEach { launch ->
+      readyViewModel.restoreRejectedReply(launch.target, launch.rejectedReply)
+    }
     pendingIntentRouter.activate { pending, initial ->
       handleLaunchIntent(viewModel = readyViewModel, intent = pending, initial = initial)
     }
@@ -222,9 +225,9 @@ class MainActivity : AppCompatActivity() {
     }
     parseConversationNotificationLaunchIntent(
       intent = intent,
-      takeTarget = (application as NodeApp).conversationNotificationLaunchStore::take,
-    )?.let { target ->
-      viewModel.openConversationNotification(target)
+      takeLaunch = (application as NodeApp).conversationNotificationLaunchStore::take,
+    )?.let { launch ->
+      viewModel.openConversationNotification(launch.target, launch.rejectedReply)
       return
     }
     parseHomeDestinationIntent(intent)?.let { destination ->

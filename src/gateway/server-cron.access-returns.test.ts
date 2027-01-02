@@ -1,4 +1,4 @@
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDefaultDeps } from "../cli/deps.js";
@@ -8,6 +8,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as isolatedAgent from "../cron/isolated-agent.js";
 import { CronService } from "../cron/service.js";
 import { makeCronStreamSandboxTarget } from "../cron/stream-sandbox.test-support.js";
 import { cronStreamScheduleKey } from "../cron/stream-schedule.js";
@@ -137,6 +138,7 @@ afterEach(() => {
 });
 
 const kinds = ["command", "watched command", "stream", "sandbox stream"] as const;
+const watched = ["watched command", "stream", "sandbox stream"] as const;
 const causes = ["role-denies", "requester-access-ended", "agent-not-in-role"] as const;
 type Kind = (typeof kinds)[number];
 type Access = "allowed" | (typeof causes)[number];
@@ -445,6 +447,42 @@ it.each(kinds)(
 );
 
 it.each(kinds)(
+  "a %s switched on again after access returned no longer waits",
+  { timeout: 60_000 },
+  async (kind) => {
+    await withAutomations(async ({ marker, allow, add, pause, resume, read, until }) => {
+      allow("role-denies");
+      const id = await add(definition(kind, marker));
+      await until(async () => expect(waitingCause(await read(id))).toBe("role-denies"));
+      await pause(id);
+      allow("allowed");
+      await resume(id);
+      await until(() => expect(existsSync(marker)).toBe(true));
+      await until(async () => expect(waitingCause(await read(id))).toBeUndefined());
+      expect((await read(id)).state.failureAlertIncident).toBeUndefined();
+    }, kind === "sandbox stream");
+  },
+);
+
+it.each(watched)(
+  "a %s paused and switched on while access is missing tells someone once",
+  { timeout: 60_000 },
+  async (kind) => {
+    await withAutomations(async ({ marker, allow, add, pause, resume, read, until }) => {
+      allow("role-denies");
+      const id = await add(definition(kind, marker));
+      await until(() => expect(observed.alerts).toHaveLength(1));
+      await pause(id);
+      await resume(id);
+      const checks = observed.checks;
+      await until(() => expect(observed.checks).toBeGreaterThanOrEqual(checks + 3));
+      expect(waitingCause(await read(id))).toBe("role-denies");
+      expect(observed.alerts).toHaveLength(1);
+    }, kind === "sandbox stream");
+  },
+);
+
+it.each(kinds)(
   "a %s does not run once its owner's profile is removed",
   { timeout: 60_000 },
   async (kind) => {
@@ -533,8 +571,6 @@ it.each([
     }, kind === "sandbox stream");
   },
 );
-
-const watched = ["watched command", "stream", "sandbox stream"] as const;
 
 it.each(watched)(
   "a %s reports a second wait after it ran again",
@@ -936,33 +972,41 @@ it.each(causes)(
 );
 
 it.each(["command", "agent task"] as const)(
-  "a one-time %s ends when it is refused at its time",
+  "a one-time %s waits when it is refused at its time and runs once afterwards",
   { timeout: 120_000 },
   async (kind) => {
-    await withAutomations(async ({ marker, allow, add, read, now, pass }) => {
+    await withAutomations(async ({ marker, allow, add, read, now, pass, until }) => {
       allow("role-denies");
       const id = await add({
         schedule: { kind: "at", at: new Date(now() + 60_000).toISOString() },
-        payload: kind === "command" ? shell(`echo ran > ${JSON.stringify(marker)}`) : agentTurn,
+        payload: kind === "command" ? shell(`echo ran >> ${JSON.stringify(marker)}`) : agentTurn,
       });
-      await pass(1);
-      const ended = await vi.waitFor(async () => {
-        const job = await read(id);
-        expect(job.state.lastStatus).toBe("error");
-        expect(job.enabled).toBe(false);
-        return job;
-      });
-      expect(ended.state.nextRunAtMs).toBeUndefined();
-      expect(waitingCause(ended)).toBe("role-denies");
+      await pass(20);
+      const waiting = await read(id);
+      expect(waiting).toMatchObject({ enabled: true, state: { lastStatus: "error" } });
+      expect(waiting.state.nextRunAtMs).toBeGreaterThan(now());
+      expect(waitingCause(waiting)).toBe("role-denies");
       expect(observed.alerts).toHaveLength(1);
-
-      allow("allowed");
-      await pass(30);
-      expect(await read(id)).toMatchObject({
-        enabled: false,
-        state: { lastRunAtMs: ended.state.lastRunAtMs },
-      });
       expect(existsSync(marker)).toBe(false);
+
+      const runTurn = vi
+        .spyOn(isolatedAgent, "runCronIsolatedAgentTurn")
+        .mockResolvedValue({ status: "ok" });
+      try {
+        allow("allowed");
+        await until(async () =>
+          expect(await read(id)).toMatchObject({ enabled: false, state: { lastStatus: "ok" } }),
+        );
+        await pass(30);
+        expect((await read(id)).state.nextRunAtMs).toBeUndefined();
+        expect(runTurn).toHaveBeenCalledTimes(kind === "command" ? 0 : 1);
+        if (kind === "command") {
+          expect(readFileSync(marker, "utf8")).toBe("ran\n");
+        }
+        expect(observed.alerts).toHaveLength(1);
+      } finally {
+        runTurn.mockRestore();
+      }
     });
   },
 );

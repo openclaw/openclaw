@@ -1,7 +1,12 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatMessageReply
+import ai.openclaw.app.chat.ChatPeer
+import ai.openclaw.app.chat.ChatPluginResult
 import ai.openclaw.app.chat.ChatReactionSummary
+import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.chat.parseYouTubeVideo
@@ -25,6 +30,7 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -91,7 +97,7 @@ internal fun ChatBubble(
   role: String,
   live: Boolean,
   content: List<ChatMessageContent>,
-  onReplyMessage: (String) -> Unit,
+  onReplyMessage: (ChatReplyTarget) -> Unit,
   sessionActionsEnabled: Boolean,
   onRewindMessage: (String) -> Unit,
   onForkMessage: (String) -> Unit,
@@ -104,10 +110,17 @@ internal fun ChatBubble(
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   inboundMediaBasePath: String? = null,
   embedScriptsAllowed: Boolean = false,
-  senderLabel: String? = null,
   agentName: String = nativeString("OpenClaw"),
+  onReplyInNewChat: ((ChatReplyTarget) -> Unit)? = null,
+  repliesTo: ChatMessageReply? = null,
+  onOpenOriginal: (String) -> Unit = {},
+  found: Boolean = false,
+  onFoundShown: () -> Unit = {},
   details: ChatMessageDetails? = null,
+  /** Set when someone else wrote this request. */
+  peer: ChatPeer? = null,
   interrupted: Boolean = false,
+  delivery: ChatMessageDelivery? = null,
   reactions: List<ChatReactionSummary> = emptyList(),
   reactionViewerId: String? = null,
   onReact: ((String, String, Boolean) -> Unit)? = null,
@@ -116,22 +129,17 @@ internal fun ChatBubble(
   fullContent: List<ChatMessageContent>? = content,
   truncated: Boolean = false,
   folded: Boolean = false,
+  pluginResults: List<ChatPluginResult> = emptyList(),
 ) {
   val normalizedRole = role.trim().lowercase(Locale.US)
   val isUser = normalizedRole == "user"
-  val peerSenderLabel = senderLabel?.trim()?.takeIf { isUser && it.isNotEmpty() }
   val speaker =
     when {
-      isUser -> peerSenderLabel ?: nativeString("You")
+      isUser -> if (peer == null) nativeString("You") else peer.name ?: nativeString("Unknown sender")
       normalizedRole == "system" -> nativeString("System")
       else -> nativeString("OpenClaw")
     }
-  val caption =
-    when {
-      normalizedRole == "system" -> nativeString("System")
-      peerSenderLabel != null -> peerSenderLabel
-      else -> null
-    }
+  val caption = if (normalizedRole == "system") nativeString("System") else null
   val shownContent = remember(content, normalizedRole) { if (normalizedRole == "assistant") projectYouTubeEmbeds(content) else content }
   val visibleContent =
     shownContent.filter { part ->
@@ -146,6 +154,14 @@ internal fun ChatBubble(
 
         "canvas" -> {
           normalizedRole == "assistant" && part.widget != null
+        }
+
+        "clawhub" -> {
+          normalizedRole == "assistant" && part.pluginRecommendation != null
+        }
+
+        "template_plugin_install" -> {
+          normalizedRole == "assistant" && part.pluginInstall != null
         }
 
         else -> {
@@ -170,6 +186,10 @@ internal fun ChatBubble(
   val collapsibleUserText = shouldUseUserMessageDisclosure(isUser, displayableContent)
   var userMessageExpanded by rememberSaveable(messageId, messageText) { mutableStateOf(false) }
   val heldPhoto = displayableContent.firstOrNull { it.type == "image" }
+  val attachmentExport = LocalChatAttachmentExport.current
+  val attachments = remember(displayableContent) { displayableContent.toAttachmentDescriptors() }
+  // Files carry their own Download button; photos, audio and video are saved from the message menu.
+  val savable = remember(displayableContent) { displayableContent.filter { it.type != "file" || it.isAudioAttachment() || it.isVideoAttachment() }.toAttachmentDescriptors() }
   val messageSpeech = speechState?.takeIf { it.messageId == messageId }
   val canListen = !live && messageId != null && normalizedRole == "assistant" && messageText.isNotBlank()
   val toggleListen: (() -> Unit)? =
@@ -183,6 +203,7 @@ internal fun ChatBubble(
     user = isUser,
     speaker = speaker,
     separateContent = true,
+    peer = peer != null,
     messageActions = { modifier, body ->
       ChatMessageActionHost(
         text = actionText,
@@ -191,7 +212,10 @@ internal fun ChatBubble(
         author = if (normalizedRole == "assistant") agentName else speaker,
         photo = heldPhoto?.let { photo -> { ChatExcerptPhoto(photo, loadImageArtifact) } },
         details = details,
-        showSessionActions = isUser && entryId != null && sessionActionsEnabled,
+        entryId = entryId,
+        onReplyInNewChat = onReplyInNewChat,
+        showSessionActions = isUser && peer == null && entryId != null && sessionActionsEnabled,
+        peer = peer != null,
         onRewind = entryId?.let { value -> { onRewindMessage(value) } },
         onFork = entryId?.let { value -> { onForkMessage(value) } },
         enabled = !live,
@@ -203,11 +227,19 @@ internal fun ChatBubble(
           },
         user = isUser,
         onReadFull = onReadFull,
-        modifier = modifier,
-        content = body,
+        mediaActions =
+          if (attachmentExport == null || savable.isEmpty()) {
+            emptyList()
+          } else {
+            listOf(ChatMessageAction(R.drawable.ic_symbol_download, nativeString("Save to device")) { attachmentExport.save(savable) })
+          },
+        onShareMedia = attachmentExport?.takeIf { attachments.isNotEmpty() }?.let { export -> { export.share(attachments) } },
+        modifier = modifier.foundMessage(found, onFoundShown),
+        content = { CompositionLocalProvider(LocalMessageAttachments provides attachments) { body() } },
       )
     },
     footer = {
+      delivery?.let { it.label() }
       if (onReadFull != null && (folded || truncated)) {
         ChatMoreButton(nativeString("Show full message"), Modifier, PaddingValues(vertical = 14.dp), onReadFull)
       }
@@ -236,19 +268,25 @@ internal fun ChatBubble(
     caption?.let {
       Text(it, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
     }
+    val firstText = groups.firstOrNull { !it.first().isDetachedChatAttachment() }
+    val reference = @Composable { repliesTo?.let { ChatReplyReference(it, agentName, onOpenOriginal) } }
+    if (repliesTo != null && firstText == null) ChatMessageTextSurface(isUser, peer != null) { reference() }
     groups.forEach { parts ->
-      if (parts.first().isDetachedChatAttachment()) {
+      if (parts.first().isPluginPart()) {
+        ChatPluginParts(parts)
+      } else if (parts.first().isDetachedChatAttachment()) {
         ChatMessageAttachmentGroup(
+          modifier = if (delivery?.mediaPending == true) Modifier.alpha(CHAT_PENDING_MEDIA_ALPHA) else Modifier,
           parts = parts,
-          user = isUser,
+          user = isUser && peer == null,
           resolverReady = inlineWidgetResolverReady,
           inboundMediaBasePath = inboundMediaBasePath,
           loadImage = loadImageArtifact,
-          loadMedia = loadMediaArtifact,
           photoSlots = photoSlots,
         )
       } else {
-        ChatMessageTextSurface(isUser) {
+        ChatMessageTextSurface(isUser, peer != null) {
+          if (parts === firstText) reference()
           if (collapsibleUserText && messageText.isNotBlank()) {
             ChatUserMessageText(
               textParts = displayableContent.mapNotNull { it.text },
@@ -279,6 +317,7 @@ internal fun ChatBubble(
                   loadMedia = loadMediaArtifact,
                   resolverReady = inlineWidgetResolverReady,
                 )
+                part.toAttachmentDescriptor()?.let { ChatAttachmentStatus(it) }
               }
 
               part.isAudioAttachment() || part.isVideoAttachment() -> {
@@ -317,10 +356,11 @@ internal fun ChatBubble(
       }
     }
     if (transcript != null && !transcriptShown) {
-      ChatMessageTextSurface(isUser) {
+      ChatMessageTextSurface(isUser, peer != null) {
         ChatVoiceTranscriptBlock(transcript = transcript, stateKey = messageId)
       }
     }
+    ChatPluginResults(pluginResults)
   }
 }
 

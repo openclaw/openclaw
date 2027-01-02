@@ -33,6 +33,7 @@ import { isHistoryLimitSessionKey } from "../history.js";
 import { log } from "../logger.js";
 import {
   createPromptCacheRequestObserver,
+  formatPromptCacheDropReason,
   shouldWarnPromptCacheDrop,
   type MeasuredRequestContext,
 } from "../prompt-cache-request-observer.js";
@@ -172,13 +173,11 @@ export function installEmbeddedAttemptStreamGuards(
     },
     (observation, snapshot) => {
       if (observation.broke) {
-        const changes =
-          observation.changes?.map((change) => `${change.code}(${change.detail})`).join(", ") ??
-          observation.dropCause;
+        const reason = formatPromptCacheDropReason(observation);
         log[shouldWarnPromptCacheDrop(observation) ? "warn" : "debug"](
           `[prompt-cache] cache read dropped ${observation.previousReusable} -> ${observation.cacheRead} ` +
             `(previous read ${observation.previousCacheRead ?? 0} + write ${observation.previousCacheWrite ?? 0}) ` +
-            `runId=${attempt.runId} request=${observation.requestIndex} for ${snapshot.provider}/${snapshot.modelId} via ${streamStrategy}; ${changes}; ` +
+            `runId=${attempt.runId} request=${observation.requestIndex} for ${snapshot.provider}/${snapshot.modelId} via ${streamStrategy}; ${reason}; ` +
             `requestGapMs=${observation.requestGapMs ?? "unknown"} promptTokens=${observation.promptTokens ?? "unknown"} ` +
             `responseId=${observation.responseId ?? "unknown"} sessionId=${attempt.sessionId} ` +
             `${turnFacts} ` +

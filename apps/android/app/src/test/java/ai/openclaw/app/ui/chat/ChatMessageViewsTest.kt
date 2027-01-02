@@ -5,6 +5,7 @@ import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatOutboxAttachment
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
+import ai.openclaw.app.chat.ChatPeer
 import ai.openclaw.app.chat.ChatWidgetPreview
 import ai.openclaw.app.chat.parseChatMessageContent
 import ai.openclaw.app.chat.parseYouTubeVideo
@@ -341,12 +342,7 @@ class ChatMessageViewsTest {
             resolveInlineWidgetResource = { _, _ -> null },
             loadImageArtifact = { null },
             loadMediaArtifact = { _, _, _ -> null },
-            senderLabel =
-              when (body) {
-                "peer body" -> "  Alex (Slack)  "
-                "assistant body", "system body", "live body" -> "Spoofed sender"
-                else -> null
-              },
+            peer = ChatPeer("alex", "Alex (Slack)").takeIf { body == "peer body" },
           )
         }
       }
@@ -354,7 +350,6 @@ class ChatMessageViewsTest {
 
     val userBubble = composeRule.onNode(hasContentDescription("You") and hasText("user body")).assertExists()
     composeRule.onNode(hasContentDescription("Alex (Slack)") and hasText("peer body")).assertExists()
-    composeRule.onNodeWithText("Alex (Slack)", useUnmergedTree = true).assertIsDisplayed()
     val assistantBubble = composeRule.onNode(hasContentDescription("OpenClaw") and hasText("assistant body")).assertExists()
     composeRule.onNode(hasContentDescription("System") and hasText("system body")).assertExists()
     composeRule.onNode(hasContentDescription("OpenClaw") and hasText("live body")).assertExists()
@@ -365,7 +360,6 @@ class ChatMessageViewsTest {
     }
     composeRule.onAllNodesWithText("You", useUnmergedTree = true).assertCountEquals(0)
     composeRule.onAllNodesWithText("OpenClaw", useUnmergedTree = true).assertCountEquals(0)
-    composeRule.onAllNodesWithText("Spoofed sender", useUnmergedTree = true).assertCountEquals(0)
     composeRule.onAllNodesWithText("System", useUnmergedTree = true).assertCountEquals(1)
     composeRule.onAllNodesWithText("OpenClaw · Live", useUnmergedTree = true).assertCountEquals(0)
 
@@ -432,15 +426,8 @@ class ChatMessageViewsTest {
       }
     }
 
-    listOf("assistant.pdf", "unpersisted.pdf", "disabled.pdf").forEach { fileName ->
-      val speaker = if (fileName == "assistant.pdf") "OpenClaw" else "You"
-      val semantics =
-        composeRule
-          .onNode(hasContentDescription(speaker) and hasText(fileName))
-          .fetchSemanticsNode()
-          .config
-      assertTrue(SemanticsActions.OnLongClick !in semantics)
-    }
+    val unpersisted = composeRule.onNode(hasContentDescription("You") and hasText("unpersisted.pdf")).fetchSemanticsNode()
+    assertTrue(SemanticsActions.OnLongClick !in unpersisted.config)
 
     listOf("photo.png" to "Rewind to here", "report.pdf" to "Fork from here").forEach { (fileName, selectedAction) ->
       composeRule
@@ -450,7 +437,7 @@ class ChatMessageViewsTest {
       listOf("Rewind to here", "Fork from here").forEach { label ->
         composeRule.onNode(hasText(label) and hasClickAction()).assertExists()
       }
-      listOf("Copy", "Select text", "Share", "Reply", "Listen").forEach { label ->
+      listOf("Copy", "Select text", "Share", "Listen").forEach { label ->
         composeRule.onAllNodes(hasText(label) and hasAnyAncestor(isDialog())).assertCountEquals(0)
       }
       composeRule.onNodeWithText(selectedAction).performClick()
@@ -638,7 +625,7 @@ class ChatMessageViewsTest {
   @Test
   @Config(sdk = [36], qualifiers = "en-rUS-w360dp-h800dp-420dpi")
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
-  fun typingStreamingAndConfirmedAssistantKeepInsetTransparentGeometry() {
+  fun streamingAndConfirmedAssistantShareOneOpenColumn() {
     val resolver = RuntimeEnvironment.getApplication().contentResolver
     val originalScale = Settings.Global.getString(resolver, Settings.Global.ANIMATOR_DURATION_SCALE)
     Settings.Global.putFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
@@ -650,16 +637,12 @@ class ChatMessageViewsTest {
           canvas = ClawTheme.colors.canvas
           Column(Modifier.size(360.dp, 800.dp).background(canvas)) {
             Box(Modifier.testTag("assistant-row")) {
-              if (phase.value == 0) {
-                ChatTypingIndicatorBubble("geometry-run", observedAtElapsedMs = 0L)
-              } else {
-                GeometryTranscriptBubble("assistant", "assistant", "Assistant reply", live = phase.value == 1)
-              }
+              GeometryTranscriptBubble("assistant", "assistant", "Assistant reply", live = phase.value == 1)
             }
           }
         }
       }
-      for (nextPhase in 0..2) {
+      for (nextPhase in 1..2) {
         composeRule.runOnIdle { phase.value = nextPhase }
         val row = composeRule.onNodeWithTag("assistant-row").fetchSemanticsNode().boundsInRoot
         val bubble = composeRule.onNode(hasContentDescription("OpenClaw"))
@@ -670,11 +653,7 @@ class ChatMessageViewsTest {
         // The top padding and trailing edge must expose the canvas, not a raised panel or border.
         assertEquals(canvas.toArgb(), pixels[pixels.width / 2, 0].toArgb())
         assertEquals(canvas.toArgb(), pixels[pixels.width - 1, pixels.height / 2].toArgb())
-        if (nextPhase == 0) {
-          composeRule.onNode(hasContentDescription("Working"), useUnmergedTree = true).assertIsDisplayed()
-        } else {
-          composeRule.onNodeWithText("Assistant reply", useUnmergedTree = true).assertIsDisplayed()
-        }
+        composeRule.onNodeWithText("Assistant reply", useUnmergedTree = true).assertIsDisplayed()
       }
     } finally {
       Settings.Global.putString(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, originalScale)
@@ -924,8 +903,8 @@ class ChatMessageViewsTest {
         ChatSystemNoticeRow(
           ChatTimelineItem.SystemNotice(
             key = "system-notice:1:0",
-            label = "System · restart recovery",
-            body = "Turn interrupted by a gateway restart — asked the agent to resume and finish the response.",
+            label = "Gateway restarted",
+            body = "Gateway restarted during update.",
           ),
         )
         ChatSystemDividerRow(
@@ -939,9 +918,9 @@ class ChatMessageViewsTest {
       }
     }
 
-    composeRule.onNodeWithText("System · restart recovery").assertIsDisplayed()
+    composeRule.onNodeWithText("Gateway restarted").assertIsDisplayed()
     composeRule
-      .onNodeWithText("Turn interrupted by a gateway restart — asked the agent to resume and finish the response.")
+      .onNodeWithText("Gateway restarted during update.")
       .assertIsDisplayed()
     composeRule.onNodeWithText("Context compacted · saved 875.3k tokens").assertIsDisplayed()
   }

@@ -82,6 +82,10 @@ export class ModelSetupWizardRunner {
     return this.session?.admitted === true;
   }
 
+  get cancellationRequested(): boolean {
+    return this.session?.cancellationRequested === true;
+  }
+
   get isSuspended(): boolean {
     return this.session?.suspended === true;
   }

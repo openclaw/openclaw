@@ -465,7 +465,7 @@ struct ChatAgentAvatar: View {
 /// arrives from the Gateway redraws the avatars and not the rows around them.
 struct ChatAssistantAvatar: View {
     @Environment(\.openClawAssistantIdentity) private var identity
-    var size: CGFloat = 30
+    let size: CGFloat
 
     var body: some View {
         ChatAgentAvatar(
@@ -523,6 +523,7 @@ struct ChatGatewayResources: Equatable {
 
     var allowsYouTubePlayback: @MainActor @Sendable () async -> Bool = { false }
 
+    var imageScope: (@MainActor () -> OpenClawChatImageScope?)?
     var displayImage: ChatImageDisplay?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -623,7 +624,6 @@ struct ChatMessageBubble: View, @MainActor Equatable {
     let style: OpenClawChatView.Style
     let markdownVariant: ChatMarkdownVariant
     let displayOptions: OpenClawChatDisplayOptions
-    let showsAssistantAvatar: Bool
     let contextWindowTokens: Int?
     let userMessageExpanded: Bool
     let onToggleUserMessageExpanded: @MainActor () -> Void
@@ -671,7 +671,6 @@ struct ChatMessageBubble: View, @MainActor Equatable {
             lhs.sourcePreviews == rhs.sourcePreviews &&
             lhs.markdownVariant.rawValue == rhs.markdownVariant.rawValue &&
             lhs.displayOptions.rawValue == rhs.displayOptions.rawValue &&
-            lhs.showsAssistantAvatar == rhs.showsAssistantAvatar &&
             lhs.contextWindowTokens == rhs.contextWindowTokens &&
             lhs.userMessageExpanded == rhs.userMessageExpanded &&
             lhs.inlineWidgetScope == rhs.inlineWidgetScope
@@ -708,31 +707,21 @@ struct ChatMessageBubble: View, @MainActor Equatable {
                 #endif
                 .frame(maxWidth: .infinity, alignment: self.userEdge)
         } else {
-            // Replies span the reading column; only the avatar gutter (wide panes) narrows them.
-            HStack(alignment: .top, spacing: 8) {
-                if self.showsAssistantAvatar, !self.isRunContent, !self.isForwardedRun {
-                    ChatAssistantAvatar()
-                        .padding(.top, 1)
+            Group {
+                let content = self.messageBody
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if self.message.isNestedToolActivity {
+                    content
+                } else {
+                    content.contentShape(.accessibility, Rectangle())
                 }
-
-                Group {
-                    let content = self.messageBody
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if self.message.isNestedToolActivity {
-                        content
-                    } else {
-                        content.contentShape(.accessibility, Rectangle())
-                    }
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("chat-assistant-message-body")
-                #if os(iOS)
-                .accessibilityValue(Text(verbatim: self.clock?.spoken ?? ""))
-                #endif
-                .assistantSpeakerLabel(
-                    avatarHidden: !self.showsAssistantAvatar && !self.isRunContent)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat-assistant-message-body")
+            #if os(iOS)
+            .accessibilityValue(Text(verbatim: self.clock?.spoken ?? ""))
+            #endif
+            .assistantSpeakerLabel(isNamed: !self.isRunContent)
         }
     }
 
@@ -1666,6 +1655,7 @@ private struct AttachmentRow: View {
                 height: self.att.height,
                 tileSide: self.imageTileSide,
                 maxWidth: self.column.bubbleAndMediaMaxWidth,
+                imageScope: self.gateway?.imageScope?(),
                 memoryAlias: image.memoryAlias,
                 loadingLabel: String(localized: "Loading photo"),
                 resolverReady: image.local != nil || self.gateway?.isResolverReady() == true,
@@ -1754,6 +1744,7 @@ private struct AttachmentRow: View {
                     height: self.att.height,
                     tileSide: self.imageTileSide,
                     maxWidth: self.column.bubbleAndMediaMaxWidth,
+                    imageScope: self.gateway?.imageScope?(),
                     resolverReady: resolverReady,
                     gallery: self.imageGallery,
                     load: { try await self.loadMedia($0, .image, nil) },
@@ -2028,35 +2019,26 @@ struct ChatStreamingAssistantBubble: View {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     let text: ChatStreamingAssistantText
     let markdownVariant: ChatMarkdownVariant
-    let showsAssistantAvatar: Bool
 
     var body: some View {
         // swiftlint:disable:next redundant_discardable_let
         let _ = ChatBehaviorProbe.countBody("live")
-        HStack(alignment: .top, spacing: 8) {
-            if self.showsAssistantAvatar, !self.isRunContent {
-                ChatAssistantAvatar()
-                    .padding(.top, 1)
-            }
-
-            VStack(alignment: .leading, spacing: 10) {
-                ChatStreamingAssistantTextBody(
-                    text: self.text,
-                    markdownVariant: self.markdownVariant,
-                    textColor: self.isDesktopLayout
-                        ? OpenClawChatTheme.desktopText(in: self.colorScheme, contrast: self.colorSchemeContrast)
-                        : OpenClawChatTheme.assistantText,
-                    preparation: self.markdownPreparation)
-            }
-            .padding(.vertical, 5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .focusable(false)
-            .contentShape(.accessibility, Rectangle())
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("chat-streaming-assistant-body")
-            .assistantSpeakerLabel(avatarHidden: !self.showsAssistantAvatar && !self.isRunContent)
+        VStack(alignment: .leading, spacing: 10) {
+            ChatStreamingAssistantTextBody(
+                text: self.text,
+                markdownVariant: self.markdownVariant,
+                textColor: self.isDesktopLayout
+                    ? OpenClawChatTheme.desktopText(in: self.colorScheme, contrast: self.colorSchemeContrast)
+                    : OpenClawChatTheme.assistantText,
+                preparation: self.markdownPreparation)
         }
+        .padding(.vertical, 5)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .focusable(false)
+        .contentShape(.accessibility, Rectangle())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-streaming-assistant-body")
+        .assistantSpeakerLabel(isNamed: !self.isRunContent)
     }
 }
 
@@ -2064,8 +2046,7 @@ extension ChatStreamingAssistantBubble: @MainActor Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.text.sourceText == rhs.text.sourceText &&
             lhs.text.includesThinking == rhs.text.includesThinking &&
-            lhs.markdownVariant == rhs.markdownVariant &&
-            lhs.showsAssistantAvatar == rhs.showsAssistantAvatar
+            lhs.markdownVariant == rhs.markdownVariant
     }
 }
 
@@ -2407,19 +2388,18 @@ struct ChatStreamingAssistantTextBody: View {
 }
 
 extension View {
-    /// Without an avatar beside it, the reply's own container names the assistant for VoiceOver.
-    /// The label is empty where the avatar is shown, so a size-class change keeps the view's identity.
-    func assistantSpeakerLabel(avatarHidden: Bool) -> some View {
-        self.modifier(ChatAssistantSpeakerLabel(avatarHidden: avatarHidden))
+    /// The reply's outermost container names the assistant for VoiceOver.
+    func assistantSpeakerLabel(isNamed: Bool = true) -> some View {
+        self.modifier(ChatAssistantSpeakerLabel(isNamed: isNamed))
     }
 }
 
 /// Reads the assistant's name itself, so a name change relabels the container without re-running it.
 private struct ChatAssistantSpeakerLabel: ViewModifier {
     @Environment(\.openClawAssistantIdentity) private var identity
-    let avatarHidden: Bool
+    let isNamed: Bool
 
     func body(content: Content) -> some View {
-        content.accessibilityLabel(Text(verbatim: self.avatarHidden ? self.identity.name ?? "" : ""))
+        content.accessibilityLabel(Text(verbatim: self.isNamed ? self.identity.name ?? "" : ""))
     }
 }

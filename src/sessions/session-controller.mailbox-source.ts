@@ -149,6 +149,15 @@ export function resolveSessionControllerInjectionSignal(
   );
 }
 
+export function getSessionControllerInjectionPredecessors(input: SessionControllerInput) {
+  return input.mailbox.entries
+    .filter(
+      (entry) =>
+        entry.sequence < input.sequence && entry.phase !== "consumed" && entry.claim === undefined,
+    )
+    .map((entry) => entry.injectionOrder.submitted);
+}
+
 export function beginSessionControllerSourceInjection(
   input: SessionControllerInput,
   options: {
@@ -176,12 +185,7 @@ export function beginSessionControllerSourceInjection(
     return { admit: async () => false, submitted() {}, accepted() {}, finish() {} };
   }
   const phase = input.phase;
-  const olderReservations = input.mailbox.entries
-    .filter(
-      (entry) =>
-        entry.sequence < input.sequence && entry.phase !== "consumed" && entry.claim === undefined,
-    )
-    .map((entry) => entry.injectionOrder.submitted);
+  const olderReservations = getSessionControllerInjectionPredecessors(input);
   const predecessor =
     input.policy.mode === "interrupt" || olderReservations.length === 0
       ? Promise.resolve(true)

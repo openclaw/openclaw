@@ -1,7 +1,7 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.i18n.NativeText
-import ai.openclaw.app.i18n.joinedNativeText
 import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.verbatimText
 import kotlinx.serialization.json.JsonArray
@@ -15,6 +15,7 @@ data class GatewayCronStatus(
   val enabled: Boolean,
   val jobs: Int,
   val nextWakeAtMs: Long?,
+  val loaded: Boolean = false,
 )
 
 data class GatewayCronJobSummary(
@@ -25,6 +26,22 @@ data class GatewayCronJobSummary(
   val promptPreview: NativeText,
   val nextRunAtMs: Long?,
   val lastRunStatus: String?,
+  val runningAtMs: Long? = null,
+  val agentId: String? = null,
+  val sessionKey: String? = null,
+)
+
+data class GatewayCronDelivery(
+  val mode: String,
+  val channel: String?,
+  val to: String?,
+  val accountId: String?,
+)
+
+data class GatewayCronFailureAlert(
+  val enabled: Boolean?,
+  val after: Long? = null,
+  val cooldownMs: Long? = null,
 )
 
 data class GatewayCronJobDetail(
@@ -35,7 +52,6 @@ data class GatewayCronJobDetail(
   val deleteAfterRun: Boolean,
   val scheduleKind: String,
   val scheduleLabel: NativeText,
-  val scheduleDetail: NativeText,
   val scheduleAt: String?,
   val scheduleEveryMs: Long?,
   val scheduleAnchorMs: Long?,
@@ -48,13 +64,12 @@ data class GatewayCronJobDetail(
   val wakeMode: String,
   val payloadKind: String,
   val payloadText: String?,
-  val payloadLabel: NativeText,
   val payloadModel: String?,
   val payloadThinking: String?,
   val payloadCommandArgv: List<String>?,
   val payloadCommandCwd: String?,
-  val deliveryLabel: NativeText,
-  val failureAlertLabel: NativeText,
+  val delivery: GatewayCronDelivery?,
+  val failureAlert: GatewayCronFailureAlert,
   val createdAtMs: Long,
   val updatedAtMs: Long,
   val configRevision: String?,
@@ -69,7 +84,21 @@ data class GatewayCronJobDetail(
   val consecutiveSkipped: Long?,
   val lastDeliveryStatus: String?,
   val lastDeliveryError: String?,
-)
+  val agentId: String? = null,
+  val sessionKey: String? = null,
+) {
+  val scheduleEditable: Boolean
+    get() = scheduleKind in editableCronScheduleKinds
+}
+
+private val editableCronScheduleKinds = setOf("at", "every", "cron", "on-exit")
+
+enum class GatewayCronJobDetailFailure {
+  Missing,
+  AccessDenied,
+  Offline,
+  Failed,
+}
 
 sealed interface GatewayCronJobDetailState {
   data object Idle : GatewayCronJobDetailState
@@ -84,7 +113,7 @@ sealed interface GatewayCronJobDetailState {
 
   data class Error(
     val id: String,
-    val message: NativeText,
+    val reason: GatewayCronJobDetailFailure,
   ) : GatewayCronJobDetailState
 }
 
@@ -150,6 +179,15 @@ internal class CronJobDetailRequestGuard {
     }
 }
 
+internal fun cronJobDetailFailure(error: Throwable): GatewayCronJobDetailFailure {
+  val gatewayError = (error as? GatewayRequestRejected)?.gatewayError ?: return GatewayCronJobDetailFailure.Failed
+  return when {
+    gatewayError.details?.code == "CRON_JOB_NOT_FOUND" -> GatewayCronJobDetailFailure.Missing
+    gatewayError.code == "FORBIDDEN" -> GatewayCronJobDetailFailure.AccessDenied
+    else -> GatewayCronJobDetailFailure.Failed
+  }
+}
+
 internal fun cronJobGetParams(id: String): String =
   buildJsonObject {
     put("id", JsonPrimitive(id))
@@ -171,6 +209,9 @@ internal fun parseCronJobs(jobs: JsonArray?): List<GatewayCronJobSummary> =
         promptPreview = cronPayloadPreview(payload),
         nextRunAtMs = state.long("nextRunAtMs"),
         lastRunStatus = cronJobLastRunStatus(state),
+        runningAtMs = state.long("runningAtMs"),
+        agentId = obj.nonBlankString("agentId"),
+        sessionKey = obj.nonBlankString("sessionKey"),
       )
     }
 
@@ -191,7 +232,7 @@ internal fun parseGatewayCronJobDetail(job: JsonObject?): GatewayCronJobDetail? 
   val wakeMode = value.nonBlankString("wakeMode") ?: return null
   val payloadKind = payload.nonBlankString("kind") ?: return null
   val scheduleKind = schedule.nonBlankString("kind") ?: return null
-  if (scheduleKind !in setOf("at", "every", "cron", "on-exit")) return null
+  if (scheduleKind !in editableCronScheduleKinds && scheduleKind != "stream" && scheduleKind != "event") return null
   if (payloadKind !in setOf("systemEvent", "agentTurn", "command", "script")) return null
   val state = value["state"].asObjectOrNull() ?: return null
 
@@ -203,7 +244,6 @@ internal fun parseGatewayCronJobDetail(job: JsonObject?): GatewayCronJobDetail? 
     deleteAfterRun = value.boolean("deleteAfterRun"),
     scheduleKind = scheduleKind,
     scheduleLabel = cronScheduleLabel(scheduleKind, schedule),
-    scheduleDetail = cronScheduleDetail(schedule),
     scheduleAt = schedule.nonBlankString("at"),
     scheduleEveryMs = schedule.long("everyMs"),
     scheduleAnchorMs = schedule.long("anchorMs"),
@@ -216,15 +256,14 @@ internal fun parseGatewayCronJobDetail(job: JsonObject?): GatewayCronJobDetail? 
     wakeMode = wakeMode,
     payloadKind = payloadKind,
     payloadText = cronPayloadText(payload),
-    payloadLabel = cronPayloadLabel(payload),
     payloadModel = payload.nonBlankString("model"),
     payloadThinking = payload.nonBlankString("thinking"),
     payloadCommandArgv =
       (payload["argv"] as? JsonArray)
         ?.mapNotNull { it.asStringOrNull() },
     payloadCommandCwd = payload.nonBlankString("cwd"),
-    deliveryLabel = cronDeliveryLabel(value["delivery"].asObjectOrNull()),
-    failureAlertLabel = cronFailureAlertLabel(value["failureAlert"]),
+    delivery = parseCronDelivery(value["delivery"].asObjectOrNull()),
+    failureAlert = parseCronFailureAlert(value["failureAlert"]),
     createdAtMs = createdAtMs,
     updatedAtMs = updatedAtMs,
     configRevision = value.nonBlankString("configRevision"),
@@ -239,55 +278,10 @@ internal fun parseGatewayCronJobDetail(job: JsonObject?): GatewayCronJobDetail? 
     consecutiveSkipped = state.long("consecutiveSkipped"),
     lastDeliveryStatus = state.nonBlankString("lastDeliveryStatus"),
     lastDeliveryError = state.nonBlankString("lastDeliveryError"),
+    agentId = value.nonBlankString("agentId"),
+    sessionKey = value.nonBlankString("sessionKey"),
   )
 }
-
-internal fun formatCronInterval(everyMs: Long): NativeText {
-  val minutes = everyMs / 60_000L
-  val hours = minutes / 60L
-  val days = hours / 24L
-  return when {
-    days >= 1 && minutes % (24L * 60L) == 0L -> nativeText("Every \${days}d", days)
-    hours >= 1 && minutes % 60L == 0L -> nativeText("Every \${hours}h", hours)
-    minutes >= 1 -> nativeText("Every \${minutes}m", minutes)
-    else -> nativeText("Repeating")
-  }
-}
-
-internal fun cronScheduleLabel(
-  kind: String?,
-  schedule: JsonObject?,
-): NativeText =
-  when (kind) {
-    "at" -> nativeText("One time")
-    "every" -> schedule.long("everyMs")?.let(::formatCronInterval) ?: nativeText("Repeating")
-    "cron" -> schedule.nonBlankString("expr")?.let(::verbatimText) ?: nativeText("Cron")
-    else -> nativeText("Scheduled")
-  }
-
-private fun cronScheduleDetail(schedule: JsonObject): NativeText =
-  when (schedule.nonBlankString("kind")) {
-    "at" -> {
-      schedule.nonBlankString("at")?.let(::verbatimText) ?: nativeText("One time")
-    }
-
-    "every" -> {
-      val every = schedule.long("everyMs")?.let(::formatCronInterval) ?: nativeText("Repeating")
-      val anchor = schedule.long("anchorMs")?.let { nativeText("Anchor \$it", it) }
-      joinedNativeText(" · ", listOfNotNull(every, anchor))
-    }
-
-    "cron" -> {
-      val expression = schedule.nonBlankString("expr")?.let(::verbatimText) ?: nativeText("Cron")
-      val timezone = schedule.nonBlankString("tz")?.let(::verbatimText)
-      val stagger = schedule.long("staggerMs")?.takeIf { it > 0L }?.let { nativeText("Stagger \${formatCronInterval(it)}", formatCronInterval(it)) }
-      joinedNativeText(" · ", listOfNotNull(expression, timezone, stagger))
-    }
-
-    else -> {
-      nativeText("Scheduled")
-    }
-  }
 
 private fun cronPayloadPreview(payload: JsonObject?): NativeText {
   val text =
@@ -329,59 +323,20 @@ private fun cronPayloadText(payload: JsonObject): String? =
     }
   }
 
-private fun cronPayloadLabel(payload: JsonObject): NativeText =
-  when (payload.nonBlankString("kind")) {
-    "systemEvent" -> {
-      nativeText("System event")
-    }
-
-    "agentTurn" -> {
-      val model = payload.nonBlankString("model")?.let(::verbatimText)
-      val thinking = payload.nonBlankString("thinking")?.let { nativeText("Thinking \$it", it) }
-      joinedNativeText(" · ", listOfNotNull(nativeText("Agent turn"), model, thinking))
-    }
-
-    "command" -> {
-      nativeText("Command")
-    }
-
-    "script" -> {
-      val timeout = payload.long("timeoutSeconds")?.let { nativeText("Timeout \${it}s", it) }
-      val budget = payload.long("toolBudget")?.let { nativeText("\$it tools", it) }
-      joinedNativeText(" · ", listOfNotNull(nativeText("Script"), timeout, budget))
-    }
-
-    else -> {
-      nativeText("Payload")
-    }
-  }
-
-private fun cronDeliveryLabel(delivery: JsonObject?): NativeText {
-  val value = delivery ?: return nativeText("Default")
-  val mode = value.nonBlankString("mode") ?: return nativeText("Default")
-  return joinedNativeText(
-    " · ",
-    listOfNotNull(
-      verbatimText(mode.replaceFirstChar { it.uppercaseChar() }),
-      value.nonBlankString("channel")?.let(::verbatimText),
-      value.nonBlankString("to")?.let(::verbatimText),
-      value.nonBlankString("accountId")?.let { nativeText("Account \$it", it) },
-    ),
+private fun parseCronDelivery(delivery: JsonObject?): GatewayCronDelivery? {
+  val mode = delivery.nonBlankString("mode") ?: return null
+  return GatewayCronDelivery(
+    mode = mode,
+    channel = delivery.nonBlankString("channel"),
+    to = delivery.nonBlankString("to"),
+    accountId = delivery.nonBlankString("accountId"),
   )
 }
 
-private fun cronFailureAlertLabel(failureAlert: JsonElement?): NativeText {
-  if ((failureAlert as? JsonPrimitive)?.booleanOrNull == false) return nativeText("Off")
-  val alert = failureAlert.asObjectOrNull() ?: return nativeText("Default")
-  val parts =
-    listOfNotNull(
-      alert.long("after")?.let { nativeText("After \$it", it) },
-      alert.nonBlankString("mode")?.replaceFirstChar { it.uppercaseChar() }?.let(::verbatimText),
-      alert.nonBlankString("channel")?.let(::verbatimText),
-      alert.nonBlankString("to")?.let(::verbatimText),
-      alert.long("cooldownMs")?.takeIf { it > 0L }?.let { nativeText("Cooldown \${formatCronInterval(it)}", formatCronInterval(it)) },
-    )
-  return if (parts.isEmpty()) nativeText("On") else joinedNativeText(" · ", parts)
+private fun parseCronFailureAlert(failureAlert: JsonElement?): GatewayCronFailureAlert {
+  if ((failureAlert as? JsonPrimitive)?.booleanOrNull == false) return GatewayCronFailureAlert(enabled = false)
+  val alert = failureAlert.asObjectOrNull() ?: return GatewayCronFailureAlert(enabled = null)
+  return GatewayCronFailureAlert(enabled = true, after = alert.long("after"), cooldownMs = alert.long("cooldownMs"))
 }
 
 private fun JsonObject.boolean(key: String): Boolean = (this[key] as? JsonPrimitive)?.booleanOrNull == true

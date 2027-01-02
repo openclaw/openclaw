@@ -1,5 +1,5 @@
 export const BOARD_WIDGET_PUT_CANVAS_DOC = "board-widget-put-canvas-doc";
-export const CHAT_SEND_REQUIRE_IDLE = "chat.send.requireIdle";
+const CHAT_SEND_REQUIRE_IDLE = "chat.send.requireIdle";
 export const CHAT_SEND_REPLACES_QUEUED = "chat.send.replacesQueued";
 export const GATEWAY_HTTP_AUTHORIZATION = "gateway-http-authorization-v1";
 export const SESSION_ABORT_KEEPS_QUEUE = "session-abort-keeps-queue";

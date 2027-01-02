@@ -15,7 +15,7 @@ import {
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import {
-  bindQueuedPersonalCronEditor,
+  bindLinkedSenderReadmission,
   createReplyCronAuthorityFactory,
 } from "../../auto-reply/reply/get-reply-run.cron-requester.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
@@ -1478,7 +1478,12 @@ it.each([
   await expectAccess();
   await turn(
     "telegram-queued",
-    bindQueuedPersonalCronEditor(profileId)?.("telegram-queued", authority),
+    bindLinkedSenderReadmission({
+      channel: "telegram",
+      accountId: "default",
+      senderId: "77",
+      personalProfileId: profileId,
+    })("telegram-queued", authority, undefined),
     edit("Edited from the queue"),
   );
   expect((await saved()).payload).toMatchObject({ message: "Edited from the queue" });

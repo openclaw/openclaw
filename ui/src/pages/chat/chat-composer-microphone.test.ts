@@ -21,7 +21,7 @@ import {
   renderComposerInto,
 } from "./chat-composer.test-support.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
-import { releaseIdleChatOutboxRetry, scheduleChatOutboxRetry } from "./chat-outbox-retry.ts";
+import { scheduleChatOutboxRetry } from "./chat-outbox-retry.ts";
 import { connectPaneTestView, createTestChatPane } from "./chat-pane.test-support.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { keepVolatileQueuedMessage, removeQueuedMessage } from "./chat-queue.ts";
@@ -468,7 +468,7 @@ it.each([
   [{ text: "Review", sendState: "held" }, "waiting-reconnect"],
   [{ text: "Review", sendState: "held" }, undefined],
   [{ text: "/compact", sendState: "failed", localCommandName: "compact" }, "waiting-idle"],
-  [{ text: "Offline", sendState: "failed", offlineTarget: "guarded" }, "waiting-idle"],
+  [{ text: "Offline", sendState: "failed", offlineTarget: "captured" }, "waiting-idle"],
 ] as const)("offers Talk when %o blocks an unpaused %s row", async (blocker, sendState) => {
   const head = { id: "one", createdAt: 1, ...blocker };
   const queue = [head, { id: "two", text: "Next", createdAt: 2, sendState, sendRunId: "next" }];
@@ -552,19 +552,21 @@ it("offers Talk during outbox backoff without taking over a peer's retry", async
   const { props, mount } = scopedVoice();
   const { state: owner } = createTestChatPane({ client: props.gatewayClient });
   const key = storedChatOutboxScopeKey(owner);
-  const release = () => releaseIdleChatOutboxRetry(props.gatewayClient, key, owner.sessionKey);
   const v = await mount({
     queue: [{ id: "waiting", text: "Next", createdAt: 1, sendState: "waiting-idle" }],
   });
   await v.refocus(0, 0);
   onTestFinished(subscribeChatOutboxQueue(v.host, () => v.draw()));
-  scheduleChatOutboxRetry(owner, key, 30_000, vi.fn(), {
-    awaitingIdle: true,
-    matchesSession: (sessionKey) => sessionKey === owner.sessionKey,
-  });
-  onTestFinished(() => void release());
+  const wake = vi.fn();
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  scheduleChatOutboxRetry(owner, key, 30_000, wake);
+  const endBackoff = timers.mock.lastCall?.[0] as () => void;
+  const timer = timers.mock.results.at(-1)?.value;
+  timers.mockRestore();
+  onTestFinished(() => clearTimeout(timer));
   await v.check(1, 2);
-  expect(release()).toBe(owner);
+  endBackoff();
+  expect(wake).toHaveBeenCalledExactlyOnceWith(owner);
   freeze(30_001);
   await v.refocus(2);
 });
@@ -574,7 +576,7 @@ it("rechecks Talk with only paused follow-ups and leaves them paused", async () 
   const { host, mount } = scopedVoice();
   host.chatQueue = [row];
   setChatQueuePaused(host, true);
-  onTestFinished(() => setChatQueuePaused(host, false));
+  onTestFinished(() => void setChatQueuePaused(host, false));
   const v = await mount({ queue: [row, { ...row, id: "second" }] });
   await v.refocus(0);
   setChatQueuePaused(host, true);

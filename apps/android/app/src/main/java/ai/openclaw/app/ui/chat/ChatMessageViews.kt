@@ -7,10 +7,7 @@ import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.OUTBOX_BRANCH_CHANGED_ERROR
 import ai.openclaw.app.chat.chatOutboxDisplayError
 import ai.openclaw.app.gateway.GatewayLoadedImage
-import ai.openclaw.app.gateway.GatewayLoadedMedia
-import ai.openclaw.app.gateway.GatewayMediaKind
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.i18n.nativeStringResource
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -65,6 +62,7 @@ internal fun ChatBubbleContainer(
   user: Boolean,
   speaker: String,
   separateContent: Boolean = false,
+  peer: Boolean = false,
   messageActions: @Composable (Modifier, @Composable () -> Unit) -> Unit = { modifier, body ->
     Box(modifier = modifier) { body() }
   },
@@ -73,7 +71,7 @@ internal fun ChatBubbleContainer(
 ) {
   Row(
     modifier = Modifier.fillMaxWidth(),
-    horizontalArrangement = if (user) Arrangement.End else Arrangement.Start,
+    horizontalArrangement = if (user && !peer) Arrangement.End else Arrangement.Start,
   ) {
     // Measure the action host around actual content, never the empty row gutter.
     // Text keeps its own width budget; media can use a wider wrapping envelope.
@@ -82,13 +80,13 @@ internal fun ChatBubbleContainer(
         .semantics(mergeDescendants = true) { contentDescription = speaker },
     ) {
       if (separateContent) {
-        val alignment = if (user) Alignment.End else Alignment.Start
+        val alignment = if (user && !peer) Alignment.End else Alignment.Start
         Column(horizontalAlignment = alignment) {
           Column(horizontalAlignment = alignment, verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
           footer?.let { Column(Modifier.spaceAboveContent(8.dp), horizontalAlignment = alignment, verticalArrangement = Arrangement.spacedBy(4.dp), content = it) }
         }
       } else {
-        ChatMessageTextSurface(user, content)
+        ChatMessageTextSurface(user, peer, content)
       }
     }
   }
@@ -97,6 +95,7 @@ internal fun ChatBubbleContainer(
 @Composable
 internal fun ChatMessageTextSurface(
   user: Boolean,
+  peer: Boolean = false,
   content: @Composable ColumnScope.() -> Unit,
 ) {
   Surface(
@@ -105,7 +104,14 @@ internal fun ChatMessageTextSurface(
         val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = (constraints.maxWidth * chatBubbleWidthFraction(user, wide = constraints.maxWidth >= CHAT_WIDE_COLUMN.roundToPx())).roundToInt()))
         layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
       },
-    shape = if (user) userBubbleShape else RectangleShape,
+    shape =
+      if (peer) {
+        peerBubbleShape
+      } else if (user) {
+        userBubbleShape
+      } else {
+        RectangleShape
+      },
     color = if (user) ClawTheme.colors.userMessageSurface else Color.Transparent,
     contentColor = if (user) ClawTheme.colors.selectedText else ClawTheme.colors.text,
     tonalElevation = 0.dp,
@@ -133,6 +139,7 @@ internal fun chatBubbleWidthFraction(
 private val CHAT_WIDE_COLUMN = 564.dp
 
 private val userBubbleShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomEnd = 6.dp, bottomStart = 22.dp)
+private val peerBubbleShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomEnd = 22.dp, bottomStart = 6.dp)
 
 /** An empty footer must not leave a gap under the message. */
 private fun Modifier.spaceAboveContent(space: Dp): Modifier =
@@ -142,47 +149,13 @@ private fun Modifier.spaceAboveContent(space: Dp): Modifier =
     layout(placeable.width, placeable.height + offset) { placeable.placeRelative(0, offset) }
   }
 
-/** Assistant placeholder shown while a run is active but no text has streamed yet. */
-@Composable
-fun ChatTypingIndicatorBubble(
-  runKey: String,
-  observedAtElapsedMs: Long,
-  outputTokens: Long? = null,
-) {
-  val elapsedMs = rememberWorkingElapsedMs(observedAtElapsedMs)
-  val phrase = workingPhraseText(seed = runKey, elapsedMs = elapsedMs)
-  val tokens = outputTokens?.let { localizedChatOutputTokens(it) }
-  ChatBubbleContainer(
-    user = false,
-    speaker = nativeString("OpenClaw"),
-  ) {
-    Row(
-      modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = nativeString("Working") },
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      WorkingClawIcon(runKey = runKey, color = ClawTheme.colors.accent)
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        Text(formatLocalizedChatDurationCompact(elapsedMs), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
-        tokens?.let {
-          Text(nativeStringResource("·"), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
-          Text(it, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
-        }
-        phrase?.let { Text(nativeStringResource("· \$phrase", it), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted) }
-      }
-    }
-  }
-}
-
 /** Queued/failed offline command with inline retry/delete controls; rendered as a user bubble. */
 @Composable
 fun ChatOutboxBubble(
   item: ChatOutboxItem,
   retryEnabled: Boolean = true,
   loadImagePreview: suspend (ChatOutboxAttachment) -> ByteArray? = { null },
+  reference: @Composable () -> Unit = {},
   onRetry: () -> Unit,
   onDelete: () -> Unit,
 ) {
@@ -230,6 +203,7 @@ fun ChatOutboxBubble(
     user = true,
     speaker = nativeString("You"),
   ) {
+    reference()
     // Same shape as the sent bubble: photo, the author's text (no "See attached."), voice row.
     val parts = remember(item.text, item.attachments) { chatOutboxBubbleParts(item.text, item.attachments) }
     // Page queued photos like the sent bubble so only one window of stored previews is decoded at once.
@@ -361,11 +335,15 @@ internal const val CHAT_MESSAGE_IMAGE_WINDOW = 4
 /** Players remain in their existing playback owner; only passive attachments detach. */
 internal fun ChatMessageContent.isDetachedChatAttachment(): Boolean = (type == "image" || type == "file") && !isAudioAttachment() && !isVideoAttachment()
 
+internal fun ChatMessageContent.isPluginPart(): Boolean = pluginRecommendation != null || pluginInstall != null
+
+private fun ChatMessageContent.sharesGroupWith(other: ChatMessageContent): Boolean = isDetachedChatAttachment() == other.isDetachedChatAttachment() && isPluginPart() == other.isPluginPart()
+
 /** Adjacent runs only: authored assistant text/image order must not change. */
 internal fun chatMessageContentGroups(content: List<ChatMessageContent>): List<List<ChatMessageContent>> {
   val groups = mutableListOf<MutableList<ChatMessageContent>>()
   content.forEach { part ->
-    if (groups.lastOrNull()?.last()?.isDetachedChatAttachment() != part.isDetachedChatAttachment()) groups.add(mutableListOf())
+    if (groups.lastOrNull()?.last()?.sharesGroupWith(part) != true) groups.add(mutableListOf())
     groups.last().add(part)
   }
   return groups
@@ -378,27 +356,31 @@ internal fun ChatMessageAttachmentGroup(
   resolverReady: Boolean,
   inboundMediaBasePath: String?,
   loadImage: suspend (String) -> GatewayLoadedImage?,
-  loadMedia: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   photoSlots: Semaphore,
+  modifier: Modifier = Modifier,
 ) {
   val runs = remember(parts) { chatAttachmentRuns(parts) }
   Column(
+    modifier = modifier,
     horizontalAlignment = if (user) Alignment.End else Alignment.Start,
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
     runs.forEachIndexed { index, run ->
       key(index) {
         if (run.first().type == "image") {
-          ChatPhotoGroup(
-            photos = remember(run) { run.map(ChatMessageContent::toChatPhoto) },
-            user = user,
-            resolverReady = resolverReady,
-            inboundMediaBasePath = inboundMediaBasePath,
-            loadImage = loadImage,
-            slots = photoSlots,
-          )
+          Column(horizontalAlignment = if (user) Alignment.End else Alignment.Start) {
+            ChatPhotoGroup(
+              photos = remember(run) { run.map(ChatMessageContent::toChatPhoto) },
+              user = user,
+              resolverReady = resolverReady,
+              inboundMediaBasePath = inboundMediaBasePath,
+              loadImage = loadImage,
+              slots = photoSlots,
+            )
+            run.toAttachmentDescriptors().forEach { ChatAttachmentStatus(it) }
+          }
         } else {
-          Box(Modifier.widthIn(max = 360.dp)) { ChatFileAttachment(content = run.single(), resolverReady = resolverReady, loadMedia = loadMedia) }
+          ChatFileAttachment(run.single())
         }
       }
     }

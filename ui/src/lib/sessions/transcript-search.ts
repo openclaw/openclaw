@@ -25,6 +25,7 @@ export async function searchVisibleSessionTranscripts(params: {
     ownerFirst: _ownerFirst,
     rowMode: _rowMode,
     source: _source,
+    excludeSideChats: _excludeSideChats,
     ...scope
   } = buildSessionListParams(params.listOptions);
   return params.client.request<VisibleSessionTranscriptSearchResult>("sessions.search", {

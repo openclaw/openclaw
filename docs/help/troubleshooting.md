@@ -218,7 +218,7 @@ Each branch has a section below.
 
     Log signatures:
 
-    - `drop guild message (mention required` → Discord mention gating blocked the message.
+    - `discord: skipping guild message` → Discord mention gating blocked the message.
     - `pairing request` → sender unapproved, waiting on DM pairing approval.
     - `blocked` / `allowlist` in channel logs → sender, room, or group filtered.
 

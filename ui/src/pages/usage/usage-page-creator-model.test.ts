@@ -794,6 +794,806 @@ it("shows the selected empty message outside hidden analytics", async () => {
   expect(page.querySelector(selector)?.textContent).toContain("Atlas · cloud");
 });
 
+it("explains one creator’s tokens without filtering the report or mixing other creators", async () => {
+  const { page, actions, reads } = await fixture([
+    session("Avery", [
+      ["first", 80, "model-6.0"],
+      ["second", 10, "model-6.0"],
+      ["first", 10, "model-6.3"],
+    ]),
+    session("Jordan", [["first", 60, "model-6.3"]]),
+  ]);
+  const trigger = page.querySelector<HTMLButtonElement>(".usage-creators-table td button");
+  expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+  expect(reads).toHaveLength(1);
+  trigger!.click();
+  expect(reads[1]?.params).toMatchObject({ creatorKey: "Avery", projection: "overview" });
+  actions.accepted();
+  const mix = () => texts(page.element, ".usage-creators li");
+  await waitForSolid(() => expect(mix()).toEqual(["model-6.0 90 · 90%", "model-6.3 10 · 10%"]));
+  expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+  expect(page.read().filters.creatorKey).toBeNull();
+  expect(page.read().data.totals?.totalTokens).toBe(160);
+  expect(texts(page.element, ".usage-creator-name > span:last-child")).toEqual(["Avery", "Jordan"]);
+  trigger!.click();
+  await waitForSolid(() => expect(mix()).toEqual([]));
+  expect(reads).toHaveLength(2);
+});
+
+it("keeps the report search when explaining a creator’s matching sessions", async () => {
+  const { page, actions, reads } = await fixture([
+    {
+      ...session("Avery", [
+        ["first", 90, "Alpha"],
+        ["first", 10, "Beta"],
+      ]),
+      key: "agent:main:work-a",
+    },
+    { ...session("Avery", [["first", 300, "Beta"]]), key: "agent:main:personal" },
+    { ...session("Jordan", [["first", 60, "Beta"]]), key: "agent:main:work-b" },
+  ]);
+  const query = "key:agent:main:work-*";
+  const { filters } = page.read().callbacks;
+  filters.onQueryDraftChange(query);
+  filters.onApplyQuery();
+  actions.accepted();
+  await waitForSolid(() => expect(page.read().data.totals?.totalTokens).toBe(160));
+  page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+  expect(reads.at(-1)?.params).toMatchObject({ creatorKey: "Avery", query });
+  actions.accepted();
+  await waitForSolid(() =>
+    expect(texts(page.element, ".usage-creator-models li")).toEqual([
+      "Alpha 90 · 90%",
+      "Beta 10 · 10%",
+    ]),
+  );
+  expect(reads).toHaveLength(3);
+  expect(page.read().filters.query).toBe(query);
+});
+
+it("uses the verified creator-filtered overview without a redundant breakdown request", async () => {
+  const { page, actions, reads } = await fixture();
+  page.querySelector<HTMLButtonElement>(".usage-creator-select")!.click();
+  await waitForSolid(() => expect(reads).toHaveLength(2));
+  expect(reads[1]!.params.creatorKey).toBe("0");
+  actions.accepted();
+  await waitForSolid(() => expect(page.querySelectorAll(".usage-creator-tokens")).toHaveLength(1));
+  page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+  await page.updateComplete;
+  expect(reads).toHaveLength(2);
+  expect(texts(page.element, ".usage-creator-models li")).toEqual(["Atlas 91 · 100%"]);
+  actions.refresh();
+  await waitForSolid(() => expect(reads).toHaveLength(3));
+  actions.updated();
+  await waitForSolid(() =>
+    expect(texts(page.element, ".usage-creator-models li")).toEqual(["Atlas 189 · 100%"]),
+  );
+  expect(reads).toHaveLength(3);
+  actions.refresh();
+  await waitForSolid(() => expect(reads).toHaveLength(4));
+  const call = reads[3]!;
+  const mismatch = report(call.params, newer);
+  mismatch.aggregates.byModel = [];
+  call.settled = true;
+  call.reply.resolve(mismatch);
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("unavailable"));
+  expect(page.querySelector(".usage-creator-models")?.textContent).not.toContain("%");
+  expect(reads).toHaveLength(4);
+});
+
+it.each([
+  { models: true, dismiss: false },
+  { models: false, dismiss: false },
+  { models: true, dismiss: true },
+  { models: false, dismiss: true },
+])(
+  "keeps the last visible ranking until a sparse overview is complete (models: $models, dismiss: $dismiss)",
+  async ({ models, dismiss }) => {
+    const { page, actions, reads } = await fixture(entries.slice(0, 2));
+    const ranking = page.querySelector(".usage-creators")!;
+    const firstName = page.querySelector<HTMLButtonElement>(".usage-creator-select")!;
+    const trigger = page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!;
+    trigger.focus();
+    trigger.click();
+    actions.accepted();
+    await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+    const refreshSolo = async (incomplete: boolean) => {
+      const index = reads.length;
+      actions.refresh();
+      await waitForSolid(() => expect(reads).toHaveLength(index + 1));
+      const call = reads[index]!;
+      const data = report(call.params, [one]);
+      if (incomplete) {
+        data.partial = partial;
+        if (!models) {
+          data.aggregates.byModel = [];
+        }
+      }
+      call.settled = true;
+      call.reply.resolve(data);
+      await waitForSolid(() => expect(page.usageLoading).toBe(false));
+    };
+    await refreshSolo(true);
+    expect(ranking.isConnected && visible(ranking)).toBe(true);
+    expect(texts(ranking, ".usage-creator-name > span:last-child")).toEqual(["0", "1"]);
+    expect(ranking.textContent).not.toContain("%");
+    expect(reads).toHaveLength(3);
+    if (dismiss) {
+      expect(document.activeElement === trigger).toBe(true);
+      trigger.click();
+      await waitForSolid(() => expect(page.read().data.creatorBreakdown).toBeNull());
+      expect(ranking.isConnected && visible(ranking)).toBe(true);
+      expect(texts(ranking, ".usage-creator-name > span:last-child")).toEqual(["0", "1"]);
+      expect(document.activeElement === firstName).toBe(true);
+      expect(ranking.querySelector(".usage-creator-tokens")).toBeNull();
+      expect(reads).toHaveLength(3);
+    }
+    await refreshSolo(false);
+    expect(page.read().data.creatorBreakdown).toBeNull();
+    expect(visible(page.querySelector(".usage-creators"))).toBe(false);
+    expect(reads).toHaveLength(4);
+  },
+);
+
+it.each(["solo", "empty"] as const)(
+  "shows both incoming creator filters after a complete %s report",
+  async (initial) => {
+    const avery = session("Avery", [["primary", 100, "Atlas"]]);
+    const jordan = session("Jordan", [["primary", 60, "Nova"]]);
+    const { page, actions, reads } = await fixture(initial === "solo" ? [avery] : []);
+    expect(visible(page.querySelector(".usage-creators"))).toBe(false);
+    actions.refresh();
+    await waitForSolid(() => expect(reads).toHaveLength(2));
+    const call = reads[1]!;
+    call.settled = true;
+    call.reply.resolve({ ...report(call.params, [avery, jordan]), partial });
+    await waitForSolid(() => expect(page.read().data.partialNotice).toBe(partial.message));
+    expect(visible(page.querySelector(".usage-creators"))).toBe(true);
+    expect(texts(page.element, ".usage-creator-name > span:last-child")).toEqual([
+      "Avery",
+      "Jordan",
+    ]);
+    expect(cells(page.element).filter((_, i) => i % 3 === 0)).toEqual(["100", "60"]);
+    expect(page.querySelector(".usage-creator-tokens")).toBeNull();
+    expect(reads).toHaveLength(2);
+    page.querySelectorAll<HTMLButtonElement>(".usage-creator-select")[1]!.click();
+    await waitForSolid(() => expect(reads).toHaveLength(3));
+    expect(reads[2]!.params.creatorKey).toBe("Jordan");
+  },
+);
+
+it.each([false, true])(
+  "uses incoming partial totals and name filters when a ranking is available (expanded: %s)",
+  async (expanded) => {
+    const avery = (tokens: number) => session("Avery", [["primary", tokens, "Atlas"]]);
+    const riley = session("Riley", [["primary", 40, "Nova"]]);
+    const { page, actions, reads } = await fixture([avery(100), riley]);
+    if (expanded) {
+      page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+      actions.accepted();
+      await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+    }
+    const before = reads.length;
+    actions.refresh();
+    await waitForSolid(() => expect(reads).toHaveLength(before + 1));
+    const call = reads[before]!;
+    call.settled = true;
+    call.reply.resolve({
+      ...report(call.params, [avery(110), riley, session("Jordan", [["primary", 60, "Atlas"]])]),
+      partial,
+    });
+    await waitForSolid(() => expect(page.read().data.totals?.totalTokens).toBe(210));
+    expect(texts(page.element, ".usage-creator-name > span:last-child")).toEqual([
+      "Avery",
+      "Jordan",
+      "Riley",
+    ]);
+    expect(texts(page.element, ".usage-creators-table tbody th + td")).toEqual(["110", "60", "40"]);
+    expect(page.querySelector(".usage-creator-models")).toBeNull();
+    expect(page.querySelectorAll(".usage-creator-tokens")).toHaveLength(expanded ? 1 : 0);
+    expect(reads).toHaveLength(before + 1);
+    page.querySelectorAll<HTMLButtonElement>(".usage-creator-select")[1]!.click();
+    await waitForSolid(() => expect(reads).toHaveLength(before + 2));
+    expect(reads[before + 1]!.params.creatorKey).toBe("Jordan");
+  },
+);
+
+it("uses the incoming ranking after a suspended zero-token creator is dismissed", async () => {
+  const { page, actions, reads } = await fixture(entries.slice(0, 2));
+  const trigger = page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!;
+  const name = page.querySelector<HTMLButtonElement>(".usage-creator-select")!;
+  trigger.focus();
+  trigger.click();
+  actions.accepted();
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+  actions.refresh();
+  await waitForSolid(() => expect(reads).toHaveLength(3));
+  const call = reads[2]!;
+  call.settled = true;
+  call.reply.resolve({
+    ...report(call.params, [
+      session("0", [["primary", 0, "Atlas"]]),
+      entries[1]!,
+      session("Jordan", [["primary", 60, "Atlas"]]),
+    ]),
+    partial,
+  });
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("suspended"));
+  trigger.click();
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown).toBeNull());
+  expect(texts(page.element, ".usage-creator-name > span:last-child")).toEqual([
+    "1",
+    "Jordan",
+    "0",
+  ]);
+  expect(document.activeElement === name).toBe(true);
+  expect(reads).toHaveLength(3);
+});
+
+it("does not offer a breakdown on a partial report", async () => {
+  const { page, actions } = await fixture();
+  actions.refresh();
+  actions.incomplete();
+  await waitForSolid(() => expect(page.read().data.loading).toBe(false));
+  expect(page.querySelector(".usage-creator-tokens")).toBeNull();
+  expect(page.querySelector(".usage-creators-table")).not.toBeNull();
+});
+
+it.each(["ready", "pending", "dismissed"] as const)(
+  "handles a %s creator breakdown after an incomplete overview recovers",
+  async (state) => {
+    const { page, actions, reads } = await fixture();
+    const trigger = page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!;
+    trigger.focus();
+    trigger.click();
+    const original = reads[1]!;
+    if (state !== "pending") {
+      actions.accepted();
+      await waitForSolid(() =>
+        expect(texts(page.element, ".usage-creator-models li")).toEqual(["Atlas 91 · 100%"]),
+      );
+    }
+    actions.publish();
+    await waitForSolid(() => expect(reads).toHaveLength(3));
+    actions.incomplete();
+    await waitForSolid(() => expect(page.read().data.partialNotice).toBe(partial.message));
+    if (state === "pending") {
+      expect(original.signal?.aborted).toBe(true);
+      original.settled = true;
+      original.reply.resolve(report(original.params));
+      await page.updateComplete;
+    }
+    expect(page.querySelectorAll(".usage-creator-tokens")).toHaveLength(1);
+    expect(page.querySelector(".usage-creator-tokens") === trigger).toBe(true);
+    expect(document.activeElement === trigger).toBe(true);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(page.querySelector(".usage-creator-tokens[aria-expanded=false]")).toBeNull();
+    expect(page.querySelector(".usage-creator-models")).toBeNull();
+    const status = trigger.closest("tr")?.nextElementSibling?.querySelector('[role="status"]');
+    expect(status?.textContent).toBe("Model breakdown is waiting for complete usage.");
+    expect(status?.closest('[aria-hidden="true"], [hidden], [inert]')).toBeNull();
+    expect(status?.id).toBeTruthy();
+    expect(trigger.getAttribute("aria-describedby")).toBe(status?.id);
+    expect(reads).toHaveLength(3);
+    if (state === "dismissed") {
+      trigger.click();
+      await waitForSolid(() => expect(page.read().data.creatorBreakdown).toBeNull());
+      expect(page.querySelector(".usage-creator-tokens")).toBeNull();
+      expect(document.activeElement === page.querySelector(".usage-creator-select")).toBe(true);
+      expect(reads).toHaveLength(3);
+    }
+    actions.refresh();
+    await waitForSolid(() => expect(reads).toHaveLength(4));
+    actions.updated();
+    await waitForSolid(() => expect(page.usageLoading).toBe(false));
+    expect(status?.isConnected).toBe(false);
+    expect(page.querySelector(".usage-creator-tokens")?.hasAttribute("aria-describedby")).toBe(
+      false,
+    );
+    if (state === "dismissed") {
+      expect(reads).toHaveLength(4);
+      expect(page.querySelector(".usage-creator-tokens")?.getAttribute("aria-expanded")).toBe(
+        "false",
+      );
+      return;
+    }
+    expect(reads).toHaveLength(5);
+    expect(reads[4]!.params.creatorKey).toBe("0");
+    expect(page.querySelector(".usage-creator-tokens")?.getAttribute("aria-expanded")).toBe("true");
+    expect(page.querySelector(".usage-creator-models")?.textContent).not.toContain("%");
+    actions.updated();
+    await waitForSolid(() =>
+      expect(texts(page.element, ".usage-creator-models li")).toEqual(["Atlas 189 · 100%"]),
+    );
+    expect(reads).toHaveLength(5);
+  },
+);
+
+it("ignores an unknown model row with zero tokens", async () => {
+  const rows = [
+    session("Avery", [["cloud", 100, "Atlas"]]),
+    session("Jordan", [["cloud", 60, "Nova"]]),
+  ];
+  const { page, reads } = await fixture(rows);
+  page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+  const call = reads.at(-1)!;
+  const result = report(call.params, rows);
+  result.aggregates.byModel.push({
+    ...result.aggregates.byModel[0]!,
+    model: "unknown",
+    totals: usageTotals(0, 0),
+  });
+  call.settled = true;
+  call.reply.resolve(result);
+  await waitForSolid(() =>
+    expect(texts(page.element, ".usage-creator-models li")).toEqual(["Atlas 100 · 100%"]),
+  );
+});
+
+it.each(["day", "session"] as const)("keeps totals plain for a %s selection", async (selection) => {
+  const rows = [
+    session("Avery", [["first", 100, "Alpha"]]),
+    session("Jordan", [["second", 60, "Beta"]]),
+  ];
+  for (const row of rows) {
+    const tokens = row.usage!.totalTokens;
+    row.usage!.activityDates = ["2026-05-01"];
+    row.usage!.dailyBreakdown = [
+      { ...usageTotals(tokens, 0), date: "2026-05-01", tokens, cost: 0 },
+    ];
+  }
+  const { page, actions, reads } = await fixture(rows);
+  expect(page.querySelectorAll(".usage-creator-tokens")).toHaveLength(2);
+  if (selection === "day") {
+    actions.day();
+  } else {
+    const keys = rows.map((row) => row.key);
+    page.read().callbacks.details.onSelectSession(keys[0]!, false, keys);
+    actions.accepted();
+    await waitForSolid(() => expect(page.usageLoading).toBe(false));
+    page.read().callbacks.details.onSelectSession(keys[1]!, true, keys);
+  }
+  actions.accepted();
+  await waitForSolid(() => expect(page.usageLoading).toBe(false));
+  expect(cells(page.element).filter((_, i) => i % 3 === 0)).toEqual(["100", "60"]);
+  expect(page.querySelector(".usage-creator-tokens")).toBeNull();
+  expect(reads.every(({ params }) => !params.creatorKey && !params.creatorModel)).toBe(true);
+});
+
+it.each(["partial", "stale", "missing", "unknown", "wrong creator"] as const)(
+  "does not show a model share when the creator result is %s",
+  async (condition) => {
+    const rows = [
+      session("Avery", [
+        ["cloud", 90, "Atlas"],
+        ["local", 10, "Nova"],
+      ]),
+      session("Jordan", [["cloud", 60, "Nova"]]),
+    ];
+    const { page, reads } = await fixture(rows);
+    page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+    const call = reads.at(-1)!;
+    const result = report(call.params, rows);
+    if (condition === "partial") {
+      result.partial = partial;
+    } else if (condition === "stale") {
+      result.cacheStatus = cacheSnapshot("stale").result.cacheStatus;
+    } else if (condition === "missing") {
+      result.aggregates.byModel = result.aggregates.byModel.slice(0, 1);
+    } else if (condition === "unknown") {
+      result.aggregates.byModel[0]!.model = "unknown";
+    } else {
+      result.aggregates.byCreator![0]!.key = "Jordan";
+    }
+    call.settled = true;
+    call.reply.resolve(result);
+    await waitForSolid(() =>
+      expect(page.read().data.creatorBreakdown?.status).toBe(
+        condition === "partial" || condition === "stale" ? "partial" : "unavailable",
+      ),
+    );
+    expect(page.querySelectorAll(".usage-creator-models li")).toHaveLength(0);
+  },
+);
+
+it("clears the report if a breakdown read loses operator access", async () => {
+  const { page, reads } = await fixture();
+  page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+  reads[1]!.settled = true;
+  reads[1]!.reply.reject(gatewayRequestError("INVALID_REQUEST", "missing scope: operator.read"));
+  await waitForSolid(() => expect(page.read().data.totals).toBeNull());
+  expect(page.read().data.creatorBreakdown).toBeNull();
+});
+
+it.each(["error", "partial"] as const)(
+  "returns focus to the same creator on Retry after %s",
+  async (status) => {
+    const { page, reads } = await fixture();
+    const trigger = page.querySelectorAll<HTMLButtonElement>(".usage-creator-tokens")[1]!;
+    trigger.click();
+    reads[1]!.settled = true;
+    if (status === "error") {
+      reads[1]!.reply.reject(new Error("breakdown failed"));
+    } else {
+      reads[1]!.reply.resolve({ ...report(reads[1]!.params), partial });
+    }
+    await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe(status));
+    const retry = page.querySelector<HTMLButtonElement>(
+      '[aria-label="Retry model breakdown for 1"]',
+    )!;
+    retry.focus();
+    expect(document.activeElement).toBe(retry);
+    retry.click();
+    await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("loading"));
+    expect(document.activeElement === trigger).toBe(true);
+    expect(reads).toHaveLength(3);
+    expect(reads[2]?.params.creatorKey).toBe("1");
+    reads[2]!.settled = true;
+    reads[2]!.reply.resolve(report(reads[2]!.params));
+    await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+    expect(page.read().data.error).toBeNull();
+  },
+);
+
+it.each([true, false])(
+  "returns only focused Retry on a background refresh (focused: %s)",
+  async (focused) => {
+    const { page, actions, reads } = await fixture();
+    const [trigger, otherTrigger] =
+      page.querySelectorAll<HTMLButtonElement>(".usage-creator-tokens");
+    trigger!.click();
+    actions.failed();
+    await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("error"));
+    const retry = page.querySelector<HTMLButtonElement>(
+      '[aria-label="Retry model breakdown for 0"]',
+    )!;
+    (focused ? retry : otherTrigger!).focus();
+    actions.publish();
+    await waitForSolid(() => expect(reads).toHaveLength(3));
+    actions.accepted();
+    await waitForSolid(() => expect(reads).toHaveLength(4));
+    expect(document.activeElement === (focused ? trigger : otherTrigger)).toBe(true);
+    actions.accepted();
+    await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+  },
+);
+
+it.each(["date", "disconnect", "identity", "select", "unmount"] as const)(
+  "cancels a pending breakdown on %s and ignores its late reply",
+  async (event) => {
+    const { page, actions, reads } = await fixture();
+    page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+    const call = reads[1]!;
+    actions[event]();
+    expect(call.signal?.aborted).toBe(true);
+    call.settled = true;
+    call.reply.resolve(report(call.params));
+    if (event !== "unmount") {
+      await waitForSolid(() => expect(page.read().data.creatorBreakdown).toBeNull());
+    }
+  },
+);
+
+it.each(["closed", "summary", "button"] as const)(
+  "keeps the expanded eighth creator visible when ninth overtakes it (More: %s)",
+  async (focus) => {
+    const open = focus !== "closed";
+    const { page, actions, reads } = await fixture();
+    const trigger = page.querySelectorAll<HTMLButtonElement>(".usage-creator-tokens")[7]!;
+    expect(page.querySelector<HTMLDetailsElement>(moreSelector)?.open).toBe(false);
+    trigger.focus();
+    trigger.click();
+    actions.accepted();
+    await waitForSolid(() =>
+      expect(texts(page.element, ".usage-creator-models li")).toEqual(["Atlas 91 · 100%"]),
+    );
+    const more = page.querySelector<HTMLDetailsElement>(moreSelector)!;
+    if (open) {
+      more.open = true;
+      const focused = more.querySelector<HTMLElement>(
+        focus === "summary" ? "summary" : ".usage-creator-tokens",
+      )!;
+      focused.focus();
+      expect(document.activeElement).toBe(focused);
+    }
+    const rows = [...entries.slice(0, 8), session("8", [["cloud", 200, "Atlas"]])];
+    actions.publish();
+    await waitForSolid(() => expect(reads).toHaveLength(3));
+    reads[2]!.settled = true;
+    reads[2]!.reply.resolve(report(reads[2]!.params, rows));
+    await waitForSolid(() => expect(reads).toHaveLength(4));
+    expect(reads[3]!.params.creatorKey).toBe("7");
+    const checkDisclosure = () => {
+      expect(texts(page.element, ".usage-creator-name > span:last-child")).toEqual([
+        "8",
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+      ]);
+      expect(page.querySelectorAll(".usage-creator-tokens")[8] === trigger).toBe(true);
+      expect(document.activeElement === trigger).toBe(true);
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+      const detail = page.querySelector(".usage-creator-models");
+      expect(visible(detail)).toBe(true);
+      expect(detail?.closest("details:not([open])")).toBeNull();
+    };
+    checkDisclosure();
+    actions.accepted();
+    await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+    checkDisclosure();
+    trigger.click();
+    await waitForSolid(() => expect(page.read().data.creatorBreakdown).toBeNull());
+    const summary = page.querySelector(".usage-creators-more summary");
+    expect(summary).not.toBeNull();
+    expect(document.activeElement === summary).toBe(true);
+    expect(page.querySelector<HTMLDetailsElement>(moreSelector)?.open).toBe(open);
+  },
+);
+
+it("keeps a retained ninth creator visible after dismissing its suspended breakdown", async () => {
+  const { page, actions, reads } = await fixture();
+  const name = page.querySelectorAll<HTMLButtonElement>(".usage-creator-select")[7]!;
+  const trigger = page.querySelectorAll<HTMLButtonElement>(".usage-creator-tokens")[7]!;
+  trigger.focus();
+  trigger.click();
+  actions.accepted();
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+  actions.refresh();
+  await waitForSolid(() => expect(reads).toHaveLength(3));
+  const rows = [...entries.slice(0, 8), session("8", [["cloud", 200, "Atlas"]])];
+  reads[2]!.settled = true;
+  reads[2]!.reply.resolve(report(reads[2]!.params, rows));
+  await waitForSolid(() => expect(reads).toHaveLength(4));
+  actions.accepted();
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+  actions.refresh();
+  await waitForSolid(() => expect(reads).toHaveLength(5));
+  reads[4]!.settled = true;
+  reads[4]!.reply.resolve({ ...report(reads[4]!.params, [one]), partial });
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("suspended"));
+  trigger.click();
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown).toBeNull());
+  expect(document.activeElement === name).toBe(true);
+  expect(name.closest("details:not([open])")).toBeNull();
+  expect(reads).toHaveLength(5);
+});
+
+it.each([
+  "moved",
+  "omitted",
+  "closed",
+  "closed and omitted",
+  "closed and promoted",
+  "open and promoted",
+] as const)(
+  "preserves the ninth creator’s visibility after a partial ranking (%s)",
+  async (scenario) => {
+    const { page, actions, reads } = await fixture();
+    const omitted = scenario.includes("omitted");
+    const promoted = scenario.includes("promoted");
+    const closed = scenario.startsWith("closed");
+    const inMore = scenario !== "moved";
+    if (inMore) {
+      page.querySelector<HTMLDetailsElement>(moreSelector)!.open = true;
+    }
+    page.querySelectorAll<HTMLButtonElement>(".usage-creator-tokens")[inMore ? 8 : 7]!.click();
+    actions.accepted();
+    await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+    if (closed) {
+      page.querySelector<HTMLDetailsElement>(moreSelector)!.open = false;
+    }
+    const rows = promoted
+      ? entries.slice(1)
+      : omitted
+        ? entries.slice(0, 8)
+        : inMore
+          ? entries
+          : [...entries.slice(0, 8), session("8", [["cloud", 200, "Atlas"]])];
+    actions.refresh();
+    await waitForSolid(() => expect(reads).toHaveLength(3));
+    reads[2]!.settled = true;
+    reads[2]!.reply.resolve({ ...report(reads[2]!.params, rows), partial });
+    await waitForSolid(() => expect(page.read().data.partialNotice).toBe(partial.message));
+    expect(page.querySelector(".usage-creator-models")).toBeNull();
+    actions.refresh();
+    await waitForSolid(() => expect(reads).toHaveLength(4));
+    reads[3]!.settled = true;
+    reads[3]!.reply.resolve(report(reads[3]!.params, omitted || promoted ? entries : rows));
+    await waitForSolid(() => expect(reads).toHaveLength(5));
+    expect(reads[4]!.params.creatorKey).toBe(inMore ? "8" : "7");
+    actions.accepted();
+    await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+    const detail = page.querySelector(".usage-creator-models")!;
+    expect(detail.textContent).toContain("Atlas 91 · 100%");
+    if (closed) {
+      const more = page.querySelector<HTMLDetailsElement>(moreSelector)!;
+      expect(more.open).toBe(false);
+      expect(more.contains(detail)).toBe(true);
+    } else {
+      expect(detail.closest("details:not([open])") === null).toBe(true);
+    }
+  },
+);
+
+it("keeps focus on the creator when an incomplete refresh removes the token button", async () => {
+  const { page, actions, reads } = await fixture();
+  const name = page.querySelector<HTMLButtonElement>(".usage-creator-select")!;
+  const tokens = page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!;
+  tokens.focus();
+  actions.publish();
+  await waitForSolid(() => expect(reads).toHaveLength(2));
+  actions.incomplete();
+  await waitForSolid(() => expect(tokens.isConnected).toBe(false));
+  expect(name.isConnected).toBe(true);
+  expect(document.activeElement === name).toBe(true);
+});
+
+it.each([
+  [".usage-creator-select", "refresh"],
+  [".usage-creator-tokens", "refresh"],
+  [".usage-creator-tokens", "collapse"],
+] as const)(
+  "keeps focus on the same creator’s %s through an open More on %s",
+  async (controlSelector, transition) => {
+    const row = (name: string, tokens: number) => session(name, [["primary", tokens, "Atlas"]]);
+    const top = Array.from({ length: 7 }, (_, i) => row("Creator " + i, 200 - i));
+    const ranking = (avery: number, riley: number) => [
+      ...top,
+      row("Avery", avery),
+      row("Jordan", 90),
+      row("Riley", riley),
+      row("Casey", 60),
+    ];
+    const initial = ranking(100, 80);
+    const { page, actions, reads } = await fixture(initial);
+    page.querySelectorAll<HTMLButtonElement>(".usage-creator-tokens")[7]!.click();
+    actions.accepted();
+    await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+    const more = page.querySelector<HTMLDetailsElement>(moreSelector)!;
+    more.open = true;
+    const jordan = () => page.querySelectorAll<HTMLButtonElement>(controlSelector)[8]!;
+    expect(more.contains(jordan())).toBe(true);
+    jordan().focus();
+    for (const rows of [ranking(80, 100), initial]) {
+      const index = reads.length;
+      actions.publish();
+      await waitForSolid(() => expect(reads).toHaveLength(index + 1));
+      for (const i of [index, index + 1]) {
+        const read = reads[i]!;
+        read.settled = true;
+        read.reply.resolve(report(read.params, rows));
+        await waitForSolid(() => expect(reads).toHaveLength(index + 2));
+      }
+      await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+      expect(more.open).toBe(true);
+      expect(more.contains(jordan())).toBe(rows === initial);
+      expect(texts(page.element, ".usage-creator-name > span:last-child")[8]).toBe("Jordan");
+      expect(document.activeElement === jordan()).toBe(true);
+      if (transition === "collapse") {
+        const avery = page.querySelectorAll<HTMLButtonElement>(controlSelector)[9]!;
+        avery.focus();
+        avery.click();
+        await waitForSolid(() => expect(page.read().data.creatorBreakdown).toBeNull());
+        expect(more.open).toBe(true);
+        const replacement = more.querySelector<HTMLButtonElement>(
+          controlSelector + "[aria-label^='Avery:']",
+        )!;
+        expect(replacement.getAttribute("aria-label")).toContain("Avery");
+        expect(document.activeElement === replacement).toBe(true);
+        break;
+      }
+    }
+  },
+);
+
+it("keeps focus with a creator promoted from an open More section", async () => {
+  const { page, actions, reads } = await fixture();
+  const more = page.querySelector<HTMLDetailsElement>(moreSelector)!;
+  more.open = true;
+  const trigger = more.querySelector<HTMLButtonElement>(".usage-creator-tokens")!;
+  trigger.focus();
+  trigger.click();
+  actions.accepted();
+  await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+  const rows = [...entries.slice(0, 8), session("8", [["cloud", 200, "Atlas"]])];
+  actions.publish();
+  await waitForSolid(() => expect(reads).toHaveLength(3));
+  reads[2]!.settled = true;
+  reads[2]!.reply.resolve(report(reads[2]!.params, rows));
+  await waitForSolid(() => expect(reads).toHaveLength(4));
+  const promoted = page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!;
+  expect(promoted.getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement === promoted).toBe(true);
+  expect(more.open).toBe(true);
+  reads[3]!.settled = true;
+  reads[3]!.reply.resolve(report(reads[3]!.params, rows));
+  await waitForSolid(() =>
+    expect(texts(page.element, ".usage-creator-models li")).toEqual(["Atlas 200 · 100%"]),
+  );
+});
+
+it("retains a wrapped model list while refreshing the same creator total", async () => {
+  const { page, actions, reads } = await fixture([
+    session(
+      "Avery",
+      Array.from({ length: 6 }, (_, i) => ["first", 10, "model-" + i]),
+    ),
+    session("Jordan", [["second", 5, "Beta"]]),
+  ]);
+  page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!.click();
+  actions.accepted();
+  await waitForSolid(() =>
+    expect(page.querySelectorAll(".usage-creator-models li")).toHaveLength(6),
+  );
+  const list = page.querySelector(".usage-creator-models ul");
+  actions.publish();
+  await waitForSolid(() => expect(reads).toHaveLength(3));
+  actions.accepted();
+  await waitForSolid(() => expect(reads).toHaveLength(4));
+  expect(page.querySelector(".usage-creator-models ul") === list).toBe(true);
+  expect(page.querySelectorAll(".usage-creator-models li")).toHaveLength(6);
+  expect(list?.getAttribute("aria-busy")).toBe("true");
+  reads[3]!.settled = true;
+  reads[3]!.reply.resolve(
+    report(reads[3]!.params, [session("Avery", [["first", 60, "New model"]])]),
+  );
+  await waitForSolid(() =>
+    expect(texts(page.element, ".usage-creator-models li")).toEqual(["New model 60 · 100%"]),
+  );
+});
+
+it.each(["unchanged", "changed", "pending"] as const)(
+  "keeps the creator expanded on publication (%s)",
+  async (scenario) => {
+    const { page, actions, reads } = await fixture();
+    const trigger = page.querySelector<HTMLButtonElement>(".usage-creator-tokens")!;
+    trigger.click();
+    const original = reads[1]!;
+    if (scenario !== "pending") {
+      actions.accepted();
+      await waitForSolid(() => expect(page.read().data.creatorBreakdown?.status).toBe("ready"));
+    }
+    const changed = scenario === "changed";
+    const rows = changed
+      ? newer
+      : [one, session("1", [["cloud", 92, "Atlas"]]), ...entries.slice(2)];
+    actions.publish();
+    await waitForSolid(() => expect(reads).toHaveLength(3));
+    expect(reads[2]!.params.creatorKey).toBeUndefined();
+    reads[2]!.settled = true;
+    reads[2]!.reply.resolve(report(reads[2]!.params, rows));
+    await waitForSolid(() => expect(page.usageLoading).toBe(false));
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(reads).toHaveLength(4);
+    const refreshed = reads[3]!;
+    expect(refreshed.params.creatorKey).toBe("0");
+    if (scenario === "pending") {
+      expect(original.signal?.aborted).toBe(true);
+      original.settled = true;
+      original.reply.resolve(report(original.params));
+      await page.updateComplete;
+    }
+    expect(page.read().data.creatorBreakdown?.status).toBe("loading");
+    if (changed) {
+      expect(page.querySelector(".usage-creator-models")?.textContent).not.toContain("%");
+    }
+    refreshed.settled = true;
+    refreshed.reply.resolve(report(refreshed.params, rows));
+    await waitForSolid(() =>
+      expect(texts(page.element, ".usage-creator-models li")).toEqual([
+        changed ? "Atlas 189 · 100%" : "Atlas 91 · 100%",
+      ]),
+    );
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(reads).toHaveLength(4);
+  },
+);
+
 it("shows only the selected model’s provider shares from the comparison, not whole sessions", async () => {
   const { page, actions, reads } = await fixture([
     session("Avery", [

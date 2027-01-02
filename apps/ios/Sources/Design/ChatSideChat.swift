@@ -11,6 +11,17 @@ enum ChatSideChat {
         return "\(prefix) · \(title)"
     }
 
+    /// Archiving stops a chat's work, so one that is still working waits, as it does in the other chat menus.
+    /// Closing the side chat discards its unsent voice note, so that waits too.
+    static func canArchive(
+        _ chat: OpenClawChatSessionEntry,
+        isReplying: Bool = false,
+        holdsVoiceNote: Bool = false) -> Bool
+    {
+        !chat.isArchived && !isReplying && !holdsVoiceNote &&
+            ChatSessionSidebarModel.canArchiveSession(chat, mainSessionKey: chat.parentSessionKey ?? "main")
+    }
+
     static func canCreate(scopes: Set<String>) -> Bool {
         !scopes.isDisjoint(with: ["operator.admin", "operator.write", "operator.sessions.write"])
     }
@@ -98,6 +109,12 @@ enum ChatSideChat {
         return OpenClawChatGatewayRequest(method: fork.method, params: params, timeoutMs: timeoutMs)
     }
 
+    static func moveToTopLevelRequest(_ session: OpenClawChatSessionEntry) -> OpenClawChatGatewayRequest {
+        var params = ["key": AnyCodable(session.key), "sidebarRoot": AnyCodable(true)]
+        if let sessionID = session.sessionId { params["expectedSessionId"] = AnyCodable(sessionID) }
+        return OpenClawChatGatewayRequest(method: "sessions.patch", params: params, timeoutMs: 15000)
+    }
+
     /// Whether `key` names a session the person can read (`sessions.describe` answers null for a missing one).
     static func sessionExists(
         _ key: String,
@@ -160,6 +177,26 @@ enum ChatSideChat {
 struct ChatSideChatOwner: Equatable {
     let gateway: String
     let profileID: String?
+    var login: GatewayConnectConfig.ControlUIInputs?
+}
+
+extension ChatSideChatOwner {
+    @MainActor
+    init?(_ appModel: NodeAppModel) {
+        guard let gateway = appModel.chatTranscriptCacheGatewayID else { return nil }
+        self.init(
+            gateway: appModel.chatViewModelOwnerID(for: gateway),
+            profileID: appModel.sidebarProfileID,
+            login: appModel.sidebarProfileID == nil ? appModel.activeGatewayConnectConfig?.controlUIInputs : nil)
+    }
+
+    @MainActor
+    static func current(_ appModel: NodeAppModel, continuing visits: [ChatSideChatVisit]) -> ChatSideChatOwner? {
+        guard let current = ChatSideChatOwner(appModel), current.profileID == nil else {
+            return ChatSideChatOwner(appModel)
+        }
+        return visits.first { $0.login == current.login && $0.owner?.gateway == current.gateway }?.owner ?? current
+    }
 }
 
 struct ChatSideChatLookup {
@@ -167,12 +204,29 @@ struct ChatSideChatLookup {
     let owner: ChatSideChatOwner
     private(set) var chats: [OpenClawChatSessionEntry]
 
+    static func makeSessionEventSubscription(gateway: GatewayNodeSession) async -> GatewayServerEventSubscription {
+        await gateway.makeServerEventSubscription(matching: { $0.event == "sessions.changed" })
+    }
+
     /// The loaded session list does not hold these rows, so an archive or delete has to reach them here.
-    mutating func apply(_ frame: EventFrame) {
-        guard case let .sessionsChanged(change) = OpenClawChatGatewayPayloadCodec.event(from: frame),
+    @discardableResult
+    mutating func apply(_ frame: EventFrame) -> Bool {
+        guard frame.event == "sessions.changed",
+              case let .sessionsChanged(change) = OpenClawChatGatewayPayloadCodec.event(from: frame),
               change.reason == "delete" || change.session?.archived == true,
-              let key = change.session?.key ?? change.sessionKey else { return }
+              let key = change.session?.key ?? change.sessionKey else { return false }
+        let before = self.chats.count
+        self.remove(key)
+        return self.chats.count != before
+    }
+
+    mutating func remove(_ key: String) {
         self.chats.removeAll { $0.key == key }
+    }
+
+    mutating func restore(_ chat: OpenClawChatSessionEntry) {
+        self.remove(chat.key)
+        self.chats.append(chat)
     }
 
     /// Rows belong to the Gateway and person that returned them.
@@ -181,8 +235,7 @@ struct ChatSideChatLookup {
     }
 }
 
-/// An unsent side chat. A reconnect to the same Gateway and person closes its sheet but keeps it, so reopening
-/// Side chat on the same chat brings back the text, attachments and any create that may have reached the Gateway.
+/// An unsent side chat, with its text, attachments and any create that may have reached the Gateway.
 @MainActor
 struct ChatSideChatDraft {
     let visit: ChatSideChatVisit
@@ -297,8 +350,12 @@ final class ChatSideChatOpening {
 struct ChatSideChatVisit: Identifiable {
     let id = UUID()
     let model: OpenClawChatViewModel
+    let owner: ChatSideChatOwner?
+    let login: GatewayConnectConfig.ControlUIInputs?
 
-    init(key: String, appModel: NodeAppModel, incognito: Bool) {
+    init(key: String, appModel: NodeAppModel, incognito: Bool, owner: ChatSideChatOwner? = nil) {
+        self.owner = owner ?? ChatSideChatOwner(appModel)
+        self.login = appModel.activeGatewayConnectConfig?.controlUIInputs
         let isPrivate = incognito || OpenClawChatSessionEntry(key: key).isIncognitoSession
         let store = isPrivate ? nil : appModel.makeChatOfflineStore()
         let owner = appModel.chatViewModelOwnerID
@@ -323,17 +380,25 @@ struct ChatSideChatVisit: Identifiable {
 struct ChatSideChatSwitcher {
     let chats: [OpenClawChatSessionEntry]
     let parent: OpenClawChatSessionEntry?
+    let holdsVoiceNote: Bool
     let select: (String) -> Void
     let startNew: () -> Void
+    let moveToTopLevel: (OpenClawChatSessionEntry) -> Void
+    let archive: (OpenClawChatSessionEntry) -> Void
 }
 
 extension ChatSideChat {
     /// A chat's side chats, most recently used first.
     static func existing(
-        in sessions: [OpenClawChatSessionEntry], parentKey: String) -> [OpenClawChatSessionEntry]
+        in sessions: [OpenClawChatSessionEntry],
+        parentKey: String,
+        except archiving: Set<String> = []) -> [OpenClawChatSessionEntry]
     {
         sessions
-            .filter { $0.createdSurface == "side-chat" && $0.archived != true && $0.parentSessionKey == parentKey }
+            .filter {
+                $0.createdSurface == "side-chat" && $0.archived != true && $0.parentSessionKey == parentKey &&
+                    !archiving.contains($0.key)
+            }
             .sorted { self.lastUsed($0) > self.lastUsed($1) }
     }
 
@@ -361,7 +426,7 @@ struct ChatSideChatSheet: View {
     /// The app's dictation and voice-note capture; each composer receives what it starts.
     let dictationControl: OpenClawChatDictationControl?
     let voiceNoteControl: OpenClawChatVoiceNoteControl?
-    /// The presenter decides whether a closed sheet's chat ends or is kept for a reconnect.
+    /// The presenter decides whether a closed sheet's chat ends or is set aside.
     let onClose: () -> Void
     var switcher: ChatSideChatSwitcher?
     @Environment(\.dismiss) private var dismiss
@@ -379,7 +444,6 @@ struct ChatSideChatSheet: View {
                 userAccent: self.userAccent,
                 displayOptions: self.options,
                 assistantName: self.assistantName,
-                showsAssistantAvatars: false,
                 composerChrome: .clean,
                 showsEmptyStateNotice: false,
                 showsTurnRecap: false,
@@ -428,6 +492,19 @@ struct ChatSideChatSheet: View {
             Picker("Side chats", selection: Binding(get: { current }, set: { switcher.select($0) })) {
                 ForEach(switcher.chats, id: \.key) { chat in
                     Text(verbatim: ChatSideChat.shortTitle(chat)).tag(chat.key)
+                }
+            }
+            if !isNew, let chat = switcher.chats.first(where: { $0.key == current }) {
+                Section {
+                    Button("Archive this side chat", systemImage: "archivebox") { switcher.archive(chat) }
+                        .disabled(!ChatSideChat.canArchive(
+                            self.visit.model.activeSessionEntry() ?? chat,
+                            isReplying: ChatSideChat.parentIsReplying(self.visit.model),
+                            holdsVoiceNote: switcher.holdsVoiceNote))
+                        .accessibilityIdentifier("chat-side-chat-archive")
+                    Button("Move to top level", systemImage: "arrow.up.right") { switcher.moveToTopLevel(chat) }
+                        .disabled(switcher.holdsVoiceNote)
+                        .accessibilityIdentifier("chat-side-chat-move")
                 }
             }
         } label: {

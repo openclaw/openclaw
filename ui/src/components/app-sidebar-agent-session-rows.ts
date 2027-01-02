@@ -92,6 +92,7 @@ const SIDEBAR_STRUCTURAL_FIELDS = [
   "kind",
   "isDock",
   "archived",
+  "archivedWithParent",
   "snoozedUntil",
   "category",
   "hiddenFromInvolvingMe",

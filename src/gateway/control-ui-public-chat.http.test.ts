@@ -341,6 +341,7 @@ describe("canonical anonymous HTTP entry", () => {
     expect(typeof etag).toBe("string");
     const unchanged = await request(instance, route, { "if-none-match": String(etag) });
     expect(unchanged.res.statusCode).toBe(304);
+    expect(unchanged.setHeader).toHaveBeenCalledWith("Vary", "Accept-Encoding");
     expect(reader).toHaveBeenCalledTimes(1);
     active.mockReturnValue(false);
     expect((await request(instance, route, { "if-none-match": String(etag) })).res.statusCode).toBe(

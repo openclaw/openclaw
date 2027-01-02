@@ -152,8 +152,9 @@ export async function runActiveReplySteer(
   const activeController = activeReplyOperation
     ? getSessionControllerEntryForOperation(activeReplyOperation)
     : undefined;
-  const backendAtArrival = activeController?.attachment?.backend;
-  let injectionTarget = captureReplyMessageInjectionTarget(activeReplyOperation);
+  let injectionTarget = activeReplyOperation?.backendReadinessHeld
+    ? undefined
+    : captureReplyMessageInjectionTarget(activeReplyOperation);
   const isCurrentOwner = () =>
     activeReplyOperation !== undefined &&
     activeReplyOperation.key === activeReplyKey &&
@@ -272,7 +273,7 @@ export async function runActiveReplySteer(
       return await fallback("reply-owner-ended");
     }
     const steerSessionId = activeReplyOperation.sessionId;
-    if (!backendAtArrival) {
+    if (!injectionTarget) {
       injectionTarget = captureReplyMessageInjectionTarget(activeReplyOperation);
     }
     if (!injectionTarget) {
@@ -514,7 +515,7 @@ export async function runActiveReplySteer(
         error: finalization.outcome.errorMessage.slice(0, 512),
       });
       return markReplyPayloadForSourceSuppressionDelivery({
-        text: finalization.outcome.errorMessage.includes("database or disk is full")
+        text: finalization.outcome.diskFull
           ? "The disk is full, so OpenClaw could not confirm your last message. Free up space on the computer running OpenClaw, then check the conversation before sending it again."
           : AGENT_INPUT_UNCONFIRMED_MESSAGE,
         isError: true,

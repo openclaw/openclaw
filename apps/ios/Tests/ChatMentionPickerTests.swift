@@ -72,6 +72,23 @@ struct ChatMentionPickerTests {
         #expect(retyped.picks == [second])
     }
 
+    @Test(arguments: ["@Sam", "@Sam hi"], [true, false])
+    @MainActor func `typing after a leading chip is cleared keeps the draft style`(draft: String, sent: Bool) {
+        let field = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
+        field.applyDraftText(draft, picks: [ChatMentionPick(profileID: "one", name: "Sam", start: 0)])
+        if sent {
+            field.applyDraftText("")
+        } else {
+            field.selectedRange = NSRange(location: 0, length: field.textStorage.length)
+            field.deleteBackward()
+        }
+        #expect(field.textStorage.length == 0)
+        field.insertText("hello")
+        let style = field.textStorage.attributes(at: 0, effectiveRange: nil)
+        #expect(style[.font] as? UIFont == OpenClawChatTypography.bodyUIFont)
+        #expect(style[.foregroundColor] as? UIColor == .label)
+    }
+
     @Test @MainActor func `joining a person to a word removes only that chip`() {
         let field = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
         let first = ChatMentionPick(profileID: "one", name: "Sam", start: 4)

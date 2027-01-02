@@ -1463,45 +1463,60 @@ it.each(["final", "progress", "block"] as const)(
   },
 );
 
-it("rotates a top-level native stream when a later human enters through Slack ingress", async () => {
-  const { createSlackSystemEventTestHarness } =
-    await import("../events/system-event-test-harness.js");
-  const { registerSlackMessageEvents } = await import("../events/messages.js");
-  const ingress = createSlackSystemEventTestHarness({ channelType: "channel" });
-  registerSlackMessageEvents({ ctx: ingress.ctx, handleSlackMessage: async () => false });
-  const handleHumanMessage = ingress.getHandler("message");
-  if (!handleHumanMessage) {
-    throw new Error("expected registered Slack message ingress");
-  }
-  startSlackStreamMock.mockImplementation(async () => createNativeStreamSession());
-  mockedNativeStreaming = true;
-  mockedDispatchSequence = [
-    textReply("visible A", "block"),
-    checkpoint(async () => {
-      expect(startSlackStreamMock).toHaveBeenCalledOnce();
-      await handleHumanMessage({
-        event: {
-          type: "message",
-          channel: "C123",
-          channel_type: "channel",
-          user: "U_HUMAN",
-          text: "human B",
-          ts: "171234.568",
-        },
-        body: { api_app_id: "A_TEST" },
-      });
-    }),
-    textReply("answer C"),
-  ];
+it.each([
+  { chatType: "channel", channelType: "channel", rotates: false },
+  { chatType: "direct", channelType: "im", rotates: true },
+] as const)(
+  "handles a top-level post during a threaded native stream in a $chatType chat (rotates: $rotates)",
+  async ({ chatType, channelType, rotates }) => {
+    const { createSlackSystemEventTestHarness } =
+      await import("../events/system-event-test-harness.js");
+    const { registerSlackMessageEvents } = await import("../events/messages.js");
+    const ingress = createSlackSystemEventTestHarness({ channelType });
+    registerSlackMessageEvents({ ctx: ingress.ctx, handleSlackMessage: async () => false });
+    const handleHumanMessage = ingress.getHandler("message");
+    if (!handleHumanMessage) {
+      throw new Error("expected registered Slack message ingress");
+    }
+    startSlackStreamMock.mockImplementation(async () => createNativeStreamSession());
+    mockedNativeStreaming = true;
+    mockedDispatchSequence = [
+      textReply("visible A", "block"),
+      checkpoint(async () => {
+        expect(startSlackStreamMock).toHaveBeenCalledOnce();
+        await handleHumanMessage({
+          event: {
+            type: "message",
+            channel: "C123",
+            channel_type: channelType,
+            user: "U_HUMAN",
+            text: "human B",
+            ts: "171234.568",
+          },
+          body: { api_app_id: "A_TEST" },
+        });
+      }),
+      textReply("answer C"),
+    ];
 
-  await dispatch({ replyToMode: "all", message: { thread_ts: undefined } });
+    await dispatch({
+      replyToMode: "all",
+      message: { thread_ts: undefined },
+      ctxPayload: { ChatType: chatType },
+    });
 
-  expectNativeRotation();
-  expectMockCallArgFields(startSlackStreamMock, 0, { text: "visible A", threadTs: THREAD_TS });
-  expectMockCallArgFields(startSlackStreamMock, 1, { text: "answer C", threadTs: THREAD_TS });
-  expectNativeStreamText("answer C", 1);
-  expect(deliverRepliesMock).not.toHaveBeenCalled();
-});
+    expectMockCallArgFields(startSlackStreamMock, 0, { text: "visible A", threadTs: THREAD_TS });
+    if (rotates) {
+      expectNativeRotation();
+      expectMockCallArgFields(startSlackStreamMock, 1, { text: "answer C", threadTs: THREAD_TS });
+      expectNativeStreamText("answer C", 1);
+    } else {
+      expectCalls(1, startSlackStreamMock, appendSlackStreamMock, stopSlackStreamMock);
+      expect(mockRecord(appendSlackStreamMock, 0).text).toContain("answer C");
+    }
+    expect(deliverRepliesMock).not.toHaveBeenCalled();
+  },
+);
 
 it.each([
   { timing: "before sealing", duringSeal: false, isError: false },

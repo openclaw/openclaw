@@ -653,7 +653,6 @@ src/commands/doctor-telegram-general-topic-conversations.ts	1
 src/commands/doctor-update-rehearsal-inventory.ts	1
 src/commands/doctor-update-schema-guard.ts	9
 src/commands/doctor/auth-alias-receipt.ts	1
-src/commands/doctor/shared/legacy-config-migrations.qqbot.ts	1
 src/commands/doctor/shared/session-entry-rewrite.ts	2
 src/commands/doctor/shared/session-entry-shape.ts	6
 src/commands/onboard-agent.ts	1

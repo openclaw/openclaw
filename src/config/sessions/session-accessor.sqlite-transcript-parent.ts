@@ -668,7 +668,7 @@ export function selectTranscriptNavigationRows(
     .orderBy("seq", "asc");
 }
 
-export function readTranscriptNavigationEvents(
+function readTranscriptNavigationEvents(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
   throughSeq?: number,
