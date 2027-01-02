@@ -15,14 +15,13 @@ import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/ge
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { SYSTEM_AGENT_ID } from "../../system-agent/agent-id.js";
 import { DelegatedChangeApprovalRequiredError } from "../../system-agent/delegated-change-policy.js";
-import { formatOperatorMcpOAuthLinkResult } from "../agent-bundle-mcp-requester-connect.js";
 import { resolveAgentConfig } from "../agent-scope.js";
 import type { ResolvedExecDefaults } from "../exec-defaults.js";
 import { resolveExecDefaultsLegacy } from "../exec-defaults.legacy.js";
 import { withPreparedExecDefaults } from "../exec-defaults.preparation.js";
 import { hasUnrestrictedGatewayExecution } from "../execution-authority.js";
 import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
-import { startOperatorMcpOAuthLink } from "../mcp-oauth-link.js";
+import { startChatMcpSignIn } from "../mcp-sign-in-wake.js";
 import type { OpenClawToolsOptions } from "../openclaw-tools.types.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
 import type { PreparedToolConstruction } from "../tool-construction-preparation.js";
@@ -79,6 +78,7 @@ type DelegateToolOptions = Pick<
   | "abortSignal"
   | "senderIsOwner"
   | "currentChatType"
+  | "runtimeToolAllowlist"
   | "preparedModelRuntime"
 > & { sessionAgentId: string };
 
@@ -326,8 +326,8 @@ export function createOpenClawDelegateToolsForRun(
             if (!cfg) {
               throw new Error("The committed Gateway configuration is unavailable.");
             }
-            const connected = formatOperatorMcpOAuthLinkResult(
-              await startOperatorMcpOAuthLink({
+            const connected = await startChatMcpSignIn(
+              {
                 cfg,
                 metadata: options.preparedModelRuntime?.metadataSnapshot,
                 serverName: connectMcpServer,
@@ -335,7 +335,8 @@ export function createOpenClawDelegateToolsForRun(
                   signal?.throwIfAborted();
                   options.assertInvocationCurrent?.();
                 },
-              }),
+              },
+              options.runtimeToolAllowlist ? undefined : {},
             );
             connectReply = connected.content
               .flatMap((block) => (block.type === "text" ? [block.text] : []))

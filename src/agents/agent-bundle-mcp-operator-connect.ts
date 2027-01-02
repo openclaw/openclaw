@@ -14,9 +14,10 @@ import { loadSessionMcpConfig } from "./agent-bundle-mcp-runtime-config.js";
 import type { RequesterMcpConnect, SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import { setMcpCodeModeGuestResultFromAgentResult } from "./mcp-content.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
-import { completeOperatorMcpOAuthLink, startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
+import { completeOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
 import { readMcpOAuthCredentialsStatuses } from "./mcp-oauth.js";
 import { withMcpSignInCards } from "./mcp-sign-in-elicitation.js";
+import { startChatMcpSignIn } from "./mcp-sign-in-wake.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 export type OperatorMcpConnectContext = {
@@ -26,6 +27,8 @@ export type OperatorMcpConnectContext = {
   chatType?: string;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   toolDenylist?: string[];
+  /** Absent when the turn's own tool list was narrowed. */
+  readTurnToolNames?: () => readonly string[];
 };
 
 function canOfferOperatorMcpSignIn(
@@ -104,12 +107,9 @@ async function createOperatorMcpConnect(
               }
               return formatOperatorMcpOAuthLinkResult({ status, serverName });
             }
-            return formatOperatorMcpOAuthLinkResult(
-              await startOperatorMcpOAuthLink({
-                cfg: context.cfg,
-                metadata: context.metadata,
-                serverName,
-              }),
+            return await startChatMcpSignIn(
+              { cfg: context.cfg, metadata: context.metadata, serverName },
+              context.readTurnToolNames && { turnToolNames: context.readTurnToolNames() },
             );
           }
         : undefined,
