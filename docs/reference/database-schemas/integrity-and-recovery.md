@@ -41,6 +41,12 @@ it.
 
 Use the full check to find an index that does not match its table.
 
+If another process holds a SQLite lock, you can adjust this [operation timeout](/gateway/configuration-reference#operation-timeouts). It applies to each lock wait, not the whole check.
+
+| Key                    | Type               | Default | What it controls                                                                                                    |
+| ---------------------- | ------------------ | ------- | ------------------------------------------------------------------------------------------------------------------- |
+| `database.sqlite.busy` | Whole milliseconds | 5000    | How long agent schema maintenance and checked migration plans wait for a lock, starting with the first schema read. |
+
 <a id="admission-across-restarts" /><a id="version-migrations-keep-full-verification" />
 
 `no-proof` in diagnostics means that this process has not fully verified the file.

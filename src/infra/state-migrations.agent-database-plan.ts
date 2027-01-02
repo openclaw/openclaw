@@ -215,9 +215,16 @@ async function planAgentDatabaseMaintenance(
           ),
         );
 
+  const integrity = context.integrityCheck && {
+    check: context.integrityCheck,
+    busyTimeoutMs: resolveAgentDatabaseBusyTimeoutMs(),
+  };
   let opened: ReturnType<typeof openOpenClawAgentDatabaseReadOnly>;
   try {
-    opened = openOpenClawAgentDatabaseReadOnly({ agentId: target.agentId, env, path: target.path });
+    opened = openOpenClawAgentDatabaseReadOnly(
+      { agentId: target.agentId, env, path: target.path },
+      { busyTimeoutMs: integrity?.busyTimeoutMs },
+    );
   } catch {
     conditions["schema-version"] = "work";
     return finish(target, conditions);
@@ -321,8 +328,7 @@ async function planAgentDatabaseMaintenance(
     if (conditions["archive-files"] !== "none") {
       return finish(target, conditions);
     }
-    const integrityCheck = context.integrityCheck;
-    if (!integrityCheck) {
+    if (!integrity) {
       return finish(target, conditions);
     }
     conditions.integrity = await readAsyncCondition(async () => {
@@ -338,11 +344,11 @@ async function planAgentDatabaseMaintenance(
               foundVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
               supportedVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
             },
-            integrityCheck,
+            integrity.check,
           ),
         ),
         {
-          busyTimeoutMs: resolveAgentDatabaseBusyTimeoutMs(),
+          busyTimeoutMs: integrity.busyTimeoutMs,
           signal: resolveSqliteInspectionSignal() ?? controller.signal,
           beforeResume: () => undefined,
         },

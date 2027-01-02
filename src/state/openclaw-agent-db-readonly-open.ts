@@ -144,7 +144,7 @@ export function withFreshOpenClawAgentDatabaseReadOnly<T>(
 
 export function openOpenClawAgentDatabaseReadOnly(
   options: OpenClawAgentDatabaseOptions,
-  behavior: { allowExtension?: boolean; lifecycle?: "agent" } = {},
+  behavior: { allowExtension?: boolean; lifecycle?: "agent"; busyTimeoutMs?: number } = {},
 ): OpenClawAgentDatabaseReadOnlyOpenResult {
   const engineInput = agentEngineInput();
   if (engineInput) {
@@ -184,7 +184,7 @@ export function openOpenClawAgentDatabaseReadOnly(
           timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
         })
       : openSqliteReadOnlyDatabase(pathname, {
-          timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+          timeout: behavior.busyTimeoutMs ?? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
           ...(behavior.allowExtension ? { allowExtension: true } : {}),
         });
   } catch (error) {
