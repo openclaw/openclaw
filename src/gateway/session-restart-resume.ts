@@ -721,6 +721,7 @@ async function resumeRestartStore(
           | {
               entry: InternalSessionEntry;
               marker: NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
+              savedMarker: InternalSessionEntry["resumeAfterRestart"];
               parked: ReturnType<typeof resolveSessionYieldWait>;
               skip: ReturnType<typeof restartResumeSkipReason>;
               childResume: boolean;
