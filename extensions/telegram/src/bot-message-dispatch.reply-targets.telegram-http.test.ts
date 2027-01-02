@@ -1037,4 +1037,74 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
       expect([...visibleMessages.values()]).toEqual(["Final answer 0.", "Final answer 1."]);
     },
   );
+
+  it("aligns preview and final reply target for coalesced multi-message batches without synthetic quotes", async () => {
+    const context = createContext();
+    context.msg = {
+      ...context.msg,
+      message_id: 4,
+      text: "First batched line\n\nSecond batched line",
+    };
+    context.ctxPayload.MessageSid = "7";
+    context.ctxPayload.MessageSidFirst = "4";
+    context.ctxPayload.MessageSidLast = "7";
+    const preview = "Update landed — you're on 2026.12.27, and checking gateway status now.";
+    const finalText = `${preview} All checks passed.`;
+    await dispatchProgressTurn(
+      async (options) => {
+        await options?.onPartialReply?.({ text: preview, delta: preview });
+        await expect
+          .poll(() => [...visibleMessages.values()], { timeout: 5_000 })
+          .toEqual([preview]);
+      },
+      {
+        context,
+        mode: "partial",
+        toolProgress: false,
+        replyToMode: "first",
+        finalReply: { text: finalText, replyToCurrent: true },
+      },
+    );
+    expect([...visibleMessages.values()]).toEqual([finalText]);
+    const sends = calls.filter((call) => call.method === "sendMessage");
+    expect(sends).toHaveLength(1);
+    expect(sends[0]?.fields.reply_parameters).toEqual({
+      message_id: 7,
+      allow_sending_without_reply: true,
+    });
+    expect(calls.some((call) => call.method === "deleteMessage")).toBe(false);
+    expect([...visibleMessages.keys()]).toEqual([1]);
+  });
+
+  it("keeps msg.message_id as draft reply target when MessageSid is a synthetic numeric override", async () => {
+    const context = createContext();
+    context.msg = {
+      ...context.msg,
+      message_id: 42,
+      text: "Poll vote summary",
+    };
+    context.ctxPayload.MessageSid = "9007199254740001";
+    const preview = "Recording the poll response right now in this topic.";
+    const finalText = `${preview} Done.`;
+    await dispatchProgressTurn(
+      async (options) => {
+        await options?.onPartialReply?.({ text: preview, delta: preview });
+        await expect
+          .poll(() => [...visibleMessages.values()], { timeout: 5_000 })
+          .toEqual([preview]);
+      },
+      {
+        context,
+        mode: "partial",
+        toolProgress: false,
+        replyToMode: "first",
+        finalReply: { text: finalText },
+      },
+    );
+    const sends = calls.filter((call) => call.method === "sendMessage");
+    expect(sends).toHaveLength(1);
+    expect(sends[0]?.fields.reply_parameters).toMatchObject({
+      message_id: 42,
+    });
+  });
 });

@@ -158,9 +158,12 @@ export function createTelegramDraftStream(params: {
   let previewRetryTimer: ReturnType<typeof setTimeout> | undefined;
   let previewTarget = {};
   const previewTurn = new TelegramPreviewTurn();
-  const endPreviewWork = () => {
+  const cancelPreviewRetryTimer = () => {
     clearTimeout(previewRetryTimer);
     previewRetryTimer = undefined;
+  };
+  const endPreviewWork = () => {
+    cancelPreviewRetryTimer();
     previewTurn.release();
   };
   const retrySkippedPreview = (err: unknown) => {
@@ -333,6 +336,9 @@ export function createTelegramDraftStream(params: {
       stopButtonShown && streamState.final,
     ]);
     if (renderedPreviewKey === lastSentPreviewKey) {
+      if (previewRetryTimer) {
+        endPreviewWork();
+      }
       return true;
     }
     if (
@@ -354,13 +360,15 @@ export function createTelegramDraftStream(params: {
         pendingPlatformSendAuthorization = undefined;
       }
     };
+    cancelPreviewRetryTimer();
     try {
       const sent = await sendMessageTransportPreview(page, disableLinkPreview, preview.silent);
       if (sent) {
         settleAuthorization();
-      }
-      if (sent) {
         consecutivePreviewFailures = 0;
+        if (previewRetryTimer) {
+          endPreviewWork();
+        }
       }
       return sent;
     } catch (err) {
@@ -368,6 +376,9 @@ export function createTelegramDraftStream(params: {
       if (isEdit && isTelegramMessageNotModifiedError(err)) {
         settleAuthorization();
         consecutivePreviewFailures = 0;
+        if (previewRetryTimer) {
+          endPreviewWork();
+        }
         streamMessageSnapshot = toDraftSnapshot(page);
         setStopButtonShown(params.stopButtonAccountId !== undefined && !streamState.final);
         return true;
@@ -393,8 +404,18 @@ export function createTelegramDraftStream(params: {
         params.warn?.(
           `telegram stream preview ${isEdit ? "edit" : "send"} failed (retrying): ${formatErrorMessage(err)}`,
         );
+        if (!streamState.final && !streamState.stopped) {
+          if (targetAtSend !== previewTarget) {
+            if (!previewRetryTimer) {
+              previewTurn.release();
+            }
+          } else {
+            retrySkippedPreview(err);
+          }
+        }
         return false;
       }
+      endPreviewWork();
       streamState.stopped = true;
       params.warn?.(`telegram stream preview failed: ${formatErrorMessage(err)}`);
       return false;
