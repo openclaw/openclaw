@@ -47,15 +47,13 @@ export async function bindHostExecShell(request: HostShellRequest & { defaultCwd
     pathPrepend: request.pathPrepend?.slice(),
     env: { ...request.env, OPENCLAW_SHELL: "exec" },
   });
-  const { config, assertCurrent, assertPinned } = await bindGatewayShell(
+  const binding = await bindGatewayShell(
     request.workdir,
     expected.env,
     request.defaultCwd ?? process.cwd(),
   );
   return {
-    config,
-    assertCurrent,
-    assertPinned,
+    ...binding,
     async assertRequest(params: HostShellRequest, prepared: ReturnType<typeof prepareShellPath>) {
       if (
         params.command !== request.command ||
@@ -66,7 +64,7 @@ export async function bindHostExecShell(request: HostShellRequest & { defaultCwd
           "Gateway command or environment changed. Review the command and retry.",
         );
       }
-      await assertCurrent(prepared.env);
+      await binding.assertCurrent(prepared.env);
     },
   };
 }

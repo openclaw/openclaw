@@ -50,6 +50,7 @@ const SECRET_SHELL_STATE_PATTERNS = [
 
 type ShellSnapshotWrapOptions = {
   shellBinding?: {
+    revision: string;
     assertCurrent: () => Promise<void>;
     assertPinned: () => void;
   };
@@ -134,6 +135,7 @@ function buildSnapshotKey(opts: ShellSnapshotWrapOptions): string {
       JSON.stringify({
         version: SNAPSHOT_VERSION,
         shell: opts.shell,
+        revision: opts.shellBinding?.revision,
         shellArgs: opts.shellArgs,
         cwd: path.resolve(opts.cwd),
         home: getTrustedShellHome(),

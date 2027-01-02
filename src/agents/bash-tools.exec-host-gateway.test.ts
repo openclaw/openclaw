@@ -978,6 +978,7 @@ describe("processGatewayAllowlist", () => {
     const result = await runGatewayAllowlist({
       shellBinding: {
         config: { shell: "/bin/sh", args: ["-c"], commandTransport: "argv" },
+        revision: "unchanged",
         assertCurrent: async () => {},
         assertRequest: async () => {},
         assertPinned,

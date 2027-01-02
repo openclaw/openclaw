@@ -259,7 +259,9 @@ export async function bindGatewayShell(cwd: string, env: NodeJS.ProcessEnv, defa
     return verified;
   };
   assertPinned();
-  return { config, assertCurrent, assertPinned };
+  const { dev, ino, ctimeNs } = initial.stat;
+  const revision = [dev, ino, ctimeNs, initial.realPath].join(":");
+  return { config, revision, assertCurrent, assertPinned };
 }
 
 export function getBashShellConfig(): ShellConfig {

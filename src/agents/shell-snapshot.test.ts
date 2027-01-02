@@ -11,7 +11,7 @@ import { resolveExecutablePath } from "../infra/executable-path.js";
 import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { maybeWrapCommandWithShellSnapshot } from "./shell-snapshot.js";
-import { getBashShellConfig, getShellConfig } from "./shell-utils.js";
+import { bindGatewayShell, getBashShellConfig, getShellConfig } from "./shell-utils.js";
 import { GatewayShellError } from "./workspace-write-scope.js";
 
 const isWin = process.platform === "win32";
@@ -126,6 +126,55 @@ describe("exec shell snapshots", () => {
     envSnapshot.restore();
   });
 
+  it.skipIf(isWin)("keeps a pending capture on the shell that requested it", async () => {
+    const shell = path.join(makeDir(), "bash");
+    const install = () => {
+      fs.writeFileSync(shell + ".new", '#!/bin/sh\nexec /bin/bash "$@"\n', { mode: 0o700 });
+      fs.renameSync(shell + ".new", shell);
+    };
+    install();
+    const { cwd, home } = setup(shell);
+    setTestEnvValue("SHELL", shell);
+    setTestEnvValue("OPENCLAW_EXEC_SHELL_SNAPSHOT", "1");
+    const env = { ...process.env };
+    const bind = () => bindGatewayShell(cwd, env);
+    const wrap = (shellBinding: Awaited<ReturnType<typeof bind>>) =>
+      maybeWrapCommandWithShellSnapshot({
+        command: "snapshot_version",
+        shell,
+        shellArgs: shellBinding.config.args,
+        cwd,
+        env,
+        shellBinding,
+      });
+    const old = await bind();
+    const resume = Promise.withResolvers<void>();
+    const pending = wrap({
+      ...old,
+      async assertCurrent() {
+        await resume.promise;
+        await old.assertCurrent();
+      },
+    });
+    install();
+    writeRc(home, "snapshot_version() { printf new; }");
+    const fresh = wrap(await bind());
+    resume.resolve();
+    const [, command] = await Promise.all([
+      expect(pending).rejects.toThrow(/shell changed/i),
+      fresh,
+    ]);
+    const result = spawnSync(shell, ["--noprofile", "--norc", "-c", command], {
+      cwd,
+      env,
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("new");
+    writeRc(home, "snapshot_version() { printf later; }");
+    expect(await wrap(await bind())).toBe(command);
+  });
+
   it.skipIf(isWin)(
     "retries a refused validation immediately without discarding other snapshots",
     async () => {
@@ -140,7 +189,7 @@ describe("exec shell snapshots", () => {
           cwd: dir,
           env,
           command: "oc_retry",
-          shellBinding: { assertCurrent, assertPinned },
+          shellBinding: { revision: "unchanged", assertCurrent, assertPinned },
         });
       const other = makeDir();
       const valid = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
