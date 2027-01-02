@@ -46,6 +46,14 @@ const remoteSkill = (owner = "alice", slug = "repo", displayName = "Repo") => ({
 });
 
 describe("unified skill discovery", () => {
+  it("keeps an install failure separate from the inventory retry", () => {
+    const props = createProps({ surface: "discovery", error: "Install failed" });
+    props.state.skillsAgentId = "main";
+    const container = document.createElement("div");
+    renderSkills(props, container);
+    expect(container.querySelector('[role="alert"]')?.textContent?.trim()).toBe("Install failed");
+  });
+
   it("keeps discovery results when opening a skill, but adopts a changed search result", async () => {
     const summary = vi.fn(() => "Original summary");
     const row = remoteSkill();
@@ -384,8 +392,14 @@ describe("unified skill discovery", () => {
     container.querySelector<HTMLButtonElement>(".plugin-catalog-chip")!.click();
     flush();
     onCategoryChange.mockClear();
-    renderDiscovery({ ...props, connected: false, readCategories: () => null }, container);
+    const disconnected = { ...props, connected: false, readCategories: () => null };
+    renderDiscovery(disconnected, container);
+    expect(container.textContent).not.toContain("Not connected to the Gateway.");
     expect(shelfText(container)).not.toBe("");
+    renderDiscovery({ ...disconnected, offlineStable: true }, container);
+    expect(container.querySelector(".plugin-catalog-chips + [role=status]")?.textContent).toContain(
+      "Not connected to the Gateway.",
+    );
     const categories = [beta, alpha, { slug: "empty", label: "Empty" }];
     renderDiscovery({ ...props, readCategories: () => ({ categories }) }, container);
     expect(shelfText(container)).not.toBe("");

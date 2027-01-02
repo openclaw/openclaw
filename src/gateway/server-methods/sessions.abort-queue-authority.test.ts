@@ -19,8 +19,10 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
+import * as sqliteEntry from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
 import * as sessionWorker from "../../config/sessions/session-transcript-worker-resources.js";
+import { withExecRequestTurn } from "../../infra/exec-request-context.js";
 import { enqueueCommandInLane, getQueueSize } from "../../process/command-queue.js";
 import {
   beginSessionEffect,
@@ -35,7 +37,11 @@ import {
   reserveSessionControllerSource,
   trackSessionControllerSourceWork,
 } from "../../sessions/session-controller.mailbox.js";
-import { getRpcSource, registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
+import {
+  getRpcSource,
+  getRpcSourceIdentity,
+  registerRpcSource,
+} from "../../sessions/session-controller.rpc-sources.js";
 import { onSessionRunStopped } from "../../sessions/session-run-stopped.js";
 import type { OperatorScope } from "../operator-scopes.js";
 import { isInputPaused } from "../queued-chat-input-admission.js";
@@ -301,6 +307,20 @@ const readPausedAt = () => {
   return entry?.queuePausedAt ?? Object.values(entry?.queuePausedFor ?? {})[0];
 };
 
+it("can start a held message in its original dispatch context after Stop", async () => {
+  const fixture = await setup({ pauseQueued: true });
+  const identity = {
+    ...getRpcSourceIdentity(fixture.queued),
+    runId: "queued",
+    ownerConnId: fixture.client.connId,
+  };
+  await withExecRequestTurn({ identity }, async () => {
+    await fixture.stop();
+    expect(fixture.queued.input.paused).toBe(true);
+    await expect(withExecRequestTurn({ identity }, async () => "started")).resolves.toBe("started");
+  });
+});
+
 it("Stop with pauseQueued holds the waiting messages", async () => {
   const fixture = await setup({ pauseQueued: true });
   await fixture.stop();
@@ -389,6 +409,27 @@ it("Stop with pauseQueued releases the messages again when the pause cannot be s
   fixture.active.input.abortSignal.addEventListener("abort", fixture.revoke, { once: true });
   await fixture.stop().catch(() => undefined);
   await vi.waitFor(() => expect(fixture.queued.input.paused).toBeUndefined());
+  expect(readPausedAt()).toBeUndefined();
+});
+
+it("Stop with pauseQueued succeeds without the pause when the disk is full", async () => {
+  const fixture = await setup({ pauseQueued: true });
+  const save = vi
+    .spyOn(sqliteEntry, "patchSessionEntryCore")
+    .mockRejectedValue(
+      Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }),
+    );
+  try {
+    await fixture.stop();
+    expect(save).toHaveBeenCalledOnce();
+  } finally {
+    save.mockRestore();
+  }
+  const [ok, payload] = fixture.respond.mock.calls[0] ?? [];
+  expect(ok).toBe(true);
+  expect(payload).toMatchObject({ ok: true, queuePaused: false });
+  expect(aborted(fixture.active)).toBe(true);
+  expect(fixture.queued.input.paused).toBeUndefined();
   expect(readPausedAt()).toBeUndefined();
 });
 

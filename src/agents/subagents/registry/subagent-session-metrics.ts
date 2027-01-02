@@ -1,5 +1,8 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { subagentWorkerOutcomeStatus } from "./subagent-lifecycle-events.js";
+import {
+  subagentStoppedWithGateway,
+  subagentWorkerOutcomeStatus,
+} from "./subagent-lifecycle-events.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import { isSameSubagentTask } from "./subagent-run-generation.js";
@@ -64,6 +67,15 @@ export function resolveSubagentSessionStatus(
       : "done";
 }
 
+export function resolveSubagentVisibleStatus(
+  entry: SubagentSessionStatusRecord | null | undefined,
+) {
+  const status = resolveSubagentSessionStatus(entry);
+  return status === "failed" && subagentStoppedWithGateway(entry?.execution.outcome)
+    ? "interrupted"
+    : status;
+}
+
 export function isSubagentRunPausedForContinuation(entry: SubagentSessionStatusRecord): boolean {
   if (!isSubagentPausedByYield(entry)) {
     return false;
@@ -90,7 +102,7 @@ export function resolveSubagentDisplayStatus(
 ): string {
   const status =
     (entry.execution.endedAt ? resolveSubagentCollectorCompletion(entry)?.status : undefined) ??
-    resolveSubagentSessionStatus(entry) ??
+    resolveSubagentVisibleStatus(entry) ??
     "done";
   const pending = Math.max(0, pendingDescendants);
   const waiting = `waiting on ${pending} ${pending === 1 ? "child" : "children"}`;

@@ -38,6 +38,10 @@ const enCron = {
       recreate: "This automation can’t be taken over. Create it again from your own chat.",
       access:
         "Waiting: {name} no longer has access to this Gateway. The automation continues by itself when they have access again.",
+      channel:
+        "Waiting: the person who created this automation can’t message this bot. It continues by itself when they can again.",
+      channelRun: "Did not run: the person who created this automation couldn’t message this bot.",
+      signInRun: "Did not run: the owner’s sign-in had ended.",
       role: "Waiting: {name}’s role no longer allows this automation. It continues by itself when their role allows it again.",
       stopped:
         "Stopped: {name} can no longer run this automation. When they have access again, turn it off and on.",

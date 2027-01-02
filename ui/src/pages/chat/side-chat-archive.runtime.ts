@@ -3,7 +3,14 @@ import { isArchiveHeld, subscribeHeldArchives } from "../../components/session-a
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import type { PaneSessionChangeOptions, SplitPanePage } from "./chat-pane-shared.ts";
 import { returnPane } from "./split-layout-return.ts";
-import { panesOf, reservedPanes, setActivePane, setPaneSession } from "./split-layout.ts";
+import type { ChatSplitLayout } from "./split-layout-types.ts";
+import {
+  insertPane,
+  panesOf,
+  reservedPanes,
+  setActivePane,
+  setPaneSession,
+} from "./split-layout.ts";
 
 type LeftPane = { mayReturn: () => boolean; restore: () => void; release?: () => void };
 
@@ -69,6 +76,23 @@ function leavePane(page: SplitPanePage): LeftPane {
     },
     release,
   };
+}
+
+/** The split that adds the main chat to the left of an open side chat; undefined for other chats. */
+export async function besideMainChat(
+  sessions: ApplicationContext["sessions"],
+  sessionKey: string,
+  open: ChatSplitLayout,
+): Promise<ChatSplitLayout | undefined> {
+  const row =
+    sessions.state.result?.sessions.find(({ key }) => key === sessionKey) ??
+    (await sessions.describe({ key: sessionKey })).session;
+  return row?.createdSurface === "side-chat" && row.parentSessionKey
+    ? setActivePane(
+        insertPane(open, open.activePaneId, row.parentSessionKey, "left"),
+        open.activePaneId,
+      )
+    : undefined;
 }
 
 export async function archiveSideChat(

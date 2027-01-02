@@ -20,6 +20,7 @@ import {
   bindReplySourceInput,
   bindReplySourcePreparationRetry,
 } from "../../auto-reply/reply/reply-source-binding.js";
+import { captureInboundOwnerOrigin } from "../../auto-reply/reply/reply-tool-authority-inbound.js";
 import { isInternalSourceReplyChannel } from "../../auto-reply/reply/source-reply-delivery-mode.js";
 import { readMessageWorkContext } from "../../chat/work-context.js";
 import { runWithoutSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
@@ -35,6 +36,7 @@ import { withExecRequestTurn } from "../../infra/exec-request-context.js";
 import { readPersistedMediaFacts } from "../../media/media-facts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
+import { waitUnlessAborted } from "../../sessions/session-controller.lifecycle-observation.js";
 import { hasEarlierWaitingInput } from "../../sessions/session-controller.mailbox-source.js";
 import { trackSessionControllerSourceWork } from "../../sessions/session-controller.mailbox.js";
 import {
@@ -65,6 +67,7 @@ import { buildAbortedChatSendPayload } from "./chat-abort-authorization.js";
 import { armAbortedPartialFallback } from "./chat-aborted-partial.js";
 import { broadcastChatDelta } from "./chat-broadcast.js";
 import { projectChatCommandDisplay } from "./chat-command-display.js";
+import type { WebchatReplyMediaRequesterContext } from "./chat-reply-media.js";
 import type { StartChatDispatchParams } from "./chat-send-agent-dispatch.types.js";
 import { scheduleChatDashboardSessionTitle } from "./chat-send-background.js";
 import {
@@ -174,8 +177,9 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
   let replyDispatchRun: ReplyDispatchRun | undefined;
   const isRunCurrent = () =>
     !activeRunAbort.controller.signal.aborted && isRpcSourceRegistered(activeRunAbort.entry);
-  const mediaRequester = {
+  const mediaRequester: WebchatReplyMediaRequesterContext = {
     ...ctx,
+    ownerOrigin: captureInboundOwnerOrigin(ctx, sessionKey),
     participationCeiling: admission.operatorAuthority?.participationCeiling,
     ...(client?.internal?.agentToolCaller?.workerMessageOwner && {
       workerPermissions: { permissionMode: entry?.permissionMode },
@@ -216,6 +220,10 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
   });
   const queuedFollowup = createChatSendTurnAdoptionLifecycle({
     requesterContext: mediaRequester,
+    onStartGrant: (TurnGrant) => {
+      mediaRequester.ownerOrigin = captureInboundOwnerOrigin({ ...ctx, TurnGrant }, sessionKey);
+      mediaRequester.startConfig = context.getRuntimeConfig();
+    },
     accountId,
     sourceRef: admission.sourceRef,
     context,
@@ -351,6 +359,11 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
     run: async <T>(operation: () => Promise<T>) => {
       using admissionWait = diagnostics.scope("detail.dispatch.admission_wait");
       return await gatewayWorkAdmission.run(async () => {
+        if (admission.pendingInputBarrier) {
+          await waitUnlessAborted(admission.pendingInputBarrier, activeRunAbort.controller.signal);
+          admission.assertWorkAdmissionCurrent();
+          admission.sourceRef.adapter.authority?.assertCurrent?.();
+        }
         admissionWait?.finish();
         phase?.mark("replyContext");
         if (replyContextFieldsPromise) {
