@@ -4828,16 +4828,9 @@ extension NodeAppModel {
             }
             var reconnectOptions = nodeOptions
             reconnectOptions.allowStoredDeviceAuth = true
-            let reconnectConfig = GatewayConnectConfig(
-                url: config.url,
-                stableID: config.stableID,
-                tls: config.tls,
-                token: config.token,
-                bootstrapToken: nil,
-                password: config.password,
-                nodeOptions: reconnectOptions,
-                ingressAuthorization: config.ingressAuthorization,
-                personalTailscaleAuthentication: config.personalTailscaleAuthentication)
+            var reconnectConfig = config
+            reconnectConfig.bootstrapToken = nil
+            reconnectConfig.nodeOptions = reconnectOptions
             self.activeGatewayConnectConfig = reconnectConfig
 
             if self.operatorGatewayTask == nil,
@@ -5946,10 +5939,12 @@ extension NodeAppModel {
               let route = await self.operatorGateway.currentRoute(ifGatewayID: stableID)
         else { return }
         let basePath = await self.operatorGateway.currentControlUiBasePath(ifCurrentRoute: route)
+        let linkURL = await self.operatorGateway.currentControlUiLinkURL(ifCurrentRoute: route)
         guard self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID),
               await self.operatorGateway.currentRoute(ifGatewayID: stableID) == route
         else { return }
         self.activeGatewayConnectConfig?.controlUiBasePath = basePath
+        self.activeGatewayConnectConfig?.controlUiLinkURL = linkURL
     }
 }
 
