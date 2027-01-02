@@ -23,6 +23,7 @@ function freshSpawnState() {
   return {
     calls: [] as SpawnCall[],
     containerExists: true,
+    containerId: "c".repeat(64),
     inspectRunning: true,
     startedAt: "2026-01-01T00:00:00Z",
     readOnlyRoot: true,
@@ -132,7 +133,7 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
         ? result(
             0,
             JSON.stringify({
-              Id: "c".repeat(64),
+              Id: spawnState.containerId,
               State: {
                 Running: spawnState.inspectRunning,
                 Paused: false,
@@ -147,7 +148,7 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
         : missing();
     }
     if (format === "{{.Id}}") {
-      return result(0, "c".repeat(64));
+      return result(0, spawnState.containerId);
     }
     if (format === '{"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}') {
       return result(
@@ -199,7 +200,7 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
     spawnState.inspectRunning = false;
     const label = args.find((arg) => arg.startsWith("openclaw.configHash="));
     spawnState.labelHash = label?.slice("openclaw.configHash=".length) ?? "";
-    return result(0, "c".repeat(64));
+    return result(0, spawnState.containerId);
   } else if (args[0] === "start") {
     spawnState.inspectRunning = true;
   } else if (args[0] !== "exec" && !(args[0] === "image" && args[1] === "inspect")) {

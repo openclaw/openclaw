@@ -745,31 +745,53 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       { type: "bind", source, destination: workspaceDir, writable: true },
     ]);
 
-  it("defers a new Docker start after idle stop until the same workspace can be verified", async () => {
+  const restartIdleWorkspace = async (withReceipt: boolean) => {
     prepareCreation(true);
     await ensure();
     const saved = registryMocks.updateRegistry.mock.calls.at(-1)?.[0];
-    const idle = { ...saved, idleStoppedAtLastUsedMs: saved.lastUsedAtMs };
+    const idle = {
+      ...saved,
+      idleStoppedAtLastUsedMs: saved.lastUsedAtMs,
+      dockerBindReceipts: withReceipt ? saved.dockerBindReceipts : undefined,
+    };
     registryMocks.readRegistryEntry.mockResolvedValue(idle);
     registryMocks.updateRegistry.mockClear();
     spawnState.calls.length = 0;
     spawnState.startedAt = "2026-01-02T00:00:00Z";
+    return idle;
+  };
+
+  it("refuses a replacement without scheduling it for the previous container's idle stop", async () => {
+    const idle = await restartIdleWorkspace(true);
+    spawnState.containerId = "d".repeat(64);
     const { pendingDockerIdleStop } = await import("./docker.js");
-    await expect(ensure()).rejects.toThrow(/workspace.*idle stop/);
-    expect(pendingDockerIdleStop(idle)).toMatchObject({
-      id: "c".repeat(64),
-      startedAt: spawnState.startedAt,
-    });
+    await expect(ensure()).rejects.toThrow(/Cannot verify/);
+    expect(pendingDockerIdleStop(idle)).toBeUndefined();
     expectNoMutation();
     expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
-    spawnState.inspectRunning = false;
-    spawnState.startedAt = "2026-01-03T00:00:00Z";
-    await expect(ensure()).resolves.toMatchObject(allocatedContainer());
-    expect(pendingDockerIdleStop(idle)).toBeUndefined();
-    expect(registryMocks.updateRegistry.mock.calls.at(-1)?.[0].dockerBindReceipts).not.toEqual(
-      saved.dockerBindReceipts,
-    );
   });
+
+  it.each([true, false])(
+    "defers a new Docker start after idle stop until the same workspace can be verified (prior receipt=%s)",
+    async (withReceipt) => {
+      const idle = await restartIdleWorkspace(withReceipt);
+      const { pendingDockerIdleStop } = await import("./docker.js");
+      await expect(ensure()).rejects.toThrow(/workspace.*idle stop/);
+      expect(pendingDockerIdleStop(idle)).toMatchObject({
+        id: spawnState.containerId,
+        startedAt: spawnState.startedAt,
+      });
+      expectNoMutation();
+      expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
+      spawnState.inspectRunning = false;
+      spawnState.startedAt = "2026-01-03T00:00:00Z";
+      await expect(ensure()).resolves.toMatchObject(allocatedContainer());
+      expect(pendingDockerIdleStop(idle)).toBeUndefined();
+      const receipts = registryMocks.updateRegistry.mock.calls.at(-1)?.[0].dockerBindReceipts;
+      expect(Object.keys(receipts)).toHaveLength(1);
+      expect(receipts).not.toEqual(idle.dockerBindReceipts);
+    },
+  );
 
   it("starts and reuses a writable Docker bind when Windows source casing changes", async () => {
     workspaceNamespace("C:/Users/Example/project");

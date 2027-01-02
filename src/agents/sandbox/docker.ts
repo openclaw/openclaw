@@ -232,7 +232,9 @@ export async function checkDockerBindReceipts(
     if (!started && previous?.[entry] !== receipt) {
       const idleEntry =
         browser ??
-        (tool && tool.idleStoppedAtLastUsedMs === tool.lastUsedAtMs && previous?.[entry]
+        (tool &&
+        tool.idleStoppedAtLastUsedMs === tool.lastUsedAtMs &&
+        (previous === undefined || previous[entry])
           ? tool
           : undefined);
       if (
