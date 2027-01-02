@@ -90,6 +90,7 @@ ClawHub or native apps.
 | Surface                   | Evidence and state                                                       | Next action or blocker |
 | ------------------------- | ------------------------------------------------------------------------ | ---------------------- |
 | Core and plugin npm       | `<version, selectors, parent/child receipts>`                            | `<action>`             |
+| Bundled docs              | `<candidate SHA, pages checked, pages updated, open gaps and owners>`    | `<action>`             |
 | Docker                    | `<digests, aliases, run/attempt>`                                        | `<action>`             |
 | ClawHub                   | `<child and postpublish verification receipts>`                          | `<action>`             |
 | GitHub Release / Latest   | `<release URL, draft/prerelease/latest readback>`                        | `<action>`             |

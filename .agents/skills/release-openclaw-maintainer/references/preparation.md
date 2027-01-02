@@ -137,6 +137,17 @@ provenance follows current `origin/main`; retain a release-branch PR only while
 its change has not been forward-ported. Do not change root README as routine
 release prep or prefill a future changelog section.
 
+Once the notes are grouped, check the pages in `docs/` that describe each entry
+in Highlights, Changes and Fixes, because the package ships them and agents read
+them first. Use the history manifest to trace an entry to its source. Route a
+correction through [backports and new fixes](../SKILL.md#backports-and-new-fixes),
+then refresh the contribution record. In the `Bundled docs` row of the
+[handoff record](release-handoff-template.md), record the pages checked, the
+pages updated, and each open gap with its owner. After the Code SHA freeze, a gap
+stays recorded unless the operator
+[reopens intake](release-owner.md#prepare-and-admit-backports) for its
+correction. A gap alone does not hold the release.
+
 Before freezing Code SHA, verify and stamp the state and agent schema-history
 tables alongside the changelog:
 
