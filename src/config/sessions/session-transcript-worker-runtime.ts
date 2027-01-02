@@ -182,6 +182,7 @@ export function retainSessionHistoryWorkerDatabase(
       {
         timeoutMs = 60_000,
         pointRead,
+        affinityKey,
         diagnosticOperation,
         onReadTiming,
       }: SessionHistoryWorkerRequestOptions = {},
@@ -371,6 +372,7 @@ export function retainSessionHistoryWorkerDatabase(
                         timeoutMs: attemptRemaining,
                         signal: requestSignal,
                         pointRead,
+                        affinityKey,
                         diagnosticOperation,
                         onRequest: onRequest
                           ? (value, context) => {

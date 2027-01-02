@@ -150,6 +150,17 @@ function readQueuedHistory(
       queuedHistoryReads.delete(key);
     }
   };
+  const affinityKey =
+    input.kind === "history-page" &&
+    (input.request.kind === "rpc" ||
+      input.request.kind === "rpc-message" ||
+      input.request.kind === "http")
+      ? JSON.stringify([
+          input.target.transcript.storePath,
+          input.target.transcript.agentId,
+          input.target.transcript.sessionId,
+        ])
+      : undefined;
   const operation =
     input.kind === "cold-metadata"
       ? owner.readColdMetadata({ sessionId: input.sessionId, env: input.env })
@@ -164,6 +175,7 @@ function readQueuedHistory(
           (timing) => {
             queued.timing = timing;
           },
+          affinityKey,
         );
   void operation.then(
     (result) => {

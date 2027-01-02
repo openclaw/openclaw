@@ -900,3 +900,18 @@ it("takes no worker timestamps when nothing listens for traces", async () => {
   queued[0]!.result.resolve(page("unobserved"));
   await read;
 });
+
+it("passes session affinity only for full history page reads", async () => {
+  const rpc = request();
+  const target = { agentId: "main", sessionId: "history-worker", storePath: rpc.params.storePath };
+  const p1 = readSessionHistoryPageInWorker(rpc);
+  await waitForReaderAdmission(1);
+  const p2 = readSessionHistoryPageInWorker({ kind: "message-count", params: { target } });
+  await waitForReaderAdmission(2);
+  const expected = JSON.stringify([target.storePath, "main", "history-worker"]);
+  expect(runWorker.mock.calls[0]![3]).toBe(expected);
+  expect(runWorker.mock.calls[1]![3]).toBeUndefined();
+  queued[0]!.result.resolve(page("affinity"));
+  queued[1]!.result.resolve({ kind: "message-count", count: 1 });
+  await Promise.all([p1, p2]);
+});

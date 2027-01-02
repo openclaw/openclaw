@@ -453,6 +453,7 @@ type PreparedHistoryInput<Input> = Input extends unknown ? Omit<Input, "database
 export type SessionHistoryWorkerRequestOptions = {
   timeoutMs?: number;
   pointRead?: true;
+  affinityKey?: string;
   diagnosticOperation?: SessionHistoryWorkerPreparedInput["kind"] | "restart-recovery";
   onReadTiming?: (timing: SessionHistoryReadTiming) => void;
 };
@@ -724,6 +725,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
       prepare: () => Omit<SessionTranscriptHistoryWorkerInput, "database">,
       inputBytes: number,
       onReadTiming?: (timing: SessionHistoryReadTiming) => void,
+      affinityKey?: string,
     ) => Promise<SessionHistoryWorkerResult>;
     readPreview: SessionHistoryReader<"session-preview", "items">;
     readTitleFields: SessionHistoryReader<"session-title-fields", "fields">;
