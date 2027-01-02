@@ -126,6 +126,7 @@ import {
   readSessionEventTargetScheduledRequester,
   readSessionEventTargetProducingRunModel,
   readSessionEventTargetRequesterOrigin,
+  readSessionEventTargetMcpRequesterProfileId,
   readSessionEventTargetTurnSender,
   readSessionEventTargetRequesterSteerEligible,
   intersectSessionEventToolsAllow,
@@ -1057,7 +1058,11 @@ export function enqueueSessionEventForHost(
           isInputPaused: options.isInputPaused,
           handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
           ...(options.source === "exec" && options.execResultStored !== undefined
-            ? { execCompletion: true as const, execSourceRunId: options.sourceRunId }
+            ? {
+                execCompletion: true as const,
+                execSourceRunId: options.sourceRunId,
+                mcpRequesterProfileId: readSessionEventTargetMcpRequesterProfileId(target),
+              }
             : {}),
           suppressErrorNotice: options.execResultStored && options.suppressErrorDelivery,
           resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
