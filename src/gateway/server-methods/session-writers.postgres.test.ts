@@ -555,6 +555,56 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     expect(await second).toBe(true);
     expect((await client.query(sql, [toolId])).rows).toEqual([{ score: 3 }]);
   });
+  it("lets another chat start live recording while an imported score is blocked", async () => {
+    const [a, b] = pair("imported", "imported");
+    const now = Date.now();
+    const before = now - 1;
+    const since = now - 28 * 86_400_000;
+    const initial = {
+      generation: 0,
+      liveSince: null,
+      importedWindows: [{ since, before }],
+      lastImportAt: before,
+    };
+    const key = ["agent-tool-usage", "import-state-v1"];
+    const table = `${a.schema}.cache_entries`;
+    await client.query(
+      `insert into ${table} (scope,key,value_json,updated_at) values ($1,$2,$3,$4)`,
+      [...key, JSON.stringify(initial), before],
+    );
+    const scores = `${a.schema}.agent_tool_usage`;
+    await client.query(`insert into ${scores} (tool_id,score,updated_at) values ($1,2,$2)`, [
+      "read",
+      now - 14 * 86_400_000,
+    ]);
+    const blocked = await hold();
+    const sql = `select tool_id,score from ${scores} order by tool_id`;
+    expect((await gate!.query(sql + " for update")).rowCount).toBe(1);
+    const flush = (target: Chat, toolId: string, startedAt: number) =>
+      flushAgentToolUsage({
+        ...target.scope,
+        generation: 0,
+        now: now + 1,
+        startedAt,
+        runId: randomUUID(),
+        rows: [{ toolId, score: 1, updatedAt: now }],
+      });
+    const first = track(flush(a, "read", now));
+    await poll(blocked).toBe(1);
+    expect(await inTime(flush(b, "write", now + 1))).toBe(true);
+    expect((await client.query(sql)).rows).toContainEqual({ tool_id: "write", score: 1 });
+    expect(await blocked()).toBe(1);
+    await gate!.query("ROLLBACK");
+    expect(await first).toBe(true);
+    expect((await client.query(sql)).rows).toEqual([
+      { tool_id: "read", score: 2 },
+      { tool_id: "write", score: 1 },
+    ]);
+    const readBoundary = `select value_json::jsonb as value from ${table} where scope=$1 and key=$2`;
+    expect((await client.query(readBoundary, key)).rows).toEqual([
+      { value: { ...initial, liveSince: now + 1 } },
+    ]);
+  });
   it("keeps the first live usage boundary when another chat starts concurrently", async () => {
     const a = chat(undefined, "usage-start");
     const now = Date.now();

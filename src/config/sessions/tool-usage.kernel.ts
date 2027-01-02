@@ -114,18 +114,14 @@ function writeEntry(
   return executeSqliteQuerySync(db, query).numAffectedRows !== 0n;
 }
 
-function startLiveUsage(
+function commitLiveStart(
   db: EngineConnection,
+  snapshot: ReturnType<typeof readAgentToolUsageStateInDatabase>,
   now: number,
-  startedAt: number | undefined,
-  generation?: number,
+  startedAt: number,
 ) {
-  const { stored, state } = readAgentToolUsageStateInDatabase(db);
-  if (
-    state.liveSince !== null ||
-    startedAt === undefined ||
-    (generation !== undefined && generation !== state.generation)
-  ) {
+  const { stored, state } = snapshot;
+  if (state.liveSince !== null) {
     return state;
   }
   state.liveSince = startedAt;
@@ -298,10 +294,10 @@ export function beginAgentToolUsageInDatabase(
   runId?: string,
 ): AgentToolUsageState {
   return withSqliteDatabaseWriteScope(db, [], () => {
-    const state = startLiveUsage(db, now, now);
+    const snapshot = readAgentToolUsageStateInDatabase(db);
     retainLiveRun(db, runId, now);
     pruneAgentToolUsageInDatabase(db, now, "live");
-    return state;
+    return commitLiveStart(db, snapshot, now, now);
   });
 }
 
@@ -362,13 +358,19 @@ export function flushAgentToolUsageInDatabase(
   },
 ): boolean {
   return withSqliteDatabaseWriteScope(db, [], () => {
-    const state = startLiveUsage(db, input.now, input.startedAt, input.generation);
-    if (state.generation !== input.generation || state.liveSince === null) {
+    const snapshot = readAgentToolUsageStateInDatabase(db);
+    if (
+      snapshot.state.generation !== input.generation ||
+      (snapshot.state.liveSince === null && input.startedAt === undefined)
+    ) {
       return false;
     }
     retainLiveRun(db, input.runId, input.now);
     mergeRows(db, input.rows, input.now);
     pruneAgentToolUsageInDatabase(db, input.now, "live");
+    if (input.startedAt !== undefined) {
+      commitLiveStart(db, snapshot, input.now, input.startedAt);
+    }
     return true;
   });
 }
