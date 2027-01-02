@@ -2,6 +2,7 @@ import { InvalidArgumentError, type Command } from "commander";
 import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { runCommandWithRuntime } from "./cli-utils.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import {
   addGatewayClientOptions,
   callGatewayFromCli,
@@ -73,6 +74,9 @@ export function registerToolsCli(program: Command): void {
         );
     }
     command.action(async (options: ToolUsageOptions, cmd: Command) => {
+      if (!options.agent?.trim()) {
+        throwExpectedCliError("--agent must not be blank");
+      }
       const signal = action === "status" ? getAsyncWorkSignal() : undefined;
       await runCommandWithRuntime(defaultRuntime, async () => {
         const result = await callGatewayFromCli(
