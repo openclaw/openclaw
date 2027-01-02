@@ -39,8 +39,8 @@ describe("latestRunUsage", () => {
     },
     { name: "canonical total mismatch", first, total: 0.05 },
     { name: "unknown canonical total", first, total: undefined },
-  ])("omits a $name breakdown without changing the cache rate", ({ first, total }) => {
-    expect(latestRunUsage([user, first, last], total)).toEqual({
+  ])("omits a $name breakdown without changing the cache rate", ({ first: earlier, total }) => {
+    expect(latestRunUsage([user, earlier, last], total)).toEqual({
       costs: undefined,
       cacheHitRate: 0.7,
     });
