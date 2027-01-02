@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { normalizeAgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.js";
 import type { SubagentAnnounceDeliveryResult } from "../announce/subagent-announce-dispatch.js";
 import { isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js";
+import { subagentStoppedWithGateway } from "./subagent-lifecycle-events.js";
 import type {
   PendingFinalDeliveryPayload,
   SubagentCompletionDeliveryState,
@@ -69,7 +70,9 @@ export function projectSubagentRunForSessionList(entry: SubagentRunRecord): Suba
       status: entry.execution.status,
       startedAt: entry.execution.startedAt,
       endedAt: entry.execution.endedAt,
-      outcome: entry.execution.outcome && { status: entry.execution.outcome.status },
+      outcome: subagentStoppedWithGateway(entry.execution.outcome)
+        ? entry.execution.outcome
+        : entry.execution.outcome && { status: entry.execution.outcome.status },
     },
     sessionStartedAt: entry.sessionStartedAt,
     accumulatedRuntimeMs: entry.accumulatedRuntimeMs,
@@ -209,6 +212,10 @@ export function normalizeSubagentRunState(entry: SubagentRunRecord): SubagentRun
   return entry;
 }
 
+export function isRequesterAnnouncementWithheld(entry: SubagentRunRecord): boolean {
+  return entry.expectsCompletionMessage === false && entry.completion?.required === true;
+}
+
 export function ensureCompletionState(entry: SubagentRunRecord): SubagentCompletionState {
   entry.completion ??= {
     required: entry.expectsCompletionMessage === true,
@@ -221,6 +228,22 @@ export function ensureDeliveryState(entry: SubagentRunRecord): SubagentCompletio
     status: entry.expectsCompletionMessage === false ? "not_required" : "pending",
   };
   return entry.delivery;
+}
+
+/** Only a known silent turn (false) is private; missing evidence stays plainly delivered. */
+export function recordPrivateConsumption(
+  entry: SubagentRunRecord,
+  visibleFinalDelivered: boolean | undefined,
+): void {
+  if (entry.completionTarget === "parent" && visibleFinalDelivered === false) {
+    ensureDeliveryState(entry).consumedPrivately = true;
+  }
+}
+
+export function resolveSubagentDeliveryStatus(entry: SubagentRunRecord) {
+  return entry.delivery?.status === "delivered" && entry.delivery.consumedPrivately
+    ? "consumed_privately"
+    : entry.delivery?.status;
 }
 
 export function clearDeliveryState(entry: SubagentRunRecord): void {
@@ -406,6 +429,14 @@ export function hasPendingRequesterDelivery(entry: SubagentRunRecord): boolean {
   );
 }
 
+export function keepsUndeliveredSubagentResult(entry: SubagentRunRecord): boolean {
+  return (
+    entry.cleanup === "delete" &&
+    entry.delivery?.status === "not_required" &&
+    entry.delivery.discardedAt !== undefined
+  );
+}
+
 export function isSubagentDeliveryWithheld(entry: SubagentDeliverySuppressionFacts) {
   return isSubagentDeliveryClosed(entry) || entry.killIntent?.suppressTaskDelivery === true;
 }
@@ -434,7 +465,11 @@ export const clearSubagentPendingDelivery = (entry: SubagentRunRecord) => {
   delivery.lastError = undefined;
   delivery.suspendedAt = undefined;
   delivery.suspendedReason = undefined;
-  if (delivery.status !== "delivered" && delivery.status !== "failed") {
+  if (
+    delivery.status !== "delivered" &&
+    delivery.status !== "failed" &&
+    !keepsUndeliveredSubagentResult(entry)
+  ) {
     clearDeliveryState(entry);
   }
 };

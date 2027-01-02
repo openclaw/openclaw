@@ -1163,6 +1163,42 @@ describe("mutable file operand binding", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "binds localized output for review without trusting a translated script or payload",
+    async () => {
+      for (const text of ['printf %s $"two words"', 'echo $"text"']) {
+        const binding = await bind({ kind: "shell", text });
+        await expectRevalidation(binding);
+      }
+      for (const text of ['sh $"script"', 'sh -c $"true"', 'printf %s $"text" $HOME']) {
+        const command = { kind: "shell", text } as const;
+        expect((await prepareSystemRunMutableFileBinding({ command })).ok, text).toBe(false);
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "rechecks literal dollar scripts during approval",
+    async () => {
+      await withTempDir("exec-literal-script-", async (root) => {
+        const cwd = fs.realpathSync(root);
+        const script = path.join(cwd, "$");
+        for (const text of [
+          "sh $ -c true",
+          "bash -lc 'sh $ -c true'",
+          "bash -lc 'sh \"$\" -c true'",
+        ]) {
+          fs.writeFileSync(script, "true");
+          const binding = await bind({ kind: "shell", text }, cwd);
+          expect(scriptPaths(binding), text).toEqual([script]);
+          await expectRevalidation(binding, cwd);
+          fs.writeFileSync(script, "false");
+          await expectRevalidation(binding, cwd, false);
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "binds literal script operands without treating shell expansion as a file",
     async () => {
       await withTempDir("openclaw-script-expansion-", async (rawCwd) => {
@@ -1338,15 +1374,18 @@ describe("mutable file operand binding", () => {
     },
   );
 
-  it.runIf(process.platform !== "win32")(
-    "rechecks the shell behind a modified env invocation separately from its script",
-    async () => {
+  it.runIf(process.platform !== "win32").each([
+    { name: "sh", args: ["./job.sh", "report"] },
+    { name: "pwsh", args: ["-NoProfile", "-File", "./job.ps1", "report"] },
+  ])(
+    "rechecks $name behind a modified env invocation separately from its script",
+    async ({ name, args }) => {
       await withTempDir("openclaw-env-launcher-", async (cwd) => {
-        const launcher = path.join(cwd, "sh");
+        const launcher = path.join(cwd, name);
         fs.writeFileSync(launcher, "# initial", { mode: 0o755 });
-        fs.writeFileSync(path.join(cwd, "job.sh"), "# script");
+        fs.writeFileSync(path.join(cwd, name === "sh" ? "job.sh" : "job.ps1"), "# script");
         fs.writeFileSync(launcher + " ", "# distinct", { mode: 0o755 });
-        const ambiguous = ["env", "LANG=C", "./sh ", "./job.sh", "report"];
+        const ambiguous = ["env", "LANG=C", `./${name} `, ...args];
         const ambiguousResolution = await resolveCommandResolutionFromArgv(ambiguous, cwd);
         expect(
           (
@@ -1359,9 +1398,9 @@ describe("mutable file operand binding", () => {
             })
           ).ok,
         ).toBe(false);
-        const command = "command env LANG=C ./sh ./job.sh report";
+        const argv = ["env", "LANG=C", `./${name}`, ...args];
+        const command = `command ${argv.join(" ")}`;
         const approval = expectOk(await prepareSystemRunMutableFileApproval({ command, cwd }));
-        const argv = ["env", "LANG=C", "./sh", "./job.sh", "report"];
         const resolution = await resolveCommandResolutionFromArgv(argv, cwd);
         const direct = expectOk(
           await prepareSystemRunExecutableIdentityBinding({

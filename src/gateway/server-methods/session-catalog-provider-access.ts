@@ -211,6 +211,12 @@ export function catalogRegistrationSnapshot(): CatalogRegistrationSnapshot {
   return cachedCatalogRegistrations;
 }
 
+export function resolveSessionCatalogProvider(
+  catalogId: string,
+): SessionCatalogProvider | undefined {
+  return catalogRegistrationSnapshot().providers.find((candidate) => candidate.id === catalogId);
+}
+
 export function createSessionCatalogRequestNodeSnapshot(): NonNullable<
   SessionCatalogListProviderParams["listNodes"]
 > {

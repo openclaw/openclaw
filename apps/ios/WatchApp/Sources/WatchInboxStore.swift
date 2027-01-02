@@ -574,10 +574,8 @@ import WatchKit
         let nextGatewayID = WatchGatewayID.exact(message.gatewayStableID)
         let hasSameChatSession = self.appSnapshot?.chatSessionIdentity == message.chatSessionIdentity
         var merged = message
-        if hasSameChatSession {
-            if merged.chatItems == nil {
-                merged.chatItems = self.appSnapshot?.chatItems
-            }
+        if hasSameChatSession, merged.chatItems == nil {
+            merged.chatItems = self.appSnapshot?.chatItems
             if merged.chatStatus == nil {
                 merged.chatStatus = self.appSnapshot?.chatStatus
             }

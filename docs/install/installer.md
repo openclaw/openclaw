@@ -134,12 +134,15 @@ To use mirrors, set:
 
 ### Existing nvm installations
 
-The installer uses a Node version you already have in nvm when it qualifies, and prints the
-`nvm use <version>` command to run later. Your default version does not change.
+The installer reuses compatible Node versions, prints `nvm use <version>` and
+preserves your default. If nvm loads but lacks a compatible version, it asks before
+running `nvm install 26`. Declining or running noninteractively stops installation
+with instructions.
 
-If none qualifies, it asks before it runs `nvm install 26`. If you decline, or run without a
-terminal, it exits with an error and prints the commands to run. If it does not find nvm,
-load nvm in your shell and run the installer again.
+If nvm won't load, export `NVM_DIR` pointing to the directory containing `nvm.sh`.
+If you uninstalled nvm, remove stale profile entries, move unused `~/.nvm`
+aside and run `unset NVM_DIR` in this terminal. Retry to resume Node setup or
+switch an unwritable Linux npm prefix to `~/.npm-global`.
 
 ### Git installs
 
@@ -236,7 +239,7 @@ When the Gateway runs the requested version, run the installer again.
 | Variable                                          | Description                                                        |
 | ------------------------------------------------- | ------------------------------------------------------------------ |
 | `OPENCLAW_INSTALL_METHOD=git\|npm`                | Install method                                                     |
-| `OPENCLAW_VERSION=latest\|next\|<semver>\|<spec>` | npm version, dist-tag, or package spec                             |
+| `OPENCLAW_VERSION=latest\|beta\|<semver>\|<spec>` | npm version, dist-tag, or package spec                             |
 | `OPENCLAW_RUNTIME=node\|bun`                      | Runtime (default: `node`)                                          |
 | `OPENCLAW_BUN_PATH=<absolute path>`               | Existing OpenClaw Bun fork executable                              |
 | `OPENCLAW_BETA=0\|1`                              | Use beta if available                                              |
@@ -509,8 +512,8 @@ Pass options by name. For help, use `-Help`, with either the scriptblock form or
   </Tab>
   <Tab title="install.sh (non-interactive git)">
     ```bash
-    OPENCLAW_INSTALL_METHOD=git OPENCLAW_NO_PROMPT=1 \
-      curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash
+    curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | \
+      OPENCLAW_INSTALL_METHOD=git OPENCLAW_NO_PROMPT=1 bash
     ```
   </Tab>
   <Tab title="install-cli.sh (JSON)">

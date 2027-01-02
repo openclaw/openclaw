@@ -10,7 +10,10 @@ import {
   defaultGroupActivation,
   resolveGroupRequireMention,
 } from "../src/auto-reply/reply/groups.js";
-import { prepareReplyConversation } from "../src/auto-reply/reply/prompt-session-context.js";
+import {
+  prepareReplyConversation,
+  resolveConversationSystemPrompt,
+} from "../src/auto-reply/reply/prompt-session-context.js";
 import { deriveSessionMetaPatch } from "../src/config/sessions/metadata.js";
 import type { SessionEntry } from "../src/config/sessions/types.js";
 import { telegramMessagingForTest } from "../src/infra/outbound/targets.test-helpers.js";
@@ -312,6 +315,75 @@ describe("prepared reply conversation", () => {
       buildGroupIntro({ activation: conversation.activation, defaultActivation: "mention" }),
     ).toContain("Activation: always-on");
   });
+});
+
+describe("configured Telegram prompt", () => {
+  beforeEach(() => {
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+    );
+  });
+  afterEach(() => resetPluginRuntimeStateForTest());
+  const cfg = {
+    channels: {
+      telegram: {
+        groups: {
+          "-1001": { systemPrompt: "Group rule", topics: { "77": { systemPrompt: "Topic rule" } } },
+          "-1002": { systemPrompt: "Unrelated parent rule" },
+        },
+        direct: { "42": { systemPrompt: "Direct rule" } },
+      },
+    },
+  };
+  it.each([
+    [
+      "group topic",
+      "group",
+      "telegram:group:-1001:topic:77",
+      "telegram:-1001",
+      77,
+      "Group rule\n\nTopic rule",
+    ],
+    ["other topic", "group", "telegram:group:-1001:topic:88", "telegram:-1001", 88, "Group rule"],
+    ["direct chat", "direct", "telegram:42", "telegram:42", undefined, "Direct rule"],
+    ["direct chat without config", "direct", "telegram:43", "telegram:43", undefined, undefined],
+  ] as const)(
+    "is the same for a message and a wake in a %s",
+    (_name, ChatType, From, to, thread, expected) => {
+      const ctx = {
+        Provider: "telegram",
+        From,
+        OriginatingChannel: "telegram",
+        OriginatingTo: to,
+        AccountId: "default",
+        MessageThreadId: thread,
+        ThreadParentId: thread === undefined ? undefined : "-1002",
+        ChatType,
+      };
+      const sessionEntry: SessionEntry = {
+        sessionId: "conversation",
+        updatedAt: 1,
+        chatType: ChatType,
+        groupId: "-1001",
+        delivery: normalizeSessionDeliveryState({
+          context: { channel: "telegram", to, accountId: "default", threadId: thread },
+          origin: { provider: "telegram", threadId: thread, threadParentId: ctx.ThreadParentId },
+        }),
+      };
+      const message = prepareReplyConversation({ ctx, sessionEntry });
+      const wake = prepareReplyConversation({ ctx: { InternalTurnSource: "exec" }, sessionEntry });
+      for (const conversation of [message, wake]) {
+        expect(
+          resolveConversationSystemPrompt({
+            cfg,
+            conversation,
+            recorded: conversation === wake,
+            messagePrompt: "Ignored",
+          }),
+        ).toBe(expected);
+      }
+    },
+  );
 });
 
 describe("Telegram test target classification", () => {

@@ -3,6 +3,7 @@ import type { EventLoopUtilization } from "node:perf_hooks";
 import type { Worker } from "node:worker_threads";
 import { runWithAsyncStore } from "../shared/async-store.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import type { DatabaseEngineId } from "./database-engine/types.js";
 import { hasInternalDiagnosticEventInterest } from "./diagnostic-event-listener-presence.js";
 import {
   areDiagnosticsEnabledForProcess,
@@ -12,6 +13,7 @@ import { isDiagnosticFlagEnabled } from "./diagnostic-flags.js";
 import type {
   DiagnosticWorkerRequestFields,
   PostgresStatementBatch,
+  PostgresWorkerTiming,
 } from "./diagnostic-process-types.js";
 import {
   getActiveDiagnosticTraceContext,
@@ -38,8 +40,11 @@ export function captureWorkerStartObserver(url: URL): (() => void) | undefined {
 }
 
 export type WorkerRequestObservation = {
+  databaseEngine?: DatabaseEngineId;
+  failed?: true;
   postgresTrace?: PostgresTrace;
   postgresStatements?: PostgresStatementBatch;
+  postgresTiming?: PostgresWorkerTiming;
   requestClass?: string;
   threadId?: number;
   startedAt?: number;
@@ -158,14 +163,27 @@ export function trackWorkerRequest(
       ...(completedTiming ? { timing: completedTiming } : {}),
       ...(lockHolderOperation ? { lockHolderOperation } : {}),
     } satisfies DiagnosticWorkerRequestFields;
-    const postgres =
-      phase === "completed" && observation.postgresTrace && observation.postgresStatements
+    const workerDatabase =
+      phase === "completed" && durationMs !== undefined && trace && observation.databaseEngine
         ? {
-            ...observation.postgresStatements,
-            traceparent: observation.postgresTrace.traceparent,
+            engine: observation.databaseEngine,
+            failed: observation.failed,
+            postgresTiming: observation.postgresTiming,
           }
         : undefined;
-    runWithDiagnosticTraceContext(trace, () => emitWorkerRequestDiagnosticEvent(event, postgres));
+    const postgres =
+      phase === "completed" &&
+      observation.postgresTrace &&
+      (observation.postgresStatements || workerDatabase?.engine === "postgres")
+        ? {
+            ...(observation.postgresStatements ?? { statements: [], dropped: 0 }),
+            traceparent: observation.postgresTrace.traceparent,
+            ...(observation.failed ? { failed: true as const } : {}),
+          }
+        : undefined;
+    runWithDiagnosticTraceContext(trace, () =>
+      emitWorkerRequestDiagnosticEvent(event, postgres, workerDatabase),
+    );
   };
   const dequeue = () => queued.set(kind, (queued.get(kind) ?? 0) - 1);
   queued.set(kind, (queued.get(kind) ?? 0) + 1);

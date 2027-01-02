@@ -2,6 +2,10 @@ import { expect, it, vi } from "vitest";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
 import {
+  HISTORY_SUMMARY_FAILED_MESSAGE,
+  HISTORY_SUMMARY_FAILED_PRESENTATION,
+} from "../shared/run-failure-notice.js";
+import {
   SKILL_READ_CHANGED_MESSAGE,
   SKILL_READ_UNAVAILABLE_MESSAGE,
 } from "../skills/skill-read-error.js";
@@ -102,6 +106,18 @@ it.each([
     "Make sure it is still installed and any update has finished, open Skills, choose Refresh, and try again.",
   ],
   [
+    "Error: OpenClaw timed out checking the worktree source after 30 seconds. Wait for disk activity to settle, then retry.",
+    "OpenClaw timed out checking the worktree source after 30 seconds.",
+    "Wait for disk activity to settle, then retry in this session.",
+    ["retry"],
+  ],
+  [
+    "Managed worktree source Git storage cannot be inspected safely. Repair its Git metadata before retrying.",
+    "Managed worktree source Git storage cannot be inspected safely.",
+    "Repair its Git metadata before retrying.",
+    ["retry"],
+  ],
+  [
     "managed worktree was removed: /synthetic/workspace-main",
     "The managed worktree was removed before this run could start.",
     "Select an available worktree or create a new one.",
@@ -111,30 +127,64 @@ it.each([
     "OpenClaw could not lock the managed worktree.",
     "Repair its Git metadata or create a new worktree before retrying.",
   ],
-] as const)("keeps exact sibling recovery for %s", async (error, title, description) => {
-  expect.hasAssertions();
-  vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
-    if (report.kind !== "custom") {
-      throw new Error("Expected a custom run-failure notice");
-    }
-    expect(report.selectReport(undefined)?.details).toHaveProperty("presentation", {
-      title,
-      description,
+] as const)(
+  "keeps exact sibling recovery for %s",
+  async (...[error, title, description, recoveries]) => {
+    expect.hasAssertions();
+    vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+      if (report.kind !== "custom") {
+        throw new Error("Expected a custom run-failure notice");
+      }
+      expect(report.selectReport(undefined)?.details).toHaveProperty("presentation", {
+        title,
+        description,
+        ...(recoveries ? { recoveries } : {}),
+      });
+      return { ok: true, value: undefined };
     });
-    return { ok: true, value: undefined };
-  });
 
-  await recordGatewaySessionRunFailure({
-    target: {
-      agentId: "main",
-      storePath: "/synthetic/sessions.json",
-      sessionKey: "agent:main:host-guidance",
-      sessionId: "host-guidance",
-    },
-    runId: "failed-run",
-    error,
-  });
-});
+    await recordGatewaySessionRunFailure({
+      target: {
+        agentId: "main",
+        storePath: "/synthetic/sessions.json",
+        sessionKey: "agent:main:host-guidance",
+        sessionId: "host-guidance",
+      },
+      runId: "failed-run",
+      error,
+    });
+  },
+);
+
+it.each([{}, { notice: `⚠️ ${HISTORY_SUMMARY_FAILED_MESSAGE}`, summaryAsTitle: true as const }])(
+  "shows why a missing history summary stopped a model's reply: %j",
+  async (finished) => {
+    expect.hasAssertions();
+    vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+      if (report.kind !== "custom") {
+        throw new Error("Expected a custom run-failure notice");
+      }
+      expect(report.selectReport(undefined)).toMatchObject({
+        content: `⚠️ ${HISTORY_SUMMARY_FAILED_MESSAGE}`,
+        details: { presentation: HISTORY_SUMMARY_FAILED_PRESENTATION },
+      });
+      return { ok: true, value: undefined };
+    });
+
+    await recordGatewaySessionRunFailure({
+      target: {
+        agentId: "main",
+        storePath: "/synthetic/sessions.json",
+        sessionKey: "agent:main:history-summary",
+        sessionId: "history-summary",
+      },
+      runId: "failed-run",
+      error: `⚠️ ${HISTORY_SUMMARY_FAILED_MESSAGE}`,
+      errorObservation: { provider: "demo", model: "demo-model" },
+      ...finished,
+    });
+  },
+);
 
 it.each([
   ...[
@@ -157,6 +207,16 @@ it.each([
     "Managed worktree binding changed.",
     "Managed worktree binding changed.",
     "OpenClaw could not start this run because the managed worktree binding changed. Check the session's worktree before retrying.",
+  ],
+  [
+    "request timed out",
+    expect.any(String),
+    "The model didn't answer before this request's time limit. Nothing was lost. Send your message again to retry.",
+  ],
+  [
+    "request timed out",
+    expect.any(String),
+    "The model didn't answer before this request's time limit. The steps it had already finished are saved in this chat. Ask it to continue.",
   ],
   [
     "managed worktree was removed: /synthetic/workspace-main",
@@ -186,7 +246,7 @@ it.each([
         details: { runId: "failed-run", error: diagnostic },
       });
       expect(report.selectReport(undefined)).toMatchObject({
-        details: content.startsWith("No answer was returned.")
+        details: /^(No answer was returned|The model didn't answer)/.test(content)
           ? { summaryAsTitle: true }
           : expect.not.objectContaining({ summaryAsTitle: true }),
       });
@@ -202,6 +262,7 @@ it.each([
       },
       runId: "failed-run",
       error,
+      ...(content.startsWith("The model didn't answer") ? { notice: content } : {}),
     });
   },
 );

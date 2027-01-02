@@ -6,7 +6,10 @@ import type {
   GatewayClientOptions as BaseGatewayClientOptions,
   GatewayClientRequestOptions,
 } from "../../packages/gateway-client/src/client.js";
-import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
+import {
+  GATEWAY_CLIENT_CAPS,
+  GATEWAY_CLIENT_MODES,
+} from "../../packages/gateway-protocol/src/client-info.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   clearDeviceAuthToken,
@@ -37,6 +40,7 @@ import { registerSecretValueForRedaction } from "../logging/secret-redaction-reg
 import { type DeviceAuthEntry, normalizeDeviceAuthRole } from "../shared/device-auth.js";
 import { resolveGatewayClientPlatformIdentity } from "../shared/gateway-client-platform.js";
 import { VERSION } from "../version.js";
+import { cliGatewayTraceOptions, getCliGatewayTrace } from "./cli-trace.js";
 import type { GatewaySshRoute } from "./connection-details.js";
 
 export {
@@ -59,17 +63,19 @@ export type GatewayClientOptions = BaseGatewayClientOptions & {
 };
 
 function shouldSuppressStoredDeviceAuth(opts: GatewayClientOptions): boolean {
+  const hasPassword = Boolean(opts.password?.trim());
+  if (opts.deviceAuthScope) {
+    return hasPassword || Boolean(opts.token?.trim());
+  }
+  const hasDeviceToken = Boolean(opts.deviceToken?.trim());
   return (
-    Boolean(opts.deviceAuthScope && (opts.token?.trim() || opts.password?.trim())) ||
-    (!opts.deviceAuthScope &&
-      opts.sharedStateMode === "read-only" &&
-      Boolean(opts.password?.trim()) &&
-      !opts.token?.trim() &&
-      !opts.bootstrapToken?.trim() &&
-      !opts.deviceToken?.trim() &&
-      !opts.approvalRuntimeToken?.trim() &&
-      !opts.agentRuntimeIdentityToken?.trim() &&
-      !opts.preferBootstrapToken)
+    opts.sharedStateMode === "read-only" &&
+    hasPassword !== hasDeviceToken &&
+    !opts.token?.trim() &&
+    !opts.bootstrapToken?.trim() &&
+    !opts.approvalRuntimeToken?.trim() &&
+    !opts.agentRuntimeIdentityToken?.trim() &&
+    !opts.preferBootstrapToken
   );
 }
 
@@ -226,6 +232,11 @@ export class GatewayClient {
     }
     return new BaseGatewayClient({
       ...baseOptions,
+      traceRequest:
+        baseOptions.traceRequest ??
+        (baseOptions.mode === GATEWAY_CLIENT_MODES.CLI
+          ? cliGatewayTraceOptions(baseOptions.env).traceRequest
+          : getCliGatewayTrace()),
       ...((baseOptions.role ?? "operator") === "operator" &&
         !baseOptions.onEvent &&
         !baseOptions.caps?.includes(GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS) && {

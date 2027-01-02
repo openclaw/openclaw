@@ -5,6 +5,7 @@ import type { GroupKeyResolution, SessionEntry } from "./types.js";
 
 export type RecordInboundSessionMetaParams = {
   createIfMissing?: boolean;
+  expectedOccurrence?: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
   ctx: MsgContext;
   groupResolution?: GroupKeyResolution | null;
   sessionKey: string;
@@ -12,7 +13,10 @@ export type RecordInboundSessionMetaParams = {
   assertCommitAllowed?: () => void;
 };
 
-export type UpdateSessionLastRouteParams = Omit<RecordInboundSessionMetaParams, "ctx"> & {
+export type UpdateSessionLastRouteParams = Omit<
+  RecordInboundSessionMetaParams,
+  "ctx" | "expectedOccurrence"
+> & {
   accountId?: string;
   channel?: string;
   ctx?: MsgContext;

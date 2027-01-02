@@ -641,6 +641,7 @@ export async function proveAggregateWorkspaceRecovery(fixture: WorkspaceRecovery
   await fs.writeFile(path.join(canonical, "src/Existing/Existing.csproj"), "<Project />\n");
   await requireGit(canonical, ["add", admitted, "src/Existing/Existing.csproj"]);
   const first = await prepareSandbox();
+  expect(first!.unsaved).toBe(false);
   const projection = first!.workspaceDir;
   const artifactBytes = Math.ceil((768 * 1024 * 1024) / 13);
   const artifacts = Array.from(
@@ -673,6 +674,7 @@ export async function proveAggregateWorkspaceRecovery(fixture: WorkspaceRecovery
   {
     using repair = await prepareSandbox();
     expect(repair?.workspaceDir).toBe(projection);
+    expect(repair?.unsaved).toBe(true);
     expect((await readLocalWorkspaceProjection(owner.worktree.id))!.rejectedResult).toBeDefined();
   }
   expect((await readLocalWorkspaceProjection(owner.worktree.id))!.pending_ref).toBe(pending);

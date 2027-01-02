@@ -226,6 +226,36 @@ describe("Gateway request start fairness", () => {
     ]);
   });
 
+  it("starts only bounded health pings ahead of queued reads while preparation is saturated", async () => {
+    const { held, start: startHeld } = holdPreparations();
+    await startHeld();
+    const { starts, start } = recordStarts();
+    const ping = (bytes: number, label: string) =>
+      requestStart(bytes, { method: "health.ping" }, "viewer").then(() => starts.push(label));
+    const waiting = [
+      start("sessions.subscribe", "viewer", { limit: 100 }),
+      start("chat.send"),
+      start("gateway.suspend.resume"),
+      start("health"),
+      start("gateway.suspend.status"),
+      start("health.ping.extra"),
+      ping(4097, "oversized"),
+      ping(4096, "ping"),
+      start("update.status"),
+    ];
+    await nextTurn();
+    expect(starts).toEqual(["gateway.suspend.status", "ping", "update.status", "health"]);
+    held[0]!.resolve();
+    await Promise.all(waiting);
+    expect(starts.slice(4)).toEqual([
+      "sessions.subscribe",
+      "chat.send",
+      "gateway.suspend.resume",
+      "health.ping.extra",
+      "oversized",
+    ]);
+  });
+
   it("starts a bounded Stop past parked snapshots without overtaking an older ready control", async () => {
     const { held, start: startHeld } = holdPreparations();
     await startHeld();
@@ -233,18 +263,42 @@ describe("Gateway request start fairness", () => {
     const waiting = [
       start("sessions.subscribe", "a", { limit: 100 }),
       start("sessions.subscribe", "b", { limit: 100 }),
+      start("sessions.subscribe", "c", { limit: 100 }),
+      start("sessions.subscribe", "d", { limit: 100 }),
       start("gateway.suspend.resume", "b"),
       start("update.status", "operator"),
       requestStart(4096, { method: "sessions.abort" }, "a").then(() => starts.push("a:stop")),
+      start("sessions.get", "a", { key: "other" }),
+      start("chat.metadata", "a", { sessionKey: "other" }),
+      start("chat.pendingInputs.own", "a", { sessionKey: "other" }),
+      start("chat.pendingInputs.own", "d", { sessionKey: "main", inputIds: ["pending"] }),
+      requestStart(100, withdrawalRequest, "d").then(() => starts.push("d:withdraw")),
+      requestStart(4096, withdrawalRequest, "a").then(() => starts.push("a:withdraw")),
+      start("chat.abort", "a", { sessionKey: "main" }),
+      requestStart(4096, withdrawalRequest, "b").then(() => starts.push("b:withdraw")),
+      requestStart(4097, withdrawalRequest, "c").then(() => starts.push("c:oversized")),
       requestStart(4097, { method: "sessions.abort" }, "a").then(() => starts.push("a:oversized")),
       start("chat.send", "a"),
     ];
     await nextTurn();
-    expect(starts).toEqual(["operator:update.status", "a:stop"]);
+    expect(starts).toEqual([
+      "operator:update.status",
+      "a:stop",
+      "a:sessions.get",
+      "a:chat.metadata",
+      "a:chat.pendingInputs.own",
+      "a:withdraw",
+      "a:chat.abort",
+    ]);
     held[0]!.resolve();
     await Promise.all(waiting);
     expect(starts.filter((event) => event.startsWith("a:"))).toEqual([
       "a:stop",
+      "a:sessions.get",
+      "a:chat.metadata",
+      "a:chat.pendingInputs.own",
+      "a:withdraw",
+      "a:chat.abort",
       "a:sessions.subscribe",
       "a:oversized",
       "a:chat.send",
@@ -252,6 +306,16 @@ describe("Gateway request start fairness", () => {
     expect(starts.filter((event) => event.startsWith("b:"))).toEqual([
       "b:sessions.subscribe",
       "b:gateway.suspend.resume",
+      "b:withdraw",
+    ]);
+    expect(starts.filter((event) => event.startsWith("c:"))).toEqual([
+      "c:sessions.subscribe",
+      "c:oversized",
+    ]);
+    expect(starts.filter((event) => event.startsWith("d:"))).toEqual([
+      "d:sessions.subscribe",
+      "d:chat.pendingInputs.own",
+      "d:withdraw",
     ]);
   });
 
@@ -403,6 +467,13 @@ describe("Gateway request start fairness", () => {
       bytes: 180,
       request: { method: "sessions.messages.unsubscribe", params: { key: "session" } },
       overflow: subscribeRequest,
+    },
+    {
+      kind: "ping control",
+      count: 16,
+      bytes: 100,
+      request: subscribeRequest,
+      overflow: { method: "health.ping" },
     },
   ])(
     "bounds one connection's $kind queue without consuming another connection's capacity",
@@ -560,9 +631,12 @@ describe("Gateway request start fairness", () => {
         }
       };
       fill(byBytes ? 2 : single ? 256 : 1024, byBytes ? 25 * 1024 * 1024 : 1, workRequest);
-      fill(byBytes ? 256 : single ? 16 : 1024, byBytes ? 4096 : 1, subscribeRequest);
       const conn = single ? "one" : "other";
       expect(tryStart(1, workRequest, conn)).toBeNull();
+      expect(tryStart(4097, withdrawalRequest, conn)).toBeNull();
+      expect(tryStart(1, { method: "chat.abort" }, conn)).toBeNull();
+      expect(tryStart(4096, withdrawalRequest, conn)).not.toBeNull();
+      fill((byBytes ? 256 : single ? 16 : 1024) - 1, byBytes ? 4096 : 1, subscribeRequest);
       expect(tryStart(1, subscribeRequest, conn)).toBeNull();
       expect(tryStart(1, { method: "update.status" }, conn)).toBeNull();
       expect(tryStart(4097, withdrawalRequest, conn, true)).toBeNull();

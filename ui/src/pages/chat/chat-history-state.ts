@@ -15,6 +15,7 @@ import type {
   ObservedChatHistoryResult,
 } from "./chat-history-snapshot.ts";
 import { clearChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
+import type { CommitOwnInputs } from "./chat-pending-inputs.types.ts";
 import { retirePullRequestRefreshes } from "./chat-pull-request-refresh.ts";
 import type { ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
 import { readChatSessionProjectionScope, reduceChatSessionProjection } from "./history-merge.ts";
@@ -22,6 +23,7 @@ import type { ChatHistoryRunObservation } from "./run-lifecycle.ts";
 
 export type InitialChatHistoryReceipt = {
   paramsKey: string;
+  commandRevision?: string;
   result: GatewaySessionInitialHistoryResult;
   observation: Omit<ChatHistoryObservation, "run">;
   owner: object;
@@ -62,6 +64,7 @@ type ChatHistoryLoadState =
       promise: Promise<ObservedChatHistoryResult | undefined>;
       refresh?: {
         promise: Promise<ObservedChatHistoryResult | undefined>;
+        completedRun?: () => string | undefined;
         startup: boolean;
         deferBranches: boolean;
         fresh: boolean;
@@ -117,6 +120,11 @@ type ChatHistoryPaneRequests = {
   compactOpeningSessionKey?: string;
   compactOpeningMs?: number;
   historyRead?: AbortController;
+  queueNotice?: AbortController;
+  ownInputLookup?: {
+    current: () => boolean;
+    resume: (isCurrent: () => boolean, commit: CommitOwnInputs) => Promise<void>;
+  };
   retireOlderPages?: () => void;
   syncRetries: Map<
     "subscription" | "history",
@@ -125,7 +133,11 @@ type ChatHistoryPaneRequests = {
   historyLoad: ChatHistoryLoadState;
   acceptedHistory: CommittedChatHistory | undefined;
   sendTarget?: CommittedChatHistory;
-  branchChanges?: Set<{ isCurrent: () => boolean; ready: Promise<boolean> }>;
+  branchChanges?: Set<{
+    isCurrent: () => boolean;
+    ready: Promise<boolean>;
+    ownsRewind?: (id: string) => boolean;
+  }>;
   initialSnapshotHydration?: InitialChatSnapshotHydration;
 };
 
@@ -242,6 +254,11 @@ export function retireChatHistoryRead(state: ChatState, resume = false): void {
     return;
   }
   delete requests.historyRead;
+  delete requests.ownInputLookup;
+  const view = getChatPendingInputs(state);
+  if (view) {
+    delete view.ownCancellationRuns;
+  }
   requests.historyVersion += 1;
   if (!resume && isChatHistoryLoading(load)) {
     setChatHistoryLoad(state, { phase: "idle" });
@@ -259,9 +276,16 @@ export function retireChatHistoryRead(state: ChatState, resume = false): void {
   read?.abort();
 }
 
+const isRetryableFailure = (load: ChatHistoryLoadState) =>
+  load.phase === "failed" && load.retryable;
+
 export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState): void {
   const requests = chatHistoryRequests(state);
-  const wasLoading = isChatHistoryLoading(requests.historyLoad);
+  const previous = requests.historyLoad;
+  if (requests.queueNotice && !isChatHistoryLoading(load)) {
+    requests.queueNotice.abort();
+    delete requests.queueNotice;
+  }
   requests.historyLoad = load;
   if (load.phase === "failed" && !ownsChatInputHistory(state)) {
     state.resetChatInputHistoryNavigation?.();
@@ -273,7 +297,10 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
       requests.sendTarget = load;
     }
   }
-  if (wasLoading !== isChatHistoryLoading(load)) {
+  if (
+    isChatHistoryLoading(previous) !== isChatHistoryLoading(load) ||
+    (isRetryableFailure(load) && !isRetryableFailure(previous))
+  ) {
     state.transcriptLoadingChanged?.();
   }
 }
@@ -289,7 +316,7 @@ export function getChatHistoryLoadState(state: ChatState): ChatHistoryLoadState 
     : undefined;
   const current = load.sessionKey === state.sessionKey && load.requestAgentId === requestAgentId;
   if (!current) {
-    requests.historyLoad = { phase: "idle" };
+    setChatHistoryLoad(state, { phase: "idle" });
     state.chatLoading = false;
   } else if (
     load.phase === "in-flight" &&
@@ -376,11 +403,11 @@ function displayedSendLeaf(state: ChatState) {
     : null;
 }
 
-export function pendingChatBranchChange(state: ChatState) {
+export function pendingChatBranchChange(state: ChatState, entryId?: string) {
   const changes = chatHistoryRequests(state).branchChanges;
   if (changes) {
     for (const change of changes) {
-      if (change.isCurrent()) {
+      if (change.isCurrent() && (entryId === undefined || change.ownsRewind?.(entryId))) {
         return change.ready;
       }
     }

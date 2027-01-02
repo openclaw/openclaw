@@ -3,9 +3,6 @@ kind: AgentProfile
 metadata:
   namespace: openclaw
   name: meta-muse-spark-standard
-  sources:
-    - uri: https://github.com/openclaw/openclaw/blob/7bccf0a23fdef86554c05ed360112306528a55f0/extensions/meta/index.ts#L21
-      revision: 7bccf0a23fdef86554c05ed360112306528a55f0
 extends: openclaw/base
 appliesTo:
   providers: [meta]

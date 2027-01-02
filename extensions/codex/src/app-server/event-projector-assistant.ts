@@ -26,9 +26,11 @@ import { attachCodexAssistantItemIds } from "./upstream-prompt-provenance.js";
 
 type AgentEvent = Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0];
 type AnswerCandidateStatus = "candidate" | "superseded" | "selected";
+type AssistantReply = { text: string; unsaved: string };
 
 export class CodexAssistantProjection {
   readonly assistantTextByItem = new Map<string, string>();
+  readonly savedMessages: Array<{ itemId: string; message: AssistantMessage }> = [];
   private readonly assistantItemOrder: string[] = [];
   private readonly preparedStreams = new Map<
     string,
@@ -322,12 +324,12 @@ export class CodexAssistantProjection {
     }
   }
 
-  collectAssistantTexts(): string[] {
-    const afterHandoff = this.collectPersistableAssistantTexts(this.persistableAssistantBarrier);
+  collectReplies(): AssistantReply[] {
+    const afterHandoff = this.collectPersistableReplies(this.persistableAssistantBarrier);
     if (afterHandoff.length > 0 || this.persistedAssistantBoundary) {
       return afterHandoff;
     }
-    return this.collectPersistableAssistantTexts(0).slice(-1);
+    return this.collectPersistableReplies(0).slice(-1);
   }
 
   collectCommentaryMessages(): Array<{ itemId: string; message: AssistantMessage }> {
@@ -361,49 +363,62 @@ export class CodexAssistantProjection {
     });
   }
 
-  collectSteeringAssistantMessages(
-    completedItemIds: ReadonlySet<string>,
-    options: AssistantMessageOptions,
-  ): Array<{ itemId: string; message: AssistantMessage }> {
-    this.steeringSegments.beginSnapshot();
-    return this.assistantItemOrder.flatMap((itemId) => {
-      const sourceText = this.assistantTextByItem.get(itemId);
-      const completed = completedItemIds.has(itemId);
+  takeUnsavedMessages(steering: boolean, later?: ReadonlySet<string>) {
+    const taken = this.assistantItemOrder.flatMap((itemId) => {
+      const text = this.assistantTextByItem.get(itemId);
+      const completed = this.steeringSegments.isCompleted(itemId);
       if (
-        (!completed && !this.steeringSegments.isVisible(itemId)) ||
+        !text ||
+        later?.has(itemId) ||
+        (!completed && !(steering && this.steeringSegments.isVisible(itemId))) ||
         this.isNonTerminalAssistantItem(itemId) ||
-        (sourceText &&
-          (this.isToolProgressEchoText(itemId, sourceText.trim()) ||
-            this.isDraftScribeReport(sourceText)))
+        this.isToolProgressEchoText(itemId, text.trim()) ||
+        this.isDraftScribeReport(text)
       ) {
         return [];
       }
-      const segment = this.steeringSegments.capture(itemId, sourceText, completed);
+      const segment = this.steeringSegments.take(itemId, text);
       if (!segment) {
         return [];
       }
       const message = attachCodexAssistantItemIds(
-        this.createAssistantMessage(segment.text, options),
+        this.createAssistantMessage(segment.text, {
+          tokenUsage: undefined,
+          aborted: false,
+          promptError: undefined,
+        }),
         segment.occurrenceIds,
       );
+      message.stopReason = "toolUse";
       message.timestamp = segment.split
         ? this.nextTranscriptTimestamp()
         : (this.assistantTimestampByItem.get(itemId) ?? message.timestamp);
-      return [{ itemId: segment.itemId, message }];
+      const saved = { itemId: segment.itemId, message };
+      this.savedMessages.push(saved);
+      const release = (omitted = false) => {
+        const released = segment.release(omitted);
+        if (released) {
+          this.savedMessages.splice(this.savedMessages.indexOf(saved), 1);
+        }
+        return released;
+      };
+      return [{ ...saved, release, draft: !completed }];
     });
+    if (steering) {
+      this.steeringSegments.proposeSteer();
+    }
+    return taken;
   }
 
-  markSteeringMessagePersisted(mirrorItemId: string): void {
-    const prefix = this.steeringSegments.consume(mirrorItemId);
-    if (!prefix) {
-      return;
+  acceptSteer(): void {
+    for (const { itemId, completed } of this.steeringSegments.acceptSteer()) {
+      this.persistedAssistantBoundary = true;
+      if (completed) {
+        const end = this.assistantItemOrder.indexOf(itemId) + 1;
+        this.persistableAssistantBarrier = Math.max(this.persistableAssistantBarrier, end);
+        this.persistedAssistantBarrier = Math.max(this.persistedAssistantBarrier, end);
+      }
     }
-    if (prefix.completed) {
-      const index = this.assistantItemOrder.indexOf(prefix.itemId);
-      this.persistableAssistantBarrier = Math.max(this.persistableAssistantBarrier, index + 1);
-      this.persistedAssistantBarrier = Math.max(this.persistedAssistantBarrier, index + 1);
-    }
-    this.persistedAssistantBoundary = true;
   }
 
   finalizeAnswerCandidate(turn: { status?: string; items?: CodexThreadItem[] }): void {
@@ -688,8 +703,8 @@ export class CodexAssistantProjection {
     this.supersedeVisibleAnswerCandidate();
   }
 
-  private collectPersistableAssistantTexts(minIndex: number): string[] {
-    let texts: string[] = [];
+  private collectPersistableReplies(minIndex: number): AssistantReply[] {
+    let replies: AssistantReply[] = [];
     let replaceable = false;
     for (const [index, itemId] of this.assistantItemOrder.entries()) {
       const phase = this.assistantPhaseByItem.get(itemId);
@@ -705,14 +720,21 @@ export class CodexAssistantProjection {
         continue;
       }
       const isStableAnswer = phase === "partial_answer" || phase === "final_answer";
+      const reply = {
+        text,
+        unsaved: this.steeringSegments.unsavedText(
+          itemId,
+          this.assistantTextByItem.get(itemId) ?? "",
+        ),
+      };
       if (!isStableAnswer || replaceable) {
-        texts = [text];
+        replies = [reply];
         replaceable = !isStableAnswer;
         continue;
       }
-      texts.push(text);
+      replies.push(reply);
     }
-    return texts;
+    return replies;
   }
 
   private noteNativeWorkBarrier(item: CodexThreadItem | undefined): void {

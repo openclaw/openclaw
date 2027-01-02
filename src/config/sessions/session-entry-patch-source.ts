@@ -32,6 +32,7 @@ import type { CapturedSessionEntryReadSource } from "./session-entry-read-source
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export type SqliteSessionEntryPatchOptions = SessionEntryPatchOptions & {
+  readStopActivity?: () => Promise<number | undefined> | undefined;
   signal?: AbortSignal;
   result?: "none";
   retainedExecution?: OpenClawAgentDatabaseExecution;

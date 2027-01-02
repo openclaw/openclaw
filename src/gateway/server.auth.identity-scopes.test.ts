@@ -19,6 +19,7 @@ import {
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { getRuntimeConfig } from "../config/config.js";
 import type { GatewayAuthConfig, GatewayOperatorRolesConfig } from "../config/types.gateway.js";
+import { resolveScheduledRequester } from "../cron/execution-context.js";
 import { loadCronJobsStore, resolveCronJobsStorePathAsync } from "../cron/store.js";
 import {
   loadOriginDeviceToken,
@@ -31,12 +32,17 @@ import {
 } from "../infra/device-identity.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
-import { ensureDeviceToken, rotateDeviceToken } from "../infra/device-pairing-tokens.js";
+import {
+  ensureDeviceToken,
+  revokeDeviceToken,
+  rotateDeviceToken,
+} from "../infra/device-pairing-tokens.js";
 import {
   getPairedDevice,
   listDevicePairing,
   requestDevicePairing,
 } from "../infra/device-pairing.js";
+import { saveMediaBuffer } from "../media/store.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -55,12 +61,16 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { CONTROL_UI_ROLE_REFRESH_CAP } from "./control-ui-bootstrap-contract.js";
 import { gitHubPublicApi } from "./github-public-api.js";
 import { createPluginGatewayMethodDescriptor } from "./methods/descriptor.js";
+import { admitScheduledRequesterGrant } from "./operator-admission.js";
 import { resolveIdentityOperatorScopes } from "./operator-identity-scopes.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import type { OperatorRunRecoverySnapshot } from "./operator-run-recovery-source.codec.js";
 import { restoreGatewayOperatorSource } from "./operator-run-recovery.js";
 import type { OperatorScope } from "./operator-scopes.js";
 import type { GatewayRequestHandler } from "./server-methods/types.js";
 import type { GatewayServer } from "./server-public.js";
+import { SharedGatewaySessionGenerationState } from "./server-shared-auth-generation.js";
 import {
   connectReq,
   BROWSER_ORIGIN,
@@ -1080,6 +1090,145 @@ test.each(["ambient", "stored", "legacy-token"] as const)(
   },
 );
 
+function recordSavedWork() {
+  let recorded: OperatorRunRecoverySnapshot | undefined;
+  const handler: GatewayRequestHandler = async ({ client, context, respond }) => {
+    const run = await prepareGatewayOperatorRunAuthority({ client, context });
+    recorded = run?.authority.recoverySnapshot;
+    run?.release();
+    respond(true, {});
+  };
+  const registry = createEmptyPluginRegistry();
+  registry.gatewayHandlers["saved-work.start"] = handler;
+  registry.gatewayMethodDescriptors.push(
+    createPluginGatewayMethodDescriptor({
+      pluginId: "saved-work",
+      name: "saved-work.start",
+      handler,
+      scope: "operator.write",
+    }),
+  );
+  setTestPluginRegistry(registry);
+  return () => recorded;
+}
+
+test("keeps a personal sign-in when the same browser signs in with the shared token", async () => {
+  await configureTailscale();
+  const login = "two-tabs@example.test";
+  testTailscaleWhois.value = { login, name: "Two Tabs" };
+  const savedWork = recordSavedWork();
+  const identityPath = deviceIdentityPath("shared-beside-personal");
+  const { deviceId } = loadOrCreateDeviceIdentity({ path: identityPath });
+  const options = { deviceIdentityPath: identityPath, scopes: UPGRADE_SCOPES };
+  await withIdentityServer(async ({ tailscale }) => {
+    const person = await tailscale(login, options);
+    const personalToken = responseAuth(person.connected)?.deviceToken;
+    expect(personalToken).toMatch(/^person\./);
+
+    const signInShared = () =>
+      tailscale(login, { ...options, prePairDevice: false, token: "secret" });
+    const shared = await signInShared();
+    await expectProfile(shared.ws, GATEWAY_OWNER_PROFILE_ID);
+    expect(responseAuth(shared.connected)).not.toHaveProperty("deviceToken");
+    const replay = await tailscale(login, {
+      ...options,
+      prePairDevice: false,
+      deviceToken: personalToken,
+    });
+    expect(responseAuth(replay.connected)?.deviceToken).toBe(personalToken);
+    expect((await rpcReq(person.ws, "status")).ok).toBe(true);
+
+    const saveWork = async (ws: WebSocket) => {
+      expect(await rpcReq(ws, "saved-work.start")).toMatchObject({ ok: true });
+      const snapshot = expectDefined(savedWork(), "recorded shared-token sign-in");
+      return () =>
+        restoreGatewayOperatorSource({
+          snapshot,
+          context: {
+            getRuntimeConfig,
+            sharedGatewaySessionGenerationState: new SharedGatewaySessionGenerationState({
+              current: snapshot.sharedGeneration,
+              required: null,
+            }),
+          },
+          assertCurrent() {},
+        });
+    };
+    const admitAutomation = await (async () => {
+      const added = await rpcReq<{ id: string }>(shared.ws, "cron.add", {
+        name: "Garden check",
+        schedule: { kind: "every", everyMs: 3_600_000 },
+        sessionTarget: "isolated",
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "Check the garden." },
+        delivery: { mode: "none" },
+      });
+      expect(added, JSON.stringify(added.error)).toMatchObject({ ok: true });
+      const { jobs } = await loadCronJobsStore(await resolveCronJobsStorePathAsync());
+      const requester = resolveScheduledRequester(
+        expectDefined(
+          jobs.find((job) => job.id === added.payload?.id),
+          "saved automation",
+        ),
+      );
+      if (requester.kind !== "profile") {
+        throw new Error("expected the automation to belong to its saver");
+      }
+      expect(requester.profileId).toBe(GATEWAY_OWNER_PROFILE_ID);
+      return () => admitScheduledRequesterGrant(getRuntimeConfig(), "main", requester);
+    })();
+    const ended = "The sign-in it was started with is no longer valid";
+    const browser = { deviceId, role: "operator" };
+
+    const beforeReplacement = await saveWork(shared.ws);
+    const replaced = expectDefined(
+      await ensureDeviceToken({ ...browser, scopes: UPGRADE_SCOPES }),
+      "replaced browser token",
+    );
+    expect(replaced.person).toBeUndefined();
+    expect((await getPairedDevice(deviceId))?.tokens?.operator?.token).toBe(replaced.token);
+    const renewed = await tailscale(login, { ...options, prePairDevice: false });
+    expect(responseAuth(renewed.connected)?.deviceToken).toMatch(/^person\./);
+    await expect(beforeReplacement()).rejects.toThrow(ended);
+    const beforeRotation = await saveWork((await signInShared()).ws);
+    (await beforeRotation()).release();
+    const issuedAt = (await getPairedDevice(deviceId))?.tokens?.operator?.createdAtMs;
+    expect(await rotateDeviceToken(browser)).toMatchObject({ ok: true });
+    expect((await getPairedDevice(deviceId))?.tokens?.operator?.createdAtMs).toBe(issuedAt);
+    await expect(beforeRotation()).rejects.toThrow(ended);
+
+    for (const revokeFirst of [false, true]) {
+      const beforeApproval = await saveWork((await signInShared()).ws);
+      (await beforeApproval()).release();
+      if (revokeFirst) {
+        expect(await revokeDeviceToken(browser)).toMatchObject({ ok: true });
+        await expect(beforeApproval()).rejects.toThrow(ended);
+      }
+      const paired = expectDefined(await getPairedDevice(deviceId), "paired browser");
+      const pending = await requestDevicePairing({
+        ...browser,
+        publicKey: paired.publicKey,
+        scopes: UPGRADE_SCOPES,
+        clientId: CONTROL_UI_CLIENT.id,
+        clientMode: CONTROL_UI_CLIENT.mode,
+      });
+      expect(
+        await approveDevicePairing(pending.request.requestId, { callerScopes: ["operator.admin"] }),
+      ).toMatchObject({ status: "approved" });
+      await expect(beforeApproval()).rejects.toThrow(ended);
+    }
+
+    const beforeRevoke = await saveWork((await signInShared()).ws);
+    (await beforeRevoke()).release();
+    expect(await revokeDeviceToken(browser)).toMatchObject({ ok: true });
+    expect(await ensureDeviceToken({ ...browser, scopes: UPGRADE_SCOPES })).toBeTruthy();
+    await expect(beforeRevoke()).rejects.toThrow(ended);
+    expect(await rotateDeviceToken(browser)).toMatchObject({ ok: true });
+    await expect(beforeRevoke()).rejects.toThrow(ended);
+    expect((await admitAutomation())?.grant.owner).toBe(true);
+  });
+});
+
 test("saves an automation from a browser paired with a one-time link over Tailscale", async () => {
   await configureTailscale();
   const login = "linked@example.test";
@@ -1110,12 +1259,10 @@ test("saves an automation from a browser paired with a one-time link over Tailsc
     });
     expect(added).toMatchObject({ ok: true });
     const { jobs } = await loadCronJobsStore(await resolveCronJobsStorePathAsync());
-    expect(
-      jobs.find((job) => job.id === added.payload?.id)?.operatorSource?.source.snapshot,
-    ).toMatchObject({
-      authPolicy: { authMethod: "tailscale", verifiedIdentity: login },
-      device: { deviceId },
-    });
+    const saved = jobs.find((job) => job.id === added.payload?.id);
+    expect(saved?.ownerProfileId).toEqual(expect.any(String));
+    expect(JSON.stringify(saved)).not.toContain(login);
+    expect(JSON.stringify(saved)).not.toContain(deviceId);
   });
 });
 
@@ -1125,8 +1272,9 @@ test.each([
   { method: "trusted-proxy", approved: UPGRADE_SCOPES, asked: READ_WRITE, keepsAdmin: false },
   { method: "trusted-proxy", approved: UPGRADE_SCOPES, asked: UPGRADE_SCOPES, keepsAdmin: true },
 ])(
-  "limits a saved $method sign-in after its admin grant is removed (device $approved, asked $asked)",
+  "limits a queued request but not an automation after a $method admin entry is removed (device $approved, asked $asked)",
   async ({ method, approved, asked, keepsAdmin }) => {
+    const savedWork = recordSavedWork();
     const email = "saved-admin@example.test";
     const identityScopes = { [email]: ["operator.admin" as const] };
     if (method === "tailscale") {
@@ -1146,6 +1294,8 @@ test.each([
       expect((await signIn(approved, true)).connected.ok).toBe(true);
       const { ws, connected } = await signIn(asked, false);
       expect(responseAuth(connected)?.scopes).toContain("operator.admin");
+      expect(await rpcReq(ws, "saved-work.start")).toMatchObject({ ok: true });
+      const snapshot = expectDefined(savedWork(), "queued request sign-in");
       const added = await rpcReq<{ id: string }>(ws, "cron.add", {
         name: "Garden check",
         schedule: { kind: "every", everyMs: 3_600_000 },
@@ -1156,26 +1306,36 @@ test.each([
       });
       expect(added, JSON.stringify(added.error)).toMatchObject({ ok: true });
       const { jobs } = await loadCronJobsStore(await resolveCronJobsStorePathAsync());
-      const snapshot = expectDefined(
-        jobs.find((job) => job.id === added.payload?.id)?.operatorSource?.source.snapshot,
-        "saved browser sign-in",
+      const requester = resolveScheduledRequester(
+        expectDefined(
+          jobs.find((job) => job.id === added.payload?.id),
+          "saved automation",
+        ),
       );
-      const config = structuredClone(getRuntimeConfig());
-      const isOwner = async () => {
-        const restored = await restoreGatewayOperatorSource({
+      if (requester.kind !== "profile") {
+        throw new Error("expected the automation to belong to its saver");
+      }
+      const admit = async (scopes: Record<string, OperatorScope[]> | undefined) => {
+        const config = structuredClone(getRuntimeConfig());
+        config.gateway!.auth!.identityScopes = scopes;
+        const queued = await restoreGatewayOperatorSource({
           snapshot,
           context: { getRuntimeConfig: () => config },
           assertCurrent() {},
         });
-        try {
-          return restored.authority.grant.owner;
-        } finally {
-          restored.release();
-        }
+        queued.release();
+        const automation = await admitScheduledRequesterGrant(config, "main", requester);
+        return { queued: queued.authority.grant.owner, automation: automation?.grant.owner };
       };
-      expect(await isOwner()).toBe(true);
-      config.gateway!.auth!.identityScopes = { [email]: READ_WRITE };
-      expect(await isOwner()).toBe(keepsAdmin);
+      expect(await admit(identityScopes)).toEqual({ queued: true, automation: true });
+      const later: Array<Record<string, OperatorScope[]> | undefined> = [
+        { [email]: READ_WRITE },
+        { "other@example.test": READ_WRITE },
+        undefined,
+      ];
+      for (const scopes of later) {
+        expect(await admit(scopes)).toEqual({ queued: keepsAdmin, automation: true });
+      }
     });
   },
 );
@@ -1221,7 +1381,7 @@ test("keeps Serve backgrounds scoped to the verified profile", async () => {
 
         const other = "other@example.com";
         testTailscaleWhois.value = { login: other, name: "Other reader" };
-        expect((await read()).status).toBe(401);
+        expect((await read()).status).toBe(404);
         const admin = await tailscale(other, { prePairDevice: false, scopes: ["operator.admin"] });
         expectScopes(admin.connected, ["operator.admin"]);
         const foreign = await fetch(url, {
@@ -1256,10 +1416,43 @@ test("keeps a native device-token reconnect within its device and identity grant
   await configureTailscale();
   let deviceToken: string | undefined;
   let profileId: string | undefined;
+  const photo = readFileSync(
+    new URL("../../test/fixtures/media/roof-camera-sky.jpg", import.meta.url),
+  );
+  const sent = await saveMediaBuffer(photo, "image/jpeg");
+  const media = `/assistant-media?source=${encodeURIComponent(`media://inbound/${sent.id}`)}`;
+  const thumbnail = `${media}&variant=thumbnail&width=480`;
+  const nativeRead = (
+    server: GatewayServer,
+    route: string,
+    headerLogin = login,
+    extra: Record<string, string> = {},
+  ) => {
+    const { host, port } = tailscaleEndpoint(server);
+    return fetch(`http://${host}:${port}/__openclaw__${route}`, {
+      headers: {
+        authorization: `Bearer ${deviceToken}`,
+        "x-forwarded-for": "100.64.0.1",
+        "x-forwarded-proto": "https",
+        "x-forwarded-host": "gateway.tailnet.ts.net",
+        "tailscale-user-login": headerLogin,
+        ...extra,
+      },
+    });
+  };
   await withIdentityServer(async ({ server }) => {
     const { ws, connected } = await connectNative(server, { prePairDevice: true });
     profileId = await verifiedProfile(ws, connected);
     deviceToken = responseAuth(connected)?.deviceToken;
+
+    const independent = await nativeRead(server, `${media}&meta=1`);
+    expect(independent.status).toBe(200);
+    const independentMeta = (await independent.json()) as { mediaTicket?: string };
+    expect(independentMeta.mediaTicket).toEqual(expect.any(String));
+
+    testTailscaleWhois.value = null;
+    expect((await nativeRead(server, thumbnail)).status).toBe(200);
+    testTailscaleWhois.value = { login, name: "Native Person" };
   });
   if (!deviceToken) {
     throw new Error("expected a Gateway-issued device token");
@@ -1278,6 +1471,55 @@ test("keeps a native device-token reconnect within its device and identity grant
     expect(await verifiedProfile(ws, connected)).toBe(profileId);
     expect(responseAuth(connected)?.scopes).toContain("operator.admin");
     expect((await rpcReq(ws, "exec.approvals.get", {})).ok).toBe(true);
+
+    const upload = await rpcReq<{ asset: { assetId: string } }>(ws, "users.background.upload", {
+      expectedAssetId: null,
+      expectedPreference: null,
+      imageBase64: photo.toString("base64"),
+    });
+    const assetId = expectDefined(upload.payload?.asset.assetId, "saved background");
+    const read = (route: string, headerLogin = login, extra: Record<string, string> = {}) =>
+      nativeRead(server, route, headerLogin, extra);
+    const background = `/users/background/${assetId}`;
+    expect((await read(background)).status).toBe(200);
+    const image = await read(thumbnail);
+    expect(image.status).toBe(200);
+    expect(image.headers.get("content-type")).toMatch(/^image\//);
+    const meta = await read(`${media}&meta=1`);
+    expect(meta.status).toBe(200);
+    const metadata = (await meta.json()) as { available?: boolean; mediaTicket?: string };
+    expect(metadata.available).toBe(true);
+    expect(metadata.mediaTicket).toBeUndefined();
+    const browserHeaders: Record<string, string>[] = [
+      { origin: "https://untrusted.example.test" },
+      { "sec-fetch-site": "cross-site" },
+      { origin: BROWSER_ORIGIN, "sec-fetch-site": "cross-site" },
+    ];
+    for (const browser of browserHeaders) {
+      expect((await read(background, login, browser)).status).toBe(401);
+    }
+
+    testTailscaleWhois.value = { login: "other@example.com", name: "Other" };
+    expect((await read(background, "other@example.com")).status).toBe(401);
+    testTailscaleWhois.value = { login, name: "Native Person" };
+
+    let releaseWhois = () => {};
+    testTailscaleWhois.gate = new Promise<void>((resolve) => {
+      releaseWhois = resolve;
+    });
+    const lookups = testTailscaleWhois.calls.length;
+    const racing = read(background);
+    await vi.waitFor(() => expect(testTailscaleWhois.calls.length).toBeGreaterThan(lookups));
+    ws.close();
+    expect(await waitForWsClose(ws, 1_000)).toBe(true);
+    testTailscaleWhois.gate = undefined;
+    const otherPeer = { "x-forwarded-for": "100.64.0.2" };
+    await vi.waitFor(async () =>
+      expect((await read(background, login, otherPeer)).status).toBe(401),
+    );
+    releaseWhois();
+    expect((await racing).status).toBe(401);
+    expect((await read(media)).status).toBe(401);
   });
   await expectUnchangedPairing(identity.deviceId, ["operator.read"]);
 });

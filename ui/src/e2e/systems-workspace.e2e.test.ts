@@ -447,8 +447,14 @@ suite.define(() => {
             workspace
               .locator(".systems-fleet")
               .evaluate((element) => element.getBoundingClientRect().y);
+          const firstCardTop = () =>
+            workspace
+              .locator(".systems-card")
+              .first()
+              .evaluate((element) => element.getBoundingClientRect().y);
           const initialY = await position();
           const skeletonTop = await fleetTop();
+          const skeletonCardTop = await firstCardTop();
           await expect
             .poll(() =>
               page.evaluate(() =>
@@ -467,6 +473,10 @@ suite.define(() => {
           expect(await skeleton.count()).toBe(0);
           await expect.poll(position).toBe(initialY);
           expect(await fleetTop(), "the fleet replaces its skeleton in place").toBe(skeletonTop);
+          expect(
+            await firstCardTop(),
+            "the first machine card stays in place after fleet overview loads",
+          ).toBe(skeletonCardTop);
           await page.evaluate(
             () =>
               new Promise((resolve) => {

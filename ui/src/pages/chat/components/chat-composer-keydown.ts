@@ -28,13 +28,12 @@ type ComposerKeyDownDeps = {
     followUpModeOverride?: ChatFollowUpMode,
   ) => void;
   queueSubmit: (draft: string) => void;
-  showAbortableUi: boolean;
   onStop?: () => void;
   alternateFollowUpMode?: ChatFollowUpMode;
   goalComposer: GoalComposer;
 };
 
-function matchesSendShortcut(event: KeyboardEvent, sendShortcut: ChatSendShortcut): boolean {
+export function matchesSendShortcut(event: KeyboardEvent, sendShortcut: ChatSendShortcut): boolean {
   return (
     event.key === "Enter" &&
     !event.shiftKey &&
@@ -55,7 +54,6 @@ export function createComposerKeyDownHandler({
   canSubmitDraft,
   submitDraft,
   queueSubmit,
-  showAbortableUi,
   onStop,
   alternateFollowUpMode,
   goalComposer,
@@ -100,7 +98,11 @@ export function createComposerKeyDownHandler({
 
     if (
       props.connected &&
-      (state.skillMenu.handleKeydown(event, skillMenuHost) ||
+      (state.skillMenu.handleKeydown(
+        event,
+        skillMenuHost,
+        matchesSendShortcut(event, sendShortcut),
+      ) ||
         state.slashMenu.handleKeydown(event, slashMenuHost, sendShortcut))
     ) {
       return;
@@ -205,11 +207,7 @@ export function createComposerKeyDownHandler({
       const hasComposedContent = Boolean(target.value.trim() || attachments.length);
       if (!hasComposedContent) {
         const queued =
-          showAbortableUi &&
-          props.connected &&
-          props.canSend &&
-          !props.submitDisabledReason &&
-          props.onQueueSteer
+          props.connected && props.canSend && !props.submitDisabledReason && props.onQueueSteer
             ? steerableQueuedMessage(props.displayQueue ?? props.queue, props.pausedQueueIds)
             : undefined;
         if (queued) {
@@ -255,25 +253,4 @@ export function stopRunFromEscape({
   }
   onStop();
   return true;
-}
-
-export function handleQueueEditKeydown(
-  event: KeyboardEvent,
-  edit: ChatComposerProps["queuedEdit"],
-  sendShortcut: ChatSendShortcut = "enter",
-): void {
-  if (keepMobileReturnNative(event)) {
-    return;
-  }
-  if (isComposingKeyboardEvent(event)) {
-    return;
-  }
-  if (event.key === "Escape") {
-    event.preventDefault();
-    event.stopPropagation();
-    edit?.onCancel();
-  } else if (matchesSendShortcut(event, sendShortcut)) {
-    event.preventDefault();
-    edit?.onEditSubmit?.();
-  }
 }

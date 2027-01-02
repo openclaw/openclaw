@@ -18,16 +18,8 @@ Use the channel id `openclaw-weixin` in CLI commands and config paths. `weixin` 
 
 ## Install
 
-Quick install:
-
 ```bash
-npx -y @tencent-weixin/openclaw-weixin-cli install
-```
-
-Manual install:
-
-```bash
-openclaw plugins install "@tencent-weixin/openclaw-weixin"
+openclaw plugins install "npm:@tencent-weixin/openclaw-weixin"
 openclaw plugins enable openclaw-weixin
 ```
 
@@ -119,7 +111,7 @@ the plugin:
 
 ```bash
 npm view @tencent-weixin/openclaw-weixin version
-openclaw plugins install "@tencent-weixin/openclaw-weixin" --force
+openclaw plugins install "npm:@tencent-weixin/openclaw-weixin" --force
 openclaw gateway restart
 ```
 

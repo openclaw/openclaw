@@ -17,6 +17,7 @@ import type { ConfigSnapshot } from "../api/types.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
 import {
   createChatGatewayFixture,
@@ -766,8 +767,11 @@ suite.define(() => {
         };
         const reads: HistoryRead[] = [];
         page.on("websocket", (socket) => {
+          const observedFrames = new ControlUiWebSocketFrames();
+          socket.on("close", () => observedFrames.dispose());
           const pending = new Map<string, { read: HistoryRead; subscribed: boolean }>();
           socket.on("framesent", ({ payload }) => {
+            observedFrames.sent(payload);
             const frame = asOptionalRecord(JSON.parse(String(payload)));
             const params = asOptionalRecord(frame?.params);
             const subscribed = frame?.method === "sessions.messages.subscribe";
@@ -789,7 +793,11 @@ suite.define(() => {
             pending.set(frame.id, { read, subscribed });
           });
           socket.on("framereceived", ({ payload }) => {
-            const frame = asOptionalRecord(JSON.parse(String(payload)));
+            const observed = observedFrames.received(payload);
+            if (!observed?.complete) {
+              return;
+            }
+            const frame = asOptionalRecord(JSON.parse(observed.text));
             const selected =
               frame?.type === "res" && typeof frame.id === "string"
                 ? pending.get(frame.id)

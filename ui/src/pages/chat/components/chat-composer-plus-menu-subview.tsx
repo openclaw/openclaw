@@ -12,7 +12,10 @@ import {
   readOwnEntry,
   resolveToolOverrideState,
 } from "../../../lib/sessions/tool-overrides.ts";
-import { resolveComposerSkills } from "../composer-capability-catalog.ts";
+import {
+  isComposerSkillUnavailable,
+  resolveComposerSkills,
+} from "../composer-capability-catalog.ts";
 import type { ChatComposerMenuSkill } from "../composer-capability-types.ts";
 import {
   handleComposerLibrarySelection,
@@ -66,9 +69,7 @@ function skillRows(
   const entries: MenuEntry[] = [];
   const filtered = rows?.filter((skill) => matches(skill.name)) ?? [];
   for (const unavailable of [false, true]) {
-    const group = filtered.filter(
-      (skill) => Boolean(skill.missingDeps || skill.blocked) === unavailable,
-    );
+    const group = filtered.filter((skill) => isComposerSkillUnavailable(skill) === unavailable);
     if (!group.length) {
       continue;
     }
@@ -90,11 +91,13 @@ function skillRows(
         skill: true,
         checked: skill.enabled,
         disabled: unavailable || skill.learned || menu.mutationBlockedReason !== null,
-        title: skill.missingDeps
-          ? t("chat.composer.menu.depsMissing")
-          : skill.blocked
-            ? t("chat.composer.menu.skillBlocked")
-            : (learnedNote ?? menu.mutationBlockedReason),
+        title: !skill.baseEnabled
+          ? t("common.disabled")
+          : skill.missingDeps
+            ? t("chat.composer.menu.depsMissing")
+            : skill.blocked
+              ? t("chat.composer.menu.skillBlocked")
+              : (learnedNote ?? menu.mutationBlockedReason),
       });
       groupRows.push({
         ...row,
@@ -172,7 +175,7 @@ function sessionToolSettings(menu: ChatComposerPlusMenuContentProps): MenuEntry[
       continue;
     }
     const skill = menu.skills.find((entry) => entry.key === key);
-    if (skill?.learned) {
+    if (skill?.learned && !isComposerSkillUnavailable(skill)) {
       settings.push(
         menuSection(`skill-setting:${key}`, skill.name),
         renderCapabilityMenuState(`learned-skill:${key}`, t("agents.skillsPanel.learnedAlwaysOn")),
@@ -183,13 +186,13 @@ function sessionToolSettings(menu: ChatComposerPlusMenuContentProps): MenuEntry[
       menuSection(
         `skill-setting:${key}`,
         skill?.name ?? key,
-        enabled && (skill?.missingDeps || skill?.blocked)
+        enabled && skill && isComposerSkillUnavailable(skill)
           ? t("chat.composer.menu.savedOnUnavailable")
           : state(enabled),
       ),
     );
   }
-  if (savedSkills.length > 0 && menu.skills === null) {
+  if (savedSkills.length > 0 && menu.skills === null && !menu.skillsRestricted) {
     settings.push({
       kind: "content",
       id: "skill-settings-status",
@@ -314,7 +317,7 @@ function handleSubviewSelection(
   if (value.startsWith("skill:")) {
     event.preventDefault();
     const skill = props.skills?.find((entry) => entry.key === value.slice("skill:".length));
-    if (skill && !skill.missingDeps && !skill.blocked && !props.mutationBlockedReason) {
+    if (skill && !isComposerSkillUnavailable(skill) && !props.mutationBlockedReason) {
       toggleCapability("skills", skill.key, skill.enabled, skill.baseEnabled);
     }
     return;
@@ -470,19 +473,6 @@ export function ChatComposerPlusMenuSubview(props: ChatComposerPlusMenuSubviewPr
       </div>
     ),
   };
-  const withHeader = (rows: MenuEntry[], scroll = false): MenuEntry[] =>
-    scroll
-      ? [
-          header,
-          rows[1]!,
-          {
-            kind: "group",
-            id: "library-list",
-            class: "agent-chat__capability-menu-scroll",
-            items: rows.slice(2),
-          },
-        ]
-      : [header, ...rows.slice(1)];
   const lockedHeight = () => (props.view === "skills" ? props.searchHeight : undefined);
   const items = createMemo(
     (): MenuEntry[] => {
@@ -546,9 +536,10 @@ export function ChatComposerPlusMenuSubview(props: ChatComposerPlusMenuSubviewPr
                         >
                           {renderItems(() =>
                             skillRows(
-                              inputs().menu.skillsRead
-                                ? resolveComposerSkills(skills(), inputs().menu.toolOverrides)
-                                : inputs().menu.skills,
+                              inputs().menu.skills ??
+                                (inputs().menu.skillsRead
+                                  ? resolveComposerSkills(skills(), inputs().menu.toolOverrides)
+                                  : null),
                               inputs().menu,
                               skillsQuery(),
                               libraryItems().length > 0,
@@ -579,24 +570,32 @@ export function ChatComposerPlusMenuSubview(props: ChatComposerPlusMenuSubviewPr
         ];
       }
       if (view === "connectors") {
-        return withHeader(
-          connectorItems(
+        return [
+          header,
+          menuDivider("connectors-header"),
+          ...connectorItems(
             menu,
             props.expanded,
             props.controls,
             () => props.menu,
             () => props.expanded,
           ),
-        );
+        ];
       }
-      if (view === "libraries") {
-        return withHeader(composerLibraryAddItems(menu.library), true);
-      }
-      if (view.startsWith("library:")) {
-        return withHeader(
-          composerLibraryMenuItems(menu.library, view.slice("library:".length)),
-          true,
-        );
+      const adding = view === "libraries";
+      if (adding || view.startsWith("library:")) {
+        return [
+          header,
+          menuDivider(adding ? "library-add-header" : "library-header-divider"),
+          {
+            kind: "group",
+            id: "library-list",
+            class: "agent-chat__capability-menu-scroll",
+            items: adding
+              ? composerLibraryAddItems(menu.library)
+              : composerLibraryMenuItems(menu.library, view.slice("library:".length)),
+          },
+        ];
       }
       return [];
     },

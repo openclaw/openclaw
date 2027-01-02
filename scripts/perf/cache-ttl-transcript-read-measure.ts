@@ -180,8 +180,6 @@ async function measure() {
           timedOutDuringCompaction: false,
         }),
         markTimedOutDuringCompaction: () => {},
-        getRunAbortDeadlineAtMs: () => undefined,
-        onRunAbortDeadlineChanged: () => () => {},
         runAbortSignal: new AbortController().signal,
         isProbeSession: true,
         abortable: async <T>(promise: Promise<T>) => await promise,

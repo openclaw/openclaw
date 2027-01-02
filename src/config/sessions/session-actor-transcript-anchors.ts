@@ -28,7 +28,6 @@ export function readSessionActorTranscriptAnchors(
   residentAnchors?: readonly TranscriptEntryAnchor[],
 ): SessionTranscriptAnchorFacts | undefined {
   if (
-    selection.inheritedMessage !== undefined ||
     selection.includeHeader ||
     selection.includeMetadata ||
     selection.activePathEntryId !== undefined
@@ -110,7 +109,6 @@ export function readSessionActorTranscriptAnchors(
     if (
       expected &&
       (!current ||
-        current.sessionId !== scope.sessionId ||
         current.permissionMode !== expected.permissionMode ||
         (current.lifecycleRevision ?? null) !== (expected.lifecycleRevision ?? null))
     ) {

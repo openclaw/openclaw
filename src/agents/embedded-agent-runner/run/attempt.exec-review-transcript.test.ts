@@ -6,6 +6,7 @@ import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
 import { getInternalToolExecutionPreparer } from "../../../../packages/agent-core/src/internal-hooks.js";
 import { resolveInternalSessionEffectsIdentity } from "../../../config/sessions/internal-session-key.js";
+import * as diagnostics from "../../../logging/code-mode-diagnostic.js";
 import { readNestedToolActivity } from "../../../sessions/nested-tool-activity.js";
 import { createFixtureSkillEntry } from "../../../skills/test-support/test-helpers.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.js";
@@ -109,7 +110,8 @@ it("keeps draft-review skill reads gated without changing source bytes", async (
   expect(await fs.readFile(transcriptFile, "utf8")).toBe(transcript);
   expect(await fs.readFile(storeFile, "utf8")).toBe(store);
 });
-it("denies Code Mode skill listing outside the execution allowlist", async () => {
+it.each(["read", "skill_workshop"])("gates skills.list with only %s", async (allowed) => {
+  using failure = vi.spyOn(diagnostics, "logCodeModeFailure");
   enableSkills();
   hoisted.createOpenClawCodingToolsMock.mockImplementation((options) =>
     createInstalledSkillTools(options?.installedSkills ?? []),
@@ -124,13 +126,85 @@ it("denies Code Mode skill listing outside the execution allowlist", async () =>
       });
     },
     disableTools: false,
+    toolExecutionAllow: [allowed],
+    config: { tools: { codeMode: true } },
+  });
+  expect(result).toMatchObject({
+    details: {
+      status: "completed",
+      value: {
+        gated: true,
+        message: formatToolExecutionGatedMessage("skills_search", [allowed]),
+      },
+    },
+  });
+  expect(failure).not.toHaveBeenCalled();
+});
+it("returns gated guidance for Code Mode skill search and read outside the execution allowlist", async () => {
+  enableSkills();
+  hoisted.createOpenClawCodingToolsMock.mockImplementation((options) =>
+    createInstalledSkillTools(options?.installedSkills ?? []),
+  );
+  let result: unknown;
+  await run({
+    sessionKey: "agent:main:skill-read-gated",
+    sessionPrompt: async () => {
+      result = await sessionTool("exec").execute("gated-skills", {
+        title: "Check gated skill search and read",
+        code: 'return { read: await skills.read("demo"), search: await skills.search("demo", 1) };',
+      });
+    },
+    disableTools: false,
     toolExecutionAllow: ["read"],
     config: { tools: { codeMode: true } },
   });
   expect(result).toMatchObject({
     details: {
-      status: "failed",
-      error: expect.stringContaining(formatToolExecutionGatedMessage("skills_search", ["read"])),
+      status: "completed",
+      value: {
+        read: {
+          gated: true,
+          message: formatToolExecutionGatedMessage("skills_read", ["read"]),
+        },
+        search: {
+          gated: true,
+          message: formatToolExecutionGatedMessage("skills_search", ["read"]),
+        },
+      },
+    },
+  });
+});
+it("returns gated guidance for Code Mode skill search and read when review omits skill bindings", async () => {
+  enableSkills();
+  hoisted.createOpenClawCodingToolsMock.mockImplementation((options) =>
+    createInstalledSkillTools(options?.installedSkills ?? []),
+  );
+  let result: unknown;
+  await run({
+    sessionKey: "agent:main:skill-read-unbound-gated",
+    sessionPrompt: async () => {
+      result = await sessionTool("exec").execute("unbound-gated-skills", {
+        title: "Check unbound gated skill search and read",
+        code: 'return { read: await skills.read("demo"), search: await skills.search("demo", 1) };',
+      });
+    },
+    disableTools: false,
+    toolExecutionAllow: ["skill_workshop"],
+    config: { tools: { codeMode: true } },
+  });
+  expect(result).toMatchObject({
+    details: {
+      status: "completed",
+      value: {
+        read: {
+          gated: true,
+          message: formatToolExecutionGatedMessage("skills_read", ["skill_workshop"]),
+        },
+        search: {
+          gated: true,
+          message: formatToolExecutionGatedMessage("skills_search", ["skill_workshop"]),
+        },
+      },
     },
   });
 });

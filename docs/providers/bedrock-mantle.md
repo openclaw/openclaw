@@ -7,7 +7,7 @@ read_when:
 title: "Amazon Bedrock Mantle"
 ---
 
-The bundled **Amazon Bedrock Mantle** provider connects to AWS's Mantle endpoint.
+The official **Amazon Bedrock Mantle** plugin connects to AWS's Mantle endpoint.
 Mantle hosts open-source and third-party models (GPT-OSS, Qwen, Kimi, GLM, and
 similar), numbered OpenAI GPT models, and Anthropic Claude models.
 
@@ -17,6 +17,17 @@ similar), numbered OpenAI GPT models, and Anthropic Claude models.
 | API            | `openai-completions` for OSS models, `openai-responses` for numbered GPT models, `anthropic-messages` for Claude |
 | Auth           | Explicit `AWS_BEARER_TOKEN_BEDROCK` or IAM credential-chain bearer-token generation                              |
 | Default region | `us-east-1` (override with `AWS_REGION` or `AWS_DEFAULT_REGION`)                                                 |
+
+## Install plugin
+
+If the plugin isn't installed yet, install it on the Gateway host:
+
+```bash
+openclaw plugins install @openclaw/amazon-bedrock-mantle-provider
+```
+
+Installation applies to a running Gateway automatically; otherwise it takes effect
+on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
 
 ## Getting started
 
@@ -105,10 +116,10 @@ If you prefer explicit config instead of auto-discovery:
         baseUrl: "https://bedrock-mantle.us-east-1.api.aws/v1",
         api: "openai-completions",
         auth: "api-key",
-        apiKey: "env:AWS_BEARER_TOKEN_BEDROCK",
+        apiKey: "${AWS_BEARER_TOKEN_BEDROCK}",
         models: [
           {
-            id: "gpt-oss-120b",
+            id: "openai.gpt-oss-120b",
             name: "GPT-OSS 120B",
             reasoning: true,
             input: ["text"],

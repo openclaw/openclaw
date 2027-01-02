@@ -59,6 +59,10 @@ describe("google gemini cli backend auth bridge", () => {
     env.restore();
   });
 
+  it("replaces a saved session only when it is gone", () => {
+    expect(buildGoogleGeminiCliBackend().config.freshSessionRecovery).toBe("invalidated-only");
+  });
+
   it("rejects a selected OAuth profile for isolated completion", async () => {
     await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
       await expect(
@@ -294,6 +298,7 @@ describe("google gemini cli backend auth bridge", () => {
         const preparedHome = prepared?.env?.GEMINI_CLI_HOME ?? "";
         try {
           expect(prepared?.toolAvailabilityEnforced).toBe(true);
+          expect(prepared?.singleUseSession).toBe(true);
           await stageGeminiPreparedExecution(prepared);
           const systemSettingsPath = prepared?.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
           expect(systemSettingsPath).toBeTruthy();
