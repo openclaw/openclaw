@@ -559,6 +559,8 @@ describe("SMS outbound hosted media", () => {
   it.each([
     { contentType: "application/pdf", byteLength: 500_000, outcome: "accepts" },
     { contentType: "application/pdf", byteLength: 500_001, outcome: "rejects" },
+    { contentType: "audio/x-wav", byteLength: 500_000, outcome: "accepts" },
+    { contentType: "Audio/Wave; rate=24000", byteLength: 500_001, outcome: "rejects" },
     { contentType: "image/png; charset=binary", byteLength: 500_001, outcome: "accepts" },
     { contentType: "image/heic", byteLength: 500_001, outcome: "rejects" },
     { contentType: "application/msword", byteLength: 1, outcome: "unsupported" },
