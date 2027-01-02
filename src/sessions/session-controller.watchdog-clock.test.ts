@@ -152,6 +152,26 @@ describe("classified suspension gaps", () => {
     expect(stop).not.toHaveBeenCalled();
   });
 
+  it("does not spend the quiet window twice after restoring the date", async () => {
+    const { watchdog, attempt, stop } = setup();
+    attempt.beginTool({ toolName: "probe", toolCallId: "tool" });
+    await vi.advanceTimersByTimeAsync(quietMs - 20_000);
+    stepWall(-30_000);
+    expect(watchdog.snapshot().tools[0]!.deadlineAtMs - Date.now()).toBe(20_000);
+    stepWall(30_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(watchdog.snapshot().tools[0]!.deadlineAtMs - Date.now()).toBe(19_000);
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it("charges 59 seconds of elapsed time across a simultaneous date step", () => {
+    const { watchdog, attempt } = setup();
+    attempt.beginTool({ toolName: "probe", toolCallId: "tool" });
+    stepWall(hourMs);
+    suspendBoth(59_000);
+    expect(watchdog.snapshot().tools[0]!.deadlineAtMs - Date.now()).toBe(quietMs - 59_000);
+  });
+
   it("charges a short pause even though the owners could not run", () => {
     const { watchdog, attempt } = setup();
     attempt.beginTool({ toolName: "probe", toolCallId: "tool" });
