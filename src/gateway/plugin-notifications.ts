@@ -78,8 +78,12 @@ type Row = {
   alertedAt: number;
   expiresAt: number | null;
 };
-type Rows = Omit<StoredRows, "notifications"> & { notifications: Row[] };
+type Rows = Omit<StoredRows, "notifications"> & {
+  notifications: Row[];
+  storedKeys: readonly { pluginId: string; key: string }[];
+};
 type Viewer = { client: GatewayClient; profileId: string };
+type SessionReference = { sessionKey: string; agentId?: string };
 export type PluginNotificationAlert = {
   item: PluginNotificationItem;
   requiredScopes: readonly OperatorScope[];
@@ -95,7 +99,7 @@ export type PluginNotificationsOptions = {
   canSeeSession: (client: GatewayClient, sessionKey: string, agentId?: string) => boolean;
   isInvolved: (profileId: string, sessionKey: string, agentId?: string) => boolean;
   canonicalProfileId: (profileId: string) => string;
-  isSameSession: (left: string, right: string) => boolean;
+  isSameSession: (audience: SessionReference, changed: SessionReference) => boolean;
   onAlert?: (alert: PluginNotificationAlert) => void;
   now?: () => number;
 };
@@ -159,14 +163,14 @@ async function runNotificationWrite<T>(
 
 export async function clearRemovedPluginNotifications(
   pluginIds: readonly string[],
-  assertCurrent: () => void,
+  state: { env: NodeJS.ProcessEnv; databasePath: string; assertCurrent: () => void },
 ): Promise<void> {
-  const context = captureOpenClawStateWorkerContext();
+  const context = captureOpenClawStateWorkerContext({ env: state.env, path: state.databasePath });
   for (const pluginId of pluginIds) {
     await runNotificationWrite<void>(
       context,
       (scope) => scope.execute({ type: "pluginNotifications.clear", input: { pluginId } }),
-      assertCurrent,
+      state.assertCurrent,
     );
   }
 }
@@ -197,8 +201,15 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
     );
     context.admission.assertCurrent();
     return reply
-      ? { ...reply.rows, notifications: reply.rows.notifications.flatMap(decodeRow) }
-      : { notifications: [], dismissals: [], mutes: [] };
+      ? {
+          ...reply.rows,
+          notifications: reply.rows.notifications.flatMap(decodeRow),
+          storedKeys: reply.rows.notifications.map((row) => ({
+            pluginId: row.plugin_id,
+            key: row.entry_key,
+          })),
+        }
+      : { notifications: [], dismissals: [], mutes: [], storedKeys: [] };
   }
 
   async function write<T>(
@@ -342,11 +353,11 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
     }
   }
 
-  function refreshSessionViews(sessionKey: string | undefined): void {
+  function refreshSessionViews(changed?: SessionReference): void {
     const affected = rows?.notifications.some(
       ({ audience }) =>
         "sessionKey" in audience &&
-        (sessionKey === undefined || options.isSameSession(audience.sessionKey, sessionKey)),
+        (changed === undefined || options.isSameSession(audience, changed)),
     );
     if (affected) {
       publishViews();
@@ -439,7 +450,7 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
   async function clear(pluginId: string, key?: string, assertCurrent?: () => void): Promise<void> {
     await enqueue(async () => {
       rows ??= await load();
-      const stored = rows.notifications.some(
+      const stored = rows.storedKeys.some(
         (row) => row.pluginId === pluginId && (key === undefined || row.key === key),
       );
       if (!stored) {

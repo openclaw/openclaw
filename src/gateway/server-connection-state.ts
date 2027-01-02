@@ -12,7 +12,7 @@ import { createWebPushNotificationDestination } from "./event-web-push.js";
 import { createIosCompletionDestination } from "./ios-completion-push.js";
 import { createMentionInbox } from "./mention-inbox.js";
 import { authorizeOperatorScopesForRequiredScope } from "./method-scopes.js";
-import { isProfileInvolvedInSession } from "./notification-authority.js";
+import { isProfileInvolvedInSession, isSameNotificationSession } from "./notification-authority.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
 import { pluginNotificationIntent } from "./notification-intent.js";
 import { createNotificationSummarizer } from "./notification-summary.js";
@@ -38,7 +38,6 @@ import { resolveSessionEventAgentScope } from "./session-request-agent.js";
 import { prepareSessionRowSharing } from "./session-row-prepared-read.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { canReceiveSessionEvent } from "./session-sharing.js";
-import { resolveSessionStoreIdentity } from "./session-store-key.js";
 import type { SessionViewerPresenceDeclarations } from "./session-viewer-presence.js";
 
 export function createGatewayConnectionState(params: {
@@ -304,14 +303,8 @@ export function createGatewayConnectionState(params: {
       const profile = resolveCurrentUserProfileDisplay(profileId);
       return profile.kind === "resolved" ? profile.profileId : profileId;
     },
-    isSameSession: (left, right) => {
-      const cfg = loadRuntimeConfig();
-      return (
-        left === right ||
-        resolveSessionStoreIdentity({ cfg, sessionKey: left }).canonicalKey ===
-          resolveSessionStoreIdentity({ cfg, sessionKey: right }).canonicalKey
-      );
-    },
+    isSameSession: (audience, changed) =>
+      isSameNotificationSession(loadRuntimeConfig(), audience, changed),
     onAlert: (alert) => notifications.deliver(pluginNotificationIntent(alert)),
   });
   const agentRunSeq = new Map<string, number>();

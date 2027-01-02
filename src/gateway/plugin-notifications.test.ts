@@ -1,9 +1,12 @@
 import { expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import type { PluginNotificationInput } from "../plugins/runtime/notification.types.js";
+import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { isSameNotificationSession } from "./notification-authority.js";
 import {
   clearRemovedPluginNotifications,
   createPluginNotifications,
@@ -22,6 +25,10 @@ const person = (profileId: string, scopes: string[]) =>
       updatedAt: 0,
     },
   }) as unknown as GatewayClient;
+
+const multiAgentConfig: OpenClawConfig = {
+  agents: { ownership: "explicit", entries: { ops: {}, research: {} } },
+};
 
 const josh = person("josh", ["operator.read", "operator.admin"]);
 const reader = person("reader", ["operator.read"]);
@@ -62,7 +69,8 @@ const withNotifications = (
         scopes.every((scope) => client.connect.scopes?.includes(scope) === true),
       canSeeSession: () => true,
       isInvolved: (profileId) => involved.has(profileId),
-      isSameSession: (left, right) => left === right,
+      isSameSession: (audience, changed) =>
+        isSameNotificationSession(multiAgentConfig, audience, changed),
       canonicalProfileId: (id) => (id === "josh-old" ? "josh" : id),
       onAlert,
     };
@@ -118,18 +126,35 @@ it("keeps a dismissal through quiet updates, restarts and merged profiles", () =
 
 it("tells connected people when a session change gives or removes access", () =>
   withNotifications(async ({ notifications, broadcast, involved }) => {
-    await notifications.publish("decide", decision());
+    await notifications.publish("decide", decision({ audience: { sessionKey: "agent:ops:main" } }));
     const { revision } = await notifications.list(josh);
     broadcast.mockClear();
     involved.delete("josh");
-    notifications.refreshSessionViews("agent:main:other");
+    notifications.refreshSessionViews({ sessionKey: "agent:ops:other" });
     expect(broadcast).not.toHaveBeenCalled();
-    notifications.refreshSessionViews("agent:main:main");
+    notifications.refreshSessionViews({ sessionKey: "agent:ops:main" });
     const [event, payload, connections] = broadcast.mock.calls[0]!;
     expect(event).toBe("pluginNotifications.changed");
     expect(payload.revision).toBeGreaterThan(revision);
     expect([...connections]).toEqual(["conn-josh"]);
     expect(await titles(notifications, josh)).toEqual([]);
+  }));
+
+it("matches a short session key through its agent and survives one it can't resolve", () =>
+  withNotifications(async ({ notifications, broadcast, involved }) => {
+    const audience = { sessionKey: "main", agentId: "ops" };
+    await notifications.publish("decide", decision({ audience }));
+    await notifications.list(josh);
+    broadcast.mockClear();
+    involved.delete("josh");
+    notifications.refreshSessionViews({ sessionKey: "agent:research:main", agentId: "research" });
+    expect(broadcast).not.toHaveBeenCalled();
+    notifications.refreshSessionViews({ sessionKey: "agent:ops:main", agentId: "ops" });
+    expect(broadcast).toHaveBeenCalledOnce();
+    await notifications.publish("decide", decision({ audience: { sessionKey: "main" } }));
+    expect(() =>
+      notifications.refreshSessionViews({ sessionKey: "agent:research:other" }),
+    ).not.toThrow();
   }));
 
 it("does not send a queued alert to people added to the item afterwards", () =>
@@ -185,6 +210,13 @@ it("skips an unreadable stored item without hiding the others", () =>
       },
     );
     expect(await titles(notifications, josh)).toEqual(["Pick a color"]);
+    await notifications.clear("decide", "broken");
+    const reply = await executeExistingOpenClawStateRead(
+      { path: context.admission.databasePath, env: context.environment },
+      { type: "pluginNotifications.snapshot", input: 1 },
+      { context, current: true },
+    );
+    expect(reply?.rows.notifications.map((row) => row.entry_key)).toEqual(["decision:D-1"]);
   }));
 
 it("hides muted and unavailable plugins without deleting their items", () =>
@@ -205,7 +237,19 @@ it("hides muted and unavailable plugins without deleting their items", () =>
 it("does not bring back a removed plugin's items when it is installed again", () =>
   withNotifications(async ({ notifications }) => {
     await notifications.publish("decide", decision());
-    await clearRemovedPluginNotifications(["decide"], () => undefined);
+    const { admission, environment: env } = captureOpenClawStateWorkerContext();
+    const assertCurrent = () => undefined;
+    await clearRemovedPluginNotifications(["decide"], {
+      env,
+      databasePath: `${admission.databasePath}.other`,
+      assertCurrent,
+    });
+    expect(await titles(notifications, josh)).toEqual(["Pick a color"]);
+    await clearRemovedPluginNotifications(["decide"], {
+      env,
+      databasePath: admission.databasePath,
+      assertCurrent,
+    });
     expect(await titles(notifications, josh)).toEqual([]);
   }));
 

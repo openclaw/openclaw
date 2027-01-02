@@ -489,7 +489,9 @@ export function emitSessionsChanged(
   }
   if (!catalogOnly && options.rowScope !== "runtime") {
     void context.mentionInbox?.invalidateAsync(payload.sessionKey);
-    context.pluginNotifications?.refreshSessionViews(payload.sessionKey);
+    context.pluginNotifications?.refreshSessionViews(
+      payload.sessionKey ? { sessionKey: payload.sessionKey, agentId: payload.agentId } : undefined,
+    );
   }
   const connIds = context.getSessionEventSubscriberConnIds();
   if (!hasSessionChangeReceivers(connIds) && !context.getSessionMessageSubscriberConnIds) {

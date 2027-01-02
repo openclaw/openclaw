@@ -181,6 +181,20 @@ export function isNotificationSessionInScope(params: {
   });
 }
 
+export function isSameNotificationSession(
+  cfg: OpenClawConfig,
+  audience: { sessionKey: string; agentId?: string },
+  changed: { sessionKey: string; agentId?: string },
+): boolean {
+  try {
+    const left = resolveSessionStoreIdentity({ cfg, ...audience });
+    const right = resolveSessionStoreIdentity({ cfg, ...changed });
+    return left.agentId === right.agentId && left.canonicalKey === right.canonicalKey;
+  } catch {
+    return true;
+  }
+}
+
 export function isProfileInvolvedInSession(
   entry: SessionEntry,
   cfg: OpenClawConfig,

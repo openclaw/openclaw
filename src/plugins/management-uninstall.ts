@@ -526,7 +526,11 @@ export async function uninstallPluginWithPolicy(
         try {
           const { clearRemovedPluginNotifications } =
             await import("../gateway/plugin-notifications.js");
-          await clearRemovedPluginNotifications(pluginIds, beforePersistentApply);
+          await clearRemovedPluginNotifications(pluginIds, {
+            env,
+            databasePath: lease.databasePath,
+            assertCurrent: beforePersistentApply,
+          });
         } catch {
           beforePersistentApply();
           const warning = "The plugin's notifications could not be removed. They stay hidden.";
