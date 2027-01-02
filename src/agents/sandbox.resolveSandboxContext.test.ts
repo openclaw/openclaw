@@ -302,7 +302,7 @@ describe("resolveSandboxContext", () => {
       const backend = createBackend({ id, runtimeId: "mirror", runtimeLabel: "Mirror" });
       backend.skillRuntimeTransport = {
         prepare: async () => {},
-        runCommand: backend.runShellCommand,
+        runCommand: (command) => backend.runShellCommand(command),
       };
       let scope = "";
       using _ = backendFixture(id, async (params) => {

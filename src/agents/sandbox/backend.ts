@@ -215,7 +215,6 @@ export async function createSandboxBackend(
     backendId: backend.id,
     runtimeLabel: backend.runtimeLabel,
     sessionKey: params.scopeKey,
-    workspaceDir: params.workspaceDir,
     createdAtMs: Date.now(),
     lastUsedAtMs: Date.now(),
     image: backend.configLabel ?? params.cfg.docker.image,
@@ -228,10 +227,13 @@ export async function createSandboxBackend(
         ? await createSshSandboxBackend(preparedParams, guard)
         : await factory(preparedParams);
     phases.mark("attempt.setup.sandbox.backend.registry_publish");
-    await updateRegistry(toEntry(backend), {
-      ...guard,
-      beforeLegacyApply: assertRuntimeCurrent,
-    });
+    await updateRegistry(
+      { ...toEntry(backend), workspaceDir: params.workspaceDir },
+      {
+        ...guard,
+        beforeLegacyApply: assertRuntimeCurrent,
+      },
+    );
     return backend;
   }
   for (let attempt = 0; ; attempt++) {

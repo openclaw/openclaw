@@ -829,7 +829,8 @@ describe("registered guests upgrading a released workspace", () => {
         await retireUnusedSandboxSkillGenerations({
           workspaceDir,
           targetWorkspaceDir: f.target,
-          materializedScopeKey: materialized ? scopeKey : undefined,
+          scopeKey,
+          materialized,
           qualified,
           setupUse,
           assertCurrent: () => {},
