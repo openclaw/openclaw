@@ -151,6 +151,42 @@ export async function readGitHubPublicationBaseSha(
   return parseGitHubPublicationBaseRef(result.stdout.toString("utf8"), branch);
 }
 
+export async function probeGitHubPublicationCommit(
+  run: ReturnType<typeof createGitHubPublicationCommandRunner>["run"],
+  sha: string,
+  refs: string[],
+  options: Pick<GitCommandOptions, "cwd" | "env" | "timeoutMs"> & { treeOf?: string },
+) {
+  const { treeOf, ...command } = options;
+  const input = [sha, ...refs].map((ref) => `${ref}^{commit}\n`);
+  if (treeOf) {
+    input.push(`${treeOf}^{tree}\n`);
+  }
+  const result = await run(
+    [
+      "git",
+      "-c",
+      "core.commitGraph=false",
+      "cat-file",
+      "--batch-check=%(objectname) %(objecttype)",
+    ],
+    { ...command, input: input.join("") },
+  );
+  const rows = result.stdout.toString("utf8").trimEnd().split("\n");
+  const [commit, ...tips] = rows
+    .slice(0, refs.length + 1)
+    .map((line) => /^([a-f0-9]{40}(?:[a-f0-9]{24})?) commit$/u.exec(line)?.[1] ?? "");
+  const tree =
+    treeOf && result.code === 0 && !result.error && rows.length === input.length
+      ? /^([a-f0-9]{40}(?:[a-f0-9]{24})?) tree$/u.exec(rows[refs.length + 1]!)?.[1]
+      : undefined;
+  return {
+    present: result.code === 0 && Boolean(commit),
+    tips: [...new Set(tips.filter(Boolean))],
+    tree,
+  };
+}
+
 export async function requireGitHubPublicationCommit(
   run: ReturnType<typeof createGitHubPublicationCommandRunner>["run"],
   repository: string,
@@ -232,33 +268,17 @@ export async function requireGitHubPublicationCommit(
     }
   };
   if (!options.commitPresent) {
-    const present = await run(
+    const { present, tips } = await probeGitHubPublicationCommit(
+      run,
+      sha,
       [
-        "git",
-        "-c",
-        "core.commitGraph=false",
-        "cat-file",
-        "--batch-check=%(objectname) %(objecttype)",
+        "refs/remotes/origin/HEAD",
+        ...(options.baseBranch ? [`refs/remotes/origin/${options.baseBranch}`] : []),
       ],
-      {
-        cwd,
-        env,
-        input: [
-          sha,
-          "refs/remotes/origin/HEAD",
-          ...(options.baseBranch ? [`refs/remotes/origin/${options.baseBranch}`] : []),
-        ]
-          .map((ref) => `${ref}^{commit}\n`)
-          .join(""),
-      },
+      { cwd, env },
     );
-    const [commit, ...tips] = present.stdout
-      .toString("utf8")
-      .trim()
-      .split("\n")
-      .map((line) => (line.endsWith(" commit") ? line.slice(0, -7) : ""));
-    if (present.code !== 0 || !commit) {
-      await fetch(undefined, tips.filter(Boolean));
+    if (!present) {
+      await fetch(undefined, tips);
     }
   }
   if (!options.contents) {
