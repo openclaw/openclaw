@@ -1,10 +1,7 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
-import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
-import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
-import { selectSessionTranscriptLeafControlledPath } from "../../config/sessions/transcript-tree.js";
+import { readCommandResetMessages } from "../../gateway/agent-hook-history-reader.js";
 import { logVerbose } from "../../globals.js";
 import { createInternalHookEvent, triggerInternalHook } from "../../hooks/internal-hooks.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
@@ -12,13 +9,6 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 import type { HandleCommandsParams } from "./commands-types.js";
 
 export type ResetCommandAction = "new" | "reset";
-
-function parseTranscriptMessages(entries: unknown[]): unknown[] {
-  const selectedEntries = selectSessionTranscriptLeafControlledPath(entries) ?? entries;
-  return selectedEntries.flatMap((entry) =>
-    isRecord(entry) && entry.type === "message" && entry.message ? [entry.message] : [],
-  );
-}
 
 export async function readBeforeResetMessages(params: {
   agentId?: string;
@@ -32,16 +22,12 @@ export async function readBeforeResetMessages(params: {
     return [];
   }
   try {
-    return parseTranscriptMessages(
-      await withSessionTranscriptHydrationCaller("reset-hook", () =>
-        loadTranscriptEvents({
-          ...(params.agentId ? { agentId: params.agentId } : {}),
-          sessionId,
-          sessionKey,
-          storePath,
-        }),
-      ),
-    );
+    return await readCommandResetMessages({
+      ...(params.agentId ? { agentId: params.agentId } : {}),
+      sessionId,
+      sessionKey,
+      storePath,
+    });
   } catch (err: unknown) {
     logVerbose(
       `before_reset: failed to read transcript identity ${params.sessionKey}/${params.sessionId}; firing hook with empty messages (${String(err)})`,

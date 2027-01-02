@@ -103,6 +103,8 @@ export async function prepareCodexAttemptContext(
       : {}),
   };
   const hookContext = {
+    historyAuthority: params.hostCapabilities.assertActive,
+    historySignal: connection.runAbortController.signal,
     runId: params.runId,
     ...(params.jobId ? { jobId: params.jobId } : {}),
     config: params.config,

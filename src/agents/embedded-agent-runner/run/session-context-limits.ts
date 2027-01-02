@@ -1,11 +1,11 @@
 import type { SessionModelContextLimits } from "../../../config/sessions/session-history-read.types.js";
-import type { EmbeddedRunAttemptParams } from "./types.js";
 
 const HISTORY_GUARD_BYTES = 16 * 1024 * 1024;
 
-export function resolveEmbeddedSessionContextLimits(
-  params: Pick<EmbeddedRunAttemptParams, "contextTokenBudget" | "operation">,
-): SessionModelContextLimits {
+export function resolveEmbeddedSessionContextLimits(params: {
+  contextTokenBudget?: number;
+  operation?: "attempt" | "settled-tool-finalization";
+}): SessionModelContextLimits {
   if (params.operation === "settled-tool-finalization") {
     return {
       maxBytes: Math.min(

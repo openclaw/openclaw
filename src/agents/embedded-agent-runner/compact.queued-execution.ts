@@ -21,6 +21,7 @@ import {
   type ContextEngineRuntimeSettings,
   type ContextEngineSessionTarget,
 } from "../../context-engine/types.js";
+import { agentHookHistoryContextField } from "../../gateway/agent-hook-history-reader.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
@@ -254,6 +255,7 @@ export async function executeQueuedContextEngineCompaction(input: {
         sessionKey: hookSessionKey,
         workspaceDir: resolvedWorkspaceDir,
         messageProvider: resolvedMessageProvider,
+        ...agentHookHistoryContextField(runtimeTarget, params.abortSignal),
       };
       const runHook = async (name: string, run: () => Promise<void>) => {
         try {

@@ -29,6 +29,7 @@ import type {
 import type { UnindexedHistoryControl } from "./session-accessor.sqlite-history-navigation.types.js";
 import type { VisibleHistoryProjection } from "./session-accessor.sqlite-history-projection.types.js";
 import type { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-scope.js";
+import type { BoundedMessageRangeOptions } from "./session-accessor.sqlite-visible-cursor.js";
 import { projectSessionActorContextMetadata } from "./session-actor-context-metadata.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
@@ -124,11 +125,9 @@ export type SessionTranscriptBoundedMessageTailPage = SessionTranscriptMessageEv
   };
 };
 
-export type SessionTranscriptBoundedMessageTailOptions = {
-  maxBytes: number;
-  maxMessages: number;
-  offset: number;
+export type SessionTranscriptBoundedMessageTailOptions = BoundedMessageRangeOptions & {
   readOnly?: boolean;
+  maxNewestBytes?: number;
   oversizedMessageCheck?: { roles: readonly string[]; includeEarlier?: boolean };
 };
 

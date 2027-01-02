@@ -21,6 +21,7 @@ export type ModelContextRequest = {
 export type ModelContextPrefix = {
   count: number;
   bytes: number;
+  discardedReplyBytes?: number;
   hasUser: boolean;
   pairing: ModelContextPairingFacts;
 };
@@ -179,11 +180,18 @@ export function selectBoundedModelRequests(
       (sizes.get(turnRequest.entry) ?? readSizes([turnRequest]).get(turnRequest.entry)!) +
       (boundary ? sizes.get(boundary.entry)! : 0);
     try {
-      const tail = selectBoundedModelRequests(candidates.slice(turnStart + 1), readSizes, {
-        ...limits,
-        maxBytes: limits.maxBytes - reserved,
-        maxEvents: limits.maxEvents - (boundary ? 2 : 1),
-      });
+      const tail = selectBoundedModelRequests(
+        candidates.slice(turnStart + 1),
+        readSizes,
+        {
+          ...limits,
+          maxBytes: limits.maxBytes - reserved,
+          maxEvents: limits.maxEvents - (boundary ? 2 : 1),
+        },
+        prefix?.discardedReplyBytes
+          ? { ...prefix, bytes: prefix.discardedReplyBytes, hasUser: false }
+          : undefined,
+      );
       if (keepsToolOwnership(tail)) {
         return boundary ? [boundary, turnRequest, ...tail] : [turnRequest, ...tail];
       }

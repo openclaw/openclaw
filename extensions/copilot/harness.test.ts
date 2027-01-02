@@ -914,7 +914,7 @@ describe("Copilot harness", () => {
       after = vi.fn();
     initializeGlobalHookRunner(
       createMockPluginRegistry([
-        { hookName: "before_compaction", handler: before },
+        { hookName: "before_compaction", conversationAccessAllowed: true, handler: before },
         { hookName: "after_compaction", handler: after },
       ]),
     );
@@ -931,6 +931,12 @@ describe("Copilot harness", () => {
     await f.run();
     const result = await f.compact({
       currentTokenCount: 900,
+      sessionTarget: {
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        sessionId: "oc",
+        storePath: "/sessions.json",
+      },
       workspaceDir: "/this\u0000is/illegal",
       customInstructions: "Keep decisions.",
     });
@@ -949,6 +955,7 @@ describe("Copilot harness", () => {
       expect.objectContaining({
         sessionId: "oc",
         sessionKey: "agent:main:main",
+        history: expect.objectContaining({ available: true, readPage: expect.any(Function) }),
       }),
     );
     expect(after).toHaveBeenCalledWith(

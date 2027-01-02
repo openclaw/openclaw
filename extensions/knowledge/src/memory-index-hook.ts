@@ -232,11 +232,12 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
     "before_prompt_build",
     async (event, ctx) => {
       try {
-        const text = await readMemoryIndex(
-          stores,
-          ctx,
-          memoryIndexCutoff(event.messages, Date.now()),
-        );
+        const now = Date.now();
+        const cutoff =
+          event.contextStartTimestamp === undefined
+            ? memoryIndexCutoff(event.messages, now)
+            : Math.min(event.contextStartTimestamp, now);
+        const text = await readMemoryIndex(stores, ctx, cutoff);
         return text ? { appendSystemContext: text } : undefined;
       } catch (error) {
         if (ctx.hookInvocation?.cacheOnly && !(error instanceof IndexNotPinnedError)) {

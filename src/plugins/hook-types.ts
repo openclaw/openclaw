@@ -247,6 +247,7 @@ export type PluginHookLlmInputEvent = {
   model: string;
   systemPrompt?: string;
   prompt: string;
+  /** @deprecated For stored history, use `ctx.history.readPage()` when `ctx.history?.available`. */
   historyMessages: unknown[];
   imagesCount: number;
   tools?: unknown[];
@@ -295,12 +296,14 @@ type PluginHookBeforeCompactionEvent = {
   messageCount: number;
   compactingCount?: number;
   tokenCount?: number;
+  /** @deprecated For stored history, use `ctx.history.readPage()` when `ctx.history?.available`. */
   messages?: unknown[];
   sessionFile?: string;
 };
 
 type PluginHookBeforeResetEvent = {
   sessionFile?: string;
+  /** @deprecated For recent messages only, use `ctx.endedTranscript.readTail()` in `session_end`. */
   messages?: unknown[];
   reason?: string;
 };

@@ -15,6 +15,11 @@ import { finalizeGroupThreadToolReply } from "../auto-reply/group-thread-context
 import { formatHookErrorForLog } from "../hooks/fire-and-forget.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { concatOptionalTextSegments } from "../shared/text/join-segments.js";
+import {
+  boundAgentHookHistoryEvent,
+  observeHookHistoryRead,
+  projectAgentHookHistoryContext,
+} from "./agent-hook-history.js";
 import type { PluginHookToolRoute } from "./hook-agent-context.types.js";
 import { projectAgentEndEvent, withAgentRunId } from "./hook-agent-observations.js";
 import { mergeBeforeAgentFinalize } from "./hook-before-agent-finalize.js";
@@ -433,23 +438,35 @@ export function createHookRunner(
     if (hooks.length === 0) {
       return;
     }
-
     logger?.debug?.(`[hooks] running ${hookName} (${hooks.length} handlers)`);
 
     const selection = new HookDispatchSelection(hooks, () =>
       getHooksForName(registry, hookName, undefined, matcherToolName),
     );
+    let bounded: HookEvent<K> | undefined;
     const promises = hooks.map(async (hook) => {
       for (let registration = selection.current(hook); registration;) {
         const current = registration;
         registration = undefined;
         const projected = projectContext?.(current, ctx);
+        const history = projectAgentHookHistoryContext(
+          hookName,
+          current,
+          projected?.context ?? ctx,
+        );
         try {
-          const invoke = () =>
-            (current.handler as (event: unknown, ctx: unknown) => Promise<void> | void)(
-              projected?.event ?? event,
-              projectHookTurnTaint(hookName, projected?.context ?? ctx),
+          const invoke = () => {
+            const input = projected?.event ?? event;
+            const handlerEvent =
+              hookName === "agent_end" || hookName === "llm_input"
+                ? { ...(bounded ??= boundAgentHookHistoryEvent(hookName, input)) }
+                : input;
+            observeHookHistoryRead(hookName, current.pluginId, handlerEvent);
+            return (current.handler as (event: unknown, ctx: unknown) => Promise<void> | void)(
+              handlerEvent,
+              projectHookTurnTaint(hookName, history.context),
             );
+          };
           const handlerPromise =
             hookName === "gateway_stop"
               ? Promise.resolve(runPluginCleanup(current.handler, invoke))
@@ -464,6 +481,7 @@ export function createHookRunner(
         } catch (err) {
           handleHookError({ hookName, pluginId: current.pluginId, error: err });
         } finally {
+          history.dispose();
           projected?.dispose();
         }
       }
@@ -486,13 +504,17 @@ export function createHookRunner(
 
   const bindConversationMessagesHook =
     <K extends "before_compaction" | "before_reset">(hookName: K) =>
-    (event: HookEvent<K>, ctx: HookContext<K>) =>
-      runVoidHook(hookName, event, ctx, {}, undefined, (hook, context) => ({
+    (event: HookEvent<K>, ctx: HookContext<K>) => {
+      let bounded: HookEvent<K> | undefined;
+      return runVoidHook(hookName, event, ctx, {}, undefined, (hook, context) => ({
         context: { ...context },
         event:
-          hook.conversationAccessAllowed === true ? { ...event } : omitConversationMessages(event),
+          hook.conversationAccessAllowed === true
+            ? { ...(bounded ??= boundAgentHookHistoryEvent(hookName, event)) }
+            : omitConversationMessages(event),
         dispose() {},
       }));
+    };
 
   const bindModifyingHook =
     <K extends PluginHookName>(hookName: K, policy: ModifyingHookPolicy<K> = {}) =>
@@ -548,12 +570,14 @@ export function createHookRunner(
           assertActive();
           continue;
         }
-        dispatchEvent ??=
-          (hookName === "before_prompt_build" || hookName === "agent_turn_prepare") &&
-          "messages" in event &&
-          Array.isArray(event.messages)
-            ? clonePromptHookEvent(hookName, { ...event, messages: event.messages })
-            : event;
+        dispatchEvent ??= (() => {
+          const historyEvent = boundAgentHookHistoryEvent(hookName, event);
+          return (hookName === "before_prompt_build" || hookName === "agent_turn_prepare") &&
+            "messages" in historyEvent &&
+            Array.isArray(historyEvent.messages)
+            ? clonePromptHookEvent(hookName, { ...historyEvent, messages: historyEvent.messages })
+            : historyEvent;
+        })();
         let memoryStartedAt: number | undefined;
         try {
           const handlerEvent = policy.eventForHandler
@@ -562,10 +586,11 @@ export function createHookRunner(
               ? cloneHookIsolationValue(hookName, dispatchEvent)
               : dispatchEvent;
           const invocation = hookName === "before_prompt_build" ? new AbortController() : undefined;
+          const history = projectAgentHookHistoryContext(hookName, current, ctx);
           const handlerContext = (cacheOnly = false) =>
             invocation
               ? {
-                  ...ctx,
+                  ...history.context,
                   hookInvocation: Object.freeze({
                     ...(cacheOnly ? { cacheOnly } : {}),
                     signal: invocation.signal,
@@ -574,8 +599,9 @@ export function createHookRunner(
                     },
                   }),
                 }
-              : ctx;
+              : history.context;
           let outcome: HookResult<K> | typeof HOOK_REPLACED | undefined;
+          const restoreHistory = observeHookHistoryRead(hookName, current.pluginId, handlerEvent);
           try {
             const invoke = (cacheOnly = false) =>
               selection.invoke(current, () =>
@@ -598,6 +624,8 @@ export function createHookRunner(
                 })
               : await awaitHook(current, invoke(), modifyingHookTimeoutMsByHook[hookName]);
           } finally {
+            restoreHistory?.();
+            history.dispose();
             invocation?.abort(new Error("prompt hook invocation is no longer active"));
           }
           if (outcome === HOOK_REPLACED) {
@@ -1068,7 +1096,7 @@ export function createHookRunner(
       event: HookEvent<"before_agent_finalize">,
       ctx: HookContext<"before_agent_finalize">,
     ): Promise<BeforeAgentFinalizeResultWithRetryCandidates | undefined> =>
-      runModifyingHook("before_agent_finalize", withAgentRunId(event, ctx), ctx, {
+      runModifyingHook("before_agent_finalize", withAgentRunId({ ...event }, ctx), ctx, {
         mergeResults: mergeBeforeAgentFinalize,
       }),
     runAgentEnd: async (

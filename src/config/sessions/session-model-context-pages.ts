@@ -75,6 +75,7 @@ type NavigationSnapshot = {
   thinking?: ContextEntry;
   prefixCount: number;
   prefixBytes: number;
+  discardedReplyBytes: number;
   prefixHasUser: boolean;
   pairing: ReturnType<typeof createModelContextPairing>;
 };
@@ -138,8 +139,18 @@ function trimRequests(
     ({ entry }) => entry.type === "compaction" || entry.type === "reset",
   );
   const candidates = snapshot.requests.filter((request) => request !== boundary);
+  const turnStart = candidates.findLastIndex(
+    ({ entry }) => entry.type === "message" && entry.message.role === "user",
+  );
   const removed = candidates.splice(0, Math.max(0, candidates.length - snapshot.maxEvents));
-  for (const request of removed) {
+  if (turnStart !== 0) {
+    snapshot.discardedReplyBytes = 0;
+  }
+  for (const [index, request] of removed.entries()) {
+    if (index === turnStart) {
+      candidates.unshift(request);
+      continue;
+    }
     const { entry, omitCheckpoint } = request;
     const page = snapshot.pages.get(Math.floor(entry.seq / MODEL_CONTEXT_PAGE_SIZE))!;
     const bytes = rowBytes(source.get(entry.seq)!, omitCheckpoint);
@@ -150,6 +161,9 @@ function trimRequests(
     snapshot.prefixCount += 1;
     snapshot.prefixHasUser ||= entry.type === "message" && entry.message.role === "user";
     snapshot.prefixBytes += bytes;
+    if (turnStart >= 0 && index > turnStart) {
+      snapshot.discardedReplyBytes += bytes;
+    }
     if (!initialRows) {
       snapshot.rows.delete(entry.seq);
     }
@@ -258,6 +272,24 @@ export function readModelContextNavigationRevision(
     : undefined;
 }
 
+function preparedNavigation(snapshot: NavigationSnapshot) {
+  return {
+    rows: snapshot.rows,
+    entries: snapshot.entries,
+    anchorFound: true,
+    prepared: {
+      requests: snapshot.requests,
+      prefix: {
+        count: snapshot.prefixCount,
+        bytes: snapshot.prefixBytes,
+        discardedReplyBytes: snapshot.discardedReplyBytes,
+        hasUser: snapshot.prefixHasUser,
+        pairing: snapshot.pairing.read(),
+      },
+    },
+  };
+}
+
 export function readModelContextNavigationPages(params: {
   database: EngineConnection;
   navigationWriteRevision: ReturnType<typeof readModelContextNavigationRevision>;
@@ -286,6 +318,7 @@ export function readModelContextNavigationPages(params: {
     maxEvents,
     readRows,
   } = params;
+  const batchSize = Math.max(MODEL_CONTEXT_PAGE_SIZE, maxEvents ?? Infinity);
   const cache = navigationCache(database);
   const existing = cache.peek(sessionId);
   // Page receipts are live while SQL rows are pinned. Cache them together only
@@ -312,6 +345,7 @@ export function readModelContextNavigationPages(params: {
     snapshot.anchorId !== anchorId ||
     (navigationWriteRevision === "version-only" && (snapshot.through !== through || !unchanged)) ||
     through < snapshot.through ||
+    through - snapshot.through > batchSize ||
     (anchorId !== undefined && anchorId !== snapshot.leafId)
   ) {
     snapshot = undefined;
@@ -343,7 +377,10 @@ export function readModelContextNavigationPages(params: {
       const token = readPageToken(pageIndex);
       if (page.token !== token || (token === undefined && !unchanged)) {
         dirtyPages++;
-        if (snapshot.compacted && dirtyPages === snapshot.pages.size) {
+        if (
+          (snapshot.compacted && dirtyPages === snapshot.pages.size) ||
+          (snapshot.discardedReplyBytes > 0 && page.membership)
+        ) {
           snapshot = undefined;
           break;
         }
@@ -390,50 +427,40 @@ export function readModelContextNavigationPages(params: {
       snapshot.version = { ...version };
       snapshot.through = through;
       cache.set(sessionId, snapshot);
-      return {
-        rows: snapshot.rows,
-        entries: snapshot.entries,
-        anchorFound: true,
-        prepared: {
-          requests: snapshot.requests,
-          prefix: {
-            count: snapshot.prefixCount,
-            bytes: snapshot.prefixBytes,
-            hasUser: snapshot.prefixHasUser,
-            pairing: snapshot.pairing.read(),
-          },
-        },
-      };
+      return preparedNavigation(snapshot);
     }
   }
   const compacted = params.readCompacted?.();
   const rows = compacted?.rows ?? new Map<number, ModelContextNavigationRow>();
-  let entries: ContextEntry[];
-  let leafId: string | null;
-  let appendParentId: string | null;
-  let anchorFound: boolean;
-  if (compacted) {
-    entries = compacted.entries;
-    leafId = entries.at(-1)?.id ?? null;
-    appendParentId = compacted.appendParentId === undefined ? leafId : compacted.appendParentId;
-    anchorFound = true;
-  } else {
-    for (const row of readRows(-1, through)) {
+  const collect = (range: Iterable<ModelContextNavigationRow>) => {
+    for (const row of range) {
       rows.set(row.entry.seq, row);
     }
+  };
+  const readBranch = (after: number, end: number) => {
+    if (after < end) {
+      collect(readRows(after, end));
+    }
     const tree = scanSessionTranscriptTree(Array.from(rows.values(), (row) => row.entry));
-    const branch = selectSessionTranscriptTreePathNodes(tree, anchorId ?? tree.leafId).map(
-      ({ entry, parentId }) => {
-        entry.parentId = parentId;
-        return entry;
-      },
-    );
-    entries = normalizeSessionContextEntryBoundaries(branch, tree.nodes);
-    leafId = tree.leafId;
-    appendParentId = tree.appendParentId;
-    anchorFound = anchorId === undefined || tree.byId.has(anchorId);
-  }
-  if (cacheable && anchorFound) {
+    const branch: ContextEntry[] = [];
+    const path = selectSessionTranscriptTreePathNodes(tree, anchorId ?? tree.leafId);
+    for (const { entry, parentId } of path) {
+      branch.push(entry.parentId === parentId ? entry : { ...entry, parentId });
+    }
+    return {
+      rows,
+      entries: normalizeSessionContextEntryBoundaries(branch, tree.nodes),
+      leafId: tree.leafId,
+      appendParentId: tree.appendParentId,
+      anchorFound: anchorId === undefined || tree.byId.has(anchorId),
+      prepared: undefined,
+    };
+  };
+  const end = compacted || anchorId !== undefined ? through : Math.min(through, batchSize - 1);
+  const { entries, leafId, appendParentId, anchorFound } = compacted
+    ? { ...compacted, leafId: compacted.entries.at(-1)?.id ?? null, anchorFound: true }
+    : readBranch(-1, end);
+  if (maxEvents !== undefined && anchorFound && (cacheable || end < through)) {
     const pages = new Map<number, NavigationPage>();
     for (const seq of compacted?.observedSeqs ?? rows.keys()) {
       rememberPage(pages, seq);
@@ -450,7 +477,7 @@ export function readModelContextNavigationPages(params: {
       maxEvents,
       anchorId,
       leafId: anchorId ?? leafId,
-      appendParentId,
+      appendParentId: appendParentId === undefined ? leafId : appendParentId,
       compacted: compacted !== undefined,
       pages,
       rows: new Map(),
@@ -459,14 +486,41 @@ export function readModelContextNavigationPages(params: {
       entries: [],
       prefixCount: 0,
       prefixBytes: 0,
+      discardedReplyBytes: 0,
       prefixHasUser: false,
       model: entries.findLast(isModelContextSource),
       thinking: entries.findLast((entry) => entry.type === "thinking_level_change"),
       pairing: createModelContextPairing(messages(requests), messages(requests.slice(-maxEvents))),
     };
     trimRequests(snapshot, entries, rows);
-    if (receiptsMatchSnapshot()) {
+    if (end < through) {
+      const batch: ModelContextNavigationRow[] = [];
+      let linear = true;
+      for (const row of readRows(end, through)) {
+        rememberPage(pages, row.entry.seq);
+        batch.push(row);
+        if (batch.length === batchSize) {
+          linear = appendRows(snapshot, batch);
+          if (!linear) {
+            break;
+          }
+          batch.length = 0;
+        }
+      }
+      if (!linear || !appendRows(snapshot, batch)) {
+        const gapEnd = batch[0]!.entry.seq - 1;
+        if (gapEnd > end) {
+          collect(readRows(end, gapEnd));
+        }
+        collect(batch);
+        return readBranch(batch.at(-1)!.entry.seq, through);
+      }
+    }
+    if (cacheable && receiptsMatchSnapshot()) {
       cache.set(sessionId, snapshot);
+    }
+    if (end < through) {
+      return preparedNavigation(snapshot);
     }
   }
   return { rows, entries, anchorFound, prepared: undefined };

@@ -31,6 +31,7 @@ export type PluginNextTurnInjectionEnqueueResult = {
 
 export type PluginAgentTurnPrepareEvent = {
   prompt: string;
+  /** @deprecated For stored history, use `ctx.history.readPage()` when `ctx.history?.available`. */
   messages: unknown[];
   queuedInjections: PluginNextTurnInjectionRecord[];
 };

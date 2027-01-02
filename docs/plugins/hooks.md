@@ -152,6 +152,67 @@ the second argument carries hook-specific context. Fields such as
 `ctx.agentId`, `ctx.sessionKey`, and `ctx.runId` are optional on many hooks. A handler
 runs for every agent and session: check the context when you need only one.
 
+<a id="conversation-history" />
+
+### Conversation history
+
+OpenClaw sends chat history in `messages` for `agent_turn_prepare`,
+`before_prompt_build`, `before_agent_finalize`, `agent_end`, `before_compaction`,
+and `before_reset`. The `llm_input` hook uses `historyMessages`.
+
+Using these arrays as the entire chat is deprecated. The arrays remain available
+for the current event. OpenClaw warns once per plugin per process when a handler
+reads one of these fields. For stored history, use `ctx.history.readPage()` while
+the handler runs. Read only as far back as you need. An array’s length can
+stop growing, so don’t use it to track which messages you’ve saved. If you
+need to check a capture opt-out, never treat missing history as consent.
+
+Each hook keeps its usual history when it fits within 10,000 messages and 16 MiB.
+This can be the prompt’s context or just the current turn. On larger inputs,
+OpenClaw sends up to 100 recent messages and 5 MiB of history. It keeps a leading
+compaction summary and the newest available message even if they exceed that
+size. For `agent_end`, the whole current turn is extra, including steering and
+late attachments.
+
+When OpenClaw shortens the history for `before_prompt_build`, the event can
+include `contextStartTimestamp` in milliseconds since the Unix epoch. It marks
+the start of the original prompt context, including any leading compaction summary.
+
+On a Gateway reset, `before_reset` keeps transcript positions and can include
+a placeholder for an oversized message. On a command reset, OpenClaw keeps
+the newest message even if it exceeds the 8 MiB fallback page size.
+
+To read older messages, check `ctx.history?.available` while your handler runs.
+The reader needs conversation access and a stored chat. Incognito sessions,
+`before_reset`, and the native Codex Stop hook don’t offer it.
+
+After a reset, check `ctx.endedTranscript?.available` in `session_end`.
+Its `readTail()` method returns up to 10,000 recent messages and 8 MiB.
+If `truncated` is true, you can't page back to the missing messages.
+For full exports or early opt-outs, read the history while the chat is active.
+
+```ts
+api.on("before_compaction", async (_event, ctx) => {
+  if (!ctx.history?.available) return;
+  let before: number | undefined = 0;
+  while (before !== undefined) {
+    const page = await ctx.history.readPage({ before, maxMessages: 500, maxBytes: 4_000_000 });
+    before = page.nextBefore;
+  }
+});
+```
+
+Start with `before: 0` for the newest page. Pass `nextBefore` back unchanged
+until it’s undefined. Each page lists messages oldest first. The pages and
+`totalMessages` cover only the active branch since the last clear reset, even
+when the session ID stays the same. New messages won’t shift earlier pages.
+Restart the read if the chat resets or changes branches.
+
+Each page accepts up to 10,000 messages and 8 MiB. Private fields can push a
+message to the next page. The reader skips a message and sets
+`skippedOversized: true` if its visible content exceeds `maxBytes` or its stored
+event exceeds the 64 MiB read limit.
+
 Read your plugin's settings from `api.pluginConfig` inside `register`. Typed hooks do
 not receive `event.context.pluginConfig`. In hybrid reload mode, editing
 `plugins.entries.<id>.config` runs `register` again with the new settings.
@@ -221,6 +282,8 @@ not change messages that are already stored.
 These surfaces are deprecated but still supported. See the
 [removal timeline](/plugins/sdk-migration/removal-timeline) for dates and the full list.
 
+- **Whole chat arrays** in `event.messages` and `event.historyMessages`. Use
+  [paged conversation history](#conversation-history) for older messages.
 - **Plaintext channel envelopes** in `inbound_claim` and `message_received`
   handlers. Prefer typed fields instead of parsing flat envelope text:
   `inbound_claim` exposes `event.bodyForAgent`; `message_received` exposes

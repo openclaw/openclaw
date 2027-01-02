@@ -290,7 +290,13 @@ export async function readSessionHistoryPageInWorker(
     env,
   };
   const stateContext = captureOpenClawStateWorkerContext({ env });
-  const cfg = getRuntimeConfig();
+  const readsGatewaySources =
+    capturedRequest.kind === "rpc" ||
+    capturedRequest.kind === "rpc-message" ||
+    capturedRequest.kind === "http" ||
+    capturedRequest.kind === "delta" ||
+    capturedRequest.kind === "inline-visibility";
+  const cfg = readsGatewaySources ? getRuntimeConfig() : undefined;
   const receipt = resolveSessionTranscriptReadFence({
     agentId: normalizeAgentId(bound.agentId),
     sessionId: scope.sessionId,
@@ -381,11 +387,7 @@ export async function readSessionHistoryPageInWorker(
     }
     const acquired = await withSessionHistoryWorkerDatabase(databaseOptions, async (owner) => {
       const sourceReads =
-        capturedRequest.kind === "rpc" ||
-        capturedRequest.kind === "rpc-message" ||
-        capturedRequest.kind === "http" ||
-        capturedRequest.kind === "delta" ||
-        capturedRequest.kind === "inline-visibility"
+        readsGatewaySources && cfg
           ? await prepareGatewaySessionStoreReadSourcesAsync({
               cfg,
               currentSource,

@@ -16,12 +16,16 @@ import {
   hasOversizedVisibleMessages,
   iterateBoundedVisibleMessageMetadata,
   iterateVisibleMessageMetadata,
+  iterateVisibleMessageRange,
   readLatestUsageBoundaryPosition,
   readVisibleMessageRange,
   resolveVisibleMessagePositions,
   resolveTranscriptBoundaryWindow,
 } from "./session-accessor.sqlite-reset-window.js";
-import { MAX_VISIBLE_MESSAGE_MAX_MESSAGES } from "./session-accessor.sqlite-visible-cursor.js";
+import {
+  MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
+  resolveBoundedMessageRange,
+} from "./session-accessor.sqlite-visible-cursor.js";
 
 export function readRecentSessionTranscriptMessageEventsFromProjection(
   projection: CurrentTranscriptProjection,
@@ -123,25 +127,35 @@ export function readSessionTranscriptBoundedMessageTailPageFromProjection(
   projection: CurrentTranscriptProjection,
   options: SessionTranscriptBoundedMessageTailOptions,
 ): SessionTranscriptBoundedMessageTailPage {
-  const visible = resolveVisibleMessagePositions(projection);
+  const boundary = resolveTranscriptBoundaryWindow(projection);
+  const visible = resolveVisibleMessagePositions(
+    projection,
+    options.commandResetFallback ? null : boundary,
+  );
   const snapshot = {
-    boundarySeq: resolveTranscriptBoundaryWindow(projection)?.boundarySeq,
+    boundarySeq: boundary?.boundarySeq,
     generation: projection.generation,
     indexedSeq: projection.state.indexedSeq,
   };
   const totalMessages = visible.total;
-  const offset = resolveIntegerOption(options.offset, 0, { min: 0, max: totalMessages });
-  const maxMessages = resolveIntegerOption(options.maxMessages, 0, {
-    min: 0,
-    max: MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
-  });
-  const maxBytes = resolveIntegerOption(options.maxBytes, 0, { min: 0 });
-  const endExclusive = Math.max(0, totalMessages - offset);
-  const start = Math.max(0, endExclusive - maxMessages);
+  function* messageSizes() {
+    for (const row of iterateVisibleMessageMetadata(projection, 0, totalMessages, "asc", visible)) {
+      yield row.serialized_bytes;
+    }
+  }
+  const {
+    start,
+    end: endExclusive,
+    maxBytes,
+  } = resolveBoundedMessageRange(options, totalMessages, messageSizes, () =>
+    iterateVisibleMessageRange(projection, 0, totalMessages, undefined, visible),
+  );
   const scannedMessages = endExclusive - start;
   const metadata =
     scannedMessages > 0 && maxBytes > 0
-      ? Array.from(iterateBoundedVisibleMessageMetadata(projection, start, endExclusive, maxBytes))
+      ? Array.from(
+          iterateBoundedVisibleMessageMetadata(projection, start, endExclusive, maxBytes, visible),
+        )
       : [];
   const oversized = options.oversizedMessageCheck;
   const checked = oversized
@@ -180,7 +194,10 @@ export function readSessionTranscriptBoundedMessageTailPageFromProjection(
   let serializedBytes = 0;
   for (let index = metadata.length - 1; index >= 0; index -= 1) {
     const row = metadata[index]!;
-    if (serializedBytes + row.serialized_bytes > maxBytes) {
+    const keepNewest =
+      index === metadata.length - 1 &&
+      (options.commandResetFallback || row.serialized_bytes <= (options.maxNewestBytes ?? 0));
+    if (!keepNewest && serializedBytes + row.serialized_bytes > maxBytes) {
       newestContiguousEventCount ??= selected.length;
       continue;
     }

@@ -1,4 +1,5 @@
 import { acquireCronRootTranscriptLease } from "../config/sessions/transcript-lease.js";
+import { agentHookHistoryContextField } from "../gateway/agent-hook-history-reader.js";
 import { isAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../infra/agent-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -352,6 +353,7 @@ async function runPreparedCliAgentOwned(
   });
   const hookContext = {
     runId: params.runId,
+    ...agentHookHistoryContextField(params.sessionTarget, params.abortSignal),
     readOnly: resolveEffectiveSessionReadOnly({
       sessionPermissionPolicy: params.sessionEntry?.permissionMode
         ? { mode: params.sessionEntry.permissionMode }

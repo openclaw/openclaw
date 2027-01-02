@@ -1,3 +1,4 @@
+import { agentHookHistoryContextField } from "../../../gateway/agent-hook-history-reader.js";
 import {
   buildAgentHookContextChannelFields,
   buildAgentHookContextIdentityFields,
@@ -21,6 +22,7 @@ type EmbeddedAgentHookRun = Pick<
   | "sandbox"
   | "permissionMode"
   | "isTurnTainted"
+  | "sessionTarget"
 > &
   Partial<Pick<EmbeddedRunAttemptParams, "admittedRunContext">> &
   Parameters<typeof buildAgentHookContextChannelFields>[0] &
@@ -54,5 +56,6 @@ export function buildEmbeddedAgentHookContext(
     ...(run.isTurnTainted ? { turnTainted: run.isTurnTainted() } : {}),
     ...buildAgentHookContextChannelFields(run),
     ...buildAgentHookContextIdentityFields(run),
+    ...agentHookHistoryContextField(run.sessionTarget, run.abortSignal),
   };
 }

@@ -698,8 +698,10 @@ describe("before_prompt_build dispatch", () => {
         {
           pluginId: "knowledge",
           registrationId: KNOWLEDGE_INDEX_REGISTRATION_ID,
-          handler: async (_event, ctx) => {
-            if (!ctx.hookInvocation?.cacheOnly) {
+          handler: async (event, ctx) => {
+            if (ctx.hookInvocation?.cacheOnly) {
+              expect(event.contextStartTimestamp).toBe(1);
+            } else {
               await new Promise<void>((resolve) => {
                 setTimeout(resolve, 400);
               });
@@ -753,9 +755,9 @@ describe("before_prompt_build dispatch", () => {
         "[hooks] before_prompt_build handler from knowledge failed: timed out after 300ms (operation=claim-search elapsedMs=300)",
       );
       expect(skipped).not.toHaveBeenCalled();
-      await expect(runner.runBeforePromptBuild(phaseEvent, {}, budget)).resolves.toMatchObject({
-        appendSystemContext: "Pinned index",
-      });
+      const messages = Array.from({ length: 10_001 }, (_, i) => (i ? { timestamp: i } : {}));
+      const cached = await runner.runBeforePromptBuild({ ...phaseEvent, messages }, {}, budget);
+      expect(cached).toMatchObject({ appendSystemContext: "Pinned index" });
     } finally {
       lateContext.resolve();
       vi.useRealTimers();

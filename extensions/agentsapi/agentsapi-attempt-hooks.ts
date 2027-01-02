@@ -22,6 +22,7 @@ export function createAgentsApiAttemptHooks(
   };
   const hookContext = {
     runId: params.runId,
+    historyAuthority: params.hostCapabilities.assertActive,
     config: params.config,
     agentId,
     sessionKey: params.sessionKey,

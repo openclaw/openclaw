@@ -1,5 +1,6 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { projectChatErrorDetail } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { agentHookHistoryContextField } from "../gateway/agent-hook-history-reader.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
@@ -90,7 +91,16 @@ function runBestEffortCompactionHook(
     messageCount: ctx.params.session.messages?.length ?? 0,
     sessionFile: ctx.params.session.sessionFile,
   };
-  const context = { sessionKey: ctx.params.sessionKey };
+  const context = {
+    sessionKey: ctx.params.sessionKey,
+    ...agentHookHistoryContextField(
+      {
+        sessionKey: ctx.params.sessionKey,
+        sessionFile: ctx.params.session.sessionFile,
+      },
+      ctx.params.abortSignal,
+    ),
+  };
   const hook =
     phase === "before"
       ? hookRunner.runBeforeCompaction(

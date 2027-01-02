@@ -33,7 +33,7 @@ import type {
   SessionTranscriptBoundedMessageTailPage,
   SessionTranscriptMessageEvent,
 } from "./session-accessor.sqlite-projection-read.js";
-import { MAX_VISIBLE_MESSAGE_MAX_MESSAGES } from "./session-accessor.sqlite-visible-cursor.js";
+import { resolveBoundedMessageRange } from "./session-accessor.sqlite-visible-cursor.js";
 import type { SessionBranchSummary } from "./session-accessor.types.js";
 import type {
   SessionActorMemoryHistoryFactsQuery,
@@ -124,16 +124,22 @@ export function readSessionActorMemoryBoundedTail(
   navigation: Navigation,
   options: SessionTranscriptBoundedMessageTailOptions,
 ): SessionTranscriptBoundedMessageTailPage {
-  const { visibleMessages } = navigation;
+  const visibleMessages =
+    options.commandResetFallback && navigation.latestResetRawSeq !== null
+      ? navigation.active.filter((row) => row.messagePosition !== null)
+      : navigation.visibleMessages;
   const totalMessages = visibleMessages.length;
-  const offset = resolveIntegerOption(options.offset, 0, { min: 0, max: totalMessages });
-  const maxMessages = resolveIntegerOption(options.maxMessages, 0, {
-    min: 0,
-    max: MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
-  });
-  const maxBytes = resolveIntegerOption(options.maxBytes, 0, { min: 0 });
-  const end = Math.max(0, totalMessages - offset);
-  const start = Math.max(0, end - maxMessages);
+  function* messageSizes() {
+    for (const row of visibleMessages) {
+      yield row.serializedBytes;
+    }
+  }
+  const { start, end, maxBytes } = resolveBoundedMessageRange(
+    options,
+    totalMessages,
+    messageSizes,
+    () => visibleMessages,
+  );
   const oversized = options.oversizedMessageCheck;
   const checked = oversized
     ? {
@@ -155,7 +161,10 @@ export function readSessionActorMemoryBoundedTail(
   if (maxBytes > 0) {
     for (let index = end - 1; index >= start; index -= 1) {
       const row = visibleMessages[index]!;
-      if (serializedBytes + row.serializedBytes > maxBytes) {
+      const keepNewest =
+        index === end - 1 &&
+        (options.commandResetFallback || row.serializedBytes <= (options.maxNewestBytes ?? 0));
+      if (!keepNewest && serializedBytes + row.serializedBytes > maxBytes) {
         newestContiguousEventCount ??= selected.length;
         continue;
       }

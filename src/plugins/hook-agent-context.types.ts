@@ -26,6 +26,29 @@ export type PluginHookExecRequestOwner = Readonly<{
   ownerDeviceId?: string;
 }>;
 
+export type PluginHookAgentHistoryPageOptions = {
+  before?: number;
+  maxMessages: number;
+  maxBytes: number;
+};
+
+type PluginHookAgentHistoryPage = {
+  messages: readonly unknown[];
+  totalMessages: number;
+  nextBefore?: number;
+  skippedOversized?: true;
+};
+
+export type PluginHookAgentHistory =
+  | {
+      available: false;
+      reason: "conversation-access-required" | "incognito";
+    }
+  | {
+      available: true;
+      readPage(options: PluginHookAgentHistoryPageOptions): Promise<PluginHookAgentHistoryPage>;
+    };
+
 export type PluginHookAgentContext = PluginHookContextWindow & {
   runId?: string;
   jobId?: string;
@@ -66,4 +89,5 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
     signal?: AbortSignal;
   }>;
   reportProgress?: (detail?: string) => void;
+  history?: PluginHookAgentHistory;
 };

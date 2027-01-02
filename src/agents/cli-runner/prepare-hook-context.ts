@@ -1,3 +1,4 @@
+import { agentHookHistoryContextField } from "../../gateway/agent-hook-history-reader.js";
 import {
   buildAgentHookContextChannelFields,
   buildAgentHookContextIdentityFields,
@@ -51,6 +52,7 @@ export async function prepareCliTurnHookContext(
       ...buildAgentHookContextChannelFields(run),
       ...(requesterDeviceId ? { requesterDeviceId } : {}),
       ...(execRequestOwners ? { execRequestOwners } : {}),
+      ...agentHookHistoryContextField(run.sessionTarget, run.abortSignal),
     },
   };
 }

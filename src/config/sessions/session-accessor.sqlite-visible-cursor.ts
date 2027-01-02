@@ -1,3 +1,5 @@
+import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionTranscriptVisibleMessageDeltaLimits } from "./session-accessor.sqlite-contract.js";
 
 const VISIBLE_MESSAGE_CURSOR_VERSION = 1;
@@ -18,6 +20,72 @@ export type VisibleMessageCursor = {
   sessionId: string;
   version: typeof VISIBLE_MESSAGE_CURSOR_VERSION;
 };
+
+export type BoundedMessageRangeOptions = {
+  maxBytes: number;
+  maxMessages: number;
+  offset: number;
+  endExclusive?: number;
+  commandResetFallback?: { maxMessages: number; maxBytes: number };
+};
+
+function fittingMessageRangeBytes(
+  sizes: Iterable<number>,
+  readMessages: () => Iterable<{ event: unknown }>,
+  maxBytes: number,
+) {
+  let storedBytes = 0;
+  for (const size of sizes) {
+    storedBytes += size;
+    if (storedBytes > MAX_VISIBLE_MESSAGE_MAX_BYTES) {
+      return undefined;
+    }
+  }
+  if (storedBytes > maxBytes) {
+    let remaining = maxBytes;
+    for (const { event } of readMessages()) {
+      remaining -= Buffer.byteLength(JSON.stringify(asOptionalRecord(event)?.message) ?? "");
+      if (remaining < 0) {
+        return undefined;
+      }
+    }
+  }
+  return Math.max(storedBytes, maxBytes);
+}
+
+export function resolveBoundedMessageRange(
+  options: BoundedMessageRangeOptions,
+  totalMessages: number,
+  messageSizes: () => Iterable<number>,
+  readMessages: () => Iterable<{ event: unknown }>,
+) {
+  const upper = resolveIntegerOption(options.endExclusive, totalMessages, {
+    min: 0,
+    max: totalMessages,
+  });
+  const end = upper - resolveIntegerOption(options.offset, 0, { min: 0, max: upper });
+  const maxMessages = resolveIntegerOption(options.maxMessages, 0, {
+    min: 0,
+    max: MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
+  });
+  const maxBytes = resolveIntegerOption(options.maxBytes, 0, { min: 0 });
+  const fallback = options.commandResetFallback;
+  if (fallback) {
+    const fullBytes =
+      totalMessages <= maxMessages
+        ? fittingMessageRangeBytes(messageSizes(), readMessages, maxBytes)
+        : undefined;
+    if (fullBytes !== undefined) {
+      return { start: 0, end, maxBytes: fullBytes };
+    }
+    return {
+      start: Math.max(0, end - Math.min(maxMessages, fallback.maxMessages)),
+      end,
+      maxBytes: Math.min(maxBytes, fallback.maxBytes),
+    };
+  }
+  return { start: Math.max(0, end - maxMessages), end, maxBytes };
+}
 
 export function normalizeVisibleMessageLimit(
   value: number | undefined,

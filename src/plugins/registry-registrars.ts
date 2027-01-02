@@ -601,9 +601,7 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       (opts?.requiresToolAuthority === true || opts?.requiresToolAuthority === "after-prefilter")
         ? { requiresToolAuthority: opts.requiresToolAuthority }
         : {}),
-      ...(PLUGIN_HOOK_METADATA[hookName].conversationContent && conversationAccessAllowed
-        ? { conversationAccessAllowed: true }
-        : {}),
+      ...(conversationAccessAllowed ? { conversationAccessAllowed: true } : {}),
       source: record.source,
     });
   };

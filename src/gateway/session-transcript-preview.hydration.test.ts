@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { SessionManager } from "../agents/sessions/session-manager.js";
+import { readBeforeResetMessages } from "../auto-reply/reply/commands-reset-hooks.js";
 import {
   replaceSessionEntry,
   upsertSessionEntryCore,
@@ -142,7 +143,7 @@ it("keeps widened model previews bound to their prepared storage environment", a
   });
 });
 
-it("restores cold Talk history through its existing owner before bounded hydration", async () => {
+it("keeps reset hook reads archived and restores cold history for Talk", async () => {
   await withOpenClawTestState({ label: "preview-cold-history" }, async (state) => {
     const fixture = await createSessionColdStorageFixture(
       path.join(state.agentDir("main"), "openclaw-agent.sqlite"),
@@ -165,6 +166,10 @@ it("restores cold Talk history through its existing owner before bounded hydrati
     const coldTranscript = () => readSessionColdTranscript(database, fixture.scope.sessionId);
     expect(coldTranscript()).toBeDefined();
     await replaceSessionEntry(fixture.scope, { sessionId: fixture.scope.sessionId, updatedAt: 1 });
+    expect(coldTranscript()).toBeDefined();
+    expect(await readBeforeResetMessages(fixture.scope)).toMatchObject(
+      texts.map((content) => ({ role: "user", content })),
+    );
     expect(coldTranscript()).toBeDefined();
     expect(await readTalk(fixture.scope)).toEqual(expected);
     expect(coldTranscript()).toBeUndefined();

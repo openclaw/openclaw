@@ -24,8 +24,10 @@ export type PluginHookPromptContinuity = {
 
 export type PluginHookBeforePromptBuildEvent = {
   prompt: string;
+  contextStartTimestamp?: number;
   currentUserMessage?: string;
   currentUserMessageId?: string;
+  /** @deprecated For stored history, use `ctx.history.readPage()` when `ctx.history?.available`. */
   messages: unknown[];
   continuity?: PluginHookPromptContinuity;
 };

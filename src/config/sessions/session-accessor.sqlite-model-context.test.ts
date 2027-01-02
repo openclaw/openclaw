@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { IMAGE_OMISSION_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/image-omission.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { enableNodeSqliteKyselyStatementCache } from "../../infra/kysely-sync-cache-state.js";
@@ -33,6 +34,7 @@ import {
 import { touchTranscriptMutationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { expectForkTurn, forkTurnCases } from "./session-fork-turn.test-support.js";
+import * as transcriptTree from "./transcript-tree.js";
 
 async function seedScope(state: { statePath(name: string): string }, sessionId: string) {
   const scope = {
@@ -48,11 +50,26 @@ async function seedScope(state: { statePath(name: string): string }, sessionId: 
 it("streams long full-fidelity contexts and closes early readers", () =>
   withOpenClawTestState({ label: "context-payload-cursors" }, async (state) => {
     const scope = await seedScope(state, "cursors");
-    const messages = Array.from({ length: 820 }, (_, index) => ({
-      role: "user" as const,
-      content: `Question ${index}`,
-      timestamp: index,
-    }));
+    const calls = ["a", "b"];
+    const messages = [
+      ...Array.from({ length: 510 }, (_, index) => ({
+        role: "user" as const,
+        content: `Question ${index}`,
+        timestamp: index,
+      })),
+      makeAgentAssistantMessage({
+        content: calls.map((id) => ({ type: "toolCall" as const, id, name: "ls", arguments: {} })),
+        stopReason: "toolUse",
+        timestamp: 510,
+      }),
+      ...calls.map((id, i) => makeTextToolResult(id, "ls", "result", false, 511 + i)),
+      ...Array.from({ length: 307 }, (_, i) =>
+        makeAgentAssistantMessage({
+          content: [{ type: "text", text: `Step ${513 + i}` }],
+          timestamp: 513 + i,
+        }),
+      ),
+    ];
     await replaceTranscriptEvents(scope, [
       { type: "session", id: scope.sessionId, version: 3 },
       ...messages.map((message, index) => ({
@@ -62,6 +79,24 @@ it("streams long full-fidelity contexts and closes early readers", () =>
         message,
       })),
     ]);
+    {
+      using scans = vi.spyOn(transcriptTree, "scanSessionTranscriptTree");
+      const context = readSessionTranscriptModelContext(scope, undefined, {
+        maxBytes: 8192,
+        maxEvents: 2,
+      });
+      expect(context.events.slice(1)).toMatchObject([{ id: "entry-509" }, { id: "entry-819" }]);
+      const sizes = scans.mock.calls.map(([entries]) => Array.from(entries).length);
+      expect(Math.max(...sizes)).toBeLessThan(messages.length);
+    }
+    const byteLimited = (maxEvents: number) =>
+      readSessionTranscriptModelContext(scope, undefined, { maxBytes: 4096, maxEvents }).events;
+    expect(byteLimited(16)).toEqual(byteLimited(17));
+    const parallel = readSessionTranscriptModelContext(scope, undefined, {
+      maxBytes: 1024 * 1024,
+      maxEvents: 309,
+    });
+    expect(parallel.events.slice(1, 3)).toMatchObject([{ id: "entry-509" }, { id: "entry-513" }]);
     expect(readSessionTranscriptContextMessages(scope, (context) => [...context])).toEqual(
       messages,
     );
@@ -72,6 +107,9 @@ it("streams long full-fidelity contexts and closes early readers", () =>
       customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
       data: { afterEntryId: "entry-819", resultEntryIds: ["missing-result"] },
     });
+    expect(() =>
+      readSessionTranscriptModelContext(scope, undefined, { maxBytes: 8192, maxEvents: 2 }),
+    ).toThrow("Background result placement payload is unavailable");
     let retained: Iterator<unknown> | undefined;
     readSessionTranscriptContextMessages(scope, (context) => {
       retained = context[Symbol.iterator]();
