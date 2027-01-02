@@ -155,6 +155,15 @@ describe("speech with a saved ElevenLabs key", () => {
           };
           expect(await provider?.resolveSavedApiKey?.(ctx)).toBe("speech-key");
           const connection = cfg.models!.providers![id]!;
+          for (const modelBaseUrl of ["https://models.example.test/v1", baseUrl + "/proxy"]) {
+            connection.baseUrl = modelBaseUrl;
+            expect(
+              await provider?.resolveSavedApiKey?.({ ...ctx, providerConfig: { baseUrl } }),
+            ).toBeUndefined();
+          }
+          connection.baseUrl = baseUrl + "/";
+          expect(await provider?.resolveSavedApiKey?.(ctx)).toBe("speech-key");
+          connection.baseUrl = baseUrl;
           for (const binding of [id + ":token", "foreign:api", "missing:profile", undefined]) {
             connection.apiKey = binding;
             expect(await provider?.resolveSavedApiKey?.(ctx), binding).toBeUndefined();

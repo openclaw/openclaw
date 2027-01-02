@@ -76,6 +76,7 @@ export function buildVydraSpeechProvider(): SpeechProviderPlugin {
         provider: "vydra",
         cfg,
         agentDir,
+        baseUrl: DEFAULT_VYDRA_BASE_URL,
       });
     },
     isConfigured,

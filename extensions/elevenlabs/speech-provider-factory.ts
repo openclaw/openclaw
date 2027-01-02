@@ -561,7 +561,12 @@ export function buildElevenLabsSpeechProvider({
       ) {
         return undefined;
       }
-      return resolveBoundSpeechApiKey({ provider: "elevenlabs", cfg, agentDir });
+      return resolveBoundSpeechApiKey({
+        provider: "elevenlabs",
+        cfg,
+        agentDir,
+        baseUrl: DEFAULT_ELEVENLABS_BASE_URL,
+      });
     },
     isConfigured,
     isConfiguredAsync: async (ctx) =>

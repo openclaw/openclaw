@@ -132,6 +132,7 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
         provider: "xiaomi",
         cfg,
         agentDir,
+        baseUrl: DEFAULT_XIAOMI_TTS_BASE_URL,
       });
     },
     isConfigured,

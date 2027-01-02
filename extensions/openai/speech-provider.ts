@@ -418,6 +418,7 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
         provider: "openai",
         cfg,
         agentDir,
+        baseUrl: DEFAULT_OPENAI_BASE_URL,
       });
     },
     isConfigured,

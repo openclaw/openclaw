@@ -25,7 +25,12 @@ export function buildDeepInfraSpeechProvider(options?: {
   return createOpenAiCompatibleSpeechProvider({
     id: "deepinfra",
     resolveSavedApiKey: ({ cfg, agentDir }) =>
-      resolveBoundSpeechApiKey({ provider: "deepinfra", cfg, agentDir }),
+      resolveBoundSpeechApiKey({
+        provider: "deepinfra",
+        cfg,
+        agentDir,
+        baseUrl: DEEPINFRA_BASE_URL,
+      }),
     label: "DeepInfra",
     autoSelectOrder: 45,
     models: ids,

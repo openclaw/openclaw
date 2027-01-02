@@ -33,7 +33,9 @@ do not gain saved-key access.
 
 For this recovery, bind a saved API-key account in
 `models.providers.<provider>.apiKey`. Only that account is used, even when auth
-order prefers another account. An absent or unusable binding does not fall back
+order prefers another account. The Models and speech base URLs must match; a key
+bound to a separate proxy or API path is not reused for a public speech endpoint.
+An absent or unusable binding does not fall back
 to auth order. Personal accounts, OAuth and token profiles are not converted into
 API keys. Existing native authentication is unchanged. Custom endpoints need
 explicit credentials unless native speech auth already supports them. Gateway

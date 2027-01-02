@@ -7,11 +7,21 @@ export async function resolveBoundSpeechApiKey(params: {
   cfg?: OpenClawConfig;
   provider: string;
   agentDir?: string;
+  baseUrl: string;
 }): Promise<string | undefined> {
   const { resolveProviderConfigSecretInput, resolveProviderEntryApiKeyProfileReference } =
     await import("../agents/model-auth-provider-config.js");
   const { providerConfig, ref } = resolveProviderConfigSecretInput(params.cfg, params.provider);
   if (!providerConfig?.apiKey || providerConfig.auth === "none" || ref) {
+    return undefined;
+  }
+  const modelUrl = URL.parse(providerConfig.baseUrl);
+  const speechUrl = URL.parse(params.baseUrl);
+  if (
+    !modelUrl ||
+    !speechUrl ||
+    modelUrl.href.replace(/\/+$/u, "") !== speechUrl.href.replace(/\/+$/u, "")
+  ) {
     return undefined;
   }
   const { resolveDefaultAgentDir } = await import("../agents/agent-scope-config.js");

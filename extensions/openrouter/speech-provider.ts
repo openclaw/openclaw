@@ -21,7 +21,12 @@ export function buildOpenRouterSpeechProvider(): SpeechProviderPlugin {
   return createOpenAiCompatibleSpeechProvider({
     id: "openrouter",
     resolveSavedApiKey: ({ cfg, agentDir }) =>
-      resolveBoundSpeechApiKey({ provider: "openrouter", cfg, agentDir }),
+      resolveBoundSpeechApiKey({
+        provider: "openrouter",
+        cfg,
+        agentDir,
+        baseUrl: OPENROUTER_BASE_URL,
+      }),
     label: "OpenRouter",
     autoSelectOrder: 35,
     models: OPENROUTER_TTS_MODELS,

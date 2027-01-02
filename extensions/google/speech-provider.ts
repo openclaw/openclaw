@@ -604,6 +604,10 @@ export function buildGoogleSpeechProvider(): SpeechProviderPlugin {
         provider: "google",
         cfg,
         agentDir,
+        baseUrl:
+          normalizeGoogleGenerativeAiBaseUrl(readGoogleTtsProviderConfig(providerConfig).baseUrl) ??
+          normalizeGoogleGenerativeAiBaseUrl(cfg?.models?.providers?.google?.baseUrl) ??
+          DEFAULT_GOOGLE_API_BASE_URL,
       });
     },
     isConfigured,
