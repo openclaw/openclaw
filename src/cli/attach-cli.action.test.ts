@@ -1,11 +1,11 @@
 import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionsResolveResult } from "../../packages/gateway-protocol/src/index.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<
@@ -149,8 +149,6 @@ async function waitForSpawn(action: Promise<void>) {
 const calls = (method: string) => gatewayCalls.filter((call) => call.method === method);
 
 describe("openclaw attach (action)", () => {
-  const logDirs = useAutoCleanupTempDirTracker(afterEach);
-
   beforeEach(() => {
     spawned = createDeferred();
     revokeStarted = createDeferred();
@@ -258,7 +256,8 @@ describe("openclaw attach (action)", () => {
       Object.assign(loggingState, { consolePatched, rawConsole });
       setLoggerOverride(null);
     });
-    const dir = logDirs.make("attach-log-");
+    // openclaw-temp-dir: allow the node:fs mock tracks this directory for afterEach cleanup
+    const dir = mkdtempSync(join(tmpdir(), "attach-log-"));
     setLoggerOverride({ level: "info", file: join(dir, "openclaw-YYYY-MM-DD.log") });
     const { defaultRuntime: runtime } =
       await vi.importActual<typeof import("../runtime.js")>("../runtime.js");
