@@ -32,10 +32,7 @@ export type ProfileSource = readonly [
         fallback: "cacheRetention" | "defaultThinkingLevel";
       }
     | {
-        consumer:
-          | "anthropic-api-key-config"
-          | "anthropic-modern-catalog"
-          | "mantle-claude-transport";
+        consumer: "anthropic-claude-bootstrap" | "mantle-claude-transport";
       }
     | {
         provider: string;
@@ -95,6 +92,11 @@ type AnthropicOpusProfileRoutes =
 
 export type ProfileRegistration =
   | ProfileSource
+  | readonly [
+      exportStem: "ANTHROPIC_SONNET_55" | "ANTHROPIC_OPUS_SONNET_5" | "ANTHROPIC_MYTHOS_5",
+      source: Readonly<{ reasoningProfile: "anthropic-claude-5" }>,
+      binding?: never,
+    ]
   | readonly [
       exportStem: "ANTHROPIC_OPUS_56" | "ANTHROPIC_OPUS_5",
       source: AnthropicOpusProfileRoutes[keyof AnthropicOpusProfileRoutes] & {

@@ -110,9 +110,6 @@ and model/voice compatibility.
   defaults: {
     meeting: "https://meet.google.com/abc-defg-hij",
   },
-  browser: {
-    defaultProfile: "openclaw",
-  },
   chrome: {
     guestName: "OpenClaw Agent",
     waitForInCallMs: 30000,

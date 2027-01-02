@@ -177,9 +177,9 @@ it("shares one profile across exact Muse selectors and excludes audio tables", (
 function generateInterleavedDefaults(opusModel = "claude-opus-5-5") {
   return generateModelProfileModules([
     [
-      "ANTHROPIC_SONNET_55",
-      "extensions/anthropic/model-profiles/sonnet-5-5.yml",
-      { provider: "anthropic", model: "claude-sonnet-5-5" },
+      "ANTHROPIC_HAIKU_55",
+      "extensions/anthropic/model-profiles/haiku-5-5.yml",
+      { provider: "anthropic", model: "claude-haiku-5-5" },
     ],
     [
       "DEEPSEEK_V4_FLASH",
@@ -199,13 +199,13 @@ it("keeps binding order and updates only the selected models in each packaged ma
   expect(outputs.get("src/plugins/provider-manifest-defaults.generated.ts")).toContain(
     `export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
   {
-    profileId: "openclaw/anthropic-sonnet-5-5",
+    profileId: "openclaw/anthropic-haiku-5-5",
     pluginId: "anthropic",
     providerCatalogEntry: "./provider-discovery.ts",
     packagedProviderCatalogEntry: "./dist/provider-discovery.js",
     provider: "anthropic",
-    model: "claude-sonnet-5-5",
-    defaultThinkingLevel: "high",
+    model: "claude-haiku-5-5",
+    defaultThinkingLevel: "medium",
   },
   {
     profileId: "openclaw/deepseek-v4-flash",
@@ -231,7 +231,7 @@ it("keeps binding order and updates only the selected models in each packaged ma
   const expected = JSON.parse(readFileSync(path.join(root, file), "utf8"));
   const rows: ModelCatalogModel[] = expected.modelCatalog.providers.anthropic.models;
   for (const [id, level] of [
-    ["claude-sonnet-5-5", "high"],
+    ["claude-haiku-5-5", "medium"],
     ["claude-opus-5-5", "medium"],
   ] as const) {
     const row = rows.find((model) => model.id === id)!;
@@ -243,8 +243,8 @@ it("keeps binding order and updates only the selected models in each packaged ma
 });
 
 it("rejects distinct profiles targeting the same plugin output and model", async () => {
-  await expect(generateInterleavedDefaults("claude-sonnet-5-5")).rejects.toThrow(
-    "Duplicate manifest default for claude-sonnet-5-5 in extensions/anthropic/openclaw.plugin.json",
+  await expect(generateInterleavedDefaults("claude-haiku-5-5")).rejects.toThrow(
+    "Duplicate manifest default for claude-haiku-5-5 in extensions/anthropic/openclaw.plugin.json",
   );
 });
 
