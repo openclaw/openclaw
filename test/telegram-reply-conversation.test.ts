@@ -698,6 +698,51 @@ describe("system prompt conversation for an event", () => {
       expected ? [expected] : [],
     );
   });
+
+  it.each([
+    ["whatsapp", "+15550000001"],
+    ["telegram", "telegram:42"],
+  ])("uses the turn's %s account when the saved chat has none", (channel, to) => {
+    const direct = (systemPrompt: string) => ({
+      direct: { [to.replace("telegram:", "")]: { systemPrompt } },
+    });
+    const sessionEntry: SessionEntry = {
+      sessionId: "conversation",
+      updatedAt: 1,
+      chatType: "direct",
+      delivery: normalizeSessionDeliveryState({
+        context: { channel, to },
+        origin: { provider: channel, chatType: "direct" },
+      }),
+    };
+    const prepare = (ctx: Parameters<typeof prepareReplyConversation>[0]["ctx"]) =>
+      prepareReplyConversation({ ctx: { InternalTurnSource: "event", ...ctx }, sessionEntry });
+    const recorded = prepare({});
+    expect(recorded.group.accountId).toBeUndefined();
+    expect(
+      resolveConversationSystemPrompt({
+        cfg: {
+          channels: {
+            [channel]: {
+              defaultAccount: "home",
+              accounts: { home: direct("Home"), work: direct("Work") },
+            },
+          },
+        },
+        conversation: selectSystemPromptConversation(
+          prepare({
+            Provider: channel,
+            OriginatingChannel: channel,
+            OriginatingTo: to,
+            AccountId: "work",
+          }),
+          recorded,
+          sessionEntry,
+        ),
+        recorded: true,
+      }),
+    ).toBe("Work");
+  });
 });
 
 describe("Telegram test target classification", () => {

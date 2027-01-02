@@ -219,7 +219,13 @@ export function selectSystemPromptConversation(
       match: ({ left, right }) =>
         channelRouteTargetsShareConversation({ left: { ...left, threadId: undefined }, right }),
     })
-    ? recorded
+    ? {
+        ...recorded,
+        group: {
+          ...recorded.group,
+          accountId: recorded.group.accountId ?? conversation.group.accountId,
+        },
+      }
     : conversation;
 }
 
