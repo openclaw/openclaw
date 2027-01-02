@@ -54,6 +54,7 @@ import {
   isSidebarSlotVisible,
   openDashboardPresentation,
   resizeSidebarPanel,
+  restoreSidebarSessionLayout,
   sidebarDock,
   sidebarDashboardPresentation,
   type SidebarLayout,
@@ -476,7 +477,12 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
             savedPresentation === presentation)
         ) {
           this.retainDashboardPresentation();
-          this.commitSidebarLayout(this.restorePaneSidebarLayout(savedLayout), { persist: false });
+          this.commitSidebarLayout(
+            this.restorePaneSidebarLayout(
+              restoreSidebarSessionLayout(savedLayout, this.state?.sidebarLayout),
+            ),
+            { persist: false },
+          );
         } else {
           this.showDashboard(presentation === "expanded");
         }

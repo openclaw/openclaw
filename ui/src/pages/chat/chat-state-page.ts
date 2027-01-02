@@ -91,6 +91,7 @@ import {
   normalizeSidebarLayout,
   type SidebarLayout,
   openSlot,
+  restoreSidebarSessionLayout,
   sidebarDashboardPresentation,
 } from "./sidebar-layout.ts";
 import type { RunOutputUsage } from "./tool-stream-contract.ts";
@@ -190,7 +191,9 @@ export function createPageState(
     chatNewMessagesBelow: false,
     chatFollowLocked: false,
     chatReadingHistory: false,
-    sidebarLayout: normalizeSidebarLayout(settings.sidebarSessionLayouts?.[sidebarSessionKey]),
+    sidebarLayout: restoreSidebarSessionLayout(
+      normalizeSidebarLayout(settings.sidebarSessionLayouts?.[sidebarSessionKey]),
+    ),
     sidebarContent: null,
     imageLightbox: null,
   } satisfies Partial<ChatPageHost>;

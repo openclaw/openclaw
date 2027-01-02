@@ -78,7 +78,7 @@ import {
 } from "./session-approval-projection.ts";
 import { retireCachedPrivateDisplay } from "./session-message-cache.ts";
 import { migrateLegacyDockVisibility } from "./sidebar-layout-legacy-migration.ts";
-import { normalizeSidebarLayout } from "./sidebar-layout.ts";
+import { normalizeSidebarLayout, restoreSidebarSessionLayout } from "./sidebar-layout.ts";
 import { reconcileWaitingApprovalsFromSnapshot } from "./tool-stream-snapshot.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
@@ -519,7 +519,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       const persistedLayout = sidebarSettings.sidebarSessionLayouts?.[sidebarSessionKey];
       if (persistedLayout !== undefined) {
         state.sidebarLayout = this.restorePaneSidebarLayout(
-          normalizeSidebarLayout(persistedLayout),
+          restoreSidebarSessionLayout(normalizeSidebarLayout(persistedLayout), state.sidebarLayout),
         );
       } else if (layoutClientChanged) {
         state.sidebarLayout = { columns: [] };

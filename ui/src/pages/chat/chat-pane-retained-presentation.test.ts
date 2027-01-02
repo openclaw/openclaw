@@ -43,6 +43,7 @@ import {
 } from "./chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import { createPageState } from "./chat-state-page.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
 import "./components/chat-session-workspace-content.runtime.ts";
@@ -54,11 +55,17 @@ import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+import { updateSidebarSessionLayout } from "./sidebar-layout-persistence.ts";
 import {
   isSidebarSlotVisible,
   openSlot,
+  presentNarrowSidebarLayout,
   promoteSidebarPanel,
+  restoreSidebarSessionLayout,
+  setSidebarExpanded,
   sidebarMainPanel,
+  toggleSidebarPanelExpanded,
+  type SidebarLayout,
 } from "./sidebar-layout.ts";
 
 describe("chat pane retained presentation lifecycle", () => {
@@ -607,27 +614,42 @@ describe("chat pane retained presentation lifecycle", () => {
     await vi.waitFor(() => expect(listBranches).toHaveBeenCalledTimes(2));
   });
 
+  function restoreSavedLayout(layout: SidebarLayout, compact = false) {
+    vi.stubGlobal("localStorage", createStorageMock());
+    const fixture = createTestChatPane({
+      client: createGatewayBrowserClientFixture(),
+      sessions: createSessionCapabilityFixture(),
+    });
+    const { pane, state } = fixture;
+    const stored = updateSidebarSessionLayout(undefined, state.sessionKey, layout);
+    patchSettings({ sidebarSessionLayouts: stored });
+    state.updateSidebarLayout = (next) => {
+      state.sidebarLayout = next;
+      patchSettings({
+        sidebarSessionLayouts: updateSidebarSessionLayout(
+          loadSettings().sidebarSessionLayouts,
+          state.sessionKey,
+          next,
+        ),
+      });
+    };
+    const presentation = pane as TestChatPane & {
+      compact: boolean;
+    };
+    presentation.compact = compact;
+    pane.connectedClient = null;
+    pane.applyGatewaySnapshot({ ...pane.context.gateway.snapshot, phase: "reconnecting" });
+    return { ...fixture, stored: stored[state.sessionKey] };
+  }
+
   it.each([false, true])(
     "restores dormant sidebar tabs for compact=%s without replacing saved task preferences",
     (compact) => {
-      vi.stubGlobal("localStorage", createStorageMock());
-      const client = { request: vi.fn(async () => ({})) } as unknown as GatewayBrowserClient;
-      const { pane, state } = createTestChatPane({
-        client,
-        sessions: createSessionCapabilityFixture(),
-      });
       const layout = promoteSidebarPanel(
         openSlot(openSlot({ columns: [] }, "workspace"), "terminal"),
         "terminal",
       );
-      patchSettings({ sidebarSessionLayouts: { [state.sessionKey]: layout } });
-      const presentation = pane as TestChatPane & {
-        compact: boolean;
-      };
-      presentation.compact = compact;
-      pane.connectedClient = null;
-
-      pane.applyGatewaySnapshot({ ...pane.context.gateway.snapshot, phase: "reconnecting" });
+      const { state, stored } = restoreSavedLayout(layout, compact);
 
       expect(state.sidebarLayout.columns[0]?.panels).toEqual(layout.columns[0]?.panels);
       expect(sidebarMainPanel(state.sidebarLayout)?.slot).toBe(
@@ -636,12 +658,93 @@ describe("chat pane retained presentation lifecycle", () => {
       expect(state.sidebarLayout.open).toBe(!compact);
       expect(isSidebarSlotVisible(state.sidebarLayout, "terminal")).toBe(!compact);
       expect(isSidebarSlotVisible(state.sidebarLayout, "conversation")).toBe(true);
-      expect(loadSettings().sidebarSessionLayouts?.[state.sessionKey]).toMatchObject(layout);
+      expect(loadSettings().sidebarSessionLayouts?.[state.sessionKey]).toEqual(stored);
       expect(isSidebarSlotVisible(openSlot(state.sidebarLayout, "workspace"), "workspace")).toBe(
         true,
       );
     },
   );
+
+  it("restores a saved link reader only into a pane that still shows it", () => {
+    const saved = setSidebarExpanded(
+      promoteSidebarPanel(
+        openSlot(openSlot({ columns: [] }, "workspace"), "link-reader"),
+        "link-reader",
+      ),
+      true,
+    );
+    const reader = openSlot({ columns: [] }, "link-reader");
+    const savedSlots = saved.columns[0]?.panels.map((panel) => panel.slot);
+    const expectSplitWithFiles = (layout: SidebarLayout) => {
+      expect(isSidebarSlotVisible(layout, "link-reader")).toBe(false);
+      expect(sidebarMainPanel(layout)?.slot).toBe("conversation");
+      expect(isSidebarSlotVisible(layout, "workspace")).toBe(true);
+      expect(layout.expanded).toBe(false);
+    };
+    const { pane, state, stored } = restoreSavedLayout(saved);
+    expectSplitWithFiles(state.sidebarLayout);
+
+    expect(loadSettings().sidebarSessionLayouts?.[state.sessionKey]).toEqual(stored);
+    expectSplitWithFiles(
+      createPageState(
+        pane.context,
+        { afterCommit: () => () => {} },
+        { sessionKey: state.sessionKey, dispatchEvent: () => true },
+      ).sidebarLayout,
+    );
+
+    state.sidebarLayout = reader;
+    pane.applyGatewaySnapshot({
+      ...pane.context.gateway.snapshot,
+      client: createGatewayBrowserClientFixture(),
+      phase: "reconnecting",
+    });
+    expect(isSidebarSlotVisible(state.sidebarLayout, "link-reader")).toBe(true);
+    expect(state.sidebarLayout.columns[0]?.panels.map((panel) => panel.slot)).toEqual(savedSlots);
+    expect(sidebarMainPanel(state.sidebarLayout)?.slot).toBe("link-reader");
+    expect(state.sidebarLayout.expanded).toBe(true);
+
+    state.sessionKey = "main";
+    patchSettings({ sidebarSessionLayouts: { "agent:ops:main": saved } });
+    state.sidebarLayout = reader;
+    pane.applyGatewaySnapshot({
+      ...versionsSnapshot(pane, "ops"),
+      client: state.client,
+      phase: "reconnecting",
+    });
+    expect(isSidebarSlotVisible(state.sidebarLayout, "link-reader")).toBe(true);
+    expect(state.sidebarLayout.columns[0]?.panels.map((panel) => panel.slot)).toEqual(savedSlots);
+    expect(sidebarMainPanel(state.sidebarLayout)?.slot).toBe("link-reader");
+    expect(state.sidebarLayout.expanded).toBe(true);
+
+    const promoted = promoteSidebarPanel(reader, "link-reader");
+    const chatPanel = promoted.columns[0]?.panels.find((panel) => panel.slot === "conversation");
+    const chatExpanded = restoreSidebarSessionLayout(
+      toggleSidebarPanelExpanded(promoted, chatPanel?.id),
+    );
+    expect(isSidebarSlotVisible(chatExpanded, "conversation")).toBe(true);
+    expect(chatExpanded.expanded).toBe(false);
+
+    const withFiles = promoteSidebarPanel(
+      openSlot(openSlot({ columns: [] }, "workspace"), "link-reader"),
+      "link-reader",
+    );
+    const chatId = withFiles.columns[0]?.panels.find((panel) => panel.slot === "conversation")?.id;
+    for (const [before, shown, expanded] of [
+      [withFiles, "conversation", false],
+      [toggleSidebarPanelExpanded(withFiles, chatId), "conversation", false],
+      [toggleSidebarPanelExpanded(withFiles, "workspace"), "workspace", true],
+    ] as const) {
+      const restored = restoreSidebarSessionLayout(before);
+      expect(isSidebarSlotVisible(restored, "link-reader")).toBe(false);
+      expect(isSidebarSlotVisible(restored, shown)).toBe(true);
+      expect(
+        isSidebarSlotVisible(presentNarrowSidebarLayout(restored, { allPanels: true }), shown),
+      ).toBe(true);
+      expect(restored.columns[0]?.panels.some((panel) => panel.slot === "workspace")).toBe(true);
+      expect(restored.expanded).toBe(expanded);
+    }
+  });
 
   it("shows fallback recovery only in full chat, not in the Home dock", async () => {
     const key = "agent:main:main";
