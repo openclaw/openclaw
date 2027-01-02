@@ -343,12 +343,11 @@ For a session-wide policy, use a [permission mode](/gateway/permission-modes). W
 
 ## Exec approvals (companion app / node host)
 
-When a command needs approval, the call waits and returns the result after you approve. Some flows return `status: "approval-pending"` with an approval id
-instead; the command has not started yet. If you deny it or it times out, it does not run. See [Exec approvals](/tools/exec-approvals).
+When approval is needed, the call waits, then returns the result. Some flows instead return `status: "approval-pending"` with an approval id; the command has not started. Denial/timeout means it does not run. See [Exec approvals](/tools/exec-approvals).
 
 ## Allowlist + safe bins
 
-In allowlist mode, every part of a pipeline or chain (`;`, `&&`, `||`) must be on the allowlist or be a safe bin. Redirections are not supported.
+In allowlist mode, every part of a pipeline or chain (`;`, `&&`, `||`) must be on the allowlist or be a safe bin. Redirections are not supported. Gateway interpreter chains can still ask; see [chaining rules](/tools/exec-approvals#shell-chaining-wrappers-and-multiplexers).
 
 `safeBins` is only for small filters that read stdin. Do not add interpreters such as `python3`, `node`, or `bash`. See
 [Allowlist](/tools/exec-approvals#allowlist-per-agent), [Safe bins](/tools/exec-approvals#safe-bins-stdin-only), and
