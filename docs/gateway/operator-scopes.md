@@ -319,11 +319,11 @@ modelPolicy: {
 
 Lists accept exact `provider/model` references, aliases, and trailing wildcards (`provider/*`, `provider/family/*`, `provider/restricted-*`). An alias cannot bypass `deny`.
 
-Without `allow`, a role can use the source agent's configured models minus `deny`. With `allow`, list every model the role needs, including voice and image models such as `openai/gpt-realtime-*` and `openai/gpt-image-*`.
+With `allow`, list every model the role needs, including voice and image models such as `openai/gpt-realtime-*` and `openai/gpt-image-*`.
 
-- The policy adds to the agent's own rules. Denied fallbacks are skipped. If no model is left, the request fails.
+- The policy adds to the agent's own rules. Denied fallbacks are skipped. When compaction can fall back, the policy also applies to the session model. If no model is left, the request fails.
 - Runtimes that cannot enforce the policy, including Codex, refuse the request. Use the OpenClaw runtime. See [Codex and role models](/plugins/codex-harness/routing#operator-role-model-permissions).
-- It also applies to Talk and to `image_generate`, `video_generate` and `music_generate`.
+- It also covers Talk, `image_generate`, `video_generate` and `music_generate`.
 - Visitor Access requires a model policy.
 
 ### Sandbox requirement

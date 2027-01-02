@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { afterAll, expect, it, onTestFinished, vi } from "vitest";
 import { delegateCompactionToRuntime } from "../../context-engine/delegate.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { createApiKeyCredential } from "../auth-profiles/credential-fixtures.test-support.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "../auth-profiles/path-resolve.native.js";
 import {
@@ -9,6 +10,7 @@ import {
   setRuntimeAuthProfileStoreSnapshot,
 } from "../auth-profiles/runtime-snapshots.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
+import { prepareOperatorModelPolicy } from "../operator-model-policy.js";
 import { prepareAgentRuntimeAuth } from "../runtime-plan/prepare-auth.js";
 import { installSessionPlacementAdmissionProvider } from "../session-placement-admission.js";
 import {
@@ -354,3 +356,80 @@ it.each(["cross-provider", "same-model", "user-pin"])("compacts with %s", async 
     }),
   );
 });
+
+it.each(
+  (["manual", "budget", "overflow"] as const).flatMap((trigger) => [
+    { trigger, name: "the operator may use the backup", deny: [], compacted: true },
+    {
+      trigger,
+      name: "the operator's role excludes the backup",
+      deny: ["backup/model"],
+      compacted: false,
+    },
+  ]),
+)(
+  "explicit auth order with no usable primary profile ($trigger): $name",
+  async ({ trigger, deny, compacted }) => {
+    const baseParams = await prepareCompactionParams();
+    const agentDir = join(baseParams.workspaceDir, "agent");
+    const authStore: AuthProfileStore = {
+      version: 1,
+      profiles: { "backup:default": createApiKeyCredential("backup", "test-backup-key") },
+    };
+    prepareSharedAuthStoreOwnershipForNative();
+    setRuntimeAuthProfileStoreSnapshot(authStore, agentDir);
+    onTestFinished(() => {
+      clearRuntimeAuthProfileStoreSnapshotCore(agentDir);
+    });
+    vi.mocked(ensureAuthProfileStoreWithoutExternalProfiles).mockReturnValue(authStore);
+
+    const config = {
+      auth: {
+        profiles: { "primary:revoked": { provider: "primary", mode: "api_key" as const } },
+        order: { primary: ["primary:revoked"] },
+      },
+      agents: {
+        defaults: { model: { primary: "primary/model", fallbacks: ["backup/model"] } },
+      },
+    };
+    const pluginExecutionAuthority = createTestOperatorAuthority({
+      profileId: "compaction-operator",
+      scopes: ["operator.write"],
+      modelPolicy: prepareOperatorModelPolicy({
+        cfg: config,
+        policy: { sourceAgent: "main", deny },
+        manifestPlugins: [],
+      }),
+    });
+
+    const result = await runOwnedCompaction(() =>
+      compactEmbeddedAgentSessionDirect({
+        ...baseParams,
+        agentDir,
+        provider: "primary",
+        model: "model",
+        trigger,
+        pluginExecutionAuthority,
+        config,
+      }),
+    );
+
+    if (compacted) {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, compacted: true });
+      expect(sessionCompactImpl).toHaveBeenCalledOnce();
+      expect(getApiKeyForModelMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ profileId: "backup:default" }),
+      );
+    } else {
+      expect(result).toMatchObject({
+        ok: false,
+        compacted: false,
+        reason: expect.stringContaining("Explicit auth order for primary has no usable profiles."),
+      });
+      expect(sessionCompactImpl).not.toHaveBeenCalled();
+      expect(getApiKeyForModelMock).not.toHaveBeenCalledWith(
+        expect.objectContaining({ profileId: "backup:default" }),
+      );
+    }
+  },
+);

@@ -588,7 +588,7 @@ export async function compactEmbeddedAgentSessionDirect(
           params.sandboxSessionKey ?? params.sessionKey ?? params.sessionId;
         const fallbackResult = await runWithModelFallback<EmbeddedAgentCompactResult>({
           ...fallbackContext,
-          ...(primaryFailure ? { operatorAuthority: params.pluginExecutionAuthority } : {}),
+          operatorAuthority: params.pluginExecutionAuthority,
           runId: params.runId ?? params.sessionId,
           agentDir: params.agentDir,
           sessionId: params.sessionId,

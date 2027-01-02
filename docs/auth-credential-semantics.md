@@ -110,6 +110,7 @@ key lookup.
 
 - When `auth.order.<provider>` or the stored auth-order override is set, `models status --probe` checks only profile ids in the resolved order. The stored override wins over `auth.order` config.
 - A stored profile omitted from the explicit order is never tried. Checks report it with `reasonCode: excluded_by_auth_order` and the detail `Excluded by auth.order for this provider.`
+- When the order leaves no usable profile, the model is refused as an unavailable saved login (`selected_auth_profile_unavailable`). An order whose profiles are only cooling down reports the cooldown instead. Turns and manual compaction then move to the next model in the fallback chain, unless the session's model is locked.
 - A compatible saved profile bound by `models.providers.<provider>.apiKey` takes precedence over the order. Named and provider-wide checks include that binding; a named check tests only the requested profile.
 - A valid session pin is tried first even when it is omitted from the order. The ordered same-provider profiles are then retry candidates. A cooldown or disabled window applies only to the affected profile.
 - Saving an API key can activate a profile listed ahead of a subscription profile. If that moves a configured model to metered API-key access, `models.authSetApiKey` returns the change in `billingRouteWarnings`. This is separate from `warning`, which says provider settings may not be applied yet.

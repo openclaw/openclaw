@@ -24,9 +24,12 @@ import {
   getPreparedModelRuntimePluginGeneration,
 } from "./prepared-model-runtime-generation-scope.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
-import { prepareAgentRuntimeAuth } from "./runtime-plan/prepare-auth.js";
+import {
+  isExplicitAuthOrderRefusal,
+  prepareAgentRuntimeAuth,
+} from "./runtime-plan/prepare-auth.js";
 
-type CandidateRateLimit = { eligible: boolean; retryAt?: number };
+type CandidateRateLimit = { eligible: boolean; retryAt?: number; loginRefused?: true };
 type RateLimitSnapshot = ReadonlyMap<ModelFallbackCandidate, CandidateRateLimit>;
 type RateLimitContext = {
   onEligibilityChangeAt?: (at: number) => void;
@@ -114,7 +117,9 @@ export function prepareModelFallbackRateLimit(
         .slice(index + 1)
         .some(
           (candidate) =>
-            !excluded.has(candidate.provider) && snapshot.get(candidate)?.eligible !== false,
+            !excluded.has(candidate.provider) &&
+            snapshot.get(candidate)?.eligible !== false &&
+            snapshot.get(candidate)?.loginRefused !== true,
         );
     },
   };
@@ -260,6 +265,9 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
     }
     return { eligible: true, ...(Number.isFinite(retryAt) ? { retryAt } : {}) };
   } catch (error) {
+    if (isExplicitAuthOrderRefusal(error)) {
+      return { eligible: true, loginRefused: true };
+    }
     return { eligible: !isFailoverError(error) };
   }
 }

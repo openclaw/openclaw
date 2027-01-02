@@ -6,6 +6,7 @@ import {
 } from "../llm/provider-rate-limit.js";
 import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { FailoverError } from "./failover-error.js";
 import { markFallbackCandidateSkipped } from "./fallback-skip-cache.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
 import { previewModelFallbackAttempt } from "./model-fallback-plan.js";
@@ -459,4 +460,120 @@ describe("shared model saturation guards", () => {
     await vi.advanceTimersByTimeAsync(3 * 86_400_000 + 60_001);
     await expect(createProviderRateLimitRequest(model, { apiKey }).wait()).resolves.toBeUndefined();
   });
+
+  const routeWithRevokedPrimary = (fallbacks: string[]) => {
+    const backupProvider = `${provider}-backup`;
+    const { auth: _requiredAuth, ...inferredAuth } = cfg.models.providers[provider];
+    const authConfig: OpenClawConfig = {
+      ...cfg,
+      auth: {
+        profiles: { [`${provider}:revoked`]: { provider, mode: "api_key" } },
+        order: { [provider]: [`${provider}:revoked`] },
+      },
+      agents: {
+        defaults: {
+          model: {
+            primary: `${provider}/primary`,
+            fallbacks: fallbacks.map((ref) => ref.replace("BACKUP", backupProvider)),
+          },
+        },
+      },
+      models: { providers: { [provider]: inferredAuth, [backupProvider]: inferredAuth } },
+    };
+    const chain = resolveModelCandidateChain({
+      cfg: authConfig,
+      provider,
+      model: "primary",
+      manifestPlugins: [],
+    });
+    return prepareModelFallbackRateLimit(chain, { cfg: authConfig, authStore: null });
+  };
+
+  it("leaves a primary refused by its explicit auth order to the runner (#194689)", () => {
+    const routed = routeWithRevokedPrimary(["BACKUP/backup"]);
+    expect(routed.candidates.map(({ model }) => model)).toEqual(["primary", "backup"]);
+    expect(routed.attempts).toEqual([]);
+  });
+
+  it("keeps a pinned fallback whose stored token expired behind a waiting primary", () => {
+    saturate("primary", 60_000);
+    const pinnedCfg: OpenClawConfig = {
+      ...cfg,
+      agents: {
+        defaults: {
+          model: {
+            primary: `${provider}/primary`,
+            fallbacks: [`${provider}/backup@${provider}:expired`],
+          },
+        },
+      },
+    };
+    const authStore = {
+      version: 1,
+      profiles: {
+        [`${provider}:expired`]: {
+          type: "token",
+          provider,
+          token: "expired-token",
+          expires: Date.now() - 1,
+        },
+      },
+    } satisfies AuthProfileStore;
+    const chain = resolveModelCandidateChain({
+      cfg: pinnedCfg,
+      provider,
+      model: "primary",
+      manifestPlugins: [],
+    });
+    const routed = prepareModelFallbackRateLimit(chain, { cfg: pinnedCfg, authStore });
+    expect(routed.candidates.map(({ model }) => model)).toEqual(["primary", "backup"]);
+    expect(
+      previewModelFallbackAttempt({
+        cfg: pinnedCfg,
+        agentId: "main",
+        provider,
+        model: "primary",
+        authStore,
+        manifestPlugins: [],
+      })?.model,
+    ).toBe("primary");
+  });
+
+  it("gives the working backup the final wait when only refused logins follow it (#194689)", () => {
+    const routed = routeWithRevokedPrimary(["BACKUP/backup", `${provider}/last`]);
+    expect(routed.candidates.map(({ model }) => model)).toEqual(["primary", "backup", "last"]);
+    expect(routed.isFinalAttempt(routed.candidates, 0, new Set())).toBe(false);
+    expect(routed.isFinalAttempt(routed.candidates, 1, new Set())).toBe(true);
+  });
+});
+
+it("rechecks a fallback refused for an unusable saved login on the next turn (#194689)", async () => {
+  vi.stubEnv("OPENCLAW_FALLBACK_SKIP_TTL_MS", "60000");
+  const run = vi.fn(async (provider: string, model: string) => {
+    if (model === "last") {
+      return "ok";
+    }
+    throw model === "primary"
+      ? Object.assign(new Error("synthetic provider failure"), { status: 503 })
+      : new FailoverError("saved login unavailable", {
+          provider,
+          model,
+          reason: "auth",
+          code: "selected_auth_profile_unavailable",
+        });
+  });
+  const turn = () =>
+    runWithModelFallback({
+      cfg: { plugins: { enabled: false } },
+      provider: "saved-login-provider",
+      model: "primary",
+      fallbacksOverride: ["saved-login-provider/backup", "saved-login-provider/last"],
+      manifestPlugins: [],
+      skipAuthProfileRuntime: true,
+      sessionId: "session:saved-login-recheck",
+      run,
+    });
+  await turn();
+  await turn();
+  expect(run.mock.calls.filter(([, model]) => model === "backup")).toHaveLength(2);
 });
