@@ -156,7 +156,7 @@ async function handleDiscordModelPickerInteraction(
 
   const cfg = getRuntimeConfigSnapshot() ?? ctx.cfg;
   const requireModelToken = cfg !== ctx.cfg;
-  const route = await resolveDiscordModelPickerRoute({
+  const { route, modelParentSessionKey } = await resolveDiscordModelPickerRoute({
     interaction,
     cfg,
     accountId: ctx.accountId,
@@ -168,7 +168,7 @@ async function handleDiscordModelPickerInteraction(
     ? resolveDiscordModelPickerModelRefByToken(pickerData, parsed.modelToken)
     : null;
   const parsedProvider = parsed.provider ?? splitDiscordModelRef(tokenModel ?? "")?.provider;
-  const modelContext = { cfg, route, data: pickerData, sessionEntry };
+  const modelContext = { cfg, route, data: pickerData, sessionEntry, modelParentSessionKey };
   const currentModelRef = await resolveDiscordModelPickerCurrentModel(modelContext);
   const currentModel = currentModelRef ? splitDiscordModelRef(currentModelRef) : null;
   const browseProvider =
@@ -524,6 +524,8 @@ async function handleDiscordModelPickerInteraction(
           ...modelContext,
           route: effectiveRoute,
           sessionEntry: currentEntry,
+          modelParentSessionKey:
+            effectiveRoute.agentId === route.agentId ? modelParentSessionKey : undefined,
         };
         const effectiveModelRef = await resolveDiscordModelPickerCurrentModel(currentContext);
         const effectiveRuntime = resolveDiscordModelPickerCurrentRuntime(currentContext);

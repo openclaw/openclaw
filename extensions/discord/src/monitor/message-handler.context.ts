@@ -18,7 +18,7 @@ import {
   normalizeHistoryMediaEntries,
 } from "openclaw/plugin-sdk/reply-history";
 import { resolveBatchedReplyThreadingPolicy } from "openclaw/plugin-sdk/reply-reference";
-import { buildAgentSessionKey, resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
+import { resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
 import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/security-runtime";
 import {
@@ -48,7 +48,7 @@ import { resolveReferencedReplyMediaList } from "./message-media.js";
 import type { DiscordMediaInfo } from "./message-media.js";
 import { formatDiscordMessageHistoryText, resolveDiscordMessageText } from "./message-text.js";
 import { buildDirectLabel, buildGuildLabel, resolveReplyContext } from "./reply-context.js";
-import { buildDiscordRoutePeer } from "./route-resolution.js";
+import { buildDiscordRoutePeer, resolveDiscordModelParentSessionKey } from "./route-resolution.js";
 import { resolveDiscordAutoThreadReplyPlan, resolveDiscordThreadStarter } from "./threading.js";
 import {
   DISCORD_ATTACHMENT_IDLE_TIMEOUT_MS,
@@ -324,16 +324,12 @@ export async function buildDiscordMessageProcessContext(params: {
     threadLabel = threadName
       ? `Discord thread #${normalizeDiscordSlug(parentName)} › ${threadName}`
       : `Discord thread #${normalizeDiscordSlug(parentName)}`;
-    if (threadParentId) {
-      parentSessionKey = buildAgentSessionKey({
-        agentId: route.agentId,
-        mainKey: cfg.session?.mainKey,
-        channel: route.channel,
-        peer: { kind: "channel", id: threadParentId },
-        groupScope: route.groupScope,
-      });
-      modelParentSessionKey = parentSessionKey === baseSessionKey ? undefined : parentSessionKey;
-    }
+    modelParentSessionKey = resolveDiscordModelParentSessionKey({
+      cfg,
+      route,
+      threadParentId,
+      sessionKey: baseSessionKey,
+    });
     parentSessionKey = threadParentInheritanceEnabled ? modelParentSessionKey : undefined;
   }
   const preflightAudioIndex =

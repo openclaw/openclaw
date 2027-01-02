@@ -455,6 +455,7 @@ async function dispatchDiscordCommandInteraction(
           accountId,
           threadBindings,
           route: effectiveRoute,
+          modelParentSessionKey: routeState.modelParentSessionKey,
         })
       : null;
   const menuModelCatalog =
@@ -614,6 +615,7 @@ async function dispatchDiscordCommandInteraction(
     const statusReply = await resolveDirectStatusReplyForSession({
       cfg,
       sessionKey: commandTargetSessionKey?.trim() || sessionKey,
+      modelParentSessionKey: routeState.modelParentSessionKey,
       channel: "discord",
       senderId: sender.id,
       senderIsOwner,

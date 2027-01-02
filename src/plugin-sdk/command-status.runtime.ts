@@ -9,12 +9,16 @@ import type { ReplyPayload } from "../auto-reply/types.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../gateway/session-utils-store-worker.js";
-import { resolveDirectStoredModelOverride } from "../sessions/stored-model-overrides.js";
+import {
+  resolveDirectStoredModelOverride,
+  resolveStoredModelOverrideAsync,
+} from "../sessions/stored-model-overrides.js";
 import { resolveStatusChannelModel } from "../status/status-text.js";
 
 export type ResolveDirectStatusReplyForSessionParams = {
   cfg: OpenClawConfig;
   sessionKey: string;
+  modelParentSessionKey?: string;
   channel: string;
   senderId?: string;
   senderIsOwner: boolean;
@@ -59,13 +63,37 @@ export async function resolveDirectStatusReplyForSessionCore(
     sessionKey: statusSessionKey,
     defaultProvider,
   });
-  const selection =
-    channelModel ??
-    resolveDirectStoredModelOverride({
-      sessionEntry: statusEntry,
-      defaultProvider: statusEntry?.modelProvider?.trim() || defaultProvider,
-      allowPluginNormalization: false,
-    });
+  const selectionStore = { ...statusLoaded.store };
+  const modelParentSessionKey = statusEntry?.parentSessionKey ?? params.modelParentSessionKey;
+  const overrideParams = {
+    sessionEntry: statusEntry,
+    defaultProvider: statusEntry?.modelProvider?.trim() || defaultProvider,
+    allowPluginNormalization: false,
+  };
+  const directSelection = resolveDirectStoredModelOverride(overrideParams);
+  const inheritedSelection =
+    params.modelParentSessionKey && !directSelection
+      ? await resolveStoredModelOverrideAsync({
+          ...overrideParams,
+          defaultProvider,
+          sessionStore: selectionStore,
+          sessionKey: statusSessionKey,
+          parentSessionKey: modelParentSessionKey,
+          loadSessionEntry: async (key) => {
+            if (resolveSessionAgentId({ sessionKey: key, config: statusCfg }) !== statusAgentId) {
+              return undefined;
+            }
+            if (!selectionStore[key]) {
+              const loaded = await loadGatewaySessionEntryReadOnlyInWorker({ cfg: statusCfg, key });
+              if (loaded.entry) {
+                selectionStore[key] = loaded.entry;
+              }
+            }
+            return selectionStore[key];
+          },
+        })
+      : undefined;
+  const selection = inheritedSelection ?? channelModel ?? directSelection;
   const selectedProvider =
     selection?.provider || (!defaultModel && statusEntry?.modelProvider?.trim()) || defaultProvider;
   const selectedModel = selection?.model || defaultModel || statusEntry?.model?.trim();
@@ -73,7 +101,6 @@ export async function resolveDirectStatusReplyForSessionCore(
     return { text: NO_MODEL_CONFIGURED_MESSAGE };
   }
   const selectionEntry = statusEntry ? structuredClone(statusEntry) : undefined;
-  const selectionStore = { ...statusLoaded.store };
   if (selectionEntry) {
     selectionStore[statusSessionKey] = selectionEntry;
   }
@@ -84,7 +111,7 @@ export async function resolveDirectStatusReplyForSessionCore(
     sessionEntry: selectionEntry,
     sessionStore: selectionStore,
     sessionKey: statusSessionKey,
-    parentSessionKey: statusEntry?.parentSessionKey,
+    parentSessionKey: modelParentSessionKey,
     defaultProvider,
     defaultModel,
     provider: selectedProvider,

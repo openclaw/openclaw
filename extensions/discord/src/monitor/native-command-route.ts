@@ -8,6 +8,7 @@ import {
   buildDiscordRoutePeer,
   resolveDiscordConversationRoute,
   resolveDiscordEffectiveRoute,
+  resolveDiscordModelParentSessionKey,
 } from "./route-resolution.js";
 import type { ThreadBindingManager } from "./thread-bindings.js";
 
@@ -18,6 +19,7 @@ type ConfiguredBindingResolution = NonNullable<
 type DiscordNativeInteractionRouteState = {
   effectiveRoute: ResolvedAgentRoute;
   boundSessionKey?: string;
+  modelParentSessionKey?: string;
   configuredBinding: ConfiguredBindingResolution | null;
 };
 
@@ -70,5 +72,10 @@ export function resolveDiscordNativeInteractionRouteState(params: {
     configuredRoute,
     matchedBy: configuredBinding ? "binding.channel" : undefined,
   });
-  return { effectiveRoute, boundSessionKey, configuredBinding };
+  const modelParentSessionKey = resolveDiscordModelParentSessionKey({
+    cfg: params.cfg,
+    route: effectiveRoute,
+    threadParentId: channelContext.isThreadChannel ? channelContext.threadParentId : undefined,
+  });
+  return { effectiveRoute, boundSessionKey, configuredBinding, modelParentSessionKey };
 }
