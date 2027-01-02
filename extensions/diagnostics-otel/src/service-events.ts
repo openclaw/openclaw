@@ -28,6 +28,7 @@ export type OtelDiagnosticEventPrivateData = DiagnosticEventPrivateData &
       statements: ReadonlyArray<{
         operation: string;
         store: string;
+        backendPid?: number;
         namespace?: string;
         collection?: string;
         startedAt: number;

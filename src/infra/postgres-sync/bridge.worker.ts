@@ -12,6 +12,7 @@ import { listDatabaseEngineStores } from "../database-engine/registry.js";
 import type { PostgresStatementBatch } from "../diagnostic-process-types.js";
 import { materializeErrorStack } from "../error-graph-internal.js";
 import { APPLICATION_NAME_BYTES, createNamedPostgresClient } from "../postgres-application-name.js";
+import { queryBackendWorking } from "./backend-activity.js";
 import type { PostgresPoolEndpoint } from "./pool-state.js";
 import type { PostgresPoolSetup, PostgresPoolWorkerData } from "./pool.js";
 import type {
@@ -384,6 +385,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
         batch.statements.push({
           operation: statementOperation(command),
           store: registeredStore ?? store,
+          backendPid,
           ...(namespace ? { namespace } : {}),
           startedAt: performance.timeOrigin + start,
           durationMs: end - start,
@@ -437,13 +439,9 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     let answered = false;
     const check = async () => {
       await probe.connect();
-      const { rows } = await probe.query<{ working: boolean }>(
-        "SELECT state = 'active' AND wait_event_type IS DISTINCT FROM 'Client' AS working " +
-          "FROM pg_stat_activity WHERE pid = $1",
-        [pid],
-      );
+      const working = await queryBackendWorking(probe, pid, store);
       answered = true;
-      return rows[0]?.working === true;
+      return working;
     };
     let bound: ReturnType<typeof setTimeout> | undefined;
     try {
