@@ -39,8 +39,6 @@ export type StoredComposerState = {
   gatewayOwner: string;
   sessions: Record<string, StoredComposerSession>;
   recovery: Record<string, StoredComposerRecovery>;
-  legacyReceipts?: Partial<Record<"1" | "2" | "3", string>>;
-  recoveryBlocked?: true;
   retiredFailureRuns?: Record<string, StoredFailureRetirement[]>;
 };
 
