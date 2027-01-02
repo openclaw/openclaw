@@ -4361,6 +4361,28 @@ describe("idle summary held by keep-warm", () => {
     },
   );
 
+  it.each([
+    { replyTokens: 500, reusesHistory: true },
+    { replyTokens: 1_500, reusesHistory: false },
+  ])(
+    "offers the history of a prepared summary to owed notes with $replyTokens reply tokens: $reusesHistory",
+    async ({ replyTokens, reusesHistory }) => {
+      const f = await idleSession({
+        endedAt: Date.now(),
+        beforeBoundaryCompaction: vi.fn(async () => "flushed"),
+        resolveOutputTokens: () => ({ contextWindow: 8_000, maxTokens: replyTokens }),
+      });
+      expectDefined(heldFor(f.manager), "held summary").notesDue = true;
+      await expect(f.prepareRequest(7_200)).rejects.toMatchObject({
+        name: "RequestBoundaryCompactedSignal",
+      });
+      expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
+      const owed = expectDefined(loadSessionEntry(f.scope)?.idleSummary, "owed notes");
+      expect(owed.notesOwed).toBe(true);
+      expect(owed.expiresAt > Date.now()).toBe(reusesHistory);
+    },
+  );
+
   it.each(["saved notes", "last reply"] as const)(
     "still compacts when the %s cannot be looked up",
     async (lookup) => {

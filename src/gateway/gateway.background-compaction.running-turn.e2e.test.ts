@@ -676,27 +676,6 @@ describe("shared memory gateway", () => {
     180_000,
   );
 
-  it("saves owed notes with the model that answered after a fallback", async () => {
-    fx.usesFallback = true;
-    await start("memory");
-    const key = "agent:main:long-turn-notes-fallback";
-    fx.notes = "fail";
-    fx.summaries = "write";
-    await runLongTurn(key, [{ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 }]);
-    await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
-    await maintenanceSettled(key);
-    fx.notes = "write";
-    fx.primaryDown = true;
-    requests.length = 0;
-    notesBodies.length = 0;
-    await send(key, "Next question", 5_000);
-    await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
-    await maintenanceSettled(key);
-    expect(notesBodies.map((body) => JSON.parse(body).model)).toEqual([OTHER_MODEL]);
-    expect(requests.slice(requests.indexOf("answer"))).toEqual(["answer", "refused", "notes"]);
-    expect(stored(key)?.memoryFlush).toBeUndefined();
-  }, 180_000);
-
   it("asks for no notes when they are turned off while the turn runs", async () => {
     await start("memory");
     const key = "agent:main:long-turn-notes-turned-off";
@@ -852,5 +831,26 @@ describe("shared memory gateway", () => {
     await reachTrigger(key, "Asked before the trigger");
     expect(count("summary")).toBe(1);
     expect(count("notes")).toBe(1);
+  }, 180_000);
+
+  it("saves owed notes with the model that answered after a fallback", async () => {
+    fx.usesFallback = true;
+    await start("memory");
+    const key = "agent:main:long-turn-notes-fallback";
+    fx.notes = "fail";
+    fx.summaries = "write";
+    await runLongTurn(key, [{ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 }]);
+    await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
+    await maintenanceSettled(key);
+    fx.notes = "write";
+    fx.primaryDown = true;
+    requests.length = 0;
+    notesBodies.length = 0;
+    await send(key, "Next question", 5_000);
+    await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
+    await maintenanceSettled(key);
+    expect(notesBodies.map((body) => JSON.parse(body).model)).toEqual([OTHER_MODEL]);
+    expect(requests.slice(requests.indexOf("answer"))).toEqual(["answer", "refused", "notes"]);
+    expect(stored(key)?.memoryFlush).toBeUndefined();
   }, 180_000);
 });
