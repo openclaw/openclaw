@@ -432,7 +432,10 @@ async function recoverSessionSend(
           deliver: false,
           expectedTarget,
           recoverQueuedInput: row,
-          recoveredInputProvenance: message.provenance,
+          recoveredInputProvenance: message.provenance && {
+            ...message.provenance,
+            runId: row.run_id,
+          },
           isInputPaused: () =>
             isQueuedInputPaused(context, target, row, authority?.authority.profileId),
           assertCurrent,

@@ -761,7 +761,7 @@ describe("late command completion", () => {
           await append("C1", "Checkpoint: more work remains.");
           await expect(
             output.readSubagentRunFinalAnswerEvidence({ ...f.current(), runId: "C1" }),
-          ).resolves.toMatchObject({ text: "Checkpoint: more work remains." });
+          ).resolves.toMatchObject({ text: "Checkpoint: more work remains.", turnTainted: true });
           return settledResult("C1", {
             meta: {
               durationMs: 0,

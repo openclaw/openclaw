@@ -6,6 +6,7 @@ import { readAcpSessionMetaForEntryAsync } from "../../acp/runtime/session-meta-
 import { resolveSessionThreadInfo } from "../../channels/plugins/session-conversation.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../../config/legacy.default-agent-owner.js";
 import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
+import { readHandoverSupervisor } from "../../config/sessions/session-entry-lineage.js";
 import {
   sessionEntryMatchesScopedAccess,
   sessionEntryViewPrecondition,
@@ -631,6 +632,8 @@ export async function executeSessionsSend(
           targetSessionEntry,
           targetAcpMeta,
         );
+        const reportsHere =
+          readHandoverSupervisor(targetSessionEntry) === requesterSession.canonicalKey;
         const ownChild = targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
         const nativeChild = targetIsSubagent && !targetAcpMeta;
         // Notify stays passive (labeled context for the next turn); steer runs as its own turn.
@@ -784,7 +787,7 @@ export async function executeSessionsSend(
           requesterIsSubagent,
           ownedTask: communication.ownedTask,
           isIsolatedCronRequester,
-          targetIsSubagent,
+          targetIsSubagent: targetIsSubagent || reportsHere,
           sameSession,
           context: {
             callGateway: gatewayCall,
@@ -806,6 +809,7 @@ export async function executeSessionsSend(
             ownChild,
             persistentChildAccess,
             nativeChild,
+            reportsHere: reportsHere && !targetAcpMeta,
             requesterSessionKey: requesterSession.canonicalKey,
             requesterAgentId,
             requesterTurnRunId: opts?.requesterTurnRunId,
@@ -831,7 +835,7 @@ export async function executeSessionsSend(
           timeoutSeconds,
           deadlineAtMs: Date.now() + timeoutMs,
           signal: opts.signal,
-          targetIsSubagent,
+          targetIsSubagent: targetIsSubagent || reportsHere,
           isIsolatedCronRequester,
         });
       } finally {

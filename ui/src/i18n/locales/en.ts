@@ -1105,6 +1105,7 @@ const startupEnglish = {
     saveFailed: "The feature setting could not be saved.",
     decisionAssistance: {},
     usageRankedToolIndex: {},
+    skillWorkshopDecay: {},
 
     hostDesktop: {},
     openclawId: {},
