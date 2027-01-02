@@ -1031,7 +1031,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       abort.abort();
     }
   });
-  it("saves a goal without replaying a shared conversation label", async () => {
+  function sharedConversation(label?: string) {
     const a = chat({ fresh: true }),
       b = chat({ fresh: true });
     const provider = "reef",
@@ -1042,6 +1042,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
         replaceSessionEntrySync(scope, {
           sessionId: scope.sessionId,
           updatedAt: Date.now(),
+          label,
           chatType: "direct",
           delivery: {
             kind: "external",
@@ -1052,6 +1053,39 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
         }),
       );
     }
+    return { a, b, to };
+  }
+  it("preserves another session's conversation rename when a plugin clears its own title", async () => {
+    const { a, b, to } = sharedConversation("Old label");
+    const source = await captureSource(chat());
+    const blocked = await hold();
+    const { rows } = await gate!.query<{ pid: number }>(
+      `select pg_backend_pid() as pid from ${a.schema}.session_nodes where current_session_id=$1 for update`,
+      [a.scope.sessionId],
+    );
+    const rename = track(
+      applySessionEntryPatch({ ...a.scope, patch: { label: "New label" }, skipMaintenance: true }),
+    );
+    await poll(blocked).toBe(1);
+    const writer = await client.query<{ pid: number }>(blockerSql, [rows[0]!.pid]);
+    const clear = track(
+      applySessionEntryPatch({
+        ...b.scope,
+        patch: { label: undefined },
+        authority: { kind: "source", source },
+        skipMaintenance: true,
+      }),
+    );
+    await poll(() => blockedBy(writer.rows[0]!.pid)).toBe(1);
+    await gate!.query("ROLLBACK");
+    expect(await rename).toMatchObject({ label: "New label" });
+    expect(await clear).toMatchObject({ sessionId: b.scope.sessionId });
+    expect((await getSessionEntryAsync(b.scope))?.label).toBeUndefined();
+    const sql = `select label from ${a.schema}.conversations where delivery_target=$1`;
+    expect((await client.query(sql, [to])).rows).toEqual([{ label: "New label" }]);
+  });
+  it("saves a goal without replaying a shared conversation label", async () => {
+    const { a, b, to } = sharedConversation();
     await hold();
     const table = `${a.schema}.conversations`;
     const update = `update ${table} set label='new label' where delivery_target=$1`;

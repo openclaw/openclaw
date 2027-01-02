@@ -18,7 +18,9 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseAdmissionRestriction } from "../../state/openclaw-agent-execution-domain.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
+import { prepareRetainedSessionConversationForWrite } from "./session-accessor.sqlite-conversation.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
+import type { SqliteLifecycleTargetSnapshot } from "./session-accessor.sqlite-entry-equality.js";
 import {
   applySessionEntryPatchInDatabase,
   writeSessionEntryPatchInDatabase,
@@ -32,6 +34,7 @@ import {
   boundSessionEntryReplacementPublication,
   prepareSessionEntryReplacementPublication,
 } from "./session-accessor.sqlite-replacement-publication.js";
+import { resolveSqliteSessionScope } from "./session-accessor.sqlite-session-row.js";
 import { prepareSessionActorEntryPatch } from "./session-actor-entry-publication.worker.js";
 import { assertCanonicalSqliteSessionKeysCurrent } from "./session-canonical-key.js";
 import { readSessionEntryPatchPredicate } from "./session-entry-patch-guard.js";
@@ -48,6 +51,7 @@ import type {
 } from "./session-entry-patch.types.js";
 import { sealSessionEntryPublicationSource } from "./session-entry-publication-source.js";
 import { assertCapturedSessionEntryReadSource } from "./session-entry-read-source.js";
+import { SqliteSessionMutationConflictError } from "./session-mutation-conflict-error.js";
 import { readSessionPendingInputAuthorityFactsInTransaction } from "./session-pending-input-authority.kernel.js";
 import { readSessionSourceValidation } from "./session-source-predicate.worker.js";
 import { readStagedSessionTranscriptAuthority } from "./session-transcript-authority.js";
@@ -163,10 +167,43 @@ export function readSessionEntryPatchSnapshot(
       );
 }
 
+function retainsPatchConversation(
+  database: OpenClawAgentDatabase,
+  sessionKey: string,
+  current: SqliteLifecycleTargetSnapshot[number] | undefined,
+  entry: SessionEntry,
+) {
+  return (
+    current?.sessionKey === sessionKey &&
+    prepareRetainedSessionConversationForWrite({
+      database,
+      entry,
+      canonicalPreviousEntry: current.entry,
+      previousWindow: current.window?.row,
+      sessionScope: resolveSqliteSessionScope(entry, sessionKey),
+    })
+  );
+}
+
 export function commitSessionEntryPatch(
   input: SessionEntryPatchCommit | SessionEntryPatchReduction,
-  { writeTransaction, admit }: AgentWorkerOperationContext,
+  { open, writeTransaction, admit }: AgentWorkerOperationContext,
 ): SessionEntryPatchReceipt {
+  let sourceKeys: readonly string[] | undefined;
+  if (input.sourceWriteKeys?.length && "operation" in input) {
+    const database = open();
+    const current = readSessionEntryPatchSnapshot(database, input.selection, true)[0];
+    const next =
+      current &&
+      projectSessionEntryPatch({
+        ...input,
+        existing: current.entry,
+        writeBase: current.entry,
+      });
+    if (next && retainsPatchConversation(database, input.sessionKey, current, next)) {
+      sourceKeys = input.sourceWriteKeys;
+    }
+  }
   const commit = (database: OpenClawAgentDatabase) => {
     const reuseEntry =
       input.retainedEntry &&
@@ -267,6 +304,13 @@ export function commitSessionEntryPatch(
             lifecycleEffects = effects;
           },
         });
+        if (
+          sourceKeys &&
+          next &&
+          !retainsPatchConversation(database, input.sessionKey, fresh[0], next)
+        ) {
+          throw new SqliteSessionMutationConflictError(input.operationLabel);
+        }
         mutation = writeSessionEntryPatchInDatabase(database, {
           ...writeIntent,
           sessionKey: input.sessionKey,
@@ -346,7 +390,7 @@ export function commitSessionEntryPatch(
     undefined,
     false,
     input.sourceWriteKeys || input.sources?.length
-      ? input.sourceWriteKeys
+      ? sourceKeys
       : input.selection.kind === "target"
         ? [input.sessionKey, ...input.selection.target.storeKeys]
         : input.sessionKey,
