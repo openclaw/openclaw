@@ -45,7 +45,7 @@ const APPROVAL_HISTORY_PAGE_SIZE = 50;
 const APPROVAL_HISTORY_REQUIRED_SCOPE = "operator.approvals";
 const APPROVALS_DOCS_URL = "https://docs.openclaw.ai/tools/exec-approvals";
 
-function StandingGrantsEmpty(props: { loaded?: boolean; loading?: boolean }) {
+function StandingGrantsEmpty(props: { loaded: boolean; loading?: boolean }) {
   return (
     <SettingsEmpty
       message={
@@ -455,7 +455,7 @@ export function ApprovalsPage() {
                 description={t("standingGrants.description")}
                 notice={<ApprovalErrorNotice error={view().grantsError} />}
               >
-                <Loading on={requestGeneration()} fallback={<StandingGrantsEmpty loading />}>
+                <Loading on={requestGeneration()} fallback={<StandingGrantsEmpty loaded={false} />}>
                   {readGrants()}
                   {view().grants.length === 0 ? (
                     <StandingGrantsEmpty loaded={view().grantsLoaded} loading={connecting()} />
