@@ -280,8 +280,10 @@ Without `--json`, a Gateway run with best-effort delivery prints `Reply not deli
 | ---------------- | ------------------------------------------------------------------------------------------ |
 | `sent`           | Delivery completed.                                                                        |
 | `suppressed`     | Not sent on purpose, for example because a hook cancelled it or there was nothing to send. |
-| `partial_failed` | At least one payload was sent before another failed. Resending everything duplicates it.   |
-| `failed`         | Nothing was confirmed as sent, or the target was invalid.                                  |
+| `partial_failed` | Part of the reply arrived. Resending the whole reply can duplicate that part.              |
+| `failed`         | No requested reply content was confirmed, or the target was invalid.                       |
+
+If the channel confirms only a warning about a rejected attachment, `status` is `failed` even though the warning counts toward `resultCount`. If the channel also confirms the answer, `status` is `partial_failed`.
 
 | Field             | Meaning                                                                                                                                                                                                                                                                                        |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

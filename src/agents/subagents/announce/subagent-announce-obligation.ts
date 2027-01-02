@@ -583,15 +583,21 @@ function readAnnounceResponseFacts(
   const requiresAutomaticFinalReceipt =
     shouldDeliverAgentFinal &&
     (params.expectsCompletionMessage || params.sourceTool === "subagent_settle");
-  const directDeliveryFailure =
-    (shouldDeliverAgentFinal || requiresMessageToolDelivery) && directAnnounceResult
-      ? getAgentCommandDeliveryFailure(directAnnounceResult)
-      : undefined;
   const terminalDelivery = normalizeAgentRunTerminalDeliverySnapshot(
     directAnnounceResult?.deliveryStatus,
   );
   const automaticFinalDelivered =
-    terminalDelivery?.status === "sent" && terminalDelivery.resultCount > 0;
+    terminalDelivery !== undefined &&
+    terminalDelivery.resultCount > 0 &&
+    (terminalDelivery.status === "sent" ||
+      (terminalDelivery.status === "partial_failed" &&
+        directAnnounceResult?.deliveryStatus?.reason === "attachment_rejected"));
+  const directDeliveryFailure =
+    (shouldDeliverAgentFinal || requiresMessageToolDelivery) &&
+    !automaticFinalDelivered &&
+    directAnnounceResult
+      ? getAgentCommandDeliveryFailure(directAnnounceResult)
+      : undefined;
 
   return {
     directAnnounceResult,

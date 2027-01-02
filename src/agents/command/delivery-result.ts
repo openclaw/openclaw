@@ -1,5 +1,10 @@
 import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";
-import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  stripReplyMediaFailureFallback,
+  stripReplyPayloadResponsePrefix,
+  type ReplyPayload,
+} from "../../auto-reply/reply-payload.js";
 import type { NormalizeReplySkipReason } from "../../auto-reply/reply/normalize-reply.js";
 import type {
   sendDurableMessageBatchCore,
@@ -101,7 +106,14 @@ export function buildDeliveryResult(params: {
 
 type DurableSendResult = Awaited<ReturnType<typeof sendDurableMessageBatchCore>>;
 
-export function deliveryStatusFromDurableSend(send: DurableSendResult): AgentCommandDeliveryStatus {
+export function deliveryStatusFromDurableSend(
+  send: DurableSendResult,
+  attachmentEvidence?: {
+    outbound: AgentCommandDeliveryResult["payloads"];
+    textByIndex: ReadonlyMap<number, string>;
+    deliveredNonText: boolean;
+  },
+): AgentCommandDeliveryStatus {
   const payloadOutcomes = serializeDurableMessagePayloadOutcomes(send.payloadOutcomes, {
     includeHookEffect: true,
   });
@@ -109,7 +121,39 @@ export function deliveryStatusFromDurableSend(send: DurableSendResult): AgentCom
     requested: true,
     attempted: true,
     status: send.status,
+    ...(payloadOutcomes ? { payloadOutcomes } : {}),
   } as const;
+  if (attachmentEvidence && (send.status === "sent" || send.status === "partial_failed")) {
+    const confirmed =
+      attachmentEvidence.deliveredNonText ||
+      send.payloadOutcomes?.some((outcome) => {
+        if (outcome.status === "suppressed" || !outcome.results?.length) {
+          return false;
+        }
+        const payload = attachmentEvidence.outbound[outcome.index];
+        const content = attachmentEvidence.textByIndex.get(outcome.index);
+        if (!payload || !content) {
+          return false;
+        }
+        const failures = getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? [];
+        const text = stripReplyPayloadResponsePrefix(payload, content).trim();
+        return Boolean(stripReplyMediaFailureFallback(text, failures)?.trim());
+      });
+    return {
+      ...status,
+      status: confirmed ? "partial_failed" : "failed",
+      succeeded: confirmed ? "partial" : false,
+      error: true,
+      ...(send.status === "sent"
+        ? {
+            reason: "attachment_rejected",
+            errorMessage: "One or more reply attachments were rejected before sending.",
+          }
+        : { errorMessage: formatErrorMessage(send.error) }),
+      resultCount: send.results.length,
+      ...(confirmed ? { sentBeforeError: true } : {}),
+    };
+  }
   switch (send.status) {
     case "sent":
     case "suppressed":
@@ -118,7 +162,6 @@ export function deliveryStatusFromDurableSend(send: DurableSendResult): AgentCom
         succeeded: true,
         ...(send.status === "suppressed" ? { reason: send.reason } : {}),
         resultCount: send.status === "sent" ? send.results.length : 0,
-        ...(payloadOutcomes ? { payloadOutcomes } : {}),
       };
     case "partial_failed":
     case "failed":
@@ -132,7 +175,6 @@ export function deliveryStatusFromDurableSend(send: DurableSendResult): AgentCom
           : send.stage
             ? { reason: send.stage }
             : {}),
-        ...(payloadOutcomes ? { payloadOutcomes } : {}),
       };
   }
   const exhaustive: never = send;
