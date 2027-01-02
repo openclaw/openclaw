@@ -168,9 +168,9 @@ it("inlines malformed and encoded references and removes unused definitions", ()
   }
 });
 
-it("retains Responses payload inlining", () => {
+it("keeps an enum beside $ref when inlining a Responses tool parameter", () => {
   const schema = {
-    ...closed({ value: { ...reference("value"), description: "Value" } }),
+    ...closed({ value: { ...reference("value"), description: "Value", enum: ["red", "blue"] } }),
     $defs: { value: { type: "string", maxLength: 10 } },
   };
   const normalized = normalize(schema, openai);
@@ -179,10 +179,58 @@ it("retains Responses payload inlining", () => {
   const [tool] = convertTools(tools, { strict: false });
   expect(tool).toMatchObject({
     strict: false,
-    parameters: object({ value: { type: "string", maxLength: 10, description: "Value" } }),
+    parameters: object({
+      value: { type: "string", maxLength: 10, description: "Value", enum: ["red", "blue"] },
+    }),
   });
   expect(JSON.stringify(tool)).not.toContain('"$ref"');
   expect(tool?.parameters).not.toHaveProperty("$defs");
+});
+
+it("keeps the length limit beside a referenced locale on Responses tools", () => {
+  const language = { ...reference("locale"), maxLength: 2 };
+  const locale = { type: "string", enum: ["en", "zh", "en-US"] };
+  const schema = { ...required({ language }), $defs: { locale } };
+  const [tool] = convertTools([{ name: "lookup", description: "", parameters: schema }]);
+  expect(tool).toHaveProperty("parameters.properties.language", { ...locale, maxLength: 2 });
+  expect(locale).not.toHaveProperty("maxLength");
+});
+
+it("keeps the tighter string limit without changing other uses of the same definition", () => {
+  const schema = {
+    ...required({
+      empty: { ...reference("code"), maxLength: 0 },
+      original: { ...reference("code"), maxLength: 8 },
+    }),
+    $defs: { code: { type: "string", maxLength: 2 } },
+  };
+  expect(normalize(schema)).toMatchObject({
+    properties: { empty: { maxLength: 0 }, original: { maxLength: 2 } },
+  });
+});
+
+it("keeps the shared string limit when merging root anyOf enums", () => {
+  const schema = {
+    type: "object",
+    anyOf: ["english", "chinese"].map((name) =>
+      required({ language: { ...reference(name), maxLength: 2 } }),
+    ),
+    $defs: {
+      english: { type: "string", enum: ["en", "en-US"] },
+      chinese: { type: "string", enum: ["zh", "zh-CN"] },
+    },
+  };
+  const local = normalize(schema);
+  const [tool] = convertTools([{ name: "lookup", description: "", parameters: schema }]);
+  assert(tool?.parameters);
+  for (const parameters of [local, tool.parameters]) {
+    expect(parameters).toHaveProperty("required", ["language"]);
+    expect(parameters).toHaveProperty("properties.language.maxLength", 2);
+    const validator = Compile(parameters);
+    for (const language of ["en", "zh", "en-US", "zh-CN", "xx"]) {
+      expect(validator.Check({ language })).toBe(language === "en" || language === "zh");
+    }
+  }
 });
 
 it("keeps batch types through shared normalization and Codex projection", () => {

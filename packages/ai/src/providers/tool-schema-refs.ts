@@ -1,5 +1,8 @@
 import { parseLocalSchemaRefPointer } from "@openclaw/normalization-core/json-schema";
-import { isRecord as isSchemaRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  isRecord as isSchemaRecord,
+  isStringArray,
+} from "@openclaw/normalization-core/record-coerce";
 import { SCHEMA_ARRAY_KEYS, SCHEMA_MAP_KEYS, SCHEMA_OBJECT_KEYS } from "./schema-walk.js";
 import {
   MAX_TOOL_SCHEMA_DEPTH,
@@ -111,7 +114,7 @@ function inlineLocalSchemaRefsWithDefs(
   schema: unknown,
   defs: SchemaDefs | undefined,
   refStack: Set<string> | undefined,
-  state: { unresolvedLocalRefs: boolean; truncated: boolean },
+  state: { unresolvedLocalRefs: boolean; truncated: boolean; legacyRefs: boolean },
   rootDocument: unknown,
   depth = 0,
 ): unknown {
@@ -158,6 +161,16 @@ function inlineLocalSchemaRefsWithDefs(
     }
     const result: Record<string, unknown> = { ...inlined };
     copySchemaMeta(obj, result);
+    if (!state.legacyRefs && result.type === "string") {
+      const { maxLength, enum: values } = obj;
+      if (typeof maxLength === "number" && Number.isInteger(maxLength) && maxLength >= 0) {
+        result.maxLength =
+          typeof result.maxLength === "number" ? Math.min(result.maxLength, maxLength) : maxLength;
+      }
+      if (result.enum === undefined && isStringArray(values) && values.length > 0) {
+        result.enum = values;
+      }
+    }
     if (obj.nullable === true) {
       result.nullable = true;
     }
@@ -213,7 +226,14 @@ function inlineLocalSchemaRefsWithDefs(
 }
 
 export function inlineLocalToolSchemaRefs(schema: unknown, toolName?: string): unknown {
-  const state = { unresolvedLocalRefs: false, truncated: false };
+  const dialect = isSchemaRecord(schema) ? schema.$schema : undefined;
+  const state = {
+    unresolvedLocalRefs: false,
+    truncated: false,
+    legacyRefs:
+      typeof dialect === "string" &&
+      /^https?:\/\/json-schema\.org\/(?:draft-0[467]\/)?schema#?$/u.test(dialect),
+  };
   // SAFETY: Objects, including legacy array roots, can carry definition-table keys.
   const schemaRecord = schema as Record<string, unknown>;
   const normalized = inlineLocalSchemaRefsWithDefs(

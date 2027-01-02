@@ -157,6 +157,15 @@ function mergePropertySchemas(
     if (types.size === 1) {
       merged.type = Array.from(types)[0];
     }
+    if (
+      merged.type === "string" &&
+      isSchemaRecord(existing) &&
+      isSchemaRecord(incoming) &&
+      typeof existing.maxLength === "number" &&
+      existing.maxLength === incoming.maxLength
+    ) {
+      merged.maxLength = existing.maxLength;
+    }
     merged.enum = values;
     return merged;
   }
