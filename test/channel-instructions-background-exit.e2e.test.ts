@@ -9,7 +9,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createWhatsAppQaAuthState } from "../extensions/whatsapp/api.js";
 import { writeRestartToolCalls } from "./gateway-restart.test-support.js";
 import { DISCORD_LOOPBACK, startDiscordLoopback } from "./helpers/discord-loopback.js";
-import { closeHttpServer, listenLoopback } from "./helpers/gateway-integration-fixtures.js";
+import {
+  closeHttpServer,
+  connectProofClient,
+  listenLoopback,
+} from "./helpers/gateway-integration-fixtures.js";
 import { createOpenAiResponsesModelConfig } from "./helpers/openai-responses-model-fixture.js";
 import {
   isCompletionCheckRequest,
@@ -227,6 +231,7 @@ async function startWhatsAppChannel(target: string) {
   return {
     replies,
     sendFrom,
+    accountId: WA_ACCOUNT,
     user: WA_USER,
     otherUser: WA_OTHER_USER,
     id: "whatsapp",
@@ -293,6 +298,7 @@ async function startTelegramChannel() {
   return {
     replies,
     sendFrom,
+    accountId: "default",
     user: TG_USER,
     otherUser: TG_OTHER_USER,
     id: "telegram",
@@ -358,6 +364,28 @@ it.skipIf(process.platform === "win32").each([
     ...kept,
     key: WA_USER,
     update: "interrupted",
+  },
+  {
+    name: "WhatsApp scheduled job after another sender wrote in the shared session",
+    ...whatsappDirect,
+    ...kept,
+    key: WA_USER,
+    update: "scheduled",
+  },
+  {
+    name: "Telegram scheduled job after another sender wrote in the shared session",
+    channel: "telegram",
+    target: TG_USER,
+    ...kept,
+    key: TG_USER,
+    update: "scheduled",
+  },
+  {
+    name: "Control UI message in a WhatsApp session",
+    ...whatsappDirect,
+    ...kept,
+    key: WA_USER,
+    update: "control-ui",
   },
   {
     name: "Telegram direct chat after another sender wrote in the shared session",
@@ -458,14 +486,15 @@ it.skipIf(process.platform === "win32").each([
       });
     }
 
-    if (update === "interrupted" && "sendFrom" in chat) {
+    const shared = update === "interrupted" || update === "scheduled";
+    if (shared && "sendFrom" in chat) {
       await chat.sendFrom(chat.otherUser, "Any news?");
       await vi.waitFor(() => expect(chat.replies.at(-1), evidence()).toBe(chat.otherUser), {
         timeout: 60_000,
       });
     }
     const repliesBefore = "replies" in chat ? chat.replies.length : 0;
-    if (update === "interrupted") {
+    if (shared) {
       const otherTurn = model.requests.at(-1)!;
       expect(otherTurn.lastIndexOf(OTHER_CHAT)).toBeGreaterThan(otherTurn.lastIndexOf(INSTRUCTION));
     }
@@ -487,16 +516,47 @@ it.skipIf(process.platform === "win32").each([
         },
       );
     }
-    await fs.writeFile(gate, "");
-    const wakes = () =>
-      model.requests.filter((body) =>
-        body.includes(restart ? "This background command" : "CHECK_FINISHED"),
-      );
+    if (update === "scheduled" || update === "control-ui") {
+      const client = await connectProofClient(instance);
+      cleanups.push(() => client.stopAndWait());
+      if (update === "control-ui") {
+        await client.request("chat.send", {
+          sessionKey: "agent:main:main",
+          message: "DIRECT_CHECK",
+          idempotencyKey: randomUUID(),
+        });
+      } else if ("accountId" in chat) {
+        const job = await client.request<{ id: string }>("cron.add", {
+          name: "channel rule",
+          enabled: true,
+          schedule: { kind: "every", everyMs: 3_600_000 },
+          sessionTarget: "session:agent:main:main",
+          wakeMode: "now",
+          delivery: {
+            mode: "announce",
+            channel: chat.id,
+            to: chat.user,
+            accountId: chat.accountId,
+          },
+          payload: { kind: "agentTurn", message: "DIRECT_CHECK" },
+        });
+        await client.request("cron.run", { id: job.id, mode: "force" });
+      }
+    } else {
+      await fs.writeFile(gate, "");
+    }
+    const marker =
+      update === "scheduled" || update === "control-ui"
+        ? "DIRECT_CHECK"
+        : restart
+          ? "This background command"
+          : "CHECK_FINISHED";
+    const wakes = () => model.requests.filter((body) => body.includes(marker));
     await vi.waitFor(() => expect(wakes().length, evidence()).toBeGreaterThan(0), {
       timeout: 90_000,
     });
 
-    if (update === "interrupted" && "replies" in chat) {
+    if (shared && "replies" in chat) {
       await vi.waitFor(
         () => expect(chat.replies.length, evidence()).toBeGreaterThan(repliesBefore),
         { timeout: 60_000 },

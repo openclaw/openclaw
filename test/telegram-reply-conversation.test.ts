@@ -630,10 +630,25 @@ describe("system prompt conversation for an event", () => {
   });
 
   it.each([
-    ["a background command", { provider: "whatsapp", scheduled: false }, "A"],
-    ["a scheduled turn", { provider: "whatsapp", scheduled: true }, "B"],
-    ["a Control UI turn", { provider: "webchat", scheduled: false }, "B"],
-  ] as const)("prepares %s for A after B wrote", async (_name, turn, expected) => {
+    ["a background command", { provider: "whatsapp", to: "+15550000001", scheduled: false }, "A"],
+    ["a scheduled turn", { provider: "whatsapp", to: "+15550000001", scheduled: true }, "A"],
+    [
+      "a Telegram scheduled turn",
+      { provider: "telegram", to: "telegram:42", scheduled: true },
+      "A",
+    ],
+    [
+      "a scheduled turn for a chat without a rule",
+      { provider: "whatsapp", to: "+15550000003", scheduled: true },
+      undefined,
+    ],
+    [
+      "a scheduled turn without an address",
+      { provider: undefined, to: undefined, scheduled: true },
+      "B",
+    ],
+    ["a Control UI turn", { provider: "webchat", to: "+15550000001", scheduled: false }, "B"],
+  ] as const)("prepares %s after B wrote", async (_name, turn, expected) => {
     const sessionEntry: SessionEntry = {
       sessionId: "conversation",
       updatedAt: 1,
@@ -649,8 +664,8 @@ describe("system prompt conversation for an event", () => {
       BodyStripped: "Finished.",
       Provider: turn.provider,
       Surface: turn.provider,
-      OriginatingChannel: "whatsapp",
-      OriginatingTo: "+15550000001",
+      OriginatingChannel: webchat ? "whatsapp" : turn.provider,
+      OriginatingTo: turn.to,
       AccountId: "default",
       ...(webchat
         ? { ChatType: "direct" }
@@ -679,7 +694,9 @@ describe("system prompt conversation for an event", () => {
           }
         : {},
     });
-    expect(prepared.extraSystemPromptParts.at(-1)).toBe(expected);
+    expect(["A", "B"].filter((rule) => prepared.extraSystemPromptParts.includes(rule))).toEqual(
+      expected ? [expected] : [],
+    );
   });
 });
 

@@ -325,7 +325,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     resolveConversationSystemPrompt({
       cfg,
       conversation:
-        recorded && !isInternalPromptChannel && !opts?.scheduledAutomation
+        recorded && !isInternalPromptChannel
           ? selectSystemPromptConversation(conversation, recorded, sessionEntry)
           : (recorded ?? conversation),
       recorded: isSyntheticTurn || isInternalPromptChannel,
