@@ -51,6 +51,98 @@ private final class FakeVoiceNoteAudioCapture: VoiceNoteAudioCapture {
 }
 
 final class VoiceNoteRecorderTests: XCTestCase {
+    func testVoiceNoteHoldCancelsOnlyAfterSlidingLeftPastThreshold() {
+        XCTAssertFalse(OpenClawChatMicButton.shouldCancelVoiceNoteHold(startX: 200, currentX: 220))
+        XCTAssertFalse(OpenClawChatMicButton.shouldCancelVoiceNoteHold(startX: 200, currentX: 111))
+        XCTAssertTrue(OpenClawChatMicButton.shouldCancelVoiceNoteHold(startX: 200, currentX: 110))
+        XCTAssertFalse(OpenClawChatMicButton.shouldImmediatelyCancelVoiceNoteHold(startX: 200, currentX: 61))
+        XCTAssertTrue(OpenClawChatMicButton.shouldImmediatelyCancelVoiceNoteHold(startX: 200, currentX: 60))
+    }
+
+    func testVoiceNoteHoldCompletionSendsOnlyForEmptyOnlineDraft() {
+        let base = OpenClawChatComposer.VoiceNoteHoldCompletionContext(
+            isRecording: true,
+            isRequestingPermission: false,
+            hasDraftToSend: false,
+            hasPreparingAttachments: false,
+            hasReplyTarget: false,
+            isOnline: true,
+            canSendSeparateAttachment: true)
+        XCTAssertEqual(OpenClawChatComposer.voiceNoteHoldCompletionAction(reason: .released, context: base), .send)
+
+        var withDraft = base
+        withDraft.hasDraftToSend = true
+        XCTAssertEqual(
+            OpenClawChatComposer.voiceNoteHoldCompletionAction(reason: .released, context: withDraft),
+            .keepForReview)
+
+        var withPreparing = base
+        withPreparing.hasPreparingAttachments = true
+        XCTAssertEqual(
+            OpenClawChatComposer.voiceNoteHoldCompletionAction(reason: .released, context: withPreparing),
+            .keepForReview)
+
+        var withReply = base
+        withReply.hasReplyTarget = true
+        XCTAssertEqual(
+            OpenClawChatComposer.voiceNoteHoldCompletionAction(reason: .released, context: withReply),
+            .keepForReview)
+
+        var offline = base
+        offline.isOnline = false
+        XCTAssertEqual(
+            OpenClawChatComposer.voiceNoteHoldCompletionAction(reason: .released, context: offline),
+            .keepForReview)
+
+        var cannotSend = base
+        cannotSend.canSendSeparateAttachment = false
+        XCTAssertEqual(
+            OpenClawChatComposer.voiceNoteHoldCompletionAction(reason: .released, context: cannotSend),
+            .keepForReview)
+
+        var requestingPermission = base
+        requestingPermission.isRecording = false
+        requestingPermission.isRequestingPermission = true
+        XCTAssertEqual(
+            OpenClawChatComposer.voiceNoteHoldCompletionAction(reason: .released, context: requestingPermission),
+            .cancel)
+    }
+
+    func testVoiceNoteHoldInterruptionKeepsAudioWhileSlideCancels() {
+        let recording = OpenClawChatComposer.VoiceNoteHoldCompletionContext(
+            isRecording: true,
+            isRequestingPermission: false,
+            hasDraftToSend: false,
+            hasPreparingAttachments: false,
+            hasReplyTarget: false,
+            isOnline: true,
+            canSendSeparateAttachment: true)
+        var requestingPermission = recording
+        requestingPermission.isRecording = false
+        requestingPermission.isRequestingPermission = true
+        var idle = recording
+        idle.isRecording = false
+
+        XCTAssertEqual(
+            OpenClawChatComposer.voiceNoteHoldCompletionAction(reason: .interrupted, context: recording),
+            .keepForReview)
+        XCTAssertEqual(
+            OpenClawChatComposer.voiceNoteHoldCompletionAction(reason: .interrupted, context: requestingPermission),
+            .cancel)
+        XCTAssertEqual(
+            OpenClawChatComposer.voiceNoteHoldCompletionAction(reason: .slidToCancel, context: recording),
+            .cancel)
+        XCTAssertEqual(
+            OpenClawChatComposer.voiceNoteHoldCompletionAction(reason: .slidToCancel, context: requestingPermission),
+            .cancel)
+        XCTAssertEqual(
+            OpenClawChatComposer.voiceNoteHoldCompletionAction(reason: .interrupted, context: idle),
+            .none)
+        XCTAssertEqual(
+            OpenClawChatComposer.voiceNoteHoldCompletionAction(reason: .slidToCancel, context: idle),
+            .none)
+    }
+
     @MainActor
     func testStartAndFinishProduceRecordingWithDuration() async throws {
         let capture = FakeVoiceNoteAudioCapture()

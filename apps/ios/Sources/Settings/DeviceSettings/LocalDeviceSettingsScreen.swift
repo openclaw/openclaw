@@ -1,3 +1,4 @@
+import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 import UIKit
@@ -28,6 +29,7 @@ struct LocalDeviceSettingsScreen: View {
     @State private var permissions = IOSDeviceSettingsPermissions()
     /// Empty is Automatic. Talk reads it each time it starts listening (TalkSpeechLocale).
     @AppStorage(TalkSpeechLocale.phoneSelectionKey) private var talkLanguage = ""
+    @AppStorage(OpenClawVoiceNoteHoldPreferences.enabledKey) private var holdMicForVoiceNote = false
 
     private var snapshot: DeviceSettingsSnapshot {
         IOSDeviceSettingsSnapshotProducer(appModel: self.appModel, appearanceModel: self.appearanceModel)
@@ -148,6 +150,12 @@ struct LocalDeviceSettingsScreen: View {
                 key: .talkButtonEnabled,
                 value: snapshot.voice.talkButtonEnabled,
                 onlyOff: onlyOff)
+            Toggle(isOn: self.$holdMicForVoiceNote) {
+                Text("Hold mic for voice note")
+                    .font(SettingsType.label)
+            }
+            .tint(OpenClawBrand.switchOn)
+            .accessibilityIdentifier("voice-hold-mic-voice-note")
             self.toggle(
                 "Background listening",
                 key: .talkBackgroundEnabled,
