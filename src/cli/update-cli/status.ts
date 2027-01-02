@@ -60,7 +60,7 @@ import { formatCliCommand, formatRecoveryCommand } from "../command-format.js";
 import { parseUpdateTimeoutMs, resolveUpdateRoot, type UpdateStatusOptions } from "./shared.js";
 import { readUpdateRecoverySetStatus } from "./status-recovery.js";
 import { inspectUpdateReleaseStatus } from "./status-releases.js";
-import { systemServiceUpdateAdvice } from "./update-command-admit-service-account.js";
+import { unwritablePackageAdvice } from "./update-command-admit-service-account.js";
 import { readUpdateChannelConfig } from "./update-command-config.js";
 import { withUpdateDatabaseEngine } from "./update-command-database-engine.js";
 import { resolveRefusedRestartRecovery } from "./update-refused-restart-recovery.js";
@@ -419,7 +419,7 @@ async function inspectUpdateStatus(
   const newer = update.installKind === "package" && updateAvailability.latestVersion;
   const automaticUpdateHint =
     packageNotWritable && !releaseStatus?.releaseOwner
-      ? `Automatic core updates cannot apply: the package is not writable by this account. ${(newer && (await inspect("system service", () => systemServiceUpdateAdvice(process.env, packageRoot, newer), undefined))) || `When an update is available, ${formatRecoveryCommand("openclaw update")} shows the steps for this installation.`}`
+      ? `Automatic core updates cannot apply: the package is not writable by this account. ${(newer && (await inspect("package recovery", () => unwritablePackageAdvice(process.env, packageRoot, `openclaw@${newer}`), undefined))) || `When an update is available, ${formatRecoveryCommand("openclaw update")} shows the steps for this installation.`}`
       : null;
 
   const displayedRun = activeRun ?? ("lastRun" in runStatus ? runStatus.lastRun : undefined);

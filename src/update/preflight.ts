@@ -225,7 +225,9 @@ export async function preflight(params: {
         } else if (process.platform !== "win32") {
           const { uid } = await fs.stat(ancestor);
           const user = os.userInfo();
-          if (user.uid !== 0 && uid !== user.uid) {
+          if (user.uid !== 0 && uid === 0 && params.target.kind === "package") {
+            message = `'${ancestor}' is owned by root and is not writable by ${user.username}. Ask an administrator to grant this account write access to the target package directory, then retry.`;
+          } else if (user.uid !== 0 && uid !== user.uid) {
             const home = await fs.realpath(user.homedir).catch(() => null);
             if (uid === 0 && ancestor.startsWith(`${home}${path.sep}`)) {
               message = `Files in '${ancestor}' are not writable by ${user.username}. Fix ownership with: sudo chown -R ${shellEscape(user.username)} ${shellEscape(ancestor)}. Then retry the update.`;

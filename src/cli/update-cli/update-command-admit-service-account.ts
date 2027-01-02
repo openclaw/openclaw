@@ -1,5 +1,7 @@
+import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { isBunRuntime, isNodeRuntime } from "../../daemon/runtime-binary.js";
 import {
   findSystemdServiceAccountMismatch,
   type SystemdServiceAccountMismatch,
@@ -8,10 +10,8 @@ import { gatewayServiceCommandMatchesRoot } from "../../daemon/service-layout.js
 import type { GatewayServiceCommandConfig } from "../../daemon/service-types.js";
 import { findInstalledSystemdGatewayScope } from "../../daemon/systemd-scope.js";
 import { readSystemdServiceExecStart } from "../../daemon/systemd-service-files.js";
-import { parseRegistryNpmSpec } from "../../infra/npm-registry-spec.js";
 import type { UpdateAdmissionContext } from "../../infra/update-admission-contract.js";
-import { channelToNpmTag } from "../../infra/update-channels.js";
-import { detectGlobalInstallManagerForRoot, globalInstallArgs } from "../../infra/update-global.js";
+import { detectGlobalInstallManagerForRoot } from "../../infra/update-global.js";
 import { resolveNpmGlobalPrefixLayoutFromGlobalRoot } from "../../infra/update-npm-prefix.js";
 import {
   hasCommandProcessCleanupError,
@@ -45,45 +45,17 @@ export async function inspectSystemServiceAccountForAdmission(params: {
 export function formatSystemServiceAccountRefusal(
   params: {
     root: string;
-    installation: Pick<UpdateAdmissionContext["installation"], "packageManager" | "globalRoot">;
-    target: Pick<UpdateAdmissionContext["target"], "spec" | "source" | "tag" | "channel">;
+    target: Pick<UpdateAdmissionContext["target"], "spec">;
   },
   mismatch: SystemdServiceAccountMismatch,
 ): { message: string; nextAction: string } {
-  const unit = quoteCliArg(mismatch.unitName);
-  const globalRoot = params.installation.globalRoot ?? path.dirname(params.root);
-  const prefix =
-    params.installation.packageManager === "npm" && path.isAbsolute(globalRoot)
-      ? resolveNpmGlobalPrefixLayoutFromGlobalRoot(globalRoot)?.prefix
-      : undefined;
-  let install: string | undefined;
-  if (prefix) {
-    const requested = params.target.spec.trim();
-    const spec =
-      params.target.source === "artifact"
-        ? path.isAbsolute(requested)
-          ? requested
-          : undefined
-        : parseRegistryNpmSpec(
-            !requested || requested === "openclaw"
-              ? `openclaw@${params.target.tag?.trim() || channelToNpmTag(params.target.channel)}`
-              : requested.includes("@")
-                ? requested
-                : `openclaw@${requested}`,
-          )?.raw;
-    if (spec) {
-      try {
-        install = ["sudo", ...globalInstallArgs("npm", spec, params.root, prefix)]
-          .map(quoteCliArg)
-          .join(" ");
-      } catch {}
-    }
-  }
-  const nextAction = install
-    ? `Run sudo systemctl stop ${unit} && ${install} && (sudo systemctl reset-failed ${unit} || true) && sudo systemctl start ${unit}. Follow the backup and ownership-repair instructions at ${SYSTEM_SERVICE_UPDATE_DOCS}.`
-    : `Run sudo systemctl stop ${unit}; follow ${SYSTEM_SERVICE_UPDATE_DOCS} to install the requested package with its owning package manager and prefix; then run sudo systemctl start ${unit}.`;
+  const requested = params.target.spec.trim();
+  const requestedPackage = requested
+    ? `requested package ${requested}`
+    : "requested package update";
+  const nextAction = `Inspect ${mismatch.unitName}'s effective ExecStart and confirm that it runs ${params.root}. The ${requestedPackage} was not installed and the unit was not stopped. Follow ${SYSTEM_SERVICE_UPDATE_DOCS} after the package match is confirmed.`;
   return {
-    message: `Gateway service ${mismatch.unitName} runs as ${mismatch.serviceUser || "root"}, but this update runs as ${os.userInfo().username}; the candidate cannot check that account's state. ${nextAction}`,
+    message: `Gateway service ${mismatch.unitName} runs as ${mismatch.serviceUser || "root"}, but its package could not be confirmed as ${params.root}; this update runs as ${os.userInfo().username}, so the candidate cannot check that account's state. ${nextAction}`,
     nextAction,
   };
 }
@@ -97,26 +69,105 @@ export async function findSystemServicePackageUnit(env: NodeJS.ProcessEnv, root:
   return unit?.serviceUser && !["root", "0"].includes(unit.serviceUser) ? unit : undefined;
 }
 
-export async function systemServiceUpdateAdvice(
+async function systemServiceUpdateAdvice(
   env: NodeJS.ProcessEnv,
   root: string,
   version: string,
   restart = true,
 ) {
   const own: Array<{ command: GatewayServiceCommandConfig | null; unitName: string }> = [];
+  const unverified: Array<{ command: GatewayServiceCommandConfig | null; unitName: string }> = [];
   const other = await findSystemServiceAccountMismatch({
     env,
     root,
     onOwnCommand: (command, unitName) => own.push({ command, unitName }),
+    onUnverifiedCommand: (command, unitName) => unverified.push({ command, unitName }),
   });
-  const unit =
-    other?.unitName ??
-    (own[0] && (await gatewayServiceCommandMatchesRoot(root, own[0].command))
-      ? own[0].unitName
-      : undefined);
-  return unit
-    ? `System service ${unit} runs the package at ${root}. Update that package to ${version} as root${restart ? " and restart the service" : ""}. Steps: ${SYSTEM_SERVICE_UPDATE_DOCS}`
-    : undefined;
+  const candidates = [
+    ...(other
+      ? [
+          {
+            unitName: other.unitName,
+            command: {
+              programArguments: other.programArguments,
+              workingDirectory: other.workingDirectory,
+            },
+          },
+        ]
+      : []),
+    ...own,
+    ...unverified,
+  ];
+  let matched: { unitName: string; command: GatewayServiceCommandConfig | null } | undefined;
+  const inspected: Array<{
+    unitName: string;
+    command: GatewayServiceCommandConfig | null;
+    matches: boolean | null;
+  }> = [];
+  for (const candidate of candidates) {
+    const matches = await gatewayServiceCommandMatchesRoot(root, candidate.command);
+    inspected.push({ ...candidate, matches });
+    if (matches === true) {
+      matched = candidate;
+      break;
+    }
+  }
+  if (!matched) {
+    const service = inspected.find((candidate) => candidate.matches === null);
+    if (service) {
+      return `System service ${service.unitName} could not be confirmed as the package at ${root}. The unit was not stopped and no package was changed. Inspect its effective ExecStart, then update only the package that owns this installation. Steps: ${SYSTEM_SERVICE_UPDATE_DOCS}`;
+    }
+    return undefined;
+  }
+  const runtime = await resolveRootOwnedPath(matched.command?.programArguments[0] ?? "");
+  const entrypoint = await resolveRootOwnedPath(path.join(root, "openclaw.mjs"));
+  if (!runtime || !entrypoint) {
+    return `System service ${matched.unitName} runs the package at ${root}, but its runtime or package entrypoint is not in a root-owned path. The unit was not stopped and no package was changed. Ask an administrator to install the service runtime and package under root-owned paths, then retry. Steps: ${SYSTEM_SERVICE_UPDATE_DOCS}`;
+  }
+  if (!isNodeRuntime(runtime) && !isBunRuntime(runtime)) {
+    return `System service ${matched.unitName} runs the package at ${root}, but ExecStart does not use a direct Node or Bun runtime. The unit was not stopped and no package was changed. Set ExecStart to an absolute compatible runtime and preserve the package entrypoint, arguments and selectors before retrying. Steps: ${SYSTEM_SERVICE_UPDATE_DOCS}`;
+  }
+  const command = [
+    "sudo",
+    `OPENCLAW_SYSTEMD_UNIT=${quoteCliArg(matched.unitName)}`,
+    quoteCliArg(runtime),
+    quoteCliArg(entrypoint),
+    "update",
+    "--yes",
+    ...(restart ? [] : ["--no-restart"]),
+    "--tag",
+    quoteCliArg(version),
+  ].join(" ");
+  const outcome = restart
+    ? "The installed system-service updater targets that package, checks Gateway readiness, and restores the previous package if startup fails."
+    : "The installed system-service updater targets that package and leaves the Gateway running without restarting it.";
+  return `System service ${matched.unitName} runs the package at ${root}. Run ${command}. ${outcome} Steps: ${SYSTEM_SERVICE_UPDATE_DOCS}`;
+}
+
+async function resolveRootOwnedPath(candidate: string): Promise<string | undefined> {
+  if (!path.isAbsolute(candidate)) {
+    return undefined;
+  }
+  const resolved = await fs.realpath(candidate).catch(() => undefined);
+  if (!resolved || !path.isAbsolute(resolved)) {
+    return undefined;
+  }
+  for (let current = resolved; ; current = path.dirname(current)) {
+    const stat = await fs.stat(current).catch(() => undefined);
+    if (
+      !stat ||
+      stat.uid !== 0 ||
+      (stat.mode & 0o022) !== 0 ||
+      (current === resolved ? !stat.isFile() : !stat.isDirectory())
+    ) {
+      return undefined;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      break;
+    }
+  }
+  return resolved;
 }
 
 export async function unwritablePackageAdvice(
@@ -152,6 +203,7 @@ async function findSystemServiceAccountMismatch(params: {
   env: NodeJS.ProcessEnv;
   root: string;
   onOwnCommand?: (command: GatewayServiceCommandConfig | null, unitName: string) => void;
+  onUnverifiedCommand?: (command: GatewayServiceCommandConfig, unitName: string) => void;
 }): Promise<SystemdServiceAccountMismatch | undefined> {
   if (process.platform !== "linux") {
     return undefined;
@@ -198,6 +250,13 @@ async function findSystemServiceAccountMismatch(params: {
     ) {
       return mismatch;
     }
+    params.onUnverifiedCommand?.(
+      {
+        programArguments: mismatch.programArguments,
+        workingDirectory: mismatch.workingDirectory,
+      },
+      mismatch.unitName,
+    );
   }
   return undefined;
 }
