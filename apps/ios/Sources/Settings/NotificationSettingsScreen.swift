@@ -80,18 +80,25 @@ struct NotificationSettingsHubRow: View {
     private var servingEnabled = NotificationServingPreference.defaultEnabled
     @State private var authorization: UNAuthorizationStatus?
 
-    /// Off until the choice is on, Not ready until this iPhone can receive alerts, then quiet.
-    private var value: LocalizedStringKey? {
-        guard let authorization else { return nil }
+    private var delivery: NotificationDeliveryState {
+        guard let authorization else { return .off }
         let choiceOn = NotificationDeliveryChoice.isOn(
             authorization: authorization,
             servingEnabled: self.servingEnabled,
             usesHostedRelay: PushBuildConfig.current.usesOpenClawHostedRelay,
             disclosureAccepted: PushEnrollmentConsent.disclosureAccepted)
-        switch NotificationDeliveryState.resolve(choiceOn: choiceOn, inputs: .current(self.appModel)) {
-        case .off: return "Off"
+        return .resolve(choiceOn: choiceOn, inputs: .current(self.appModel))
+    }
+
+    private var value: LocalizedStringKey? {
+        guard let authorization else { return nil }
+        switch self.delivery {
+        case .off: return authorization == .denied ? "Off in iOS Settings" : "Off"
         case .ready: return nil
-        case .waitingForGateway, .waitingForApple, .notReady: return "Not ready"
+        case .unavailable: return "Unavailable"
+        case .waitingForApple: return "Waiting for Apple"
+        case .waitingForGateway: return "Waiting for OpenClaw"
+        case .notReady: return "Not ready"
         }
     }
 
@@ -110,6 +117,9 @@ struct NotificationSettingsHubRow: View {
             }
         }
         .accessibilityIdentifier("SettingsHub.Notifications")
+        .task(id: self.delivery) {
+            if self.delivery == .waitingForApple { await self.appModel.offerRegistrationRetryAfterDelay() }
+        }
         .task(id: self.servingEnabled) { await self.refreshAuthorization() }
         .onChange(of: self.scenePhase) { _, phase in
             guard phase == .active else { return }
@@ -143,6 +153,7 @@ struct NotificationDeliveryInputs: Equatable {
     var gatewayConnected: Bool
     var hasDeviceToken: Bool
     var registrationSubmitted: Bool
+    var appleFailure: AppleRegistrationFailure?
 
     @MainActor
     static func current(_ appModel: NodeAppModel) -> Self {
@@ -152,13 +163,15 @@ struct NotificationDeliveryInputs: Equatable {
             return Self(
                 gatewayConnected: true,
                 hasDeviceToken: appModel.hasAPNsDeviceToken,
-                registrationSubmitted: self.fixtureSubmitted)
+                registrationSubmitted: self.fixtureSubmitted,
+                appleFailure: appModel.appleRegistrationFailure)
         }
         #endif
         return Self(
             gatewayConnected: appModel.gatewayConnected,
             hasDeviceToken: appModel.hasAPNsDeviceToken,
-            registrationSubmitted: appModel.hasSubmittedNotificationRegistration)
+            registrationSubmitted: appModel.hasSubmittedNotificationRegistration,
+            appleFailure: appModel.appleRegistrationFailure)
     }
 
     #if DEBUG
@@ -179,12 +192,22 @@ enum NotificationDeliveryState: Equatable {
     case off
     case waitingForGateway
     case waitingForApple
-    /// Everything registration needs is here, but it hasn't been submitted.
+    case unavailable
     case notReady
     case ready
 
+    var switchOn: Bool {
+        self != .off && self != .unavailable
+    }
+
+    func showsCompletionRetry(enabled: Bool, pending: Bool) -> Bool {
+        self == .ready && enabled && pending
+    }
+
     static func resolve(choiceOn: Bool, inputs: NotificationDeliveryInputs) -> Self {
         guard choiceOn else { return .off }
+        if inputs.appleFailure == .unavailable { return .unavailable }
+        if inputs.appleFailure == .temporary { return .notReady }
         if inputs.registrationSubmitted { return .ready }
         if !inputs.gatewayConnected { return .waitingForGateway }
         if !inputs.hasDeviceToken { return .waitingForApple }

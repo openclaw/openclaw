@@ -913,6 +913,8 @@ final class NodeAppModel {
 
     private var shareDeliveryChannel: String?
     private var shareDeliveryTo: String?
+    private(set) var appleRegistrationFailure: AppleRegistrationFailure?
+    @ObservationIgnored private var completionRevocationRetry: Task<Void, Never>?
     private var apnsDeviceTokenHex: String?
     private var apnsLastRegisteredTokenHex: String?
     private var apnsRegistrationReceipt: PushRegistrationReceipt?
@@ -4523,6 +4525,8 @@ extension NodeAppModel {
         self.apnsLastRegisteredTokenHex = nil
         self.apnsLastRegisteredGatewayStableID = nil
         self.apnsRegistrationReceipt = nil
+        self.completionRevocationRetry?.cancel()
+        self.completionRevocationRetry = nil
         self.completionConfirmationPending = AgentFinishedNotification.preference != nil
         self.chatSessionRoutingRestoreTask = Task { [weak self] in
             guard !Task.isCancelled,
@@ -8804,6 +8808,28 @@ extension NodeAppModel {
         self.pushWakeLogger.info("Notification registration retry done submitted=\(submitted, privacy: .public)")
     }
 
+    func receiveAppleRegistration(_ result: Result<Data, AppleRegistrationFailure>) {
+        switch result {
+        case let .success(token):
+            self.updateAPNsDeviceToken(token)
+        case let .failure(failure):
+            self.appleRegistrationFailure = failure
+            self.apnsDeviceTokenHex = nil
+            self.apnsLastRegisteredTokenHex = nil
+            UserDefaults.standard.removeObject(forKey: Self.apnsDeviceTokenUserDefaultsKey)
+        }
+    }
+
+    func beginAppleRegistration() {
+        if self.appleRegistrationFailure == .temporary { self.appleRegistrationFailure = nil }
+    }
+
+    func offerRegistrationRetryAfterDelay() async {
+        try? await Task.sleep(for: .seconds(15))
+        guard !Task.isCancelled, !self.hasAPNsDeviceToken, self.appleRegistrationFailure == nil else { return }
+        self.appleRegistrationFailure = .temporary
+    }
+
     func updateAPNsDeviceToken(_ tokenData: Data) {
         let tokenHex = tokenData.map { String(format: "%02x", $0) }.joined()
         guard !tokenHex.isEmpty else { return }
@@ -8814,6 +8840,7 @@ extension NodeAppModel {
         }
         #endif
         self.pushWakeLogger.info("APNs token received")
+        self.appleRegistrationFailure = nil
         self.apnsDeviceTokenHex = tokenHex
         UserDefaults.standard.set(tokenHex, forKey: Self.apnsDeviceTokenUserDefaultsKey)
         Task { [weak self] in
@@ -8844,15 +8871,38 @@ extension NodeAppModel {
         self.completionConfirmationPending = false
     }
 
+    private func retryPendingRevocation() {
+        guard self.completionConfirmationPending, self.gatewayConnected,
+              AgentFinishedNotification.preference == false, self.completionRevocationRetry == nil,
+              self.connection.operator.connectedInfo?.supportsAgentFinished != false else { return }
+        self.completionRevocationRetry = Task { [weak self] in
+            var delay = 2
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled, let self else { return }
+                guard self.completionConfirmationPending, self.gatewayConnected,
+                      AgentFinishedNotification.preference == false else { break }
+                await self.revokeCompletionAlerts(shouldContinue: { !Task.isCancelled })
+                delay = min(60, delay * 2)
+            }
+            if !Task.isCancelled { self?.completionRevocationRetry = nil }
+        }
+    }
+
     private func registerAPNsTokenIfNeeded(
         shouldContinue: @MainActor @Sendable () -> Bool = { true }) async
     {
         guard shouldContinue() else { return }
         let preference = AgentFinishedNotification.preference
+        if preference != false {
+            self.completionRevocationRetry?.cancel()
+            self.completionRevocationRetry = nil
+        }
         if preference == false,
            !NotificationServingPreference.isEnabled() || self.apnsRegistrationReceipt?.agentFinished != false
         {
             await self.revokeCompletionAlerts(shouldContinue: shouldContinue)
+            self.retryPendingRevocation()
             guard shouldContinue(), NotificationServingPreference.isEnabled(),
                   AgentFinishedNotification.preference == false, !self.hasSubmittedNotificationRegistration
             else { return }

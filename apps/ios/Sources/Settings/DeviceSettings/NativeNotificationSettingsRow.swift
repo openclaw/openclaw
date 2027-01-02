@@ -24,118 +24,135 @@ struct NativeNotificationSettingsRow: View {
             (!PushBuildConfig.current.usesOpenClawHostedRelay || PushEnrollmentConsent.disclosureAccepted)
     }
 
-    /// The switch shows what this iPhone will do: on once iOS allows alerts and the app is set up
-    /// to receive them. While a change is in flight it holds the value the person chose.
-    private var isOn: Bool {
-        if let pendingValue { return pendingValue }
-        guard let authorization else { return false }
-        return NotificationDeliveryChoice.isOn(
-            authorization: authorization,
-            servingEnabled: self.servingEnabled,
-            usesHostedRelay: PushBuildConfig.current.usesOpenClawHostedRelay,
-            disclosureAccepted: PushEnrollmentConsent.disclosureAccepted)
-    }
-
-    /// Setup progress once the choice is on. The switch keeps the person's choice; this line
-    /// says when this iPhone can't receive alerts yet.
     private var delivery: NotificationDeliveryState {
-        NotificationDeliveryState.resolve(
-            choiceOn: self.isOn && self.pendingValue == nil,
-            inputs: .current(self.appModel))
+        let choiceOn = self.authorization.map {
+            NotificationDeliveryChoice.isOn(
+                authorization: $0,
+                servingEnabled: self.servingEnabled,
+                usesHostedRelay: PushBuildConfig.current.usesOpenClawHostedRelay,
+                disclosureAccepted: PushEnrollmentConsent.disclosureAccepted)
+        } ?? false
+        return .resolve(choiceOn: choiceOn, inputs: .current(self.appModel))
     }
 
-    private var statusText: String? {
+    private var statusText: String {
         if let errorText { return errorText }
+        if self.isRetrying { return String(localized: "Trying again…") }
         switch self.delivery {
-        case .off, .ready: return nil
+        case .off: return self
+            .authorization == .denied ? String(localized: "Off in iOS Settings") : String(localized: "Off")
+        case .ready: return String(localized: "Ready")
         case .waitingForGateway: return String(localized: "Waiting for OpenClaw")
         case .waitingForApple: return String(localized: "Waiting for Apple")
+        case .unavailable: return String(localized: "This version can’t receive alerts.")
         case .notReady: return String(localized: "Not ready")
         }
     }
 
-    /// Setup can be retried in place once the choice is on and only this iPhone's side is missing:
-    /// the Apple token or the registration itself. A missing Gateway connection retries on its own.
-    private var canRetry: Bool {
-        self.delivery == .waitingForApple || self.delivery == .notReady
+    var body: some View {
+        self.notificationRow
+            .background(NativeNotificationConsentAnchor(view: self.consentAnchor))
+            .onAppear { self.isVisible = true }
+            .onDisappear {
+                self.isVisible = false
+                self.actionTask?.cancel()
+                self.actionTask = nil
+                self.pendingValue = nil
+                self.isRetrying = false
+                self.consent.cancel()
+            }
+            .task { await self.refreshAuthorization() }
+            .task(id: self.delivery) {
+                if self.delivery == .waitingForApple { await self.appModel.offerRegistrationRetryAfterDelay() }
+            }
+            .onChange(of: self.scenePhase) { _, phase in
+                guard phase == .active else { return }
+                if self.resumesActivation {
+                    self.resumesActivation = false
+                    self.activate(openSettingsIfDenied: false)
+                } else {
+                    Task { await self.refreshAuthorization() }
+                }
+            }
+        self.completionRow
     }
 
-    var body: some View {
-        self.toggle
-            // Lifecycle and the consent anchor live on the switch, which is always present.
-            // Modifiers on the Group would also attach to the retry row and run when it goes away.
-                .background(NativeNotificationConsentAnchor(view: self.consentAnchor))
-                .onAppear { self.isVisible = true }
-                .onDisappear {
-                    self.isVisible = false
-                    self.actionTask?.cancel()
-                    self.actionTask = nil
-                    self.pendingValue = nil
-                    self.isRetrying = false
-                    self.consent.cancel()
-                }
-                .task { await self.refreshAuthorization() }
-                .onChange(of: self.scenePhase) { _, phase in
-                    guard phase == .active else { return }
-                    if self.resumesActivation {
-                        self.resumesActivation = false
-                        self.activate(openSettingsIfDenied: false)
-                    } else {
-                        Task { await self.refreshAuthorization() }
-                    }
-                }
-        // Asks iOS for the Apple token again and resubmits the registration, without turning
-        // alerts off or unregistering this iPhone. The row stays while the retry runs.
-        if self.canRetry || self.isRetrying {
-            Button {
-                self.retry()
-            } label: {
-                HStack {
-                    Text("Try Again").font(SettingsType.label)
-                    if self.isRetrying {
-                        Spacer(minLength: 8)
-                        ProgressView().controlSize(.small)
+    private var notificationRow: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Allow Notifications").font(SettingsType.label)
+                HStack(spacing: 8) {
+                    Text(verbatim: self.statusText)
+                        .font(SettingsType.description)
+                        .foregroundStyle(SettingsInk.secondary)
+                    if self.delivery == .notReady, !self.isRetrying {
+                        Button("Try Again") { self.retry() }
+                            .font(SettingsType.description)
+                            .buttonStyle(.borderless)
+                            .disabled(self.actionTask != nil)
+                            .accessibilityIdentifier("NativeSettings.Notifications.Retry")
                     }
                 }
             }
-            .disabled(self.actionTask != nil)
-            .accessibilityIdentifier("NativeSettings.Notifications.Retry")
-        }
-
-        if self.appModel.connection.operator.connectedInfo?.supportsAgentFinished == false {
-            self.completionLabel(unsupported: true)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("NativeSettings.AgentFinished.Unsupported")
-        } else {
-            VStack(alignment: .leading, spacing: 4) {
-                Toggle(isOn: self.$agentFinished) {
-                    self.completionLabel(unsupported: false)
+            Spacer(minLength: 8)
+            Toggle(isOn: Binding(
+                get: { self.pendingValue ?? self.delivery.switchOn },
+                set: { enabled in
+                    if enabled { self.activate(openSettingsIfDenied: true) } else { self.deactivate() }
+                })) {
+                    Text("Allow Notifications").font(SettingsType.label)
                 }
+                .labelsHidden()
+                    .tint(OpenClawBrand.switchOn)
+                    .disabled(self.actionTask != nil || self.delivery == .unavailable)
+                    .accessibilityIdentifier("NativeSettings.Notifications")
+        }
+    }
+
+    @ViewBuilder private var completionRow: some View {
+        if self.appModel.connection.operator.connectedInfo?.supportsAgentFinished == false, self.delivery == .ready {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Agent finished").font(SettingsType.label)
+                Text("Update your Gateway to get these alerts.")
+                    .font(SettingsType.description)
+                    .foregroundStyle(SettingsInk.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("NativeSettings.AgentFinished.Unsupported")
+        } else {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Agent finished").font(SettingsType.label)
+                    self.completionStatus
+                }
+                Spacer(minLength: 8)
+                Toggle(isOn: self.$agentFinished) {
+                    Text("Agent finished").font(SettingsType.label)
+                }
+                .labelsHidden()
                 .tint(OpenClawBrand.switchOn)
-                .disabled(self.actionTask != nil || !self.servingEnabled || (!self.agentFinished && !self.isOn))
+                .disabled(self.actionTask != nil || (!self.agentFinished && self.delivery != .ready))
                 .accessibilityIdentifier("NativeSettings.AgentFinished")
                 .onChange(of: self.agentFinished) { _, _ in self.retryCompletion() }
-                if self.appModel.completionConfirmationPending || self.isRetryingCompletion {
-                    HStack(spacing: 8) {
-                        if self.appModel.gatewayConnected {
-                            Button("Retry") { self.retryCompletion() }
-                                .font(SettingsType.label)
-                                .buttonStyle(.borderless)
-                                .disabled(self.isRetryingCompletion || self.actionTask != nil)
-                                .accessibilityIdentifier("NativeSettings.AgentFinished.Retry")
-                        }
-                        Group {
-                            if self.isRetryingCompletion {
-                                Text("Saving…")
-                            } else {
-                                Text(self.appModel
-                                    .gatewayConnected ? "Not confirmed by Gateway" : "Waiting for OpenClaw")
-                            }
-                        }
-                        .font(SettingsType.description)
-                        .foregroundStyle(SettingsInk.secondary)
-                    }
-                }
+            }
+        }
+    }
+
+    private var completionStatus: some View {
+        HStack(spacing: 8) {
+            if self.agentFinished, self.delivery == .ready, self.isRetryingCompletion {
+                Text("Saving…").font(SettingsType.description).foregroundStyle(SettingsInk.secondary)
+            } else if self.delivery.showsCompletionRetry(
+                enabled: self.agentFinished, pending: self.appModel.completionConfirmationPending)
+            {
+                Text("Not confirmed").font(SettingsType.description).foregroundStyle(SettingsInk.secondary)
+                Button("Try Again") { self.retryCompletion() }
+                    .font(SettingsType.description)
+                    .buttonStyle(.borderless)
+                    .disabled(self.actionTask != nil)
+                    .accessibilityIdentifier("NativeSettings.AgentFinished.Retry")
+            } else {
+                Text("When a reply is ready").font(SettingsType.description).foregroundStyle(SettingsInk.secondary)
             }
         }
     }
@@ -146,41 +163,6 @@ struct NativeNotificationSettingsRow: View {
             defer { self.isRetryingCompletion = false }
             await self.appModel.retryNotificationRegistration(shouldContinue: { true })
         }
-    }
-
-    private func completionLabel(unsupported: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("Agent finished").font(SettingsType.label)
-            if unsupported {
-                Text("Update your Gateway to get these alerts.")
-                    .font(SettingsType.description)
-                    .foregroundStyle(SettingsInk.secondary)
-            }
-        }
-    }
-
-    private var toggle: some View {
-        Toggle(isOn: Binding(
-            get: { self.isOn },
-            set: { enabled in
-                if enabled {
-                    self.activate(openSettingsIfDenied: true)
-                } else {
-                    self.deactivate()
-                }
-            })) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Allow Notifications").font(SettingsType.label)
-                    if let statusText = self.statusText {
-                        Text(verbatim: statusText)
-                            .font(SettingsType.description)
-                            .foregroundStyle(SettingsInk.secondary)
-                    }
-                }
-            }
-            .tint(OpenClawBrand.switchOn)
-                .disabled(self.actionTask != nil)
-                .accessibilityIdentifier("NativeSettings.Notifications")
     }
 
     private func refreshAuthorization() async {
