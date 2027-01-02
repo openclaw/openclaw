@@ -177,6 +177,19 @@ export function findUninspectedPluginDiagnostic(diagnostics: readonly PluginDiag
   return diagnostics.find((diagnostic) => diagnostic.configDisposition === "preserve");
 }
 
+export function findInvalidPluginManifest(
+  diagnostics: readonly PluginDiagnostic[],
+  pluginId: string,
+) {
+  const id = normalizePluginId(pluginId);
+  return diagnostics.find(
+    (diagnostic) =>
+      diagnostic.code === "plugin-manifest-invalid" &&
+      diagnostic.pluginId !== undefined &&
+      normalizePluginId(diagnostic.pluginId) === id,
+  );
+}
+
 export function pluginDiagnosticToConfigWarning(diagnostic: PluginDiagnostic, configPath: string) {
   return {
     path: configPath,

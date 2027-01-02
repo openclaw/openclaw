@@ -53,6 +53,7 @@ export type PluginDiagnosticCode =
   | "plugin-discovery-inspection-failed"
   | "plugin-install-path-missing"
   | "plugin-manifest-inspection-failed"
+  | "plugin-manifest-invalid"
   | "plugin-state-migration"
   | "plugin-source-snapshot-invalid"
   | "plugin-verification"

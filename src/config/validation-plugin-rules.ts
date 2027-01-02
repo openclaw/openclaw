@@ -11,6 +11,7 @@ import { isExplicitPluginDisableMarker, normalizePluginId } from "../plugins/con
 import {
   findUninspectedPluginDiagnostic,
   pluginDiagnosticToConfigWarning,
+  findInvalidPluginManifest,
 } from "../plugins/discovery-availability.js";
 import { loadInstalledPluginIndexInstallRecordsSync } from "../plugins/installed-plugin-index-record-reader.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
@@ -536,7 +537,9 @@ export function validatePreparedConfigWithPlugins(
           continue;
         }
         const hint = hasStalePluginEvidence(trimmed)
-          ? `stale channel plugin config ignored; run ${doctorFix()} to remove stale config, or install the plugin`
+          ? findInvalidPluginManifest(ensureRegistry().registry.diagnostics, trimmed)
+            ? "settings kept; repair the plugin to use this channel"
+            : `stale channel plugin config ignored; run ${doctorFix()} to remove stale config, or install the plugin`
           : isExplicitPluginDisableMarker(config.channels[key])
             ? "disabled channel marker preserved; install the plugin to validate it"
             : undefined;

@@ -300,14 +300,16 @@ export function buildPluginManifestRegistry(
               }
             : loadPluginManifest(candidate.rootDir, rejectHardlinks);
     if (!manifestRes.ok) {
+      const code = "diagnosticCode" in manifestRes ? manifestRes.diagnosticCode : undefined;
       diagnostics.push({
         level: "error",
-        pluginId: candidate.diagnosticIdHint ?? candidate.idHint,
+        pluginId:
+          (code ? undefined : resolvePluginCandidateInstallOwner(candidate)) ??
+          candidate.diagnosticIdHint ??
+          candidate.idHint,
         message: manifestRes.error,
         source: manifestRes.manifestPath,
-        ...("diagnosticCode" in manifestRes && manifestRes.diagnosticCode
-          ? { code: manifestRes.diagnosticCode }
-          : {}),
+        code: code ?? "plugin-manifest-invalid",
       });
       continue;
     }

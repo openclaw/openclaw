@@ -799,6 +799,8 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
           level: "error",
           message: bundleManifest.error,
           source: bundleManifest.manifestPath,
+          code: "plugin-manifest-invalid",
+          ...(params.installOwner ? { pluginId: params.installOwner } : {}),
         });
       } else {
         addCandidate({
