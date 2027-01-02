@@ -291,10 +291,9 @@ export async function executeQueuedContextEngineCompaction(input: {
                 hostOwnsCompactionLifecycle: engineOwnsCompaction,
                 requestBudget: host.requestBudget,
                 pendingUserEntryId: host.pendingUserEntryId,
-                preparedSession:
-                  contextEngine.info.id === "legacy" ? host.preparedSession : undefined,
+                preparedSession: host.preparedSession,
                 withCompactionPersistenceAsync:
-                  contextEngine.info.id === "legacy" && host.preparedSession
+                  host.preparedSession
                     ? host.withCompactionPersistenceAsync
                     : undefined,
                 recordCompaction: (receipt) => {

@@ -45,6 +45,7 @@ import {
 } from "../compaction-successor.js";
 import { resolveContextEngineCapabilities } from "../context-engine-capabilities.js";
 import { log } from "../logger.js";
+import { persistCompactionBoundaryWithSessionEntryAsync } from "../../../config/sessions/session-accessor.sqlite-compaction-runtime.js";
 import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
 import type { EmbeddedAgentCompactResult } from "../types.js";
 import { mergeUsageIntoAccumulator, type UsageAccumulator } from "../usage-accumulator.js";
@@ -290,6 +291,16 @@ async function executeRecoveryCompaction(
                 requestFromEntryId,
                 pendingRequestState: "unresolved",
                 ...(recovery.minimumTail ? { minimumTail: true } : {}),
+                withCompactionPersistenceAsync: (prepared) =>
+                  persistCompactionBoundaryWithSessionEntryAsync(
+                    prepared.scope,
+                    {
+                      prepared,
+                      tokensAfter: prepared.event.tokensAfter,
+                      transcriptByteCompactionLatch: null,
+                    },
+                    owner.assertActive,
+                  ),
                 memoryTranscript: owner.sessionManager
                   ? {
                       sessionManager: owner.sessionManager,
