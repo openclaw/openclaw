@@ -13,6 +13,10 @@ OpenClaw can turn corrections and hard-won insights into
 [learned skills](/tools/skill-workshop) that future sessions load. This is on by default
 (`plugins.entries.skill-workshop.config.autonomous.mode: "auto"`).
 
+Learning saves instructions in the agent's Skill Workshop. It doesn't train or
+fine-tune the model. Future runs read the saved skills when a task calls for them.
+Facts and preferences belong in [memory](/concepts/memory).
+
 Learning happens in four places:
 
 - **The agent you are talking to** fixes a learned skill that misled it, or saves a lesson
@@ -27,6 +31,21 @@ Learning happens in four places:
 Changes apply immediately, and you can [undo](/tools/skill-workshop#undo) them. To review
 background learning first, use `propose` mode. It saves
 [drafts](/tools/skill-workshop#drafts) that you review with `/learn drafts`.
+
+## Example: learning a reporting procedure
+
+Suppose you ask for a weekly sales report and correct the agent for counting
+canceled orders. The agent can update its reporting skill with the step that
+was missing: exclude canceled orders before calculating revenue.
+
+When a later report uses that skill, the agent reads the corrected procedure.
+The reusable filtering step belongs in the skill. An order number from the first
+report stays in the conversation, and your preference for concise reports belongs
+in memory.
+
+To check what the agent saved, open the changed skill from the **Learned** row
+and read its instructions. Use **Undo** if the lesson is wrong. A review that
+finds no reusable lesson makes no change.
 
 ## When a review runs
 
