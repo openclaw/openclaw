@@ -1810,7 +1810,6 @@ export async function startEarlySummary(
     return undefined;
   }
   if (!turn && !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
-    state.nearHistoryGuard.delete(key);
     return undefined;
   }
   for (const [paused, until] of state.earlyPausedUntil) {
