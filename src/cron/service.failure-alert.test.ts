@@ -302,7 +302,7 @@ describe("CronService failure alerts", () => {
             : [
                 "OpenClaw couldn’t use this automation’s model.",
                 "In Automations, check this automation’s model and choose an available one.",
-                "OpenClaw couldn't confirm whether a message was delivered.",
+                "The scheduled message wasn't delivered.",
               ];
         expect(alert.text).toBe(['Automation "Weekly report" failed', ...lines].join("\n"));
         expect(cron.getJob(job.id)?.state.lastErrorReason).toBe("model_not_found");
@@ -847,7 +847,10 @@ describe("CronService failure alerts", () => {
 
   it.each([
     [true, "This run sent a message to Telegram."],
-    [undefined, "OpenClaw couldn't confirm whether a message reached Telegram."],
+    [
+      undefined,
+      "OpenClaw couldn't confirm whether a message reached Telegram.\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.",
+    ],
     [false, "No message from this run reached Telegram."],
   ] as const)("sends one bounded alert for delivered=%s", (delivered, line) =>
     withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
@@ -858,6 +861,7 @@ describe("CronService failure alerts", () => {
       await runJob(job, 1, {
         status: "error",
         delivered,
+        hadPotentialSideEffects: delivered === undefined,
         delivery: {
           delivered,
           resolved: { ok: true, channel, to },
@@ -1396,6 +1400,17 @@ describe("CronService failure alerts", () => {
     );
   });
 
+  it("alerts a shared webhook when a local-provider skip sends no report", () =>
+    withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
+      const webhook = { mode: "webhook", to: "https://example.test/report" } as const;
+      const job = await addJob("local report", {
+        delivery: webhook,
+        failureAlert: { ...webhook, after: 1, includeSkipped: true },
+      });
+      await runJob(job, 1, skipped("Local provider unavailable at http://127.0.0.1:11434"));
+      expectAlertFields(sendCronFailureAlert, webhook);
+    }));
+
   it("threads failure alert mode/accountId and skips best-effort jobs", () =>
     withAlerts(
       async ({ sendCronFailureAlert, addJob, runJob }) => {
@@ -1491,7 +1506,7 @@ describe("CronService failure alerts", () => {
 
           await runJob(job, 1);
           expect(alertCallArg(sendCronFailureAlert).text).toBe(
-            `Automation "closed detail alert" failed\n${expected}\nOpenClaw couldn't confirm whether a message was delivered.`,
+            `Automation "closed detail alert" failed\n${expected}\nThe scheduled message wasn't delivered.`,
           );
         },
         {

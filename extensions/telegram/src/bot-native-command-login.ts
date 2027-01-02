@@ -148,7 +148,7 @@ export async function executeTelegramLoginCommand(params: {
     try {
       const targetSessionEntryAtStart = await dispatch.nativeCommandRuntime.getSessionEntryAsync({
         agentId: dispatch.route.agentId,
-        sessionKey: dispatch.targetSessionKey,
+        sessionKey: dispatch.transcript.sessionKey,
         storePath: resolveStorePath(dispatch.runtimeCfg.session?.store, {
           agentId: dispatch.route.agentId,
         }),
@@ -185,7 +185,8 @@ export async function executeTelegramLoginCommand(params: {
         let adoptionDecision: ReturnType<typeof decideProviderLoginSessionAdoption> | undefined;
         try {
           const persisted = await prepareSessionEntryPatch({
-            sessionKey: dispatch.targetSessionKey,
+            agentId: dispatch.route.agentId,
+            sessionKey: dispatch.transcript.sessionKey,
             storePath,
             requireWriteSuccess: true,
             skipMaintenance: true,

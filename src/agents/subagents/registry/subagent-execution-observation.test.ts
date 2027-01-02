@@ -37,6 +37,8 @@ it("reports capacity-waiting subagents as queued", () => {
     expect(observeSubagentExecution(entry, [])).toEqual({ state: "queued" });
     releaseWait?.();
     expect(observeSubagentExecution(entry, [])).toEqual({ state: "running" });
+    registerAgentRunCapacityWait(entry.runId, getAgentRunLifecycleGeneration())?.("abandoned");
+    expect(observeSubagentExecution(entry, [])).toEqual({ state: "queued" });
   } finally {
     releaseWait?.();
     releaseAgentRunContext(entry.runId, claim);

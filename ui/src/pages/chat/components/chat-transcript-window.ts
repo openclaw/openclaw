@@ -8,25 +8,21 @@ const STEP_ROWS = 3;
 const KEEP_SCREENS = 1;
 const LOAD_SCREENS = 1.5;
 const LOAD_PX = 1600;
+const REST_LOAD_PX = 4400;
 
 type WindowView = {
   viewport: HTMLElement;
   content: HTMLElement;
   following: boolean;
-};
-
-export type WindowStep = {
-  moved: boolean;
-  direction: "up" | "down" | null;
-  budget: number;
+  moving: boolean;
 };
 
 export function transcriptGap(content: HTMLElement): Element | undefined {
   return [...content.children].find((child) => child.hasAttribute("data-transcript-gap"));
 }
 
-function nearPx(screen: number): number {
-  return Math.max(LOAD_SCREENS * screen, LOAD_PX);
+function nearPx(screen: number, moving: boolean): number {
+  return Math.max(LOAD_SCREENS * screen, moving ? LOAD_PX : REST_LOAD_PX);
 }
 
 export class TranscriptRowWindow {
@@ -168,37 +164,50 @@ export class TranscriptRowWindow {
     }
   }
 
-  update({ viewport, content, following }: WindowView): WindowStep | null {
+  update({ viewport, content, following, moving }: WindowView): boolean {
     this.measure(content);
     const { rows } = this;
     const screen = viewport.clientHeight;
     const view = viewport.getBoundingClientRect();
     const gap = transcriptGap(content)?.getBoundingClientRect();
-    const near = nearPx(screen);
-    const keep = near + KEEP_SCREENS * screen;
+    const near = nearPx(screen, moving);
+    const behind = near + KEEP_SCREENS * screen;
+    const keep = nearPx(screen, false) + KEEP_SCREENS * screen;
     const from = { ...this.current };
     let { start, end, tail } = from;
     let direction: "up" | "down" | null = null;
+    let filledTo = gap?.top ?? view.bottom;
     if (gap && gap.bottom <= view.top) {
       start = end = tail;
-    } else if (gap && gap.top < view.top - near && gap.bottom > view.bottom + near) {
-      let top = gap.top;
-      let index = end;
-      while (index < tail && top < view.top) {
-        top += this.#size(rows[index++]!);
-      }
-      start = Math.max(0, index - 1);
-      end = index;
     } else if (gap && gap.top < view.bottom + near) {
-      direction = "down";
+      if (filledTo < view.top - near) {
+        while (end < tail && filledTo + this.#size(rows[end]!) <= view.top) {
+          filledTo += this.#size(rows[end++]!);
+        }
+        start = end;
+      } else {
+        direction = "down";
+      }
+      while (end < tail && filledTo < view.bottom) {
+        filledTo += this.#size(rows[end++]!);
+      }
     }
     const listTop = content.getBoundingClientRect().top;
     if (!direction && start > 0 && listTop > view.top - near) {
       direction = "up";
     }
-    const top = view.top - keep;
-    const bottom = view.bottom + keep;
+    const top = view.top - (direction === "down" ? behind : keep);
+    const bottom = view.bottom + (direction === "up" ? behind : keep);
     const wholeTail = start === tail;
+    if (direction === "up") {
+      for (let height = view.top - listTop; start > 0 && height < near + screen;) {
+        height += this.#size(rows[--start]!);
+      }
+    } else if (direction === "down") {
+      for (let height = filledTo - view.bottom; end < tail && height < near + screen;) {
+        height += this.#size(rows[end++]!);
+      }
+    }
     for (const row of content.children) {
       if (!(row instanceof HTMLElement) || !row.dataset.index || row.dataset.retained) {
         continue;
@@ -234,13 +243,10 @@ export class TranscriptRowWindow {
       }
     }
     const moved = start !== from.start || end !== from.end || tail !== from.tail;
-    if (!moved && !direction) {
-      return null;
-    }
     if (moved) {
       this.#set(start, end, tail);
     }
-    return { moved, direction, budget: listTop > view.top - 2 * screen ? 14 : 6 };
+    return moved;
   }
 
   extend(direction: "up" | "down"): boolean {
@@ -265,7 +271,7 @@ export class TranscriptRowWindow {
     if (next === start) {
       return false;
     }
-    const keep = nearPx(screen) + (KEEP_SCREENS + 1) * screen;
+    const keep = nearPx(screen, true) + (KEEP_SCREENS + 1) * screen;
     let last = start;
     for (let height = 0; last < end && height < keep; last++) {
       height += this.#size(this.rows[last]!);

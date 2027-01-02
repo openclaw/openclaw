@@ -34,18 +34,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
-import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasAnyDescendant
-import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
@@ -53,6 +49,7 @@ import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -165,16 +162,19 @@ class GatewaySettingsScreenTest {
         prefs.gatewayRegistry.upsert(entry)
         admitOperator(owner.begin(target), endpoint)
       }
-      composeRule.onNodeWithText("Sign out of saved browser session").performScrollTo().assertIsDisplayed()
-      composeRule.onNodeWithText("Forget").performScrollTo().performClick()
-      composeRule.onNode(hasText("Forget") and hasAnyAncestor(isDialog())).performClick()
+      openLogin("Team Gateway")
+      composeRule.onNodeWithText("End browser session").performScrollTo().assertIsDisplayed()
+      back()
+      composeRule.onNodeWithText("Forget Gateway").performScrollTo().performClick()
+      composeRule.onNodeWithText("Forget Team Gateway?").assertIsDisplayed()
+      composeRule.onNodeWithText("Forget").performClick()
       drainWithMainLooper { withTimeout(10_000) { prefs.gatewayRegistry.entries.first { it.isEmpty() } } }
-      composeRule.onNodeWithText("No paired gateways.").performScrollTo().assertIsDisplayed()
+      composeRule.onNodeWithText("Saved Gateways").assertDoesNotExist()
       composeRule.runOnIdle { prefs.gatewayRegistry.upsert(entry) }
-      composeRule.onNodeWithText("Sign in with browser").performScrollTo().assertIsDisplayed()
+      openLogin("Team Gateway")
       capture("readded-browser-gateway")
-      composeRule.onNodeWithText("Proxy authentication: None").assertIsDisplayed()
-      composeRule.onNodeWithText("Sign out of saved browser session").assertDoesNotExist()
+      composeRule.onNodeWithText("None").assertIsSelected()
+      composeRule.onNodeWithText("End browser session").assertDoesNotExist()
       assertFalse(owner.hasSession(target))
     }
   }
@@ -198,52 +198,44 @@ class GatewaySettingsScreenTest {
         model.chatComposerState.textDrafts[currentOwner] = "Unsent in the previous account"
         model.chatComposerState.textDrafts[otherOwner] = "Unrelated"
         model.chatComposerState.addAttachments(currentOwner, listOf(PendingAttachment("a", "a.txt", "text/plain", "YQ==")))
-        assertTrue(app.chatShareDraftQueue.enqueue(ChatShareDraft(104L, "shared", emptyList(), 0), currentOwner))
+        assertTrue(app.chatShareDraftQueue.enqueue(ChatShareDraft(104L, "shared", emptyList()), currentOwner))
       }
       val otherProfile = app.prefs.loadBrowserSessionProfiles()[other.browserSessionOrigin()]
-      composeRule.onNodeWithText("Sign in with browser").performScrollTo()
-      capture("saved-browser-signout")
-      composeRule.onNodeWithText("Change login").performScrollTo().performClick()
+      openLogin()
+      capture("saved-browser-login")
+
+      fun cancelReview(
+        action: String,
+        question: String,
+      ) {
+        composeRule.onNodeWithText(action).performClick()
+        composeRule.onNodeWithText(question).assertIsDisplayed()
+        composeRule.onNodeWithText("unsent drafts", substring = true).performScrollTo().assertIsDisplayed()
+        capture(action.lowercase().replace(' ', '-'))
+        composeRule.onNodeWithText("Cancel").performClick()
+        assertTrue(owner.hasSession(target))
+        assertEquals("Unsent in the previous account", model.chatComposerState.textDrafts[currentOwner])
+      }
+      cancelReview("Review browser sign-in", "Sign in to the proxy")
+      cancelReview("End browser session", "End the browser session?")
       composeRule.onNodeWithText("None").performClick()
-      composeRule.onNodeWithText("Change proxy login?").assertIsDisplayed()
-      composeRule.onNode(hasText("Cancel") and hasAnyAncestor(hasAnyDescendant(hasText("Change proxy login?")))).performClick()
-      composeRule.onNodeWithText("Cancel").performClick()
-      assertTrue(owner.hasSession(target))
-      assertEquals("Unsent in the previous account", model.chatComposerState.textDrafts[currentOwner])
-      composeRule.onNodeWithText("Proxy authentication: Browser sign-in").assertIsDisplayed()
-      composeRule.onNodeWithText("Sign in with browser").performScrollTo().performClick()
-      composeRule.onNodeWithText("Replace browser sign-in?").assertIsDisplayed()
-      composeRule.onNodeWithText("unsent drafts", substring = true).assertIsDisplayed()
-      capture("replace-browser-login", dialog = true)
-      composeRule.onNodeWithText("Cancel").performClick()
-      assertTrue(owner.hasSession(target))
-      assertEquals("Unsent in the previous account", model.chatComposerState.textDrafts[currentOwner])
-      composeRule
-        .onNodeWithText("Sign out of saved browser session")
-        .performScrollTo()
-        .assertIsDisplayed()
-        .performClick()
-      composeRule.onNodeWithText("Sign out of browser session?").assertIsDisplayed()
-      composeRule.onNodeWithText("unsent drafts", substring = true).assertIsDisplayed()
-      capture("confirm-browser-signout", dialog = true)
-      composeRule.onNodeWithText("Cancel").performClick()
-      assertTrue(owner.hasSession(target))
-      assertEquals("Unsent in the previous account", model.chatComposerState.textDrafts[currentOwner])
-      composeRule.onNodeWithText("Sign out of saved browser session").performClick()
+      cancelReview("Remove login", "Remove proxy login?")
+      composeRule.onNodeWithText("Browser sign-in").performClick()
+      composeRule.onNodeWithText("End browser session").performScrollTo().performClick()
       val cleanup = ReflectionHelpers.getField<Mutex>(model, "shareLaunchMutex")
       val grant = checkNotNull(owner.authorization(GatewayEndpoint.manual(target.host, target.port, true)))
       val request = Request.Builder().url(target).build()
       grant.requireCurrent(request)
       assertTrue(cleanup.tryLock())
       try {
-        composeRule.onNodeWithText("Sign out").performClick()
+        composeRule.onNodeWithText("End session").performClick()
         drainWithMainLooper {
           withTimeout(5_000) {
             while (runCatching { grant.requireCurrent(request) }.isSuccess) delay(10)
           }
         }
         assertEquals("", app.prefs.loadBrowserSessionProfiles()[target.browserSessionOrigin()])
-        composeRule.onNodeWithText("Sign in with browser").assertIsNotEnabled()
+        composeRule.onNodeWithText("Review browser sign-in").assertIsNotEnabled()
       } finally {
         cleanup.unlock()
       }
@@ -254,8 +246,8 @@ class GatewaySettingsScreenTest {
       }
       // The session disappears before the sign-out task re-enables the button on Main.
       composeRule.waitUntil {
-        composeRule.onAllNodes(hasText("Sign in with browser") and isEnabled()).fetchSemanticsNodes().size == 1 &&
-          composeRule.onAllNodesWithText("Sign out of saved browser session").fetchSemanticsNodes().isEmpty()
+        composeRule.onAllNodes(hasText("Review browser sign-in") and isEnabled()).fetchSemanticsNodes().size == 1 &&
+          composeRule.onAllNodesWithText("End browser session").fetchSemanticsNodes().isEmpty()
       }
       assertFalse(owner.hasSession(target))
       assertTrue(owner.hasSession(other))
@@ -265,12 +257,12 @@ class GatewaySettingsScreenTest {
       assertNull(model.chatComposerState.attachments.value[currentOwner])
       assertNull(app.chatShareDraftQueue.ownerOf(104L))
       assertEquals("Unrelated", model.chatComposerState.textDrafts[otherOwner])
-      composeRule.onNodeWithText("Sign in with browser").performScrollTo().assertIsDisplayed()
-      composeRule.onNodeWithText("Proxy authentication: Browser sign-in (signed out)").assertIsDisplayed()
+      back()
+      composeRule.onNodeWithText("Signed out").assertIsDisplayed()
       capture("signed-out-browser")
-      composeRule.onNodeWithText("Sign in with browser").performClick()
-      composeRule.onNodeWithText("Use browser sign-in?").assertIsDisplayed()
-      capture("confirm-browser-enrollment", dialog = true)
+      openPage("Proxy login")
+      composeRule.onNodeWithText("Review browser sign-in").performClick()
+      composeRule.onNodeWithText("unsent drafts", substring = true).performScrollTo().assertIsDisplayed()
       composeRule.onNodeWithText("Cancel").performClick()
       assertFalse(owner.hasSession(target))
     }
@@ -297,7 +289,7 @@ class GatewaySettingsScreenTest {
       }
       assertFalse(owner.hasSession(target))
       assertEquals("synthetic", tokens.loadToken(endpoint.stableId, "device", "operator"))
-      composeRule.onNodeWithText("Proxy authentication: Browser sign-in (signed out)").performScrollTo()
+      composeRule.onNodeWithText("Signed out").performScrollTo()
       capture("interrupted-browser-cleanup")
       val reopened = ReverseProxyBrowserSessions(prefs, profiles)
       assertFalse(reopened.hasSession(target))
@@ -315,24 +307,31 @@ class GatewaySettingsScreenTest {
   }
 
   @Test
-  fun gatewayMetricUsesLocalOverrideAndRestoresConnectedServerName() {
+  fun switchingWaitsForAReviewOfTheAddressStillInUse() {
     showGateway(connected = true)
-    capture("default-gateway-metric")
-    composeRule.onNodeWithText("OpenClaw Gateway").assertIsDisplayed()
+    val currentId = "manual|127.0.0.1|18789"
+    val other = gatewayRegistryEntry(GatewayEndpoint.manual("127.0.0.2", 18789, false), null).copy(name = "Workshop")
+    composeRule.runOnIdle { prefs.gatewayRegistry.upsert(other) }
+    composeRule.onNodeWithText("Connect").performClick()
+    composeRule.onNodeWithText("Connect to Workshop?").assertIsDisplayed()
+    composeRule.onNodeWithText("Workshop will replace Local QA Gateway", substring = true).assertIsDisplayed()
+    composeRule.onNodeWithText("ws://127.0.0.2:18789").assertIsDisplayed()
+    capture("change-gateway")
+    composeRule.runOnIdle { prefs.gatewayRegistry.upsert(other.copy(port = 18790)) }
+    composeRule.onNodeWithText("ws://127.0.0.2:18790").assertIsDisplayed()
+    composeRule.onNodeWithText("The address changed. Check it again.").assertIsDisplayed()
+    composeRule.onNodeWithText("Cancel").performClick()
     composeRule.runOnIdle {
-      assertTrue(prefs.gatewayRegistry.rename("manual|127.0.0.1|18789", "My gateway"))
+      assertEquals(currentId, prefs.gatewayRegistry.activeStableId.value)
+      assertFalse(model.switchToReviewedGateway(other.stableId, "ws://127.0.0.9:18789"))
+      assertEquals(currentId, prefs.gatewayRegistry.activeStableId.value)
     }
-    composeRule.onAllNodesWithText("My gateway").assertCountEquals(2)
-    composeRule.onNodeWithText("OpenClaw Gateway").assertDoesNotExist()
-    composeRule.runOnIdle {
-      assertTrue(prefs.gatewayRegistry.rename("manual|127.0.0.1|18789", ""))
-    }
-    composeRule.onNodeWithText("OpenClaw Gateway").assertIsDisplayed()
   }
 
   @Test
-  fun savedGatewaySwitchesExposeTheirOwnNamesAndFollowRenames() {
+  fun managingAnotherGatewayNeverTouchesTheCurrentOne() {
     showGateway(connected = true)
+    val currentId = "manual|127.0.0.1|18789"
     val otherId = "manual|127.0.0.2|18789"
     composeRule.runOnIdle {
       prefs.gatewayRegistry.upsert(
@@ -346,31 +345,42 @@ class GatewaySettingsScreenTest {
         ),
       )
     }
-    val switchRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
-    composeRule
-      .onNode(switchRole and hasContentDescription("Local QA Gateway"))
-      .performScrollTo()
-      .assertIsOn()
-      .assertIsNotEnabled()
-    composeRule
-      .onNode(switchRole and hasContentDescription("Other QA Gateway"))
-      .performScrollTo()
-      .assertIsOff()
-      .assertIsEnabled()
-    // The row selects the foreground gateway; the trailing switch is a separate action.
-    composeRule
-      .onNode(hasText("Other QA Gateway") and hasClickAction())
-      .assertExists()
+    val switch = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
+    composeRule.onNodeWithText("Local QA Gateway").performClick()
+    composeRule.onNode(switch).assertDoesNotExist()
+    back()
 
-    composeRule.runOnIdle { assertTrue(prefs.gatewayRegistry.rename(otherId, "Renamed QA Gateway")) }
-    composeRule
-      .onNode(switchRole and hasContentDescription("Other QA Gateway"))
-      .assertDoesNotExist()
-    composeRule
-      .onNode(switchRole and hasContentDescription("Renamed QA Gateway"))
-      .performScrollTo()
-      .assertIsOff()
-      .assertIsEnabled()
+    composeRule.onNodeWithText("Other QA Gateway").performClick()
+    capture("other-gateway")
+    composeRule.onNodeWithText("Disabled").assertIsDisplayed()
+    composeRule.onNode(switch).assertIsOff().performClick()
+    composeRule.onNode(switch).assertIsOn()
+    composeRule.runOnIdle { assertTrue(otherId in prefs.gatewayRegistry.connectedStableIds.value) }
+    composeRule.onNodeWithText("Connection details").performClick()
+    composeRule.onNodeWithText("ws://127.0.0.2:18789").assertIsDisplayed()
+    composeRule.onNodeWithText("Default agent").assertDoesNotExist()
+    back()
+
+    composeRule.onNodeWithText("Rename").performClick()
+    composeRule.onNode(hasSetTextAction()).performTextReplacement("Renamed QA Gateway")
+    composeRule.onNodeWithText("Save").performClick()
+    composeRule.waitUntil { composeRule.onAllNodesWithText("Save").fetchSemanticsNodes().isEmpty() }
+
+    composeRule.onNodeWithText("Forget Gateway").performScrollTo().performClick()
+    composeRule.onNodeWithText("Forget Renamed QA Gateway?").assertIsDisplayed()
+    composeRule.onNodeWithText("Cancel").performClick()
+    composeRule.onNodeWithText("Forget Gateway").performScrollTo().performClick()
+    composeRule.onNodeWithText("Forget").performClick()
+    drainWithMainLooper { withTimeout(10_000) { prefs.gatewayRegistry.entries.first { it.size == 1 } } }
+    composeRule.runOnIdle {
+      assertEquals(
+        currentId,
+        prefs.gatewayRegistry.entries.value
+          .single()
+          .stableId,
+      )
+      assertEquals(currentId, prefs.gatewayRegistry.activeStableId.value)
+    }
   }
 
   @Test
@@ -379,10 +389,11 @@ class GatewaySettingsScreenTest {
     val original =
       prefs.gatewayRegistry.entries.value
         .single()
+    composeRule.onNodeWithText("Local QA Gateway").performClick()
     composeRule.onNodeWithText("Rename").performScrollTo().performClick()
-    capture("unchanged-rename-dialog", dialog = true)
+    capture("unchanged-rename")
     composeRule.onNodeWithText("Save").performClick()
-    composeRule.waitUntil { composeRule.onAllNodesWithText("Rename gateway").fetchSemanticsNodes().isEmpty() }
+    composeRule.waitUntil { composeRule.onAllNodesWithText("Rename Gateway").fetchSemanticsNodes().isEmpty() }
     composeRule.runOnIdle {
       prefs.gatewayRegistry.upsert(original.copy(name = "Updated discovery name"))
     }
@@ -398,53 +409,49 @@ class GatewaySettingsScreenTest {
   }
 
   @Test
-  fun connectionActionsAndSavedGatewaysPrecedeCollapsedTechnicalDetails() {
+  fun savedGatewaysPrecedeWaysToAddOneAndDetailsStayBehindTheEntry() {
     showGateway()
-    capture("connection-actions")
-    composeRule.onNodeWithText("Reconnect").assertIsDisplayed()
-    composeRule.onNodeWithText("Disconnect").assertIsDisplayed()
-    val actions = composeRule.onNodeWithText("Reconnect").getUnclippedBoundsInRoot()
+    capture("gateway-list")
+    composeRule.onNodeWithText("Connect").assertIsDisplayed()
     val saved = composeRule.onNodeWithText("Local QA Gateway").getUnclippedBoundsInRoot()
-    assertTrue("Connection actions precede saved gateways", actions.bottom <= saved.top)
-    composeRule.onNodeWithText("Instance ID").assertDoesNotExist()
-    composeRule.onNodeWithContentDescription("Host").assertDoesNotExist()
-    composeRule.onNode(hasSetTextAction() and hasText("Setup code")).assertDoesNotExist()
+    val add = composeRule.onNodeWithText("Add Gateway").getUnclippedBoundsInRoot()
+    assertTrue("Saved Gateways precede ways to add one", saved.bottom <= add.top)
+    composeRule.onNodeWithText("Phone instance ID").assertDoesNotExist()
 
     val entries = prefs.gatewayRegistry.entries.value
-    composeRule.onNodeWithText("Add Gateway").performScrollTo().performClick()
+    composeRule.onNodeWithText("Scan QR code").performScrollTo().performClick()
     composeRule.runOnIdle {
       assertNotNull(model.gatewayAdditionRequest.value)
       assertEquals(entries, prefs.gatewayRegistry.entries.value)
       model.dismissGatewayAddition(requireNotNull(model.gatewayAdditionRequest.value))
     }
-    composeRule.onNodeWithText("Diagnostics").performScrollTo().performClick()
-    composeRule.onNodeWithText("Instance ID").performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithText("Diagnose").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText("Local QA Gateway").performScrollTo().performClick()
+    composeRule.onNodeWithText("Connection details").performClick()
+    capture("connection-details")
+    composeRule.onNodeWithText("Phone instance ID").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText("Diagnose").assertIsDisplayed()
   }
 
   @Test
-  fun invalidSetupCodeShowsErrorBesideItsActionWithoutChangingSavedSettings() {
+  fun invalidSetupCodeShowsItsErrorWithoutChangingSavedSettings() {
     showGateway()
-    openManualSettings()
+    openPage("Enter setup code")
     val entries = prefs.gatewayRegistry.entries.value
-    val code = composeRule.onNode(hasSetTextAction() and hasText("Setup code"))
-    code.performScrollTo().performTextReplacement("not a setup code")
-    val connect = composeRule.onNodeWithText("Connect").performScrollTo().performClick()
-    val message = "Enter a valid setup code or gateway address."
-    val error = composeRule.onNodeWithText(message)
-    connect.performScrollTo()
+    val code = composeRule.onNodeWithTag("setup-code")
+    code.performTextReplacement("not a setup code")
+    composeRule.onNodeWithText("Continue").performClick()
+    composeRule.onNodeWithText("Code not accepted").assertIsDisplayed()
     capture("invalid-setup-code")
-    error.assertIsDisplayed()
-    code.assertIsDisplayed()
-    composeRule.onAllNodesWithText(message).assertCountEquals(1)
-    assertTrue("Setup validation belongs above its Connect action", error.getUnclippedBoundsInRoot().bottom <= connect.getUnclippedBoundsInRoot().top)
     composeRule.runOnIdle {
       assertEquals(entries, prefs.gatewayRegistry.entries.value)
       assertEquals("127.0.0.1", prefs.manualHost.value)
       assertEquals(18789, prefs.manualPort.value)
     }
     code.performTextReplacement("correcting the code")
-    error.assertDoesNotExist()
+    composeRule.onNodeWithText("Code not accepted").assertDoesNotExist()
+    code.performTextReplacement(Base64.getUrlEncoder().withoutPadding().encodeToString("""{"url":"wss://gateway.example.test","bootstrapToken":"synthetic"}""".toByteArray()))
+    composeRule.onNodeWithText("Continue").performClick()
+    composeRule.onNodeWithText("Connect to Gateway?").assertIsDisplayed()
   }
 
   @Test fun changingToHttpRetiresThePreviousBrowserAccount() = switchBrowserGatewayToHttp(GatewayProxyAuthAction.Keep)
@@ -521,116 +528,57 @@ class GatewaySettingsScreenTest {
   }
 
   @Test
-  fun manualEditorPreservesTheActiveGatewayMountWhenTwoPathsShareOneServer() {
-    showGateway()
-    val mounted = GatewayEndpoint.manual("gateway.example.test", 8443, true, "/team%20space")
-    composeRule.runOnIdle {
-      prefs.setManualHost(mounted.host)
-      prefs.setManualPort(mounted.port)
-      prefs.setManualTls(true)
-      for (endpoint in listOf(GatewayEndpoint.manual(mounted.host, mounted.port, true, "/other"), mounted)) {
-        prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
-      }
-      prefs.gatewayRegistry.setActive(mounted.stableId)
-    }
-    openManualSettings()
-    composeRule.onNodeWithContentDescription("Gateway URL").performScrollTo()
-    capture("mounted-manual-gateway")
-    val expected = "https://gateway.example.test:8443/team%20space"
-    composeRule.onNode(hasSetTextAction() and hasText(expected)).assertIsDisplayed()
-    composeRule.onNodeWithText("Save & Connect").performScrollTo().performClick()
-    composeRule.onNode(hasText(expected) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+  fun manualConnectionReviewsTheFullAddressAndWhatItReplaces() {
+    showGateway(connected = true)
+    openPage("Set up manually")
+    val address = composeRule.onNodeWithTag("gateway-address")
+    address.assert(hasText("127.0.0.1:18789"))
+    address.performTextReplacement("http://gateway.example.test")
+    composeRule.onNodeWithText("Turn on TLS for a remote Gateway.").assertIsDisplayed()
+    composeRule.onNodeWithText("Save & connect").assertIsNotEnabled()
+    address.performTextReplacement("https://gateway.example.test:8443/team%20space")
+    composeRule.onNodeWithTag("gateway-secret").performScrollTo().performTextReplacement("synthetic-token")
+    composeRule.onNodeWithTag("gateway-secret").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+    composeRule.onNodeWithText("Save & connect").performClick()
+    composeRule.onNode(hasText("https://gateway.example.test:8443/team%20space") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+    composeRule.onNodeWithText("This will replace Local QA Gateway as the active connection on this phone.").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithText("Cancel").performClick()
-    assertEquals(mounted.stableId, prefs.gatewayRegistry.activeStableId.value)
-  }
-
-  @Test
-  fun populatedManualFieldsKeepLabelsAndSecretsStayMasked() {
-    showGateway()
-    openManualSettings()
-    val fields =
-      listOf(
-        Triple("Gateway URL", "https://127.0.0.1:18789", "http://192.168.0.25:18790"),
-        Triple("Token", "Token", "synthetic-token"),
-        Triple("Bootstrap", "Bootstrap", "synthetic-bootstrap"),
-        Triple("Password", "Password", "synthetic-password"),
-      )
-    for ((_, initial, value) in fields) {
-      composeRule.onNode(hasSetTextAction() and hasText(initial)).performScrollTo().performTextReplacement(value)
-    }
-    composeRule.onNodeWithText("Save & Connect").performScrollTo()
-    capture("populated-manual-fields")
-    for ((label, _, _) in fields) {
-      val field = composeRule.onNodeWithContentDescription(label)
-      field.performScrollTo()
-      composeRule.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
-      field.assert(
-        if (label == "Gateway URL") {
-          SemanticsMatcher.keyNotDefined(SemanticsProperties.Password)
-        } else {
-          SemanticsMatcher.keyIsDefined(SemanticsProperties.Password)
-        },
-      )
-    }
     composeRule.runOnIdle {
+      assertEquals(1, prefs.gatewayRegistry.entries.value.size)
       assertEquals("Editing is not persistence", "127.0.0.1", prefs.manualHost.value)
-      assertEquals(18789, prefs.manualPort.value)
     }
   }
 
   @Test
-  fun setupReplacementStillRequiresConfirmationAndCancelPreservesSavedGateway() {
+  fun knownSetupCodeOpensItsEntryAndReplacingItNeedsConfirmation() {
     showGateway()
     val entries = prefs.gatewayRegistry.entries.value
     val code =
       Base64.getUrlEncoder().withoutPadding().encodeToString(
         """{"url":"ws://127.0.0.1:18789","bootstrapToken":"synthetic-replacement"}""".toByteArray(),
       )
-    openManualSettings()
-    composeRule.onNode(hasSetTextAction() and hasText("Setup code")).performScrollTo().performTextReplacement(code)
-    composeRule.onNodeWithText("Connect").performScrollTo().performClick()
+    openPage("Enter setup code")
+    composeRule.onNodeWithTag("setup-code").performTextReplacement(code)
+    composeRule.onNodeWithText("This Gateway is already saved.").assertIsDisplayed()
+    composeRule.onNodeWithText("Replace setup").performClick()
     composeRule.onNodeWithText("Replace gateway setup?").assertIsDisplayed()
-    composeRule.onNodeWithText("Cancel").performClick()
-    composeRule.onNodeWithText("Replace gateway setup?").assertDoesNotExist()
+    composeRule.onNode(hasText("Cancel") and hasAnyAncestor(isDialog())).performClick()
+    composeRule.onNodeWithText("Open Local QA Gateway").performClick()
+    composeRule.onNodeWithText("Forget Gateway").assertIsDisplayed()
     composeRule.runOnIdle { assertEquals(entries, prefs.gatewayRegistry.entries.value) }
   }
 
-  @Test
-  fun technicalDisclosuresAnnounceExpansionRatherThanSelection() {
-    showGateway()
-    for (label in listOf("Discovered", "Diagnostics", "Manual Gateway")) {
-      val disclosure = composeRule.onNode(hasText(label) and hasClickAction())
-      disclosure.performScrollTo()
-      disclosure.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Collapsed"))
-      disclosure.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Selected))
-      disclosure.performClick()
-      disclosure.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Expanded"))
-      disclosure.performScrollTo().performClick()
-      disclosure.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Collapsed"))
-    }
+  private fun openPage(row: String) {
+    composeRule.onNodeWithText(row).performScrollTo().performClick()
   }
 
-  @Test
-  fun httpsUrlEditorDoesNotRequireASeparatePort() {
-    showGateway()
-    composeRule.runOnIdle {
-      prefs.setManualHost("gateway.example.test")
-      prefs.setManualPort(443)
-      prefs.setManualTls(true)
-    }
-    openManualSettings()
-    composeRule.onNodeWithContentDescription("Gateway URL").performScrollTo()
-    capture("phone-url")
-    composeRule.onNodeWithContentDescription("Gateway URL").assertIsDisplayed()
-    composeRule.onNodeWithContentDescription("Port").assertDoesNotExist()
-    composeRule.onNode(hasSetTextAction() and hasText("https://gateway.example.test")).assertIsDisplayed()
+  private fun openLogin(gateway: String = "Local QA Gateway") {
+    openPage(gateway)
+    openPage("Proxy login")
   }
 
-  private fun openManualSettings() {
-    // Baseline already renders the form; the candidate discloses the same replacement action.
-    if (composeRule.onAllNodes(hasSetTextAction() and hasText("Setup code")).fetchSemanticsNodes().isEmpty()) {
-      composeRule.onNodeWithText("Manual Gateway").performScrollTo().performClick()
-    }
+  private fun back() {
+    composeRule.onNodeWithContentDescription("Back").performClick()
   }
 
   private fun capture(

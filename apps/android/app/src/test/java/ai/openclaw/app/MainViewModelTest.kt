@@ -3,6 +3,7 @@ package ai.openclaw.app
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
+import ai.openclaw.app.ui.chat.ChatAttachmentSource
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
 import ai.openclaw.app.ui.chat.PendingAttachment
 import android.content.Context
@@ -199,6 +200,28 @@ class MainViewModelTest {
   }
 
   @Test
+  fun assistantEntryKeepsWaitingShareAndQuestions() {
+    val (viewModel, _) = createViewModel(resolveShareMimeType = { "application/pdf" })
+    val uri = Uri.parse("content://share/waiting")
+    viewModel.handleAssistantLaunch(AssistantLaunchRequest(source = "app_action", prompt = "First question", autoSend = false))
+    assertTrue(viewModel.handleShareLaunchIntent(shareIntent(uri, "Shared caption")))
+    assertTrue(waitUntil { viewModel.chatShareDrafts.value.size == 1 })
+    viewModel.handleAssistantLaunch(AssistantLaunchRequest(source = "app_action", prompt = "Second question", autoSend = false))
+
+    viewModel.handleAssistantLaunch(AssistantLaunchRequest(source = "assist", prompt = null, autoSend = false))
+
+    assertEquals("First question\n\nSecond question", viewModel.chatDraft.value?.text)
+    assertEquals(
+      uri,
+      viewModel.chatShareDrafts.value
+        .single()
+        .attachments
+        .single()
+        .uri,
+    )
+  }
+
+  @Test
   fun assistantAutoSendCapturesAndMigratesItsProvisionalComposerOwner() {
     val (viewModel, _) = createViewModel()
 
@@ -382,10 +405,12 @@ class MainViewModelTest {
           candidates = listOf(PendingAttachment("late", "late.txt", "text/plain", "YQ==")),
         ),
       )
-      viewModel.importChatComposerAttachments(owner, authorizationId, mainSessionKey = "main", uris = listOf(Uri.EMPTY)) {
-        imageLoaderCalled = true
-        PendingAttachment("late-image", "late.jpg", "image/jpeg", "YQ==")
-      }
+      val source =
+        ChatAttachmentSource {
+          imageLoaderCalled = true
+          PendingAttachment("late-image", "late.jpg", "image/jpeg", "YQ==")
+        }
+      assertNull(viewModel.importChatComposerAttachments(owner, authorizationId, mainSessionKey = "main", sources = listOf(source)))
       assertFalse(imageLoaderCalled)
       assertNull(viewModel.chatComposerState.attachments.value[owner])
     }

@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { For, Show, type Accessor } from "solid-js";
+import { createMemo, For, Show, type Accessor } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { readSentTo } from "../../../lib/chat/sent-session-messages.ts";
@@ -16,12 +16,16 @@ import "./chat-inter-session.css";
 
 function ChatInterSessionMessages(props: SessionActivityProps) {
   const peer = () => props.group.recipientSession ?? props.group.senderSession;
-  const sent = () => readSentTo(props.group.messages[0]?.message) !== undefined;
+  const sent = createMemo(() => readSentTo(props.group.messages[0]?.message));
   return (
     <div
       class={[
         "chat-group user chat-group--peer chat-group--sender-tint chat-group--inter-session",
-        { "chat-group--sent-message": sent() },
+        {
+          "chat-group--sent-message": sent() !== undefined,
+          "chat-group--with-footer": sent() !== undefined,
+          "chat-group--frame-fragment": props.options.frameFooter === false,
+        },
       ]}
       style={
         peer()?.sessionKey
@@ -71,7 +75,7 @@ function ChatInterSessionMessages(props: SessionActivityProps) {
 
 type SessionActivityProps = {
   group: MessageGroup;
-  options: RenderMessageGroupOptions;
+  options: RenderMessageGroupOptions & { frameFooter?: boolean };
   renderEntry: (
     item: Accessor<MessageGroup["messages"][number]>,
     index: Accessor<number>,

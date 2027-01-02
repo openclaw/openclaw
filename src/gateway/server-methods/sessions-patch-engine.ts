@@ -676,6 +676,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   store: groupStore,
                   followSharingRegistration: params.followSharingRegistration,
                   targets: group,
+                  onResponseBaseline: params.onResponseBaseline,
                   project: projectGroup,
                   timing: groupTiming,
                 });

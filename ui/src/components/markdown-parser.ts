@@ -299,7 +299,7 @@ export function createMarkdownParser(
                   decodedHref = path;
                   localTarget = { path, line };
                 }
-              } else {
+              } else if (env.documentFileLinks === "select" || !href.includes("://")) {
                 decodedHref = decodeURIComponent(href);
               }
             } catch {}

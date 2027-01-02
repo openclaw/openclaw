@@ -415,7 +415,7 @@ while (!existsSync(${JSON.stringify(release)})) await new Promise((done) => setT
                   expect(await read()).toMatchObject({
                     enabled: true,
                     ...(turn ? {} : { lastStatus: "error" }),
-                    lastError: expect.stringContaining("cron on-exit watcher spawn failed"),
+                    lastError: refused.error,
                   }),
                 { timeout: 15_000 },
               );
