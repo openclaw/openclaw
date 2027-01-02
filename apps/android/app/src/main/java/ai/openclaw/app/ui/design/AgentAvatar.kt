@@ -28,6 +28,7 @@ import coil3.compose.rememberAsyncImagePainter
 import coil3.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
 import java.util.Locale
 
 private const val AGENT_AVATAR_MAX_DIMENSION = 256
@@ -44,9 +45,9 @@ private val dataImageBase64Prefix =
   Regex("^data:(image/[a-z0-9.+-]+);base64,", RegexOption.IGNORE_CASE)
 private val remoteImagePrefix = Regex("^https?://", RegexOption.IGNORE_CASE)
 private val agentDataAvatarCache =
-  object : LruCache<AgentAvatarSource.Data, RemoteImageResult>(AGENT_AVATAR_DATA_CACHE_MAX_BYTES) {
+  object : LruCache<String, RemoteImageResult>(AGENT_AVATAR_DATA_CACHE_MAX_BYTES) {
     override fun sizeOf(
-      key: AgentAvatarSource.Data,
+      key: String,
       value: RemoteImageResult,
     ): Int =
       when (value) {
@@ -97,7 +98,8 @@ internal fun ClawAgentAvatar(
     fallback()
     return
   }
-  var result by remember(source) { mutableStateOf(peekCachedAgentAvatar(source)) }
+  val dataCacheKey = remember(source) { (source as? AgentAvatarSource.Data)?.let(::agentAvatarDataCacheKey) }
+  var result by remember(source) { mutableStateOf(peekCachedAgentAvatar(source, dataCacheKey)) }
   LaunchedEffect(source) {
     if (result != null) return@LaunchedEffect
     result =
@@ -107,9 +109,14 @@ internal fun ClawAgentAvatar(
         }
 
         is AgentAvatarSource.Data -> {
-          withContext(Dispatchers.Default) {
-            decodeAgentAvatarData(source)
-          }.also { agentDataAvatarCache.put(source, it) }
+          val decoded =
+            withContext(Dispatchers.Default) {
+              decodeAgentAvatarData(source)
+            }
+          if (decoded != null && dataCacheKey != null) {
+            agentDataAvatarCache.put(dataCacheKey, decoded)
+          }
+          decoded ?: RemoteImageResult.Failed
         }
       }
   }
@@ -163,14 +170,25 @@ private fun SvgAgentAvatar(
   )
 }
 
-private fun peekCachedAgentAvatar(source: AgentAvatarSource): RemoteImageResult? =
+private fun agentAvatarDataCacheKey(source: AgentAvatarSource.Data): String {
+  val digest = MessageDigest.getInstance("SHA-256")
+  digest.update(source.mimeType.toByteArray())
+  digest.update(0)
+  digest.update(source.base64.toByteArray())
+  return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+private fun peekCachedAgentAvatar(
+  source: AgentAvatarSource,
+  dataCacheKey: String?,
+): RemoteImageResult? =
   when (source) {
     is AgentAvatarSource.Remote -> safeRemoteImageStore.peek(source.url)
-    is AgentAvatarSource.Data -> agentDataAvatarCache.get(source)
+    is AgentAvatarSource.Data -> dataCacheKey?.let(agentDataAvatarCache::get)
   }
 
-private fun decodeAgentAvatarData(source: AgentAvatarSource.Data): RemoteImageResult {
-  val bytes = decodeAgentAvatarBase64(source.base64) ?: return RemoteImageResult.Failed
+private fun decodeAgentAvatarData(source: AgentAvatarSource.Data): RemoteImageResult? {
+  val bytes = decodeAgentAvatarBase64(source.base64) ?: return null
   if (source.mimeType == "image/svg+xml") {
     return RemoteImageResult.Svg(bytes)
   }
@@ -178,7 +196,7 @@ private fun decodeAgentAvatarData(source: AgentAvatarSource.Data): RemoteImageRe
     bytes = bytes,
     maxDimension = AGENT_AVATAR_MAX_DIMENSION,
     expectedContentType = source.mimeType,
-  )?.let(RemoteImageResult::Raster) ?: RemoteImageResult.Failed
+  )?.let(RemoteImageResult::Raster)
 }
 
 private fun decodeAgentAvatarBase64(base64: String): ByteArray? =

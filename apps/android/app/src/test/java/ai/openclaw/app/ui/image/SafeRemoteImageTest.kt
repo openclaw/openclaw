@@ -369,6 +369,7 @@ class SafeRemoteImageTest {
 
       assertNull(store.peek(imageUrl))
       val loaded = store.get(imageUrl)
+      assertTrue(loaded is RemoteImageResult.Raster)
       assertSame(loaded, store.peek(imageUrl))
     }
 
