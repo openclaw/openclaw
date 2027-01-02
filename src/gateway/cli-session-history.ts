@@ -241,17 +241,25 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
     JSON.stringify([value && revisionKey(value), source[1], params.entry?.sessionStartedAt]);
   let key = indexKey(revision);
   let generation = revision?.generation;
+  const captureLocalRevision = async () => {
+    if (!checkLocalTail && readRevision && revision) {
+      const local = await readRevision();
+      generation = local.generation;
+      key = indexKey(local);
+    }
+  };
+  const buildKey = revision?.database
+    ? JSON.stringify([identity, source[1], params.entry?.sessionStartedAt])
+    : undefined;
+  const findPending = () => (buildKey ? pendingBuilds.get(buildKey) : undefined);
+  for (let pending = findPending(); pending; pending = findPending()) {
+    await pending;
+    await captureLocalRevision();
+  }
   let cached = revision?.database ? indexes.get(identity) : undefined;
   if (cached && (cached.database !== revision?.database || cached.key !== key)) {
     retire(identity);
     cached = undefined;
-  }
-  const buildKey = revision?.database ? JSON.stringify([identity, key]) : undefined;
-  const findPending = () => (buildKey ? pendingBuilds.get(buildKey) : undefined);
-  for (let pending = findPending(); !cached && pending; pending = findPending()) {
-    await pending;
-    const built = indexes.get(identity);
-    cached = built?.database === revision?.database && built?.key === key ? built : undefined;
   }
   const assertCurrent = async () => {
     if (!revision || !readRevision) {
@@ -290,11 +298,7 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
         return undefined;
       }
       coverage.flush(index.importedCount - 1);
-      if (!checkLocalTail && readRevision && revision) {
-        const local = await readRevision();
-        generation = local.generation;
-        key = indexKey(local);
-      }
+      await captureLocalRevision();
       let beforeSeq: number | undefined;
       let readWindow: TranscriptReadWindow | undefined;
       let displaySource: string | undefined;
@@ -359,7 +363,12 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
       const currentSource = await resolveClaudeCliHistorySource(native);
       await assertCurrent();
       index.finish(coverage.covered);
-      if (activeSource && revision?.database && currentSource?.[1] === source[1]) {
+      if (
+        activeSource &&
+        revision?.database &&
+        currentSource?.[1] === source[1] &&
+        !indexes.has(identity)
+      ) {
         cached = {
           database: revision?.database,
           key,

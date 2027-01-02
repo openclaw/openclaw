@@ -452,6 +452,22 @@ it("builds the CLI history index once per change to its own transcript, even for
       });
       expect(await readIds()).toEqual(["updated", "steer"]);
       expect(builds).toHaveBeenCalledTimes(12);
+
+      await fs.writeFile(fixture.filePath, native("latest", "Latest reply", 1));
+      const visit = claudeSource.visitClaudeCliSessionMessages;
+      using scans = vi.spyOn(claudeSource, "visitClaudeCliSessionMessages");
+      scans.mockImplementationOnce(async (...args) => {
+        const turn = local("steer", null, "New input", 1000, "user");
+        await fixture.setEvents([
+          { ...turn, message: prepareModelPromptProjection(turn.message, "[context] New input") },
+        ]);
+        return visit(...args);
+      });
+      expect(await Promise.all([readIds(), readIds()])).toEqual([
+        ["latest", "steer"],
+        ["latest", "steer"],
+      ]);
+      expect(scans).toHaveBeenCalledTimes(1);
     });
   });
 });
