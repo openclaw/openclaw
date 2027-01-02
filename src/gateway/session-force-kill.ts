@@ -108,7 +108,6 @@ export async function forceKillSession(params: {
     cfg,
     key: params.sessionKey,
     agentId: params.agentId,
-    pointRead: true,
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<undefined>((resolve) => {
