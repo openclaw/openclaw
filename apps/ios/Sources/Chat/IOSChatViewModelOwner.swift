@@ -211,6 +211,7 @@ final class IOSChatViewModelOwner {
         viewModel.agentPresentation = appModel.chatAgentPresentation()
         viewModel.statusStrip.toasts = appModel.toasts
         viewModel.openNewChat = { [weak appModel] in appModel?.requestNewChat() }
+        viewModel.onCurrentSessionArchived = { [weak appModel] in appModel?.openChatWasArchived() }
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)
