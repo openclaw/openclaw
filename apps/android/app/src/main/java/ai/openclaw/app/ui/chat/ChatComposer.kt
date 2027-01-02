@@ -491,7 +491,6 @@ internal fun mergeChatDraft(
   }
 }
 
-/** A tap leaves a command, a reply to another message and a quoted passage alone. */
 internal fun canAddAnswer(
   draft: String,
   reply: ChatReplyTarget?,
@@ -504,7 +503,7 @@ internal fun addAnswer(
   question: String,
   answer: String,
 ): String {
-  val quote = "> ${question.replace(Regex("[\\r\\n]"), " ").take(512)}"
+  val quote = "> ${question.replace(Regex("[\\r\\n]"), " ")}"
   val isNamed = draft.lines().lastOrNull { it.startsWith("> ") } == quote
   return mergeSharedChatText(if (isNamed) answer else "$quote\n\n$answer", draft)
 }

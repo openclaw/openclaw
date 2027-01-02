@@ -722,6 +722,14 @@ class ChatComposerDraftTest {
   }
 
   @Test
+  fun tappedAnswersStayUnderTheirOwnQuestionWhenLongTitlesStartAlike() {
+    val staging = "Before the release. ".repeat(40) + "Deploy to staging?"
+    val production = "Before the release. ".repeat(40) + "Deploy to production?"
+    assertEquals("> $staging\n\nYes\n\n> $production\n\nNo", addAnswer(addAnswer("", staging, "Yes"), production, "No"))
+    assertEquals("> $production\n\nNo\n\n> $staging\n\nYes", addAnswer(addAnswer("", production, "No"), staging, "Yes"))
+  }
+
+  @Test
   fun tappedAnswerLeavesCommandsAndOtherRepliesAlone() {
     val question = ChatReplyTarget("main", "Where?", "ask-1")
     assertTrue(canAddAnswer("", null, "ask-1"))
