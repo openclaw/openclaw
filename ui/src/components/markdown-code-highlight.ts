@@ -1,16 +1,21 @@
-import DOMPurify from "dompurify";
 import { listen } from "../lib/reactive/listener.ts";
 import { observeIntersection } from "../lib/reactive/observers.ts";
-import type { CodeHighlightReply, CodeHighlightRequest } from "./markdown-code-highlight-chunks.ts";
+import type {
+  CodeHighlightChunk,
+  CodeHighlightReply,
+  CodeHighlightRequest,
+} from "./markdown-code-highlight-chunks.ts";
 
 let worker: Worker | undefined;
 let workerUsers = 0;
 let sequence = 0;
 const pending = new Map<number, (reply: CodeHighlightReply) => void>();
-let sanitizer: ReturnType<typeof DOMPurify> | undefined;
+
+const SAFE_HIGHLIGHT_CLASS_RE = /^[a-z0-9 _-]+$/iu;
 
 type HighlightResult = {
-  readonly chunks: readonly { readonly html: string; readonly to: number }[] | null;
+  readonly classes: readonly string[];
+  readonly chunks: readonly CodeHighlightChunk[] | null;
   readonly previewEnd: number;
   readonly highlighted: boolean;
 };
@@ -19,6 +24,54 @@ const HIGHLIGHT_CACHE_LIMIT = 32;
 const HIGHLIGHT_CACHE_CHARS = 2_000_000;
 const highlightCache = new Map<string, { result: HighlightResult; chars: number }>();
 let highlightCacheChars = 0;
+
+function sanitizeHighlightClasses(classes: readonly string[]): string[] {
+  return classes.map((name) => {
+    const trimmed = name.trim();
+    return trimmed && SAFE_HIGHLIGHT_CLASS_RE.test(trimmed) ? trimmed : "";
+  });
+}
+
+function appendHighlightChunk(
+  fragment: DocumentFragment,
+  chunk: CodeHighlightChunk,
+  classes: readonly string[],
+): void {
+  const stack: Node[] = [fragment];
+  for (const op of chunk.ops) {
+    if (typeof op === "string") {
+      stack.at(-1)!.appendChild(document.createTextNode(op));
+    } else if (op === -1) {
+      if (stack.length > 1) {
+        stack.pop();
+      }
+    } else {
+      const span = document.createElement("span");
+      const className = classes[op];
+      if (className) {
+        span.className = className;
+      }
+      stack.at(-1)!.appendChild(span);
+      stack.push(span);
+    }
+  }
+}
+
+function estimateHighlightChars(result: HighlightResult): number {
+  if (!result.chunks) {
+    return 0;
+  }
+  let total = 0;
+  for (const name of result.classes) {
+    total += name.length;
+  }
+  for (const chunk of result.chunks) {
+    for (const op of chunk.ops) {
+      total += typeof op === "string" ? op.length : 4;
+    }
+  }
+  return total;
+}
 
 function retainWorker() {
   workerUsers += 1;
@@ -74,11 +127,18 @@ function requestHighlight(
       const callbacks = [...pending];
       pending.clear();
       for (const [requestId, callback] of callbacks) {
-        callback({ id: requestId, chunks: null, previewEnd: 0, highlighted: false });
+        callback({ id: requestId, classes: [], chunks: null, previewEnd: 0, highlighted: false });
       }
     });
   }
-  pending.set(id, receive);
+  pending.set(id, (reply) => {
+    receive({
+      classes: sanitizeHighlightClasses(reply.classes),
+      chunks: reply.chunks,
+      previewEnd: reply.previewEnd,
+      highlighted: reply.highlighted,
+    });
+  });
   worker.postMessage({ id, source, language } satisfies CodeHighlightRequest, { transfer: [] });
   return () => pending.delete(id);
 }
@@ -93,6 +153,8 @@ type Block = {
   visible: boolean;
   applied: number;
   next: number;
+  pendingFragment?: DocumentFragment;
+  pendingApplied: number;
   reply?: HighlightResult;
   result?: HighlightResult;
   complete: boolean;
@@ -142,6 +204,7 @@ export class MarkdownCodeHighlights {
       visible: false,
       applied: 0,
       next: 0,
+      pendingApplied: 0,
       complete: false,
     };
     this.#blocks.set(wrapper, block);
@@ -187,17 +250,31 @@ export class MarkdownCodeHighlights {
     this.#blocks.clear();
   }
 
+  #resetPending(block: Block): void {
+    block.pendingFragment = undefined;
+    block.pendingApplied = block.applied;
+    block.next = 0;
+    const chunks = block.reply?.chunks;
+    if (!chunks) {
+      return;
+    }
+    while ((chunks[block.next]?.to ?? Infinity) <= block.applied) {
+      block.next += 1;
+    }
+  }
+
   #retire(block: Block): void {
     block.stopObserving?.();
     block.stopObserving = undefined;
     block.visible = false;
     this.#cancel(block);
+    this.#resetPending(block);
     const result = block.result;
     if (!result?.chunks) {
       return;
     }
     const key = `${block.language.length}:${block.language}${block.source}`;
-    const chars = key.length + result.chunks.reduce((total, chunk) => total + chunk.html.length, 0);
+    const chars = key.length + estimateHighlightChars(result);
     if (chars > HIGHLIGHT_CACHE_CHARS) {
       return;
     }
@@ -318,31 +395,49 @@ export class MarkdownCodeHighlights {
         }
       }
       const deadline = performance.now() + 8;
+      const fragment = (block.pendingFragment ??= document.createDocumentFragment());
+      let done = false;
+      let pausedForPreview = false;
       do {
         const chunk = reply.chunks![block.next]!;
         if (!block.wrapper.classList.contains("is-expanded") && chunk.to > reply.previewEnd) {
-          return;
+          pausedForPreview = true;
+          break;
         }
-        const fragment = (sanitizer ??= DOMPurify(window)).sanitize(
-          chunk.html.replaceAll("\r", "&#13;"),
-          {
-            ALLOWED_TAGS: ["span"],
-            ALLOWED_ATTR: ["class"],
-            RETURN_DOM_FRAGMENT: true,
-          },
-        );
-        block.tail.before(fragment);
-        block.tail.deleteData(0, chunk.to - block.applied);
-        block.applied = chunk.to;
+        appendHighlightChunk(fragment, chunk, reply.classes);
+        block.pendingApplied = chunk.to;
         block.next += 1;
         if (block.next === reply.chunks!.length) {
-          block.reply = undefined;
-          block.tail.remove();
-          this.#finish(block);
-          return;
+          done = true;
+          break;
         }
       } while (performance.now() < deadline);
-      this.#schedule(block);
+      if (pausedForPreview && block.pendingApplied > reply.previewEnd) {
+        this.#resetPending(block);
+        return;
+      }
+      if (done || pausedForPreview) {
+        if (block.pendingApplied > block.applied) {
+          block.tail.before(fragment);
+          if (done) {
+            block.tail.remove();
+          } else {
+            block.tail.deleteData(0, block.pendingApplied - block.applied);
+          }
+          block.applied = block.pendingApplied;
+        } else if (done) {
+          block.tail.remove();
+        }
+        block.pendingFragment = undefined;
+      }
+      if (done) {
+        block.reply = undefined;
+        this.#finish(block);
+        return;
+      }
+      if (!pausedForPreview) {
+        this.#schedule(block);
+      }
     });
   }
 }

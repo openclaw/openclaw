@@ -13,11 +13,11 @@ listen(globalThis, "message", ({ data }: MessageEvent<CodeHighlightRequest>) => 
     const highlighted = html.includes("hljs-");
     reply = {
       id: data.id,
-      ...(highlighted ? splitCodeHighlightHtml(html) : { chunks: [], previewEnd: 0 }),
+      ...(highlighted ? splitCodeHighlightHtml(html) : { classes: [], chunks: [], previewEnd: 0 }),
       highlighted,
     };
   } catch {
-    reply = { id: data.id, chunks: null, previewEnd: 0, highlighted: false };
+    reply = { id: data.id, classes: [], chunks: null, previewEnd: 0, highlighted: false };
   }
   globalThis.postMessage(reply, { transfer: [] });
 });

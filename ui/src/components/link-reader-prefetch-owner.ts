@@ -181,12 +181,19 @@ export class LinkReaderPrefetchOwner {
         if (
           records.some(
             (record) =>
-              record.type === "attributes" ||
-              [...record.addedNodes, ...record.removedNodes].some(
-                (node) =>
-                  node instanceof Element &&
-                  (node.localName === "a" || node.getElementsByTagName("a").length > 0),
-              ),
+              !(
+                record.type === "childList" &&
+                record.target instanceof Element &&
+                record.target.localName === "code" &&
+                record.target.hasAttribute("data-code-highlight") &&
+                record.target.parentElement?.localName === "pre"
+              ) &&
+              (record.type === "attributes" ||
+                [...record.addedNodes, ...record.removedNodes].some(
+                  (node) =>
+                    node instanceof Element &&
+                    (node.localName === "a" || node.getElementsByTagName("a").length > 0),
+                )),
           )
         ) {
           this.#scheduleScan();

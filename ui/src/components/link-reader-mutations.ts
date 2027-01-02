@@ -25,11 +25,18 @@ function createInlineObserver(document: Document) {
   const deliver = (records: MutationRecord[]) => {
     const changes = records.filter(
       (record) =>
-        record.type !== "childList" ||
-        !isElementNode(record.target) ||
-        record.target.localName !== "a" ||
-        containsAnchor(record.addedNodes) ||
-        containsAnchor(record.removedNodes),
+        !(
+          record.type === "childList" &&
+          isElementNode(record.target) &&
+          record.target.localName === "code" &&
+          record.target.hasAttribute("data-code-highlight") &&
+          record.target.parentElement?.localName === "pre"
+        ) &&
+        (record.type !== "childList" ||
+          !isElementNode(record.target) ||
+          record.target.localName !== "a" ||
+          containsAnchor(record.addedNodes) ||
+          containsAnchor(record.removedNodes)),
     );
     if (changes.length === 0) {
       return;

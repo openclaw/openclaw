@@ -187,6 +187,13 @@ export function enhanceMarkdownTables(owner: HTMLElement): TableOwnerState {
       for (const record of records) {
         const target =
           record.target instanceof Element ? record.target : record.target.parentElement;
+        if (
+          target?.localName === "code" &&
+          target.hasAttribute("data-code-highlight") &&
+          target.parentElement?.localName === "pre"
+        ) {
+          continue;
+        }
         const shell = target?.closest<HTMLElement>(tableShellSelector);
         if (shell && (target === shell || target?.closest(tableViewportSelector))) {
           shells.add(shell);

@@ -46,7 +46,7 @@ it("reserves the hidden wrap control without exposing it to keyboard or accessib
 });
 
 it("highlights the remaining source after native expansion of a settled long fence", async () => {
-  const source = "let x;\n".repeat(400);
+  const source = "let x = '<img onerror=alert(1)> & 🦀';\n".repeat(400);
   const view = mountSolid(() => (
     <section
       class="chat-thread"
@@ -70,4 +70,5 @@ it("highlights the remaining source after native expansion of a settled long fen
   await page.getByRole("button", { name: /Show \d+ hidden lines/ }).click();
   await expect.poll(() => code.querySelectorAll(".hljs-keyword").length).toBe(400);
   expect(code.textContent).toBe(source);
+  expect(code.querySelector("img")).toBeNull();
 });
