@@ -109,8 +109,9 @@ export class CodexSteeringAssistantSegments {
     return prefix && text.startsWith(prefix) ? text.slice(prefix.length) : text;
   }
 
-  unsavedText(itemId: string, text: string, saved = this.saved.get(itemId)?.kept): string {
-    const prefix = saved ?? this.saved.get(itemId)?.text;
+  unsavedText(itemId: string, text: string): string {
+    const saved = this.saved.get(itemId);
+    const prefix = saved?.kept ?? saved?.text;
     return prefix && text.startsWith(prefix) ? text.slice(prefix.length) : text;
   }
 
@@ -136,7 +137,7 @@ export class CodexSteeringAssistantSegments {
 
   take(itemId: string, text: string) {
     const previous = this.saved.get(itemId);
-    const remainder = this.unsavedText(itemId, text, previous?.text);
+    const remainder = previous?.text === text ? "" : this.unsavedText(itemId, text);
     if (
       prepareAgentRunTerminalReply({ rawText: remainder }).terminalReply.disposition !== "visible"
     ) {
@@ -144,7 +145,7 @@ export class CodexSteeringAssistantSegments {
     }
     const segment = previous?.nextSegment ?? 0;
     const split = segment > 0 || !this.isCompleted(itemId);
-    const next: SavedText = { text, kept: previous?.kept, nextSegment: segment + 1, split };
+    const next: SavedText = { text, nextSegment: segment + 1, split };
     this.saved.set(itemId, next);
     const occurrence = this.occurrences.get(itemId);
     const ownedCount = occurrence?.ownedCount ?? 0;
@@ -164,10 +165,10 @@ export class CodexSteeringAssistantSegments {
           return false;
         }
         if (omitted) {
-          next.kept ??= previous?.text ?? "";
+          next.kept = previous?.kept ?? previous?.text ?? "";
           return true;
         }
-        this.saved.set(owner, { ...next, text: previous?.text ?? "" });
+        this.saved.set(owner, { ...next, text: previous?.text ?? "", kept: previous?.kept });
         this.proposed.delete(owner);
         if (occurrence) {
           occurrence.ownedCount = ownedCount;

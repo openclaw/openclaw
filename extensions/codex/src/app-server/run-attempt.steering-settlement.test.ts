@@ -624,8 +624,35 @@ it("saves the rest of a draft whose first part a plugin dropped", async () => {
   await f.complete([prefix, whole, command, coda]);
   await f.run;
   const texts = (await f.readMessages()).map(messageText);
+  expect(texts.join("\n")).not.toContain("Half a draft");
   expect(texts.filter((text) => text.includes("now whole."))).toHaveLength(1);
   expect(texts.filter((text) => text === codaText)).toHaveLength(1);
+});
+
+it("saves a dropped draft whole and once when its steer cannot be saved", async () => {
+  const dropped = dropSteps((text) => text === "Half a draft");
+  await streamDraft();
+  const message = { role: "user" as const, content: steerText, timestamp: 1 };
+  const failing = createSteeringRecorder(
+    { ...message, idempotencyKey: "failed-steer:user" },
+    async () => {
+      throw new Error("disk full");
+    },
+    () => false,
+  );
+  expect(f.queue({ userTurnTranscriptRecorder: failing })).toBe(true);
+  await vi.waitFor(() => expect(f.accepted).toHaveBeenCalledExactlyOnceWith(false), fastWait);
+  expect(dropped).toEqual(["Half a draft"]);
+  const whole = { ...draft, text: "Half a draft, now whole." };
+  const note = { id: "note", type: "agentMessage", phase: "commentary", text: "Just a note." };
+  await f.item(whole);
+  await f.item(note);
+  await f.complete([prefix, whole, note]);
+  await f.run;
+  const texts = (await f.readMessages())
+    .filter((entry) => entry.role === "assistant" && entry.display !== false)
+    .map(messageText);
+  expect(texts.filter((text) => /Half a draft|now whole/.test(text))).toEqual([whole.text]);
 });
 
 it("keeps an answer when a plugin drops the steps of a turn", async () => {
