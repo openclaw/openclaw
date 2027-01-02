@@ -16,6 +16,7 @@ import {
   submitQuestionPrompt,
   type QuestionPrompt,
 } from "../../app/question-prompt.ts";
+import { connectWebPushQuestionNotifications } from "../../app/web-push-question-notifications.ts";
 import { registerApprovalsEnglish } from "../../i18n/locales/en-approvals.ts";
 import { registerChatQuestionPanelEnglish } from "../../i18n/locales/en-chat-question-panel.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -102,6 +103,7 @@ function QuestionPageContent(
       : `${context.basePath}/chat`;
   };
   onSettled(() => {
+    const stopNotifications = connectWebPushQuestionNotifications(context.gateway);
     questionIdHandlers.set(host, () => {
       const id = questionId();
       const generation = ++operationGeneration;
@@ -127,6 +129,7 @@ function QuestionPageContent(
     });
     applyGatewaySnapshot(context.gateway.snapshot);
     return () => {
+      stopNotifications();
       questionIdHandlers.delete(host);
       stopGateway();
       stopGatewayEvents();

@@ -14,6 +14,7 @@ import {
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { restorePropertyDescriptor } from "../../test-helpers/property-descriptor.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { questionPanelIn } from "../chat/components/chat-question-card.test-support.ts";
 import "./question-page.tsx";
@@ -61,6 +62,39 @@ const panelButton = (page: QuestionPage, action: string) =>
 
 beforeEach(() => i18n.setLocale("en"));
 afterEach(() => document.body.replaceChildren());
+
+it("dismisses answered alerts when the standalone question page opens", async () => {
+  const original = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
+  const answered = {
+    data: { ordinaryQuestion: true, url: "ask/q1", gatewayId: "gateway-a" },
+    close: vi.fn(),
+  };
+  const finished = { data: {}, close: vi.fn() };
+  Object.defineProperty(navigator, "serviceWorker", {
+    configurable: true,
+    value: Object.assign(new EventTarget(), {
+      getRegistration: async () => ({
+        getNotifications: async () => [answered, finished],
+        pushManager: {
+          getSubscription: async () => ({ endpoint: "https://push.example.test/subscription" }),
+        },
+      }),
+    }),
+  });
+  try {
+    const { page } = await mount(async (method) =>
+      method === "push.web.preferences.get"
+        ? { gatewayId: "gateway-a" }
+        : { question: { ...reply().question, status: "answered", answers } },
+    );
+    await waitForSolid(() => expect(page.textContent).toContain("Answered"));
+    await vi.waitFor(() => expect(answered.close).toHaveBeenCalledOnce());
+    expect(finished.close).not.toHaveBeenCalled();
+    page.remove();
+  } finally {
+    restorePropertyDescriptor(navigator, "serviceWorker", original);
+  }
+});
 
 it.each(["question", "outside"] as const)("restores only question focus (%s)", async (focusAt) => {
   const { page } = await mount(vi.fn().mockResolvedValue(reply()));
