@@ -475,6 +475,7 @@ final class TalkModeManager {
     private var noiseFloor: Double?
 
     private var incrementalSpeechQueue: [IncrementalSpeechBuffer.Segment] = []
+    private static let mostlyCodeNotice = "I've put the detailed response on screen."
     private var incrementalSpeechCurrentStart: Int?
     private var incrementalSpeechTask: Task<Void, Never>?
     private var incrementalSpeechTasksByGeneration: [Int: Task<Void, Never>] = [:]
@@ -4030,11 +4031,11 @@ final class TalkModeManager {
         guard self.isCurrentSpeechGeneration(speechGeneration) else { return false }
         self.commitIncrementalOverride()
         var unspoken: String?
-        if self.incrementalSpeechFirstStart == nil {
+        if self.runtimeRoute.usesGatewayTalkSpeak, self.incrementalSpeechBuffer.isMostlyCode {
+            unspoken = Self.mostlyCodeNotice
+        } else if self.incrementalSpeechFirstStart == nil {
             // A reply with no incremental segment (for example a single-line JSON reply) is spoken whole.
             unspoken = text
-        } else if self.runtimeRoute.usesGatewayTalkSpeak, !self.incrementalGatewaySpeechFailed {
-            unspoken = self.incrementalSpeechBuffer.dominantCode
         }
         if let unspoken {
             let played = await self.playAssistant(text: unspoken, context: gatewayContext)

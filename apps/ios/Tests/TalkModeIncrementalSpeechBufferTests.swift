@@ -54,6 +54,17 @@ struct TalkModeIncrementalSpeechBufferTests {
             ["Open docs.openclaw.ai for details."])
     }
 
+    @Test(arguments: [
+        ("Here:\n```ts\nconst x = 123;\n```", false),
+        ("Here:\n```ts\nconst total = items.length;\n```", true),
+        ("No code here.", false),
+    ])
+    func `counts only the lines inside a code block`(_ reply: String, _ isMostlyCode: Bool) {
+        var buffer = IncrementalSpeechBuffer()
+        _ = buffer.ingest(text: reply, isFinal: true)
+        #expect(buffer.isMostlyCode == isMostlyCode)
+    }
+
     @Test func `speaks a corrected sentence from its start`() {
         var buffer = IncrementalSpeechBuffer()
 

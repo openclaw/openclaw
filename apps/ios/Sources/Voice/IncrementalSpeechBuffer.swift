@@ -30,12 +30,13 @@ struct IncrementalSpeechBuffer {
         return self.extractSegments(isFinal: isFinal)
     }
 
-    var dominantCode: String? {
-        let fence = "```"
-        let parts = self.latestText.components(separatedBy: fence)
-        let code = parts.enumerated().filter { $0.offset % 2 == 1 }.map(\.element).joined()
-        guard code.count * 2 >= self.latestText.count else { return nil }
-        return fence + code + "\n" + fence
+    var isMostlyCode: Bool {
+        let parts = self.latestText.components(separatedBy: "```")
+        let code = stride(from: 1, to: parts.count, by: 2).reduce(0) { count, index in
+            let lines = parts[index].drop { $0 != "\n" }.dropFirst()
+            return count + lines.count - (lines.last == "\n" ? 1 : 0)
+        }
+        return code > 0 && code * 2 >= self.latestText.trimmingCharacters(in: .whitespacesAndNewlines).count
     }
 
     mutating func reset() {

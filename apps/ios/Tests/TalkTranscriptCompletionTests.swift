@@ -175,6 +175,7 @@ final class TalkTranscriptCompletionTests: XCTestCase {
                         runID: runID, state: state, text: text, sequence: sequence, replace: replace)))
                     try await Task.sleep(for: .milliseconds(20))
                 }
+                XCTAssertTrue(reached(), "Nothing happened after \(text)")
             }
             switch outcome {
             case .finalBeforeAcknowledgement:
@@ -202,8 +203,7 @@ final class TalkTranscriptCompletionTests: XCTestCase {
             case .correctedToCode:
                 synthesizer.holdsNext = true
                 try await stream("Checking. Now") { synthesizer.texts.count == 1 }
-                try socket.emitReceiveSuccess(.data(Self.chatEvent(
-                    runID: runID, state: "final", text: "```\nlet a = 1\n```", sequence: sequence + 1)))
+                try await stream("```\nlet a = 1\n```", state: "final") { synthesizer.texts.count == 2 }
                 synthesizer.release()
             case .nextPartFails:
                 player.holdsPlayback = true
@@ -212,17 +212,18 @@ final class TalkTranscriptCompletionTests: XCTestCase {
                 sequence = 1
                 try await stream("\(Self.longSentence) I") { player.isHeld }
                 synthesizer.failsNext = true
-                let text = "\(Self.longSentence) I also sorted it."
+                let text = "\(Self.longSentence) I also sorted it. All"
                 try await stream(text) { synthesizer.texts.count == 2 }
-                try socket.emitReceiveSuccess(.data(Self.chatEvent(
-                    runID: runID, state: "final", text: text, sequence: sequence + 1)))
+                XCTAssertTrue(player.isHeld)
                 player.releasePlayback()
+                try await stream("\(text) done.", state: "final") { systemVoice.texts.count == 2 }
             case .correctedFetchFails:
                 synthesizer.holdsNext = true
                 synthesizer.failsNext = true
                 try await stream("The total is 12. It") { synthesizer.texts.count == 1 }
-                try await stream("The total is 15. It is paid.", state: "final") { synthesizer.texts.count == 2 }
+                try await stream("The total is 15. It") { player.payloads.count == 1 }
                 synthesizer.release()
+                try await stream("The total is 15. It is paid.", state: "final") { player.payloads.count == 2 }
             case .withdrawnWhileSpeaking:
                 player.holdsPlayback = true
                 try await stream("Checking. Now") { player.isHeld }
@@ -233,9 +234,10 @@ final class TalkTranscriptCompletionTests: XCTestCase {
             case .correctedWhileFetching:
                 synthesizer.holdsNext = true
                 try await stream("The total is 12. It") { synthesizer.texts.count == 1 }
-                try await stream("The total is 15. It is paid.", state: "final") { player.payloads.count == 1 }
+                try await stream("The total is 15. It") { player.payloads.count == 1 }
                 XCTAssertEqual(player.payloads.count, 1, "A correction must not wait for the old request")
                 synthesizer.release()
+                try await stream("The total is 15. It is paid.", state: "final") { player.payloads.count == 2 }
             case .correctedWhileSpeaking:
                 player.holdsPlayback = true
                 try await stream("It is Monday. Bring") { player.isHeld }
@@ -250,10 +252,11 @@ final class TalkTranscriptCompletionTests: XCTestCase {
                 let first = "Here is the result."
                 try await stream("\(first) The") { !player.payloads.isEmpty }
                 try await stream("\(first) The total is 12. It") { synthesizer.texts.count == 2 }
-                try await stream("\(first) The total is 15. It is paid.", state: "final") {
-                    synthesizer.texts.count == 3
-                }
+                try await stream("\(first) The total is 15. It") { synthesizer.texts.count == 3 }
                 player.releasePlayback()
+                try await stream("\(first) The total is 15. It is paid.", state: "final") {
+                    player.payloads.count == 3
+                }
             case .streamed:
                 player.holdsPlayback = true
                 let first = "The list is fixed."
@@ -300,31 +303,29 @@ final class TalkTranscriptCompletionTests: XCTestCase {
             } else if outcome == .corrected {
                 XCTAssertEqual(
                     synthesizer.texts,
-                    ["Here is the result.", "The total is 12.", "The total is 15. It is paid."])
-                XCTAssertEqual(player.spokenTexts, ["Here is the result.", "The total is 15. It is paid."])
+                    ["Here is the result.", "The total is 12.", "The total is 15.", "It is paid."])
+                XCTAssertEqual(player.spokenTexts, ["Here is the result.", "The total is 15.", "It is paid."])
             } else if outcome == .withdrawn {
                 XCTAssertEqual(player.spokenTexts, [])
             } else if outcome == .withdrawnForJSON {
                 XCTAssertEqual(player.spokenTexts, [#"{"status":"ready"}"#])
             } else if outcome == .correctedToCode {
-                XCTAssertEqual(synthesizer.texts, ["Checking.", "```\nlet a = 1\n```"])
-                XCTAssertEqual(player.spokenTexts, ["```\nlet a = 1\n```"])
+                XCTAssertEqual(player.spokenTexts, ["I've put the detailed response on screen."])
             } else if outcome == .correctedWhileSpeaking {
                 XCTAssertEqual(player.spokenTexts, ["It is Monday.", "It is Tuesday.", "Bring a pen."])
             } else if outcome == .proseThenCode {
-                XCTAssertEqual(player.spokenTexts.first, "Here is the fix.")
-                XCTAssertEqual(player.spokenTexts.dropFirst().map { $0.hasPrefix("```\nlet total") }, [true])
+                XCTAssertEqual(player.spokenTexts, ["Here is the fix.", "I've put the detailed response on screen."])
             } else if outcome == .nextPartFails {
                 XCTAssertEqual(synthesizer.texts, [Self.longSentence, "I also sorted it."])
                 XCTAssertEqual(player.spokenTexts, [Self.longSentence])
-                XCTAssertEqual(systemVoice.texts, ["I also sorted it."])
+                XCTAssertEqual(systemVoice.texts, ["I also sorted it.", "All done."])
             } else if outcome == .correctedFetchFails {
-                XCTAssertEqual(player.spokenTexts, ["The total is 15. It is paid."])
+                XCTAssertEqual(player.spokenTexts, ["The total is 15.", "It is paid."])
                 XCTAssertEqual(systemVoice.texts, [])
             } else if outcome == .withdrawnWhileSpeaking {
                 XCTAssertEqual(player.spokenTexts, ["Checking.", "All done."])
             } else if outcome == .correctedWhileFetching {
-                XCTAssertEqual(player.spokenTexts, ["The total is 15. It is paid."])
+                XCTAssertEqual(player.spokenTexts, ["The total is 15.", "It is paid."])
             } else if outcome == .streamed {
                 XCTAssertEqual(
                     synthesizer.texts,
