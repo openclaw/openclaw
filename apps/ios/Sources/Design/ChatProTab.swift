@@ -122,6 +122,8 @@ struct ChatProTab: View {
     @State private var hasOpenedVideoCall = false
     @State private var sideChat: ChatSideChatVisit?
     @State private var sideChatDraft: ChatSideChatDraft?
+    /// The sheet is closing for a reconnect: keep its unsent draft.
+    @State private var keepsSideChatDraft = false
     /// The shared voice-note recorder holds a note started in Side chat. The parent chat never shows or sends it.
     @State private var sideChatOwnsVoiceNote = false
     /// Dictation was already running in the parent chat when Side chat opened; its words belong to the parent.
@@ -146,6 +148,7 @@ struct ChatProTab: View {
     private func presentSideChat(_ visit: ChatSideChatVisit) {
         self.parentHoldsDictation = ChatSideChat.parentHoldsDictation(
             dictating: self.appModel.chatDictationPhase != .idle, sheetOpening: true, heldBefore: false)
+        self.keepsSideChatDraft = false
         self.sideChat = visit
     }
 
@@ -239,6 +242,7 @@ struct ChatProTab: View {
                 self.discardSideChatVoiceNote()
                 return
             }
+            if self.keepsSideChatDraft, visit.model.isAwaitingSessionOpen { return }
             self.sideChatDraft = nil
         }
         self.discardSideChatVoiceNote()
@@ -248,6 +252,7 @@ struct ChatProTab: View {
     private func discardSideChatDraft() {
         guard let draft = self.sideChatDraft else { return }
         self.sideChatDraft = nil
+        self.keepsSideChatDraft = false
         guard self.sideChat?.id != draft.visit.id else { return }
         self.discardSideChatVoiceNote()
         draft.visit.model.detachTransport()
@@ -957,7 +962,7 @@ struct ChatProTab: View {
                     self.discardSideChatDraft()
                 }
                 if let visit = self.sideChat, visit.owner != owner {
-                    if self.sideChatDraft?.visit.id == visit.id { self.sideChatDraft?.isSetAside = true }
+                    self.keepsSideChatDraft = self.sideChatDraft?.visit.id == visit.id
                     self.sideChat = nil
                 }
             }
