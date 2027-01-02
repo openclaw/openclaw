@@ -531,21 +531,39 @@ describe("shared memory gateway", () => {
     180_000,
   );
 
-  it("keeps failed notes owed and saves them after the next turn", async () => {
-    await start("memory");
-    const key = "agent:main:long-turn-notes-failed";
-    fx.notes = "fail";
-    fx.summaries = "write";
-    await runLongTurn(key, [{ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 }]);
-    await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
-    await waitForSessionMaintenance(key);
-    expect(stored(key)?.idleSummary).toMatchObject({ applied: true });
-    fx.notes = "write";
-    await send(key, "Next question", 5_000);
-    await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
-    expect(notesBodies.at(-1)).not.toContain("carried-by-checkpoint");
-    expectReusedPrefix(answers[0]!, notesBodies.at(-1)!);
-  }, 180_000);
+  it.each([
+    { trimmed: false, name: "keeps failed notes owed and saves them after the next turn" },
+    { trimmed: true, name: "reads the whole history for owed notes after its end was trimmed" },
+  ])(
+    "$name",
+    async ({ trimmed }) => {
+      await start("memory");
+      const key = `agent:main:long-turn-notes-failed-${trimmed}`;
+      fx.notes = "fail";
+      fx.summaries = "write";
+      await runLongTurn(key, [{ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 }]);
+      await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
+      await waitForSessionMaintenance(key);
+      expect(stored(key)?.idleSummary).toMatchObject({ applied: true });
+      if (trimmed) {
+        const history = await SessionManager.openAsync({
+          agentId: "main",
+          sessionKey: key,
+          sessionId: stored(key)!.sessionId,
+          storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+        });
+        let last = true;
+        const removed = await history.removeTrailingEntriesAsync(() => last && !(last = false));
+        expect(removed).toBe(1);
+      }
+      fx.notes = "write";
+      await send(key, "Next question", 5_000);
+      await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
+      expect(notesBodies.at(-1)).not.toContain("carried-by-checkpoint");
+      expectReusedPrefix(answers[0]!, notesBodies.at(-1)!);
+    },
+    180_000,
+  );
 
   it("saves the notes before a one-off command answers, because nothing runs after it", async () => {
     await start("memory");

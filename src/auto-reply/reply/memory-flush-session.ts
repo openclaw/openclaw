@@ -8,6 +8,7 @@ import { sessionManagerReadTranscriptBranch } from "../../agents/sessions/sessio
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { resolveInternalSessionEffectsIdentity } from "../../config/sessions/internal-session-key.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
+import { readActiveTranscriptEntryAnchorAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
 import { withSessionContextAdmission } from "../../config/sessions/session-transcript-read-fence.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
@@ -99,8 +100,12 @@ export async function openSummarizedHistory(
     return undefined;
   }
   try {
+    const through = await readActiveTranscriptEntryAnchorAsync(source, signal);
+    if (!through) {
+      throw new Error("The summarized reply is no longer in the active transcript.");
+    }
     const manager = await SessionManager.openModelContextAsync(source, {
-      through: source,
+      through,
       cwd: workspaceDir,
       signal,
     });
