@@ -12,6 +12,7 @@ import {
   joinClawHubPluginCatalog,
   joinClawHubPluginDetail,
   joinLocalPluginDetail,
+  pluginCatalogId,
   projectClawHubPluginInspection,
   resolvePluginDiscoveryIdentity,
 } from "./catalog-discovery.js";
@@ -67,6 +68,7 @@ describe("plugin discovery identity and local join", () => {
       expect(items).toHaveLength(2);
       const replacement = items.find((item) => item.catalog.packageName === packageName);
       expect(replacement).toMatchObject({
+        id: isInstalled ? pluginCatalogId(canonical) : "ch_QG9wZW5jbGF3L3FxYm90",
         catalog: { name: "QQ Bot", packageName, official: true },
         local: {
           pluginId: "openclaw-qqbot",

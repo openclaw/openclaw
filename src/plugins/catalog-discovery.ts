@@ -319,7 +319,9 @@ function projectRetiredClawHubReplacement(
   );
   return {
     ...projected,
-    id: encodePluginDiscoveryId(remote.packageName),
+    id: replacement.installed
+      ? pluginCatalogId(replacement)
+      : encodePluginDiscoveryId(remote.packageName),
     catalog: { ...projected.catalog, official: true },
   };
 }

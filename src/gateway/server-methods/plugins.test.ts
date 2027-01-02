@@ -640,6 +640,44 @@ describe("plugin management Gateway handlers", () => {
     },
   );
 
+  it("opens installed QQ Bot discovery using its inventory identity even when ClawHub is unavailable", async () => {
+    const qqBot = {
+      ...workboard,
+      id: "openclaw-qqbot",
+      name: "QQ Bot",
+      packageName: "@tencent-connect/openclaw-qqbot",
+    };
+    inventory([qqBot]);
+    const retired = createRetiredQqBotDetailFixture();
+    catalogMocks.browse.mockResolvedValueOnce({ items: [retired] });
+    catalogMocks.browse.mockRejectedValueOnce(new Error("service unavailable"));
+    catalogMocks.detail.mockResolvedValueOnce(retired);
+    const id = pluginCatalogId(qqBot);
+    const row = {
+      id,
+      catalog: { packageName: qqBot.packageName },
+      local: { action: "manage", installed: true, pluginId: qqBot.id },
+    };
+
+    expect((await callHandler("plugins.list", {})).response).toMatchObject({
+      plugins: [{ id: qqBot.id, catalogId: id }],
+    });
+    await expectBrowse({ query: "qqbot" }, { items: [row] });
+    expect(
+      (
+        await callHandler("plugins.catalog.get", {
+          id: encodePluginDiscoveryId(retired.packageName),
+        })
+      ).response,
+    ).toMatchObject({ plugin: row, detail: { origin: "local" } });
+    await expectBrowse({ query: "qqbot" }, { items: [row], remoteError: remoteUnavailable });
+    expect(await callHandler("plugins.catalog.get", { id })).toMatchObject({
+      ok: true,
+      response: { plugin: row, detail: { origin: "local" } },
+    });
+    expect(catalogMocks.detail).toHaveBeenCalledOnce();
+  });
+
   it("keeps an explicit QQ Bot release read on ClawHub", async () => {
     inventory([]);
     const retired = createRetiredQqBotDetailFixture();
