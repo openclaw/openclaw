@@ -16,6 +16,7 @@ import {
   isCodexAppServerIndeterminateRequestCancellationError,
   type CodexAppServerClient,
 } from "./client.js";
+import { readCodexConfigValue } from "./config-layer-policy.js";
 import { readCodexPluginConfig } from "./config-parsing.js";
 import { resolveCodexAppServerRuntimeOptions } from "./config-runtime.js";
 import { ownsCodexAppServerProcess, readCodexAppServerConfigOptions } from "./launch-args.js";
@@ -41,9 +42,32 @@ import {
   captureSharedCodexAppServerCatalogLifetime,
   retireSharedCodexAppServerClientIfCurrent,
 } from "./shared-client.js";
+import { resolveCodexAppServerSpawnEnv } from "./transport-stdio.js";
 
 type ModelInputType = NonNullable<ModelCatalogEntry["input"]>[number];
 const INPUT_TYPES: ReadonlySet<string> = new Set(["text", "image", "audio", "video", "document"]);
+
+const SUBSCRIPTION_ROUTE = {
+  api: "openai-chatgpt-responses",
+  baseUrl: "https://chatgpt.com/backend-api/codex",
+} as const;
+
+function isBuiltInSubscriptionConfig(response: CodexConfigReadResponse | undefined): boolean {
+  const config = response?.config;
+  if (!isJsonObject(config)) {
+    return false;
+  }
+  const chatgptBaseUrl = config.chatgpt_base_url;
+  return (
+    (config.model_provider == null || config.model_provider === "openai") &&
+    config.openai_base_url == null &&
+    config.model_catalog_json == null &&
+    readCodexConfigValue(config, "model_providers.openai") == null &&
+    (chatgptBaseUrl == null ||
+      chatgptBaseUrl === "https://chatgpt.com/backend-api" ||
+      chatgptBaseUrl === "https://chatgpt.com/backend-api/")
+  );
+}
 
 function isModelInputType(value: string): value is ModelInputType {
   return INPUT_TYPES.has(value);
@@ -79,6 +103,13 @@ function resolveSharedCatalogProfileId(
 const OPENAI_PLATFORM_BASE_URL = "https://api.openai.com/v1";
 type CatalogScope = "account" | "platform" | "pinned" | "unknown";
 
+function hasPinnedCatalogArgument(args: readonly string[]): boolean {
+  return readCodexAppServerConfigOptions(args).some(
+    ({ name, value }) =>
+      (name === "-c" || name === "--config") && /^\s*model_catalog_json\s*=/u.test(value ?? ""),
+  );
+}
+
 async function readCatalogScope(
   request: CodexAppServerScopedRequest,
   localArgs?: readonly string[],
@@ -109,13 +140,7 @@ async function readCatalogScope(
       throw error;
     }
   }
-  const pinned =
-    localArgs &&
-    readCodexAppServerConfigOptions(localArgs).some(
-      ({ name, value }) =>
-        (name === "-c" || name === "--config") && /^\s*model_catalog_json\s*=/u.test(value ?? ""),
-    );
-  return pinned ? "pinned" : "unknown";
+  return localArgs && hasPinnedCatalogArgument(localArgs) ? "pinned" : "unknown";
 }
 
 function codexAppServerModelsToCatalogEntries(
@@ -165,6 +190,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
     client: CodexAppServerClient;
     account: string;
     isCurrent: () => boolean;
+    observedRoute?: typeof SUBSCRIPTION_ROUTE;
     accountType?: "apiKey" | "chatgpt";
   };
   const catalogScopes = new WeakMap<
@@ -189,7 +215,11 @@ export function createCodexAppServerModelCatalog(runtime: string) {
       disposed = true;
     },
     read(
-      params: AgentHarnessModelCatalogParams & { provider: string; modelId: string },
+      params: AgentHarnessModelCatalogParams & {
+        provider: string;
+        modelId: string;
+        authProfileId?: string;
+      },
       pluginConfig: unknown,
     ) {
       const observation = scopes.get(params.config)?.get(scopeKey(params));
@@ -203,6 +233,11 @@ export function createCodexAppServerModelCatalog(runtime: string) {
         ? {
             accountType: observation.accountType,
             ...(observation.authMode ? { authMode: observation.authMode } : {}),
+            ...(params.authProfileId &&
+              params.authProfileId === observation.authProfileId &&
+              observation.discovery?.observedRoute && {
+                observedRoute: observation.discovery.observedRoute,
+              }),
           }
         : undefined;
     },
@@ -246,7 +281,8 @@ export function createCodexAppServerModelCatalog(runtime: string) {
         previous.authProfileId === authProfileId
           ? previous.discovery
           : undefined;
-      if (isCodexResponsesOAuthCredential(authProfileStore?.profiles[authProfileId ?? ""])) {
+      const credential = authProfileId ? authProfileStore?.profiles[authProfileId] : undefined;
+      if (isCodexResponsesOAuthCredential(credential)) {
         return { entries: [] };
       }
       const usesNativeHome = ownsLocalProcess && options.start.homeScope === "user";
@@ -257,6 +293,13 @@ export function createCodexAppServerModelCatalog(runtime: string) {
         return { entries: [] };
       }
       const { start } = options;
+      const canObserveSubscription =
+        ownsLocalProcess &&
+        credential?.type === "oauth" &&
+        credential.provider === "openai" &&
+        credential.authFlow === undefined &&
+        !hasPinnedCatalogArgument(start.args) &&
+        !resolveCodexAppServerSpawnEnv(start).OPENAI_BASE_URL;
       const timeoutMs = discovery?.timeoutMs ?? DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS;
       const result = await withCodexAppServerJsonClient(
         {
@@ -288,6 +331,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
               reusable?.client === client &&
               reusable.account === account &&
               reusable.isCurrent() &&
+              (!reusable.observedRoute || canObserveSubscription) &&
               performance.now() - reusable.listedAt < CODEX_MODEL_CACHE_TTL_MS
             ) {
               return reusable;
@@ -304,6 +348,21 @@ export function createCodexAppServerModelCatalog(runtime: string) {
               limit: 100,
               includeHidden: true,
             });
+            const effectiveConfig =
+              canObserveSubscription &&
+              scope !== "pinned" &&
+              current.requiresOpenaiAuth &&
+              current.account?.type === "chatgpt"
+                ? await request<CodexConfigReadResponse>({
+                    method: "config/read",
+                    requestParams: { cwd: params.workspaceDir, includeLayers: false },
+                  }).catch((error: unknown) => {
+                    if (error instanceof CodexAppServerRpcError && error.method === "config/read") {
+                      return undefined;
+                    }
+                    throw error;
+                  })
+                : undefined;
             const settled = await request<CodexGetAccountResponse>({
               method: "account/read",
               requestParams: { refreshToken: false },
@@ -326,6 +385,11 @@ export function createCodexAppServerModelCatalog(runtime: string) {
               isCurrent: () => sameAccount && isCurrent(),
               ...listing,
               accountType,
+              ...(sameAccount &&
+                accountType === "chatgpt" &&
+                isBuiltInSubscriptionConfig(effectiveConfig) && {
+                  observedRoute: SUBSCRIPTION_ROUTE,
+                }),
             };
           } catch (error) {
             if (isCodexAppServerIndeterminateRequestCancellationError(error)) {
