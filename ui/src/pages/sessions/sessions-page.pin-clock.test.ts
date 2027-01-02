@@ -66,7 +66,7 @@ it("adopts a verified profile in place and keeps local edits live before the nex
   expect(order()).toEqual(["Target", "Anchor", "Recent"]);
 
   const archived = sessionRow("archived", { label: "Archived", archived: true });
-  const nested = sessionRow("child", { label: "Child", spawnedBy: anchor.key });
+  const nested = sessionRow("child", { label: "Child", parentSessionKey: anchor.key });
   page.result = sessionsResult([...result(true).sessions, archived, nested], deadline);
   page.onSortChange("key", "asc");
   page.onToggleSelect(target.key);

@@ -2,14 +2,11 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Context } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { normalizeMessagesForLlmBoundary } from "../../agents/embedded-agent-runner/run/attempt-llm-boundary.js";
 import { steerActiveSessionWithOptionalDeliveryWait } from "../../agents/embedded-agent-runner/run/attempt-queue-message.js";
 import { buildRuntimeContextCustomMessage } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { CurrentInboundPromptContext } from "../../agents/internal-runtime-context.js";
 import { guardSessionManager } from "../../agents/session-tool-result-guard-wrapper.js";
 import {
@@ -41,6 +38,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { assertNoRetainedSessionSharingReads } from "../../config/sessions/session-accessor.sqlite-diagnostics.test-support.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
+import { registerAgentRunContext, clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   areDiagnosticsEnabledForProcess,
   onTrustedInternalDiagnosticEvent,
@@ -489,7 +487,7 @@ describe("steering input custody", () => {
           expect(ownerUserContext).not.toContain(incomingProfile.id);
         }
         fixture.beforeApprove.mockClear();
-        const steeringAccepted = createDeferred();
+        const steeringAccepted = createTestCheckpoint();
         const queueMessage = vi.fn<
           NonNullable<ReplyBackendMessageInjectionV2["queueMessageAsync"]>
         >(async (text, options, preparation, authorityKind) =>
@@ -518,6 +516,11 @@ describe("steering input custody", () => {
             preparation.prepareCurrent,
           ),
         );
+        if (scenario === "sandboxed same permissions across profiles") {
+          registerAgentRunContext("original-backing-run", {
+            cronRunsByJobId: new Map([["scheduled", { nextCheckEnabled: false }]]),
+          });
+        }
         operation.attachBackend({
           kind: "embedded",
           supportsTranscriptCommitWait: true,
@@ -558,12 +561,9 @@ describe("steering input custody", () => {
         );
         expect(dispatch.send).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
         if (accepted) {
-          await withinTest(
-            awaitGateBeforeSettlement(
-              steeringAccepted.promise,
-              followupDispatched.promise,
-              "Compatible requester input was dispatched as a separate turn",
-            ),
+          await steeringAccepted.waitBefore(
+            followupDispatched.promise,
+            "Compatible requester input was dispatched as a separate turn",
             signal,
           );
           expect(
@@ -652,6 +652,9 @@ describe("steering input custody", () => {
           expect(streamMocks.streamSimple).toHaveBeenCalledOnce();
         }
       } finally {
+        if (scenario === "sandboxed same permissions across profiles") {
+          clearAgentRunContext("original-backing-run");
+        }
         try {
           releaseProvider();
           await backingRun;

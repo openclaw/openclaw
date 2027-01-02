@@ -14,6 +14,7 @@ import {
 } from "./web-provider-runtime-shared.js";
 
 const providerResolution = {
+  contract: "webFetchProviders",
   resolveBundledResolutionConfig: (params) =>
     resolveBundledWebProviderResolutionConfig({ ...params, contract: "webFetchProviders" }),
   resolveCandidatePluginIds: (params) =>

@@ -27,6 +27,8 @@ export type SubagentCoordinationDisplayResolver = {
 };
 
 export type ReadRecentSessionMessagesOptions = {
+  /** Limit the usage sample to messages after the last reset or compaction. */
+  sinceUsageBoundary?: boolean;
   maxMessages: number;
   maxBytes?: number;
   maxLines?: number;
@@ -40,6 +42,12 @@ export type SessionTranscriptMessageByIdOptions = (
   | { currentOnly?: false; maxBytes?: never }
   | { currentOnly: true; maxBytes: number }
 ) & { historyVisibility?: { sessionStartedAt?: number; requireVisible?: boolean } };
+
+export type SessionTranscriptMessageBatch = {
+  messageIds: readonly string[];
+  replyPreview?: { includePluginSteering?: boolean };
+  options: SessionTranscriptMessageByIdOptions & { allowResetArchiveFallback?: boolean };
+};
 
 export type ReadRecentSessionMessagesResult = {
   olderOffset?: number;
@@ -94,13 +102,15 @@ export type SessionTranscriptSourceCursor = {
 } & ({ kind: "kept" | "active" | "off-path" } | { kind: "archive"; path: string; source: string });
 
 export type SessionTranscriptSourcePageOptions = SessionTranscriptReadOptions & {
-  mode: "page";
+  /** A probe returns only positive candidates. Missing IDs require an ordinary page read. */
+  mode: "page" | "probe-active-ids";
   includeOffPathMessages?: boolean;
   messageIds?: readonly string[];
   cursor?: SessionTranscriptSourceCursor;
 };
 
 export type ReadSessionMessagesAroundIdResult = ReadRecentSessionMessagesResult & {
+  historical?: true;
   found: boolean;
   hasOverreadContext: boolean;
   offset: number;
@@ -130,6 +140,11 @@ export type SessionTranscriptReader = {
     options?: SessionTranscriptMessageByIdOptions & { allowResetArchiveFallback?: boolean },
     signal?: AbortSignal,
   ): Promise<ReadSessionMessageByIdResult>;
+  readSessionMessagesByIdsAsync(
+    scope: SessionTranscriptReadScope,
+    batch: SessionTranscriptMessageBatch,
+    signal?: AbortSignal,
+  ): Promise<ReadSessionMessageByIdResult[]>;
   readSessionMessagesMatchingIdAsync(
     scope: SessionTranscriptReadScope,
     messageId: string,
@@ -158,14 +173,31 @@ export type SessionTranscriptPageReader = Pick<
   | "readSessionMessagesPageWithStatsAsync"
   | "readSessionMessagesAroundIdWithStatsAsync"
   | "readSessionMessageByIdAsync"
+  | "readSessionMessagesByIdsAsync"
   | "subagentCoordination"
 >;
+
+export type VisibleMessageCursorGuard = {
+  scopeToken: string;
+  indexedSeq: number;
+  boundaryActivePosition: number | undefined;
+  postStart: number;
+  keptCount: number;
+  visibleTotal: number;
+  lastVisibleSeq: number | undefined;
+};
 
 export type SessionTranscriptVisitor = {
   visitSessionMessagesAsync(
     scope: SessionTranscriptReadScope,
     visit: (message: unknown, seq: number) => void,
+    isDone?: () => boolean,
   ): Promise<number>;
+  readVisibleMessageBySeqAsync?: (
+    scope: SessionTranscriptReadScope,
+    seq: number,
+    guard?: VisibleMessageCursorGuard,
+  ) => Promise<{ message: unknown; seq: number } | undefined>;
 };
 
 export type SessionTranscriptProjectionSelection =
@@ -186,6 +218,10 @@ export type SessionTranscriptProjectionSelection =
       options?: SessionTranscriptMessageByIdOptions & { allowResetArchiveFallback?: boolean };
     }
   | {
+      kind: "by-ids";
+      batch: SessionTranscriptMessageBatch;
+    }
+  | {
       kind: "source";
       options: Parameters<SessionTranscriptReader["readSessionMessagesWithSourceAsync"]>[1];
     }
@@ -199,6 +235,7 @@ export type SessionTranscriptProjectionSelectionResults = {
   page: ReadRecentSessionMessagesResult;
   "around-id": ReadSessionMessagesAroundIdResult;
   "by-id": ReadSessionMessageByIdResult;
+  "by-ids": ReadSessionMessageByIdResult[];
   source: ReadSessionMessagesResult;
   lookup: { hasDisplayMessages: boolean; messages: unknown[] };
 };

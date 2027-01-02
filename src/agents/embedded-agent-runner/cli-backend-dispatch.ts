@@ -7,14 +7,20 @@ import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/sessi
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { onAgentEventForRun } from "../../infra/agent-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { exactToolGrant, toolGrantNames, isExactToolGrant } from "../../shared/tool-grant.js";
 import { resolvePreparedRunAdmission } from "../admitted-run-context.js";
 import { resolveAgentRunCwd } from "../agent-scope.js";
+import { CLI_AUTH_EPOCH_VERSION, resolveCliAuthEpoch } from "../cli-auth-epoch.js";
 import {
   cliBackendSupportsSessionFork,
   resolveCliRuntimeCanonicalProvider,
 } from "../cli-backends.js";
+import { resolveCliSessionAuthMismatch } from "../cli-session.js";
 import { claudeCliSessionTranscriptHasContent } from "../command/attempt-execution.helpers.js";
+import { findModelInCatalog } from "../model-catalog-lookup.js";
+import { resolveThinkingSelection } from "../model-thinking-default.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
+import { createRuntimeToolMatcher } from "../tool-policy-match.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { resolveEmbeddedCliBackendDispatchEligibilityAsync } from "./cli-backend-dispatch-eligibility.js";
@@ -23,6 +29,24 @@ import type { RunEmbeddedAgentInternalParams } from "./run/internal-params.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 
 const log = createSubsystemLogger("agents/embedded-cli-dispatch");
+
+async function resolveForkThinkLevel(params: CliBackendDispatchParams, agentRuntime: string) {
+  const ref = params.sessionForkRequest?.modelRef;
+  if (!ref) {
+    return params.thinkLevel;
+  }
+  const turn = { ...ref, agentId: params.agentId, agentRuntime };
+  const cfg = params.config ?? {};
+  const { loadProviderScopedThinkingCatalog } = await import("../model-catalog.runtime.js");
+  const catalog = await loadProviderScopedThinkingCatalog({ ...turn, config: cfg });
+  const listed = findModelInCatalog(catalog, ref.provider, ref.model);
+  return resolveThinkingSelection({
+    ...turn,
+    cfg,
+    level: params.thinkLevel,
+    catalog: listed && catalog,
+  }).level;
+}
 
 type CliBackendDispatchParams = RunEmbeddedAgentInternalParams & {
   sessionTarget: SessionTranscriptRuntimeTarget;
@@ -51,25 +75,33 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
   ) {
     return undefined;
   }
-  const allowed =
-    params.toolExecutionAllow?.filter(
-      (tool) => !params.toolsAllow || params.toolsAllow.includes(tool),
-    ) ?? params.toolsAllow;
+  const cap = params.toolsAllow;
+  const exact = isExactToolGrant(cap);
+  const runNames = toolGrantNames(cap);
+  const matches = exact
+    ? createRuntimeToolMatcher(cap)
+    : (name: string) => !runNames || runNames.includes(name);
+  const allowed = params.toolExecutionAllow?.filter(matches) ?? runNames;
   if (!allowed) {
     return undefined;
   }
-  const names = allowed.map(normalizeToolPolicyName);
+  const names = exact
+    ? allowed.map((name) => name.trim().toLowerCase())
+    : allowed.map(normalizeToolPolicyName);
   if (names.some((name) => !name || name.includes("*"))) {
     return undefined;
   }
   const toolsAllow = [...new Set(names)];
-  const eligibility = await resolveEmbeddedCliBackendDispatchEligibilityAsync(params);
+  const eligibility = params.selectedCliBackend
+    ? { provider: params.selectedCliBackend }
+    : await resolveEmbeddedCliBackendDispatchEligibilityAsync(params);
   if (!eligibility) {
     return undefined;
   }
   const { runCliAgent } = await import("../cli-runner.runtime.js");
   const { cliBackendAcceptsAuthProfileForwarding, resolveCliExecutionAuthProfileId } =
     await import("../cli-execution-auth.js");
+  const thinkLevel = await resolveForkThinkLevel(params, eligibility.provider);
   const { config, agentDir } = params;
   const { storePath, expectedLifecycleRevision, expectedWriterRunId } = params.sessionTarget;
   const policySessionKey =
@@ -95,7 +127,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
   const sourceCwd =
     policySessionEntry?.spawnedCwd?.trim() ||
     (config && params.agentId ? resolveAgentRunCwd(config, params.agentId) : undefined);
-  const nativeFork =
+  let nativeFork =
     sourceBinding &&
     resumeAt &&
     (await claudeCliSessionTranscriptHasContent({
@@ -117,10 +149,35 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
           authProfileProvider: params.provider ?? eligibility.provider,
           config,
           agentDir,
-          selected: { authProfileId: params.authProfileId },
-          ...(nativeFork ? { sessionBinding: nativeFork.binding } : {}),
+          selected: {
+            authProfileId: params.authProfileId,
+            ...(params.selectedCliBackend
+              ? { authProfileIdSource: params.authProfileIdSource }
+              : {}),
+          },
+          ...(params.selectedCliBackend
+            ? { sessionBinding: sourceBinding }
+            : nativeFork
+              ? { sessionBinding: nativeFork.binding }
+              : {}),
         })
       : params.authProfileId;
+  if (
+    params.selectedCliBackend &&
+    nativeFork &&
+    resolveCliSessionAuthMismatch({
+      binding: nativeFork.binding,
+      authProfileId,
+      authEpoch: await resolveCliAuthEpoch({
+        provider: eligibility.provider,
+        agentDir,
+        authProfileId,
+      }),
+      authEpochVersion: CLI_AUTH_EPOCH_VERSION,
+    })
+  ) {
+    nativeFork = undefined;
+  }
   const admittedRunContext = await resolvePreparedRunAdmission({
     runId: params.runId,
     runtimeKind: "embedded",
@@ -135,10 +192,13 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
         forkCliSessionOnResume: true,
         cliSessionResumeAt: nativeFork.resumeAt,
         toolExecutionAllow: toolsAllow,
+        ...(exact && { toolsAllow: exactToolGrant(toolsAllow) }),
         cwd: sourceCwd,
       }
     : {
-        cliToolAvailability: { native: [], openClaw: toolsAllow },
+        ...(exact
+          ? { toolsAllow: exactToolGrant(toolsAllow) }
+          : { cliToolAvailability: { native: [], openClaw: toolsAllow } }),
         requireExplicitMessageTarget: true,
       };
   const onAgentToolResult = params.onAgentToolResult;
@@ -148,9 +208,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       : createCliDispatchTranscriptRecorder({
           ...params,
           storePath,
-          sessionFile,
           provider: eligibility.provider,
-          cwd: params.cwd ?? params.workspaceDir,
           expectedLifecycleRevision,
           expectedWriterRunId,
         });
@@ -214,7 +272,9 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
     const result = await runCliAgent({
       admittedRunContext,
       sessionManager: params.sessionManager,
+      sessionReadScopeKey: params.sessionReadScopeKey,
       cliForkHistorySource: params.sessionForkRequest?.cliHistorySource,
+      enforceKnownForkAccount: params.selectedCliBackend ? true : undefined,
       disableTrajectory: params.disableTrajectory,
       sessionId: params.sessionId,
       sessionKey: params.sessionKey,
@@ -236,6 +296,9 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       media: params.media,
       provider: eligibility.provider,
       model: params.model,
+      ...(Object.hasOwn(params, "preparedModelProfile")
+        ? { preparedModelProfile: params.preparedModelProfile }
+        : {}),
       ...(params.requestedRouteResolution === "resolved" && params.provider && params.model
         ? {
             requesterModel: {
@@ -249,7 +312,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       authProfileId,
       modelHasVision: params.modelHasVision,
       contextWindow: params.contextWindow,
-      thinkLevel: params.thinkLevel,
+      thinkLevel,
       fastMode: params.fastMode,
       fastModeStartedAtMs: params.fastModeStartedAtMs,
       fastModeAutoOnSeconds: params.fastModeAutoOnSeconds,
@@ -268,6 +331,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       groupChannel: params.groupChannel,
       groupSpace: params.groupSpace,
       spawnedBy: params.spawnedBy,
+      toolPolicyCeilingOrigin: params.toolPolicyCeilingOrigin,
       senderId: params.senderId,
       senderName: params.senderName,
       senderUsername: params.senderUsername,

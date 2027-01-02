@@ -1,4 +1,3 @@
-/// Tracks the logical Talk call, not individual turns or transport connections.
 public struct TalkChimeLifecycle: Sendable {
     public enum Cue: String, Sendable {
         case wake

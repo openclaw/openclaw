@@ -6,13 +6,18 @@ import type {
   SpeechProviderPlugin,
   SpeechSynthesisRequest,
 } from "openclaw/plugin-sdk/speech-core";
-import { createSpeechDirectiveParser, retryAsync } from "openclaw/plugin-sdk/speech-provider";
+import {
+  createSpeechDirectiveParser,
+  resolveSpeechModelApiKey,
+  retryAsync,
+} from "openclaw/plugin-sdk/speech-provider";
 import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveGoogleEnvApiKey } from "./gemini-auth.js";
 import type { GoogleGenerateContentResponse } from "./generate-content-response.js";
+import { GOOGLE_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import {
   assertSupportedGoogleTtsModel,
   DEFAULT_GOOGLE_TTS_MODEL,
@@ -24,6 +29,10 @@ import {
   normalizeGoogleTtsModel,
   normalizeGoogleTtsVoiceName,
 } from "./speech-models.js";
+import {
+  DEFAULT_GOOGLE_API_BASE_URL,
+  normalizeGoogleGenerativeAiBaseUrl,
+} from "./src/google-api-base-url.js";
 import { GOOGLE_PREBUILT_VOICES } from "./voice-catalog.js";
 
 type GoogleTtsDialogueSpeaker = {
@@ -312,16 +321,26 @@ const parseDirectiveToken = createSpeechDirectiveParser({
 
 type GoogleTtsSynthesisRequest = Pick<
   SpeechSynthesisRequest,
-  "cfg" | "providerConfig" | "providerOverrides" | "text" | "timeoutMs"
+  "cfg" | "agentDir" | "providerConfig" | "providerOverrides" | "text" | "timeoutMs" | "signal"
 >;
 
 async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Promise<Buffer> {
   const config = readGoogleTtsProviderConfig(req.providerConfig);
   const overrides = readGoogleTtsOverrides(req.providerOverrides);
-  const apiKey = resolveGoogleTtsApiKey({
-    cfg: req.cfg,
-    providerConfig: config,
-  });
+  const modelBaseUrl =
+    normalizeGoogleGenerativeAiBaseUrl(req.cfg?.models?.providers?.google?.baseUrl) ??
+    DEFAULT_GOOGLE_API_BASE_URL;
+  const speechBaseUrl = normalizeGoogleGenerativeAiBaseUrl(config.baseUrl) ?? modelBaseUrl;
+  const apiKey =
+    config.apiKey ??
+    (await resolveSpeechModelApiKey({
+      cfg: req.cfg,
+      provider: "google",
+      agentDir: req.agentDir,
+      baseUrl: speechBaseUrl,
+      modelBaseUrl,
+    })) ??
+    resolveGoogleEnvApiKey();
   if (!apiKey) {
     throw new Error("Google API key missing");
   }
@@ -331,7 +350,7 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
   const params = {
     text: req.text,
     apiKey,
-    baseUrl: config.baseUrl ?? normalizeOptionalString(req.cfg?.models?.providers?.google?.baseUrl),
+    baseUrl: speechBaseUrl,
     request: sanitizeConfiguredModelProviderRequest(req.cfg?.models?.providers?.google?.request),
     model: normalizeGoogleTtsModel(overrides.model ?? config.model),
     voiceName: normalizeGoogleTtsVoiceName(overrides.voiceName ?? config.voiceName),
@@ -463,6 +482,7 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
               },
             },
         timeoutMs: params.timeoutMs,
+        signal: req.signal,
         fetchFn: fetch,
         pinDns: false,
         allowPrivateNetwork,
@@ -620,26 +640,26 @@ export function buildGoogleSpeechProvider(): SpeechProviderPlugin {
     },
     synthesize: async (req) => {
       const pcm = await synthesizeConfiguredGoogleTts(req);
-      if (req.target === "voice-note") {
+      const voiceCompatible = req.target === "voice-note";
+      // Only file playback follows the profile. Direct non-file synthesis keeps
+      // its container, and the telephony entry point below returns raw PCM.
+      const outputFormat =
+        req.target === "audio-file"
+          ? GOOGLE_SPEECH_DEFAULTS.outputFormat
+          : voiceCompatible
+            ? "opus"
+            : "wav";
+      let audioBuffer = wrapPcm16MonoToWav(pcm);
+      if (outputFormat === "opus") {
         const { transcodeAudioBufferToOpus } = await import("openclaw/plugin-sdk/media-runtime");
-        return {
-          audioBuffer: await transcodeAudioBufferToOpus({
-            audioBuffer: wrapPcm16MonoToWav(pcm),
-            inputExtension: "wav",
-            tempPrefix: "tts-google-",
-            timeoutMs: req.timeoutMs,
-          }),
-          outputFormat: "opus",
-          fileExtension: ".opus",
-          voiceCompatible: true,
-        };
+        audioBuffer = await transcodeAudioBufferToOpus({
+          audioBuffer,
+          inputExtension: "wav",
+          tempPrefix: "tts-google-",
+          timeoutMs: req.timeoutMs,
+        });
       }
-      return {
-        audioBuffer: wrapPcm16MonoToWav(pcm),
-        outputFormat: "wav",
-        fileExtension: ".wav",
-        voiceCompatible: false,
-      };
+      return { audioBuffer, outputFormat, fileExtension: `.${outputFormat}`, voiceCompatible };
     },
     synthesizeTelephony: async (req) => {
       const pcm = await synthesizeConfiguredGoogleTts(req);

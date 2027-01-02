@@ -8,7 +8,7 @@ import {
   splitTelegramHtmlChunks,
   telegramHtmlToPlainTextFallback,
 } from "./format.js";
-import type { TelegramRichBlocksDegradationReason } from "./rich-block-model.js";
+import type { InputRichBlock, TelegramRichBlocksDegradationReason } from "./rich-block-model.js";
 import {
   buildTelegramRichMarkdownPlan,
   splitTelegramRichMessageTextChunks,
@@ -16,6 +16,7 @@ import {
 } from "./rich-message.js";
 import {
   splitTelegramPlainTextChunks,
+  splitTelegramPlainTextDeliveryChunks,
   withTelegramPlainFallback,
   warnTelegramRichBlocksDegradations,
 } from "./rich-plain-fallback.js";
@@ -52,12 +53,22 @@ function plainPage(text: string): TelegramTextDeliveryPage {
   };
 }
 
+function isCodeOnlyRichBlock(block: InputRichBlock): boolean {
+  return (
+    block.type === "pre" ||
+    (block.type === "blockquote" &&
+      !block.credit &&
+      block.blocks.length > 0 &&
+      block.blocks.every(isCodeOnlyRichBlock))
+  );
+}
+
 function htmlPage(
   htmlText: string,
   plainText = telegramHtmlToPlainTextFallback(htmlText),
 ): TelegramTextDeliveryPage {
   const literalOnly =
-    /^<pre><code(?: class="language-[^"]*")?>[^<]*<\/code><\/pre>$|^<(pre|code)>[^<]*<\/\1>$/u.test(
+    /^(?:<blockquote>)?<pre>(?:<code(?: class="language-[^"]*")?>[^<]*<\/code>|[^<]*)<\/pre>(?:<\/blockquote>)?$|^<code>[^<]*<\/code>$/u.test(
       htmlText,
     );
   return {
@@ -91,7 +102,7 @@ export function planTelegramTextDeliveryPages(
       (chunk, index) => {
         const page = plainPage(chunk.plainText);
         page.richMessage = chunk.richMessage;
-        if (chunk.richMessage.blocks.every((block) => block.type === "pre")) {
+        if (chunk.richMessage.blocks.every(isCodeOnlyRichBlock)) {
           page.literalOnly = true;
         }
         page.degradationReasons = params.richMessage
@@ -119,10 +130,7 @@ export function planTelegramTextDeliveryPages(
     return pages;
   }
   if (params.textMode === "plain") {
-    return splitTelegramPlainTextChunks(params.text, maxChars)
-      .map((text, index) => (index === 0 ? text.trimEnd() : text.trim()))
-      .filter(Boolean)
-      .map(plainPage);
+    return splitTelegramPlainTextDeliveryChunks(params.text, maxChars).map(plainPage);
   }
   if (params.textMode === "html") {
     const plainText = telegramHtmlToPlainTextFallback(params.text);

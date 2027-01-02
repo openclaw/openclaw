@@ -1,6 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ChannelRouteRef } from "../../plugin-sdk/channel-route.js";
-import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
 import {
   deliveryContextFromSession,
   sessionDeliveryOrigin,
@@ -42,6 +41,25 @@ export type PreparedSessionMetaPatch = {
   privateTelegramTopicName?: string;
 };
 
+export function isRouteIdentityOriginLabel(
+  label: string | undefined,
+  from: string | undefined,
+): boolean {
+  const normalizedLabel = normalizeOptionalString(label);
+  const normalizedFrom = normalizeOptionalString(from);
+  if (!normalizedLabel || !normalizedFrom) {
+    return false;
+  }
+  const routeIdentityTail = normalizedFrom.split(":").at(-1);
+  const routeIdentityTailIsOpaque =
+    routeIdentityTail != null &&
+    (routeIdentityTail.includes("@") || /^[+]?[\d\s().-]+$/.test(routeIdentityTail));
+  return (
+    normalizedLabel === normalizedFrom ||
+    (routeIdentityTailIsOpaque && normalizedLabel === routeIdentityTail)
+  );
+}
+
 function hasExternalOriginChange(
   existing: SessionOrigin | undefined,
   next: SessionOrigin | undefined,
@@ -74,36 +92,36 @@ export const mergeSessionOrigin = (
     delete merged.avatar;
     delete merged.accountId;
     delete merged.threadId;
-  }
-  const sameNativePeer =
-    existing?.provider != null &&
-    existing.provider === next?.provider &&
-    existing.accountId === next.accountId &&
-    existing.to != null &&
-    existing.to === next.to &&
-    ((existing.from != null &&
-      next.nativeDirectUserId != null &&
-      normalizeConversationPeerId(existing.provider, existing.from) === next.nativeDirectUserId) ||
-      (next.from != null &&
-        existing.nativeDirectUserId != null &&
-        normalizeConversationPeerId(next.provider, next.from) === existing.nativeDirectUserId));
-  const peerChanged =
-    existing &&
-    next &&
-    !sameNativePeer &&
-    ((next.from != null && existing.from != null && next.from !== existing.from) ||
-      (next.nativeDirectUserId != null &&
-        existing.nativeDirectUserId != null &&
-        next.nativeDirectUserId !== existing.nativeDirectUserId));
-  if (peerChanged && (next.chatType ?? existing.chatType) === "direct") {
-    delete merged.nativeChannelId;
+    delete merged.threadParentId;
+    delete merged.policyChannel;
   }
   if (
-    peerChanged ||
-    (next?.chatType != null && existing?.chatType != null && next.chatType !== existing.chatType)
+    existing &&
+    next &&
+    ((next.from != null && existing.from != null && next.from !== existing.from) ||
+      (next.chatType != null && existing.chatType != null && next.chatType !== existing.chatType) ||
+      (next.nativeDirectUserId != null &&
+        existing.nativeDirectUserId != null &&
+        next.nativeDirectUserId !== existing.nativeDirectUserId))
   ) {
     delete merged.avatar;
   }
+  const preservesDirectHumanLabel =
+    existing != null &&
+    next != null &&
+    !hasExternalOriginChange(existing, next) &&
+    existing.chatType === "direct" &&
+    next.chatType === "direct" &&
+    existing.from != null &&
+    next.from != null &&
+    existing.from === next.from &&
+    (existing.nativeDirectUserId == null ||
+      next.nativeDirectUserId == null ||
+      existing.nativeDirectUserId === next.nativeDirectUserId) &&
+    String(existing.threadId ?? "") === String(next.threadId ?? "") &&
+    normalizeOptionalString(existing.label) !== undefined &&
+    !isRouteIdentityOriginLabel(existing.label, existing.from) &&
+    isRouteIdentityOriginLabel(next.label, next.from);
   const mergeField = <K extends keyof SessionOrigin>(field: K, value: SessionOrigin[K]) => {
     if (value) {
       merged[field] = value;
@@ -121,10 +139,21 @@ export const mergeSessionOrigin = (
     "avatar",
     "accountId",
   ] as const) {
+    if (field === "label" && preservesDirectHumanLabel) {
+      continue;
+    }
     mergeField(field, next?.[field]);
   }
   if (next?.threadId != null && next.threadId !== "") {
+    if (String(merged.threadId) !== String(next.threadId)) {
+      delete merged.threadParentId;
+      delete merged.policyChannel;
+    }
     merged.threadId = next.threadId;
+    mergeField("threadParentId", next.threadParentId);
+  }
+  if (next?.policyChannel !== undefined) {
+    merged.policyChannel = next.policyChannel;
   }
   return Object.keys(merged).length > 0 ? merged : undefined;
 };

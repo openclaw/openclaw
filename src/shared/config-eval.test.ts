@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import {
   evaluateRuntimeEligibility,
@@ -10,10 +11,7 @@ import {
   prepareBinaryAvailability,
 } from "./config-eval.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const truthy = (config: unknown, key: string) => isConfigPathTruthyWithDefaults(config, key, {});
 const prepared = async (bin = "fixture-tool") =>
@@ -90,6 +88,19 @@ it("blocks prototype traversal and inherited defaults", () => {
   ]) {
     expect(truthy({}, key)).toBe(false);
   }
+});
+
+it("ignores inherited prototype properties unless explicitly owned or defaulted", () => {
+  const config = { browser: {}, items: ["ok"] };
+  for (const key of ["toString", "browser.valueOf", "items.map"]) {
+    expect(truthy(config, key)).toBe(false);
+  }
+  expect(isConfigPathTruthyWithDefaults(config, "toString", { toString: true })).toBe(true);
+  expect(isConfigPathTruthyWithDefaults(config, "toString", { toString: false })).toBe(false);
+  expect(truthy({ toString: true }, "toString")).toBe(true);
+  expect(truthy(config, "items.0")).toBe(true);
+  expect(truthy(config, "items.length")).toBe(true);
+  expect(truthy(Object.assign(Object.create(null), { enabled: true }), "enabled")).toBe(true);
 });
 
 it("invalidates Windows hits when PATHEXT changes", () => {

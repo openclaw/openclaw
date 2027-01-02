@@ -6,6 +6,7 @@ import { uniqueStrings } from "@openclaw/normalization-core/string-normalization
 import type { MsgContext } from "../../auto-reply/templating.js";
 import type { ChatType } from "../../channels/chat-type.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
+import type { ChannelOutboundSessionRoute } from "../../channels/plugins/types.core.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelId } from "../../channels/plugins/types.public.js";
 import type { PreparedConversationRegistryScope } from "../../config/sessions/conversation-registry.js";
@@ -46,18 +47,8 @@ import {
 } from "./channel-target-prefix.js";
 import type { ResolvedMessagingTarget } from "./target-resolver.js";
 
-export type OutboundSessionRoute = {
-  sessionKey: string;
-  baseSessionKey: string;
-  recipientSessionExact?: boolean | "direct-alias" | "delivery-identity";
-  peer: RoutePeer;
-  chatType: "direct" | "group" | "channel";
-  from: string;
-  to: string;
-  threadId?: string | number;
+export type OutboundSessionRoute = ChannelOutboundSessionRoute & {
   displayName?: string;
-  nativeChannelId?: string;
-  nativeDirectUserId?: string;
 };
 
 export type ResolveOutboundSessionRouteParams = {
@@ -68,6 +59,7 @@ export type ResolveOutboundSessionRouteParams = {
   accountId?: string | null;
   target: string;
   deliveryPurpose?: "heartbeat-owner";
+  requireExactSession?: boolean;
   currentSessionKey?: string;
   resolvedTarget?: ResolvedMessagingTarget;
   replyToId?: string | null;
@@ -189,7 +181,11 @@ export async function resolveOutboundSessionRoute(
   const route = resolver ? await resolver(nextParams) : resolveFallbackSession(nextParams);
   const displayName = resolveOutboundSessionDisplayName(params);
   const namedRoute = route && displayName ? { ...route, displayName } : route;
-  if (!namedRoute || namedRoute.recipientSessionExact !== true) {
+  if (
+    !namedRoute ||
+    namedRoute.recipientSessionExact !== true ||
+    namedRoute.sessionKeySource === "conversation-binding"
+  ) {
     return namedRoute;
   }
   const bindingRoute = resolveAgentRoute({
@@ -347,12 +343,11 @@ async function persistOutboundSessionEntry(
     MessageThreadId: params.route.threadId,
     OriginatingChannel: params.channel,
     OriginatingTo: params.route.to,
-    NativeDirectUserId:
-      params.route.nativeDirectUserId ??
-      (params.route.peer.kind === "direct" ? params.route.peer.id : undefined),
+    NativeDirectUserId: params.route.peer.kind === "direct" ? params.route.peer.id : undefined,
     NativeChannelId:
-      params.route.nativeChannelId ??
-      (params.route.peer.kind === "direct" ? undefined : params.route.peer.id),
+      params.route.peer.kind === "direct"
+        ? undefined
+        : (params.route.nativeChannelId ?? params.route.peer.id),
     ConversationLabel: params.route.displayName,
     GroupSubject: params.route.peer.kind === "direct" ? undefined : params.route.displayName,
     SessionCreation: creation,

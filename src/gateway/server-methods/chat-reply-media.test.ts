@@ -5,9 +5,12 @@ import JSZip from "jszip";
 import { onTestFinished, afterEach, beforeEach, assert, expect, it, vi } from "vitest";
 import { buildEmbeddedRunPayloads } from "../../agents/embedded-agent-runner/run/payloads.js";
 import { consumePendingToolMediaIntoReply } from "../../agents/embedded-agent-subscribe.handlers.messages.replies.js";
+import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import { createReplyMediaPathNormalizer } from "../../auto-reply/reply/reply-media-paths.js";
+import { captureInboundOwnerOrigin } from "../../auto-reply/reply/reply-tool-authority-inbound.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { getAgentScopedMediaLocalRoots } from "../../media/local-roots.js";
@@ -24,6 +27,7 @@ import {
 } from "./chat-assistant-content.js";
 import {
   captureWebchatReplyMediaScope,
+  getWebchatReplyMediaLocalRoots,
   normalizeWebchatReplyMediaPathsForDisplay,
   prepareWebchatReplyMediaForDisplay,
 } from "./chat-reply-media.js";
@@ -114,7 +118,8 @@ it("keeps a small ZIP while identifying the unchanged oversized original", async
   const small = await smallZip.generateAsync({ type: "nodebuffer", compression: "STORE" });
   const large = await largeZip.generateAsync({ type: "nodebuffer", compression: "STORE" });
   const smallPath = await writeMedia(path.join(workspaceDir, "orders-sample.zip"), small);
-  const largePath = await writeMedia(path.join(workspaceDir, "orders-large.zip"), large);
+  const largeName = process.platform === "win32" ? "orders-large.zip" : "orders|14:30:05.zip";
+  const largePath = await writeMedia(path.join(workspaceDir, largeName), large);
   const payload = expectDefined(
     await normalizeReplyMedia(cfg, [
       {
@@ -134,7 +139,7 @@ it("keeps a small ZIP while identifying the unchanged oversized original", async
     managedMediaLocalRoots: getAgentScopedMediaLocalRoots(cfg, "main"),
   });
   expect(assistantContent).toContainEqual(
-    attachmentError("file-too-large", "orders-large.zip", "document", "application/zip"),
+    attachmentError("file-too-large", largeName, "document", "application/zip"),
   );
   expect(assistantContent?.filter((block) => block.type === "text")).toEqual([
     { type: "text", text: "Saved the import pack." },
@@ -305,7 +310,7 @@ it("saves an embedded audio caption without the rejected file receipt", async ()
       {
         kind: "raw",
         payload: parseReplyDirectives(
-          `Listen, then open [the page](file://${pagePath}).\nMEDIA:${audioPath}`,
+          `Listen, then open the page.\n[the page](file://${pagePath})\nMEDIA:${audioPath}`,
         ),
       },
     ],
@@ -315,14 +320,39 @@ it("saves an embedded audio caption without the rejected file receipt", async ()
   expect(prepared.mediaMessage?.content).toContainEqual(
     expect.objectContaining({ attachment: expect.objectContaining({ kind: "audio" }) }),
   );
-  expect(prepared.mediaMessage?.transcriptText).toBe("Listen, then open .");
+  expect(prepared.mediaMessage?.transcriptText).toBe("Listen, then open the page.");
   const saved = prepared.persistedAssistantContent ?? [];
   expect(saved.filter((block) => block.type === "text")).toEqual([
-    { type: "text", text: "Listen, then open ." },
+    { type: "text", text: "Listen, then open the page." },
   ]);
   expect(saved).toContainEqual(
     attachmentError("unsupported-format", "hello.html", "document", "text/html"),
   );
+});
+
+it("keeps inline file citations as text without uploading or warning", async () => {
+  const { workspaceDir, cfg } = createMediaTestContext();
+  const toml = await writeMedia(path.join(workspaceDir, "stack.toml"), "[app]\n");
+  const notes = await writeMedia(path.join(workspaceDir, "OPS.md"), "# Ops\n");
+  const scope = await captureWebchatReplyMediaScope({
+    cfg,
+    sessionKey: TEST_SESSION_KEY,
+    agentId: "main",
+    sessionLoadOptions: { agentId: "main" },
+  });
+  onTestFinished(scope.release);
+  const text = `Added entry to [stack.toml](file://${toml}) and verified ([OPS.md](file://${notes})).`;
+
+  const prepared = await prepareWebchatReplyMediaForDisplay({
+    scope,
+    inputs: [{ kind: "raw", payload: parseReplyDirectives(text) }],
+  });
+
+  expect(prepared.payloads[0]?.text).toBe(text);
+  expect(prepared.payloads[0]?.mediaUrls ?? []).toEqual([]);
+  const media = (block: { type?: unknown }) => block.type !== "text";
+  expect((prepared.mediaMessage?.content ?? []).filter(media)).toEqual([]);
+  expect((prepared.persistedAssistantContent ?? []).filter(media)).toEqual([]);
 });
 
 it("preserves sensitive images without staging", async () => {
@@ -511,4 +541,70 @@ it("preserves per-item trust in a pending batch", async () => {
     expect.objectContaining({ type: "audio", mimeType: "audio/mpeg" }),
     attachmentError("delivery-failed", "untrusted.mp3", "audio", "audio/mpeg"),
   ]);
+});
+
+it.each([
+  { who: "the owner", scopes: ["operator.admin"], tools: {}, shown: true },
+  {
+    who: "the owner in one of its helper chats",
+    scopes: ["operator.admin"],
+    tools: {},
+    helper: true,
+    shown: true,
+  },
+  { who: "another person", scopes: ["operator.write"], tools: {}, shown: false },
+  {
+    who: "the owner when the agent itself may not read files",
+    scopes: ["operator.admin"],
+    tools: { deny: ["read"] },
+    shown: false,
+  },
+  {
+    who: "the owner when the agent may no longer read files once the turn starts",
+    scopes: ["operator.admin"],
+    tools: {},
+    startTools: { deny: ["read"] },
+    shown: false,
+  },
+])("in a group that blocks read, shows a reply's image: $who", async (row) => {
+  const { scopes, tools, shown } = row;
+  const { cfg, workspaceDir } = createMediaTestContext();
+  cfg.tools = { ...cfg.tools, ...tools };
+  cfg.channels = { telegram: { groups: { "-100123": { tools: { deny: ["read"] } } } } };
+  const group = "agent:main:telegram:group:-100123";
+  const sessionKey = row.helper ? "agent:main:subagent:helper" : group;
+  if (row.helper) {
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey },
+      { sessionId: "helper", updatedAt: 1, spawnedBy: group },
+    );
+  }
+  const ctx = {
+    SessionKey: sessionKey,
+    Provider: "webchat",
+    Surface: "webchat",
+    ChatType: "direct",
+    GatewayClientScopes: scopes,
+  };
+  const image = await writeMedia(path.join(workspaceDir, "chart.png"), PNG_BYTES);
+  const scope = await captureWebchatReplyMediaScope({
+    cfg,
+    sessionKey,
+    agentId: "main",
+    sessionLoadOptions: { agentId: "main" },
+    requesterContext: {
+      ...ctx,
+      ownerOrigin: captureInboundOwnerOrigin(ctx, sessionKey),
+      ...(row.startTools && { startConfig: { ...cfg, tools: row.startTools } }),
+    },
+  });
+  onTestFinished(scope.release);
+  const [payload] = await withPreparedSessionCapabilityRead(() => {
+    expect(getWebchatReplyMediaLocalRoots(scope).includes(workspaceDir)).toBe(shown);
+    return normalizeWebchatReplyMediaPathsForDisplay({
+      ...scope,
+      payloads: [{ mediaUrls: [image] }],
+    });
+  });
+  expect(payload?.mediaUrls ?? []).toHaveLength(shown ? 1 : 0);
 });

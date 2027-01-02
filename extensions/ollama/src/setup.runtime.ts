@@ -3,6 +3,7 @@ import type { ProviderAuthMethod, ProviderPlugin } from "openclaw/plugin-sdk/plu
 import type { OpenClawConfig } from "openclaw/plugin-sdk/provider-auth";
 import { LiveModelCatalogHttpError } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
+import { CONTEXT_WINDOW_HARD_MIN_TOKENS } from "openclaw/plugin-sdk/provider-model-shared";
 import { applyAgentDefaultModelPrimary } from "openclaw/plugin-sdk/provider-onboard";
 import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
@@ -12,6 +13,7 @@ import {
   isHostedOllamaCloud,
   OLLAMA_CLOUD_DEFAULT_MODELS,
   OLLAMA_DEFAULT_BASE_URL,
+  OLLAMA_DEFAULT_CONTEXT_WINDOW,
   OLLAMA_DEFAULT_MODEL,
   resolveOllamaSetupDefaultBaseUrl,
 } from "./defaults.js";
@@ -21,11 +23,10 @@ import { readProviderBaseUrl } from "./provider-base-url.js";
 import {
   buildOllamaBaseUrlSsrFPolicy,
   buildOllamaProvider,
-  capLocalOllamaProviderContext,
   enrichOllamaModelsWithContext,
   fetchOllamaModels,
   isOllamaCloudModel,
-  isOllamaEmbeddingOnlyModel,
+  isOllamaNonChatModel,
   isOllamaRemoteModel,
   queryOllamaModelShowInfo,
   queryOllamaModelShowInfoCached,
@@ -34,7 +35,9 @@ import {
   type OllamaTagModel,
 } from "./provider-models.js";
 import {
+  applyOllamaSetupLimits,
   buildOllamaModelsConfig,
+  createOllamaModelLookup,
   findAvailableOllamaModelName,
   inspectOllamaModelsForSetup,
   mergeUniqueModelNames,
@@ -58,6 +61,7 @@ const OLLAMA_HOSTED_BASE_URL_MESSAGE =
 type OllamaSetupOptions = {
   customBaseUrl?: string;
   customModelId?: string;
+  reset?: boolean;
 };
 
 type OllamaInteractiveMode = "cloud-local" | "local-only";
@@ -135,6 +139,14 @@ function applyOllamaProviderConfig(
   modelNames: string[],
   discoveredModelsByName?: Map<string, OllamaModelWithContext>,
 ): OpenClawConfig {
+  // A different server can reuse the same tag for a different model.
+  const existing = cfg.models?.providers?.ollama;
+  const current =
+    existing && resolveOllamaApiBase(readProviderBaseUrl(existing)) === baseUrl
+      ? existing
+      : undefined;
+  const providerMaxTokens = current?.maxTokens;
+  const configuredModel = createOllamaModelLookup(current?.models ?? [], baseUrl);
   return {
     ...cfg,
     models: {
@@ -142,12 +154,28 @@ function applyOllamaProviderConfig(
       mode: cfg.models?.mode ?? "merge",
       providers: {
         ...cfg.models?.providers,
-        ollama: capLocalOllamaProviderContext({
+        ollama: {
           baseUrl,
           api: "ollama",
           apiKey: OLLAMA_DEFAULT_API_KEY,
-          models: buildOllamaModelsConfig(modelNames, discoveredModelsByName),
-        }),
+          // Auth patches keep omitted fields. Clear the old default explicitly
+          // when setup connects to a different server.
+          ...(existing?.maxTokens !== undefined ? { maxTokens: providerMaxTokens } : {}),
+          models: buildOllamaModelsConfig(modelNames, discoveredModelsByName).map((model) => {
+            if (
+              OLLAMA_SUGGESTED_MODELS_LOCAL.includes(model.id) &&
+              !discoveredModelsByName?.has(model.id)
+            ) {
+              const saved = existing?.models?.find((row) => row.id === model.id);
+              model.input = saved?.input ?? model.input;
+            }
+            return applyOllamaSetupLimits(model, baseUrl, {
+              configuredModel: configuredModel(model.id),
+              providerApi: current?.api,
+              providerMaxTokens,
+            });
+          }),
+        },
       },
     },
   };
@@ -312,6 +340,18 @@ export async function promptAndConfigureOllama(params: {
   };
 }
 
+async function filterSignedOutOllamaCloudModels(
+  baseUrl: string,
+  models: OllamaTagModel[],
+): Promise<OllamaTagModel[]> {
+  const needsCloud = (model: OllamaTagModel) =>
+    isOllamaCloudModel(model.name) || isHostedOllamaCloud(model.remote_host);
+  if (models.some(needsCloud) && (await checkOllamaCloudAuth(baseUrl)).status === "signed-out") {
+    return models.filter((model) => !needsCloud(model));
+  }
+  return models;
+}
+
 async function resolveNonInteractiveOllamaModels(
   baseUrl: string,
   name: string | undefined,
@@ -330,14 +370,12 @@ async function resolveNonInteractiveOllamaModels(
       requestedCloudAuth: requestedNeedsCloud ? await checkOllamaCloudAuth(baseUrl) : undefined,
     };
   }
-  const needsCloud = (model: OllamaTagModel) =>
-    isOllamaCloudModel(model.name) || isHostedOllamaCloud(model.remote_host);
-  if (models.some(needsCloud) && (await checkOllamaCloudAuth(baseUrl)).status === "signed-out") {
-    const available = models.filter((model) => !needsCloud(model));
+  const available = await filterSignedOutOllamaCloudModels(baseUrl, models);
+  if (available.length !== models.length) {
     for (const model of available) {
       const capabilities =
         model.capabilities ?? (await queryOllamaModelShowInfoCached(baseUrl, model)).capabilities;
-      if (!isOllamaEmbeddingOnlyModel({ name: model.name, capabilities })) {
+      if (!isOllamaNonChatModel({ name: model.name, capabilities })) {
         return { models: available };
       }
     }
@@ -346,6 +384,36 @@ async function resolveNonInteractiveOllamaModels(
     );
   }
   return { models };
+}
+
+function requireOllamaChatModel(model: OllamaTagModel): void {
+  if (isOllamaNonChatModel(model)) {
+    const reason = model.capabilities?.includes("embedding")
+      ? "only supports embeddings"
+      : "does not support chat";
+    throw new Error(`Ollama model ${model.name} ${reason}. Choose a chat model instead.`);
+  }
+}
+
+function isUsableOllamaChatModel(
+  cfg: OpenClawConfig,
+  baseUrl: string,
+  model: OllamaModelWithContext,
+): boolean {
+  const configured = applyOllamaProviderConfig(
+    cfg,
+    baseUrl,
+    [model.name],
+    new Map([[model.name, model]]),
+  ).models?.providers?.ollama?.models[0];
+  if (!configured) {
+    return false;
+  }
+  const contextWindow = configured.contextWindow ?? OLLAMA_DEFAULT_CONTEXT_WINDOW;
+  return (
+    Math.min(contextWindow, configured.contextTokens ?? contextWindow) >=
+    CONTEXT_WINDOW_HARD_MIN_TOKENS
+  );
 }
 
 export async function validateOllamaNonInteractive(
@@ -394,6 +462,12 @@ export async function validateOllamaNonInteractive(
         }`,
       );
     }
+    requireOllamaChatModel({
+      name: requestedModel,
+      capabilities:
+        showInfo.capabilities ??
+        models.find((model) => model.name === requestedModel)?.capabilities,
+    });
     return true;
   }
   if (availableModelNames.length === 0) {
@@ -410,17 +484,11 @@ export async function validateOllamaNonInteractive(
     }
     const listedModel = models.find((model) => model.name === availableName);
     const inspectedModel = await queryOllamaModelShowInfo(baseUrl, availableName);
-    if (
-      isOllamaEmbeddingOnlyModel({
-        name: availableName,
-        capabilities: inspectedModel.capabilities ?? listedModel?.capabilities,
-      })
-    ) {
-      throw new Error(
-        `Ollama model ${availableName} only supports embeddings. Choose a chat model instead.`,
-      );
-    }
-  } else if (models.every(isOllamaEmbeddingOnlyModel)) {
+    requireOllamaChatModel({
+      name: availableName,
+      capabilities: inspectedModel.capabilities ?? listedModel?.capabilities,
+    });
+  } else if (models.every(isOllamaNonChatModel)) {
     throw new Error(
       `No Ollama chat models are available at ${baseUrl}.\nPull a chat model first, then re-run setup.`,
     );
@@ -471,17 +539,54 @@ export async function configureOllamaNonInteractive(params: {
     modelNames,
   );
 
-  const requestedDefaultModelId =
-    explicitModel ??
-    selectAppGuidedOllamaModelFromDiscovery(discoveredModelsByName.values()) ??
-    expectDefined(OLLAMA_SUGGESTED_MODELS_LOCAL[0], "default suggested Ollama model");
+  let requestedDefaultModelId =
+    explicitModel ?? selectAppGuidedOllamaModelFromDiscovery(discoveredModelsByName.values());
+  const guidedModel = requestedDefaultModelId
+    ? discoveredModelsByName.get(requestedDefaultModelId)
+    : undefined;
+  if (
+    !explicitModel &&
+    !params.opts.reset &&
+    guidedModel &&
+    !isUsableOllamaChatModel(params.nextConfig, baseUrl, guidedModel)
+  ) {
+    requestedDefaultModelId = selectAppGuidedOllamaModelFromDiscovery(
+      [...discoveredModelsByName.values()].filter((model) =>
+        isUsableOllamaChatModel(params.nextConfig, baseUrl, model),
+      ),
+    );
+    if (!requestedDefaultModelId) {
+      const provider = params.nextConfig.models?.providers?.ollama;
+      const primary =
+        provider && resolveOllamaApiBase(readProviderBaseUrl(provider)) === baseUrl
+          ? (await import("openclaw/plugin-sdk/agent-runtime")).resolveDefaultModelForAgent({
+              cfg: params.nextConfig,
+            })
+          : undefined;
+      const availablePrimaryName =
+        primary?.provider === "ollama"
+          ? findAvailableOllamaModelName(primary.model, modelNames)
+          : undefined;
+      const currentModel = availablePrimaryName
+        ? (discoveredModelsByName.get(availablePrimaryName) ??
+          models.find((model) => model.name === availablePrimaryName))
+        : undefined;
+      if (currentModel && isUsableOllamaChatModel(params.nextConfig, baseUrl, currentModel)) {
+        requestedDefaultModelId = currentModel.name;
+      }
+    }
+  }
+  requestedDefaultModelId ??= expectDefined(
+    OLLAMA_SUGGESTED_MODELS_LOCAL[0],
+    "default suggested Ollama model",
+  );
   const availableModelNames = new Set(modelNames);
   const availableDefaultModelId = findAvailableOllamaModelName(
     requestedDefaultModelId,
     availableModelNames,
   );
   const requestedCloudModel = isOllamaCloudModel(requestedDefaultModelId);
-  let pulledRequestedModel = false;
+  let pulledRequestedModel: boolean | undefined;
 
   if (requestedCloudModel) {
     availableModelNames.add(requestedDefaultModelId);
@@ -528,17 +633,47 @@ export async function configureOllamaNonInteractive(params: {
     return model;
   };
 
-  if (!findAvailableOllamaModelName(defaultModelId, availableModelNames)) {
+  const needsUsableFallback =
+    !params.opts.reset &&
+    (pulledRequestedModel === false ||
+      (!explicitModel &&
+        availableDefaultModelId !== undefined &&
+        !isUsableOllamaChatModel(
+          params.nextConfig,
+          baseUrl,
+          await inspectAvailableModel(defaultModelId),
+        )));
+  if (!findAvailableOllamaModelName(defaultModelId, availableModelNames) || needsUsableFallback) {
+    const fallbackModels = explicitModel
+      ? await filterSignedOutOllamaCloudModels(baseUrl, models)
+      : models;
+    const fallbackModelNames = fallbackModels.map((model) => model.name);
     let fallbackModelId: string | undefined;
+    let undersizedFallbackModelId: string | undefined;
     for (const name of allModelNames) {
-      const availableName = findAvailableOllamaModelName(name, availableModelNames);
-      if (
-        availableName &&
-        !isOllamaEmbeddingOnlyModel(await inspectAvailableModel(availableName))
-      ) {
+      const availableName = findAvailableOllamaModelName(name, fallbackModelNames);
+      if (!availableName) {
+        continue;
+      }
+      const model = await inspectAvailableModel(availableName);
+      if (isOllamaNonChatModel(model)) {
+        continue;
+      }
+      if (!needsUsableFallback || isUsableOllamaChatModel(params.nextConfig, baseUrl, model)) {
         fallbackModelId = availableName;
         break;
       }
+      undersizedFallbackModelId ??= availableName;
+    }
+    if (!fallbackModelId && undersizedFallbackModelId) {
+      fallbackModelId = undersizedFallbackModelId;
+      params.runtime.error(
+        [
+          "Installed Ollama chat models are too small for this chat.",
+          "Setup will use the first installed chat model. Pull a larger chat model before chatting.",
+          "Learn more: https://docs.openclaw.ai/providers/ollama/setup",
+        ].join("\n"),
+      );
     }
     if (!fallbackModelId) {
       throw new Error(
@@ -551,15 +686,11 @@ export async function configureOllamaNonInteractive(params: {
 
     defaultModelId = fallbackModelId;
     params.runtime.log(
-      `Ollama model ${requestedDefaultModelId} was not available; using ${defaultModelId} instead.`,
+      `Ollama model ${requestedDefaultModelId} ${availableDefaultModelId ? "cannot be used" : "was not available"}; using ${defaultModelId} instead.`,
     );
   }
 
-  if (isOllamaEmbeddingOnlyModel(await inspectAvailableModel(defaultModelId))) {
-    throw new Error(
-      `Ollama model ${defaultModelId} only supports embeddings. Choose a chat model instead.`,
-    );
-  }
+  requireOllamaChatModel(await inspectAvailableModel(defaultModelId));
 
   const config = applyOllamaProviderConfig(
     params.nextConfig,
@@ -596,13 +727,26 @@ export async function ensureOllamaModelPulled(
   if (!(await pullOllamaModel(baseUrl, modelName, params.prompter))) {
     throw new WizardCancelledError("Failed to download selected Ollama model");
   }
-  if (!params.modelIdsBeforeSetup || params.modelIdsBeforeSetup.includes(modelName)) {
+  if (
+    !params.modelIdsBeforeSetup ||
+    !row ||
+    (row.api ?? provider?.api) !== "ollama" ||
+    row.baseUrl
+  ) {
     return;
   }
-  if (row && (row.api ?? provider?.api) === "ollama" && !row.baseUrl) {
-    const info = await queryOllamaModelShowInfo(baseUrl, modelName);
-    if (info.capabilities?.includes("vision")) {
-      row.input = ["text", "image"];
-    }
+  const existing = params.modelIdsBeforeSetup.includes(modelName);
+  if (
+    existing &&
+    (!OLLAMA_SUGGESTED_MODELS_LOCAL.includes(modelName) || !row.input?.includes("image"))
+  ) {
+    return;
+  }
+  const { capabilities } = await queryOllamaModelShowInfo(baseUrl, modelName);
+  const vision = capabilities?.includes("vision");
+  if (existing && vision === false) {
+    row.input = row.input.filter((input) => input !== "image");
+  } else if (!existing && vision) {
+    row.input = ["text", "image"];
   }
 }

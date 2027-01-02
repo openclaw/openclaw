@@ -171,8 +171,9 @@ export async function transcribeDeepgramFluxAudio(params: {
   url.searchParams.set("sample_rate", String(DEEPGRAM_FLUX_SAMPLE_RATE));
   const query = {
     ...queryOptions,
-    language_hint:
-      model === "flux-general-multi" ? (queryOptions?.language_hint ?? languageHint) : undefined,
+    language_hint: /^flux-general-multi(?:-v\d+\.\d+)?$/u.test(model)
+      ? (queryOptions?.language_hint ?? languageHint)
+      : undefined,
   };
   for (const [key, value] of Object.entries(query)) {
     if (value !== undefined && DEEPGRAM_FLUX_QUERY_KEYS.has(key)) {

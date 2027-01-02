@@ -5,11 +5,16 @@ import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import { buildConversationIdentity } from "../config/sessions/conversation-identity.js";
 import {
   listConversations,
+  readConversation,
   registerConversationAddresses,
   prepareConversationRegistryScope,
 } from "../config/sessions/conversation-registry.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as channelResolution from "../infra/outbound/channel-resolution.js";
+import {
+  bindOutboundSessionEntry,
+  resolveOutboundSessionRoute,
+} from "../infra/outbound/outbound-session.js";
 import {
   registerSessionBindingAdapter,
   testing as sessionBindingTesting,
@@ -125,4 +130,65 @@ it.each([false, true])("preserves retired history (Discord search: %s)", async (
     ]);
   }
   expect(await listConversations(scope)).toEqual(before);
+});
+
+it("lists bound and discovered workspace-qualified Slack channels with their native channel ID", async () => {
+  const channelId = "C00000001";
+  const boundTarget = `team:T00000001:channel:${channelId}`;
+  const directoryTarget = `team:T00000002:channel:${channelId}`;
+  const threadId = "1712345678.123456";
+  const { config, scope } = await createConversationStore([["slack", channelId]]);
+  config.channels = { slack: { botToken: "xoxb-fixture", appToken: "xapp-fixture" } };
+  const slack = expectDefined(
+    plugins.find(({ id }) => id === "slack"),
+    "Slack plugin",
+  );
+  const plugin: ChannelPlugin = {
+    ...slack,
+    directory: {
+      listGroups: async () => [{ kind: "group", id: directoryTarget, name: "Other workspace" }],
+    },
+  };
+  vi.mocked(channelResolution.resolveOutboundChannelPlugin).mockReturnValue(plugin);
+
+  const route = expectDefined(
+    await resolveOutboundSessionRoute({
+      cfg: config,
+      channel: "slack",
+      agentId: "main",
+      accountId: LIVE_ACCOUNT_ID,
+      target: boundTarget,
+      threadId,
+    }),
+    "Slack outbound route",
+  );
+  expect(route).toMatchObject({ peer: { id: boundTarget }, to: boundTarget, threadId });
+  await bindOutboundSessionEntry({
+    cfg: config,
+    channel: "slack",
+    accountId: LIVE_ACCOUNT_ID,
+    route,
+  });
+
+  const saved = await runGatewayConversationList({ config, agentId: "main", limit: 10 });
+  expect(saved.conversations).toMatchObject([{ target: boundTarget, threadId }]);
+  const bound = expectDefined(saved.conversations[0], "bound Slack conversation");
+  expect(await readConversation(scope, bound.conversationRef)).toMatchObject({
+    nativeChannelId: channelId,
+  });
+
+  const discovered = await runGatewayConversationList({
+    config,
+    agentId: "main",
+    channel: "slack",
+    limit: 10,
+  });
+  const directory = expectDefined(
+    discovered.conversations.find(({ target }) => target === directoryTarget),
+    "discovered Slack conversation",
+  );
+  expect(await readConversation(scope, directory.conversationRef)).toMatchObject({
+    nativeChannelId: channelId,
+    target: directoryTarget,
+  });
 });

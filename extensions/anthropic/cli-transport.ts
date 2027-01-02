@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { CliBackendWorktreeRefusalError } from "openclaw/plugin-sdk/cli-backend";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import {
@@ -8,17 +10,20 @@ import {
   type ClaudeCliSecretInput,
 } from "./cli-process.js";
 
-const MAX_LINE_CHARS = 8 * 1024 * 1024;
+const MAX_LINE_CHARS = 72 * 1024 * 1024;
 const CLOSE_GRACE_MS = 500;
+const DISCOVERY_EXIT_GRACE_MS = 8_000;
 const KILL_GRACE_MS = 1_000;
 const REPLY_USAGE_GRACE_MS = 2_000;
 
 export type ClaudeCliTransport = {
   close(): void;
+  finishDiscovery(): Promise<void> | undefined;
   drainReplyUsage(emit: (frame: Record<string, unknown>) => Promise<void>): Promise<unknown>;
   waitForExit(): Promise<void>;
   send(message: Record<string, unknown>): Promise<void>;
   initialize(): Promise<Record<string, unknown>>;
+  mcpStatus(): Promise<Record<string, unknown>>;
 };
 
 export async function createClaudeCliTransport({
@@ -57,19 +62,22 @@ export async function createClaudeCliTransport({
     throw error;
   }
   const requests = new Map<string, AbortController>();
-  const initializeId = randomUUID();
-  const {
-    promise: ready,
-    resolve: resolveReady,
-    reject: rejectReady,
-  } = createDeferred<Record<string, unknown>>();
-  void ready.catch(() => {});
+  let startupRequest:
+    | {
+        id: string;
+        subtype: string;
+        reply: ReturnType<typeof createDeferred<Record<string, unknown>>>;
+      }
+    | undefined;
   let closed = false;
   let afterReply: ((message: Record<string, unknown>) => Promise<void>) | undefined;
   let shutdownStarted = false;
   let forcedExit = false;
   let hasExited = false;
   let exitError: Error | undefined;
+  let cleanupFailure: OwnedStdioCleanupError | undefined;
+  let extinction: Promise<unknown> | undefined;
+  const waitForExtinction = () => (extinction ??= child.waitForExtinction?.());
   let inputFailure: Promise<unknown> | undefined;
   let terminateTimer: ReturnType<typeof setTimeout> | undefined;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
@@ -99,7 +107,7 @@ export async function createClaudeCliTransport({
     if (process.platform === "win32" && !hasExited) {
       forcedExit = true;
       child.kill("SIGKILL");
-      void child.waitForExtinction?.().then(
+      void waitForExtinction()?.then(
         () => child.stdin?.end(),
         () => {},
       );
@@ -116,7 +124,7 @@ export async function createClaudeCliTransport({
       return;
     }
     closed = true;
-    rejectReady(new Error("Claude CLI closed before initialization completed."));
+    startupRequest?.reply.reject(new Error("Claude CLI closed before initialization completed."));
     abortRequests();
     owner[Symbol.dispose]();
     beginShutdown();
@@ -132,7 +140,7 @@ export async function createClaudeCliTransport({
     inputFailure ??= Promise.resolve()
       .then(async () => {
         beginShutdown();
-        await Promise.race([exited, child.waitForExtinction?.() ?? child.wait()]);
+        await Promise.race([exited, waitForExtinction() ?? child.wait()]);
         const failure = context?.abortSignal?.aborted
           ? context.abortSignal.reason
           : forcedExit
@@ -150,7 +158,7 @@ export async function createClaudeCliTransport({
     }
     const diagnostic = await (inputFailure ?? owner.withDiagnostics(error));
     if (!closed) {
-      rejectReady(diagnostic);
+      startupRequest?.reply.reject(diagnostic);
       onError(diagnostic);
       close();
     }
@@ -202,6 +210,22 @@ export async function createClaudeCliTransport({
       });
     });
   };
+  const requestStartup = async (subtype: "initialize" | "mcp_status") => {
+    const id = randomUUID();
+    const reply = createDeferred<Record<string, unknown>>();
+    void reply.promise.catch(() => {});
+    startupRequest = { id, subtype, reply };
+    try {
+      await send({
+        type: "control_request",
+        request_id: id,
+        request: subtype === "initialize" ? { subtype, ...initialize } : { subtype },
+      });
+      return await reply.promise;
+    } finally {
+      startupRequest = undefined;
+    }
+  };
   const dispatch = async (id: string, request: Record<string, unknown>) => {
     if (requests.has(id)) {
       return;
@@ -209,23 +233,31 @@ export async function createClaudeCliTransport({
     const controller = new AbortController();
     requests.set(id, controller);
     try {
-      let response: () => Record<string, unknown>;
+      let response: Record<string, unknown>;
       try {
         const reply = await onRequest(request, controller.signal);
-        response = () => ({
+        response = {
           subtype: "success",
           request_id: id,
           response: reply(),
-        });
-      } catch {
-        response = () => ({
+        };
+      } catch (error) {
+        response = {
           subtype: "error",
           request_id: id,
-          error: "OpenClaw could not handle this Claude control request.",
-        });
+          error:
+            request.subtype === "hook_callback" &&
+            (request.callback_id === "WorktreeCreate" || request.callback_id === "WorktreeRemove")
+              ? controller.signal.aborted
+                ? new CliBackendWorktreeRefusalError("inactive-run").message
+                : error instanceof CliBackendWorktreeRefusalError
+                  ? error.message
+                  : "OpenClaw could not complete this native worktree request. Use OpenClaw’s managed worktree action to inspect the retained worktree."
+              : "OpenClaw could not handle this Claude control request.",
+        };
       }
       if (!closed && !afterReply) {
-        await send({ type: "control_response", response: response() });
+        await send({ type: "control_response", response });
       }
     } finally {
       if (requests.get(id) === controller) {
@@ -252,9 +284,11 @@ export async function createClaudeCliTransport({
     }
     if (message.type === "control_response") {
       const response = message.response;
-      if (isRecord(response) && response.request_id === initializeId) {
+      if (startupRequest && isRecord(response) && response.request_id === startupRequest.id) {
         if (response.subtype === "success") {
-          resolveReady(isRecord(response.response) ? response.response : {});
+          startupRequest.reply.resolve(isRecord(response.response) ? response.response : {});
+        } else if (startupRequest.subtype === "mcp_status") {
+          startupRequest.reply.resolve({});
         } else {
           throw new Error("Claude CLI initialization failed.");
         }
@@ -309,6 +343,13 @@ export async function createClaudeCliTransport({
   void reading.catch(fail);
   return {
     close,
+    finishDiscovery() {
+      if (child.jobKillOnClose && !closed && !hasExited) {
+        child.stdin?.end();
+        return raceWithTimeout(exited, DISCOVERY_EXIT_GRACE_MS, () => undefined);
+      }
+      return undefined;
+    },
     async drainReplyUsage(emit) {
       const result = createDeferred<unknown>();
       afterReply = async (frame) => {
@@ -330,7 +371,12 @@ export async function createClaudeCliTransport({
               ? event.message
               : undefined;
         if (isRecord(message)) {
-          const header = { id: message.id, model: message.model, usage: message.usage };
+          const header = {
+            id: message.id,
+            model: message.model,
+            usage: message.usage,
+            ...(message.stop_reason === null ? { stop_reason: null } : {}),
+          };
           await emit(
             event
               ? { type: "stream_event", event: { type: "message_start", message: header } }
@@ -359,16 +405,25 @@ export async function createClaudeCliTransport({
       }
     },
     waitForExit: async () => {
-      const extinct = Promise.all([
-        child.wait().catch(() => undefined),
-        child.waitForExtinction?.(),
-      ]).then(
+      if (cleanupFailure) {
+        if (
+          "confirmExtinction" in child &&
+          typeof child.confirmExtinction === "function" &&
+          child.confirmExtinction() === true
+        ) {
+          child.dispose();
+          return;
+        }
+        throw cleanupFailure;
+      }
+      const extinct = Promise.all([child.wait().catch(() => undefined), waitForExtinction()]).then(
         () => undefined,
         (cause: unknown) => {
-          throw new Error(
+          cleanupFailure = new OwnedStdioCleanupError(
             "Claude CLI process cleanup could not be confirmed; retry the message. If it fails again, restart the Gateway.",
             { cause },
           );
+          throw cleanupFailure;
         },
       );
       await Promise.race([exited, extinct]);
@@ -376,13 +431,7 @@ export async function createClaudeCliTransport({
       child.dispose();
     },
     send,
-    async initialize() {
-      await send({
-        type: "control_request",
-        request_id: initializeId,
-        request: { subtype: "initialize", ...initialize },
-      });
-      return await ready;
-    },
+    initialize: () => requestStartup("initialize"),
+    mcpStatus: () => requestStartup("mcp_status"),
   };
 }

@@ -132,7 +132,7 @@ export async function runGatewayConversationList(params: {
             ...(route.threadId !== undefined ? { threadId: route.threadId } : {}),
             ...(route.peer.kind === "direct"
               ? { nativeDirectUserId: route.peer.id }
-              : { nativeChannelId: route.peer.id }),
+              : { nativeChannelId: route.nativeChannelId ?? route.peer.id }),
             ...(display ? { label: display } : {}),
           });
           if (identity) {

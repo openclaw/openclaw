@@ -1,4 +1,4 @@
-import type { CliBackendExecuteContext } from "openclaw/plugin-sdk/cli-backend";
+import type { CliBackendExecuteContextV2 } from "openclaw/plugin-sdk/cli-backend";
 
 const PROTOCOL_FLAGS = new Set([
   "-p",
@@ -25,7 +25,7 @@ const PROTOCOL_VALUE_FLAGS = new Set([
 ]);
 const TOOL_FLAGS = new Set(["--tools", "--allowedTools", "--allowed-tools"]);
 
-export function prepareClaudeCliTransportArgs(context: CliBackendExecuteContext) {
+export function prepareClaudeCliTransportArgs(context: CliBackendExecuteContextV2) {
   const args: string[] = [];
   const allowedTools: string[] = [];
   let tools: string[] | undefined;
@@ -108,6 +108,9 @@ export function prepareClaudeCliTransportArgs(context: CliBackendExecuteContext)
   }
   if (approvedTools.length) {
     args.push("--allowedTools", approvedTools.join(","));
+  }
+  if (!args.some((arg) => arg.split("=")[0] === "--thinking-display")) {
+    args.push("--thinking-display", "summarized");
   }
   if (context.sessionId) {
     args.push(context.useResume ? "--resume" : "--session-id", context.sessionId);

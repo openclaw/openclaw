@@ -13,13 +13,6 @@ export function retireRemovedOutboxPayloads(
     return;
   }
   try {
-    if (
-      [target.legacyKey, target.previousKey, target.blobKey].some(
-        (key) => storage.getItem(key) !== null,
-      )
-    ) {
-      return;
-    }
     const references = (value: unknown) => {
       if (value === null) {
         return [];
@@ -84,7 +77,7 @@ export function retireRemovedOutboxPayloads(
     }
     const removed = references(JSON.parse(previous)).filter((ref) => !remaining.has(ref.key));
     if (removed.length) {
-      void removeOutboxPayloads(removed);
+      void removeOutboxPayloads(removed).catch(() => {});
     }
   } catch {}
 }

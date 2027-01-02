@@ -1,25 +1,31 @@
 import { randomUUID } from "node:crypto";
 import { resolveTimestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { decodeQueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.codec.js";
+import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import type { AssistantHistoryMessage } from "../../llm/types.js";
 import { canonicalizePersistedUserMessageMedia } from "../../media/media-facts.js";
+import { withReplyRecipient } from "../../sessions/reply-recipient.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type {
   TranscriptMessageAppendOptions,
   TranscriptMessageAppendResult,
 } from "./session-accessor.sqlite-contract.js";
-import { readSessionEntryRow } from "./session-accessor.sqlite-entry-store.js";
+import { readSessionEntryRow, writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import {
   consumeSessionPendingInput,
   resolveSessionPendingInputAppend,
+  type SessionPendingInputAppend,
 } from "./session-accessor.sqlite-pending-inputs.js";
 import { readTranscriptIdentityByEventId } from "./session-accessor.sqlite-read.js";
+import { readRunReplyRecipientInTransaction } from "./session-accessor.sqlite-reply-recipient.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import {
   createTranscriptMessageAppendMetadataFromWrites,
   readActiveTranscriptEntryAnchorInTransaction,
   readTranscriptMessageAppendMetadataInTransaction,
   readTranscriptMessageAppendMetadataBatchInTransaction,
+  stampCommittedTranscriptEntryAnchor,
 } from "./session-accessor.sqlite-transcript-anchor.js";
 import type { TranscriptAppendCursor } from "./session-accessor.sqlite-transcript-append.types.js";
 import { createTranscriptAppendBatch } from "./session-accessor.sqlite-transcript-batch.js";
@@ -30,6 +36,7 @@ import {
 } from "./session-accessor.sqlite-transcript-identity.js";
 import type { PreparedTranscriptMessageAppend } from "./session-accessor.sqlite-transcript-message-append.types.js";
 import {
+  assertRecordingLeaf,
   isTranscriptEntryOnActivePathInTransaction,
   resolveTranscriptMessageAppendParent,
 } from "./session-accessor.sqlite-transcript-parent.js";
@@ -50,6 +57,11 @@ import {
   resolvePendingInputRelocation,
   withPendingInputContextExclusion,
 } from "./session-pending-input-value.js";
+import { createRestartResumeMarker } from "./session-restart-resume-scope.js";
+import {
+  derivePersistedSessionLifecyclePatch,
+  restartResumeSkipReason,
+} from "./session-run-lifecycle-projection.js";
 import type {
   SessionMentionInvitationCommit,
   PreparedSessionMentionInvitation,
@@ -61,6 +73,7 @@ import {
 } from "./session-transcript-append-postimage.js";
 import type { SessionTranscriptAuthority } from "./session-transcript-authority.types.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
+import type { TranscriptPathSelection } from "./session-transcript-index.js";
 import { createSessionTranscriptHeader } from "./transcript-header.js";
 import { normalizeTranscriptJsonValue } from "./transcript-json-normalize.js";
 import { messagesMatchForIdempotentReplay } from "./transcript-message-equality.js";
@@ -70,6 +83,7 @@ export type { PreparedTranscriptMessageAppend } from "./session-accessor.sqlite-
 
 type TranscriptMessageCommit<TMessage> = {
   result: TranscriptMessageAppendResult<TMessage>;
+  recordTimestamp?: string;
   membershipChanged?: boolean;
   visibleTailEntryId?: string;
 };
@@ -98,6 +112,60 @@ type TranscriptMessageEnvelope = {
 
 function serializePreparedMessageEvent(envelope: TranscriptMessageEnvelope, messageJson: string) {
   return `${JSON.stringify(envelope).slice(0, -1)},"message":${messageJson}}`;
+}
+
+function persistRequesterRecovery(
+  database: OpenClawAgentDatabase,
+  scope: ResolvedTranscriptScope,
+  recovery: NonNullable<SessionPendingInputAppend["requesterRecovery"]>,
+): void {
+  const { runId, originSourceJson, independentSessionOnly, sourcePolicy } = recovery;
+  const selected = readSessionEntryRow(database, scope.sessionKey);
+  const entry = selected?.entry;
+  if (
+    entry?.sessionId !== scope.sessionId ||
+    (entry.activeWriterRunId !== runId && entry.lifecycleRunId !== runId) ||
+    entry.lastRunId === runId ||
+    (independentSessionOnly && !entry.createdIndependently) ||
+    restartResumeSkipReason(scope.sessionKey, entry)
+  ) {
+    return;
+  }
+  let admittedSource;
+  try {
+    admittedSource = decodeQueuedOperatorRecoverySource(JSON.parse(originSourceJson));
+  } catch {
+    return;
+  }
+  if (admittedSource.kind === "unavailable") {
+    return;
+  }
+  const now = Date.now();
+  const saved = entry.resumeAfterRestart;
+  const lifecycle =
+    entry.lifecycleRunId === runId
+      ? undefined
+      : derivePersistedSessionLifecyclePatch({
+          entry,
+          event: { runId, ts: now, data: { phase: "start", startedAt: now } },
+          currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
+        });
+  writeSessionEntry(
+    database,
+    scope.sessionKey,
+    {
+      ...entry,
+      ...lifecycle,
+      resumeAfterRestart:
+        recovery.deferredChatRecovery ??
+        createRestartResumeMarker({
+          sourceRunId: runId,
+          admittedSource,
+          sourcePolicy: (saved?.sourceRunId === runId && saved.sourcePolicy) || sourcePolicy,
+        }),
+    },
+    { canonicalPreviousEntry: entry, canonicalPreviousRow: selected?.row },
+  );
 }
 
 export function prepareTranscriptMessageAppend<TMessage extends object>(
@@ -308,8 +376,15 @@ export function appendFreshLinearTranscriptMessagesInTransaction(
         );
   for (const committed of commits) {
     const facts = metadata.get(committed.result.messageId);
-    if (facts?.anchor) {
-      committed.result.anchor = facts.anchor;
+    const anchor = stampCommittedTranscriptEntryAnchor(
+      database,
+      resolved,
+      facts?.anchor,
+      { timestamp: committed.recordTimestamp, message: committed.result.message },
+      projectionNeedsRebuild ? undefined : postimage?.state,
+    );
+    if (anchor) {
+      committed.result.anchor = anchor;
     }
     if (facts?.visibleTailEntryId !== undefined) {
       committed.visibleTailEntryId = facts.visibleTailEntryId;
@@ -336,11 +411,21 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     supersedesEntryId?: string;
   },
   preparedMessage?: PreparedTranscriptMessageAppend<TMessage>,
-  projection?: { scheduleProjectionReconcile?: boolean; onProjectionReconcileNeeded?: () => void },
+  projection?: {
+    scheduleProjectionReconcile?: boolean;
+    onProjectionReconcileNeeded?: () => void;
+    pathSelection?: TranscriptPathSelection;
+  },
   turn?: TranscriptMessageTurnContext,
   deferMentionInvitations?: (commit: SessionMentionInvitationCommit) => void,
 ): TranscriptMessageCommit<TMessage> | undefined {
   const pending = resolveSessionPendingInputAppend(database, resolved, options.message);
+  const consumePending = (input: SessionPendingInputAppend) => {
+    if (input.requesterRecovery) {
+      persistRequesterRecovery(database, resolved, input.requesterRecovery);
+    }
+    consumeSessionPendingInput(database, input);
+  };
   const storagePreparation = pending ? undefined : preparedMessage;
   if (
     pending &&
@@ -360,8 +445,17 @@ export function appendTranscriptMessageInTransaction<TMessage>(
       entryId: params.messageId,
       message: params.message,
     });
-  const existingAppendResult = (found: { message: unknown; messageId: string }) => {
-    const anchor = readAnchor(found);
+  const existingAppendResult = (found: {
+    message: unknown;
+    messageId: string;
+    timestamp?: string;
+  }) => {
+    const anchor = stampCommittedTranscriptEntryAnchor(
+      database,
+      resolved,
+      readAnchor(found),
+      found,
+    );
     if (pending) {
       if (
         found.messageId !== pending.inputId ||
@@ -378,7 +472,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
       ) {
         throw new Error("Pending input is no longer active in its admitted transcript");
       }
-      consumeSessionPendingInput(database, pending);
+      consumePending(pending);
     }
     return {
       result: {
@@ -441,6 +535,9 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     return undefined;
   }
 
+  if (!pending && options.recordingLeaf !== undefined) {
+    assertRecordingLeaf(database, resolved.sessionId, options.recordingLeaf);
+  }
   if (!pending && options.expectedTranscript) {
     const current = readTranscriptContextVersionInTransaction(database, resolved.sessionId);
     const expected = options.expectedTranscript;
@@ -457,6 +554,14 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     pending && !pending.alreadyPromoted ? pending.inputId : (options.eventId ?? randomUUID());
   const now = options.now ?? Date.now();
   const finalMessage = pending ? prepared : serializeForStorage(prepared);
+  const storedMessage =
+    !options.supersedesEntryId && isRecord(finalMessage) && finalMessage.role === "assistant"
+      ? withReplyRecipient(
+          finalMessage,
+          readRunReplyRecipientInTransaction(database, resolved, finalMessage),
+        )
+      : finalMessage;
+  const eventPreparation = storedMessage === finalMessage ? storagePreparation : undefined;
   const preparedInvitation = !pending
     ? options.prepareMentionInvitation?.(finalMessage)
     : undefined;
@@ -497,13 +602,14 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     appendMode: options.appendMode,
     supersedesEntryId: options.supersedesEntryId,
     now,
-    message: storagePreparation?.persistedMessage ?? finalMessage,
+    message: storedMessage,
   });
   let eventJson: string | undefined;
-  if (storagePreparation) {
+  if (eventPreparation) {
     const { message: _message, ...envelope } = event;
-    eventJson = serializePreparedMessageEvent(envelope, storagePreparation.messageJson);
+    eventJson = serializePreparedMessageEvent(envelope, eventPreparation.messageJson);
   }
+  const appendCursor = cursor ?? {};
   const appended = appendTranscriptEventInTransaction(
     database,
     resolved,
@@ -512,7 +618,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
       ...projection,
       ...(turn ? { touchMutation: false, independentMessageProjection: true } : {}),
       eventJson,
-      preparedPayload: storagePreparation?.physicalPayload,
+      preparedPayload: eventPreparation?.physicalPayload,
       idempotencyKeyMode:
         options.idempotencyLookup === "caller-checked"
           ? "relocate-owner"
@@ -520,7 +626,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
             ? "preserve-owner"
             : "dedupe",
     },
-    cursor,
+    appendCursor,
   );
   if (!appended) {
     const existing =
@@ -544,7 +650,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     throw new Error(`SQLite transcript append did not insert message ${messageId}.`);
   }
   const persistedMessage =
-    storagePreparation?.persistedMessage ??
+    eventPreparation?.persistedMessage ??
     // SAFETY: Receipt custody comes from this event's exact committed JSON after storage normalization.
     (JSON.parse(appended) as typeof event).message;
   const invitations = pending
@@ -581,12 +687,18 @@ export function appendTranscriptMessageInTransaction<TMessage>(
         entryId: messageId,
         message: persistedMessage,
       });
-  const anchor = metadata?.anchor;
+  const anchor = stampCommittedTranscriptEntryAnchor(
+    database,
+    resolved,
+    metadata?.anchor,
+    { timestamp: event.timestamp, message: persistedMessage },
+    appendCursor.appendToIndex?.readPostimage()?.state,
+  );
   if (pending) {
     if (pending.stageRelocation) {
       pending.stageRelocation(messageId);
     } else {
-      consumeSessionPendingInput(database, pending);
+      consumePending(pending);
     }
   }
   return retainTranscriptAppendPostimage(
@@ -598,6 +710,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
         message: persistedMessage,
         messageId,
       },
+      recordTimestamp: event.timestamp,
       membershipChanged,
       ...(metadata?.visibleTailEntryId !== undefined
         ? { visibleTailEntryId: metadata.visibleTailEntryId }

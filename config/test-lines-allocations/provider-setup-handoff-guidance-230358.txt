@@ -1,0 +1,4 @@
+111
+# Empty model replies cover owner and private-chat guidance. Login handoffs
+# cover catalog, discovery, manual setup, and configured and aliased endpoints.
+# Browsing checks sign-in eligibility without rebuilding the setup catalog.

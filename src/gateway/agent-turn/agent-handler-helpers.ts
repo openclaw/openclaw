@@ -1,4 +1,8 @@
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
+import type {
+  PreparedModelRuntimeLease,
+  PreparedReplyDispatchRuntime,
+} from "../../agents/prepared-model-runtime.types.js";
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions.js";
 import {
   resolveSessionWorkStartBlock,
@@ -14,6 +18,20 @@ import { respondError } from "../server-methods/response.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 import type { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { prepareDeletedAgentSessionCheck } from "../session-utils.js";
+
+/** Runs on the lease's generation; a re-admitted selection also brings that generation's config. */
+export function adoptLeasedRuntimeGeneration(
+  runtime: PreparedReplyDispatchRuntime,
+  lease: PreparedModelRuntimeLease,
+): PreparedReplyDispatchRuntime {
+  return Object.freeze({
+    ...runtime,
+    ...(lease.pluginGeneration === runtime.pluginGeneration
+      ? {}
+      : { config: lease.snapshot.config }),
+    pluginGeneration: lease.pluginGeneration,
+  });
+}
 
 export function canPrepareAgentSessionWorktree(
   sessionKey: string | undefined,

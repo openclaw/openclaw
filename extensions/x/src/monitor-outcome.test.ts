@@ -237,14 +237,16 @@ describe("X work-origin replies", () => {
     return test;
   }
 
+  type GuidanceContext = { sessionKey?: string; hookInvocation?: { assertActive(): void } };
+
   function guidance(test: ReturnType<typeof fixture>) {
     const on = vi.fn<OpenClawPluginApi["on"]>();
     registerXWorkOriginGuidance({ on, runtime: test.runtime });
     const handler = on.mock.calls[0]![1] as (
       event: { prompt: string; messages: unknown[] },
-      ctx: { sessionKey?: string },
+      ctx: GuidanceContext,
     ) => Promise<{ appendSystemContext: string } | undefined>;
-    return (ctx: { sessionKey?: string }, prompt = "hello", messages: unknown[] = []) =>
+    return (ctx: GuidanceContext, prompt = "hello", messages: unknown[] = []) =>
       handler({ prompt, messages }, ctx);
   }
 
@@ -257,6 +259,32 @@ describe("X work-origin replies", () => {
       params: { to, message, ...params },
     });
   }
+
+  it("leaves origin discovery for the next prompt when a session read outlives this one", async () => {
+    const test = await originFixture();
+    const handler = guidance(test);
+    const store = openXWorkOrigins(test.runtime);
+    const lookup = vi.spyOn(store, "lookup");
+    const controller = new AbortController();
+    const expired = new Error("prompt expired");
+    vi.spyOn(test.runtime.agent.session, "getSessionEntryAsync").mockImplementationOnce(
+      async () => {
+        controller.abort(expired);
+        return test.sessionEntries.get(descendant);
+      },
+    );
+    await expect(
+      handler({
+        sessionKey: descendant,
+        hookInvocation: { assertActive: () => controller.signal.throwIfAborted() },
+      }),
+    ).rejects.toBe(expired);
+    expect(lookup).toHaveBeenCalledExactlyOnceWith(descendant);
+    expect(await handler({ sessionKey: descendant })).toEqual({
+      appendSystemContext: expectedGuidance,
+    });
+    expect(await store.lookup(descendant)).toEqual(origin);
+  });
 
   it.each([child, descendant])("contributes exact stable guidance to %s", async (sessionKey) => {
     const test = await originFixture();

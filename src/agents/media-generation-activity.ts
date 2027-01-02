@@ -1,8 +1,10 @@
 import type { ProgressContinuationDraft } from "../channels/progress-continuation.js";
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
+import { matchesExecRequestTurn } from "../infra/exec-request-context.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import type { DeliveryContext } from "../utils/delivery-context.types.js";
 
 export type MediaGenerationOperation = {
   taskId: string;
@@ -11,12 +13,15 @@ export type MediaGenerationOperation = {
   sourceId?: string;
   provider?: string;
   model?: string;
+  usedFallback?: true;
   requestKey?: string;
   requesterSessionKey: string;
   requesterAgentId?: string;
   requesterSessionId?: string;
+  requesterRunId?: string;
   requesterStorePath?: string;
   requesterLifecycleRevision?: string | null;
+  boundReplyOrigin?: DeliveryContext;
   task?: string;
   status: "queued" | "running" | "succeeded" | "failed";
   endedAt?: number;
@@ -110,6 +115,9 @@ export function clearGeneratedMediaTaskActivity(runId: string): void {
     phase: "end",
     status: delivered ? "completed" : "failed",
   });
+  if (live.runs.size === 0) {
+    live.draft.fail?.();
+  }
 }
 
 export function adoptMediaGenerationProgressDraft(
@@ -165,6 +173,8 @@ export function updateMediaGenerationOperation(
       | "progressSummary"
       | "provider"
       | "model"
+      | "usedFallback"
+      | "boundReplyOrigin"
       | "completionDelivery"
       | "terminalOutcome"
     >
@@ -273,6 +283,15 @@ export function hasPendingGeneratedMediaTaskForSessionKey(
       activity.sessionKey === sessionKey &&
       activity.agentId === agentId &&
       activity.generation === getAgentRunLifecycleGeneration(),
+  );
+}
+export function hasPendingMediaGenerationFromRun(runId: string): boolean {
+  return [...state.operations.values()].some(
+    (operation) =>
+      matchesExecRequestTurn({ runId: operation.requesterRunId }, { runId }) &&
+      !operation.superseded &&
+      operation.endedAt === undefined &&
+      Boolean(operation.runId && isMediaGenerationOperationCurrent(operation.runId)),
   );
 }
 export function buildPendingGeneratedMediaSessionKeySet(): Set<string> {

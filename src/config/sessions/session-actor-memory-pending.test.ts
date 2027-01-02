@@ -85,6 +85,58 @@ function fixture() {
 }
 
 describe("memory actor pending input custody", () => {
+  it("keeps every input intact when a shared exec turn includes a cancelled result", () => {
+    const { state, pending, stageInput, stageMany } = fixture();
+    stageMany(2);
+    pending.mutate(stageInput({ inputId: "stopped" }));
+    pending.mutate({
+      ...owner,
+      kind: "finish",
+      inputId: "stopped",
+      endCause: "user-stop",
+      disposition: "cancelled",
+    });
+    const before = structuredClone(state.pendingInputs);
+    const shared = stageInput({
+      idempotencyKey: "key-1",
+      inputId: "input-1",
+      messageJson: JSON.stringify({ ...message, content: "combined" }),
+    });
+    for (const keys of [["key-2", scope.idempotencyKey], ["key-1"], ["key-2", "key-2"]]) {
+      expect(() => pending.mutate({ ...shared, absorbedIdempotencyKeys: keys })).toThrow(
+        "Shared exec result is no longer queued",
+      );
+      expect(state.pendingInputs).toEqual(before);
+    }
+    pending.mutate({ ...shared, absorbedIdempotencyKeys: ["key-2"] });
+    expect([...state.pendingInputs.keys()]).toEqual(["key-1", scope.idempotencyKey]);
+  });
+
+  it("stores an edited message in the original's place and keeps only one of them", () => {
+    const { state, pending, stageInput, stageMany } = fixture();
+    stageMany(2);
+    const original = state.pendingInputs.get("key-1");
+    const replace = (name: string) =>
+      pending.mutate(
+        stageInput({
+          idempotencyKey: name,
+          inputId: name,
+          runId: name,
+          replacesIdempotencyKey: "key-1",
+        }),
+      );
+    replace("edited");
+    const rows = () => [...state.pendingInputs.values()].toSorted((a, b) => a.seq - b.seq);
+    expect(rows()).toMatchObject([
+      { run_id: "edited", state: "queued", accepted_at: original?.accepted_at },
+      { run_id: "run-2", state: "queued" },
+      { run_id: "run-1", state: "cancelled", end_cause: "delete" },
+    ]);
+    const before = structuredClone(rows());
+    expect(() => replace("second-edit")).toThrow("no longer waiting");
+    expect(rows()).toEqual(before);
+  });
+
   it("reads its writes and adopts the canonical input when a retry proposes new bytes", () => {
     const { state, pending, stageInput, source } = fixture();
     const before = stageInput();
@@ -102,7 +154,7 @@ describe("memory actor pending input custody", () => {
     );
     expect(retried.stagedInput).toEqual(first.stagedInput);
     expect(state.hot.pendingInputs).toHaveLength(1);
-    expect(state.hot.pendingInputs[0]).not.toHaveProperty("message_json");
+    expect(state.hot.pendingInputs?.[0]).not.toHaveProperty("message_json");
     assert(retried.stagedInput, "Expected staged input");
     retried.stagedInput.message_json = "caller mutation";
     expect(source()).toMatchObject({ pending: { message_json: JSON.stringify(message) } });

@@ -22,6 +22,7 @@ import {
 } from "../skills/library/service.js";
 import { SkillLibraryError } from "../skills/skill-library-error.js";
 import { readResidentUserProfileId } from "../state/user-profile-list.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import {
   activateLibrarySelection,
   libraryAuthority,
@@ -49,11 +50,11 @@ function grantsSkillAuthoring(options: SkillLibraryRequestOwner, grant: TurnGran
   return Boolean(
     grant?.skillAuthoring &&
     client?.authenticatedUserProfile &&
-    !client.internal?.syntheticClient &&
+    (options.replayedUserInput ||
+      (!client.internal?.syntheticClient && !client.internal?.approvalRuntime)) &&
     !client.internal?.agentRuntimeIdentity &&
     !client.internal?.senderAttribution &&
     !client.internal?.pluginRuntimeOwnerId &&
-    !client.internal?.approvalRuntime &&
     !client.internal?.delegatedToolPolicyHandoffId,
   );
 }
@@ -164,6 +165,14 @@ export async function prepareGatewaySkillAuthoring(
     },
     async invoke(input) {
       assertCurrent();
+      if (input.action !== "list" && input.action !== "read" && input.action !== "activate") {
+        if (getGatewayToolCallerIdentity()?.readOnly) {
+          throw new SkillLibraryError(
+            "FORBIDDEN",
+            operatorRefusalText("managed-skill-read-only", "change this skill"),
+          );
+        }
+      }
       if (input.action === "list") {
         return listSkillLibrary(currentAuthority);
       }

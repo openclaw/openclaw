@@ -1,3 +1,4 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { deliverGoalCommandResult } from "../../../auto-reply/reply/goal-continuation.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
@@ -11,6 +12,7 @@ import {
 } from "../../../sessions/session-controller.mailbox.js";
 import { waitForSessionRunEnd } from "../../../sessions/session-controller.native-runtime.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
+import { SESSION_STALL_ERROR } from "../../../sessions/session-controller.watchdog-error.js";
 import { isCronSessionKey } from "../../../sessions/session-key-utils.js";
 import { createLazyPromise } from "../../../shared/lazy-promise.js";
 import { subagentCompletionForOutcome } from "../../../shared/subagent-completion.js";
@@ -32,8 +34,13 @@ import {
   buildSubagentPrivateCompletionInstruction,
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
 } from "../completion/subagent-completion-instructions.js";
-import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
-import { describeEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
+import { settleRetiredSubagentControllerInput } from "../registry/subagent-controller-inputs.js";
+import {
+  subagentCompletionStatus,
+  subagentStoppedWithGateway,
+  subagentWorkerOutcomeStatus,
+} from "../registry/subagent-lifecycle-events.js";
+import { describeReadyEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import {
   countPendingDescendantRuns,
@@ -112,7 +119,7 @@ function buildAnnounceReplyInstruction(params: {
   const quietEnding = params.completedOk
     ? ` If the user's request was already answered and this result changes nothing they need to know (a duplicate or superseded child, for example), reply with exactly ${SILENT_REPLY_TOKEN}: that settles this completion quietly.`
     : "";
-  return `A completed subagent task is ready for parent review. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION}${modelRouteInstruction} Otherwise send a truthful user-facing update unless this exact result is already visible to the user in this same turn.${quietEnding} Keep this internal context private (don't mention system/log/stats/session details or announce type), and do not copy the internal event text verbatim.`;
+  return `A completed subagent task is ready for parent review. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION}${modelRouteInstruction} Otherwise send a truthful user-facing update unless this exact result is already visible to the user in this same turn. Address that update to the user of this conversation directly, in second person, never as an internal orchestration note about them, and follow the conversation's normal reply rules: if replies there must go through the message tool, send the update with it.${quietEnding} Keep this internal context private (don't mention system/log/stats/session details or announce type), and do not copy the internal event text verbatim.`;
 }
 
 type SubagentAnnounceFlowParams = Omit<PendingFinalDeliveryPayload, "requesterDisplayKey"> & {
@@ -134,7 +141,7 @@ type SubagentAnnounceFlowParams = Omit<PendingFinalDeliveryPayload, "requesterDi
   onAccepted?: () => void;
   onExecutionStarted?: () => void;
   onDeliveryResult?: (delivery: SubagentAnnounceDeliveryResult) => void | Promise<void>;
-  onBeforeDeleteChildSession?: () => boolean | Promise<boolean>;
+  deleteChildSession?: () => Promise<void>;
   resolveGatewayContext?: import("../../../gateway/server-methods/types.js").GatewayContextResolver;
   endedReason?: SubagentRunRecord["endedReason"];
 };
@@ -232,6 +239,7 @@ async function runSubagentAnnounceFlowBound(
     let requesterDepth = await getSubagentDepthFromSessionStoreInWorker(targetRequesterSessionKey, {
       cfg: getRuntimeConfig(),
       agentId: targetRequesterAgentId,
+      lineageOnly: true,
     });
     const requesterIsInternalSession = () =>
       requesterDepth >= 1 || isCronSessionKey(targetRequesterSessionKey);
@@ -278,7 +286,7 @@ async function runSubagentAnnounceFlowBound(
               : undefined,
           })) > 0
         ) {
-          return "undelivered";
+          return "awaiting_descendants";
         }
       }
 
@@ -363,11 +371,14 @@ async function runSubagentAnnounceFlowBound(
 
     const taskLabel = params.label || params.task || "task";
     const statusLabel = killed
-      ? describeChildrenEndedWithoutResult([taskLabel])
+      ? describeChildrenEndedWithoutResult([truncateUtf16Safe(taskLabel, 300)]) +
+        (outcome.error === SESSION_STALL_ERROR ? `: ${outcome.error}` : "")
       : {
           ok: "completed; ready for parent review",
           timeout: outcome.error ? `timed out: ${outcome.error}` : "timed out",
-          error: `failed: ${outcome.error || "unknown error"}`,
+          error: subagentStoppedWithGateway(outcome)
+            ? "interrupted by Gateway restart"
+            : `failed: ${outcome.error || "unknown error"}`,
           unknown: outcome.error || "worker outcome unknown",
           interrupted: outcome.error || "worker outcome unknown",
         }[workerStatus];
@@ -417,6 +428,7 @@ async function runSubagentAnnounceFlowBound(
             {
               cfg: getRuntimeConfig(),
               agentId: targetRequesterAgentId,
+              lineageOnly: true,
             },
           );
           requesterIsSubagent = requesterIsInternalSession();
@@ -437,7 +449,7 @@ async function runSubagentAnnounceFlowBound(
           });
     const childStatsAllowed = (await prepareChildSessionEffects()) && childSessionEffectsAllowed();
     const leftoverCommands = childStatsAllowed
-      ? describeEndedSubagentCommands(params.childSessionKey, params.childAgentId)
+      ? describeReadyEndedSubagentCommands(subagentRuns.get(params.childRunId))
       : undefined;
     const statsLine =
       [
@@ -526,7 +538,7 @@ async function runSubagentAnnounceFlowBound(
           subagentCompletions: [
             subagentCompletionForOutcome(
               { runId: params.childRunId, sessionKey: params.childSessionKey, label: params.label },
-              workerStatus,
+              subagentCompletionStatus(params.endedReason, outcome),
             ),
           ].filter((completion) => completion !== undefined),
           requesterSessionOrigin: targetRequesterOrigin,
@@ -582,25 +594,28 @@ async function runSubagentAnnounceFlowBound(
   } finally {
     if (params.controllerInput && !params.controllerInput.custody.rpcAdopted) {
       retireSessionControllerInput(params.controllerInput);
+      settleRetiredSubagentControllerInput(params.controllerInput);
     }
     if (
       shouldDeleteChildSession &&
       (await prepareChildSessionEffects()) &&
-      childSessionEffectsAllowed() &&
-      ((await params.onBeforeDeleteChildSession?.()) ?? true) &&
       childSessionEffectsAllowed()
     ) {
-      await deleteSubagentSessionForCleanup({
-        callGateway: callSubagentLifecycleGateway,
-        gatewayBinding: { resolveGatewayContext: params.resolveGatewayContext },
-        prepareCurrent: prepareChildSessionEffects,
-        isCurrent: childSessionEffectsAllowed,
-        childSessionKey: params.childSessionKey,
-        childAgentId: params.childAgentId,
-        spawnMode: params.spawnMode,
-        expectedSessionId: params.childSessionIdentity?.sessionId,
-        expectedLifecycleRevision: params.childSessionIdentity?.lifecycleRevision,
-      });
+      if (params.deleteChildSession) {
+        await params.deleteChildSession();
+      } else {
+        await deleteSubagentSessionForCleanup({
+          callGateway: callSubagentLifecycleGateway,
+          gatewayBinding: { resolveGatewayContext: params.resolveGatewayContext },
+          prepareCurrent: prepareChildSessionEffects,
+          isCurrent: childSessionEffectsAllowed,
+          childSessionKey: params.childSessionKey,
+          childAgentId: params.childAgentId,
+          spawnMode: params.spawnMode,
+          expectedSessionId: params.childSessionIdentity?.sessionId,
+          expectedLifecycleRevision: params.childSessionIdentity?.lifecycleRevision,
+        });
+      }
     }
   }
   return obligation.outcome;
@@ -621,6 +636,7 @@ export async function deliverSubagentStallNotice(params: {
       (await getSubagentDepthFromSessionStoreInWorker(requesterSessionKey, {
         cfg: getRuntimeConfig(),
         agentId: requesterAgentId,
+        lineageOnly: true,
       })) >= 1 || isCronSessionKey(requesterSessionKey);
     const requesterSessionOrigin = normalizeDeliveryContext(params.requesterOrigin);
     return await deliverSubagentAnnouncement({

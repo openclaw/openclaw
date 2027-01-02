@@ -1,12 +1,18 @@
 import { randomUUID } from "node:crypto";
+import { copyAssistantEventTimes, getAssistantEventTimes } from "@openclaw/llm-core/event-stream";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { mapAssistantMessageStream } from "../../../llm/utils/stream-wrapper.js";
 import type { StreamFn } from "../../runtime/index.js";
+import { replayToolCallIdBase, type ToolCallIdMode } from "../../tool-call-id.js";
 import { normalizeToolPolicyName } from "../../tool-policy.js";
 import { isRunnerToolCallBlock } from "./attempt-tool-call-block-type.js";
-import { resolveToolCallName } from "./attempt-tool-call-name-resolution.js";
+import {
+  findDeclaredTool,
+  resolveToolCallName,
+  type ToolCallGuard,
+} from "./attempt-tool-call-name-resolution.js";
 import { wrapStreamObjectEvents } from "./stream-wrapper.js";
 
-const BLANK_TOOL_CALL_NAME_DESCRIPTION = "blank tool name";
 type UnknownToolLoopGuardState = {
   lastUnknownToolName?: string;
   count: number;
@@ -16,17 +22,20 @@ type ToolCallMessageState =
   | undefined
   | { kind: "allowed" }
   | { kind: "incomplete" }
-  | { kind: "malformed"; toolName: string }
+  | { kind: "malformed" }
   | { kind: "unknown"; toolName: string };
 
-function rewriteUnknownToolLoopMessage(message: unknown, toolName: string): void {
+function rewriteUnknownToolLoopMessage(message: unknown, toolName?: string): void {
   if (!message || typeof message !== "object") {
     return;
   }
   (message as { content?: unknown }).content = [
     {
       type: "text",
-      text: `I can't use the tool "${toolName}" here because it isn't available. I need to stop retrying it and answer without that tool.`,
+      text:
+        toolName === undefined
+          ? "The model didn’t name a tool, so the tool call couldn’t run."
+          : `The tool “${toolName}” isn’t available in this session.`,
     },
   ];
 }
@@ -34,8 +43,11 @@ function rewriteUnknownToolLoopMessage(message: unknown, toolName: string): void
 export function wrapStreamFnTrimToolCallNames(
   baseFn: StreamFn,
   allowedToolNames?: Set<string>,
-  guardOptions?: { unknownToolThreshold?: number },
+  guardOptions?: ToolCallGuard & { unknownToolThreshold?: number },
+  replayToolCallIdMode?: ToolCallIdMode,
 ): StreamFn {
+  const replayId = (id: string) =>
+    replayToolCallIdMode ? replayToolCallIdBase(id, replayToolCallIdMode) : id;
   const unknownToolGuardState: UnknownToolLoopGuardState = {
     count: 0,
     countedMessages: new WeakSet<object>(),
@@ -48,7 +60,7 @@ export function wrapStreamFnTrimToolCallNames(
       }
       for (const block of message.content) {
         if (isRunnerToolCallBlock(block) && typeof block.id === "string" && block.id.trim()) {
-          seenToolCallIds.add(block.id.trim());
+          seenToolCallIds.add(replayId(block.id.trim()));
         }
       }
     }
@@ -57,6 +69,16 @@ export function wrapStreamFnTrimToolCallNames(
       const threshold = guardOptions?.unknownToolThreshold;
       const state = unknownToolGuardState;
       const fallbackIdByContentIndex: string[] = [];
+      type Identity = { id?: unknown; name?: unknown };
+      const transitions = new WeakMap<object, { from: Identity[]; to: Identity }>();
+      const rewrite = (block: Identity, field: "id" | "name", value: string) => {
+        const prior = transitions.get(block);
+        const from =
+          prior && prior.to.id === block.id && prior.to.name === block.name ? prior.from : [];
+        from.push({ id: block.id, name: block.name });
+        block[field] = value;
+        transitions.set(block, { from, to: { id: block.id, name: block.name } });
+      };
       let streamAttemptAlreadyCounted = false;
       const normalize = (message: unknown): ToolCallMessageState => {
         if (!message || typeof message !== "object") {
@@ -79,24 +101,29 @@ export function wrapStreamFnTrimToolCallNames(
           }
           usedIds ??= new Set<string>();
           const rawId = typeof block.id === "string" ? block.id : undefined;
-          const normalized = resolveToolCallName(
-            typeof block.name === "string" ? block.name : "",
-            allowedToolNames,
-            rawId,
-          );
+          const requested = typeof block.name === "string" ? block.name.trim() : "";
+          const declared = findDeclaredTool(requested, context.tools, guardOptions);
+          const normalized = declared
+            ? declared.callable
+              ? declared.name
+              : requested
+            : resolveToolCallName(
+                requested,
+                allowedToolNames,
+                rawId,
+                false,
+                guardOptions?.reservedToolNames,
+              );
           if (normalized && normalized !== block.name) {
-            block.name = normalized;
+            rewrite(block, "name", normalized);
           }
           const trimmedId = rawId?.trim();
           if (trimmedId) {
-            usedIds.add(trimmedId);
+            usedIds.add(replayId(trimmedId));
           }
 
-          const rawBlockName = block.name;
-          const hasStringName = typeof rawBlockName === "string";
-          const rawName = hasStringName ? rawBlockName.trim() : "";
-          if (!rawName) {
-            if (hasStringName) {
+          if (!normalized) {
+            if (typeof block.name === "string") {
               sawBlankStringToolCall = true;
             } else {
               sawIncompleteToolCall = true;
@@ -106,11 +133,11 @@ export function wrapStreamFnTrimToolCallNames(
           if (!hasAllowedToolNames) {
             continue;
           }
-          if (hasStringName && allowedToolNames?.has(rawBlockName)) {
+          if (declared?.callable ?? allowedToolNames.has(normalized)) {
             sawAllowedToolCall = true;
             continue;
           }
-          const normalizedUnknownToolName = normalizeToolPolicyName(rawName);
+          const normalizedUnknownToolName = normalizeToolPolicyName(normalized);
           if (!unknownToolName) {
             unknownToolName = normalizedUnknownToolName;
           } else if (unknownToolName !== normalizedUnknownToolName) {
@@ -127,42 +154,45 @@ export function wrapStreamFnTrimToolCallNames(
             continue;
           }
           const trimmedId = typeof block.id === "string" ? block.id.trim() : "";
-          if (trimmedId && !earlierToolCallIds.has(trimmedId) && !assignedIds.has(trimmedId)) {
+          const trimmedReplayId = trimmedId && replayId(trimmedId);
+          if (
+            trimmedReplayId &&
+            !earlierToolCallIds.has(trimmedReplayId) &&
+            !assignedIds.has(trimmedReplayId)
+          ) {
             if (block.id !== trimmedId) {
-              block.id = trimmedId;
+              rewrite(block, "id", trimmedId);
             }
-            assignedIds.add(trimmedId);
+            assignedIds.add(trimmedReplayId);
             continue;
           }
 
           let fallbackId = fallbackIdByContentIndex[contentIndex];
           while (
             !fallbackId ||
-            earlierToolCallIds.has(fallbackId) ||
-            usedIds.has(fallbackId) ||
-            assignedIds.has(fallbackId)
+            earlierToolCallIds.has(replayId(fallbackId)) ||
+            usedIds.has(replayId(fallbackId)) ||
+            assignedIds.has(replayId(fallbackId))
           ) {
             fallbackId = `call_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
           }
           fallbackIdByContentIndex[contentIndex] = fallbackId;
-          block.id = fallbackId;
-          usedIds.add(fallbackId);
-          assignedIds.add(fallbackId);
+          rewrite(block, "id", fallbackId);
+          usedIds.add(replayId(fallbackId));
+          assignedIds.add(replayId(fallbackId));
         }
         for (const id of assignedIds) {
           seenToolCallIds.add(id);
         }
 
         if (!hasAllowedToolNames) {
-          return sawBlankStringToolCall
-            ? { kind: "malformed", toolName: BLANK_TOOL_CALL_NAME_DESCRIPTION }
-            : undefined;
+          return sawBlankStringToolCall ? { kind: "malformed" } : undefined;
         }
         if (sawAllowedToolCall) {
           return { kind: "allowed" };
         }
         if (sawBlankStringToolCall && !sawIncompleteToolCall && unknownToolName === undefined) {
-          return { kind: "malformed", toolName: BLANK_TOOL_CALL_NAME_DESCRIPTION };
+          return { kind: "malformed" };
         }
         if (sawIncompleteToolCall) {
           return { kind: "incomplete" };
@@ -186,7 +216,7 @@ export function wrapStreamFnTrimToolCallNames(
         }
         if (toolCallState?.kind === "malformed") {
           if (projection === "result") {
-            rewriteUnknownToolLoopMessage(message, toolCallState.toolName);
+            rewriteUnknownToolLoopMessage(message);
             return true;
           }
           return false;
@@ -227,6 +257,31 @@ export function wrapStreamFnTrimToolCallNames(
       wrapStreamObjectEvents(stream, (event) => {
         const partialState = normalize(event.partial);
         const messageState = normalize(event.message);
+        const timing = getAssistantEventTimes(event, false);
+        if (
+          (timing?.toolPreview || timing?.toolArrivals) &&
+          typeof event.contentIndex === "number" &&
+          isRecord(event.partial) &&
+          Array.isArray(event.partial.content)
+        ) {
+          const block: unknown = event.partial.content[event.contentIndex];
+          if (
+            isRunnerToolCallBlock(block) &&
+            typeof block.id === "string" &&
+            typeof block.name === "string"
+          ) {
+            const change = transitions.get(block);
+            if (change && change.to.id === block.id && change.to.name === block.name) {
+              const { id, name } = block;
+              copyAssistantEventTimes(event, event, false, (tool) => {
+                if (change.from.some((from) => from.id === tool.id && from.name === tool.name)) {
+                  tool.id = id;
+                  tool.name = name;
+                }
+              });
+            }
+          }
+        }
         if (event.message && typeof event.message === "object") {
           const countedStreamAttempt = guard(event.message, messageState, "message");
           streamAttemptAlreadyCounted ||= countedStreamAttempt;

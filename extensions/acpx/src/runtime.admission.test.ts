@@ -93,15 +93,10 @@ it("preserves a queued same-key admission when its predecessor fails", async () 
       launch.release();
       await rejected;
       const handle = await second;
+      expect(handle.sessionKey).toBe(admissionTarget.sessionKey);
       expect(await readContext(runtime, handle)).toMatchObject({
-        mcpServers: [
-          {
-            name: "openclaw-tools",
-            env: [
-              { name: "OPENCLAW_TOOLS_MCP_AGENT_SESSION_KEY", value: admissionTarget.sessionKey },
-            ],
-          },
-        ],
+        sessionId: handle.backendSessionId,
+        history: ["show context"],
       });
     });
   });
@@ -201,6 +196,16 @@ it("follows this turn's recovered backend ID before prompt delivery and through 
         expect(saved?.acpSessionId).not.toBe(prior.backendSessionId);
         expect(handle.backendSessionId).toBe(saved?.acpSessionId);
         expect(handle.runtimeSessionName).toBe(prior.runtimeSessionName);
+        // promptStarted precedes the peer's history write. Wait for that write to finish
+        // before changing the same session file while the reply is still held.
+        await vi.waitFor(
+          async () => {
+            expect(await fs.readFile(path.join(directory, "prompt-reply-entered"), "utf8")).toBe(
+              handle.backendSessionId,
+            );
+          },
+          { timeout: 5000 },
+        );
         await runtime.setMode({ handle, mode: "review" });
         expect(
           JSON.parse(

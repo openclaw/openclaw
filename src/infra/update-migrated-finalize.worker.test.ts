@@ -782,7 +782,7 @@ it.each(["stopped", "port-bound", "uncertain", "not-stopped"] as const)(
     } else {
       expect(doctor, stderr.join("\n")).toHaveBeenCalledExactlyOnceWith(
         expect.anything(),
-        expect.objectContaining({ fullIntegrityCheck: true }),
+        expect.not.objectContaining({ integrityCheck: expect.anything() }),
         expect.objectContaining({
           databaseGenerations: { "/synthetic/agent.sqlite": null },
           databasePluginOwners,

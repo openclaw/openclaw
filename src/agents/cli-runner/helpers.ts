@@ -40,10 +40,13 @@ import { resolveDefaultModelForAgent } from "../model-selection.js";
 import type { AgentTool } from "../runtime/index.js";
 import { resolveRuntimeShell } from "../shell-utils.js";
 import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
+import type { ProviderSystemPromptContribution } from "../system-prompt-contribution.js";
 import { buildSystemPromptParams } from "../system-prompt-params.js";
 import type { SilentReplyPromptMode } from "../system-prompt.types.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
+import { canTransportSystemPrompt } from "./bootstrap-transport.js";
 import { cliBackendLog } from "./log.js";
+import { escapeCliFileReferences } from "./session-history.js";
 import { formatTomlConfigOverride } from "./toml-inline.js";
 
 const CLI_IMAGE_SWEEP_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -52,6 +55,17 @@ const lastCliImageRootSweepMs = new Map<string, number>();
 
 export function isClaudeCliBackendId(providerId: string): boolean {
   return normalizeOptionalLowercaseString(providerId) === "claude-cli";
+}
+
+export function isBundledClaudeCliBackend(backend: { id: string; pluginId?: string }): boolean {
+  return backend.pluginId === "anthropic" && isClaudeCliBackendId(backend.id);
+}
+
+export function isBundledGeminiCliBackend(backend: { id: string; pluginId?: string }): boolean {
+  return (
+    backend.pluginId === "google" &&
+    normalizeOptionalLowercaseString(backend.id) === "google-gemini-cli"
+  );
 }
 
 export function resolveCliRunQueueKey(params: {
@@ -88,9 +102,10 @@ export function resolveCliRunQueueKey(params: {
 }
 
 export async function buildCliAgentSystemPrompt(params: {
+  promptContribution?: ProviderSystemPromptContribution;
   preparedTtsPreferences?: import("../../tts/tts-preferences.js").PreparedTtsPreferences;
   requesterProfileId?: string;
-  prepareSessionProjectGuidance?: () => Promise<string | undefined>;
+  prepareSessionProjectGuidance?: (canCreateSessions: boolean) => Promise<string | undefined>;
   workspaceDir: string;
   cwd?: string;
   config?: OpenClawConfig;
@@ -98,6 +113,8 @@ export async function buildCliAgentSystemPrompt(params: {
     typeof buildConfiguredAgentSystemPrompt
   >[0]["preparedModelRuntime"];
   preparedRepoRoot?: string | null;
+  activeProjectKeys?: readonly string[];
+  projectKey?: string;
   preparedGitCoauthorPrompt?: string;
   preparedSessionEntry?: Parameters<typeof buildSystemPromptParams>[0]["preparedSessionEntry"];
   extraSystemPrompt?: string;
@@ -113,6 +130,7 @@ export async function buildCliAgentSystemPrompt(params: {
   docsPath?: string;
   sourcePath?: string;
   tools: AgentTool[];
+  capabilityToolNames?: string[];
   contextFiles?: EmbeddedContextFile[];
   bootstrap?: { bootstrapMode: BootstrapMode; bootstrapCompleted: boolean };
   bootstrapTruncationNotice?: string;
@@ -163,6 +181,7 @@ export async function buildCliAgentSystemPrompt(params: {
     },
   });
   return buildConfiguredAgentSystemPrompt({
+    promptContribution: params.promptContribution,
     config: params.config,
     prepareSessionProjectGuidance: params.prepareSessionProjectGuidance,
     preparedModelRuntime: params.preparedModelRuntime,
@@ -187,17 +206,25 @@ export async function buildCliAgentSystemPrompt(params: {
     runtimeInfo,
     messageToolHints: params.messageToolHints,
     toolNames: params.tools.map((tool) => tool.name),
+    capabilityToolNames: params.capabilityToolNames,
     messageTool: params.tools.find((tool) => tool.name.trim().toLowerCase() === "message"),
     skillsPrompt: params.skillsPrompt,
     contextFiles: params.contextFiles,
+    activeProjectKeys: params.activeProjectKeys,
+    projectKey: params.projectKey,
     bootstrapMode: params.bootstrap?.bootstrapMode,
     bootstrapCompleted: params.bootstrap?.bootstrapCompleted,
     bootstrapTruncationNotice: params.bootstrapTruncationNotice,
   });
 }
 
+function ownModelAlias(aliases: Record<string, string> | undefined, key: string) {
+  return aliases && Object.hasOwn(aliases, key) ? aliases[key] : undefined;
+}
+
 export function findCliModelAlias(modelId: string, backend: CliBackendConfig): string | undefined {
-  return backend.modelAliases?.[modelId] || backend.modelAliases?.[modelId.toLowerCase()];
+  const aliases = backend.modelAliases;
+  return ownModelAlias(aliases, modelId) || ownModelAlias(aliases, modelId.toLowerCase());
 }
 
 export function normalizeCliModel(modelId: string, backend: CliBackendConfig): string {
@@ -214,11 +241,8 @@ export function resolveSystemPromptUsage(params: {
   const when = params.backend.systemPromptWhen ?? "first";
   if (
     !systemPrompt ||
-    when === "never" ||
     (when === "first" && !params.isNewSession) ||
-    (!params.backend.systemPromptArg?.trim() &&
-      !params.backend.systemPromptFileArg?.trim() &&
-      !params.backend.systemPromptFileConfigKey?.trim())
+    !canTransportSystemPrompt(params.backend)
   ) {
     return null;
   }
@@ -269,13 +293,31 @@ async function sweepCliImageRoot(imageRoot: string): Promise<void> {
   }
 }
 
-function appendImagePathsToPrompt(prompt: string, paths: string[], prefix = ""): string {
+function formatGeminiAtPathReference(filePath: string): string {
+  if (process.platform === "win32") {
+    return /[\s&()[\]{}^=;!'+,`~%$@#]/.test(filePath) ? `@"${filePath}"` : `@${filePath}`;
+  }
+  return `@${filePath.replace(/([ \t,()[\]{};|*?$`'"#&<>!~\\])/g, "\\$1")}`;
+}
+
+function appendImagePathsToPrompt(
+  prompt: string,
+  paths: string[],
+  reference: "plain" | "at" | "gemini-at",
+): string {
   if (!paths.length) {
     return prompt;
   }
   const trimmed = prompt.trimEnd();
   const separator = trimmed ? "\n\n" : "";
-  return `${trimmed}${separator}${paths.map((entry) => `${prefix}${entry}`).join("\n")}`;
+  const lines = paths.map((entry) =>
+    reference === "gemini-at"
+      ? formatGeminiAtPathReference(entry)
+      : reference === "at"
+        ? `@${entry}`
+        : entry,
+  );
+  return `${trimmed}${separator}${lines.join("\n")}`;
 }
 
 async function writeCliImages(params: {
@@ -418,13 +460,15 @@ export async function prepareCliPromptImagePayload(
     imageTurnKey?: string;
     preparedImages?: ImageContent[];
     structuredImages?: boolean;
+    escapeFileReferences?: boolean;
+    geminiImageReferences?: boolean;
   },
 ): Promise<{
   prompt: string;
   imagePaths?: string[];
   images?: ImageContent[];
 }> {
-  let prompt = params.prompt;
+  let prompt = params.escapeFileReferences ? escapeCliFileReferences(params.prompt) : params.prompt;
   const hydrated = params.preparedImages ? undefined : await hydrateCliPromptImages(params);
   const resolvedImages = params.preparedImages ?? hydrated?.images ?? [];
   if (hydrated?.failureDescription) {
@@ -456,7 +500,7 @@ ${buildPromptImageFailureNotice(hydrated.failedMediaCount)}`;
     prompt = appendImagePathsToPrompt(
       prompt,
       imagePaths,
-      params.backend.imageArg === "@" ? "@" : "",
+      params.backend.imageArg !== "@" ? "plain" : params.geminiImageReferences ? "gemini-at" : "at",
     );
   }
   return {
@@ -522,16 +566,17 @@ export function buildCliArgs(params: {
     }
     args.push(params.backend.resumeAtArg, params.resumeAt);
   }
-  if (params.promptArg !== undefined) {
+  const promptArg = params.promptArg ?? (args.includes("{prompt}") ? "" : undefined);
+  if (promptArg !== undefined) {
     let replacedPromptPlaceholder = false;
     for (let i = 0; i < args.length; i += 1) {
       if (args[i] === "{prompt}") {
-        args[i] = params.promptArg;
+        args[i] = promptArg;
         replacedPromptPlaceholder = true;
       }
     }
     if (!replacedPromptPlaceholder) {
-      args.push(params.promptArg);
+      args.push(promptArg);
     }
   }
   const imageArg = params.backend.imageArg;

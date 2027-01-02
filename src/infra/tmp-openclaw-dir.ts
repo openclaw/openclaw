@@ -26,6 +26,16 @@ export type ResolvePreferredOpenClawTmpDirOptions = {
   warn?: (message: string) => void;
 };
 
+export class UnsafeTempDirectoryError extends Error {
+  constructor(
+    message: string,
+    options?: ErrorOptions,
+    readonly refusals: readonly string[] = [],
+  ) {
+    super(message, options);
+  }
+}
+
 type ResolveSecureTempRoot =
   typeof import("@openclaw/fs-safe/secure-temp-root").resolveSecureTempRoot;
 
@@ -79,6 +89,7 @@ function assertSafeTempAncestors(
       }
     }
   }
+  const refusals: string[] = [];
   for (let directory = ancestor; ; directory = path.dirname(directory)) {
     const stat = lstat(directory);
     const trustedAncestor =
@@ -95,13 +106,16 @@ function assertSafeTempAncestors(
       const home = process.env.HOME;
       const isHome = home && directory === (home.replace(/\/+$/, "") || "/");
       const quoted = isHome ? '"$HOME"' : `'${directory.replaceAll("'", "'\\''")}'`;
-      throw new Error(
+      refusals.push(
         `Directory ${isHome ? "$HOME" : JSON.stringify(directory)} is writable by group or others and has no sticky bit. Have its owner run chmod go-w ${quoted} for a private directory or chmod +t ${quoted} for a shared temp directory.`,
       );
     }
     if (path.dirname(directory) === directory) {
-      return;
+      break;
     }
+  }
+  if (refusals.length > 0) {
+    throw new UnsafeTempDirectoryError(refusals.join(" "), undefined, refusals);
   }
 }
 
@@ -157,8 +171,18 @@ export function resolvePreferredOpenClawTmpDirWithPolicy(
     if (error instanceof Error && rejected instanceof Error && error.message === rejected.message) {
       throw error;
     }
-    throw new Error(
-      `No safe directory is available. Preferred directory: ${String(rejected)} State fallback ${JSON.stringify(stateDir)}: ${String(error)}`,
+    let fallbackFailure = String(error);
+    if (rejected instanceof UnsafeTempDirectoryError && error instanceof UnsafeTempDirectoryError) {
+      const listed = new Set(rejected.refusals);
+      const additional = error.refusals.filter((refusal) => !listed.has(refusal));
+      if (additional.length === 0) {
+        throw rejected;
+      }
+      fallbackFailure = `Error: ${additional.join(" ")}`;
+    }
+    const Failure = rejected instanceof UnsafeTempDirectoryError ? UnsafeTempDirectoryError : Error;
+    throw new Failure(
+      `No safe directory is available. Preferred directory: ${String(rejected)} State fallback ${JSON.stringify(stateDir)}: ${fallbackFailure}`,
       { cause: error },
     );
   }
@@ -167,7 +191,7 @@ export function resolvePreferredOpenClawTmpDirWithPolicy(
 export function resolveExistingPreferredOpenClawTmpDir(
   options: Pick<
     ResolvePreferredOpenClawTmpDirOptions,
-    "preferredDir" | "tmpdir" | "platform" | "warn"
+    "preferredDir" | "stateDir" | "tmpdir" | "platform" | "warn"
   > = {},
 ): string | undefined {
   const fs = process.getBuiltinModule("fs");

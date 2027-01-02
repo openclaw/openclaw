@@ -44,8 +44,10 @@ function bundleMcpRuntimeDiagnosticFinding(diagnostic: McpToolCatalogDiagnostic)
     message: `Configured MCP server "${diagnostic.serverName}" could not expose runtime tools for schema validation.`,
     path: `mcp.servers.${diagnostic.serverName}`,
     requirement: diagnostic.message,
-    fixHint:
-      "Fix or disable the offending MCP server, then rerun doctor before relying on assistant tool startup.",
+    fixHint: diagnostic.launchHint
+      ? `${diagnostic.launchHint} After repairs, rerun openclaw doctor.`
+      : (diagnostic.promptMessage ??
+        "Fix or disable the offending MCP server, then rerun doctor before relying on assistant tool startup."),
   };
 }
 
@@ -231,16 +233,23 @@ export async function collectRuntimeToolSchemaFindings(
         });
         return findings;
       }
-      for (const plugin of inspection.registry?.plugins ?? []) {
+      const registry = inspection.registry;
+      for (const plugin of registry?.plugins ?? []) {
         if (plugin.status === "error") {
+          const migration = registry?.diagnostics.find(
+            (diagnostic) =>
+              diagnostic.pluginId === plugin.id && diagnostic.code === "plugin-state-migration",
+          );
           findings.push({
             checkId: "core/doctor/runtime-tool-schemas",
             severity: "warning",
-            message: `Plugin ${plugin.id} tool schemas were not inspected because registration failed.`,
+            message: migration
+              ? `Plugin ${plugin.id} tool schemas were not inspected because its data/settings upgrade is unfinished.`
+              : `Plugin ${plugin.id} tool schemas were not inspected because registration failed.`,
             path: `plugins.entries.${plugin.id}`,
             target: plugin.id,
-            requirement: plugin.error ?? "plugin-registration-failed",
-            fixHint: "Fix or disable the plugin, then rerun doctor.",
+            requirement: migration?.code ?? plugin.error ?? "plugin-registration-failed",
+            fixHint: migration?.message ?? "Fix or disable the plugin, then rerun doctor.",
           });
         }
       }

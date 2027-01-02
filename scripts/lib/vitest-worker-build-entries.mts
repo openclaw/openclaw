@@ -24,6 +24,7 @@ import {
   codeModeDescriptionRetentionEntrypoint,
   codeModeRetentionEntrypoint,
 } from "../../src/agents/code-mode-retention-entrypoint.test-support.ts";
+import { acpxGeminiFallbackEntrypoints } from "../../src/agents/command/acpx-gemini-fallback-runtime.test-support.ts";
 import { cliCompactionBackendEntrypoints } from "../../src/agents/command/cli-compaction-runtime.test-support.ts";
 import { agentProcessTestEntrypoints } from "../../src/agents/process-runtime.test-support.ts";
 import { sdkStateOwnerFixtureEntrypoint } from "../../src/agents/sandbox/sdk-state-owner-runtime.test-support.ts";
@@ -48,6 +49,7 @@ import { sessionNativeProcessEntrypoints } from "../../src/config/sessions/nativ
 import { cronOwnerHardeningEntrypoints } from "../../src/cron/owner-hardening-runtime.test-support.ts";
 import { serviceProcessEnvEntrypoints } from "../../src/daemon/service-process-env-runtime.test-support.ts";
 import { dashboardTitleRuntimeEntrypoints } from "../../src/gateway/dashboard-session-title-runtime.test-support.ts";
+import { launcherStopEntrypoint } from "../../src/gateway/launcher-stop-runtime.test-support.ts";
 import { sessionChildCacheRetentionEntrypoint } from "../../src/gateway/session-child-cache-retention-entrypoint.test-support.ts";
 import { sessionTitleRetentionEntrypoints } from "../../src/gateway/session-title-retention.test-support.ts";
 import { workspaceProcessTestEntrypoints } from "../../src/gateway/worker-environments/workspace-process-runtime.test-support.ts";
@@ -295,6 +297,7 @@ export const preservedModuleBuildAssets = [
   "scripts/plugin-release-branch-admission.py",
   "scripts/lib/vitest-worker-bootstrap.mts",
   "scripts/lib/vitest-worker-descriptor.mts",
+  "scripts/lib/vitest-outcome.mts",
 ];
 
 export const vitestWorkerBuildEntries = {
@@ -304,6 +307,7 @@ export const vitestWorkerBuildEntries = {
     "src/plugins/test-helpers/installed-plugin-index.ts",
   "legacy-config-binding-repair.runtime":
     "src/commands/doctor/shared/legacy-config-binding-repair.runtime.ts",
+  "subagent-registry.runtime": "src/agents/subagents/registry/subagent-registry.runtime.ts",
   ...createRuntimeProcessBuildEntries([
     ...runtimeProcessBuildEntrypoints,
     benchSessionHistoryEntrypoint,
@@ -366,6 +370,7 @@ export const vitestWorkerBuildEntries = {
     codeModeRetentionEntrypoint,
     codeModeDescriptionRetentionEntrypoint,
     ...cliCompactionBackendEntrypoints,
+    ...Object.values(acpxGeminiFallbackEntrypoints),
     managedWorktreeGcEntrypoint,
     ...publishedSdkBridgeEntrypoints,
     mcpProviderCatalogEntrypoint,
@@ -396,6 +401,7 @@ export const vitestWorkerBuildEntries = {
     ...Object.values(tuiPtyRuntimeEntrypoints),
     ...Object.values(sessionTitleRetentionEntrypoints),
     ...Object.values(dashboardTitleRuntimeEntrypoints),
+    launcherStopEntrypoint,
     sessionChildCacheRetentionEntrypoint,
     nodeHostConfigRuntimeEntrypoint,
     ...Object.values(workerBackgroundExecEntrypoints),

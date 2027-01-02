@@ -19,13 +19,19 @@ describe("redactedCaptureHeaders", () => {
       Authorization: "Bearer live-token",
       COOKIE: "session=abc",
       "X-Api-Key": "sk-live",
+      "CF-AIG-Authorization": "Bearer synthetic-cloudflare-token",
+      "Ocp-Apim-Subscription-Key": "synthetic-subscription-key",
       "content-type": "application/json",
+      "x-request-id": "synthetic-request-id",
     });
     expect(redacted).toEqual({
       Authorization: "[REDACTED]",
       COOKIE: "[REDACTED]",
       "X-Api-Key": "[REDACTED]",
+      "CF-AIG-Authorization": "[REDACTED]",
+      "Ocp-Apim-Subscription-Key": "[REDACTED]",
       "content-type": "application/json",
+      "x-request-id": "synthetic-request-id",
     });
   });
 
@@ -33,6 +39,39 @@ describe("redactedCaptureHeaders", () => {
     registerSecretValueForRedaction("super-secret-value");
     const redacted = redactedCaptureHeaders({ "x-trace-note": "ctx super-secret-value end" });
     expect(redacted?.["x-trace-note"]).not.toContain("super-secret-value");
+  });
+
+  it("redacts reflected provider gateway credentials without caller-declared names", () => {
+    const { headers, contentType, redactHeaderValues } = prepareCaptureRequestHeaders({
+      "cf-aig-authorization": "Bearer synthetic-cloudflare-token",
+      "Ocp-Apim-Subscription-Key": "synthetic-subscription-key",
+      "X-Proxy-Auth": "Key generic-credential",
+      "X-Short-Auth": "Key 1",
+      Authorization: "Bearer abcde",
+      "X-Token-Budget": "soft 1",
+      "content-type": "application/json",
+      "x-request-id": "synthetic-request-id",
+    });
+    expect(headers).toEqual({
+      "cf-aig-authorization": "[REDACTED]",
+      "Ocp-Apim-Subscription-Key": "[REDACTED]",
+      "X-Proxy-Auth": "***",
+      "X-Short-Auth": "***",
+      Authorization: "[REDACTED]",
+      "X-Token-Budget": "[REDACTED]",
+      "content-type": "application/json",
+      "x-request-id": "synthetic-request-id",
+    });
+    expect(contentType).toBe("application/json");
+    expect(
+      redactCaptureText(
+        'echo Bearer synthetic-cloudflare-token synthetic-subscription-key generic-credential {"used":1}',
+        redactHeaderValues,
+      ),
+    ).toBe('echo *** *** *** {"used":1}');
+    expect(
+      redactCaptureText('HTTP 401 Key 1 Bearer abcde abcde {"used":1}', redactHeaderValues),
+    ).toBe('HTTP 401 *** *** *** {"used":1}');
   });
 
   it("redacts caller-declared sensitive header names regardless of case", () => {

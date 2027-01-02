@@ -10,6 +10,7 @@ import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { killPidIfAlive } from "../test-utils/process-tree.js";
 
 const execFileAsync = promisify(execFile);
@@ -19,9 +20,10 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanupDirs) =>
   afterEach(async () => {
     try {
       await cleanupFixture?.();
+      await closeOpenClawStateDatabaseAsync();
+      cleanupDirs();
     } finally {
       cleanupFixture = undefined;
-      cleanupDirs();
     }
   }),
 );
@@ -189,7 +191,7 @@ it.skipIf(process.platform === "win32")(
 const fs = require("node:fs");
 const { spawn } = require("node:child_process");
 if (process.argv[2] === "--version") {
-  console.log("2.1.0 (Claude Code)");
+  console.log("2.1.299 (Claude Code)");
 } else if (process.argv[2] === "auth" && process.argv[3] === "status") {
   console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }));
 } else {

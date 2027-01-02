@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
-import { type CityResponse, Reader } from "maxmind";
+import type { CityResponse, Reader } from "maxmind";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { tempFile } from "openclaw/plugin-sdk/file-access-runtime";
 import { readByteStreamWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
@@ -44,6 +44,7 @@ async function readFileAge(file: string, now: Date): Promise<number | undefined>
 }
 
 async function downloadDatabase(deps: StoreDeps, target: string): Promise<DatabaseReader> {
+  const { Reader } = await import("maxmind");
   const urls = expandDatabaseUrls(deps.settings.databaseUrl, new Date());
   const failures: string[] = [];
   for (const url of urls) {
@@ -107,8 +108,10 @@ export function createGeolocationDatabaseStore(deps: StoreDeps) {
   };
 
   const openFromDisk = async (): Promise<GeolocationDatabase> => {
-    const refreshDue = Date.now() > refreshAfter;
-    const age = await readFileAge(target, new Date());
+    const { Reader } = await import("maxmind");
+    const now = new Date();
+    const refreshDue = now.getTime() > refreshAfter;
+    const age = await readFileAge(target, now);
     let downloaded: DatabaseReader | undefined;
     if (age === undefined) {
       downloaded = await downloadDatabase(deps, target);
@@ -127,7 +130,10 @@ export function createGeolocationDatabaseStore(deps: StoreDeps) {
     };
     opened = reader;
     if (refreshDue) {
-      refreshAfter = Date.now() + deps.settings.refreshMs;
+      refreshAfter =
+        age !== undefined && age <= deps.settings.refreshMs
+          ? now.getTime() + deps.settings.refreshMs - age
+          : Date.now() + deps.settings.refreshMs;
     }
     clearTimeout(idleTimer);
     idleTimer = cached ? setTimeout(releaseReader, READER_IDLE_MS).unref() : undefined;

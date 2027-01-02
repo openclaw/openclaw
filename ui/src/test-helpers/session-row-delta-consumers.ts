@@ -38,10 +38,8 @@ export async function createSessionRowDeltaConsumers(initial: SessionsListResult
   const gateway = createGatewayHarness(client);
   const sessions = createTestSessionCapability(gateway.gateway);
   await sessions.refresh({ agentId: "main", rowMode: "sidebar", archivedFilter: "all" });
-  const current = createSessionActivity(() => {});
   const history = createSessionActivity(() => {});
-  await current.load(client, "current");
-  await history.load(client, { personId: null, query: "", time: "all" });
+  await history.load(client, { personId: null, query: "", time: "7d" });
   const { state } = createSessionEventState({
     client,
     sessions,
@@ -54,21 +52,17 @@ export async function createSessionRowDeltaConsumers(initial: SessionsListResult
   return {
     dispose() {
       observation.dispose();
-      current.dispose();
       history.dispose();
       sessions.dispose();
     },
     apply(event: GatewayEventFrame) {
       gateway.emitEvent(event);
-      current.invalidate(event.payload);
       history.invalidate(event.payload);
     },
     snapshot() {
       return {
         sidebar: sessions.state.result,
-        current: current.result,
         history: history.result,
-        currentIncomplete: current.incomplete,
         chat: getChatSessionProjection(state),
         archived: state.selectedChatSessionArchived,
         runtimeSamples: sessions.state.result?.sessions.map((row) => ({

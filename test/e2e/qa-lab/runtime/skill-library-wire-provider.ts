@@ -1,4 +1,3 @@
-// Mock-provider E2E: only model decisions are synthetic. Tools execute in the real runtime.
 import { randomUUID } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
 import path from "node:path";
@@ -8,6 +7,11 @@ import type {
   SkillsLibraryReceipt,
   SkillsLibrarySaveParams,
 } from "../../../../packages/gateway-protocol/src/schema/skill-library.js";
+import {
+  applyChangedLines,
+  isPartialUpdate,
+  splitPromptSections,
+} from "../../../../src/agents/embedded-agent-runner/session-prompt-delta.js";
 import { closeWireServer } from "./paired-node-worker-wire-fixture.js";
 
 type ProviderItem = {
@@ -76,9 +80,26 @@ function contentText(value: unknown): string {
     .join("\n");
 }
 
-function catalogSkills(instructions: string, blocks: "all" | "newest" = "all"): CatalogSkill[] {
-  const matches = [...instructions.matchAll(/<available_skills>([\s\S]*?)<\/available_skills>/gu)];
-  const catalog = (blocks === "newest" ? matches.slice(-1) : matches)
+function currentSkillsSection(texts: string[]): string {
+  return texts
+    .flatMap(splitPromptSections)
+    .filter((section) => section.startsWith("## Skills\n"))
+    .reduce((known, section) => {
+      if (!isPartialUpdate(section)) {
+        return section;
+      }
+      const end = "\n(End of changes.)";
+      const update = section.slice(0, section.indexOf(end) + end.length);
+      const current = applyChangedLines(known, update);
+      if (current === undefined) {
+        throw new Error("Skills update does not apply to the catalog sent before it");
+      }
+      return current;
+    }, "");
+}
+
+function catalogSkills(instructions: string): CatalogSkill[] {
+  const catalog = [...instructions.matchAll(/<available_skills>([\s\S]*?)<\/available_skills>/gu)]
     .map((match) => match[1])
     .join("\n");
   return [...catalog.matchAll(/^- ("(?:\\.|[^"\\])*")/gmu)].map((match) => ({
@@ -208,7 +229,6 @@ export async function startSkillLibraryWireProvider() {
         tools?: Array<{ name?: string; parameters?: TSchema }>;
       };
       const input = body.input ?? [];
-      // Native runtimes can append user-role context after the tagged scenario.
       const user =
         input
           .filter((item) => item.role === "user")
@@ -247,7 +267,6 @@ export async function startSkillLibraryWireProvider() {
         if (!issued) {
           return undefined;
         }
-        // Replay may normalize call IDs. Correlate the actual echoed call and result instead.
         const echoed = input.findLast(
           (item) =>
             item.type === "function_call" &&
@@ -296,8 +315,6 @@ export async function startSkillLibraryWireProvider() {
           emitTool(callId, name, args);
         };
         if (!workshop) {
-          // Placed turns retain the shared compact surface: discover the real schema,
-          // then invoke its returned identity through the advertised dispatcher.
           const describeId = `${authorMarker}_describe_workshop`;
           const described = output(describeId);
           if (described === undefined) {
@@ -367,7 +384,6 @@ export async function startSkillLibraryWireProvider() {
         const updateId = `${authorMarker}_update`;
         const updated = output(updateId);
         if (updated === undefined) {
-          // Consume the real read's revision and omit files; the Gateway must preserve supporting bytes.
           invoke(updateId, {
             action: "update",
             target: "personal",
@@ -389,14 +405,13 @@ export async function startSkillLibraryWireProvider() {
       const [, marker, skillName] = match;
       const observation = observations.get(marker!) ?? { catalogs: [] };
       observations.set(marker!, observation);
-      // A pinned session sends a later catalog as a "System prompt update" on a user message.
       const instructions = [
         body.instructions ?? "",
         ...input
           .filter((item) => ["system", "developer", "user"].includes(String(item.role)))
           .map((item) => contentText(item.content)),
-      ].join("\n");
-      const catalog = catalogSkills(instructions, "newest");
+      ];
+      const catalog = catalogSkills(currentSkillsSection(instructions));
       observation.catalogs.push(catalog);
       if (!skillName) {
         reply(response, `CATALOG-OBSERVED:${marker}`);
@@ -439,7 +454,6 @@ export async function startSkillLibraryWireProvider() {
           throw new Error("Direct exec tool missing from this runtime's advertised tools");
         }
         const helper = path.join(path.dirname(location), "scripts", "report.mjs");
-        // Expand the returned home on the executing host, never in the provider/Gateway.
         const homeRelative = helper.startsWith("~/");
         const helperTail = homeRelative ? helper.slice(2) : helper;
         const quotedHelper = `${homeRelative ? '"$HOME"/' : ""}'${helperTail.replaceAll("'", "'\\''")}'`;
@@ -447,7 +461,6 @@ export async function startSkillLibraryWireProvider() {
         return;
       }
       observation.execOutput = execOutput;
-      // Return only what the real tool returned; the test owns the expected contents.
       reply(response, `TOOL-RESULT:${marker}\n${execOutput}`);
     })().catch((error: unknown) => {
       const failure = error instanceof Error ? error : new Error(String(error));

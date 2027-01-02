@@ -15,10 +15,7 @@ import {
   sanitizeMcpMetadataText,
   summarizeServerCapabilities,
 } from "../agents/mcp-metadata.js";
-import {
-  McpSdkCompatibilityError,
-  mcpCallToolResultSchema,
-} from "../agents/mcp-sdk-compatibility.js";
+import { mcpCallToolResultSchema } from "../agents/mcp-sdk-compatibility.js";
 import { createListedMcpToolFilter } from "../agents/mcp-tool-filter.js";
 import {
   normalizeMcpToolCatalog,
@@ -548,9 +545,6 @@ export async function startNodeHostMcpManager(
         validateResult?.(result);
         return result;
       } catch (error) {
-        if (error instanceof McpSdkCompatibilityError) {
-          throw error;
-        }
         const sessionExpired = isMcpHttpSessionExpired(session, error);
         if (sessionExpired && invalidateCurrent(state, session)) {
           enqueueWork(state, async () => {

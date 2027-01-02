@@ -1,7 +1,4 @@
-import {
-  resolveUiTypeScriptPath,
-  uiTypeScriptPathGlob,
-} from "../../test/vitest/vitest.ui-paths.mjs";
+import { uiTypeScriptPathGlob } from "../../test/vitest/vitest.ui-paths.mjs";
 
 const pageStyles = {
   about: [
@@ -22,7 +19,7 @@ const pageStyles = {
   ],
   agents: [
     "ui/src/styles/agents.css",
-    "ui/src/styles/dreams.css",
+    "ui/src/styles/memory-wiki-panel.css",
     "ui/src/styles/settings-controls.css",
     "ui/src/styles/settings.css",
     "ui/src/styles/sidebar-markdown.css",
@@ -184,10 +181,18 @@ const sessionMenuOwnerRoots = [
   "ui/src/pages/chat/components/chat-header-session-menu.ts",
 ] as const;
 
+const pluginSignInOwnerRoots = [
+  "ui/src/pages/model-setup/wizard-runner.ts",
+  "ui/src/pages/model-setup/wizard-view-solid.tsx",
+  "ui/src/pages/plugins/plugin-mcp-login.ts",
+  "ui/src/pages/plugins/plugins-page-view.tsx",
+] as const;
+const wizardLoginSources = ["ui/src/components/wizard-login-*.tsx"] as const;
+
 const chatTranscriptOwnerRoots = [
   "ui/src/pages/chat/components/chat-transcript-controller.ts",
   "ui/src/pages/chat/components/chat-transcript-layout-solid.tsx",
-  "ui/src/pages/chat/components/chat-transcript-virtualizer-host.ts",
+  "ui/src/pages/chat/components/chat-transcript-host.ts",
 ] as const;
 
 function pageWatch(
@@ -205,7 +210,6 @@ function pageWatch(
 }
 
 const ownerWatches: readonly UiE2eOwnerWatch[] = [
-  pageWatch("ui/src/e2e/activity-current-work.e2e.test.ts", ["activity", "chat"]),
   pageWatch(
     "ui/src/e2e/activity-polish.e2e.test.ts",
     ["activity"],
@@ -228,6 +232,15 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
       "ui/src/lib/session-pull-requests.ts",
       "ui/src/pages/activity/activity-page.tsx",
       "ui/src/pages/activity/session-activity-git.ts",
+    ],
+  ),
+  // Running and queued work on entry and reconnect, before browser events arrive.
+  pageWatch(
+    "ui/src/e2e/activity-session-refresh.e2e.test.ts",
+    ["activity", "chat"],
+    [
+      "ui/src/pages/activity/activity-page-state.ts",
+      "ui/src/pages/activity/session-activity-owner.ts",
     ],
   ),
   pageWatch("ui/src/e2e/activity-session-recaps.e2e.test.ts", ["activity"]),
@@ -664,7 +677,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     [
       "ui/src/components/tooltip.ts",
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -703,7 +716,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     [
       "ui/src/lib/chat/outbox-store.ts",
       "ui/src/pages/chat/components/chat-sent-comments.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch("ui/src/e2e/chat-send-ack-ownership.e2e.test.ts", ["chat", "config"]),
@@ -719,7 +732,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     [
       "ui/src/pages/chat/chat-pane.ts",
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -727,7 +740,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["chat"],
     [
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -737,7 +750,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
       ...sessionMenuOwnerRoots,
       "ui/src/components/command-palette.tsx",
       "ui/src/pages/chat/chat-pane.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -754,7 +767,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["chat"],
     [
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -779,7 +792,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["chat"],
     [
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -1505,7 +1518,8 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
   pageWatch(
     "ui/src/e2e/plugins-settings-admin.e2e.test.ts",
     ["config", "plugins"],
-    ["ui/src/pages/plugins/plugins-page.tsx"],
+    ["ui/src/pages/plugins/plugins-page.tsx", ...pluginSignInOwnerRoots],
+    wizardLoginSources,
   ),
   pageWatch(
     "ui/src/e2e/plugins-settings-refresh.e2e.test.ts",
@@ -1524,6 +1538,12 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
       "ui/src/pages/chat/sidebar-layout-types.ts",
     ],
+  ),
+  pageWatch(
+    "ui/src/e2e/route-asset-requests.e2e.test.ts",
+    ["model-providers", "model-setup", "plugins", "skills"],
+    pluginSignInOwnerRoots,
+    wizardLoginSources,
   ),
   pageWatch(
     "ui/src/e2e/route-css.e2e.test.ts",
@@ -1552,7 +1572,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["chat", "terminal"],
     [
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -1812,6 +1832,14 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     "ui/src/e2e/settings-config-recovery.e2e.test.ts",
     ["config"],
     ["ui/src/components/settings-save-indicator.ts"],
+  ),
+  pageWatch(
+    "ui/src/e2e/settings-loading-skeletons.e2e.test.ts",
+    ["model-providers", "plugins"],
+    [
+      "ui/src/pages/model-providers/model-providers-controller.ts",
+      "ui/src/pages/model-providers/view.tsx",
+    ],
   ),
   pageWatch("ui/src/e2e/settings-message-width.e2e.test.ts", ["chat", "config"]),
   pageWatch(
@@ -2079,6 +2107,21 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["ui/src/pages/chat/chat-pane.ts"],
   ),
   {
+    testFile: "ui/src/e2e/service-worker-update.e2e.test.ts",
+    ownerRoots: [],
+    watchGlobs: ["ui/public/sw.js"],
+  },
+  {
+    testFile: "ui/src/e2e/pwa-manifest-credentials.e2e.test.ts",
+    ownerRoots: [],
+    watchGlobs: ["ui/public/manifest.webmanifest"],
+  },
+  {
+    testFile: "ui/src/e2e/control-ui-shell-routing.e2e.test.ts",
+    ownerRoots: [],
+    watchGlobs: ["ui/public/manifest.webmanifest"],
+  },
+  {
     testFile: "ui/src/lib/openclaw-id/onepassword-save.retention.e2e.test.ts",
     ownerRoots: ["ui/src/lib/openclaw-id/onepassword-save.ts"],
     watchGlobs: [],
@@ -2097,4 +2140,4 @@ export const UI_E2E_SMOKE_TEST_FILES: readonly string[] = [
   "ui/src/e2e/new-session-page.provisional-navigation.e2e.test.ts",
   "ui/src/e2e/connection-settings.e2e.test.ts",
   "ui/src/e2e/appearance-accent-selection.e2e.test.ts",
-].map((file) => resolveUiTypeScriptPath(file));
+];

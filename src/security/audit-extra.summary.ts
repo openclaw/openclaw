@@ -33,7 +33,7 @@ const SMALL_MODEL_PARAM_B_MAX = 300;
 
 function summarizeGroupPolicy(
   cfg: OpenClawConfig,
-  openInboundPolicies: string[],
+  openInboundPolicies: ReturnType<typeof listConfiguredOpenInboundPolicyPaths>,
 ): {
   open: number;
   allowlist: number;
@@ -55,9 +55,9 @@ function summarizeGroupPolicy(
     }
   }
   return {
-    open: openInboundPolicies.filter((path) => path.endsWith(".groupPolicy")).length,
+    open: openInboundPolicies.filter((policy) => policy.kind === "group").length,
     allowlist,
-    openDm: openInboundPolicies.filter((path) => !path.endsWith(".groupPolicy")).length,
+    openDm: openInboundPolicies.filter((policy) => policy.kind === "dm").length,
   };
 }
 

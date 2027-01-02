@@ -13,10 +13,12 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
+import { createLocalSqliteSnapshotProvider } from "../snapshot/local-repository.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { createTranscriptCaptureAppends } from "./capture-appends.js";
 import { activeSessions } from "./capture-startup.js";
 import { transcriptLibraryTimezoneEntrypoint } from "./library-timezone-runtime.test-support.js";
@@ -32,7 +34,7 @@ import { cursorScope, encodeCursor } from "./store-read.js";
 import { readTranscriptSessionMatches } from "./store-sqlite-read.js";
 import { meetingTranscriptDb } from "./store-sqlite.js";
 import { transcriptSessionSelector } from "./store.js";
-import { summarizeTranscripts } from "./summary.js";
+import { summarizeTranscripts } from "./summary.test-helpers.js";
 import type { TranscriptSessionDescriptor, TranscriptUtterance } from "./types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -89,6 +91,36 @@ function jsonLines(exported: { data: string }): Record<string, unknown>[] {
 }
 
 describe("transcript library SQLite reads", () => {
+  it("opens a restored meeting by its original selector without exported files", async () => {
+    const speech = [{ text: "We agreed to meet on Friday." }];
+    const source = await captured("design-review", speech);
+    await source.summary(source.target, speech);
+    const databasePath = (stateDir: string) =>
+      resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir });
+    const snapshots = createLocalSqliteSnapshotProvider({
+      repositoryPath: path.join(tempDirs.make("meeting-backup-"), "snapshots"),
+    });
+    const snapshot = await snapshots.create({
+      path: databasePath(source.stateDir),
+      identity: { role: "global" },
+    });
+    await source.store.appendUtteranceForSession(source.target, { text: "After the backup." });
+    expect((await source.list()).sessions).toMatchObject([{ utteranceCount: 2 }]);
+
+    const restored = fixture();
+    await snapshots.restoreFresh(snapshot.ref, databasePath(restored.stateDir));
+    expect((await restored.list()).sessions).toMatchObject([
+      { selector: source.selector, utteranceCount: 1 },
+    ]);
+    await expect(restored.get(source.selector, { includeUtterances: true })).resolves.toMatchObject(
+      {
+        utterances: speech,
+        summary: { overview: "We agreed to meet on Friday.", utteranceCount: 1 },
+      },
+    );
+    expect(fs.existsSync(path.join(restored.stateDir, "transcripts"))).toBe(false);
+  });
+
   it("retains meeting chronology when reopened in another process timezone", async ({ signal }) => {
     const stateDir = tempDirs.make("transcript-library-timezone-");
     const argv = resolveRuntimeWorkerArgv(
@@ -709,58 +741,57 @@ function seedExportBookkeeping(db: EngineConnection) {
 }
 
 describe("transcript library SQLite query budgets", () => {
-  it.each(["session matches", "summary snapshot"])(
-    "omits export bookkeeping from %s",
-    async (kind) => {
-      const { store, database } = fixture();
-      const first = session("review");
-      const later = session("review", { startedAt: "2026-08-21T10:00:00.000Z" });
-      const collision = session("review?", { startedAt: "2026-08-22T10:00:00.000Z" });
-      for (const target of [first, later, collision]) {
-        await store.writeSession(target);
-      }
-      await store.appendUtteranceForSession(later, {
-        text: "Summarize this speech",
-        metadata: { private: "x".repeat(1024 * 1024) },
-      });
-      const db = database();
-      seedExportBookkeeping(db);
-      const malformedSummaryColumns = deriveMeetingTranscriptSummaryColumns("{malformed");
-      executeSqliteQuerySync(
-        db,
-        meetingTranscriptDb(db)
-          .insertInto("meeting_transcript_summaries")
-          .values(
-            [first, collision].map((target) => ({
-              session_id: target.sessionId,
-              session_started_at: target.startedAt,
-              summary_json: "{malformed",
-              overview: malformedSummaryColumns.overview,
-              utterance_count: 0,
-            })),
-          ),
-      );
-      const reads = observeArchiveReads(store, db);
-      if (kind === "session matches") {
-        const matches = readTranscriptSessionMatches(db, "review");
-        expect(matches.qualified).toEqual([]);
-        expect(matches.unqualified).toMatchObject([
-          { session: later, hasSummary: false },
-          { session: first, hasSummary: true },
-          { session: collision, hasSummary: true },
-        ]);
-        expect(reads.reduce((count, read) => count + read.executions, 0)).toBeLessThanOrEqual(3);
-      } else {
-        expect(await store.readSummarySnapshot(later, 20)).toMatchObject({
-          nextSequence: 1,
-          summaryRevision: "",
-          turns: [{ text: "Summarize this speech" }],
-        });
-        expect(reads.some((read) => read.rows > 0)).toBe(true);
-      }
-      expect(reads.reduce((bytes, read) => bytes + read.bytes, 0)).toBeLessThan(2_048);
-    },
-  );
+  it("omits export bookkeeping from session matches and the summary snapshot", async () => {
+    const { store, database } = fixture();
+    const first = session("review");
+    const later = session("review", { startedAt: "2026-08-21T10:00:00.000Z" });
+    const collision = session("review?", { startedAt: "2026-08-22T10:00:00.000Z" });
+    for (const target of [first, later, collision]) {
+      await store.writeSession(target);
+    }
+    await store.appendUtteranceForSession(later, {
+      text: "Summarize this speech",
+      metadata: { private: "x".repeat(1024 * 1024) },
+    });
+    const db = database();
+    seedExportBookkeeping(db);
+    const malformedSummaryColumns = deriveMeetingTranscriptSummaryColumns("{malformed");
+    executeSqliteQuerySync(
+      db,
+      meetingTranscriptDb(db)
+        .insertInto("meeting_transcript_summaries")
+        .values(
+          [first, collision].map((target) => ({
+            session_id: target.sessionId,
+            session_started_at: target.startedAt,
+            summary_json: "{malformed",
+            overview: malformedSummaryColumns.overview,
+            utterance_count: 0,
+          })),
+        ),
+    );
+    const reads = observeArchiveReads(store, db);
+
+    const matches = readTranscriptSessionMatches(db, "review");
+    expect(matches.qualified).toEqual([]);
+    expect(matches.unqualified).toMatchObject([
+      { session: later, hasSummary: false },
+      { session: first, hasSummary: true },
+      { session: collision, hasSummary: true },
+    ]);
+    expect(reads.reduce((count, read) => count + read.executions, 0)).toBeLessThanOrEqual(3);
+    expect(reads.reduce((bytes, read) => bytes + read.bytes, 0)).toBeLessThan(2_048);
+
+    reads.length = 0;
+    expect(await store.readSummarySnapshot(later, 20)).toMatchObject({
+      nextSequence: 1,
+      summaryRevision: "",
+      turns: [{ text: "Summarize this speech" }],
+    });
+    expect(reads.some((read) => read.rows > 0)).toBe(true);
+    expect(reads.reduce((bytes, read) => bytes + read.bytes, 0)).toBeLessThan(2_048);
+  });
+
   it("skips covered live summary inputs and reads the next append", async () => {
     const { store, database, target } = await captured("live-checkpoint", [{ text: "Opening" }]);
     const reads = observeArchiveReads(store, database());

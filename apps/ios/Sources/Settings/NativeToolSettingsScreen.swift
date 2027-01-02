@@ -5,39 +5,14 @@ import OpenClawProtocol
 import SwiftUI
 
 struct NativeToolSettingsScreen: View {
-    enum Kind {
-        case skills
-        case plugins
-
-        var title: String {
-            self == .skills ? String(localized: "Skills") : String(localized: "Plugins")
-        }
-
-        var detailTitle: String {
-            self == .skills ? String(localized: "Skill") : String(localized: "Plugin")
-        }
-
-        var searchPrompt: String {
-            self == .skills ? String(localized: "Search skills") : String(localized: "Search plugins")
-        }
-
-        var readMethod: String {
-            self == .skills ? "skills.status" : "plugins.list"
-        }
-
-        var updateMethod: String {
-            self == .skills ? "skills.update" : "plugins.setEnabled"
-        }
-    }
-
-    let kind: Kind
+    let kind: NativeToolSettingsKind
     let agentID: String
     let agentName: String
     let gatewayName: String?
     var onTrySkill: ((String) -> Void)?
 
     init(
-        kind: Kind,
+        kind: NativeToolSettingsKind,
         agentID: String,
         agentName: String,
         gatewayName: String?,
@@ -78,16 +53,24 @@ struct NativeToolSettingsScreen: View {
         .navigationTitle(self.kind.title)
         .navigationBarTitleDisplayMode(.inline)
         .modifier(NativeToolAgentSubtitle(name: self.kind == .skills ? self.agentName.trimmedNonEmpty : nil))
-        .task(id: self.connectionID) {
-            self.inventory.route = nil
-            self.inventory.skills = []
-            self.inventory.plugins = []
-            self.inventory.hasLoaded = false
-            self.inventory.canEdit = false
-            self.inventory.notice = nil
-            self.artwork.reset()
-            await self.load()
-        }
+        .onAppear { self.inventory.notice = nil }
+        .loadOnce(
+            id: self.connectionID,
+            isLoaded: {
+                self.inventory.hasLoaded && self.inventory.failure == nil && !self.inventory.isOffline &&
+                    self.inventory.unconfirmedChanges.isEmpty
+            },
+            reset: { self.inventory.unconfirmedChanges = [:] },
+            load: {
+                self.inventory.route = nil
+                self.inventory.skills = []
+                self.inventory.plugins = []
+                self.inventory.hasLoaded = false
+                self.inventory.canEdit = false
+                self.inventory.notice = nil
+                self.artwork.reset()
+                await self.load()
+            })
     }
 
     private var inventoryList: some View {
@@ -110,7 +93,7 @@ struct NativeToolSettingsScreen: View {
                     self.row(
                         artwork: .skill(emoji: skill.emoji),
                         name: skill.name,
-                        detail: Self.unavailableReason(skill) ?? skill.description,
+                        detail: NativeToolStatus.unavailableReason(skill) ?? skill.description,
                         status: nil)
                 }
             } else {
@@ -206,17 +189,6 @@ struct NativeToolSettingsScreen: View {
             onSetEnabled: { enabled, id in await self.setEnabled(enabled, id: id) })
     }
 
-    static func sourceLabel(_ source: String) -> String? {
-        switch source {
-        case "openclaw-workspace", "workspace": String(localized: "Agent workspace")
-        case "openclaw-bundled": String(localized: "Built-in")
-        case "openclaw-managed": String(localized: "Installed")
-        case "openclaw-workshop": String(localized: "Skill Workshop")
-        case "openclaw-library": String(localized: "Skill library")
-        default: nil
-        }
-    }
-
     private func load() async {
         let loadID = UUID()
         self.inventory.loadID = loadID
@@ -280,6 +252,8 @@ struct NativeToolSettingsScreen: View {
                     route: currentRoute)
             }
             self.inventory.hasLoaded = true
+            self.inventory.unconfirmedChanges = self.inventory.unconfirmedChanges
+                .filter { self.enabledState(for: $0.key) == !$0.value }
         } catch {
             guard self.inventory.loadID == loadID, !Task.isCancelled else { return }
             self.inventory.canEdit = false
@@ -324,6 +298,7 @@ struct NativeToolSettingsScreen: View {
                 }
                 self.inventory.notice = messages.isEmpty ? nil : messages.joined(separator: "\n")
             }
+            self.inventory.unconfirmedChanges[id] = enabled
             // The write can be acknowledged before the runtime configuration is reloaded.
             for attempt in 0..<3 {
                 guard self.connectionID == identity else { return }
@@ -350,35 +325,6 @@ struct NativeToolSettingsScreen: View {
         case .plugins:
             self.inventory.plugins.first(where: { $0.id == id })?.enabled
         }
-    }
-
-    nonisolated static func unavailableReason(_ skill: SkillStatus) -> String? {
-        if skill.blockedByAllowlist == true {
-            return String(localized: "Blocked by the skill allowlist.")
-        }
-        if skill.blockedByAgentFilter == true {
-            return String(localized: "Not included in this agent’s skills.")
-        }
-        let missing = skill.missing
-        if !missing.os.isEmpty {
-            return String(localized: "Requires operating system: ") + missing.os.joined(separator: ", ")
-        }
-        if skill.platformIncompatible == true {
-            return String(localized: "Not supported on this server’s operating system.")
-        }
-        if !missing.bins.isEmpty {
-            return String(localized: "Missing programs: ") + missing.bins.joined(separator: ", ")
-        }
-        if !missing.anyBins.isEmpty {
-            return String(localized: "Install one of these programs: ") + missing.anyBins.joined(separator: ", ")
-        }
-        if !missing.env.isEmpty {
-            return String(localized: "Missing environment variables: ") + missing.env.joined(separator: ", ")
-        }
-        if !missing.config.isEmpty {
-            return String(localized: "Needs configuration: ") + missing.config.joined(separator: ", ")
-        }
-        return skill.eligible || skill.disabled ? nil : String(localized: "Unavailable")
     }
 }
 

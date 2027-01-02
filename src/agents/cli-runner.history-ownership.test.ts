@@ -55,6 +55,55 @@ async function prepareHistoryRun(sessionId: string, runId: string) {
   return { target, context };
 }
 
+it.each(["private", "scheduled", "public"])(
+  "keeps native transcript ownership for a %s reply",
+  async (mode) => {
+    const { target, context } = await prepareHistoryRun("native-visibility", "visibility-run");
+    if (mode === "private") {
+      context.params.privateCompletion = true;
+    } else if (mode === "scheduled") {
+      context.params.inputProvenance = { kind: "internal_system", sourceTool: "cron_execution" };
+    }
+    execute.mockImplementationOnce(async (_context, _session, options) => {
+      const parser = createClaudeParser({ onNativeReply: options.onNativeReply });
+      const block = (uuid: string, text: string) => ({
+        type: "assistant",
+        session_id: "native",
+        uuid,
+        message: {
+          role: "assistant",
+          id: "response",
+          content: [{ type: "text", text }],
+          stop_reason: null,
+        },
+      });
+      parser.push(
+        joinJsonlFrames(block("prefix", "Status: "), block("answer", "Ready."), {
+          type: "result",
+          subtype: "success",
+          result: "Status: Ready.",
+          session_id: "native",
+        }),
+      );
+      parser.finish();
+      return parser.getOutput();
+    });
+    await runPreparedCliAgent(context);
+    const messages = (await loadTranscriptEvents(target)).flatMap((event) =>
+      typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
+    );
+    if (mode === "public") {
+      expect(messages).toMatchObject([{ __openclaw: { externalId: "answer" } }]);
+      expect(messages[0]).not.toHaveProperty("display", false);
+    } else {
+      expect(messages).toMatchObject([
+        { display: false, __openclaw: { externalId: "prefix" } },
+        { display: false, __openclaw: { externalId: "answer" } },
+      ]);
+    }
+  },
+);
+
 it("anchors a silent Claude final without delivering its text", async () => {
   const { target, context } = await prepareHistoryRun("silent", "silent-run");
   context.params.messageChannel = "webchat";

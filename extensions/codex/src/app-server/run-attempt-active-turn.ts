@@ -6,9 +6,7 @@ import {
   resolveAttemptFsWorkspaceOnly,
   setActiveEmbeddedRun,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
-import { composeSessionTranscriptWriteAssertion } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { terminateCodexBackgroundTerminals } from "./attempt-client-cleanup.js";
 import { isTerminalTurnStatus } from "./attempt-notifications.js";
@@ -95,7 +93,6 @@ export function activateCodexAttemptTurn(
   } = turnRuntime;
   const { emitExecutionPhaseOnce, emitLifecycleStart, maybeAnnounceFastModeAutoOff } = lifecycle;
   const activeTurnId = turn.turn.id;
-  let stepInputs: typeof attemptTools.toolState.consumedUserMessages;
   const { thread } = resourceState;
   const runtimeModelSelection =
     thread.preserveNativeModel && thread.model && thread.modelProvider
@@ -170,10 +167,7 @@ export function activateCodexAttemptTurn(
     {
       agentHookContext: hookContext,
       codexRuntime: readCodexRuntimeUpdateFacts(resourceState.client),
-      onResponseObserved: (response) => {
-        stepInputs = undefined;
-        onResponseObserved?.(response);
-      },
+      onResponseObserved,
       hasDeliveredFinalSourceReply: () => toolBridge.telemetry.finalSourceReplyDelivered === true,
       initialContextTokens: connection.mutable.startupContextTokens,
       nativePostToolUseRelayEnabled:
@@ -184,6 +178,7 @@ export function activateCodexAttemptTurn(
         (params.toolsAllow === undefined ||
           toolBridge.callableTools.some((tool) => tool.name === "message")),
       onAsyncDelivery: async (delivery) => {
+        await projectorRef.current?.transcriptCheckpoint.flush();
         return await codexTranscriptMirrorRuntime.deliverAsyncMessageBestEffort({
           params: projectionParams.onBlockReply
             ? {
@@ -204,6 +199,7 @@ export function activateCodexAttemptTurn(
           cwd: effectiveCwd,
           threadId: resourceState.thread.threadId,
           turnId: activeTurnId,
+          omittedMirrorIdentities: activeProjector.transcriptCheckpoint.omittedMirrorIdentities,
           ...delivery,
         });
       },
@@ -383,7 +379,11 @@ export function activateCodexAttemptTurn(
       return {
         attachmentNote: attachment?.required ? undefined : attachment?.text,
         buildInput: () => {
-          const currentText = prependCurrentInboundContext(text, options.currentInboundContext);
+          const inboundContext = options.currentInboundContext;
+          const currentText = prependCurrentInboundContext(
+            text,
+            inboundContext?.consumeForSubmission?.() ?? inboundContext,
+          );
           return buildCodexUserInput(
             attachment?.required ? `${currentText}\n\n${attachment.text}` : currentText,
             result.images,
@@ -405,14 +405,12 @@ export function activateCodexAttemptTurn(
       };
     },
     onConsumed: (items) => {
-      stepInputs ??= [];
       for (const item of items) {
         const message = item.userTurnTranscriptRecorder?.getPersistedMessage?.();
         if (message && (item.isInboundUserReply ?? item.isInboundUserMessage) !== false) {
-          stepInputs.push(message);
+          attemptTools.toolState.consumedUserMessages.push(message);
         }
       }
-      attemptTools.toolState.consumedUserMessages = stepInputs;
     },
     beforeSubmit: async (items) => {
       const transcriptItems = items.filter(
@@ -426,28 +424,8 @@ export function activateCodexAttemptTurn(
       await projectionReady;
       await notifications.drainNotificationQueue();
       assertSteeringActive();
-      const messages = activeProjector.buildSteeringTranscriptPrefix();
-      if (params.sessionTarget && messages.length > 0) {
-        await codexTranscriptMirrorRuntime.mirror({
-          assertCurrent: composeSessionTranscriptWriteAssertion([
-            connection.assertLegacyCurrent,
-            createNativeSessionBindingScope(assertSteeringActive).assertLegacyCurrent,
-          ]),
-          agentId: sessionAgentId,
-          sessionKey: contextSessionKey,
-          sessionId: params.sessionId,
-          storePath: params.sessionTarget.storePath,
-          cwd: effectiveCwd,
-          messages,
-          idempotencyScope: `codex-app-server:${resourceState.thread.threadId}`,
-          runId: params.runId,
-          runMirrorIdentityPrefix: `${activeTurnId}:`,
-          onAssistantMessageOwned: (identity) =>
-            activeProjector.markSteeringTranscriptMessagePersisted(identity),
-          config: params.config,
-        });
-        assertSteeringActive();
-      }
+      activeProjector.saveAnswers(true);
+      await activeProjector.transcriptCheckpoint.flushForSteer(assertSteeringActive);
       for (const item of transcriptItems) {
         if ((item.isInboundUserReply ?? item.isInboundUserMessage) === false) {
           continue;
@@ -462,6 +440,8 @@ export function activateCodexAttemptTurn(
           throw new Error("Codex steering requires a persisted user turn before submission");
         }
       }
+      assertSteeringActive();
+      activeProjector.acceptSteer();
     },
   });
   steeringQueueRef.current = activeSteeringQueue;
@@ -532,15 +512,21 @@ export function activateCodexAttemptTurn(
         return {
           transcriptCommit: "unconfirmed" as const,
           errorMessage: formatErrorMessage(error),
+          cause: error,
         };
       }
     }
     return unconfirmed
-      ? { transcriptCommit: "unconfirmed" as const, errorMessage: formatErrorMessage(unconfirmed) }
+      ? {
+          transcriptCommit: "unconfirmed" as const,
+          errorMessage: formatErrorMessage(unconfirmed),
+          cause: unconfirmed,
+        }
       : undefined;
   };
   const messageInjection = {
     version: 2 as const,
+    supportsDeferredContext: true,
     isAvailable: isSteeringAvailable,
     queueMessage,
     claimPendingUserInputAnswer,

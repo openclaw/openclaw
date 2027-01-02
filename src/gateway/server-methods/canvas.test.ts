@@ -1,3 +1,5 @@
+import { IncomingMessage } from "node:http";
+import { Socket } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { buildSandboxHostDocument, decodeSandboxHostCsp } from "../../agents/sandbox-host.js";
@@ -7,9 +9,16 @@ import {
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import type { ControlUiEmbedSandboxMode } from "../control-ui-bootstrap-contract.js";
+import {
+  isManagedTailscaleServeRequest,
+  markGatewayIngressTransport,
+  prepareGatewayIngressAttribution,
+} from "../ingress-attribution.js";
 import { createCoreGatewayMethodDescriptors } from "../methods/core-method-policy.js";
 import { createGatewayMethodRegistry } from "../methods/registry.js";
 import { setOpenClawIdClawOriginResolver } from "../openclaw-id/claw-origin.js";
+import { resolveGatewayWsBrowserOrigin } from "../server/ws-origin-policy.js";
+import { prepareTailscalePublishedOrigin } from "../tailscale-published-origin.js";
 import { canvasHandlers } from "./canvas.js";
 import type {
   GatewayClient,
@@ -92,6 +101,60 @@ describe("canvas.document.view", () => {
     });
     expect(policy?.connectDomains).toBeUndefined();
     expect(context.ensureSandboxHostPort).not.toHaveBeenCalled();
+  });
+
+  it("uses the managed sandbox only for Serve connections and never falls back to an unowned port", async () => {
+    const { client, context, invoke } = createHarness();
+    const origin = "https://gateway.tailnet.ts.net";
+    const sandboxOrigin = `${origin}:18790`;
+    const withdraw = prepareTailscalePublishedOrigin({
+      origin,
+      mode: "serve",
+      getSandboxOrigin: () => sandboxOrigin,
+    });
+    try {
+      for (const serve of [false, true]) {
+        const req = new IncomingMessage(new Socket());
+        Object.defineProperty(req.socket, "remoteAddress", { value: "127.0.0.1" });
+        if (serve) {
+          markGatewayIngressTransport(req, { kind: "managed-tailscale", mode: "serve" });
+          req.headers = {
+            "x-forwarded-for": "100.64.0.10",
+            "x-forwarded-proto": "https",
+            "x-forwarded-host": "gateway.tailnet.ts.net",
+          };
+        }
+        const ingress = prepareGatewayIngressAttribution({ req });
+        client.browserOrigin = resolveGatewayWsBrowserOrigin({
+          client: { id: "openclaw-control-ui", mode: "ui", version: "test", platform: "test" },
+          origin,
+          isLocalClient: ingress.kind === "direct-local",
+          enforceOriginCheckForAnyClient: false,
+          managedTailscaleServe: isManagedTailscaleServeRequest(req, ingress),
+        });
+        const [ok, result] = (await invoke()).mock.calls[0]!;
+        expect(ok).toBe(true);
+        if (serve) {
+          expect(result).toMatchObject({ sandboxOrigin });
+        } else {
+          expect(result).not.toHaveProperty("sandboxOrigin");
+        }
+      }
+    } finally {
+      withdraw();
+    }
+    expect((await invoke()).mock.calls[0]).toEqual([
+      false,
+      undefined,
+      expect.objectContaining({ code: "UNAVAILABLE" }),
+    ]);
+
+    context.getRuntimeConfig = () => ({
+      mcp: { apps: { sandboxOrigin: "https://sandbox.example" } },
+    });
+    expect((await invoke()).mock.calls[0]?.[1]).toMatchObject({
+      sandboxOrigin: "https://sandbox.example",
+    });
   });
 
   it("starts sandbox provisioning while the document read is pending", async () => {

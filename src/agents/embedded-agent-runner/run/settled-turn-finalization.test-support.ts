@@ -130,6 +130,8 @@ export function createSettledFinalizationTestInput(
       hasTerminalToolPresentation: false,
       createAttemptControls: vi.fn(laneController.createAttemptControls),
       abortSignal: laneController.abortSignal,
+      waitForModel: vi.fn(async () => false),
+      onEmptyAnswer: vi.fn(),
     },
   } as unknown as Parameters<typeof prepareTerminalWithSettledTurnFinalization>[0];
 }
@@ -164,6 +166,7 @@ export function projectSettledProviderFailureAttempt(
     getCompactionCount: () => 0,
     getHeartbeatToolResponse: () => undefined,
     getItemLifecycle: () => base.itemLifecycle,
+    getLastAssistantMessageStartIndex: () => 0,
     getLastAssistantTextMessageIndex: () => undefined,
     getKeptAnswer: () => undefined,
     getLastCompactionTokensAfter: () => undefined,

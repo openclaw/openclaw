@@ -1,3 +1,4 @@
+import type { TransportStream } from "@openclaw/ai/transports";
 import type { AgentMessage, StreamFn } from "../../packages/agent-core/src/types.js";
 import type { AuthProfileCredential, OAuthCredential } from "../agents/auth-profiles/types.js";
 import type { ProviderFailoverReason } from "../agents/failover/signal.js";
@@ -90,6 +91,7 @@ import type {
   PluginEmbeddingProvider,
   ProviderCreateEmbeddingProviderContext,
   ProviderCacheTtlEligibilityContext,
+  ProviderPromptCacheLifetimeContext,
   ProviderBuildMissingAuthMessageContext,
   ProviderBuildUnknownModelHintContext,
   ProviderReconcileLocalServiceContext,
@@ -148,7 +150,7 @@ export type ProviderPlugin = ProviderModelProfilePolicy & {
   resolveConfigApiKey?: (ctx: ProviderResolveConfigApiKeyContext) => string | null | undefined;
   buildReplayPolicy?: (ctx: ProviderReplayPolicyContext) => ProviderReplayPolicy | null | undefined;
   /**
-   * @deprecated Use sanitizeReplayHistoryAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
+   * @deprecated Use sanitizeReplayHistoryAsync; removal is pending until published plugins have migrated.
    * Provider-owned replay-history sanitization.
    *
    * Runs after OpenClaw performs generic transcript cleanup. Use this for
@@ -180,11 +182,13 @@ export type ProviderPlugin = ProviderModelProfilePolicy & {
     ctx: ProviderExtraParamsForTransportContext,
   ) => ProviderExtraParamsForTransportResult | null | undefined;
   createStreamFn?: (ctx: ProviderCreateStreamFnContext) => StreamFn | null | undefined;
+  resolveRequestOutputTokens?: TransportStream["resolveOutputTokens"];
   transportIgnoresBaseUrl?: boolean;
   supportsSystemPromptCacheBoundary?: boolean;
   wrapStreamFn?: (ctx: ProviderWrapStreamFnContext) =>
     | (StreamFn & {
         preservesGenericCompatibility?: boolean;
+        resolveRequestOutputTokens?: TransportStream["resolveOutputTokens"];
       })
     | null
     | undefined;
@@ -232,6 +236,12 @@ export type ProviderPlugin = ProviderModelProfilePolicy & {
   ) => ProviderFailoverReason | null | undefined;
   formatUserFacingError?: (ctx: ProviderFailoverErrorContext) => string | undefined;
   isCacheTtlEligible?: (ctx: ProviderCacheTtlEligibilityContext) => boolean | undefined;
+  /**
+   * How long an idle prompt-cache entry survives on this route when a read restarts its clock,
+   * in milliseconds. Drives idle keep-warm and the Control UI cache countdown. Return undefined
+   * when unknown, when reads do not restart the clock, or when the cache outlives an idle hour.
+   */
+  resolvePromptCacheLifetimeMs?: (ctx: ProviderPromptCacheLifetimeContext) => number | undefined;
   buildMissingAuthMessage?: (
     ctx: ProviderBuildMissingAuthMessageContext,
   ) => string | null | undefined;

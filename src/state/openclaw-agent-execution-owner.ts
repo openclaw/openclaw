@@ -3,7 +3,7 @@ import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
 import { createSessionWorkerExecutionSource } from "../config/sessions/session-worker-execution-source.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
-import { formatErrorMessage } from "../infra/errors.js";
+import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { captureGatewayStateOwnerAsync } from "../infra/gateway-state-owner.js";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { resolveAgentDatabaseIdleHandleTtlMs } from "../infra/sqlite-handle-lifecycle.js";
@@ -54,7 +54,6 @@ import type {
   OpenClawAgentDatabaseExecution,
 } from "./openclaw-agent-execution-contract.js";
 import { createAgentDatabaseNativeGeneration } from "./openclaw-agent-execution-native.js";
-import { captureAgentDatabasePreparedIntegrity } from "./openclaw-agent-execution-preparation.js";
 import {
   type AgentDatabaseExecutionPreparedTarget,
   captureBorrowedAgentDatabaseFile,
@@ -166,7 +165,6 @@ export function createAgentDatabaseExecution(
   const { agentId, pathname, identity, initialIdentity, expectedCreationIdentity } = prepared;
   const context = captureOpenClawStateWorkerContext({ env: options.env });
   const executionOptions = { agentId, path: pathname, env: context.environment };
-  const observePreparedIntegrity = captureAgentDatabasePreparedIntegrity(executionOptions);
   const deletionCleanup = getAgentDeletionDatabaseCleanup(executionOptions);
   const cleanupOwner = deletionCleanup?.ownsDatabase ? deletionCleanup : undefined;
   const creationClaim = creationClaims.captureAgentCreationClaim(options);
@@ -202,7 +200,9 @@ export function createAgentDatabaseExecution(
   };
   const reportCleanupFailure = (error: unknown) => {
     try {
-      log.warn(`Agent database cleanup failed: ${formatErrorMessage(error)}`);
+      log.warn(
+        `Agent database cleanup failed for ${agentId}: ${formatErrorMessageWithCode(error)}`,
+      );
     } catch {}
   };
   const finishRetirement = () => {
@@ -261,7 +261,6 @@ export function createAgentDatabaseExecution(
           if (generation === captured) {
             generation = undefined;
             cleanupFailure = undefined;
-            executionState.idle.delete(owner);
           }
         },
         (error: unknown) => {
@@ -272,6 +271,7 @@ export function createAgentDatabaseExecution(
       )
       .finally(() => {
         if (nativeClosing === result) {
+          executionState.idle.delete(owner);
           nativeClosing = undefined;
         }
       });
@@ -284,6 +284,8 @@ export function createAgentDatabaseExecution(
     creatingTarget?: DatabasePathIdentity,
   ): AgentDatabaseNativeGeneration {
     discardAgentShutdownCheckpoint({ path: identity.canonicalPath });
+    const ownsGeneration = (): boolean =>
+      executions.get(pathname) === owner && generation === created;
     const created = createAgentDatabaseNativeGeneration(
       agentId,
       identity.canonicalPath,
@@ -291,14 +293,24 @@ export function createAgentDatabaseExecution(
       processOwner,
       lifetime.state,
       assertCurrent,
-      () => {
-        if (executions.get(pathname) !== owner || generation !== created || !nativeClosing) {
+      (retiringWriter) => {
+        if (
+          !ownsGeneration() ||
+          (!nativeClosing && !(retiringWriter && created.ownsRetiringWriter?.(retiringWriter)))
+        ) {
           throw new Error("Agent cleanup no longer owns its original execution reference");
         }
       },
       expectedIdentity ?? fileIdentity ?? toAgentExecutionConstraints(identity).expectedIdentity,
       acceptFileIdentity,
-      acceptedWork.reportTerminal,
+      (error) => {
+        acceptedWork.reportTerminal(error);
+        // Losing a shared SQLite worker invalidates its idle peers too. Drain their
+        // leases through the usual close path, leaving revoked owners to the drainer.
+        if (ownsGeneration() && lifetime.open && !nativeClosing && executionState.idle.has(owner)) {
+          void owner.closeIdle();
+        }
+      },
       fileIdentity ? undefined : (creationIdentity ?? creatingTarget),
       creationClaim?.witness,
       retainAgentDatabaseStartupWorker(agentId, { env: context.environment }, () =>
@@ -306,8 +318,8 @@ export function createAgentDatabaseExecution(
       )
         ? "startup"
         : undefined,
-      observePreparedIntegrity,
       identity,
+      () => fileIdentity,
     );
     return created;
   }
@@ -382,11 +394,14 @@ export function createAgentDatabaseExecution(
     } catch (error) {
       const nativeFailure = current.failure();
       const contended = !entered && isSqliteLockError(error);
-      if (generation === current && (nativeFailure || retireNativeOnFailure)) {
+      const failedOpen = !entered && current.existingWriter?.()?.failure();
+      if (generation === current && (nativeFailure || retireNativeOnFailure || failedOpen)) {
         try {
           if (nativeFailure === "native" && !contended && !nativeClosing) {
             acceptedWork.reportTerminal(error);
             await owner.close();
+          } else if (current.retireWriter && !nativeClosing) {
+            await current.retireWriter();
           } else {
             await closeNative(current);
           }
@@ -456,26 +471,26 @@ export function createAgentDatabaseExecution(
     }
 
     borrowers -= 1;
-    if (borrowers !== 0 || !lifetime.open || cleanupFailure || cleanupOwner) {
+    const canRelease = () =>
+      borrowers === 0 && lifetime.open && !cleanupFailure && !executionState.idle.has(owner);
+    if (cleanupOwner || !canRelease()) {
       return;
     }
     const cleanupSignal = getGatewayShutdownCleanupSignal();
-    const canRetain = () => generation && fileIdentity && !nativeClosing && !cleanupSignal.aborted;
-    try {
-      for (const idle of executionState.idle) {
-        if (!canRetain() || executionState.idle.size < MAX_IDLE_EXECUTORS) {
-          break;
-        }
-        if (borrowers !== 0 || !lifetime.open || executionState.idle.has(owner)) {
-          return;
-        }
-        await idle.closeIdle();
+    const canRetain = () =>
+      generation &&
+      fileIdentity &&
+      !nativeClosing &&
+      !cleanupSignal.aborted &&
+      !generation.failure();
+    for (const idle of executionState.idle) {
+      if (!canRetain() || executionState.idle.size < MAX_IDLE_EXECUTORS) {
+        break;
       }
-    } catch (error) {
-      reportCleanupFailure(error);
-    }
-    if (borrowers !== 0 || !lifetime.open || executionState.idle.has(owner)) {
-      return;
+      await idle.closeIdle();
+      if (!canRelease()) {
+        return;
+      }
     }
     if (canRetain() && executionState.idle.size < MAX_IDLE_EXECUTORS) {
       executionState.idle.add(owner);
@@ -484,35 +499,39 @@ export function createAgentDatabaseExecution(
           if (idleTimer !== timer || !executionState.idle.has(owner)) {
             return;
           }
-          void owner.closeIdle().catch(reportCleanupFailure);
+          void owner.closeIdle();
         }, resolveAgentDatabaseIdleHandleTtlMs()),
       );
       idleTimer = timer;
       timer.unref();
       return;
     }
-    await closeIdle(cleanupSignal.aborted).catch(reportCleanupFailure);
+    await closeIdle(cleanupSignal.aborted);
   };
   async function closeIdle(shutdownRelease = false) {
-    if (
-      getGatewayShutdownCleanupSignal().aborted &&
-      (executionState.idle.has(owner) ||
-        [...aliases.keys()].some((alias) =>
-          hasOpenClawAgentDatabaseAsyncResources({ path: alias }, { beforeIdleWriter: true }),
-        ))
-    ) {
-      return;
-    }
-    await closeNative(undefined, shutdownRelease);
-    if (borrowers === 0 && !generation) {
-      finishRetirement();
+    try {
+      if (
+        getGatewayShutdownCleanupSignal().aborted &&
+        (executionState.idle.has(owner) ||
+          [...aliases.keys()].some((alias) =>
+            hasOpenClawAgentDatabaseAsyncResources({ path: alias }, { beforeIdleWriter: true }),
+          ))
+      ) {
+        return;
+      }
+      await closeNative(undefined, shutdownRelease);
+      if (borrowers === 0 && !generation) {
+        finishRetirement();
+      }
+    } catch (error) {
+      reportCleanupFailure(error);
     }
   }
   const retainBorrower = (creatingTarget?: DatabasePathIdentity) => {
     assertCurrent();
     borrowers += 1;
     clearIdleTimer();
-    if (!nativeClosing && !cleanupFailure) {
+    if (!nativeClosing) {
       executionState.idle.delete(owner);
     }
     if (creatingTarget) {
@@ -590,12 +609,14 @@ export function createAgentDatabaseExecution(
         cleanup?.assertCurrentHost();
         assertReferenceCurrent();
       };
-      const captureGenerationClaim = () => {
+      const captureGenerationClaim: OpenClawAgentDatabaseExecution["captureGenerationClaim"] = (
+        previous,
+      ) => {
         assertBorrowed();
         if (!generation) {
           throw new Error("Agent database execution has no admitted generation");
         }
-        return generation.captureClaim(assertBorrowed);
+        return generation.captureClaim(assertBorrowed, previous);
       };
       const borrowed: OpenClawAgentDatabaseExecution = {
         agentId,
@@ -629,18 +650,23 @@ export function createAgentDatabaseExecution(
         },
         assertCurrent: assertBorrowed,
         captureGenerationClaim,
-        capturePreparedGenerationClaim() {
+        capturePreparedGenerationClaim(postgresWriter) {
+          const selected =
+            postgresWriter === undefined
+              ? generation
+              : generation?.existingWriter?.(postgresWriter);
           if (
             agentDatabaseLifecycle.pending.has(pathname) ||
             nativeClosing ||
             cleanupFailure ||
-            generation?.failure() ||
-            !generation?.isPrepared()
+            selected?.failure() ||
+            !selected?.isPrepared()
           ) {
             assertBorrowed();
             return undefined;
           }
-          return captureGenerationClaim();
+          assertBorrowed();
+          return selected.captureClaim(assertBorrowed);
         },
         async prepare(source, signal) {
           const before = fileReference.prepare(false);
@@ -699,7 +725,8 @@ export function createAgentDatabaseExecution(
             }
             return await execute();
           } catch (error) {
-            let retireNative = runOptions?.retireNativeOnFailure === true;
+            let retireNative =
+              runOptions?.retireNativeOnFailure === true && !capturedGeneration?.retireWriter;
             if (capturedGeneration && generation === capturedGeneration && fileIdentity) {
               retireNative ||= !(await fileReference.isPhysicalFileCurrent());
             }

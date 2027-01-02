@@ -1,14 +1,12 @@
-import {
-  CHAT_IMAGE_RENDITION_VERSION,
-  type ChatImageRenditionWidth,
-} from "../../../../../src/shared/chat-image-renditions.js";
+import type { ChatImageRenditionWidth } from "../../../../../src/shared/chat-image-renditions.js";
 import { fetchControlUiResource, subscribeBrowserAuthRestored } from "../../../app/browser-http.ts";
+import { chatImageRenditionWidth } from "./chat-image-rendition.ts";
 import { buildChatMediaFetchHeaders } from "./chat-media-playback.ts";
 import {
   isManagedOutgoingMediaSource,
-  resolveManagedOutgoingMediaSessionKey,
+  resolveManagedMediaReaderSessionKey,
 } from "./chat-message-attachment-availability.ts";
-import { applyResourceBasePath } from "./chat-message-local-media.ts";
+import { buildManagedOutgoingImageVariantUrl } from "./chat-message-local-media.ts";
 import {
   cacheManagedImageBlob,
   clearChatMediaResourceRefresh,
@@ -48,7 +46,7 @@ function managedImageResourceIdentity(
   const artifactKey = artifactId?.trim() ?? "";
   const artifactSessionKey =
     artifactKey && opts?.resolveArtifactDownload && source
-      ? resolveManagedOutgoingMediaSessionKey(source)
+      ? resolveManagedMediaReaderSessionKey(source, opts)
       : undefined;
   const cacheKey = JSON.stringify([
     opts?.connectionEpoch,
@@ -86,8 +84,9 @@ export function resolveManagedImageResource(
   artifactId?: string,
   variant: ManagedImageVariant = "thumbnail",
   retryFailed = false,
-  previewWidth: ChatImageRenditionWidth = 960,
+  width: ChatImageRenditionWidth | "viewer" = 960,
 ): ChatMediaResource<string | null> {
+  const previewWidth = width === "viewer" ? chatImageRenditionWidth("viewer") : width;
   const { cacheKey, subscriberScope } = managedImageResourceIdentity(
     source,
     opts,
@@ -144,7 +143,11 @@ export function resolveManagedImageResource(
         variant,
         controller,
         previewWidth,
+        width === "viewer" && variant === "thumbnail",
       );
+      if (blob === "cached-original") {
+        return null;
+      }
       if (!blob) {
         return markManagedImageUnavailable(resource);
       }
@@ -168,31 +171,6 @@ export function resolveManagedImageResource(
   return resource;
 }
 
-function buildManagedOutgoingImageVariantUrl(
-  source: string,
-  variant: ManagedImageVariant,
-  resourceBasePath?: string,
-  previewWidth: ChatImageRenditionWidth = 960,
-): string {
-  try {
-    const parsed = new URL(source, window.location.origin);
-    parsed.pathname = parsed.pathname.replace(/\/(?:full|thumbnail)$/u, `/${variant}`);
-    if (variant === "thumbnail") {
-      parsed.searchParams.set("v", CHAT_IMAGE_RENDITION_VERSION);
-      parsed.searchParams.set("width", String(previewWidth));
-    }
-    if (/^https?:\/\//iu.test(source)) {
-      return parsed.href;
-    }
-    return applyResourceBasePath(
-      `${parsed.pathname}${parsed.search}${parsed.hash}`,
-      resourceBasePath,
-    );
-  } catch {
-    return source.replace(/\/(?:full|thumbnail)(?=$|[?#])/u, `/${variant}`);
-  }
-}
-
 async function fetchManagedImageBlob(
   source: string | undefined,
   opts: ImageRenderOptions | undefined,
@@ -200,9 +178,10 @@ async function fetchManagedImageBlob(
   variant: ManagedImageVariant,
   controller: AbortController,
   previewWidth: ChatImageRenditionWidth,
-): Promise<Blob | null> {
+  preferOriginal: boolean,
+): Promise<Blob | null | "cached-original"> {
   const requesterSessionKey = source
-    ? resolveManagedOutgoingMediaSessionKey(source)
+    ? resolveManagedMediaReaderSessionKey(source, opts)
     : opts?.sessionKey;
   const artifactDownload =
     requesterSessionKey && artifactId && opts?.resolveArtifactDownload
@@ -223,6 +202,13 @@ async function fetchManagedImageBlob(
   }
   if (artifactDownload?.blob) {
     return artifactDownload.blob.type.startsWith("image/") ? artifactDownload.blob : null;
+  }
+  if (
+    preferOriginal &&
+    artifactDownload?.url &&
+    readCachedManagedImageUrl(source, opts, artifactId, "full")
+  ) {
+    return "cached-original";
   }
   const imageSource = artifactDownload?.url ?? source;
   if (!imageSource || (!source && !imageSource.startsWith("data:image/"))) {

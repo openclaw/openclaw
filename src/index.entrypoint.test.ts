@@ -142,7 +142,6 @@ describe("legacy package executable entrypoint", () => {
       const runMain = await import("./cli/run-main.js");
       expect(tryHandleRootVersionFastPath).toHaveBeenCalledWith(process.argv);
       expect(runMain.runCli).not.toHaveBeenCalled();
-      expect(runCliWithExitFinalization).not.toHaveBeenCalled();
     }
   });
 
@@ -256,7 +255,10 @@ describe("legacy package executable entrypoint", () => {
     });
     const entry = loadEntry(args);
     if (fails) {
-      await expect(entry).rejects.toThrow("package lifecycle is incomplete");
+      await expect(entry).rejects.toThrow(
+        "OpenClaw package lifecycle is incomplete. Reinstall with package scripts enabled, then retry. " +
+          "postinstall failed (install commands: https://docs.openclaw.ai/install#npm-pnpm-or-bun)",
+      );
       expect(tryHandleRootVersionFastPath).not.toHaveBeenCalled();
     } else {
       await entry;

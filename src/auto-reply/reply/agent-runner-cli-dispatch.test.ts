@@ -1,10 +1,9 @@
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { withTestAdmittedRunContext } from "../../agents/admitted-run-context.test-support.js";
 import { clearCliSessionInStore } from "../../agents/cli-session-store.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import {
@@ -13,6 +12,7 @@ import {
   onAgentEvent,
   resetAgentEventsForTest,
 } from "../../infra/agent-events.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import {
   createCliToolSummaryTracker,
   keepCliSessionBindingOnlyWhenReused,
@@ -56,7 +56,7 @@ type ReasoningProgressPayload = Parameters<
 const cliDispatchState = vi.hoisted(() => ({
   runCliAgentMock: vi.fn(),
 }));
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useSessionStoreTempDirs(afterEach, "cli-session-cleanup-");
 
 vi.mock("../../agents/cli-runner.js", () => ({
   runCliAgent: (...args: unknown[]) => cliDispatchState.runCliAgentMock(...args),
@@ -81,27 +81,122 @@ afterEach(() => {
 });
 
 describe("runCliAgentWithLifecycle", () => {
+  it.each(["activated", "cancelled", "refused", "progress off"] as const)(
+    "bridges a CLI slot wait without starting the conversation early (%s)",
+    async (outcome) => {
+      const runId = "cli-slot-wait";
+      const started = vi.fn();
+      const recorded = vi.fn();
+      const launchedAt = Date.now() + 3_000;
+      const onItemEvent = vi.fn<NonNullable<ProductionLifecycleParams["onItemEvent"]>>();
+      const refusal = new Error("host limit");
+      cliDispatchState.runCliAgentMock.mockImplementationOnce(
+        async ({ onExecutionPhase }: ProductionLifecycleParams["runParams"]) => {
+          emitAgentEvent({
+            runId,
+            stream: "run_status",
+            data: { phase: "waiting_for_model", reason: "slot" },
+          });
+          expect(started).not.toHaveBeenCalled();
+          if (outcome === "refused") {
+            throw refusal;
+          }
+          if (outcome === "cancelled") {
+            return { payloads: [], meta: { aborted: true, durationMs: 1 } };
+          }
+          emitAgentEvent({ runId, stream: "run_status", data: { phase: "starting_model" } });
+          expect(started).not.toHaveBeenCalled();
+          using _ = vi.spyOn(Date, "now").mockReturnValue(launchedAt);
+          onExecutionPhase?.({ phase: "process_spawned" });
+          expect(started).toHaveBeenCalledOnce();
+          return { payloads: [], meta: { durationMs: 1 } };
+        },
+      );
+      const pending = runCliAgentWithLifecycle({
+        runId,
+        onAgentRunStart: started,
+        onExecutionTime: recorded,
+        onItemEvent: outcome === "progress off" ? undefined : onItemEvent,
+        runParams: createRunParams(runId, {
+          provider:
+            outcome === "cancelled" || outcome === "progress off" ? "fixture-sdk" : "claude-cli",
+        }),
+      });
+      if (outcome === "refused") {
+        await expect(pending).rejects.toBe(refusal);
+      } else {
+        await pending;
+      }
+      expect(started).toHaveBeenCalledTimes(
+        outcome === "activated" || outcome === "progress off" ? 1 : 0,
+      );
+      if (outcome === "activated" || outcome === "progress off") {
+        expect(recorded).toHaveBeenCalledExactlyOnceWith(launchedAt);
+      } else {
+        expect(recorded).not.toHaveBeenCalled();
+      }
+      const item = { itemId: "model-wait", kind: "model-wait", suppressDurableProgress: true };
+      expect(onItemEvent.mock.calls.map(([event]) => event)).toEqual(
+        outcome === "progress off"
+          ? []
+          : [
+              {
+                ...item,
+                phase: "update",
+                progressText: "Message queued. It will send automatically when a slot opens.",
+              },
+              { ...item, phase: "end" },
+            ],
+      );
+    },
+  );
+
+  it.each([false, true])(
+    "publishes one CLI start before a model failure (spawn observed: %s)",
+    async (spawned) => {
+      const runId = "cli-started-failure";
+      const started = vi.fn();
+      const launched = vi.fn();
+      const failure = new Error("model failed after submission");
+      cliDispatchState.runCliAgentMock.mockImplementationOnce(
+        async ({ onExecutionPhase }: ProductionLifecycleParams["runParams"]) => {
+          if (spawned) {
+            onExecutionPhase?.({ phase: "process_spawned" });
+          }
+          onExecutionPhase?.({ phase: "model_call_started" });
+          throw failure;
+        },
+      );
+      await expect(
+        runCliAgentWithLifecycle({
+          runId,
+          onAgentRunStart: started,
+          onCliLaunch: launched,
+          runParams: createRunParams(runId),
+        }),
+      ).rejects.toBe(failure);
+      expect(started).toHaveBeenCalledOnce();
+      expect(launched).toHaveBeenCalledOnce();
+    },
+  );
+
   it("settles workspace attribution before launching a CLI backend", async () => {
-    const entered = createDeferred();
-    const baseline = createDeferred();
+    const enteredGate = createEnteredGate();
     cliDispatchState.runCliAgentMock.mockResolvedValueOnce({ payloads: [], meta: {} });
     const pending = runCliAgentWithLifecycle({
       runId: "cli-attribution",
       runParams: createRunParams("cli-attribution", {
-        awaitSessionDiffBaseline: async () => {
-          entered.resolve();
-          await baseline.promise;
-        },
+        awaitSessionDiffBaseline: enteredGate.wait,
       }),
     });
     try {
-      await awaitGateBeforeSettlement(entered.promise, pending, "CLI launched before attribution");
+      await enteredGate.waitForEntry(pending, "CLI launched before attribution");
       expect(cliDispatchState.runCliAgentMock).not.toHaveBeenCalled();
-      baseline.resolve();
+      enteredGate.release();
       await pending;
       expect(cliDispatchState.runCliAgentMock).toHaveBeenCalledOnce();
     } finally {
-      baseline.resolve();
+      enteredGate.release();
     }
   });
 
@@ -405,7 +500,7 @@ describe("clearCliSessionInStore", () => {
         claudeCliSessionId: "stale-session",
       };
       const storedEntry = structuredClone(activeEntry);
-      const storePath = path.join(tempDirs.make("cli-session-cleanup-"), "sessions.json");
+      const storePath = path.join(tempDirs.make(), "sessions.json");
       await replaceSessionEntry({ storePath, sessionKey: "main" }, structuredClone(activeEntry));
 
       let open = true;
@@ -508,9 +603,7 @@ describe("createCliToolSummaryTracker", () => {
     expect(commandBearing).toBe(true);
     expect(deliver).toHaveBeenCalledTimes(1);
     const payload = deliver.mock.calls[0]?.[0] as { text: string; isError?: boolean };
-    expect(payload.text).toBe(name === "server.exec" ? "Server.exec" : "Exec");
-    expect(payload.text).not.toContain("date -u");
-    expect(payload.text).not.toContain("Wed Jun 10 2026");
+    expect(payload.text).toBe("Exec");
     expect(payload.isError).toBeUndefined();
   });
 
@@ -579,7 +672,7 @@ describe("createCliToolSummaryTracker", () => {
       });
 
       expect(deliver).toHaveBeenCalledWith({
-        text: fullOutput ? "Progress Card\n```txt\nwrite failed\n```" : "Progress Card",
+        text: "Progress Card\n```txt\nwrite failed\n```",
         isError: true,
       });
     },

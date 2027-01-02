@@ -2,7 +2,9 @@ import { z } from "zod";
 import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 import { isValidNonNegativeByteSizeString } from "./byte-size.js";
 import {
+  ActivityRecapTimeoutSecondsSchema,
   AgentModelMapSchema,
+  AgentModelProfileSchema,
   AgentModelPolicySchema,
   WorkspaceFileModeSchema,
 } from "./zod-schema.agent-entry-base.js";
@@ -45,8 +47,10 @@ const AgentOwnerTargetSchema = z
 export const AgentDefaultsBaseSchema = z.strictObject({
   params: z.record(z.string(), z.unknown()).optional(),
   model: AgentModelSchema.optional(),
+  modelProfile: AgentModelProfileSchema.optional(),
   modelSelectionScope: z.enum(["session", "agent", "global"]).optional(),
   utilityModel: AgentModelSchema.optional(),
+  activityRecapTimeoutSeconds: ActivityRecapTimeoutSecondsSchema.optional(),
   decisionModel: DecisionModelSchema.optional(),
   imageModel: AgentToolModelSchema.optional(),
   mediaModels: z
@@ -81,6 +85,7 @@ export const AgentDefaultsBaseSchema = z.strictObject({
     .strictObject({
       decisionAssistance: z.boolean().optional(),
       usageRankedToolIndex: z.boolean().optional(),
+      skillWorkshopDecay: z.boolean().optional(),
       localModelLean: z.boolean().optional(),
     })
     .optional(),
@@ -110,6 +115,7 @@ export const AgentDefaultsBaseSchema = z.strictObject({
           deny: z.array(z.string()).optional(),
         })
         .optional(),
+      anthropicToolClearing: z.boolean().optional(),
       hardClear: z
         .strictObject({
           enabled: z.boolean().optional(),
@@ -119,6 +125,12 @@ export const AgentDefaultsBaseSchema = z.strictObject({
     })
     .optional(),
   promptCacheKeepWarm: z.boolean().optional(),
+  contextHandoff: z
+    .strictObject({
+      maxBytes: NonNegativeByteSizeSchema.optional(),
+      windowShare: z.number().gt(0).lte(1).optional(),
+    })
+    .optional(),
   compaction: z
     .strictObject({
       enabled: z.boolean().optional(),
@@ -156,7 +168,9 @@ export const AgentDefaultsBaseSchema = z.strictObject({
   systemAgent: AgentOwnerTargetSchema,
   authInheritance: AgentOwnerTargetSchema,
   sessionStore: AgentOwnerTargetSchema,
+  cliLiveSessionMax: z.number().int().positive().optional(),
   cliLiveSessionMinFreeMiB: z.number().int().nonnegative().optional(),
+  cliLiveSessionSwapWeight: z.number().min(0).max(1).optional(),
   maxConcurrent: z.number().int().positive().optional(),
   subagents: z
     .strictObject({

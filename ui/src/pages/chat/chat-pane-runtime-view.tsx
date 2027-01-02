@@ -31,6 +31,7 @@ import { projectOwner, projectSource } from "../../lib/reactive/projection.ts";
 import { projectTheme } from "../../lib/reactive/theme.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
+import { readFailedReply } from "./chat-failed-reply-loader.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import { chatGoalOperations } from "./chat-goals.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
@@ -43,15 +44,13 @@ import { chatPanePropertyKeys } from "./chat-pane-inputs.ts";
 import { PaneLayout } from "./chat-pane-layout-view.tsx";
 import type { ChatPaneRuntime } from "./chat-pane-render.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
-import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
+import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { createComposerQuestions } from "./components/chat-composer-questions.ts";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
-import { createChatRetryTimer } from "./components/chat-scheduled-retry.tsx";
 import { sessionWorkspaceForHost } from "./components/chat-session-workspace-state.ts";
 import { activeQueuedMessageEdit, subscribeQueuedMessageEdit } from "./queued-message-edit.ts";
 import { notifyRenderLifecycleForTest } from "./render-lifecycle.ts";
-import { hasDirectSessionRun } from "./run-lifecycle.ts";
 import { readChatSessionSnapshot } from "./session-message-cache.ts";
 import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
 import { waitForPrewarmedChatSnapshot } from "./session-snapshot-store.ts";
@@ -90,7 +89,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     "composerCapabilities",
     "paneWidth",
     "desktopFocus",
-    "deferredSessionHydration",
+    "sessionHydration",
     "dashboardControls",
     "replyNavigationSessionKey",
     "replyNavigationId",
@@ -136,6 +135,11 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
 
   onSettled(() => {
     const gateway = runtime.context.gateway;
+    const root = document.documentElement;
+    const joinDetails =
+      runtime.routeFace === "dashboard" ||
+      !root.hasAttribute("data-openclaw-boot-chat") ||
+      root.hasAttribute("data-openclaw-boot-reload");
     const pendingSnapshot = waitForPrewarmedChatSnapshot(
       resolveChatSnapshotKey(
         {
@@ -146,6 +150,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         },
         { sessionKey: runtime.sessionKey },
       ),
+      joinDetails,
     );
     if (!pendingSnapshot && !runtime.context.theme.settings.chatInlineCommands) {
       setReady(true);
@@ -210,20 +215,26 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         sessionKey: initialState.sessionKey,
       }),
     );
+    const bootComposer = bootComposerElement();
     const splitColdBoot =
       !initialCachedSession &&
       !document.documentElement.hasAttribute("data-openclaw-warm-frame") &&
-      bootComposerElement() &&
+      bootComposer &&
       splitChatConstruction;
     if (runtime.ownsRouteComposer && !initialCachedSession) {
       finishBootFrame();
     }
-    if (
-      !splitColdBoot &&
-      (!initialCachedSession || i18n.getLocale() !== "en") &&
-      bootComposerElement()
-    ) {
+    if (!splitColdBoot && (!initialCachedSession || i18n.getLocale() !== "en") && bootComposer) {
       pendingLayout = yieldAfterLayout(runtime);
+    }
+    const draft = runtime.chatState.composerPersistence.initialRead;
+    if (
+      draft &&
+      runtime.ownsRouteComposer &&
+      bootComposer?.value === "" &&
+      !initialState?.chatMessage
+    ) {
+      pendingLayout = pendingLayout ? Promise.all([pendingLayout, draft]).then(() => {}) : draft;
     }
     if (!pendingLayout) {
       return <PreparedFrame />;
@@ -317,6 +328,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         },
         {
           equals: (a, b) =>
+            a.deferred === b.deferred &&
             a.store === b.store &&
             a.client === b.client &&
             a.hello === b.hello &&
@@ -355,45 +367,24 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         runtime.questionPromptState,
         state && chatGoalOperations(state),
         runtime.activeSessionResources,
-        runtime.sessionCompanionThreads,
         nativeGatewaysCapability(),
       ].map((source) => source && projectOwner(source, (capability) => capability));
-      const retry = createChatRetryTimer(
-        () => {
-          const draft = composerDraft.read();
-          const current = runtime.state;
-          if (!current) {
-            return undefined;
-          }
-          return {
-            connected: current.connected,
-            sessionKey: current.sessionKey,
-            currentSessionId: current.currentSessionId,
-            currentAgentId: resolveChatAgentId(current),
-            draft: draft.draft,
+      const retry = createMemo(() =>
+        readFailedReply()?.createChatPaneRetryTimer(
+          state,
+          () => runtime.state,
+          () => ({
+            draft: composerDraft.read().draft,
             draftRevision: runtime.chatState.composerPersistence.draftRevision,
             ownsComposer: runtime.active && runtime.presented,
-            modelSwitching: Boolean(current.chatModelSwitchPromises[current.sessionKey]),
-            selectedSession: selectedChatSessionRow(current),
-            runActive: hasDirectSessionRun(current),
-            sending: current.chatSending || runtime.collaboration.addOperation !== undefined,
-            runError: current.chatRunError,
-          };
-        },
-        () => {
-          const current = gateway.read();
-          return `${current.connectionRevision}:${current.snapshot.phase}:${current.snapshot.client?.connectionGeneration}`;
-        },
+            addingCollaborator: runtime.collaboration.addOperation !== undefined,
+          }),
+          () => {
+            const current = gateway.read();
+            return `${current.connectionRevision}:${current.snapshot.phase}:${current.snapshot.client?.connectionGeneration}`;
+          },
+        ),
       );
-      onSettled(() => {
-        if (!state) {
-          return undefined;
-        }
-        state.cancelScheduledRetry = retry.cancel;
-        return () => {
-          state.cancelScheduledRetry = undefined;
-        };
-      });
       onSettled(() => installChatComposerPickerDismissal(runtime.element.ownerDocument));
       const [relativeTime, setRelativeTime] = createSignal(Date.now());
       const minutePoll = useVisiblePoll(60_000, () => setRelativeTime(Date.now()));
@@ -422,7 +413,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
           sources.forEach((source) => source?.read());
           composerCapabilities()?.read();
           prepareRender();
-          return runtime.render(providerReview, readRealtimeTalkConversation, retry.retryTimer);
+          return runtime.render(providerReview, readRealtimeTalkConversation, retry()?.retryTimer);
         },
         () => runtime.presented && runtime.presentation.documentVisible,
       );
@@ -461,27 +452,88 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         </Show>
       );
       function MountedPane() {
+        const messageRoute = createMemo(() =>
+          runtime.routeMessageId
+            ? projectOwner(
+                context.router,
+                (router) => router.getState().matches[0]?.location,
+                Object.is,
+              )
+            : undefined,
+        );
+        const selection = createMemo(() => {
+          const location = messageRoute()?.read();
+          if (!location) {
+            return undefined;
+          }
+          const search = new URLSearchParams(location.search);
+          const id = search.get("message");
+          if (!id || id !== runtime.routeMessageId) {
+            return undefined;
+          }
+          const fragment = new URLSearchParams(location.hash.slice(1));
+          return {
+            id,
+            location,
+            transcript: search.get("transcript"),
+            passage: fragment.has("hit") ? fragment.getAll("line").join(",") : undefined,
+          };
+        });
+        let opened: ReturnType<typeof selection>;
+        let revealedRetry: typeof runtime.history.olderError;
         createEffect(
-          () => ({
-            frame: frame(),
-            presented: runtime.presented,
-            messageId:
+          () => {
+            const layout = frame();
+            const presented = runtime.presented;
+            const selected =
               runtime.routeMessageId &&
-              runtime.presented &&
-              (transcriptPosition.read() ||
-                !state?.chatMessages.length ||
-                runtime.replyNavigationId === runtime.routeMessageId) &&
+              presented &&
               state &&
               getChatHistoryLoadState(state).phase === "committed"
-                ? runtime.routeMessageId
-                : undefined,
-          }),
+                ? selection()
+                : undefined;
+            const followingPassage = selected && runtime.replyNavigationId === selected.id;
+            return {
+              frame: layout,
+              presented,
+              selected,
+              followingPassage,
+              ready:
+                selected &&
+                (transcriptPosition.read() || !state?.chatMessages.length || followingPassage),
+            };
+          },
           (next, previous) => {
             if (next.frame !== previous?.frame) {
               commitRender();
             }
-            if (next.messageId && next.messageId !== previous?.messageId) {
-              void runtime.openReplyMessage(next.messageId, new URL(window.location.href));
+            const target = next.selected;
+            if (!target) {
+              opened = undefined;
+            } else if (
+              next.ready &&
+              target.location.pathname === window.location.pathname &&
+              target.location.search === window.location.search
+            ) {
+              const previousTarget = opened;
+              const sameMessage =
+                target.id === previousTarget?.id && target.transcript === previousTarget.transcript;
+              const failure =
+                target.transcript === state?.currentSessionId ? runtime.history.olderError : null;
+              if (sameMessage && failure?.retryMessage) {
+                if (!next.followingPassage && revealedRetry !== failure) {
+                  revealedRetry = failure;
+                  runtime.revealHistoryRetry();
+                }
+              } else if (
+                !sameMessage ||
+                (!next.followingPassage &&
+                  (target.location.pathname !== previousTarget.location.pathname ||
+                    target.passage !== previousTarget.passage))
+              ) {
+                void runtime.openReplyMessage(target.id, new URL(window.location.href));
+              }
+              opened = target;
             }
             if (next.presented) {
               minutePoll.start();

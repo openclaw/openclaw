@@ -40,7 +40,9 @@ type ExperienceReviewSource = {
 };
 
 type ExperienceReviewAgentContext = {
+  readOnly?: boolean;
   runId?: string;
+  jobId?: string;
   sessionKey?: string;
   workspaceDir?: string;
   modelProviderId?: string;
@@ -59,6 +61,7 @@ export type SkillExperienceReviewParams = {
 };
 
 export type ExperienceReviewCandidate = {
+  readOnly?: boolean;
   ctx: Pick<ExperienceReviewAgentContext, "runId">;
   config: OpenClawConfig;
   source: ExperienceReviewSource;
@@ -91,6 +94,9 @@ function isEligibleContext(ctx: ExperienceReviewAgentContext): boolean {
     !ctx.modelProviderId?.trim() ||
     !ctx.modelId?.trim()
   ) {
+    return false;
+  }
+  if (ctx.jobId?.trim()) {
     return false;
   }
   const trigger = ctx.trigger?.trim().toLowerCase();
@@ -311,6 +317,7 @@ export function createSkillExperienceReviewScheduler(deps: ExperienceReviewSched
         }
       }
       const candidate: ExperienceReviewCandidate = {
+        readOnly: params.ctx.readOnly !== false,
         ctx: { runId: params.ctx.runId },
         config: params.config,
         source: { ...source },

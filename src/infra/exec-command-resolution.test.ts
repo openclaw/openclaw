@@ -57,7 +57,7 @@ async function analyzeEnvWrapperAllowlist(params: {
   return { analysis, allowlistEval };
 }
 
-function createPathExecutableFixture(params?: { executable?: string }): {
+function createPathExecutableFixture(): {
   exeName: string;
   exePath: string;
   binDir: string;
@@ -65,7 +65,7 @@ function createPathExecutableFixture(params?: { executable?: string }): {
   const dir = makeExecApprovalsTempDir();
   const binDir = path.join(dir, "bin");
   fs.mkdirSync(binDir, { recursive: true });
-  const baseName = params?.executable ?? "rg";
+  const baseName = "rg";
   const exeName = process.platform === "win32" ? `${baseName}.exe` : baseName;
   const exePath = path.join(binDir, exeName);
   fs.writeFileSync(exePath, "");
@@ -517,18 +517,19 @@ describe("exec-command-resolution", () => {
 
   it.runIf(process.platform !== "win32").each([
     {
-      name: "transparent env wrapper",
+      name: "private env wrapper",
       argvFactory: ({ envPath }: { envPath: string }) => [envPath, "rg", "-n", "needle"],
       envFactory: ({ binDir }: { binDir: string }) => makePathEnv(binDir),
       expectedExecutionPathFactory: ({ rgPath }: { rgPath: string }) => rgPath,
       expectedPolicyPathFactory: ({ rgPath }: { rgPath: string }) => rgPath,
-      expectedPlannedArgvFactory: ({ rgPath }: { rgPath: string }) => [
+      expectedPlannedArgvFactory: ({ envPath, rgPath }: { envPath: string; rgPath: string }) => [
+        fs.realpathSync(envPath),
         fs.realpathSync(rgPath),
         "-n",
         "needle",
       ],
       allowlistPatternFactory: ({ rgPath }: { rgPath: string }) => rgPath,
-      allowlistSatisfied: true,
+      allowlistSatisfied: false,
     },
     {
       name: "busybox shell multiplexer",

@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import type { WebPushAgentSelection } from "../../app/web-push.runtime.ts";
 import { ModalDialog } from "../../components/modal-dialog.tsx";
 import { Checkbox } from "../../components/solid/checkbox.tsx";
@@ -119,6 +120,10 @@ export function NotificationAgentsRow(props: AgentRowProps) {
   );
 }
 
+function normalizeAgentSearchText(value: string): string {
+  return foldSearchCase(value.normalize("NFC").toLocaleLowerCase());
+}
+
 function AgentSelectionDialog(
   props: AgentRowProps & {
     selection: Selection;
@@ -128,6 +133,7 @@ function AgentSelectionDialog(
   },
 ) {
   const [query, setQuery] = createSignal("");
+  const selectedIds = createMemo(() => new Set(props.selection.ids));
   const roster = createMemo(() => {
     const rows = (props.agentCatalog?.agentsList?.agents ?? []).map((agent) => ({
       id: agent.id,
@@ -144,12 +150,19 @@ function AgentSelectionDialog(
     return missing.length ? rows.concat(missing) : rows;
   });
   const rows = createMemo(() => {
-    const search = query().trim().toLocaleLowerCase();
-    return search
-      ? options().filter((agent) =>
-          [agent.name, agent.id].some((value) => value.toLocaleLowerCase().includes(search)),
-        )
-      : options();
+    const trimmed = query().trim();
+    if (!trimmed) {
+      return options();
+    }
+    const rawSearch = trimmed.toLocaleLowerCase();
+    const search = normalizeAgentSearchText(trimmed);
+    return options().filter((agent) =>
+      [agent.name, agent.id].some(
+        (value) =>
+          value.toLocaleLowerCase().includes(rawSearch) ||
+          normalizeAgentSearchText(value).includes(search),
+      ),
+    );
   });
   const blocked = () =>
     props.disabled ||
@@ -222,11 +235,10 @@ function AgentSelectionDialog(
                 {(row) => (
                   <label class="settings-row notification-agents__option" data-settings-info>
                     <Checkbox
-                      checked={props.selection.ids.includes(row().id)}
+                      checked={selectedIds().has(row().id)}
                       disabled={
                         props.disabled ||
-                        (!props.selection.ids.includes(row().id) &&
-                          props.selection.ids.length >= 128)
+                        (props.selection.ids.length >= 128 && !selectedIds().has(row().id))
                       }
                       onChange={(event) =>
                         props.onDraft({

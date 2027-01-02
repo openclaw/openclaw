@@ -197,6 +197,7 @@ async function routeReplyOperation(
   }).responsePrefix;
   const transformReplyPayload = createChannelReplyTransform({ messaging, cfg, accountId });
   const normalization = normalizeReplyPayloadOutcome(payload, {
+    providerNotice: { cfg, channel: normalizedChannel },
     preserveLeadingSourceBoundary:
       params.replyKind === "block" &&
       getReplyPayloadMetadata(payload)?.streamedSourceBoundary === true,

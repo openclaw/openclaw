@@ -4,6 +4,11 @@ import OpenClawKit
 import OpenClawProtocol
 
 extension IOSGatewayChatTransport: OpenClawChatImageTransport {
+    @MainActor
+    func imageScope(sessionKey: String) -> OpenClawChatImageScope? {
+        self.imageScopeProvider?(self.sessionTarget(for: sessionKey))
+    }
+
     func displayImage(
         sessionKey: String,
         artifactID: String,
@@ -107,7 +112,7 @@ extension IOSGatewayChatTransport: OpenClawChatImageTransport {
         gatewayID: String) async throws -> (OpenClawChatMediaData, OpenClawChatImageVariant)
     {
         if let source = OpenClawChatInboundMedia.canonicalSource(artifactID) {
-            guard let media = try await self.sourceResourceLoader?.inboundImage(
+            guard let media = try await self.sourceResourceLoader?.inboundMedia(
                 source,
                 original: variant == .original,
                 compactThumbnail: variant == .thumbnail,

@@ -120,6 +120,7 @@ export async function runTtsConvert(params: {
       outputIndex: 0,
       outputCount: 1,
       subdir: "tts",
+      noClobberDerived: true,
     });
   }
   return {
@@ -246,9 +247,14 @@ export async function runTtsProviders(transport: CapabilityTransport, rawAgentId
       timeoutMs: 30_000,
       signal: getAsyncWorkSignal(),
     });
+    if (!Array.isArray(payload?.providers)) {
+      throwExpectedCliError(
+        "Gateway tts.providers reply did not include a providers array. Try again, or contact the Gateway administrator if the problem persists.",
+      );
+    }
     return {
       ...payload,
-      providers: (payload.providers ?? []).map((provider) => {
+      providers: payload.providers.map((provider) => {
         const id = typeof provider.id === "string" ? provider.id : "";
         return Object.assign(
           {
@@ -286,11 +292,20 @@ export async function runTtsProviders(transport: CapabilityTransport, rawAgentId
 
 export async function runTtsPersonas(transport: CapabilityTransport) {
   if (transport === "gateway") {
-    return await callGateway({
+    const payload: {
+      active?: string | null;
+      personas?: Array<Record<string, unknown>>;
+    } = await callGateway({
       method: "tts.personas",
       timeoutMs: 30_000,
       signal: getAsyncWorkSignal(),
     });
+    if (!Array.isArray(payload?.personas)) {
+      throwExpectedCliError(
+        "Gateway tts.personas reply did not include a personas array. Try again, or contact the Gateway administrator if the problem persists.",
+      );
+    }
+    return payload;
   }
   const cfg = await captureRuntimeConfigAsyncReader()();
   return resolveTtsPersonaList(cfg);

@@ -126,7 +126,7 @@ export function createNativeConversationBridge(
     );
   };
   let disposed = false;
-  let presentation = { visible: true, active: true };
+  let presentation = { visible: false, active: false };
   let conversation: Conversation | undefined;
   let reportedRoute: Conversation["context"] | undefined;
   let lastState = "";

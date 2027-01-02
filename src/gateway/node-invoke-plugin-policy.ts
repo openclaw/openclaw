@@ -24,6 +24,7 @@ import {
 } from "./node-invoke-placement-grant.js";
 import { createPluginNodeInvokeApprovalRuntime } from "./node-invoke-plugin-approval.js";
 import { invokeNodeWithReadinessRetry } from "./node-invoke-readiness.js";
+import type { OnDispatchContention } from "./node-invoke.types.js";
 import type { NodeInvokeResult, NodeSession } from "./node-registry.js";
 import type { GatewayNodeInvokeStream } from "./server-methods/shared-types.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
@@ -369,7 +370,7 @@ export async function applyPluginNodeInvokePolicy(params: {
               }),
           }
         : {}),
-      isDispatchAuthorized: () => {
+      isDispatchAuthorized: (onContention?: OnDispatchContention) => {
         try {
           sessionAuthority?.assertCurrent();
         } catch {
@@ -385,6 +386,7 @@ export async function applyPluginNodeInvokePolicy(params: {
           return false;
         }
         const grantOutcome = consumeNodeInvokePlacementGrant({
+          onContention,
           runtime: params.context.placementStandingGrants,
           authorization: standingGrantAuthorization,
         });
@@ -559,6 +561,8 @@ export async function applyPluginNodeInvokePolicy(params: {
     }
     throw error;
   }
+  const policyDenied =
+    !result.ok && !result.unavailable && !nodeCommandDispatched && !nodeGateDecisionRecorded;
   if (!nodeCommandDispatched && !nodeGateDecisionRecorded) {
     recordNodeDecision({
       pluginId: entry.pluginId,
@@ -583,6 +587,6 @@ export async function applyPluginNodeInvokePolicy(params: {
     ? result
     : {
         ...result,
-        details: { ...result.details, nodeCommandDispatched },
+        details: { ...result.details, nodeCommandDispatched, policyDenied },
       };
 }

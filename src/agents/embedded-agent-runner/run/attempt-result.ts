@@ -6,6 +6,7 @@ import {
   extractAssistantTextForPhase,
   extractAssistantTranscriptSourceText,
 } from "../../../shared/chat-message-content.js";
+import type { UltrafastFallback } from "../../../shared/fast-mode.js";
 import { findCodeRegions, isInsideCode } from "../../../shared/text/code-regions.js";
 import { readAccessProgramFallback } from "../../access-program-fallback.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
@@ -40,7 +41,7 @@ import { hasComposedVisibleAnswerAfterSettledTools } from "./incomplete-turn-cla
 import { shouldTreatEmptyAssistantReplyAsSilent } from "./incomplete-turn-recovery.js";
 import { readSubscriptionCompletionEvidence } from "./subscription-completion-evidence.js";
 import { shouldDeferHooksForSupersededPreparedRuntime } from "./superseded-runtime-recovery.js";
-import type { EmbeddedRunAttemptResult } from "./types.js";
+import type { EmbeddedRunAttemptInternalResult, EmbeddedRunAttemptResult } from "./types.js";
 
 type EmbeddedAttemptSubscription = ReturnType<typeof subscribeEmbeddedAgentSession>;
 
@@ -67,10 +68,14 @@ export function createAttemptCarryover() {
   };
 }
 
-export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptResult & {
+export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptInternalResult & {
+  toolVoiceMediaUrls?: readonly string[];
+  toolCreatedMediaUrls?: readonly string[];
   answerSegments?: EmbeddedAttemptSubscription["answerSegments"];
+  lastAssistantMessageStartIndex?: number;
   keptAnswer?: CompletedAssistantAnswer;
   successfulNestedToolNames?: string[];
+  ultrafastFallback?: UltrafastFallback;
 };
 
 function resolveSettledTurnFinalizationContext(params: {
@@ -152,6 +157,7 @@ export function completeEmbeddedAttemptResult(
     terminal: input.state.terminal,
     requestBoundaryCompacted: prompt.requestBoundaryCompacted,
     engineCompactionRequested: prompt.engineCompactionRequested,
+    boundarySummaryFailure: prompt.boundarySummaryFailure,
     sessionIdUsed: prompt.sessionIdUsed,
     sessionFileUsed: prompt.sessionFileUsed,
     diagnosticTrace: input.diagnostics.diagnosticTrace,
@@ -177,6 +183,7 @@ export function completeEmbeddedAttemptResult(
   };
   const terminal = projectAgentRunAttemptTerminal(state.terminal);
   const { assistantTexts, setTerminalLifecycleMeta } = subscription;
+  const assistant = resolveCurrentAttemptAssistant(state);
   const evidence = readSubscriptionCompletionEvidence(subscription);
 
   const deferCompletionHooksForSupersededRuntime = shouldDeferHooksForSupersededPreparedRuntime({
@@ -224,7 +231,7 @@ export function completeEmbeddedAttemptResult(
             ? { harnessId: attempt.runtimePlan.observability.harnessId }
             : {}),
           assistantTexts,
-          lastAssistant: state.lastAssistant,
+          lastAssistant: assistant,
           usage: state.attemptUsage,
         },
         {
@@ -270,7 +277,6 @@ export function completeEmbeddedAttemptResult(
   const finalPresentation = input.preparedStreamRuntime.stream.getFinalPresentation(
     keptAnswer?.assistant ?? terminalAssistant,
   );
-  const assistant = resolveCurrentAttemptAssistant(state);
   let textToolCall: ReturnType<typeof classifyPlainTextToolCall>;
   if (
     state.terminal.kind === "ok" &&
@@ -314,12 +320,14 @@ export function completeEmbeddedAttemptResult(
         (tagged.endsWith("</tool_call>") ||
           !tagged.slice(tagged.lastIndexOf("<tool_call>")).includes("</tool_call>")) &&
         /^<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:/.exec(tagged);
-      const allowed = resolveToolCallName(
-        name ?? (taggedCall ? taggedCall[1]! : ""),
-        allowedToolNames,
-        undefined,
-        true,
+      const resolveAllowed = (candidate = "") =>
+        resolveToolCallName(candidate, allowedToolNames, undefined, true);
+      const openTools = new Set(
+        input.preparedStreamRuntime.lastReplyOpenToolNames?.().map(resolveAllowed),
       );
+      const allowed =
+        resolveAllowed(name ?? (taggedCall ? taggedCall[1] : undefined)) ??
+        (openTools.size === 1 ? [...openTools][0] : undefined);
       if (allowed) {
         textToolCall = { name: allowed };
       }
@@ -337,6 +345,9 @@ export function completeEmbeddedAttemptResult(
     accessProgram === "daybreak_red"
       ? { cyberAccessProgram: accessProgram }
       : {}),
+    ...(sessionRuntime.transport.ultrafastFallback
+      ? { ultrafastFallback: sessionRuntime.transport.ultrafastFallback }
+      : {}),
     ...(textToolCall ? { textToolCallAttempt: true, textToolCallName: textToolCall.name } : {}),
     ...state,
     ...evidence,
@@ -353,6 +364,7 @@ export function completeEmbeddedAttemptResult(
     bootstrapPromptWarningSignaturesSeen: bootstrapPromptWarning.warningSignaturesSeen,
     bootstrapPromptWarningSignature: bootstrapPromptWarning.signature,
     answerSegments: subscription.answerSegments,
+    lastAssistantMessageStartIndex: subscription.getLastAssistantMessageStartIndex(),
     latestMcpAppChannelView: subscription.getLatestMcpAppChannelView(),
     latestMcpConnectAction: subscription.getLatestMcpConnectAction(),
     lastAssistantTextMessageIndex: subscription.getLastAssistantTextMessageIndex(),

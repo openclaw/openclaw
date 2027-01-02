@@ -15,6 +15,7 @@ export function createConfigPatchCoordinator(options: {
   dispatch: (task: (onSubmitted: ConfigSubmissionObserver) => Promise<boolean>) => Promise<boolean>;
   appliedRefresh: AppliedConfigRefresh;
   reconcileDraft: () => void;
+  confirmLost: (client: RuntimeConfigState["client"], patch: unknown) => Promise<boolean>;
   scheduleAutoSave: () => void;
 }) {
   const { state } = options;
@@ -24,6 +25,7 @@ export function createConfigPatchCoordinator(options: {
     onFailureReported?: () => void,
   ): Promise<boolean> => {
     options.appliedRefresh.cancel();
+    let confirmLost: (() => Promise<boolean>) | undefined;
     return options
       .dispatch(async (onSubmitted) => {
         options.appliedRefresh.cancel();
@@ -41,6 +43,9 @@ export function createConfigPatchCoordinator(options: {
             return false;
           }
           const outcome = await patchConfig(state, resolved.options, onSubmitted);
+          if (outcome === "start-refusal-handled") {
+            return false;
+          }
           const patched = outcome === "saved";
           if (isCurrentConfigConnection(state, client, epoch)) {
             failedPatch = patched ? null : resolveOptions;
@@ -49,13 +54,16 @@ export function createConfigPatchCoordinator(options: {
             } else if (outcome === "reported-failure") {
               onFailureReported?.();
             }
+          } else {
+            confirmLost = () => options.confirmLost(client, resolved.options.raw);
           }
           return patched;
         } finally {
           options.appliedRefresh.reconcile();
         }
       })
-      .finally(options.scheduleAutoSave);
+      .finally(options.scheduleAutoSave)
+      .then((patched) => confirmLost?.() ?? patched);
   };
   return {
     queue,

@@ -49,6 +49,7 @@ export function projectPublicConfig(config: OpenClawConfig): Record<string, unkn
         experimental: {
           templates: isTemplatesEnabled(config),
           chatBubbles: config.gateway?.controlUi?.experimental?.chatBubbles,
+          audioRecordings: config.gateway?.controlUi?.experimental?.audioRecordings,
           composerPredictions: {
             enabled: config.gateway?.controlUi?.experimental?.composerPredictions?.enabled,
           },
@@ -91,6 +92,7 @@ export function projectPublicConfig(config: OpenClawConfig): Record<string, unkn
             experimental: {
               decisionAssistance: defaults.experimental?.decisionAssistance,
               usageRankedToolIndex: defaults.experimental?.usageRankedToolIndex,
+              skillWorkshopDecay: defaults.experimental?.skillWorkshopDecay,
             },
             subagents: { model: defaults.subagents?.model },
             systemAgent: { agentId: defaults.systemAgent?.agentId },

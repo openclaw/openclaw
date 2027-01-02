@@ -14,19 +14,25 @@ const MAX_BOOT_EVENTS = 256;
 const MAX_BOOT_BYTES = 2 * 1024 * 1024;
 const MAX_BOOT_WAIT_MS = 10_000;
 const boots = new WeakMap<GatewayBrowserClient, EarlyGateway>();
+type SubscriptionOptions = GatewaySessionMessageSubscriptionOptions;
+type Release = (run: () => Promise<void>) => Promise<void>;
 
 export class EarlyGateway {
   readonly client: GatewayBrowserClient;
   private owner: GatewayBrowserClientOptions | undefined;
+  private earlyCatalog: GatewayBrowserClientOptions["modelCatalog"];
+  catalogStartedAt?: number;
   private closed: Parameters<NonNullable<GatewayBrowserClientOptions["onClose"]>>[0] | undefined;
   private events: GatewayEventFrame[] = [];
   private bytes = 0;
   private active = true;
   private draining = false;
-  private subscription: Promise<GatewaySessionMessageSubscription> | undefined;
+  private paneBound = false;
+  private subscription?: Promise<GatewaySessionMessageSubscription> | null;
   private subscriptionRuntime:
     | typeof import("../lib/sessions/session-message-subscriptions.runtime.ts")
     | undefined;
+  private drop = (run: () => Promise<void>) => run();
   private readonly timeout: ReturnType<typeof setTimeout>;
 
   constructor(
@@ -35,11 +41,28 @@ export class EarlyGateway {
     private history: GatewaySessionMessageSubscriptionOptions["initialHistory"],
     private readonly location: string,
   ) {
+    const readCatalog = () => {
+      if (this.owner) {
+        return this.owner.modelCatalog;
+      }
+      this.catalogStartedAt = performance.now();
+      return (this.earlyCatalog = options.modelCatalog);
+    };
     const currentOptions = () => this.owner ?? options;
     this.client = new GatewayBrowserClient({
       ...options,
+      clientName: options.clientName ?? "openclaw-control-ui",
+      get chatTimeouts() {
+        return currentOptions().chatTimeouts;
+      },
+      get knownModelCatalogRevision() {
+        return currentOptions().knownModelCatalogRevision;
+      },
+      get foregroundReconnect() {
+        return currentOptions().foregroundReconnect;
+      },
       get modelCatalog() {
-        return currentOptions().modelCatalog;
+        return readCatalog();
       },
       get includeSessionMessageBodies() {
         return currentOptions().includeSessionMessageBodies;
@@ -50,38 +73,28 @@ export class EarlyGateway {
           return;
         }
         this.startHistory();
-        if (this.owner) {
-          void this.owner.modelCatalog;
-          this.owner.onHello?.(hello);
-        }
+        this.owner?.onHello?.(hello, this.earlyCatalog);
       },
       onEvent: (event) => {
         if (!this.active) {
           this.owner?.onEvent?.(event);
-          return;
-        }
-        if (this.events.length >= MAX_BOOT_EVENTS) {
+        } else if (this.events.length >= MAX_BOOT_EVENTS) {
           this.fallback();
-          return;
+        } else if (this.retain(event)) {
+          this.events.push(event);
         }
-        if (!this.retain(event)) {
-          return;
-        }
-        this.events.push(event);
       },
       onClose: (info) => {
+        this.earlyCatalog = undefined;
+        this.catalogStartedAt = undefined;
         if (this.active && !this.owner && info.error && info.willRetry) {
-          this.events = [];
-          this.bytes = 0;
-          this.subscription = undefined;
-          this.history = undefined;
-          this.subscriptionRuntime?.resetGatewaySessionMessageSubscriptionCoordinator(this.client);
+          this.clearBuffer();
           if (this.retain(info)) {
             this.closed = info;
           }
           return;
         }
-        if (this.active) {
+        if (this.retained) {
           this.retire();
           if (!this.owner) {
             if (!info.willRetry) {
@@ -98,13 +111,16 @@ export class EarlyGateway {
       onGap: (info) => this.owner?.onGap?.(info),
       onRequestTiming: (timing) => this.owner?.onRequestTiming?.(timing),
     });
-    this.timeout = setTimeout(() => this.fallback(), MAX_BOOT_WAIT_MS);
+    this.timeout = setTimeout(
+      () => (this.owner && !this.client.hello ? this.drain() : this.fallback()),
+      MAX_BOOT_WAIT_MS,
+    );
     boots.set(this.client, this);
     this.client.start();
   }
 
   startHistory(history = this.history): void {
-    if (!history || !this.active || this.draining || this.subscription) {
+    if (!history || !this.active || this.draining || this.subscription !== undefined) {
       return;
     }
     this.history = history;
@@ -119,7 +135,7 @@ export class EarlyGateway {
     this.subscription = import("../lib/sessions/session-message-subscriptions.runtime.ts")
       .then((runtime) => {
         if (
-          !this.active ||
+          this.subscription === undefined ||
           this.client.hello !== hello ||
           (this.options.offlineRecoveryScope &&
             this.client.offlineRecoveryScope !== this.options.offlineRecoveryScope)
@@ -133,16 +149,21 @@ export class EarlyGateway {
           })
           .acquire(this.sessionKey, {
             initialHistory: history,
+            releaseOnTimeout: (run) => this.drop(run),
             includeApprovals: canSubscribeSessionApprovals(hello, this.client.instanceId),
           });
       })
       .then((subscription) => {
-        if (!this.active || !this.retain(subscription)) {
+        if (this.retained && !this.retain(subscription)) {
           throw new Error("Early Gateway retired");
         }
         return subscription;
       });
     void this.subscription.catch(() => undefined);
+  }
+
+  private get retained() {
+    return this.active || Boolean(this.subscription);
   }
 
   private retain(value: unknown): boolean {
@@ -158,17 +179,11 @@ export class EarlyGateway {
     if (
       (!this.active && !this.closed) ||
       this.owner ||
+      !this.client.matchesTransport(options) ||
       globalThis.location?.href !== this.location ||
-      (
-        [
-          "url",
-          "token",
-          "password",
-          "bootstrapToken",
-          "bootstrapProfile",
-          "nativeConnectAuth",
-        ] as const
-      ).some((key) => options[key] !== this.options[key])
+      (["token", "password", "bootstrapToken", "bootstrapProfile"] as const).some(
+        (key) => options[key] !== this.options[key],
+      )
     ) {
       this.closed = undefined;
       this.fallback();
@@ -183,8 +198,7 @@ export class EarlyGateway {
         this.owner?.onClose?.(closed);
       } else if (this.active && hello && this.client.hello === hello) {
         try {
-          void this.owner?.modelCatalog;
-          this.owner?.onHello?.(hello);
+          this.owner?.onHello?.(hello, this.earlyCatalog);
         } catch (error) {
           console.error("[gateway] hello handler error:", error);
         }
@@ -193,44 +207,96 @@ export class EarlyGateway {
     return this.client;
   }
 
-  async takeSubscription(key: string, options: GatewaySessionMessageSubscriptionOptions) {
-    if (!this.active) {
+  bindPane(key: string, drop: Release) {
+    if (this.paneBound || key !== this.sessionKey) {
+      return undefined;
+    }
+    this.paneBound = true;
+    this.drop = drop;
+    return () => this.releaseUnclaimed();
+  }
+
+  reconcileLayout(owns: (key: string) => boolean, drop: Release) {
+    if (!this.paneBound && !owns(this.sessionKey)) {
+      this.drop = drop;
+      this.releaseUnclaimed();
+    }
+  }
+
+  private releaseUnclaimed() {
+    const pending = this.subscription;
+    if (pending === null || !boots.has(this.client)) {
+      return;
+    }
+    this.subscription = undefined;
+    this.drain();
+    void pending?.then((handle) => this.release(handle)).catch(() => {});
+  }
+
+  private release(subscription: GatewaySessionMessageSubscription) {
+    delete subscription.initialHistory;
+    return this.drop(() =>
+      this.subscriptionRuntime!.releaseGatewaySessionMessageSubscription(subscription),
+    );
+  }
+
+  async takeSubscription(
+    key: string,
+    options: SubscriptionOptions,
+    owns?: () => boolean,
+    drop?: Release,
+  ) {
+    const pending = this.subscription;
+    if (pending === null) {
       return null;
     }
     if (globalThis.location?.href !== this.location) {
-      this.fallback();
-      throw new Error("Early Gateway route changed");
+      if (!owns?.()) {
+        this.fallback();
+        throw new Error("Early Gateway route changed");
+      }
+      this.drain();
     }
     if (key !== this.sessionKey || options.agentId?.trim() || options.mode) {
       return null;
     }
-    const pending = this.subscription;
-    this.subscription = undefined;
     if (!pending) {
       this.drain();
       return null;
     }
+    this.subscription = null;
+    const live = () =>
+      this.subscription === null && (owns ? owns() && !options.signal?.aborted : this.active);
     const historyMatches = JSON.stringify(options.initialHistory) === JSON.stringify(this.history);
+    if (this.owner && owns?.()) {
+      this.drop = drop ?? this.drop;
+      this.drain();
+    }
+    const release: GatewaySessionMessageSubscription[] = [];
     try {
       const subscription = await pending;
       const runtime = this.subscriptionRuntime;
-      if (!this.active || !runtime) {
+      if (!runtime || !live()) {
+        release.push(subscription);
         throw new Error("Early Gateway retired");
       }
       if (options.includeLiveToolOutput) {
+        void (owns?.() && this.drain());
+        release.push(subscription);
         const upgraded = await runtime
           .getGatewaySessionMessageSubscriptionCoordinator(this.client)
           .acquire(this.sessionKey, {
             includeApprovals: subscription.includeApprovals,
             includeLiveToolOutput: true,
+            releaseOnTimeout: this.drop,
           });
         if (
-          !this.active ||
+          !live() ||
           (upgraded.approvalReplay !== undefined && !this.retain(upgraded.approvalReplay))
         ) {
+          release.push(upgraded);
           throw new Error("Early Gateway connection retired");
         }
-        await runtime.releaseGatewaySessionMessageSubscription(subscription);
         return upgraded;
       }
       if (!historyMatches) {
@@ -239,10 +305,17 @@ export class EarlyGateway {
       return subscription;
     } finally {
       this.drain();
+      for (const subscription of release) {
+        await this.release(subscription);
+      }
     }
   }
 
   private drain() {
+    if (!this.subscription) {
+      this.history = undefined;
+      boots.delete(this.client);
+    }
     if (this.draining) {
       return;
     }
@@ -263,14 +336,13 @@ export class EarlyGateway {
         this.active = false;
         clearTimeout(this.timeout);
         this.bytes = 0;
-        boots.delete(this.client);
       }
     };
     queueMicrotask(next);
   }
 
   private fallback() {
-    if (!this.active) {
+    if (!this.retained) {
       return;
     }
     this.retire();
@@ -281,22 +353,33 @@ export class EarlyGateway {
     }
   }
 
-  private retire() {
+  retire() {
     this.active = false;
     this.closed = undefined;
-    this.events = [];
-    this.bytes = 0;
-    this.subscription = undefined;
     clearTimeout(this.timeout);
     boots.delete(this.client);
+    this.clearBuffer();
+  }
+
+  private clearBuffer() {
+    this.events = [];
+    this.bytes = 0;
+    this.history = undefined;
+    this.subscription = undefined;
     this.subscriptionRuntime?.resetGatewaySessionMessageSubscriptionCoordinator(this.client);
   }
+}
+
+export function getEarlyGateway(client: GatewayBrowserClient | null) {
+  return client ? boots.get(client) : undefined;
 }
 
 export function takeEarlyGatewaySubscription(
   client: GatewayBrowserClient,
   key: string,
   options: GatewaySessionMessageSubscriptionOptions,
+  owns?: () => boolean,
+  drop?: Release,
 ): Promise<GatewaySessionMessageSubscription | null> | undefined {
-  return boots.get(client)?.takeSubscription(key, options);
+  return boots.get(client)?.takeSubscription(key, options, owns, drop);
 }

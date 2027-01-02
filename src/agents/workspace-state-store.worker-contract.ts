@@ -26,16 +26,18 @@ type WorkspaceStateInput = {
   stateOwnerPath?: SandboxStateOwnerPath;
 };
 
-export type WorkspaceStateDeletionPlan = {
-  lexicalAlias: WorkspaceStateIdentity;
-  currentCanonicalIdentity: WorkspaceStateIdentity;
-  pathEntryExisted: boolean;
-};
+export type WorkspaceStateDeletionPlan =
+  | { scope: "alias"; lexicalAlias: WorkspaceStateIdentity }
+  | {
+      scope: "workspace";
+      lexicalAlias: WorkspaceStateIdentity;
+      currentCanonicalIdentity: WorkspaceStateIdentity;
+      pathEntryExisted: boolean;
+    };
 
-export type WorkspaceStateDeletionReceipt = {
-  kind: "workspace-deleted";
-  workspacePath: string;
-};
+export type WorkspaceStateDeletionReceipt =
+  | { kind: "workspace-deleted"; workspacePath: string }
+  | { kind: "workspace-alias-deleted"; aliasPath: string };
 
 export type WorkspaceStateWorkerOperations = {
   "workspace.snapshotAndRegister": {

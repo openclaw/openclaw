@@ -5,7 +5,6 @@ import { t } from "../../i18n/index.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { readAgentModelCatalog } from "../../lib/model-catalog-store.ts";
 import { selectableRuntimeId } from "../../lib/model-runtime-choice.ts";
-import { openPreferredApplicationSession } from "../../lib/sessions/route-navigation.ts";
 import { modelProviderErrorMessage, type ModelProviderRowMessage } from "./config-mutation.ts";
 
 export type AddedChatModel = { provider: string; id: string; name: string; agentRuntime?: string };
@@ -16,14 +15,17 @@ export async function activateAddedKey(params: {
   agentId: string;
   profileId: string;
   provider: string;
+  verify?: () => Promise<SystemAgentSetupActivateResult>;
 }): Promise<{ message: ModelProviderRowMessage; model?: AddedChatModel }> {
   let result: SystemAgentSetupActivateResult;
   try {
-    result = await params.client.request<SystemAgentSetupActivateResult>(
-      "openclaw.setup.activate",
-      { kind: `saved-auth:${params.profileId}`, agentId: params.agentId },
-      { timeoutMs: null },
-    );
+    result = params.verify
+      ? await params.verify()
+      : await params.client.request<SystemAgentSetupActivateResult>(
+          "openclaw.setup.activate",
+          { kind: `saved-auth:${params.profileId}`, agentId: params.agentId },
+          { timeoutMs: null },
+        );
   } catch (error) {
     return {
       message: {
@@ -72,21 +74,4 @@ export async function activateAddedKey(params: {
     },
     model,
   };
-}
-
-export async function startAddedChat(
-  context: ApplicationContext,
-  agentId: string,
-  model: AddedChatModel,
-): Promise<string | null> {
-  const key = await context.sessions.create({
-    agentId,
-    model: `${model.provider}/${model.id}`,
-    ...(model.agentRuntime ? { agentRuntime: model.agentRuntime } : {}),
-  });
-  if (key) {
-    openPreferredApplicationSession(context, key, agentId);
-    return null;
-  }
-  return context.sessions.state.error ?? t("modelProviders.requestFailed");
 }

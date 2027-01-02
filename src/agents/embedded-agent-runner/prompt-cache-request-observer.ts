@@ -7,7 +7,11 @@ import {
   completePromptCacheObservation,
   type PromptCacheChange,
 } from "./prompt-cache-observability.js";
-import { preparePromptCacheHistory, type ProviderPromptState } from "./provider-prompt-state.js";
+import {
+  checkpointSummaryRequest,
+  preparePromptCacheHistory,
+  type ProviderPromptState,
+} from "./provider-prompt-state.js";
 import type { SystemPromptSeriesStatus } from "./session-prompt-state.js";
 
 type PromptCacheObservationStart = ReturnType<typeof beginPromptCacheObservation> & {
@@ -48,6 +52,11 @@ export type PromptCacheRequestObservation = {
   };
 };
 
+export function formatPromptCacheDropReason(observation: PromptCacheRequestObservation) {
+  const changes = observation.changes?.map(({ code, detail }) => `${code}(${detail})`).join(", ");
+  return [observation.dropCause, changes].filter(Boolean).join("; ");
+}
+
 export function shouldWarnPromptCacheDrop(observation: PromptCacheRequestObservation): boolean {
   return (
     !observation.dropCause?.startsWith("unattributed:") ||
@@ -61,7 +70,10 @@ export function createPromptCacheRequestObserver(
   params: Omit<
     Parameters<typeof beginPromptCacheObservation>[0],
     "provider" | "modelId" | "modelApi" | "systemPrompt" | "tools" | "messages"
-  > & { getSystemPromptSeries?: () => SystemPromptSeriesStatus | undefined },
+  > & {
+    getSystemPromptSeries?: () => SystemPromptSeriesStatus | undefined;
+    prepareHistoryPressure?: boolean;
+  },
   onObservation: (
     observation: PromptCacheRequestObservation,
     snapshot: PromptCacheSnapshot,
@@ -78,7 +90,13 @@ export function createPromptCacheRequestObserver(
       context: Pick<Parameters<StreamFn>[1], "systemPrompt" | "tools" | "messages">,
       signal?: AbortSignal,
     ) => {
-      await preparePromptCacheHistory(context.messages, signal);
+      const summary = checkpointSummaryRequest.getStore();
+      const last = context.messages.at(-1);
+      const history =
+        summary && last?.role === "user" && last.cacheCheckpoint === false
+          ? context.messages.slice(0, -1)
+          : context.messages;
+      await preparePromptCacheHistory(history, signal, params.prepareHistoryPressure);
       if (request) {
         completePromptCacheObservation(params);
       }
@@ -91,7 +109,7 @@ export function createPromptCacheRequestObserver(
           modelApi: model.api,
           systemPrompt: context.systemPrompt ?? "",
           tools: collectPromptCacheTools(context.tools ?? []),
-          messages: context.messages,
+          messages: history,
         }),
         requestIndex,
         messageCount: context.messages.length,
@@ -114,12 +132,12 @@ export function createPromptCacheRequestObserver(
         ? undefined
         : cacheBreak.changes?.some(({ code }) => code === "compaction")
           ? "compaction"
-          : cacheBreak.changes?.length
-            ? "tracked-input-change"
-            : !providerPrefix || providerPrefix === "unavailable"
-              ? "unattributed:provider-prompt-unavailable"
-              : providerPrefix === "prefix-match"
-                ? "provider-cache-reuse-lost:unchanged-prefix"
+          : providerPrefix === "prefix-match"
+            ? "provider-cache-reuse-lost:unchanged-prefix"
+            : cacheBreak.changes?.length
+              ? "tracked-input-change"
+              : !providerPrefix || providerPrefix === "unavailable"
+                ? "unattributed:provider-prompt-unavailable"
                 : providerPrefix.startsWith("continuation:")
                   ? "unattributed:continuation-wire-input"
                   : providerPrefix.startsWith("unverified-after:")

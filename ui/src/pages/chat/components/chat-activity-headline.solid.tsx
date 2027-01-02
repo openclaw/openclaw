@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, Show, useContext } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
 import { resolveToolDisplayIcon } from "../../../lib/chat/tool-display-icon.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { createInterval } from "../../../lib/reactive/timers.ts";
@@ -8,7 +9,7 @@ import type { PluginToolIcons } from "../chat-tool-icon-controller.ts";
 import type { ActivityHeadline } from "./chat-activity-headline-selection.ts";
 import { ChatToolIcon } from "./chat-tool-card-chrome.tsx";
 
-export type ChatActivityHeadlineProps = {
+type ChatActivityHeadlineProps = {
   bubbleMode?: boolean;
   contentRef?: (element: HTMLSpanElement) => void;
   activity: ActivityHeadline | undefined;
@@ -150,6 +151,10 @@ export function ChatActivityHeadline(props: ChatActivityHeadlineProps) {
             ]}
           >
             {shown()?.title || props.summary}
+            <ShimmerLight
+              active={shown()?.status === "running"}
+              text={shown()?.title || props.summary}
+            />
           </span>
         </Show>
       </span>

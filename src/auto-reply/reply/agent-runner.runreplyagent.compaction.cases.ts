@@ -39,8 +39,8 @@ export function registerReplyCompactionCases({ createMinimalRun, state }: Compac
       if (!payload) {
         throw new Error("expected payload");
       }
-      expect(payload.text).toContain("Auto-compaction could not recover this turn");
-      expect(payload.text).toContain("Switch to a model with a larger context window");
+      expect(payload.text).toContain("OpenClaw couldn’t shorten this chat enough to continue");
+      expect(payload.text).toContain("Switch to a model that can handle more chat history");
       expect(payload.text).not.toMatch(/\/(?:compact|new)/);
     });
 
@@ -62,8 +62,8 @@ export function registerReplyCompactionCases({ createMinimalRun, state }: Compac
       if (!payload) {
         throw new Error("expected payload");
       }
-      expect(payload.text).toContain("Auto-compaction could not recover this turn");
-      expect(payload.text).toContain("Switch to a model with a larger context window");
+      expect(payload.text).toContain("OpenClaw couldn’t shorten this chat enough to continue");
+      expect(payload.text).toContain("Switch to a model that can handle more chat history");
       expect(payload.text).not.toMatch(/\/(?:compact|new)/);
     });
   });

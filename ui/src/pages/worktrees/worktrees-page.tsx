@@ -36,6 +36,7 @@ import {
   normalizeDefaultMainSessionAliasForUi,
   resolveUiConfiguredMainKey,
 } from "../../lib/sessions/session-key.ts";
+import { shortestSuffixLabels } from "../../lib/shortest-suffix-labels.ts";
 import { showToast } from "../../lib/toast.ts";
 import { sessionHubTabs, type SessionHubTab } from "../sessions/session-hub-tabs.ts";
 import { SessionSkeletonRows } from "../sessions/session-skeleton-rows.tsx";
@@ -114,24 +115,11 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
     { lazy: true },
   );
   const repoLabels = createMemo(() => {
-    const paths = repositories().map(({ value }) => ({
-      value,
-      parts: value.split(/[\\/]+/u).filter(Boolean),
-    }));
-    return new Map(
-      paths.map(({ value, parts }) => {
-        for (let n = 1; n <= parts.length; n++) {
-          const suffix = parts.slice(-n).join("/");
-          if (
-            !paths.some(
-              (other) => other.value !== value && other.parts.slice(-n).join("/") === suffix,
-            )
-          ) {
-            return [value, suffix] as const;
-          }
-        }
-        return [value, value] as const;
-      }),
+    const segmentsByRoot = new Map(
+      repositories().map(({ value }) => [value, value.split(/[\\/]+/u).filter(Boolean)] as const),
+    );
+    return shortestSuffixLabels(segmentsByRoot, (root, segments, depth) =>
+      depth === undefined ? root : segments.slice(-depth).join("/"),
     );
   });
   const canAdmin = createMemo(() => view().operatorAccess.canAdmin);
@@ -251,12 +239,12 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
               <span>{record().name.slice(-10)}</span>
             </span>
             <span class="session-row__facts" id={factsId()}>
+              <span class="session-row__fact" title={record().repoRoot}>
+                {repoLabels().get(record().repoRoot)}
+              </span>
               <span class="session-row__fact session-row__fact--mono" title={record().branch}>
                 <Icon name="gitBranch" />
                 {record().branch}
-              </span>
-              <span class="session-row__fact" title={record().repoRoot}>
-                {repoLabels().get(record().repoRoot)}
               </span>
               <Show when={record().ownerKind === "session" && record().ownerId}>
                 {(key) => (

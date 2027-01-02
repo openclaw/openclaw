@@ -12,6 +12,7 @@ import {
   type GraphChannel,
   type GraphGroup,
   type GraphUser,
+  type MSTeamsGraphToken,
 } from "./graph.js";
 import { normalizeMSTeamsConversationId } from "./inbound.js";
 
@@ -29,6 +30,11 @@ type MSTeamsChannelResolution = {
 type StableMSTeamsTeamIdMode = "bot-framework" | "graph";
 
 const MSTEAMS_GROUP_CONVERSATION_ID = /^19:.+@thread\.(?:tacv2|skype|v2)$/i;
+const GUID_SHAPE = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const MSTEAMS_GRAPH_ONE_TO_ONE_CHAT_ID = new RegExp(
+  `^19:${GUID_SHAPE}_${GUID_SHAPE}@unq\\.gbl\\.spaces$`,
+  "i",
+);
 
 const MSTEAMS_UNMATCHABLE_THREAD_ID = "19:openclaw-unresolved-allowlist@thread.unresolved";
 
@@ -191,13 +197,17 @@ function looksLikeMSTeamsThreadConversationId(raw: string): boolean {
   return /^19:.+@thread\./i.test(normalized);
 }
 
+function isMSTeamsGraphOneToOneChatId(raw: string): boolean {
+  return MSTEAMS_GRAPH_ONE_TO_ONE_CHAT_ID.test(normalizeMSTeamsConversationTargetId(raw));
+}
+
 function isStableMSTeamsTeamKey(raw: string): boolean {
   return /^[0-9a-fA-F-]{16,}$/.test(raw.trim()) || looksLikeMSTeamsThreadConversationId(raw);
 }
 
 function projectStableMSTeamsChannels(
   channels: NonNullable<MSTeamsConfig["teams"]>[string]["channels"],
-  options: { keepConfigured?: boolean } = {},
+  options: { keepConfigured?: boolean; allowGraphChatIds?: boolean } = {},
 ) {
   const projected: NonNullable<typeof channels> = {};
   for (const [channelKey, channelConfig] of Object.entries(channels ?? {})) {
@@ -205,7 +215,10 @@ function projectStableMSTeamsChannels(
       projected[channelKey] = channelConfig;
       continue;
     }
-    if (looksLikeMSTeamsThreadConversationId(channelKey)) {
+    if (
+      looksLikeMSTeamsThreadConversationId(channelKey) ||
+      (options.allowGraphChatIds && isMSTeamsGraphOneToOneChatId(channelKey))
+    ) {
       projected[normalizeMSTeamsConversationTargetId(channelKey)] = channelConfig;
     }
   }
@@ -248,7 +261,10 @@ function projectStableMSTeamsTeams(
     const stableKey = teamKey === "*" ? teamKey : normalizeMSTeamsConversationTargetId(teamKey);
     projected[stableKey] = {
       ...teamConfig,
-      channels: projectStableMSTeamsChannels(teamConfig.channels, { keepConfigured: true }),
+      channels: projectStableMSTeamsChannels(teamConfig.channels, {
+        keepConfigured: true,
+        allowGraphChatIds: teamKey === "*" && !teamConfig.channels?.["*"],
+      }),
     };
   }
   return projected;
@@ -307,7 +323,7 @@ export async function resolveMSTeamsChannelAllowlist(params: {
   entries: string[];
   teamIdMode?: StableMSTeamsTeamIdMode;
 }): Promise<MSTeamsChannelResolution[]> {
-  let tokenPromise: Promise<string> | undefined;
+  let tokenPromise: Promise<MSTeamsGraphToken> | undefined;
   const getToken = () => {
     tokenPromise ??= resolveGraphToken(params.cfg, { accountId: params.accountId });
     return tokenPromise;
@@ -450,7 +466,11 @@ export async function resolveMSTeamsTeamsConfig(params: {
   for (const [teamKey, teamCfg] of Object.entries(params.teams)) {
     if (teamKey === "*") {
       for (const channelKey of Object.keys(teamCfg?.channels ?? {})) {
-        if (channelKey !== "*" && !looksLikeMSTeamsThreadConversationId(channelKey)) {
+        if (
+          channelKey !== "*" &&
+          !looksLikeMSTeamsThreadConversationId(channelKey) &&
+          !isMSTeamsGraphOneToOneChatId(channelKey)
+        ) {
           unresolved.push(`${teamKey}/${channelKey}`);
         }
       }
@@ -542,7 +562,7 @@ export async function resolveMSTeamsUserAllowlist(params: {
   accountId?: string | null;
   entries: string[];
 }): Promise<BasicAllowlistResolutionEntry[]> {
-  let tokenPromise: Promise<string> | undefined;
+  let tokenPromise: Promise<MSTeamsGraphToken> | undefined;
   const getToken = () => {
     tokenPromise ??= resolveGraphToken(params.cfg, { accountId: params.accountId });
     return tokenPromise;

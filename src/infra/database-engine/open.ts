@@ -20,6 +20,7 @@ import {
   postgresSchemaMetadataSql,
   getAdmittedPostgresSchema,
   postgresStoreNamespace,
+  PostgresSchemaSealRequiredError,
 } from "./postgres-schema.js";
 import { admitPostgresSearch } from "./postgres-search-schema.js";
 import type { DatabaseEngineInput } from "./types.js";
@@ -65,22 +66,31 @@ function refusePostgresAnchor(db: DatabaseSync, schema: StoreSchema): void {
   }
 }
 
-export function openEngineStore(ref: {
-  anchor: DatabaseSync;
-  schema: StoreSchema;
-  input?: DatabaseEngineInput;
-  openSqlite: () => void;
-  prepareAnchor: () => void;
-  inspectSqlite: () => { hasExistingData: boolean; hasEngineAnchor: boolean };
-  existingOnly?: boolean;
-  reusePostgresConnection?: boolean;
-  existingVersion?: boolean;
-  onFreshAnchor?: (anchor: DatabaseSync) => void;
-  admitPostgres?: (db: PostgresSqlConnection, fresh: boolean) => void;
-  beforeMigrate?: AdmittedStore["beforeMigrate"];
-  assertMigrationCurrent?: () => void;
-  closeOnFailure?: (db: PostgresSqlConnection, error: unknown) => never;
-}): EngineConnection {
+export function openPluginEngineStore(
+  ref: Parameters<typeof openEngineStore>[0],
+): EngineConnection {
+  return openEngineStore(ref, "writable");
+}
+
+export function openEngineStore(
+  ref: {
+    anchor: DatabaseSync;
+    schema: StoreSchema;
+    input?: DatabaseEngineInput;
+    openSqlite: () => void;
+    prepareAnchor: () => void;
+    inspectSqlite: () => { hasExistingData: boolean; hasEngineAnchor: boolean };
+    existingOnly?: boolean;
+    reusePostgresConnection?: boolean;
+    existingVersion?: boolean;
+    onFreshAnchor?: (anchor: DatabaseSync) => void;
+    admitPostgres?: (db: PostgresSqlConnection, fresh: boolean) => void;
+    beforeMigrate?: AdmittedStore["beforeMigrate"];
+    assertMigrationCurrent?: () => void;
+    closeOnFailure?: (db: PostgresSqlConnection, error: unknown) => never;
+  },
+  existingCallback: "validation" | "writable" = "validation",
+): EngineConnection {
   const { anchor } = ref;
   let schema = ref.schema;
   observeConnection(anchor);
@@ -164,7 +174,8 @@ export function openEngineStore(ref: {
   const store: AdmittedStore = { ...ref, input: ref.input, ...identity };
   const adapter = databaseEngineAdapters.postgres;
   const db = adapter.openConnection(store);
-  const admit = (fresh: boolean) =>
+  db.traceStore = schema.id;
+  const admit = (fresh: boolean, requireSealedSchema = false) =>
     admitPostgresPhysicalFacts({
       db,
       namespace: identity.namespace,
@@ -174,9 +185,12 @@ export function openEngineStore(ref: {
       schema,
       recordSchema: fresh,
       preserveSchemaSeal: ref.existingVersion,
-      requireSealedSchema: readOnly,
+      requireSealedSchema,
     });
-  let admittedVersion = schema.version;
+  let admittedVersion: number | undefined;
+  const { version: currentVersion, postgresWithdrawal } = schema;
+  const isOutdated = (version: number) =>
+    version < currentVersion || version === postgresWithdrawal?.version;
   try {
     const publishSearch = schema.search
       ? admitPostgresSearch(
@@ -186,39 +200,71 @@ export function openEngineStore(ref: {
           ref.existingVersion ? 1 : schema.postgresVectorSearchVersion,
         )
       : undefined;
-    if (readOnly) {
-      db.runTransaction(
+    const needsAdmission = !known || isOutdated(known.version);
+    const hasNamespace = () =>
+      db.prepare("SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = ?").get(identity.namespace);
+    const readMetadata = () => {
+      let meta;
+      try {
+        meta = db
+          .prepare("SELECT version, store_id FROM openclaw_schema_meta WHERE store = ?")
+          .get(schema.id);
+      } catch (cause) {
+        throw new Error(
+          "Missing PostgreSQL metadata; use the matching OpenClaw version or restore the matching PostgreSQL schema and anchor.",
+          { cause },
+        );
+      }
+      if (meta && meta.store_id !== identity.storeId) {
+        throw new Error(
+          `PostgreSQL database identity mismatch: expected ${identity.storeId}, found ${String(meta.store_id)}. Restore the matching anchor and PostgreSQL backup.`,
+        );
+      }
+      return meta;
+    };
+    if (!readOnly && needsAdmission) {
+      admitPostgresCapabilities(db);
+    }
+    const requiresWriter = ref.admitPostgres && existingCallback === "writable";
+    if (readOnly || (needsAdmission && !requiresWriter)) {
+      admittedVersion = db.runTransaction(
         () => {
-          admittedVersion = admit(false).version;
+          if (!readOnly) {
+            const meta = hasNamespace() && readMetadata();
+            if (!meta || isOutdated(Number(meta.version))) {
+              return undefined;
+            }
+          }
+          let version;
+          try {
+            version = admit(false, true).version;
+          } catch (error) {
+            if (!readOnly && error instanceof PostgresSchemaSealRequiredError) {
+              return undefined;
+            }
+            throw error;
+          }
           ref.admitPostgres?.(db, false);
+          return version;
         },
         undefined,
         true,
       );
-    } else if (!known || (known.engine === "postgres" && known.version < schema.version)) {
-      admitPostgresCapabilities(db);
+    } else if (!needsAdmission) {
+      admittedVersion = admit(false).version;
+      ref.admitPostgres?.(db, false);
+    }
+    if (admittedVersion === undefined) {
       let migration: ReturnType<typeof beginUpdatePostgresMigration>;
       let assertMigrationCurrent: (() => void) | undefined;
-      db.runTransaction(
+      admittedVersion = db.runTransaction(
         () => {
-          const fresh = !db
-            .prepare("SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = ?")
-            .get(identity.namespace);
+          const fresh = !hasNamespace();
           if (fresh && !ref.existingOnly) {
             db.exec(`CREATE SCHEMA IF NOT EXISTS "${identity.namespace.replaceAll('"', '""')}"`);
             db.exec(postgresSchemaMetadataSql);
           }
-          let meta;
-          try {
-            meta = db
-              .prepare("SELECT version, store_id FROM openclaw_schema_meta WHERE store = ?")
-              .get(schema.id);
-          } catch (cause) {
-            throw new Error(
-              "Missing PostgreSQL metadata; use the matching OpenClaw version or restore the matching PostgreSQL schema and anchor.",
-              { cause },
-            );
-          }
+          const meta = readMetadata();
           if (!meta) {
             if (ref.existingOnly || !fresh) {
               throw new Error(
@@ -226,50 +272,48 @@ export function openEngineStore(ref: {
               );
             }
             adapter.schema.bootstrap(store, db);
-          } else {
-            if (meta.store_id !== identity.storeId) {
-              throw new Error(
-                `PostgreSQL database identity mismatch: expected ${identity.storeId}, found ${String(meta.store_id)}. Restore the matching anchor and PostgreSQL backup.`,
-              );
-            }
-            if (Number(meta.version) < schema.version) {
-              if (ref.existingVersion) {
-                const source = schema.postgresMigrations?.find(
-                  (step) => step.version === Number(meta.version) + 1,
-                )?.fromSchema;
-                if (!source) {
-                  throw new Error("Missing PostgreSQL source schema for inspection");
-                }
-                schema = {
-                  ...schema,
-                  ...source,
-                  postgresVectorDecoderVersion: source.postgresVectorDecoderVersion,
-                  postgresVectorSearchVersion: source.postgresVectorSearchVersion,
-                  postgresTextSearchVersion: source.postgresTextSearchVersion,
-                  version: Number(meta.version),
-                };
+          } else if (isOutdated(Number(meta.version))) {
+            if (ref.existingVersion) {
+              const source = (
+                Number(meta.version) === schema.postgresWithdrawal?.version
+                  ? schema.postgresWithdrawal
+                  : schema.postgresMigrations?.find(
+                      (step) => step.version === Number(meta.version) + 1,
+                    )
+              )?.fromSchema;
+              if (!source) {
+                throw new Error("Missing PostgreSQL source schema for inspection");
+              }
+              schema = {
+                ...schema,
+                ...source,
+                postgresVectorDecoderVersion: source.postgresVectorDecoderVersion,
+                postgresVectorSearchVersion: source.postgresVectorSearchVersion,
+                postgresTextSearchVersion: source.postgresTextSearchVersion,
+                version: Number(meta.version),
+              };
+            } else {
+              assertMigrationCurrent = ref.assertMigrationCurrent;
+              assertMigrationCurrent?.();
+              migration = beginUpdatePostgresMigration(db, assertMigrationCurrent);
+              invalidateLocalSqliteSchemaAdmissions(db);
+              stageSqliteTransactionState(db, {
+                stage: () => {},
+                rollback: () => {},
+                commit: () => publishSqliteDatabaseSchemaChange(db),
+                invalidate: () => publishSqliteDatabaseSchemaChange(db),
+              });
+              const migrate = () => adapter.schema.migrate(store, Number(meta.version), db);
+              if (migration) {
+                migration.run(migrate);
               } else {
-                assertMigrationCurrent = ref.assertMigrationCurrent;
-                assertMigrationCurrent?.();
-                migration = beginUpdatePostgresMigration(db, assertMigrationCurrent);
-                invalidateLocalSqliteSchemaAdmissions(db);
-                stageSqliteTransactionState(db, {
-                  stage: () => {},
-                  rollback: () => {},
-                  commit: () => publishSqliteDatabaseSchemaChange(db),
-                  invalidate: () => publishSqliteDatabaseSchemaChange(db),
-                });
-                const migrate = () => adapter.schema.migrate(store, Number(meta.version), db);
-                if (migration) {
-                  migration.run(migrate);
-                } else {
-                  migrate();
-                }
+                migrate();
               }
             }
           }
-          admittedVersion = admit(!meta).version;
+          const version = admit(!meta).version;
           ref.admitPostgres?.(db, !meta);
+          return version;
         },
         {
           maintenance: true,
@@ -282,11 +326,8 @@ export function openEngineStore(ref: {
         false,
       );
       migration?.committed();
-    } else {
-      admittedVersion = admit(false).version;
-      ref.admitPostgres?.(db, false);
     }
-    if (!known || (known.engine === "postgres" && known.version < schema.version)) {
+    if (needsAdmission) {
       publishSqliteDatabaseAdmission(anchor, admissionKey, {
         engine: "postgres",
         ...identity,

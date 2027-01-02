@@ -1,27 +1,17 @@
-import {
-  createMemo,
-  createSignal,
-  Errored,
-  For,
-  lazy,
-  Loading,
-  onSettled,
-  Show,
-  type Accessor,
-} from "solid-js";
+import { createMemo, Errored, For, lazy, Loading, Show, type Accessor } from "solid-js";
 import { beginNativeWindowDrag } from "../app/native-window-drag.ts";
-import {
-  cancelStaleChunkRecovery,
-  isStaleChunkImportError,
-  retryStaleChunkReloadWhenReachable,
-} from "../app/stale-chunk-reload.ts";
+import { isStaleChunkImportError } from "../app/stale-chunk-reload.ts";
+import { resolveAgentIdentity } from "../lib/agents/display.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
+import { projectAgentRowContext } from "../lib/reactive/agent-row-context.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { listen } from "../lib/reactive/listener.ts";
+import { createMediaQuery } from "../lib/reactive/platform.ts";
+import { createLazyPanelRetry } from "../pages/lazy-panel-retry.ts";
 import type { JSX } from "../types/solid-elements.d.ts";
 import type { AssistantPanelOwner } from "./assistant-panel-controller.ts";
 import { AssistantPanelLoading } from "./assistant-panel-loading.tsx";
 import { Icon } from "./solid/icon.tsx";
+import { AgentIdentityAvatar } from "./solid/identity-avatar.tsx";
 import { LazyViewError } from "./solid/lazy-view-error.tsx";
 import { askBrandLabel } from "./theme-brand-label.ts";
 
@@ -36,14 +26,18 @@ export function AssistantPanelView(props: {
   const state = () => props.state();
   const visible = () => state().available() && state().dockLayout.open;
   const frame = () => state().dockLayout.frame;
-  const dock = () => frame().dock;
-  const media = matchMedia("(max-width: 640px)");
-  const [phone, setPhone] = createSignal(media.matches);
-  onSettled(() => listen(media, "change", () => setPhone(media.matches)));
+  const dock = () => (state().dockLayout.sheet ? "sheet" : frame().dock);
+  const phone = createMediaQuery("(max-width: 640px)", window.innerWidth <= 640);
   const waitingForHome = () => state().destination() === "home" && !state().homeStarted();
   const homePage = createMemo(() =>
     visible() && state().destination() === "home" ? state().homePage() : undefined,
   );
+  const agentRows = createMemo(() => projectAgentRowContext(state().context()));
+  const homeAgent = createMemo(() => {
+    const page = homePage();
+    const context = agentRows().read();
+    return page && context ? resolveAgentIdentity(context, page.agentId) : undefined;
+  });
   const contentActive = () => visible() && !waitingForHome();
   const session = () => {
     const destination = state().destination();
@@ -54,17 +48,24 @@ export function AssistantPanelView(props: {
     const destination = state().destination();
     return typeof destination === "string" ? destination : "session";
   };
-  const style = () => `${dock() === "bottom" ? "height" : "width"}:${frame().size}`;
+  const style = () =>
+    dock() === "sheet" ? "inset:0" : `${dock() === "bottom" ? "height" : "width"}:${frame().size}`;
   return (
     <section
-      class={["assistant-panel", `assistant-panel--${dock()}`]}
+      ref={state().surfaceRef}
+      tabindex={dock() === "sheet" ? -1 : undefined}
+      class={[
+        "assistant-panel",
+        `assistant-panel--${dock()}`,
+        { "assistant-panel--home": state().destination() === "home" },
+      ]}
       style={style()}
       hidden={!visible()}
       aria-label={t("assistantPanel.title")}
       onPointerDown={() => state().claimInput("dock")}
       onFocusIn={() => state().claimInput("dock")}
     >
-      <Show when={!(phone() && frame().rightOnly) && state().dockLayout.resizer}>
+      <Show when={state().dockLayout.resizer}>
         {(geometry) => (
           <resizable-divider
             class={["assistant-panel-resizer", `assistant-panel-resizer--${dock()}`]}
@@ -86,14 +87,21 @@ export function AssistantPanelView(props: {
         <div class="assistant-panel-title">
           {state().destination() === "home" ? (
             <a
-              class="rail-header__title assistant-panel-session-link"
+              class="assistant-panel-identity"
               href={homePage()?.href}
               aria-label={t("assistantPanel.openSessionChat", {
-                title: homePage()?.title ?? t("assistantPanel.home"),
+                title: homeAgent()?.name ?? t("assistantPanel.home"),
               })}
               onClick={(event) => handleNavigationClick(event, () => state().openHomePage())}
             >
-              {homePage()?.title ?? t("assistantPanel.home")}
+              <Show when={homeAgent()}>
+                {(agent) => (
+                  <AgentIdentityAvatar class="assistant-panel-identity__avatar" agent={agent()} />
+                )}
+              </Show>
+              <span class="assistant-panel-identity__name">
+                {homeAgent()?.name ?? t("assistantPanel.home")}
+              </span>
             </a>
           ) : (
             <>
@@ -136,7 +144,7 @@ export function AssistantPanelView(props: {
           )}
         </div>
         <div class="rail-header__actions assistant-panel-actions">
-          <Show when={!frame().rightOnly}>
+          <Show when={dock() !== "sheet" && !frame().rightOnly}>
             <button
               class="oc-icon-button oc-icon-button--28 rail-header__action assistant-panel-icon"
               type="button"
@@ -181,41 +189,20 @@ export function AssistantPanelView(props: {
           return (
             <Errored
               fallback={(error, reset) => {
-                let active = true;
-                const canRetry = () => active && state().shouldLoadContent();
-                async function retry() {
-                  if (!canRetry()) {
-                    return;
-                  }
-                  if (
-                    isStaleChunkImportError(error()) &&
-                    (await retryStaleChunkReloadWhenReachable({ canReload: canRetry }))
-                  ) {
-                    return;
-                  }
-                  if (canRetry()) {
-                    reset();
-                  }
-                }
-                onSettled(() => {
-                  const stale = isStaleChunkImportError(error());
-                  return () => {
-                    active = false;
-                    if (stale) {
-                      cancelStaleChunkRecovery();
-                    }
-                  };
+                const isStale = () => isStaleChunkImportError(error());
+                const onRetry = createLazyPanelRetry({
+                  shouldLoad: () => state().shouldLoadContent(),
+                  isStale,
+                  reset,
                 });
                 return (
                   <LazyViewError
                     actionLabel={t("common.retry")}
                     error={error()}
-                    stale={isStaleChunkImportError(error())}
+                    stale={isStale()}
                     subtitle={t("assistantPanel.title")}
                     onClose={() => state().setOpen(false)}
-                    onRetry={() => {
-                      void retry();
-                    }}
+                    onRetry={onRetry}
                   />
                 );
               }}

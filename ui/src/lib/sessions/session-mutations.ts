@@ -9,11 +9,12 @@ import type {
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { formatUiError } from "../format-error.ts";
 import type { SessionCreateParams, SessionCreateRequestOptions } from "./create.ts";
-import type {
-  SessionPatch,
-  SessionPatchOptions,
-  SessionPatchResult,
-  SessionPatchRoute,
+import {
+  changesSessionPlacement,
+  type SessionPatch,
+  type SessionPatchOptions,
+  type SessionPatchResult,
+  type SessionPatchRoute,
 } from "./patch.ts";
 import { mapSessionResultRows } from "./reconcile.ts";
 import { createSessionArchiveState } from "./session-archive-state.ts";
@@ -27,6 +28,7 @@ import {
   createOptimisticRowField,
   createOptimisticPinPatches,
   createOptimisticSettingsPatches,
+  optimisticSessionRowFields,
   resolvePendingConversation,
   resolvePendingRowTarget,
   resolvePredecessorRowTarget,
@@ -58,6 +60,16 @@ export function createSessionMutations(host: SessionMutationsHost) {
     host.archiveFields,
   );
   const preparedWorkSessionKeys = new Set<string>();
+  const latestPlacements = new Map<string, symbol>();
+  const claimPlacement = (key: string, patchParams: SessionPatch, agentId?: string | null) => {
+    if (!changesSessionPlacement(patchParams)) {
+      return () => true;
+    }
+    const target = JSON.stringify([agentId ?? null, key.trim()]);
+    const claim = Symbol(target);
+    latestPlacements.set(target, claim);
+    return () => latestPlacements.get(target) === claim;
+  };
   const patchRowLocal = createSessionRowLocalPatch(host);
 
   const optimisticPins = createOptimisticPinPatches(host);
@@ -92,7 +104,8 @@ export function createSessionMutations(host: SessionMutationsHost) {
     rowPatches,
     identity: (row) => pendingRowIdentity(host.snapshot(), row),
   };
-  const hasPendingRowPatches = () => rowPatches.some((owner) => owner.hasPending());
+  const hasPendingRowPatches = (identity?: string) =>
+    rowPatches.some((owner) => owner.hasPending(identity));
   const applyPendingRow = (
     row: GatewaySessionRow,
     sourceAgentId?: string | null,
@@ -169,8 +182,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
       patchParams.label !== undefined ||
       patchParams.icon !== undefined ||
       patchParams.color !== undefined ||
-      options.previewSidebarRoot ||
-      patchParams.category !== undefined ||
+      changesSessionPlacement(patchParams) ||
       patchParams.snoozedUntil !== undefined ||
       patchParams.pinned !== undefined ||
       patchParams.unread === false ||
@@ -236,6 +248,8 @@ export function createSessionMutations(host: SessionMutationsHost) {
         unreadPatchToken = optimisticUnread.prepare(() => false)(pendingTarget);
       }
     };
+    const placementBefore = options.placementBefore ?? host.publishedRow(key);
+    const ownsPlacement = claimPlacement(key, patchParams, options.agentId);
     if (!options.waitFor) {
       startOptimisticPatch();
     }
@@ -319,6 +333,15 @@ export function createSessionMutations(host: SessionMutationsHost) {
           settingsTargetWasReplaced,
           canDispatchSettings,
           ownsSettingsPatch,
+          placementBefore,
+          ownsPlacement,
+          resendPlacement: (resend) =>
+            patchNow(key, resend, {
+              ...options,
+              placementBefore,
+              waitFor: undefined,
+              predecessorReceipt: undefined,
+            }),
           releaseUncertainCategory() {
             if (categoryPatchToken && pendingTarget) {
               optimisticCategories.settle(pendingTarget, categoryPatchToken, false, false);
@@ -356,8 +379,8 @@ export function createSessionMutations(host: SessionMutationsHost) {
     return Promise.resolve(execution);
   };
 
-  const patch: SessionPatchRoute = async (key, patchParams, options = {}) =>
-    deferSessionPatch(
+  const patch: SessionPatchRoute = async (key, patchParams, options = {}) => {
+    const deferred = deferSessionPatch(
       host,
       metadataFields,
       optimisticArchive,
@@ -365,7 +388,13 @@ export function createSessionMutations(host: SessionMutationsHost) {
       key,
       patchParams,
       options,
-    ) ?? patchNow(key, patchParams, options);
+    );
+    if (deferred) {
+      claimPlacement(key, patchParams, options.agentId);
+      return deferred;
+    }
+    return patchNow(key, patchParams, options);
+  };
 
   const patchMany = async (
     targets: SessionsPatchManyParams["targets"],
@@ -458,7 +487,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
       host.retirePullRequestSummary(key);
       archiveState.clear(key);
       preparedWorkSessionKeys.delete(key.trim());
-      modelOverrides.set(key, undefined);
+      modelOverrides.retire(key);
     },
     patch,
     patchNow,
@@ -479,14 +508,17 @@ export function createSessionMutations(host: SessionMutationsHost) {
       applyPendingRow(archiveState.applyRow(row), sourceAgentId),
     observePendingFields(
       row: GatewaySessionRow,
-      names: readonly string[],
-      sourceAgentId?: string | null,
+      sourceAgentId: string | null | undefined,
+      fields?: readonly string[],
     ) {
       if (!hasPendingRowPatches()) {
         return;
       }
       const snapshot = host.snapshot();
       const identity = pendingRowIdentity(snapshot, row, sourceAgentId);
+      if (!identity || !hasPendingRowPatches(identity)) {
+        return;
+      }
       const current = host.findRow(
         (candidate, agentId) =>
           candidate.sessionId === row.sessionId &&
@@ -499,6 +531,11 @@ export function createSessionMutations(host: SessionMutationsHost) {
       ) {
         return;
       }
+      const names =
+        fields ??
+        (row.rowMode
+          ? optimisticSessionRowFields.filter((field) => Object.hasOwn(row, field))
+          : optimisticSessionRowFields);
       for (const owner of rowPatches) {
         owner.observe(row, names, identity);
       }
@@ -513,10 +550,18 @@ export function createSessionMutations(host: SessionMutationsHost) {
       }
       return mapSessionResultRows(archived, (row) => applyPendingRow(row, sourceAgentId));
     },
+    pendingInvolvement(key: string, agentId: string) {
+      if (!involvement.hasPending()) {
+        return undefined;
+      }
+      const target = resolvePendingConversation(host.snapshot(), key, agentId);
+      return target ? involvement.read(target.identity) : undefined;
+    },
     observeArchiveState: archiveState.observe,
     observeArchiveRead: archiveState.observeRead,
     confirmArchiveState: archiveState.confirm,
     reset,
+    isModelPatchPending: modelOverrides.isPending,
     retireModelOverride: modelOverrides.retire,
     archiveVisibility(this: void, key: string): SessionArchiveVisibility | undefined {
       const target = optimisticArchive.hasPending()
@@ -531,6 +576,18 @@ export function createSessionMutations(host: SessionMutationsHost) {
     },
     beginArchive: archiveState.beginPending,
     isPreparedWorkSession: (key: string) => preparedWorkSessionKeys.has(key.trim()),
+    /**
+     * Every fact archiveVisibility(), isPreparedWorkSession() and sidebarRootPreview() read
+     * besides the row.
+     */
+    sidebarFacts: () => [
+      ...archiveState.facts(),
+      ...optimisticArchive
+        .current()
+        .map(([identity, next]) => `optimistic\0${identity}\0${String(next.archived)}`),
+      ...[...preparedWorkSessionKeys].map((key) => `prepared\0${key}`),
+      ...(placement.roots?.facts() ?? []),
+    ],
     settlePrepared(result: SessionsListResult | null) {
       for (const row of result?.sessions ?? []) {
         modelOverrides.settleCreated(row);

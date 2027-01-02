@@ -93,12 +93,64 @@ it("keeps music format metadata independent between modes and provider instances
     expect(formats).toEqual({
       "lyria-3-clip-preview": ["mp3"],
       "lyria-3-pro-preview": ["mp3", "wav"],
+      "lyria-4": ["mp3"],
     });
   }
   expect(new Set(formatsByMode).size).toBe(4);
   for (const model of ["lyria-3-clip-preview", "lyria-3-pro-preview"]) {
     expect(new Set(formatsByMode.map((formats) => formats?.[model])).size).toBe(4);
   }
+});
+
+it("generates Lyria 4 audio and rejects cover images before dispatch", async () => {
+  generateContentMock.mockResolvedValue(googleMusicAudioResponse());
+  const result = await generateMusic({ model: "lyria-4", format: "mp3" });
+  expect(result.tracks[0]?.mimeType).toBe("audio/mpeg");
+  expect(generateContentMock).toHaveBeenCalledWith(expect.objectContaining({ model: "lyria-4" }));
+  await expect(
+    generateMusic({
+      model: "lyria-4",
+      inputImages: [{ buffer: Buffer.from("image"), mimeType: "image/png" }],
+    }),
+  ).rejects.toThrow("does not accept reference images");
+  expect(generateContentMock).toHaveBeenCalledTimes(1);
+});
+
+it("names returned audio by its bytes when the provider omits a specific type", async () => {
+  const data = "UklGRjQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YRAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  const buffer = Buffer.from(data, "base64");
+  generateContentMock.mockResolvedValue(
+    googleMusicResponse([
+      { text: "Chorus" },
+      { inlineData: { data } },
+      { inline_data: { data, mime_type: "application/octet-stream; charset=binary" } },
+      { inlineData: { data, mimeType: "binary/octet-stream" } },
+    ]),
+  );
+  const result = await generateMusic({ model: "lyria-3-pro-preview", format: "mp3" });
+  expect(result.lyrics).toEqual(["Chorus"]);
+  expect(result.tracks).toEqual(
+    [1, 2, 3].map((index) => ({
+      buffer,
+      mimeType: "audio/wav",
+      fileName: `track-${index}.wav`,
+    })),
+  );
+});
+
+it("keeps a declared audio type and the MPEG fallback for unrecognized bytes", async () => {
+  const data = Buffer.from("unknown bytes").toString("base64");
+  generateContentMock.mockResolvedValue(
+    googleMusicResponse([
+      { inlineData: { data, mimeType: "audio/mpeg" } },
+      { inline_data: { data } },
+    ]),
+  );
+  const { tracks } = await generateMusic({ model: "lyria-3-pro-preview", format: "wav" });
+  expect(tracks.map(({ mimeType, fileName }) => [mimeType, fileName])).toEqual([
+    ["audio/mpeg", "track-1.mp3"],
+    ["audio/mpeg", "track-2.mp3"],
+  ]);
 });
 
 it.each<{ model: string; format: NonNullable<GenerateMusicRequest["format"]> }>([

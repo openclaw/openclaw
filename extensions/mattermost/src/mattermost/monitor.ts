@@ -6,14 +6,20 @@ import {
   normalizeTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getMattermostRuntime } from "../runtime.js";
-import { createMattermostAccountClient, resolveMattermostAccount } from "./accounts.js";
+import {
+  bindMattermostClientConfig,
+  createMattermostAccountClient,
+  resolveMattermostAccount,
+} from "./accounts.js";
 import { fetchMattermostMe, type MattermostUser } from "./client.js";
+import { createMattermostGroupHistory } from "./group-history.js";
 import {
   computeInteractionCallbackUrl,
   resolveInteractionCallbackPath,
   setInteractionCallbackUrl,
   setInteractionSecret,
 } from "./interactions.js";
+import { createMattermostRoutingConfigReader } from "./monitor-event-plan.js";
 import { normalizeMention } from "./monitor-helpers.js";
 import {
   createMattermostIngressMonitor,
@@ -86,6 +92,10 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     accountId: account.accountId,
   });
   const { client, baseUrl, botToken } = createMattermostAccountClient(account, opts);
+  const readRoutingConfig = createMattermostRoutingConfigReader(
+    bindMattermostClientConfig(cfg, account, { baseUrl, token: botToken }),
+    readConfig,
+  );
 
   let botUser!: MattermostUser;
   await runWithReconnect(
@@ -173,6 +183,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     core,
     runtime,
     cfg,
+    readConfig: readRoutingConfig,
     account,
     client,
     pairing,
@@ -195,6 +206,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     await registerMattermostMonitorSlashCommands({
       client,
       cfg,
+      readConfig: readRoutingConfig,
       runtime,
       account,
       baseUrl,
@@ -205,7 +217,8 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     throw error;
   }
   const slashEnabled = getSlashCommandState(account.accountId) != null;
-  const handlePost = createMattermostPostHandler(monitor);
+  const groupHistory = createMattermostGroupHistory();
+  const handlePost = createMattermostPostHandler(monitor, groupHistory);
   const handleReactionEvent = createMattermostReactionHandler(monitor);
 
   type DebounceEntry = {
@@ -278,7 +291,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
               mergedPost,
               last.payload,
               admissionLifecycle,
-              entries.length > 1 ? entries.map((entry) => entry.post.id) : undefined,
+              entries.map((entry) => entry.post),
             );
           }
           if (shutdown.signal.aborted || admissionLifecycle.abortSignal.aborted) {
@@ -335,6 +348,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     nextSeq: () => sequence++,
     getBotUpdateAt: async () => (await fetchMattermostMe(client)).update_at ?? 0,
     onPosted: ingress.receive,
+    onEdited: groupHistory.edit,
     onReaction: handleReactionEvent,
   });
 

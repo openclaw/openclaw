@@ -11,6 +11,7 @@ import { createPrependCorpus } from "./chat-thread-prepend-corpus.test-support.t
 import { createProps } from "./chat-thread.test-support.ts";
 import {
   buildCachedChatItems,
+  findLiveStreamIndex,
   getChatItemsGeneration,
   resetChatThreadState,
 } from "./chat-thread.ts";
@@ -535,12 +536,55 @@ describe("older-page prepend reuse", () => {
     ]);
   });
 
+  it("links a retained answer when the matching question loads on an older page", () => {
+    const ask = message("ask", "user", 1, "Ready?", {
+      __openclaw: { id: "ask", senderId: "alice", idempotencyKey: "build:user" },
+    });
+    const recent = [
+      ...Array.from({ length: 6 }, (_, i) =>
+        message(`p${i}`, "user", i + 2, `Question ${i}`, {
+          __openclaw: { id: `p${i}`, senderId: i % 2 ? "bob" : "carol" },
+        }),
+      ),
+      message("answer", "assistant", 8, "Ready", { runId: "build" }),
+    ];
+    build("late-answer", recent, {});
+    const last = build("late-answer", [ask, ...recent], {}).at(-1);
+    expect(last?.kind === "group" && last.replyToMessage?.message).toBe(ask);
+  });
+
   it("builds only an older page and its seam turns", () => {
     resetChatThreadState();
     const corpus = createPrependCorpus(3_000);
     build("older-page", corpus.slice(1_000), {});
-    const sizes = seamBuilds(() => build("older-page", corpus, {}));
+    const sizes = seamBuilds(() => {
+      const items = build("older-page", corpus, {});
+      const first = items[0];
+      if (!first) {
+        throw new Error("Expected a prepended history row");
+      }
+      const read = vi.fn(Reflect.get);
+      items[0] = new Proxy<typeof first>(first, { get: read });
+      expect(findLiveStreamIndex(items)).toBe(-1);
+      expect(read).not.toHaveBeenCalled();
+    });
     expect(sizes.reduce((total, size) => total + size, 0)).toBeLessThan(1_100);
+    resetChatThreadState();
+  });
+
+  it("reads each message once when long agent turns leave few prompts to anchor a page", () => {
+    resetChatThreadState();
+    const history = Array.from({ length: 600 }, (_, index) =>
+      message(`long-${index}`, index % 100 ? "assistant" : "user", index + 1, `Step ${index}`),
+    );
+    build("long-turns", history.slice(75), {});
+    let items: ReturnType<typeof build> = [];
+    const sizes = seamBuilds(() => {
+      items = build("long-turns", history, {});
+    });
+    expect(sizes.reduce((total, size) => total + size, 0)).toBeLessThanOrEqual(600);
+    build("long-turns-full", history.slice(75), {});
+    expect(items).toEqual(build("long-turns-full", history, {}, fresh()));
     resetChatThreadState();
   });
 

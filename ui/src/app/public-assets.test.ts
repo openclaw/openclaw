@@ -24,6 +24,7 @@ describe("controlUiPublicAssetPath", () => {
     document.documentElement.setAttribute(attribute, `build-a-${firstHash}`);
     try {
       for (const asset of [
+        "favicon-still.svg",
         "favicon.svg",
         "apple-touch-icon.png",
         "manifest.webmanifest",

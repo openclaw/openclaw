@@ -48,6 +48,8 @@ type SessionRow = {
 
 export type SessionListResult = {
   sessions?: SessionRow[];
+  nextOffset?: number | null;
+  hasMore?: boolean;
 };
 
 export type SessionDescribeResult = {

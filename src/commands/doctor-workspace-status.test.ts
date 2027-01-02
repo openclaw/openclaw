@@ -1,8 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
+import * as cliProfile from "../cli/profile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshotScopeRunner } from "../plugins/current-plugin-metadata-snapshot.js";
+import { recordPluginSdkDeprecatedImport } from "../plugins/sdk-deprecated-imports.js";
+import { buildPluginSdkDeprecationNotices } from "../plugins/sdk-deprecation-notices.js";
+import { recordPluginSdkDeprecationUsage } from "../plugins/sdk-deprecation-usage.js";
 import { createPluginLoadResult, createPluginRecord } from "../plugins/status.test-fixtures.js";
-import { collectWorkspaceStatusHealthFindings } from "./doctor-workspace-status.js";
+import {
+  collectPluginLoadHealthFindings,
+  collectWorkspaceStatusHealthFindings,
+} from "./doctor-workspace-status.js";
 
 const hookNotice = { pluginId: "legacy-plugin", code: "hook-only", message: "is hook-only" };
 
@@ -53,21 +60,25 @@ describe("collectWorkspaceStatusHealthFindings", () => {
         ...createPluginLoadResult({ plugins: [], diagnostics: [diagnostic] }),
       };
     });
+    const pluginId = "sdk-fixture";
+    recordPluginSdkDeprecatedImport(pluginId, "openclaw/plugin-sdk/agent-runtime");
+    recordPluginSdkDeprecationUsage(pluginId, "earlier", "earlier", "current", "2026-12-31");
     mocks.buildPluginCompatibilityNotices.mockImplementation(({ report }) => {
       expect(activeWorkspace).toBe(report.workspaceDir);
-      return [
-        hookNotice,
-        { pluginId: "codex", code: "deprecated-sdk-api", removalDate: "2026-10-01" },
-      ];
+      const [notice] = buildPluginSdkDeprecationNotices(pluginId);
+      return [hookNotice, { ...notice, pluginId }];
     });
 
     const findings = collectWorkspaceStatusHealthFindings({}, { runWithPluginMetadataSnapshot });
     expect(findings.map((finding) => finding.message)).toEqual([
       'Agent "alpha": legacy-plugin is hook-only',
-      "Plugin codex uses older OpenClaw APIs. Migration date: 2026-10-01.",
+      "Plugin sdk-fixture uses older OpenClaw APIs. Migration date: 2026-12-31.",
       'Agent "alpha": board widget registration has invalid kind',
       'Agent "beta": legacy-plugin is hook-only',
     ]);
+    expect(findings[1]?.fixHint).toBe(
+      "Check for a plugin update. If the plugin still fails, contact its maintainer.",
+    );
     expect(findings.filter((finding) => finding.target === "broken-fixture")).toHaveLength(1);
     expect(activeWorkspace).toBeUndefined();
   });
@@ -85,13 +96,44 @@ describe("collectWorkspaceStatusHealthFindings", () => {
       }),
     });
     mocks.buildPluginCompatibilityNotices.mockReturnValue([]);
-    expect(collectWorkspaceStatusHealthFindings({})).toEqual([
+    using selection = vi.spyOn(cliProfile, "getSelectedCliProfile");
+    selection.mockReturnValue("default");
+    const env = { OPENCLAW_PROFILE: "default" };
+    expect(collectWorkspaceStatusHealthFindings({}, { env })).toEqual([
       expect.objectContaining({
         target: "broken",
         category: "fix-now",
-        fixHint: expect.stringContaining("openclaw plugins inspect broken --runtime"),
+        fixHint: expect.stringContaining(
+          "openclaw --profile default plugins inspect broken --runtime",
+        ),
       }),
     ]);
+  });
+
+  it("leaves inherited profiles implicit for plugin inspection and retry", () => {
+    const [finding] = collectPluginLoadHealthFindings(
+      [{ level: "error", pluginId: "broken", message: "load failed" }],
+      { OPENCLAW_PROFILE: "work" },
+    );
+    expect(finding?.fixHint).toContain("Run openclaw plugins inspect broken --runtime");
+    expect(finding?.fixHint).toContain("rerun openclaw doctor.");
+  });
+
+  it("keeps plugin load recovery commands in the selected container", () => {
+    const findings = collectPluginLoadHealthFindings(
+      [
+        { level: "error", pluginId: "broken", message: "load failed" },
+        { level: "warn", message: "compatibility warning" },
+        { level: "warn", message: "custom advice", fixHint: "Check the manifest." },
+      ],
+      { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: "box" },
+    );
+    expect(findings[0]?.fixHint).toContain(
+      "openclaw --container box plugins inspect broken --runtime",
+    );
+    expect(findings[0]?.fixHint).toContain("rerun openclaw --container box doctor");
+    expect(findings[1]?.fixHint).toContain("openclaw --container box plugins inspect --all");
+    expect(findings[2]?.fixHint).toBe("Check the manifest.");
   });
 
   it("collects plugin version drift as structured findings", async () => {

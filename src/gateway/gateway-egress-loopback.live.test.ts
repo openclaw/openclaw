@@ -13,6 +13,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { writeToolCallResponse } from "./gateway-provider-fixture.test-support.js";
 import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
+import { buildOpenAiResponsesTestModel } from "./test-openai-responses-model.js";
 
 const describeLive = isLiveTestEnabled() ? describe : describe.skip;
 const MODEL_REF = "egress-proof/egress-proof";
@@ -112,18 +113,7 @@ function createConfig(url: string): OpenClawConfig {
           apiKey: "test-placeholder",
           api: "openai-responses",
           request: { allowPrivateNetwork: true },
-          models: [
-            {
-              id: "egress-proof",
-              name: "egress-proof",
-              api: "openai-responses",
-              reasoning: false,
-              input: ["text"],
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              contextWindow: 128_000,
-              maxTokens: 4096,
-            },
-          ],
+          models: [buildOpenAiResponsesTestModel("egress-proof", 128_000, 4096)],
         },
       },
     },

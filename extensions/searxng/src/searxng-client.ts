@@ -34,19 +34,19 @@ const SEARXNG_BASE_URL_ENV_VAR = "SEARXNG_BASE_URL";
 const SEARXNG_BASE_URL_PATH = "plugins.entries.searxng.config.webSearch.baseUrl";
 const DEFAULT_TIMEOUT_SECONDS = 20;
 const MAX_RESPONSE_BYTES = 1_000_000;
-function readUnresponsiveEngines(parsed: unknown): string[] {
+function readUnresponsiveEngines(parsed: unknown) {
   const raw = asOptionalObjectRecord(parsed)?.unresponsive_engines;
   const engines: string[] = [];
+  let timedOut = false;
   for (const entry of Array.isArray(raw) ? raw : []) {
     const [engine, reason] = Array.isArray(entry) ? entry : [entry];
     if (typeof engine !== "string" || engine.length === 0) {
       continue;
     }
-    engines.push(
-      typeof reason === "string" && reason.length > 0 ? `${engine} (${reason})` : engine,
-    );
+    timedOut ||= typeof reason === "string" && SEARXNG_TIMEOUT_LABELS.has(reason);
+    engines.push(typeof reason === "string" && reason !== "" ? `${engine} (${reason})` : engine);
   }
-  return engines;
+  return { engines, timedOut };
 }
 
 function normalizeBaseUrl(value: unknown): string | undefined {
@@ -266,15 +266,27 @@ export async function runSearxngSearch(params: {
         .map((category) => category.trim().toLowerCase())
         .filter((category) => category.length > 0);
       if (normalized.length > 0 && !normalized.includes("general")) {
-        page = await fetchSearxngResults("general");
+        const fallback = await fetchSearxngResults("general");
         signal?.throwIfAborted();
+        if (
+          fallback.results.length > 0 ||
+          (fallback.unresponsiveEngines.engines.length === 0 && !page.unresponsiveEngines.timedOut)
+        ) {
+          page = fallback;
+        } else {
+          const { engines, timedOut } = fallback.unresponsiveEngines;
+          page.unresponsiveEngines.engines = page.unresponsiveEngines.engines.concat(engines);
+          page.unresponsiveEngines.timedOut ||= timedOut;
+        }
       }
     }
-    const { results, unresponsiveEngines } = page;
-    if (results.length === 0 && unresponsiveEngines.length > 0) {
-      throw new Error(
-        `SearXNG returned no results and reported unresponsive engines: ${unresponsiveEngines.join(", ")}.`,
-      );
+    const {
+      results,
+      unresponsiveEngines: { engines, timedOut },
+    } = page;
+    if (results.length === 0 && engines.length > 0) {
+      const message = `SearXNG returned no results and reported unresponsive engines: ${engines.join(", ")}.`;
+      throw timedOut ? new DOMException(message, "TimeoutError") : new Error(message);
     }
 
     signal?.throwIfAborted();
@@ -296,3 +308,57 @@ export async function runSearxngSearch(params: {
     cleanup();
   }
 }
+
+const SEARXNG_TIMEOUT_LABELS = new Set([
+  "aikakatkaistu",
+  "amuigh",
+  "avbrott",
+  "čas vypršel",
+  "časový limit",
+  "délai dépassé",
+  "eltempiĝo",
+  "expirado",
+  "expirat",
+  "hết thời gian",
+  "időtúllépés",
+  "itxarote-denbora",
+  "kōniec czasu",
+  "laikas baigėsi",
+  "masa tamat",
+  "noildze",
+  "odmor",
+  "panandaliang pagtigil",
+  "päring aegus",
+  "pauza",
+  "przekroczenie czasu",
+  "tempo esgotado",
+  "tempo máximo",
+  "tempo scaduto",
+  "terfyn amser",
+  "tidsavbrudd",
+  "timeout",
+  "tydsverloop",
+  "udløbstid",
+  "verlopen",
+  "waktu habis",
+  "zaman aşımı",
+  "Zeitüberschreitung",
+  "Λήξη χρόνου",
+  "вакыт бетте",
+  "изчакване",
+  "истекло время ожидания",
+  "тайм-аут",
+  "тајмаут",
+  "פקיעת זמן",
+  "انتهت المهلة",
+  "مهلت پاسخ‌دهی به پایان رسید",
+  "সময় শেষ",
+  "நேரம் முடிந்தது",
+  "సమయం ముగిసినది",
+  "වෙලාව අවසන්",
+  "หมดเวลา",
+  "대기 시간",
+  "タイムアウト",
+  "超时",
+  "逾時",
+]);

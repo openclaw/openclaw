@@ -15,6 +15,7 @@ import {
   buildHistoryContextFromEntries,
   buildInboundHistoryFromEntries,
   createChannelHistoryWindow,
+  normalizeHistoryMediaEntries,
 } from "openclaw/plugin-sdk/reply-history";
 import { resolveBatchedReplyThreadingPolicy } from "openclaw/plugin-sdk/reply-reference";
 import { buildAgentSessionKey, resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
@@ -28,6 +29,7 @@ import {
 import { resolveDiscordConversationIdentity } from "../conversation-identity.js";
 import { ChannelType } from "../internal/discord.js";
 import { normalizeDiscordAllowList, normalizeDiscordSlug } from "./allow-list.js";
+import type { DiscordHistoryEditWindow } from "./history-edits.js";
 import {
   buildDiscordInboundAccessContext,
   createDiscordSupplementalContextAccessChecker,
@@ -63,6 +65,7 @@ export async function buildDiscordMessageProcessContext(params: {
   ctx: DiscordMessagePreflightContext;
   text: string;
   mediaList: DiscordMediaInfo[];
+  historyEdits?: DiscordHistoryEditWindow;
 }) {
   const { ctx, text, mediaList } = params;
   const {
@@ -124,8 +127,8 @@ export async function buildDiscordMessageProcessContext(params: {
   const senderLabel = sender.label;
   const isForumParent =
     threadParentType === ChannelType.GuildForum || threadParentType === ChannelType.GuildMedia;
-  const forumParentSlug =
-    isForumParent && threadParentName ? normalizeDiscordSlug(threadParentName) : "";
+  const threadParentSlug = threadParentName ? normalizeDiscordSlug(threadParentName) : "";
+  const forumParentSlug = isForumParent ? threadParentSlug : "";
   const threadChannelId = threadChannel?.id;
   const threadParentInheritanceEnabled = discordConfig?.thread?.inheritParent ?? false;
   const isForumStarter =
@@ -138,20 +141,14 @@ export async function buildDiscordMessageProcessContext(params: {
   const senderUsername = sender.isPluralKit
     ? (sender.tag ?? sender.name ?? author.username)
     : author.username;
-  const { groupSystemPrompt, ownerAllowFrom, channelStructuredContext, toolPolicy } =
-    buildDiscordInboundAccessContext({
-      cfg,
-      accountId,
-      parentId: threadParentId,
-      channelConfig,
-      guildInfo,
-      sender: { id: sender.id, name: sender.name, tag: sender.tag },
-      senderName,
-      senderUsername,
-      allowNameMatching: isDangerousNameMatchingEnabled(discordConfig),
-      isGuild: isGuildMessage,
-      channelTopic: channelInfo?.topic,
-    });
+  const { ownerAllowFrom, channelStructuredContext } = buildDiscordInboundAccessContext({
+    channelConfig,
+    guildInfo,
+    sender: { id: sender.id, name: sender.name, tag: sender.tag },
+    allowNameMatching: isDangerousNameMatchingEnabled(discordConfig),
+    isGuild: isGuildMessage,
+    channelTopic: channelInfo?.topic,
+  });
   const pinnedMainDmOwner = isDirectMessage
     ? resolvePinnedMainDmOwnerFromAllowlist({
         dmScope: cfg.session?.dmScope,
@@ -201,6 +198,7 @@ export async function buildDiscordMessageProcessContext(params: {
   const isHistoryCurrent = () => !abortSignal?.aborted && ctx.isPolicyCurrent?.() !== false;
   const channelHistory = createChannelHistoryWindow({ historyMap: guildHistories });
   let visibleChannelHistory: DiscordHistoryEntry[] | undefined;
+  let capturedHistory: ReturnType<typeof channelHistory.capture> = [];
   const unavailableMediaCount = mediaList.filter((media) => !media.path).length;
   const appendMediaUnavailableNotice = (body: string | undefined) =>
     unavailableMediaCount > 0
@@ -228,22 +226,29 @@ export async function buildDiscordMessageProcessContext(params: {
     removeDiscordReplayHistoryEntry(guildHistories, messageChannelId, message.id);
     if (historyLimit > 0) {
       if (isGuildMessage) {
-        visibleChannelHistory =
+        const recoveredHistory =
           historySession?.updatedAt === 0
-            ? []
+            ? { entries: [], capturedEntries: [] }
             : await recoverDiscordChannelHistory({
                 ctx,
                 sessionStartedAt: historySession?.sessionStartedAt,
                 isCurrent: isHistoryCurrent,
                 mode: contextVisibilityMode,
                 isSenderAllowed: isSupplementalContextSenderAllowed,
+                historyEdits: params.historyEdits,
               });
+        visibleChannelHistory = recoveredHistory.entries;
+        capturedHistory = recoveredHistory.capturedEntries;
       } else {
         visibleChannelHistory = filterDiscordHistoryEntriesForContext({
           entries: guildHistories.get(messageChannelId) ?? [],
           mode: contextVisibilityMode,
           isSenderAllowed: isSupplementalContextSenderAllowed,
         }).slice(-historyLimit);
+        const selectedHistory = new Set(visibleChannelHistory);
+        capturedHistory = channelHistory
+          .capture({ historyKey: messageChannelId, limit: historyLimit })
+          .filter((recording) => selectedHistory.has(recording.entry));
       }
       if (!isHistoryCurrent()) {
         return null;
@@ -495,7 +500,6 @@ export async function buildDiscordMessageProcessContext(params: {
       historyKind: isGuildMessage ? "recent" : "pending",
     },
     access: {
-      toolPolicy,
       mentions: {
         canDetectMention: ctx.canDetectMention,
         wasMentioned: ctx.effectiveWasMentioned,
@@ -547,7 +551,6 @@ export async function buildDiscordMessageProcessContext(params: {
         label: threadLabel,
         senderAllowed: true,
       },
-      groupSystemPrompt: isGuildMessage ? groupSystemPrompt : undefined,
     },
     extra: {
       MessageSids: batchMessageIds,
@@ -558,6 +561,11 @@ export async function buildDiscordMessageProcessContext(params: {
       ...(preflightAudioTranscript !== undefined ? { Transcript: preflightAudioTranscript } : {}),
       GroupSubject: isDirectMessage ? undefined : groupChannel,
       GroupChannel: groupChannel,
+      GroupPolicyChannel: threadChannel
+        ? (threadParentName ?? "")
+        : isGuildMessage
+          ? channelName
+          : undefined,
       ...(isGuildMessage ? { GroupRequireMention: ctx.groupRequireMention } : {}),
       ChannelStructuredContext: channelStructuredContext,
       OwnerAllowFrom: ownerAllowFrom,
@@ -569,31 +577,35 @@ export async function buildDiscordMessageProcessContext(params: {
   const persistedSessionKey = ctxPayload.SessionKey ?? route.sessionKey;
   if (ctx.inboundEventKind === "room_event" && shouldIncludeChannelHistory) {
     const historyText = formatDiscordMessageHistoryText(message, text);
-    await channelHistory.recordWithMedia({
+    const roomEventEntry: DiscordHistoryEntry = {
+      sender: senderName,
+      body: historyText,
+      timestamp: parseDateStringTimestampMs(message.timestamp),
+      messageId: message.id,
+      mediaIds: resolveDiscordHistoryMediaIds(message),
+      senderProvenance: createDiscordHistorySenderProvenance({ sender, memberRoleIds }),
+      media: normalizeHistoryMediaEntries({
+        media: toHistoryMediaEntries(
+          mediaList.filter((media) => media.messageId == null || media.messageId === message.id),
+          { messageId: message.id },
+        ),
+        messageId: message.id,
+      }),
+    };
+    channelHistory.record({
       historyKey: messageChannelId,
       limit: historyLimit,
-      entry: {
-        sender: senderName,
-        body: historyText,
-        timestamp: parseDateStringTimestampMs(message.timestamp),
-        messageId: message.id,
-        mediaIds: resolveDiscordHistoryMediaIds(message),
-        senderProvenance: createDiscordHistorySenderProvenance({
-          sender,
-          memberRoleIds,
-        }),
-      },
-      media: toHistoryMediaEntries(
-        mediaList.filter((media) => media.messageId == null || media.messageId === message.id),
-        { messageId: message.id },
-      ),
-      messageId: message.id,
+      entry: roomEventEntry,
     });
+    capturedHistory.push(
+      ...channelHistory.capture({ historyKey: messageChannelId, limit: historyLimit }).slice(-1),
+    );
   }
 
   return {
     ctxPayload,
     persistedSessionKey,
+    capturedHistory,
     record: {
       updateLastRoute: {
         sessionKey: persistedSessionKey,

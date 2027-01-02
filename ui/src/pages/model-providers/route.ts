@@ -12,6 +12,7 @@ export type ModelProvidersRouteData = {
   agentId: string | null;
   selectionIntentRevision: number;
   connect?: boolean;
+  connectProfile?: string;
   firstRun?: boolean;
   provider?: string;
   pluginId?: string;
@@ -24,71 +25,21 @@ export function modelProvidersFirstRun(search: string): boolean {
 async function loadModelProvidersRouteData(
   context: Pick<
     ApplicationContext,
-    "gateway" | "agents" | "agentSelection" | "settingsAgentSelection"
+    "gateway" | "agents" | "agentSelection" | "settingsAgentSelection" | "runtimeConfig"
   >,
   options: RouteLoaderOptions,
 ): Promise<ModelProvidersRouteData> {
-  const search = new URLSearchParams(options.location.search);
-  const connect = search.get("connect") === "1";
-  const provider = search.get("provider")?.trim() ?? "";
-  const pluginId = connect ? search.get("plugin")?.trim() || undefined : undefined;
   const firstRun = modelProvidersFirstRun(options.location.search);
-  if (firstRun) {
-    void import("../model-setup/model-setup-page.tsx").catch(() => undefined);
-  }
-  const gateway = context.gateway;
-  const gatewaySnapshot = gateway.snapshot;
   const selection = firstRun ? context.agentSelection : context.settingsAgentSelection;
-  const selectionIntentRevision = selection.intentRevision;
   const owner = {
-    gateway,
-    gatewaySnapshot,
-    selectionIntentRevision,
-    connect,
     firstRun,
-    provider,
-    ...(pluginId ? { pluginId } : {}),
+    gatewaySnapshot: context.gateway.snapshot,
+    selection,
+    selectionIntentRevision: selection.intentRevision,
+    agentId: selection.state.selectedId,
   };
-  let agentId = selection.state.selectedId;
-  const { EMPTY_MODEL_PROVIDERS_DATA, startModelProvidersData } = await import("./load.ts");
-  const client = gatewaySnapshot.phase === "connected" ? gatewaySnapshot.client : null;
-  const isCurrent = () => {
-    const current = gateway.snapshot;
-    return (
-      options.shouldRun() &&
-      current.phase === "connected" &&
-      current.client === gatewaySnapshot.client &&
-      current.hello === gatewaySnapshot.hello &&
-      selection.intentRevision === selectionIntentRevision &&
-      selection.state.selectedId === agentId
-    );
-  };
-  if (client && isCurrent()) {
-    if (!agentId) {
-      await context.agents.ensureList();
-      agentId = selection.state.selectedId;
-    }
-    if (agentId && isCurrent()) {
-      const controller = new AbortController();
-      const read = startModelProvidersData(client, {
-        agentId,
-        signal: AbortSignal.any([options.signal, controller.signal]),
-      });
-      return {
-        ...owner,
-        data: { ...EMPTY_MODEL_PROVIDERS_DATA, ...(await read.auth) },
-        catalog: { promise: read.catalog, controller },
-        client,
-        agentId,
-      };
-    }
-  }
-  return {
-    ...owner,
-    data: EMPTY_MODEL_PROVIDERS_DATA,
-    client: null,
-    agentId,
-  };
+  const { loadModelProvidersRoute } = await import("./load.ts");
+  return loadModelProvidersRoute(context, options, owner);
 }
 
 export const page = defineSolidPage<

@@ -60,7 +60,11 @@ import { resolveSlackAccountDirectTarget } from "./direct-target.js";
 import { resolveSlackEnterpriseUserTeamId } from "./enterprise-user-route.js";
 import { formatSlackError } from "./errors.js";
 import { shouldSuppressLocalSlackExecApprovalPrompt } from "./exec-approvals.js";
-import { resolveSlackGroupRequireMention, resolveSlackGroupToolPolicy } from "./group-policy.js";
+import {
+  resolveRegisteredSlackGroupToolPolicy,
+  resolveSlackGroupRequireMention,
+  resolveSlackGroupSystemPrompt,
+} from "./group-policy.js";
 import { SLACK_TEXT_LIMIT } from "./limits.js";
 import { slackMentionAdapter } from "./mention-adapter.js";
 import { SLACK_PRESENTATION_CAPABILITIES } from "./presentation.js";
@@ -299,7 +303,8 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
     approvalCapability: slackApprovalCapability,
     groups: {
       resolveRequireMention: resolveSlackGroupRequireMention,
-      resolveToolPolicy: resolveSlackGroupToolPolicy,
+      resolveToolPolicy: resolveRegisteredSlackGroupToolPolicy,
+      resolveSystemPrompt: resolveSlackGroupSystemPrompt,
     },
     bindings: {
       compileConfiguredBinding: ({ conversationId }) =>
@@ -351,8 +356,6 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
         }
         const apiTargetId = canonicalizeSlackApiTargetId(parsed.kind, parsed.id, params.target);
         const isDm = parsed.kind === "user";
-        const nativeChannelId = isDm ? undefined : apiTargetId;
-        let nativeDirectUserId = isDm ? apiTargetId : undefined;
         if (
           params.deliveryPurpose === "heartbeat-owner" &&
           isDm &&
@@ -385,7 +388,6 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
             return null;
           }
           peerKind = "direct";
-          nativeDirectUserId = conversation.user;
           peerId = formatSlackTarget({
             teamId: parsed.teamId,
             kind: "user",
@@ -431,9 +433,8 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
             sessionKey: baseSessionKey,
             baseSessionKey,
             recipientSessionExact,
-            nativeChannelId,
-            nativeDirectUserId,
             peer,
+            ...(parsed.teamId && peerKind !== "direct" ? { nativeChannelId: apiTargetId } : {}),
             chatType: peerKind === "direct" ? ("direct" as const) : ("channel" as const),
             from:
               peerKind === "direct"

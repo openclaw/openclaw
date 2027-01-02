@@ -162,7 +162,7 @@ defineDiscordVoiceTests(
           autoJoin: [{ guildId: "g1", channelId: "1001", whenOccupied: true }],
         }),
         client,
-        {},
+        { plugins: { enabled: false } },
         "default",
         "bot-user",
       );
@@ -180,9 +180,15 @@ defineDiscordVoiceTests(
       ];
       const { DiscordVoiceGuildCreateListener } = listenersModule;
       const listener = new DiscordVoiceGuildCreateListener(manager);
-      await listener.handle({ id: "g1", unavailable: false } as never, client as never);
+      const reconcile = vi.spyOn(manager, "reconcileAutoJoinGuild");
+      await listener.handle(
+        { id: "g1", unavailable: false, channels: [] } as never,
+        client as never,
+      );
 
-      await vi.waitFor(() => expectConnectedStatus(manager, "1001"));
+      expect(reconcile).toHaveBeenCalledExactlyOnceWith("g1");
+      await reconcile.mock.results[0]?.value;
+      expectConnectedStatus(manager, "1001");
     });
 
     it.each(["1002"])(
@@ -202,7 +208,7 @@ defineDiscordVoiceTests(
             autoJoin: [{ guildId: "g1", channelId: "1001", whenOccupied: true }],
           }),
           client,
-          {},
+          { plugins: { enabled: false } },
           "default",
           "bot-user",
         );
@@ -238,7 +244,7 @@ defineDiscordVoiceTests(
           autoJoin: [{ guildId: "g1", channelId: "1001", whenOccupied: true }],
         }),
         client,
-        {},
+        { plugins: { enabled: false } },
         "default",
         "bot-user",
       );

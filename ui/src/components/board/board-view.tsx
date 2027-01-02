@@ -1,5 +1,6 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, Errored, For, onSettled, Show } from "solid-js";
+import { isNativeAndroidHost, isNativeMobileHost } from "../../app/native-web-chrome.ts";
 import { registerBoardDocumentEnglish } from "../../i18n/locales/en-board-document.ts";
 import { BOARD_GRID_COLUMNS } from "../../lib/board/grid-constants.ts";
 import {
@@ -8,12 +9,16 @@ import {
   FINE_POINTER_QUERY,
   layout,
 } from "../../lib/board/grid.ts";
+import { isPluginPage } from "../../lib/board/plugin-page.ts";
+import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { resolveSessionTitleText } from "../../lib/session-display.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
-import "../../styles/board.css";
+import { retainShadowStyles } from "../solid/shadow-styles.ts";
 import { BoardTabs } from "./board-tabs.tsx";
+import "../../styles/board.css";
 import {
   createBoardViewState,
   orderedWidgets,
@@ -23,6 +28,7 @@ import {
 } from "./board-view-state.ts";
 import type { BoardWidgetCellMethods, BoardWidgetCellProps } from "./board-widget-cell-options.ts";
 import { BoardWidgetCell } from "./board-widget-cell.solid.tsx";
+import androidMenuStyles from "./board-widget-menu-android.css?inline";
 
 registerEnglishCatalog(registerBoardDocumentEnglish);
 
@@ -41,10 +47,21 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
   const [layoutRevision, setLayoutRevision] = createSignal(0, { ownedWrite: true });
   const invalidateLayout = () => setLayoutRevision((value) => value + 1);
   const entries = new Map<string, CellEntry>();
-  const owner = createBoardViewState(props, host, () =>
-    [...entries.values()].flatMap(({ element }) => (element ? [element] : [])),
+  const context = useOptionalApplication();
+  const owner = createBoardViewState(
+    props,
+    host,
+    () => [...entries.values()].flatMap(({ element }) => (element ? [element] : [])),
+    () => {
+      const key = props.snapshot?.sessionKey;
+      const row = context?.sessions?.state.result?.sessions.find((entry) => entry.key === key);
+      return key ? resolveSessionTitleText(key, row) : undefined;
+    },
   );
   views.set(host, owner);
+  onSettled(() =>
+    isNativeAndroidHost() ? retainShadowStyles(host.ownerDocument, [androidMenuStyles]) : undefined,
+  );
   let disposed = false;
   const cellKey = (name: string) =>
     JSON.stringify([
@@ -88,9 +105,14 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
     const activeNames = new Set(activeWidgets.map((widget) => widget.name));
     const activeRects = rects.filter((rect) => activeNames.has(rect.name));
     const fullWidth = activeWidgets.length === 1 && activeWidgets[0]?.sizeW === BOARD_GRID_COLUMNS;
+    const pluginPage =
+      isPluginPage(activeWidgets) &&
+      (Boolean(props.pageWidgetName) ||
+        (isNativeMobileHost() && activeWidgets[0]?.heightMode !== "fixed"));
     const page =
       fullWidth &&
-      (activeWidgets[0]?.name === props.pageWidgetName ||
+      (pluginPage ||
+        activeWidgets[0]?.name === props.pageWidgetName ||
         activeWidgets[0]?.pluginKind === "session:website" ||
         activeWidgets[0]?.pluginKind === "browser:dashboard");
     const loading = !snapshot || state.initialLoading;
@@ -127,6 +149,7 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
             state.drop?.resized === rect.name ? undefined : owner.contentHeights.get(rect.name),
           fitAutoContent,
           pageChrome: rect.name === props.pageWidgetName,
+          fillsPage: pluginPage && visible,
           tabs,
           session: props.session,
           sessionKey: snapshot?.sessionKey ?? "",
@@ -181,6 +204,7 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
       empty: activeRects.length === 0,
       fullWidth,
       page,
+      pluginPage,
       loading,
       cells: [...entries.values()],
       state,
@@ -220,6 +244,7 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
           {
             "board-view--single-full-width": view().fullWidth,
             "board-view--page": view().page,
+            "board-view--plugin-page": view().pluginPage,
             "board-view--loading": view().loading,
           },
         ]}

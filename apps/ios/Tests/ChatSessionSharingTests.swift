@@ -49,11 +49,11 @@ final class ChatSessionSharingTests: XCTestCase {
     func testShareSitsUnderNewChatOnlyForASavedChat() {
         let sections = ChatActionsMenu.sections(
             isMainChat: false, isSaved: true, hasInfoPage: true, hasContextUsage: false,
-            canArchive: true, canShare: true)
+            offersArchive: true, canShare: true)
         XCTAssertEqual(sections.first, [.newChat, .share])
         let draft = ChatActionsMenu.sections(
             isMainChat: false, isSaved: false, hasInfoPage: false, hasContextUsage: false,
-            canArchive: false, canShare: true)
+            offersArchive: false, canShare: true)
         XCTAssertEqual(draft.first, [.newChat])
     }
 
