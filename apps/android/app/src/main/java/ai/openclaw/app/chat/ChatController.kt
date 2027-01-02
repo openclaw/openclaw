@@ -5858,16 +5858,17 @@ class ChatController internal constructor(
                     pendingRuns.filterNotTo(mutableSetOf()) { it in runIdsOwnedAtRequest }
                   }
                 latestAppliedHistoryRequest = requestSequence
+                val reconciledHistory = history.copy(messages = reconcileMessageIds(_messages.value, history.messages).distinctBy { it.id })
                 val paging = historyWindow?.takeIf { it.owner == windowOwner }?.paging == true
                 historyWindow =
                   HistoryWindow(
                     windowOwner,
-                    history,
+                    reconciledHistory,
                     window?.mutex ?: Mutex(),
                     paging = paging,
                   )
-                historyPagingMutable.value = history.paging(loading = paging, part = historyPagingMutable.value.part)
-                _defaultModelRef.value = history.defaultModelRef
+                historyPagingMutable.value = reconciledHistory.paging(loading = paging, part = historyPagingMutable.value.part)
+                _defaultModelRef.value = reconciledHistory.defaultModelRef
                 if (mutationReconciliationState == null && branchSnapshot != null && historyBranchState != previousState) {
                   historyBranchState?.let { publishedHistoryBranch = PublishedHistoryBranch(branchSnapshot, generation, it) }
                 }
@@ -5900,30 +5901,30 @@ class ChatController internal constructor(
                     }
                   }
                 }
-                resolvePersistedReplies(history.messages)
-                prunePersistedOptimisticMessages(history.messages)
-                for (id in history.stoppedInputIds) {
+                resolvePersistedReplies(reconciledHistory.messages)
+                prunePersistedOptimisticMessages(reconciledHistory.messages)
+                for (id in reconciledHistory.stoppedInputIds) {
                   if (locallyOwnedRun(id)) settleOutboxRun(id, currentChatComposerRoutingOwner())
                 }
                 if (reconcileRunState && snapshotRunId != null) {
                   reconciliationRunIds
                     .filterTo(mutableSetOf()) {
                       it != snapshotRunId &&
-                        it !in history.pendingInputIds &&
+                        it !in reconciledHistory.pendingInputIds &&
                         !optimisticMessagesByRunId.containsKey(it) &&
                         !unresolvedRepliesByRunId.containsKey(it)
                     }.forEach { clearPendingRun(it, publishRunState = false) }
                 }
-                val confirmedIds = history.messages.mapNotNullTo(mutableSetOf()) { it.entryId }
+                val confirmedIds = reconciledHistory.messages.mapNotNullTo(mutableSetOf()) { it.entryId }
                 val pendingLive =
                   window
                     ?.liveMessages
                     .orEmpty()
                     .filter { it.entryId !in confirmedIds }
-                    .takeIf { history.isDelta }
+                    .takeIf { reconciledHistory.isDelta }
                     .orEmpty()
                 historyWindow = historyWindow?.copy(liveMessages = pendingLive)
-                val nextMessages = mergeOptimisticMessages(incoming = mergeHistoryMessages(history.messages, pendingLive), optimistic = localDisplayMessages())
+                val nextMessages = mergeOptimisticMessages(incoming = mergeHistoryMessages(reconciledHistory.messages, pendingLive), optimistic = localDisplayMessages())
                 _messagesFromCache.value = false
                 _messages.value = nextMessages
                 _sessionId.value = history.sessionId
@@ -8506,8 +8507,9 @@ class ChatController internal constructor(
             if (window != null) {
               val live = runCatching { reduceSessionMessage(window.liveMessages, payload, eventKey) }.getOrNull()
               if (live != null) {
-                historyWindow = window.copy(liveMessages = live)
-                _messages.value = mergeOptimisticMessages(mergeHistoryMessages(window.history.messages, live), localDisplayMessages())
+                val reconciledLive = reconcileMessageIds(_messages.value, live)
+                historyWindow = window.copy(liveMessages = reconciledLive)
+                _messages.value = mergeOptimisticMessages(mergeHistoryMessages(window.history.messages, reconciledLive), localDisplayMessages())
               }
             }
           }

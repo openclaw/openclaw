@@ -280,6 +280,42 @@ class ChatMessageViewsTest {
   }
 
   @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun confirmingSentPhotoKeepsRenderedImageWithoutRefetching() {
+    val bitmap = Bitmap.createBitmap(20, 40, Bitmap.Config.ARGB_8888)
+    val base64 =
+      android.util.Base64.encodeToString(
+        ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray(),
+        android.util.Base64.NO_WRAP,
+      )
+    bitmap.recycle()
+    val photos = mutableStateOf(listOf(ChatPhoto(alt = "Sent photo", mimeType = "image/png", base64 = base64)))
+    var fetches = 0
+    composeRule.setContent {
+      CompositionLocalProvider(LocalChatImageDecodeDispatcher provides Dispatchers.Unconfined) {
+        ClawDesignTheme {
+          ChatPhotoGroup(
+            photos.value,
+            user = true,
+            resolverReady = true,
+            inboundMediaBasePath = "/ui",
+            loadImage = {
+              fetches += 1
+              null
+            },
+          )
+        }
+      }
+    }
+    composeRule.onNodeWithContentDescription("Sent photo").assertExists()
+    composeRule.runOnIdle { photos.value = listOf(ChatPhoto(alt = "Sent photo", mimeType = "image/png", artifactId = "media://inbound/sent.png")) }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithContentDescription("Sent photo").assertExists()
+    composeRule.onNodeWithContentDescription("Loading image…").assertDoesNotExist()
+    assertEquals(0, fetches)
+  }
+
+  @Test
   fun markdownListsPreserveNumberingAndNestedBulletIndentation() {
     composeRule.setContent {
       ClawDesignTheme {

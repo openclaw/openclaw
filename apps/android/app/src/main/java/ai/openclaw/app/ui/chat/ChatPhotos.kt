@@ -102,9 +102,13 @@ internal fun ChatMessageContent.toChatPhoto(): ChatPhoto =
 internal class ChatPhotoLoad(
   private val photo: ChatPhoto,
   private val slots: Semaphore = Semaphore(CHAT_PHOTO_LOAD_LIMIT),
+  initialImage: ImageBitmap? = null,
+  initialLoadedPath: String? = null,
+  private val preserveInitialImage: Boolean = false,
 ) {
-  private var loadedPath: String? = null
-  var image by mutableStateOf<ImageBitmap?>(null)
+  internal var loadedPath: String? = initialLoadedPath
+    private set
+  var image by mutableStateOf<ImageBitmap?>(initialImage)
     private set
   var original by mutableStateOf<GatewayLoadedImage?>(null)
     private set
@@ -128,7 +132,7 @@ internal class ChatPhotoLoad(
     decodeDispatcher: CoroutineDispatcher,
     loadImage: suspend (String) -> GatewayLoadedImage?,
   ) {
-    if (image != null && (reloadPath == null || reloadPath == loadedPath)) return
+    if (image != null && (preserveInitialImage || reloadPath == null || reloadPath == loadedPath)) return
     image = null
     failed = photo.base64 == null && !resolverReady
     if (failed) return
@@ -181,6 +185,35 @@ private fun decodeInlinePhoto(photo: ChatPhoto): GatewayLoadedImage? {
   return GatewayLoadedImage(Base64.decode(base64, Base64.DEFAULT), photo.mimeType ?: "image/jpeg")
 }
 
+private fun reconcileChatPhotoLoad(
+  prior: List<Pair<ChatPhoto, ChatPhotoLoad>>,
+  totalCount: Int,
+  index: Int,
+  photo: ChatPhoto,
+  slots: Semaphore,
+  inboundMediaBasePath: String?,
+): ChatPhotoLoad {
+  prior.firstOrNull { (old, _) -> old == photo }?.let { return it.second }
+  val sameSource =
+    prior.firstOrNull { (old, _) ->
+      (photo.artifactId != null && old.artifactId == photo.artifactId) ||
+        (photo.base64 != null && old.base64 == photo.base64)
+    }
+  if (sameSource != null) {
+    val load = sameSource.second
+    return ChatPhotoLoad(photo, slots, initialImage = load.image, initialLoadedPath = load.loadedPath)
+  }
+  val slot = prior.getOrNull(index)
+  if (slot != null && prior.size == totalCount) {
+    val (old, load) = slot
+    if (old.base64 != null && old.artifactId == null && photo.base64 == null && photo.artifactId != null) {
+      val path = inboundMediaBasePath.takeIf { isInboundMediaSource(photo.artifactId) }
+      return ChatPhotoLoad(photo, slots, initialImage = load.image, initialLoadedPath = path, preserveInitialImage = load.image != null)
+    }
+  }
+  return ChatPhotoLoad(photo, slots)
+}
+
 @Composable
 internal fun ChatPhotoGroup(
   photos: List<ChatPhoto>,
@@ -190,7 +223,14 @@ internal fun ChatPhotoGroup(
   loadImage: suspend (String) -> GatewayLoadedImage?,
   slots: Semaphore = remember { Semaphore(CHAT_PHOTO_LOAD_LIMIT) },
 ) {
-  val loads = remember(photos, slots) { photos.map { ChatPhotoLoad(it, slots) } }
+  val previous = remember(slots) { arrayOfNulls<List<Pair<ChatPhoto, ChatPhotoLoad>>>(1) }
+  val loads =
+    remember(photos, slots) {
+      val prior = previous[0].orEmpty()
+      val next = photos.mapIndexed { index, photo -> reconcileChatPhotoLoad(prior, photos.size, index, photo, slots, inboundMediaBasePath) }
+      previous[0] = photos.zip(next)
+      next
+    }
   var openedIndex by rememberSaveable(photos.size) { mutableIntStateOf(-1) }
 
   @Composable
@@ -214,16 +254,16 @@ internal fun ChatPhotoGroup(
     when {
       photos.size == 1 -> {
         val load = loads.single()
-        var knownWidth by rememberSaveable(photos) { mutableIntStateOf(photos.single().width) }
-        var knownHeight by rememberSaveable(photos) { mutableIntStateOf(photos.single().height) }
+        var knownWidth by rememberSaveable(photos.size) { mutableIntStateOf(photos.single().width) }
+        var knownHeight by rememberSaveable(photos.size) { mutableIntStateOf(photos.single().height) }
         LaunchedEffect(load.image) {
           load.image?.let {
             knownWidth = it.width
             knownHeight = it.height
           }
         }
-        val width = load.image?.width ?: knownWidth
-        val height = load.image?.height ?: knownHeight
+        val width = load.image?.width ?: knownWidth.takeIf { it > 0 } ?: photos.single().width
+        val height = load.image?.height ?: knownHeight.takeIf { it > 0 } ?: photos.single().height
         Tile(0, Modifier.chatPhotoSize(width, height, minOf(maxWidth * PHOTO_WIDTH_FRACTION, if (user) 320.dp else 360.dp)))
       }
 

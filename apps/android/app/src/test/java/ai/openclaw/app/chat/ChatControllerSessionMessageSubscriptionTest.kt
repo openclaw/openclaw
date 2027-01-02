@@ -4,6 +4,7 @@ import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -112,6 +113,38 @@ class ChatControllerSessionMessageSubscriptionTest {
     assertEquals(50L, selected.outputTokens)
     if (listSnapshotAt == 1) assertTrue(selected.isSnoozed(System.currentTimeMillis()))
   }
+
+  @Test
+  fun liveSessionMessageKeepsOptimisticPhotoMessageId() =
+    runTest {
+      val sendAck = CompletableDeferred<String>()
+      val historyHold = CompletableDeferred<String>()
+      val gateway =
+        backgroundScope.chatControllerTestSetup {
+          respond("chat.history", page("first"))
+          respond("chat.send") { sendAck.await() }
+        }
+      val (controller) = gateway
+      controller.load(first)
+      runCurrent()
+      backgroundScope.launch {
+        controller.sendMessageAwaitAcceptance(
+          message = "",
+          thinkingLevel = "off",
+          attachments = listOf(OutgoingAttachment("image", "image/png", "photo.png", "AQIDBA==")),
+        )
+      }
+      runCurrent()
+      gateway.respond("chat.history") { historyHold.await() }
+      val optimistic = controller.messages.value.last()
+      val key = checkNotNull(optimistic.idempotencyKey)
+      val photo = """{"role":"user","idempotencyKey":"$key","content":[{"type":"image","url":"/media/inbound/sent.png","mimeType":"image/png"}],"__openclaw":{"id":"live-photo"}}"""
+      controller.handleGatewayEvent("session.message", """{"sessionKey":"$first","agentId":"main","message":$photo}""")
+      runCurrent()
+      val confirmed = controller.messages.value.last()
+      assertEquals("live-photo", confirmed.entryId)
+      assertEquals(optimistic.id, confirmed.id)
+    }
 
   @Test
   fun switchingAndReconnectingMoveTheSubscription() =
