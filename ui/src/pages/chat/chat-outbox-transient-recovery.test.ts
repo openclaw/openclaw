@@ -293,6 +293,58 @@ describe("transient outbox delivery recovery", () => {
     });
   });
 
+  it("sends the next message after a goal with a lost answer is refused", async () => {
+    const sessionId = "session";
+    const history = idleChatHistory();
+    const loaded = {
+      ...history,
+      sessionId,
+      sessionInfo: { ...history.sessionInfo, sessionId, activeLeafEntryId: "leaf" },
+    };
+    const sent: unknown[] = [];
+    const host = makeChatHost({
+      currentSessionId: sessionId,
+      chatQueue: [
+        {
+          id: "goal",
+          text: "Review the budget",
+          createdAt: 1,
+          sendRunId: "goal-run",
+          sessionId,
+          expectedLeafEntryId: "leaf",
+          intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() },
+        },
+        { id: "next", text: "next", createdAt: 2 },
+      ],
+      requestHandlers: {
+        "chat.startup": loaded,
+        "chat.history": loaded,
+        "chat.send": (params: unknown) => {
+          const { message } = requireRecord(params, "send payload");
+          sent.push(message);
+          if (message === "next") {
+            return { runId: started(params).runId, status: "ok" };
+          }
+          if (sent.length === 1) {
+            host.connected = false;
+            throw new Error("gateway closed (1006): ");
+          }
+          throw gatewayRequestError("INVALID_REQUEST", "Refused");
+        },
+      },
+    });
+    admitHostQueueItems(host);
+    await resumeStoredChatOutboxes(host);
+    host.connected = true;
+    host.connectionEpoch += 1;
+    await resumeStoredChatOutboxes(host);
+    await resumeStoredChatOutboxes(host);
+    expect(sent).toEqual(["Review the budget", "Review the budget", "next"]);
+    expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
+      { id: "goal", sendState: "failed", sendRunId: "goal-run" },
+    ]);
+  });
+
   it("sends the next message waiting in another chat after the first is refused", async () => {
     const sessionKey = "agent:main:background";
     const history = idleChatHistory(sessionKey);

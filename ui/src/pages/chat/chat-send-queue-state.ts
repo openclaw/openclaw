@@ -78,7 +78,8 @@ export function hasAttemptedChatDelivery(entry: ChatQueueItem): boolean {
 }
 
 export function queuedChatRejectionState(item: ChatQueueItem): "held" | "failed" {
-  return hasAttemptedChatDelivery(item) && namesQueuedConversation(item) ? "held" : "failed";
+  const named = item.offlineTarget !== undefined || (!item.intent && namesQueuedConversation(item));
+  return named && hasAttemptedChatDelivery(item) ? "held" : "failed";
 }
 
 export function resolveQueuedChatLeaf(
