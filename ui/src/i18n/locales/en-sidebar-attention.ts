@@ -82,16 +82,6 @@ const enSidebarAttention = {
       refresh: "Refresh mentions",
       error: "Couldn’t update mentions. Refresh or try dismissing again.",
     },
-    plugins: {
-      mute: "Mute {plugin}",
-      muted: "{plugin} is muted",
-      unmutePlugin: "Unmute {plugin}",
-      loading: "Loading plugin notifications…",
-      refresh: "Refresh plugin notifications",
-      error: "Couldn’t update plugin notifications. Refresh or try again.",
-      emptyTitle: "Nothing from your plugins.",
-      emptyBody: "Plugins can tell you here when they need you or have an update.",
-    },
     outbox: {
       conversation: "Conversation",
       failed: "Couldn’t send your message.",

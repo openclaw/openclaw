@@ -36,6 +36,7 @@ type PersonalInboxListResult<Item> = {
 type PersonalInboxSource = "mentions" | "pluginNotifications";
 
 const NO_ITEMS = { items: [], mutedPlugins: [], dismissing: [] };
+const UNAVAILABLE = { phase: "unavailable", ...NO_ITEMS, error: null } as const;
 
 type PersonalInboxOptions = { connectionBootstrap?: ConnectionBootstrapCoordinator };
 
@@ -77,11 +78,7 @@ function createPersonalInbox<Item extends { id: string }>(
   source: PersonalInboxSource,
   options: PersonalInboxOptions = {},
 ) {
-  let snapshot: PersonalInboxSnapshot<Item> = {
-    phase: "unavailable",
-    ...NO_ITEMS,
-    error: null,
-  };
+  let snapshot: PersonalInboxSnapshot<Item> = UNAVAILABLE;
   let connection: MentionConnection | null = null;
   let disposed = false;
   const listeners = createChangeListeners();
@@ -236,7 +233,7 @@ function createPersonalInbox<Item extends { id: string }>(
       !canCallGatewayMethod(next, `${source}.list`, "operator.read")
     ) {
       connection = null;
-      publish({ phase: "unavailable", ...NO_ITEMS, error: null });
+      publish(UNAVAILABLE);
       return;
     }
     const owner: MentionConnection = {
@@ -333,12 +330,10 @@ function createPersonalInbox<Item extends { id: string }>(
         }
       }
     },
-    async mutePlugin(this: void, pluginId: string, muted: boolean) {
-      const owner = connection;
-      if (owner) {
-        await requestSnapshot(owner, "pluginNotifications.mute", { pluginId, muted });
-      }
-    },
+    mutePlugin: async (pluginId: string, muted: boolean) =>
+      connection
+        ? requestSnapshot(connection, "pluginNotifications.mute", { pluginId, muted })
+        : undefined,
     subscribe: listeners.subscribe,
     dispose() {
       disposed = true;

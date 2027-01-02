@@ -9,6 +9,7 @@ import type { ExecApprovalDecision, ExecApprovalRequest } from "../app/exec-appr
 import { hasNativeUpdateBridge } from "../app/native-link-routing.ts";
 import type { UpdateProgress } from "../app/update-confirmation.ts";
 import { isUpdateActionable } from "../app/update-schedule-projection.ts";
+import { registerPluginNotificationsEnglish } from "../i18n/locales/en-plugin-notifications.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { handleNavigationClick, shouldHandleNavigationClick } from "../lib/navigation-click.ts";
@@ -31,6 +32,7 @@ import { ViewerAvatar } from "./solid/viewer-facepile.tsx";
 import { askBrandLabel } from "./theme-brand-label.ts";
 
 registerEnglishCatalog(registerSidebarAttentionEnglish);
+registerEnglishCatalog(registerPluginNotificationsEnglish);
 
 type SidebarIssueItemHandlers = {
   basePath: string;
@@ -176,7 +178,7 @@ export function renderSidebarPluginNotificationItem(params: {
                     class="sidebar-issues-panel__action"
                     onClick={() => params.onMute()}
                   >
-                    {t("attention.plugins.mute", { plugin: notification().pluginName })}
+                    {t("pluginNotifications.mute", { plugin: notification().pluginName })}
                   </button>
                 </div>
               </>

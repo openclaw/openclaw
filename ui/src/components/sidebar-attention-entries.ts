@@ -308,11 +308,13 @@ export function sidebarInboxTabCounts(
   entries: readonly SidebarInboxEntry[],
 ): Record<IssueTab, number> {
   const actionEntries = entries.filter((entry) => entry.requiresAction);
+  const count = (tab: IssueTab) =>
+    actionEntries.filter((entry) => sidebarInboxEntryMatchesTab(entry, tab)).length;
   return {
     all: actionEntries.length,
-    approvals: actionEntries.filter((entry) => entry.category === "approvals").length,
-    mentions: actionEntries.filter((entry) => entry.category === "mentions").length,
-    plugins: actionEntries.filter((entry) => entry.category === "plugins").length,
-    system: actionEntries.filter((entry) => sidebarInboxEntryMatchesTab(entry, "system")).length,
+    approvals: count("approvals"),
+    mentions: count("mentions"),
+    plugins: count("plugins"),
+    system: count("system"),
   };
 }

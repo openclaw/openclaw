@@ -8,6 +8,7 @@ import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import { isCustodianPanelAvailable } from "../app/panel-availability.ts";
 import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import type { UpdateProgress } from "../app/update-confirmation.ts";
+import { registerPluginNotificationsEnglish } from "../i18n/locales/en-plugin-notifications.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
@@ -70,6 +71,7 @@ import "./menu-surface.ts";
 import { Menu, type MenuItem } from "./solid/menu.tsx";
 
 registerEnglishCatalog(registerSidebarAttentionEnglish);
+registerEnglishCatalog(registerPluginNotificationsEnglish);
 export type SidebarAttentionPanelPosition = { left: number } & (
   | { anchor: "top"; top: number }
   | { anchor: "bottom"; bottom: number }
@@ -786,7 +788,7 @@ export function SidebarAttentionPanel(
               <Show when={pluginError()}>
                 {(error) => (
                   <div class="sidebar-issues-panel__mentions-note" role="status">
-                    <span>{t("attention.plugins.error")}</span>
+                    <span>{t("pluginNotifications.error")}</span>
                     <span>{error()}</span>
                     <button
                       ref={focus.ref()}
@@ -794,7 +796,7 @@ export function SidebarAttentionPanel(
                       class="sidebar-issues-panel__action"
                       onClick={() => void pluginSource?.refresh()}
                     >
-                      {t("attention.plugins.refresh")}
+                      {t("pluginNotifications.refresh")}
                     </button>
                   </div>
                 )}
@@ -802,7 +804,7 @@ export function SidebarAttentionPanel(
               <Show when={pluginsLoading()}>
                 <div class="sidebar-issues-panel__loading" role="status">
                   <span class="btn__spinner" aria-hidden="true" />
-                  <span class="sr-only">{t("attention.plugins.loading")}</span>
+                  <span class="sr-only">{t("pluginNotifications.loading")}</span>
                 </div>
               </Show>
               <Show when={mentionsLoading() && loadingDue()}>
@@ -829,12 +831,12 @@ export function SidebarAttentionPanel(
                       mentionsTab()
                         ? "attention.mentions.emptyTitle"
                         : selectedTab() === "plugins"
-                          ? "attention.plugins.emptyTitle"
+                          ? "pluginNotifications.emptyTitle"
                           : "attention.emptyTitle",
                     )}
                   </strong>
                   <Show when={selectedTab() === "plugins"}>
-                    <span>{t("attention.plugins.emptyBody")}</span>
+                    <span>{t("pluginNotifications.emptyBody")}</span>
                   </Show>
                   <Show when={mentionsTab()}>
                     <span>{t("attention.mentions.emptyBody")}</span>
@@ -886,14 +888,14 @@ export function SidebarAttentionPanel(
             >
               {(plugin) => (
                 <footer class="sidebar-issues-panel__mentions-note">
-                  <span>{t("attention.plugins.muted", { plugin: plugin().name })}</span>
+                  <span>{t("pluginNotifications.muted", { plugin: plugin().name })}</span>
                   <button
                     ref={focus.ref()}
                     type="button"
                     class="sidebar-issues-panel__action"
                     onClick={() => void pluginSource?.mutePlugin(plugin().id, false)}
                   >
-                    {t("attention.plugins.unmutePlugin", { plugin: plugin().name })}
+                    {t("pluginNotifications.unmute", { plugin: plugin().name })}
                   </button>
                 </footer>
               )}
