@@ -1,6 +1,6 @@
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import { getAgentRunLifecycleGeneration } from "../../infra/agent-events.js";
+import { getAgentRunLifecycleGeneration } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { getCurrentSessionControllerOwner } from "../../sessions/session-controller.context.js";
@@ -19,6 +19,7 @@ const log = createSubsystemLogger("agents/session-maintenance");
 /** Saves the notes a compaction left due after this turn, even when it was stopped or failed. */
 export function scheduleOwedNotes(agentId: string, attempt: EmbeddedRunAttemptParams): void {
   const { config: cfg, sessionKey, timeoutMs } = attempt;
+  const fastMode = typeof attempt.fastMode === "function" ? attempt.fastMode() : attempt.fastMode;
   if (!cfg || !sessionKey || !owesIdleSummaryNotes(agentId, sessionKey)) {
     return;
   }
@@ -42,7 +43,7 @@ export function scheduleOwedNotes(agentId: string, attempt: EmbeddedRunAttemptPa
     const request = await prepareSessionMaintenanceRequest({
       prepared: { cfg, sessionKey, storePath, timeoutMs, runtimePolicySessionKey },
       followupRun: createSessionMaintenanceFollowup({
-        run: { ...attempt, agentId, fastModeOverride: attempt.fastMode !== undefined },
+        run: { ...attempt, agentId, fastMode, fastModeOverride: fastMode !== undefined },
         sessionEntry,
         cfg,
         sessionKey,
