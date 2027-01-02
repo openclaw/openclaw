@@ -35,7 +35,10 @@ import { TOOL_CALL_RAW_TOOL_NAME } from "../../core-tool-facts.js";
 import type { ExecPolicyOverrides } from "../../exec-defaults.js";
 import { gateBoundTool } from "../../harness/host-bound-tool.js";
 import { isWorkspaceTool } from "../../harness/host-capability-workspace.js";
-import { captureHarnessToolConstructionFacts } from "../../harness/host-requester.js";
+import {
+  buildHarnessHostRequester,
+  captureHarnessToolConstructionFacts,
+} from "../../harness/host-requester.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
 import { resolveEditorExecPolicy } from "../../harness/tool-surface-runtime.js";
 import { createConversationScribeToolBindings } from "../../knowledge-conversation-scribe.js";
@@ -418,6 +421,10 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     sessionId: attempt.sessionId,
     runId: attempt.runId,
     approvalReviewerDeviceId: participationCeiling ? undefined : attempt.approvalReviewerDeviceId,
+    trigger: attempt.trigger,
+    requester: buildHarnessHostRequester(
+      participationCeiling ? { ...attempt, approvalReviewerDeviceId: undefined } : attempt,
+    ),
     channelId: attempt.currentChannelId,
     trace: toolRunContext.trace,
     onToolOutcome: attempt.onToolOutcome,
