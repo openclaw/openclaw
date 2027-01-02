@@ -7,6 +7,7 @@ import type {
 } from "../../lib/chat/chat-types.ts";
 import type { AutomationProjection } from "./chat-automation-projection-loader.ts";
 import type { ChatMessageRecovery } from "./chat-message-recovery.ts";
+import type { RecordedQuestionProjection } from "./chat-recorded-questions-loader.ts";
 import type { ChatThreadDisplayProps } from "./chat-thread-display.ts";
 import type { ChatInputPlacementProps } from "./chat-thread-inputs.ts";
 import type { PendingSteeringInput } from "./chat-unread-steers.ts";
@@ -23,6 +24,7 @@ export type BuildChatItemsProps = ChatInputPlacementProps &
     messageRecovery?: ChatMessageRecovery;
     toolMessages: unknown[];
     projectAutomations?: AutomationProjection;
+    projectQuestions?: RecordedQuestionProjection;
     guardianNotices?: ChatGuardianNotice[];
     /** The in-flight turn's handoff, shown until its saved reply records it. */
     liveContextHandoff?: ChatContextHandoff | null;

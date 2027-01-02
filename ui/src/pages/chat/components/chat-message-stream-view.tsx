@@ -1,10 +1,11 @@
-import { createMemo, For, lazy, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import type { ThemeBranding } from "../../../../../packages/gateway-protocol/src/theme.ts";
 import type { QuestionPrompt } from "../../../app/question-prompt.ts";
 import type { ChatReplyTarget, ChatItem } from "../../../lib/chat/chat-types.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import "../../../components/tooltip.ts";
 import { ChatAvatar, type ChatAvatarProps } from "../chat-avatar-view.tsx";
+import { ChatQuestionSummary } from "../chat-recorded-questions-loader.ts";
 import type { ChatSubagentWait } from "../chat-subagent-wait.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import type { MessageRenderOptions } from "./chat-message-bubble-options.ts";
@@ -18,10 +19,6 @@ import type { ReplyConnectorElements } from "./chat-reply-connector.tsx";
 import type { ReplyPreviewLookup } from "./chat-reply-preview.types.ts";
 import type { SidebarContent } from "./chat-sidebar-content-types.ts";
 import { ChatWorkingIndicator } from "./chat-working-indicator.tsx";
-
-const ChatQuestionSummary = lazy(() => import("./chat-question-summary.tsx"), {
-  export: "ChatQuestionSummary",
-});
 
 export type StreamGroupPart = Extract<
   ChatItem,
@@ -102,7 +99,7 @@ export function StreamPartView(props: {
     const indicator = () => (props.part.kind === "reading-indicator" ? props.part : undefined);
     const question = () =>
       props.part.kind === "question"
-        ? props.options.questionPrompts?.get(props.part.questionId)
+        ? (props.part.recorded ?? props.options.questionPrompts?.get(props.part.questionId))
         : undefined;
     return (
       <Show

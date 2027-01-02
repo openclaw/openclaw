@@ -1,4 +1,5 @@
 import { projectAutomationCreationCards } from "./chat-automation-creation-projection.ts";
+import { createRecordedQuestionProjector } from "./chat-recorded-questions.ts";
 import { buildCachedChatItems } from "./chat-thread.ts";
 import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 import { loadNoticeContent } from "./system-notice-kinds.ts";
@@ -18,6 +19,7 @@ export function createProps(overrides: Partial<CachedChatItemsProps> = {}): Chat
     messages: [],
     toolMessages: [],
     projectAutomations: projectAutomationCreationCards,
+    projectQuestions: createRecordedQuestionProjector,
     streamSegments: [],
     stream: null,
     streamStartedAt: null,

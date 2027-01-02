@@ -15,6 +15,7 @@ import { isChatHomeSession } from "../chat-bubble-mode.ts";
 import { indexContextGrowth } from "../chat-context-growth.ts";
 import { indexQuestionPrompts } from "../chat-question-placement.ts";
 import { projectChatReasoning } from "../chat-reasoning.ts";
+import type { RecordedQuestionProjection } from "../chat-recorded-questions-loader.ts";
 import { chatQueueRetryAction } from "../chat-send-presentation.ts";
 import { indexRecordedSubagentStopNames } from "../chat-subagent-history.ts";
 import { groupReadsHandoffRoster, projectSubagentStatus } from "../chat-subagent-wait.ts";
@@ -80,6 +81,7 @@ export function projectChatTranscript(
   transcript: ChatTranscriptSession,
   search = getTranscriptState(props.paneId).search.snapshot,
   projectAutomations?: AutomationProjection,
+  projectQuestions?: RecordedQuestionProjection,
 ) {
   const state = getTranscriptState(props.paneId);
   const { actions, dependencies: actionDependencies } = createTranscriptActions(
@@ -134,6 +136,7 @@ export function projectChatTranscript(
     messages: props.messages,
     toolMessages: props.toolMessages,
     projectAutomations,
+    projectQuestions,
     guardianNotices: props.guardianNotices,
     liveContextHandoff: props.contextHandoff,
     liveContinuation: props.continuation,

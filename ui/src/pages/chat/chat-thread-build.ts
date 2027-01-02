@@ -204,6 +204,11 @@ export function buildChatItems(
       ? props.projectAutomations(history, tools, facts?.firsts)
       : undefined;
   const historyItems = buildMessageItems(history);
+  const recordedQuestions = props.projectQuestions?.(
+    props.questionPrompts,
+    searchFiltering ? matchesSearch : undefined,
+    facts?.firsts,
+  );
   const canvasTurns = collectCanvasTurns(historyItems, normalizedHistory, matchesSearch);
   const compaction = props.compactionStatus;
   const liveCompaction = compaction ? buildLiveCompactionActivity(compaction) : undefined;
@@ -526,6 +531,7 @@ export function buildChatItems(
       hideSearchMiss(inline.message, inline.key);
       items.push(inline);
     }
+    recordedQuestions?.append(items, msg, i, normalized.role);
   }
   if (facts) {
     facts.end = { model: projectSubmittedModel.state(), fallback: lastModelTransition };
@@ -760,10 +766,11 @@ export function buildChatItems(
   }
 
   const resetAt = latestResetAt;
-  const questionPrompts =
-    resetAt === undefined
-      ? props.questionPrompts
-      : props.questionPrompts?.filter((prompt) => prompt.createdAtMs >= resetAt);
+  const questionPrompts = props.questionPrompts?.filter(
+    (prompt) =>
+      (resetAt === undefined || prompt.createdAtMs >= resetAt) &&
+      !recordedQuestions?.replaced.has(prompt.id),
+  );
   projections.push(...projectResolvedQuestionPrompts(questionPrompts, resolveProjectionBounds));
 
   const visibleText = trimAccumulatedStreamPrefix(

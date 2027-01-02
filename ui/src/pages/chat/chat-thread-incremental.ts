@@ -96,6 +96,7 @@ const readSettings = (input: BuildChatItemsProps) => ({
   archiveNotice: input.archiveNotice,
   fallbackRunError: input.fallbackRunError,
   projectAutomations: input.projectAutomations,
+  projectQuestions: input.projectQuestions,
   showReasoning: input.showReasoning,
   canResend: input.canResend,
   showToolCalls: input.showToolCalls,

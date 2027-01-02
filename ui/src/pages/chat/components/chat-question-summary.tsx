@@ -1,13 +1,13 @@
 import { For, Show } from "solid-js";
-import type { QuestionPrompt } from "../../../app/question-prompt.ts";
 import { registerChatQuestionPanelEnglish } from "../../../i18n/locales/en-chat-question-panel.ts";
+import type { RecordedQuestion } from "../../../lib/chat/chat-types.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { QuestionMessage } from "./chat-question-message.tsx";
 import type { QuestionPanelQuestion } from "./chat-question-types.ts";
 
 registerEnglishCatalog(registerChatQuestionPanelEnglish);
 
-function terminalAnswer(prompt: QuestionPrompt, question: QuestionPanelQuestion): string {
+export function terminalAnswer(prompt: RecordedQuestion, question: QuestionPanelQuestion): string {
   if (prompt.status === "cancelled") {
     return t("chat.questions.skipped");
   }
@@ -31,7 +31,7 @@ function terminalAnswer(prompt: QuestionPrompt, question: QuestionPanelQuestion)
   );
 }
 
-export function ChatQuestionSummary(props: { prompt: QuestionPrompt }) {
+export function ChatQuestionSummary(props: { prompt: RecordedQuestion }) {
   return (
     <Show when={props.prompt.status !== "pending"}>
       <div class="chat-question-summary" aria-label={t("chat.questions.summaryLabel")}>
