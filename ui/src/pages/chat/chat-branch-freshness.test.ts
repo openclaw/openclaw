@@ -266,6 +266,29 @@ describe("chat branch freshness", () => {
     expect(getChatBranchesQueryState(state).status).toBe("ready");
   });
 
+  it("keeps the replacement branch read pending when a retired read rejects", async () => {
+    const { state } = createSessionEventState();
+    const retired = createDeferred<SessionBranch[]>();
+    const current = createDeferred<SessionBranch[]>();
+    vi.mocked(state.sessions.listBranches)
+      .mockReturnValueOnce(retired.promise)
+      .mockReturnValueOnce(current.promise);
+    const first = loadChatBranches(state);
+    retireChatBranchRequests(state);
+    const replacement = loadChatBranches(state);
+
+    retired.reject(new Error("Retired branch read"));
+    await first;
+    expect(getChatBranchesQueryState(state).status).toBe("loading");
+    const joined = loadChatBranches(state);
+    expect(state.sessions.listBranches).toHaveBeenCalledTimes(2);
+    const rows = [branch("current", true)];
+    current.resolve(rows);
+    await Promise.all([replacement, joined]);
+    expect(displayedChatSessionBranches(state)).toEqual(rows);
+    expect(getChatBranchesQueryState(state).status).toBe("ready");
+  });
+
   function createSessionEventState(branches?: SessionBranch[]) {
     const request = vi.fn().mockResolvedValue({
       messages: [],
