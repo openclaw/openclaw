@@ -29,11 +29,20 @@ const suite = createControlUiE2eSuite({
     const owner = await createOpenClawTestInstance({
       name: "dm-access-reconnect",
       entrypoint: ["dist/index.js"],
-      env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined },
+      env: {
+        OPENCLAW_SKIP_CHANNELS: undefined,
+        OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
+        VITEST: undefined,
+      },
       config: {
         gateway: { controlUi: { enabled: true, root: path.resolve("dist/control-ui") } },
         channels: {
-          telegram: { enabled: true, botToken: "123456:synthetic-token", dmPolicy: "pairing" },
+          telegram: {
+            enabled: true,
+            botToken: "123456:synthetic-token",
+            apiRoot: "http://127.0.0.1:9",
+            dmPolicy: "pairing",
+          },
         },
         cron: { enabled: false },
         update: { checkOnStart: false },
@@ -146,7 +155,19 @@ suite.define(() => {
             }),
           );
         };
-        await row.waitFor({ timeout: 60_000 });
+        const listed = await owner.cli(["pairing", "list", channel, "--json"]);
+        console.log(
+          "DM listed",
+          listed.code,
+          listed.stdout.slice(0, 400),
+          listed.stderr.slice(0, 300),
+        );
+        try {
+          await row.waitFor({ timeout: 20_000 });
+        } catch (error) {
+          await shot("missing");
+          throw error;
+        }
         await row.getByRole("button", { name: new RegExp(`^${action}`) }).click();
         const confirm = dialog
           .locator("openclaw-modal-actions")
