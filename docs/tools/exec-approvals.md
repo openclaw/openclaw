@@ -46,12 +46,12 @@ The Gateway, macOS app, or headless node running the command checks approvals.
 The Mac app handles approvals and execution for its built-in node. Headless nodes
 run locally unless [`OPENCLAW_NODE_EXEC_HOST=app`](/platforms/mac/xpc) selects the app.
 
-**Update the app before the node.** Reviewed files and caller allowlists need
-both updates. If the app can't verify a saved name, update it and retry with
-the same rule. If verification times out, retry when the app responds.
+Pause jobs requiring reviewed files or caller allowlists. **Update the app,
+then the node.** Even scripts with absolute paths like `/bin/sh /work/daily.sh`
+need both updates. Retry with unchanged permissions.
 
-For relative inputs, try equivalent absolute paths. Older nodes can ignore
-`nice`. Check wrappers before resuming unattended jobs.
+If saved names fail verification, update the app. After timeouts, retry when it
+responds. Older nodes can ignore `nice`. Check wrappers before resuming unattended jobs.
 
 Native computer use blocks agent clicks on pending approvals. Browser and other automation
 can still click. Avoid unrestricted computer use with ask mode for untrusted models.

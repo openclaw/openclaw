@@ -2259,29 +2259,52 @@ it("preserves a target deny introduced while approval was pending", async () => 
   ]);
 });
 
-it("reviews and runs the selected skill's physical directory without a resolution receipt", async () => {
-  savePolicy({ security: "full", ask: "always" });
-  const dir = state.statePath("skills", "demo");
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(path.join(dir, "SKILL.md"), "# Demo");
-  const cwd = await fs.realpath(dir);
+it.each(["node://node-1/skills/demo", "src/agents"])(
+  "reviews and runs the physical directory for %s without a resolution receipt",
+  async (workdir) => {
+    savePolicy({ security: "full", ask: "always" });
+    let dir = workdir;
+    if (workdir.startsWith("node://")) {
+      dir = state.statePath("skills", "demo");
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, "SKILL.md"), "# Demo");
+    }
+    const cwd = await fs.realpath(dir);
+    afterPrepare = async (payload) => {
+      delete payload.cwdResolution;
+    };
+    const command = "/bin/pwd -P";
+    const execution = execute({
+      requestedNode: "node-1",
+      workdir,
+      command,
+    });
+    await waitForDecision(execution);
+    const argv = ["/bin/sh", "-c", command];
+    const approvals = rpc.mock.calls.filter(([method]) => method === "exec.approval.request");
+    expect(approvals).toHaveLength(1);
+    const approval = approvals[0]?.[2];
+    expect(approval).toMatchObject({ nodeId: "node-1", cwd, systemRunPlan: { argv, cwd } });
+    resolveDecision({ decision: "allow-once" });
+    expect((await execution).details).toMatchObject({
+      status: "completed",
+      aggregated: `${cwd}\n`,
+    });
+    const run = rpc.mock.calls.find((call) => call[2]?.command === "system.run");
+    expect(run?.[2]).toMatchObject({ nodeId: "node-1", params: { command: argv, cwd } });
+  },
+);
+
+it("does not dispatch a legacy relative directory on approval timeout", async () => {
+  savePolicy({ security: "full", ask: "always", askFallback: "full" });
   afterPrepare = async (payload) => {
     delete payload.cwdResolution;
   };
-  const command = "/bin/pwd -P";
-  const execution = execute({
-    requestedNode: "node-1",
-    workdir: "node://node-1/skills/demo",
-    command,
-  });
+  const execution = execute({ command: "/bin/pwd -P", workdir: "src/agents" });
   await waitForDecision(execution);
-  const argv = ["/bin/sh", "-c", command];
-  const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
-  expect(approval).toMatchObject({ nodeId: "node-1", cwd, systemRunPlan: { argv, cwd } });
-  resolveDecision({ decision: "allow-once" });
-  expect((await execution).details).toMatchObject({ status: "completed", aggregated: `${cwd}\n` });
-  const run = rpc.mock.calls.find((call) => call[2]?.command === "system.run");
-  expect(run?.[2]).toMatchObject({ nodeId: "node-1", params: { command: argv, cwd } });
+  resolveDecision({ decision: null });
+  await expect(execution).rejects.toThrow(/approval-timeout/);
+  expect(invokeCount).toBe(0);
 });
 
 it.each(["current", "legacy"])(

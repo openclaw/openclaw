@@ -425,7 +425,9 @@ async function reviewNodeHostCommand(
         requiresExplicitApproval: (
           fallback: Awaited<ReturnType<typeof resolveCurrentTimeoutFallback>> | undefined,
         ) =>
-          Boolean(target.machine) || (fallback?.requiresExplicitApproval ?? inlineEvalHit !== null),
+          Boolean(target.machine) ||
+          prepared.requiresCwdReview === true ||
+          (fallback?.requiresExplicitApproval ?? inlineEvalHit !== null),
         requiresAutoReviewHumanApproval: autoReviewRequiresHumanApproval,
       };
       const approvalRoute = await execHostShared.createExecApprovalRequestRoute({

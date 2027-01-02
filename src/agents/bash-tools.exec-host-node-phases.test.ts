@@ -370,6 +370,13 @@ describe("direct node run", () => {
 
   it.each([
     ["linux", "/srv/reports/", "/srv/reports", true],
+    ["linux", "./reports/", "/srv/reports", true],
+    ["linux", "reports", "/srv/other-reports", false],
+    ["linux", "reports", "reports", false],
+    ["linux", "reports", "/srv/../reports", false],
+    ["linux", "reports", "C:\\reports", false],
+    ["win32", "reports/daily", "C:\\work\\reports\\daily", true],
+    ["win32", "C:reports", "D:\\reports", false],
     ["linux", "node://node-1/skills/demo", "/srv/skills/demo", true],
     ["linux", "node://node-2/skills/demo", "/srv/skills/demo", false],
     ["linux", "node://node-1/skills/../demo", "/srv/skills/demo", false],

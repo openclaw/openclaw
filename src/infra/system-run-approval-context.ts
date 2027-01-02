@@ -72,6 +72,7 @@ export type NodeAllowAlwaysCoverage = {
 
 type PreparedRunPayload = {
   plan: SystemRunApprovalPlan;
+  requiresCwdReview?: boolean;
   execHost?: "app";
   appSupportsCwdArgvV2?: boolean;
   appSupportsCallerAllowlist?: boolean;
@@ -196,6 +197,17 @@ function matchesLegacyWorkdir(requested: string, prepared: string, windows: bool
   );
 }
 
+function matchesRelativeWorkdir(requested: string, prepared: string, windows: boolean): boolean {
+  const parts = requested.split(windows ? /[\\/]/u : "/").filter((part) => part && part !== ".");
+  const separator = windows ? "\\" : "/";
+  return (
+    !prepared.includes("\0") &&
+    matchesLegacyWorkdir(prepared, prepared, windows) &&
+    !parts.includes("..") &&
+    (parts.length === 0 || prepared.endsWith(separator + parts.join(separator)))
+  );
+}
+
 export function parsePreparedSystemRunPayload(
   raw: unknown,
   requestedArgv?: readonly string[],
@@ -217,6 +229,7 @@ export function parsePreparedSystemRunPayload(
   if (!plan || allowAlwaysCoverage === null) {
     return null;
   }
+  let requiresCwdReview = false;
   if (request?.workdir) {
     const { workdir, windows } = request;
     const skill = workdir.startsWith("node://");
@@ -230,8 +243,20 @@ export function parsePreparedSystemRunPayload(
       return null;
     }
     const resolution = raw.cwdResolution;
+    if (
+      resolution === undefined &&
+      !skill &&
+      !path.win32.parse(workdir).root &&
+      (request.ask === "always" || execPolicy?.ask === "always")
+    ) {
+      if (!plan.cwd || !matchesRelativeWorkdir(workdir, plan.cwd, windows)) {
+        return null;
+      }
+      requiresCwdReview = true;
+    }
     const canonical =
-      workdir === plan.cwd ||
+      requiresCwdReview ||
+      (resolution === undefined && workdir === plan.cwd) ||
       (plan.cwd &&
         (resolution === undefined
           ? skill ||
@@ -260,6 +285,7 @@ export function parsePreparedSystemRunPayload(
   }
   return {
     plan,
+    ...(requiresCwdReview ? { requiresCwdReview } : {}),
     ...(raw.execHost === "app"
       ? {
           execHost: raw.execHost,

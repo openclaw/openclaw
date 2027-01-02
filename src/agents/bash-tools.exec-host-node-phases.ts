@@ -101,6 +101,7 @@ type NodeExecutionTarget = {
 
 type PreparedNodeRun = {
   plan: SystemRunApprovalPlan;
+  requiresCwdReview?: boolean;
   argv: string[];
   rawCommand: string;
   cwd: string | undefined;
@@ -691,6 +692,7 @@ export async function prepareNodeSystemRun(params: {
     companionRetryHint: prepared.companionRetryHint,
     companionProbeMs: prepared.execHost === "app" ? prepareTimeoutMs : undefined,
     plan: prepared.plan,
+    requiresCwdReview: prepared.requiresCwdReview,
     argv: prepared.plan.argv,
     rawCommand: prepared.plan.commandText,
     cwd: prepared.plan.cwd ?? params.request.workdir,
