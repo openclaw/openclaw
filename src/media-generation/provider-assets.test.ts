@@ -1,9 +1,13 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { isRecordedModelFallbackStop } from "../agents/model-fallback-stop.js";
 import type { LookupFn } from "../infra/net/ssrf.js";
 import { createHttp1ProxyAgent } from "../infra/net/undici-runtime.js";
 import { restoreTimersMocksAndEnvs } from "../test-utils/mock-cleanup.js";
-import { downloadGeneratedVideoAsset } from "./provider-assets.js";
+import {
+  buildGeneratedVideoTaskRecoveryError,
+  downloadGeneratedVideoAsset,
+} from "./provider-assets.js";
 
 vi.mock("node:dns/promises", async (importOriginal) => {
   const actual = await importOriginal<
@@ -176,5 +180,17 @@ describe("downloadGeneratedVideoAsset", () => {
     ).rejects.toThrow("Example generated video download: malformed video response");
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("attaches task recovery guidance and records fallback stop for known tasks", () => {
+    const failure = buildGeneratedVideoTaskRecoveryError({
+      error: new Error("missing output URLs"),
+      provider: "orvado",
+      taskId: "at_task_42",
+    });
+
+    expect(failure.message).toContain("missing output URLs");
+    expect(failure.message).toContain("at_task_42");
+    expect(isRecordedModelFallbackStop(failure)).toBe(true);
   });
 });

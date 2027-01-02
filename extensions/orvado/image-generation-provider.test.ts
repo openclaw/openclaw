@@ -1,3 +1,4 @@
+import { generateImage as generateRuntimeImage } from "openclaw/plugin-sdk/image-generation-runtime";
 import {
   getProviderHttpMocks,
   installProviderHttpMockCleanup,
@@ -29,7 +30,7 @@ describe("orvado image generation provider", () => {
     postMultipartRequestMock.mockReset();
   });
 
-  it("declares GPT Image and Nano Banana models with generate and edit support", () => {
+  it("declares model-specific GPT Image and Nano Banana capabilities", () => {
     const provider = buildOrvadoImageGenerationProvider();
     expect(provider).toMatchObject({
       id: "orvado",
@@ -40,10 +41,28 @@ describe("orvado image generation provider", () => {
         generate: {
           maxCount: 4,
           supportsSize: true,
-          supportsAspectRatio: true,
-          supportsResolution: true,
+          supportsAspectRatio: false,
+          supportsResolution: false,
         },
-        edit: { enabled: true, maxCount: 4, maxInputImages: 4 },
+        edit: {
+          enabled: true,
+          maxCount: 4,
+          maxInputImages: 4,
+          supportsSize: true,
+          supportsAspectRatio: false,
+          supportsResolution: false,
+        },
+      },
+      capabilitiesByModel: {
+        "gpt-image-2.6-sunburst": {
+          generate: { supportsSize: true, supportsAspectRatio: false, supportsResolution: false },
+          edit: { supportsSize: true, supportsAspectRatio: false, supportsResolution: false },
+        },
+        "nano-banana-3": {
+          generate: { supportsSize: false, supportsAspectRatio: true, supportsResolution: true },
+          edit: { supportsSize: false, supportsAspectRatio: true, supportsResolution: true },
+          output: { formats: ["png"] },
+        },
       },
     });
     expect(provider.models).toEqual(
@@ -192,5 +211,162 @@ describe("orvado image generation provider", () => {
       }),
     ).rejects.toThrow("supports up to 4 reference images");
     expect(postMultipartRequestMock).not.toHaveBeenCalled();
+  });
+
+  it("preserves outputFormat=png for Nano Banana generate and edit through the shared image runtime", async () => {
+    const provider = buildOrvadoImageGenerationProvider();
+    const deps = {
+      getProvider: () => provider,
+      listProviders: () => [provider],
+      getProviderEnvVars: () => [],
+      log: { warn: vi.fn() },
+    };
+
+    postJsonRequestMock.mockResolvedValueOnce(
+      jsonImageResponse({ data: [{ b64_json: PNG_HEADER.toString("base64") }] }),
+    );
+    const generated = await generateRuntimeImage(
+      {
+        cfg: {},
+        prompt: "perfume bottle on velvet",
+        modelOverride: "orvado/nano-banana-3",
+        aspectRatio: "16:9",
+        resolution: "2K",
+        outputFormat: "png",
+      },
+      deps,
+    );
+
+    expect(postJsonRequestMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: "https://orvado.dev/v1/images/generations",
+        body: {
+          model: "nano-banana-3",
+          prompt: "perfume bottle on velvet",
+          n: 1,
+          response_format: "url",
+          aspect_ratio: "16:9",
+          resolution: "2k",
+          output_format: "png",
+        },
+      }),
+    );
+    expect(generated.ignoredOverrides).toEqual([]);
+
+    postMultipartRequestMock.mockResolvedValueOnce(
+      jsonImageResponse({ data: [{ b64_json: PNG_HEADER.toString("base64") }] }),
+    );
+    const edited = await generateRuntimeImage(
+      {
+        cfg: {},
+        prompt: "replace background with pale blue",
+        modelOverride: "orvado/nano-banana-3",
+        size: "1536x1024",
+        resolution: "1K",
+        outputFormat: "png",
+        inputImages: [{ buffer: PNG_HEADER, mimeType: "image/png", fileName: "ref.png" }],
+      },
+      deps,
+    );
+
+    const call = postMultipartRequestMock.mock.calls[0]?.[0];
+    const form =
+      typeof call === "object" && call !== null && "body" in call ? call.body : undefined;
+    expect(form).toBeInstanceOf(FormData);
+    if (form instanceof FormData) {
+      expect(form.get("model")).toBe("nano-banana-3");
+      expect(form.get("aspect_ratio")).toBe("3:2");
+      expect(form.get("resolution")).toBe("1k");
+      expect(form.get("output_format")).toBe("png");
+      expect(form.get("size")).toBeNull();
+    }
+    expect(edited.normalization).toMatchObject({
+      aspectRatio: { applied: "3:2", derivedFrom: "size" },
+    });
+    expect(edited.ignoredOverrides).toEqual([]);
+  });
+
+  it("translates GPT Image aspectRatio to a supported pixel size and reports unsupported overrides through the shared image runtime", async () => {
+    const provider = buildOrvadoImageGenerationProvider();
+    const deps = {
+      getProvider: () => provider,
+      listProviders: () => [provider],
+      getProviderEnvVars: () => [],
+      log: { warn: vi.fn() },
+    };
+
+    postJsonRequestMock.mockResolvedValueOnce(
+      jsonImageResponse({ data: [{ b64_json: PNG_HEADER.toString("base64") }] }),
+    );
+    const result = await generateRuntimeImage(
+      {
+        cfg: {},
+        prompt: "minimal ceramic mug",
+        modelOverride: "orvado/gpt-image-2.6-sunburst",
+        aspectRatio: "16:9",
+        resolution: "2K",
+        outputFormat: "png",
+      },
+      deps,
+    );
+
+    expect(postJsonRequestMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: "https://orvado.dev/v1/images/generations",
+        body: {
+          model: "gpt-image-2.6-sunburst",
+          prompt: "minimal ceramic mug",
+          n: 1,
+          response_format: "url",
+          size: "2048x1152",
+        },
+      }),
+    );
+    expect(result.normalization).toMatchObject({
+      size: { applied: "2048x1152", derivedFrom: "aspectRatio" },
+    });
+    expect(result.ignoredOverrides).toEqual([
+      { key: "resolution", value: "2K" },
+      { key: "outputFormat", value: "png" },
+    ]);
+  });
+
+  it("reports ignored size when Nano Banana edit receives both size and explicit aspectRatio through the shared image runtime", async () => {
+    const provider = buildOrvadoImageGenerationProvider();
+    postMultipartRequestMock.mockResolvedValueOnce(
+      jsonImageResponse({ data: [{ b64_json: PNG_HEADER.toString("base64") }] }),
+    );
+
+    const edited = await generateRuntimeImage(
+      {
+        cfg: {},
+        prompt: "warm studio glow",
+        modelOverride: "orvado/nano-banana-2.1",
+        size: "1536x1024",
+        aspectRatio: "16:9",
+        outputFormat: "webp",
+        inputImages: [{ buffer: PNG_HEADER, mimeType: "image/png" }],
+      },
+      {
+        getProvider: () => provider,
+        listProviders: () => [provider],
+        getProviderEnvVars: () => [],
+        log: { warn: vi.fn() },
+      },
+    );
+
+    const call = postMultipartRequestMock.mock.calls[0]?.[0];
+    const form =
+      typeof call === "object" && call !== null && "body" in call ? call.body : undefined;
+    expect(form).toBeInstanceOf(FormData);
+    if (form instanceof FormData) {
+      expect(form.get("aspect_ratio")).toBe("16:9");
+      expect(form.get("output_format")).toBeNull();
+      expect(form.get("size")).toBeNull();
+    }
+    expect(edited.ignoredOverrides).toEqual([
+      { key: "size", value: "1536x1024" },
+      { key: "outputFormat", value: "webp" },
+    ]);
   });
 });

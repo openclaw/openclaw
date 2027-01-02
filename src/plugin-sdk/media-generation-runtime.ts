@@ -4,6 +4,7 @@ export {
   resolveGeneratedMediaMaxBytes,
 } from "../media/configured-max-bytes.js";
 export {
+  buildGeneratedVideoTaskRecoveryError,
   downloadGeneratedVideoAsset,
   readGeneratedVideoAsset,
 } from "../media-generation/provider-assets.js";

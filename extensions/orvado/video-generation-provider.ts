@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import {
+  buildGeneratedVideoTaskRecoveryError,
   downloadGeneratedVideoAsset,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
@@ -28,7 +29,6 @@ export const ORVADO_DEFAULT_VIDEO_MODEL = "kling-4.0";
 
 const DEFAULT_TIMEOUT_MS = 600_000;
 const POLL_INTERVAL_MS = 5_000;
-const MAX_VIDEO_DURATION_SECONDS = 30;
 
 const STANDARD_ASPECT_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] as const;
 const KLING_ASPECT_RATIOS = ["16:9", "9:16", "1:1", "21:9"] as const;
@@ -216,8 +216,12 @@ const ORVADO_VIDEO_MODEL_SPECS: Readonly<Record<string, OrvadoVideoModelSpec>> =
   "runway-gen-4-turbo": RUNWAY_4_TURBO_SPEC,
 };
 
+const ORVADO_VIDEO_MODEL_SPEC_MAP = new Map<string, OrvadoVideoModelSpec>(
+  Object.entries(ORVADO_VIDEO_MODEL_SPECS),
+);
+
 function findOrvadoVideoSpec(model: string): OrvadoVideoModelSpec {
-  return ORVADO_VIDEO_MODEL_SPECS[model] ?? GENERIC_VIDEO_SPEC;
+  return ORVADO_VIDEO_MODEL_SPEC_MAP.get(model) ?? GENERIC_VIDEO_SPEC;
 }
 
 function buildModeCapabilities(
@@ -226,13 +230,13 @@ function buildModeCapabilities(
 ): VideoGenerationModeCapabilities {
   return {
     maxVideos: 1,
-    maxDurationSeconds: spec.durations ? Math.max(...spec.durations) : MAX_VIDEO_DURATION_SECONDS,
+    maxDurationSeconds: spec.durations ? Math.max(...spec.durations) : undefined,
     supportedDurationSeconds: spec.durations ?? [],
     aspectRatios: aspectRatios ?? [],
     resolutions: spec.resolutions ?? [],
-    supportsDuration: Boolean(spec.durations?.length),
-    supportsAspectRatio: Boolean(aspectRatios?.length),
-    supportsResolution: Boolean(spec.resolutions?.length),
+    supportsDuration: spec.durations === undefined || spec.durations.length > 0,
+    supportsAspectRatio: aspectRatios === undefined || aspectRatios.length > 0,
+    supportsResolution: spec.resolutions === undefined || spec.resolutions.length > 0,
     supportsAudio: spec.supportsAudio,
     supportsSize: false,
     supportsWatermark: false,
@@ -470,7 +474,7 @@ function buildRequestBody(
   return body;
 }
 
-function readTaskStatus(payload: Record<string, unknown>): string {
+function readTaskStatus(payload: Record<string, unknown>, taskId: string): string {
   const status = normalizeOptionalString(payload.status);
   if (!status) {
     throw new Error("Orvado video status response missing status.");
@@ -481,14 +485,25 @@ function readTaskStatus(payload: Record<string, unknown>): string {
     case "completed":
       return status;
     case "failed":
-    case "cancelled":
+    case "cancelled": {
+      const errorRecord = isRecord(payload.error) ? payload.error : undefined;
+      const code = normalizeOptionalString(errorRecord?.code);
+      const message =
+        normalizeOptionalString(errorRecord?.message) ?? `task ended with status "${status}"`;
+      throw new Error(`Orvado video generation failed${code ? ` (${code})` : ""}: ${message}`);
+    }
     case "submission_unknown":
     case "reconciliation_required": {
       const errorRecord = isRecord(payload.error) ? payload.error : undefined;
       const code = normalizeOptionalString(errorRecord?.code);
       const message =
         normalizeOptionalString(errorRecord?.message) ?? `task ended with status "${status}"`;
-      throw new Error(`Orvado video generation failed${code ? ` (${code})` : ""}: ${message}`);
+      throw buildGeneratedVideoTaskRecoveryError({
+        error: new Error(`Orvado video generation failed${code ? ` (${code})` : ""}: ${message}`),
+        provider: "orvado",
+        taskId,
+        guidance: `orvado video task ${taskId} ended with status "${status}". Look up this task ID through the orvado API before generating another video to avoid duplicate work.`,
+      });
     }
     default:
       throw new Error(`Orvado video status response has unknown status: ${status}`);
@@ -592,7 +607,7 @@ export function buildOrvadoVideoGenerationProvider(): VideoGenerationProvider {
 
       deadline.label = `Orvado video generation task ${taskId}`;
       const completed =
-        readTaskStatus(submitted) === "completed"
+        readTaskStatus(submitted, taskId) === "completed"
           ? submitted
           : await pollProviderOperationJson<Record<string, unknown>>({
               url: `${normalizedBaseUrl}/async/videos/${encodeURIComponent(taskId)}`,
@@ -609,10 +624,19 @@ export function buildOrvadoVideoGenerationProvider(): VideoGenerationProvider {
               pollIntervalMs: POLL_INTERVAL_MS,
               requestFailedMessage: "Orvado video status request failed",
               timeoutMessage: `Orvado video generation task ${taskId} did not finish in time`,
-              isComplete: (payload) => readTaskStatus(payload) === "completed",
+              isComplete: (payload) => readTaskStatus(payload, taskId) === "completed",
             });
 
-      const outputUrls = extractVideoUrls(completed);
+      let outputUrls: string[];
+      try {
+        outputUrls = extractVideoUrls(completed);
+      } catch (error) {
+        throw buildGeneratedVideoTaskRecoveryError({
+          error,
+          provider: "orvado",
+          taskId,
+        });
+      }
       const maxBytes = resolveGeneratedMediaMaxBytes(req.cfg, "video");
       const videos: GeneratedVideoAsset[] = [];
       for (const [index, url] of outputUrls.entries()) {

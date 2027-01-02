@@ -69,7 +69,7 @@ function loadBundledProviderPlugin(
   return loadBundledProviderPluginFromTestHelper(pluginId);
 }
 
-const PROVIDER_CASES: LiveProviderCase[] = [
+const ALL_PROVIDER_CASES: LiveProviderCase[] = [
   {
     pluginId: "deepinfra",
     pluginName: "DeepInfra Provider",
@@ -107,6 +107,11 @@ const PROVIDER_CASES: LiveProviderCase[] = [
     providerId: "openrouter",
   },
   {
+    pluginId: "orvado",
+    pluginName: "Orvado Provider",
+    providerId: "orvado",
+  },
+  {
     pluginId: "vydra",
     pluginName: "Vydra Provider",
     providerId: "vydra",
@@ -116,9 +121,11 @@ const PROVIDER_CASES: LiveProviderCase[] = [
     pluginName: "xAI Provider",
     providerId: "xai",
   },
-]
-  .filter((entry) => (providerFilter ? providerFilter.has(entry.providerId) : true))
-  .toSorted((left, right) => left.providerId.localeCompare(right.providerId));
+];
+
+const PROVIDER_CASES: LiveProviderCase[] = ALL_PROVIDER_CASES.filter((entry) =>
+  providerFilter ? providerFilter.has(entry.providerId) : true,
+).toSorted((left, right) => left.providerId.localeCompare(right.providerId));
 
 function createEditReferencePng(): Buffer {
   const width = 192;
@@ -346,6 +353,14 @@ describeLive("image generation live (provider sweep)", () => {
 });
 
 describe("image generation live provider filter coverage", () => {
+  it("registers a live provider case for every default hosted image model", () => {
+    const providerIds = new Set(ALL_PROVIDER_CASES.map((entry) => entry.providerId));
+    for (const providerId of Object.keys(DEFAULT_LIVE_IMAGE_MODELS)) {
+      expect(providerIds.has(providerId)).toBe(true);
+    }
+    expect(providerIds.has("orvado")).toBe(true);
+  });
+
   it("fails filtered sweeps when no requested provider is attempted", () => {
     expect(() =>
       expectImageLiveSweepPassed({

@@ -279,6 +279,215 @@ it("applies per-model capabilities through the shared video runtime", async () =
   expect(result.ignoredOverrides).toEqual([{ key: "audio", value: true }]);
 });
 
+it("preserves duration, resolution, and aspectRatio for unlisted video models through the shared video runtime", async () => {
+  mockVideoSuccess({ model: "unlisted-video-model" });
+  const result = await generateRuntimeVideo(
+    {
+      cfg: {},
+      prompt: PROMPT,
+      modelOverride: "orvado/unlisted-video-model",
+      durationSeconds: 7,
+      resolution: "720P",
+      aspectRatio: "1:1",
+    },
+    {
+      getProvider: () => provider,
+      listProviders: () => [provider],
+      getProviderEnvVars: () => [],
+      log: { warn: vi.fn(), debug: vi.fn() },
+    },
+  );
+
+  expectSubmitBody({
+    model: "unlisted-video-model",
+    prompt: PROMPT,
+    duration: 7,
+    resolution: "720p",
+    aspect_ratio: "1:1",
+  });
+  expect(result.ignoredOverrides).toEqual([]);
+});
+
+it.each(["toString", "constructor", "__proto__"])(
+  "falls back safely to the generic video spec for inherited Object.prototype key %s",
+  async (modelId) => {
+    const resolved = await provider.resolveModelCapabilities?.({
+      provider: "orvado",
+      model: modelId,
+      cfg: {},
+    });
+    expect(resolved).toMatchObject({
+      generate: {
+        supportsDuration: true,
+        supportsAspectRatio: true,
+        supportsResolution: true,
+        supportsAudio: true,
+      },
+      imageToVideo: { enabled: true, maxInputImages: 4 },
+      videoToVideo: { enabled: true, maxInputVideos: 1 },
+    });
+
+    mockVideoSuccess({ model: modelId });
+    const result = await generateRuntimeVideo(
+      {
+        cfg: {},
+        prompt: PROMPT,
+        modelOverride: `orvado/${modelId}`,
+        durationSeconds: 7,
+        resolution: "720P",
+        aspectRatio: "1:1",
+      },
+      {
+        getProvider: () => provider,
+        listProviders: () => [provider],
+        getProviderEnvVars: () => [],
+        log: { warn: vi.fn(), debug: vi.fn() },
+      },
+    );
+
+    expectSubmitBody({
+      model: modelId,
+      prompt: PROMPT,
+      duration: 7,
+      resolution: "720p",
+      aspect_ratio: "1:1",
+    });
+    expect(result.ignoredOverrides).toEqual([]);
+  },
+);
+
+it.each<{
+  label: string;
+  taskId: string;
+  poll: Record<string, unknown>;
+  expectedPattern: RegExp;
+}>([
+  {
+    label: "completed with empty videos",
+    taskId: "at_empty_fallback_stop",
+    poll: { id: "at_empty_fallback_stop", status: "completed", result: { videos: [] } },
+    expectedPattern: /completed without output video URLs.*at_empty_fallback_stop/,
+  },
+  {
+    label: "submission_unknown",
+    taskId: "at_submit_unknown",
+    poll: {
+      id: "at_submit_unknown",
+      status: "submission_unknown",
+      error: { message: "upstream timed out after dispatch" },
+    },
+    expectedPattern: /upstream timed out after dispatch.*at_submit_unknown/,
+  },
+  {
+    label: "reconciliation_required",
+    taskId: "at_reconcile",
+    poll: { id: "at_reconcile", status: "reconciliation_required" },
+    expectedPattern: /reconciliation_required.*at_reconcile/,
+  },
+])(
+  "preserves taskId and stops fallback through the shared video runtime on $label",
+  async ({ taskId, poll, expectedPattern }) => {
+    submitResponse({ id: taskId, model: MODEL, status: "queued" });
+    pollResponse(poll);
+    const fallbackGenerateVideo = vi.fn(async () => ({
+      videos: [{ buffer: Buffer.from("fallback-mp4"), mimeType: "video/mp4" }],
+      model: "backup-video",
+    }));
+    const fallbackProvider: VideoGenerationProvider = {
+      id: "fallback",
+      label: "Fallback",
+      defaultModel: "backup-video",
+      models: ["backup-video"],
+      capabilities: {
+        generate: { maxVideos: 1, supportsDuration: true, supportsResolution: true },
+        imageToVideo: { enabled: false },
+        videoToVideo: { enabled: false },
+      },
+      generateVideo: fallbackGenerateVideo,
+    };
+
+    await expect(
+      generateRuntimeVideo(
+        {
+          cfg: {
+            agents: {
+              defaults: {
+                mediaModels: {
+                  video: {
+                    primary: "orvado/kling-4.0",
+                    fallbacks: ["fallback/backup-video"],
+                  },
+                },
+              },
+            },
+          },
+          prompt: PROMPT,
+        },
+        {
+          getProvider: (id) => (id === "orvado" ? provider : fallbackProvider),
+          listProviders: () => [provider, fallbackProvider],
+          getProviderEnvVars: () => [],
+          log: { warn: vi.fn(), debug: vi.fn() },
+        },
+      ),
+    ).rejects.toThrow(expectedPattern);
+
+    expect(fallbackGenerateVideo).not.toHaveBeenCalled();
+  },
+);
+
+it("still falls back to a configured backup provider when Orvado reports a terminal failed status", async () => {
+  submitResponse({ id: "at_terminal_fail", model: MODEL, status: "queued" });
+  pollResponse({
+    id: "at_terminal_fail",
+    status: "failed",
+    error: { code: "CONTENT_POLICY", message: "Blocked by moderation" },
+  });
+  const fallbackGenerateVideo = vi.fn(async () => ({
+    videos: [{ buffer: Buffer.from("fallback-mp4"), mimeType: "video/mp4" }],
+    model: "backup-video",
+  }));
+  const fallbackProvider: VideoGenerationProvider = {
+    id: "fallback",
+    label: "Fallback",
+    defaultModel: "backup-video",
+    models: ["backup-video"],
+    capabilities: {
+      generate: { maxVideos: 1, supportsDuration: true, supportsResolution: true },
+      imageToVideo: { enabled: false },
+      videoToVideo: { enabled: false },
+    },
+    generateVideo: fallbackGenerateVideo,
+  };
+
+  const result = await generateRuntimeVideo(
+    {
+      cfg: {
+        agents: {
+          defaults: {
+            mediaModels: {
+              video: {
+                primary: "orvado/kling-4.0",
+                fallbacks: ["fallback/backup-video"],
+              },
+            },
+          },
+        },
+      },
+      prompt: PROMPT,
+    },
+    {
+      getProvider: (id) => (id === "orvado" ? provider : fallbackProvider),
+      listProviders: () => [provider, fallbackProvider],
+      getProviderEnvVars: () => [],
+      log: { warn: vi.fn(), debug: vi.fn() },
+    },
+  );
+
+  expect(fallbackGenerateVideo).toHaveBeenCalledOnce();
+  expect(result.provider).toBe("fallback");
+});
+
 it("keeps the completed task ID when video download fails", async () => {
   vi.useFakeTimers();
   submitResponse({ id: "at_dl_fail", model: MODEL, status: "queued" });
@@ -405,7 +614,7 @@ it.each<{ error: string; request: Request; submit?: unknown; poll?: unknown }>([
     poll: { id: "at_unknown", status: "mystery" },
   },
   {
-    error: "completed without output video URLs",
+    error: "completed without output video URLs.; orvado video task at_empty completed",
     request: {},
     submit: { id: "at_empty", status: "queued" },
     poll: { id: "at_empty", status: "completed", result: { videos: [] } },

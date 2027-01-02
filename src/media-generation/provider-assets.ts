@@ -65,6 +65,26 @@ export async function readGeneratedVideoAsset(
   }
 }
 
+export function buildGeneratedVideoTaskRecoveryError(params: {
+  error: unknown;
+  provider: string;
+  taskId: string;
+  guidance?: string;
+}): Error {
+  const failure =
+    params.error instanceof Error
+      ? params.error
+      : new Error(String(params.error), { cause: params.error });
+  const guidance =
+    params.guidance ??
+    `${params.provider} video task ${params.taskId} completed. Look up this task ID through the ${params.provider} API, then download its output instead of generating another video.`;
+  Object.defineProperty(failure, "message", {
+    value: `${failure.message}; ${guidance}`,
+  });
+  recordModelFallbackStop(failure);
+  return failure;
+}
+
 export async function downloadGeneratedVideoAsset(params: {
   url: string;
   timeoutMs: ProviderOperationTimeoutMs;
@@ -124,12 +144,11 @@ export async function downloadGeneratedVideoAsset(params: {
     if (!params.taskId) {
       throw error;
     }
-    const failure = error instanceof Error ? error : new Error(String(error), { cause: error });
-    Object.defineProperty(failure, "message", {
-      value: `${failure.message}; ${params.provider} video task ${params.taskId} completed. Look up this task ID through the ${params.provider} API, then download its output instead of generating another video.`,
+    throw buildGeneratedVideoTaskRecoveryError({
+      error,
+      provider: params.provider,
+      taskId: params.taskId,
     });
-    recordModelFallbackStop(failure);
-    throw failure;
   } finally {
     await handle?.release?.();
   }

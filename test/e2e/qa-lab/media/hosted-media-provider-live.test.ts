@@ -82,9 +82,9 @@ describe("hosted media provider live CLI", () => {
   });
 
   it.each([
-    ["image", "openrouter"],
+    ["image", "openrouter,orvado"],
     ["music", "fal,openrouter"],
-    ["video", "fal,google,kie,novita,openrouter,pixverse,runway,zai"],
+    ["video", "fal,google,kie,novita,openrouter,orvado,pixverse,runway,zai"],
   ] as const)("selects %s providers %s without auth narrowing", async (suite, providers) => {
     const plan = await buildRunPlan(
       cli(`${suite} --${suite}-providers ${providers} --all-providers`),
