@@ -830,6 +830,79 @@ it.each(["padded model ID", "shadow provider key"] as const)(
   },
 );
 
+const mimoFlashFallback = [
+  "XIAOMI_MIMO_2_6_FLASH",
+  {
+    profileFile: "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml",
+    profileName: "xiaomi-mimo-2-6-flash",
+    outputBasename: "mimo-2-6-flash",
+  },
+  {
+    provider: ["xiaomi", "xiaomi-token-plan"],
+    canonicalModelId: "mimo-v2.6-flash",
+    defaultThinkingLevels: ["high"],
+    fallback: "defaultThinkingLevel",
+  },
+] as const satisfies ProfileRegistration;
+
+it.each([
+  ["missing a provider", ["xiaomi"]],
+  ["reordered providers", ["xiaomi-token-plan", "xiaomi"]],
+  ["duplicate provider", ["xiaomi", "xiaomi", "xiaomi-token-plan"]],
+  ["foreign provider", ["xiaomi", "other"]],
+] as const)("rejects a named fallback with %s", async (_reason, providerIds) => {
+  const [stem, source, binding] = mimoFlashFallback;
+  await expect(
+    generateModelProfileModules([[stem, source, { ...binding, provider: providerIds }]]),
+  ).rejects.toThrow("Invalid named host profile binding");
+});
+
+it("keeps provider arrays exclusive to named by-model fallbacks", async () => {
+  const [stem, input, binding] = mimoFlashFallback;
+  const source = { profileFile: input.profileFile, profileName: input.profileName };
+  const namedHost = {
+    provider: binding.provider,
+    canonicalModelId: binding.canonicalModelId,
+    defaultThinkingLevels: binding.defaultThinkingLevels,
+  };
+  await expect(
+    Reflect.apply(generateModelProfileModules, undefined, [[[stem, source, namedHost]]]),
+  ).rejects.toThrow("Invalid named host profile binding");
+});
+
+it.each([
+  ["missing declaration", "Invalid plugin profile fallback owner"],
+  ["shadow declaration", "Invalid plugin profile fallback owner"],
+  ["missing exact row", "must match one catalog row: xiaomi-token-plan/mimo-v2.6-flash"],
+  ["padded duplicate row", "must match one catalog row: xiaomi-token-plan/mimo-v2.6-flash"],
+  ["shadow catalog key", "must match one catalog row: xiaomi-token-plan/mimo-v2.6-flash"],
+] as const)("checks the secondary named fallback provider for a %s", async (variant, message) => {
+  const source = "extensions/xiaomi/openclaw.plugin.json";
+  const xiaomiManifest = JSON.parse(readFileSync(new URL(source, root), "utf8"));
+  const catalogs = xiaomiManifest.modelCatalog.providers;
+  const tokenPlan = catalogs["xiaomi-token-plan"];
+  const id = mimoFlashFallback[2].canonicalModelId;
+  switch (variant) {
+    case "missing declaration":
+      xiaomiManifest.providers = ["xiaomi"];
+      break;
+    case "shadow declaration":
+      xiaomiManifest.providers.push(" XIAOMI-TOKEN-PLAN ");
+      break;
+    case "missing exact row":
+      tokenPlan.models = tokenPlan.models.filter((row: { id: string }) => row.id !== id);
+      break;
+    case "padded duplicate row":
+      tokenPlan.models.push({ id: " " + id + " " });
+      break;
+    case "shadow catalog key":
+      catalogs[" XIAOMI-TOKEN-PLAN "] = tokenPlan;
+      break;
+  }
+  put(source, xiaomiManifest);
+  await expect(generateModelProfileModules([mimoFlashFallback])).rejects.toThrow(message);
+});
+
 it("omits source citations from the compiled profile inventory", async () => {
   files.clear();
   const outputs = await generateModelProfileModules();
@@ -990,11 +1063,17 @@ it.each([
   },
   { providerId: "qwen", slug: "qwen-4-max", ids: ["qwen4-max"] },
   { providerId: "qwen", slug: "token-plan-qwen-4-max", ids: ["qwen4-max"] },
-  { providerId: "xiaomi", slug: "mimo-2-6-pro", ids: ["mimo-v2.6-pro"] },
+  {
+    providerId: "xiaomi",
+    slug: "mimo-2-6-pro",
+    ids: ["mimo-v2.6-pro"],
+    derived: [
+      { slug: "mimo-2-6-flash", profileName: "xiaomi-mimo-2-6-flash", ids: ["mimo-v2.6-flash"] },
+      { slug: "mimo-2-5", profileName: "xiaomi-mimo-2-5", ids: ["mimo-v2.5"] },
+      { slug: "mimo-2-5-pro", profileName: "xiaomi-mimo-2-5-pro", ids: ["mimo-v2.5-pro"] },
+    ],
+  },
   { providerId: "xiaomi", slug: "mimo-2-6-pro-ultraspeed", ids: ["mimo-v2.6-pro-ultraspeed"] },
-  { providerId: "xiaomi", slug: "mimo-2-6-flash", ids: ["mimo-v2.6-flash"] },
-  { providerId: "xiaomi", slug: "mimo-2-5", ids: ["mimo-v2.5"] },
-  { providerId: "xiaomi", slug: "mimo-2-5-pro", ids: ["mimo-v2.5-pro"] },
   {
     providerId: "zai",
     slug: "glm-binary",
