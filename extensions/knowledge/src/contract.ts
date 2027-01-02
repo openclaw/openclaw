@@ -404,7 +404,7 @@ export const contract = defineFeatureContract({
     remember: {
       kind: "action",
       description:
-        "After a search miss, check workspace notes. If writes are allowed, save the answer a file or user supplies. For automatic file saves pass quoteOnly: true or the whole file is kept. Save 1–20 new claims per quote. Attribution is the speaker or {filePath, start_line, end_line} inclusive. Exact repeats reuse claims. Correct changes separately. Skip guesses and progress. Commitments schedule nothing.",
+        "Save 1–20 claims per quote. After a search miss, check workspace notes. Save answers found there or volunteered by the user. If still unknown, say so without asking for a source. Automatic file saves need quoteOnly: true to avoid keeping the file. Attribute to speaker or {filePath, start_line, end_line} inclusive. Exact repeats reuse claims. Correct changes separately. Skip guesses and progress. Commitments schedule nothing.",
       input: RememberInput,
       output: Type.Union([LeanRememberOutput, RememberOutput]),
       tool: { name: "knowledge_remember", label: "Remember knowledge" },
