@@ -53,6 +53,28 @@ describe("isRetryableAssistantError", () => {
     },
   );
 
+  it.each([
+    [
+      "a Retry-After header",
+      [{ type: "provider_retry_after_header", timestamp: 0, details: { retryAfterMs: 15_000 } }],
+      true,
+    ],
+    ["a delay from the body", undefined, false],
+  ])("retries a named outage only with %s", (_name, diagnostics, retry) => {
+    const error = {
+      code: "model_temporarily_unavailable",
+      message: "Model host is restarting",
+      type: "invalid_request_error",
+    };
+    expectRetry(`503 ${error.message}`, retry, {
+      errorCode: error.code,
+      errorType: error.type,
+      errorBody: JSON.stringify(error),
+      retryAfterMs: 15_000,
+      diagnostics,
+    });
+  });
+
   it.each([undefined, "invalid"])("keeps identity conflicts terminal: %s", (errorBody) => {
     expectRetry(
       "Responses stream changed output item identity; connection reset",

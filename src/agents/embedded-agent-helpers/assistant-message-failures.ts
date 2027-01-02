@@ -1,3 +1,4 @@
+import { readRetryAfterHeaderMs } from "@openclaw/ai/internal/retry-after";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import type { AssistantHistoryMessage } from "../../llm/types.js";
@@ -32,6 +33,7 @@ export function buildAssistantFailoverSignal(
     ...(messageVerdict ? { messageVerdict } : {}),
     status: extractErrorHttpStatus(msg.errorMessage?.trim() ?? "")?.code,
     ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+    headerRetryAfterMs: readRetryAfterHeaderMs(msg),
     code: msg.errorCode,
     errorType: msg.errorType,
     message: msg.errorMessage?.trim() || undefined,

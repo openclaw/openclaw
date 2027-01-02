@@ -1,3 +1,5 @@
+import type { AssistantMessage } from "@openclaw/llm-core";
+
 const HTTP_DATE_MONTH_INDEX = new Map(
   ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].map(
     (month, index) => [month, index],
@@ -178,6 +180,53 @@ function parseQuotaResetSeconds(value: string): number | undefined {
     seconds += Number(match[1]) * scale;
   }
   return Number.isFinite(seconds) && seconds <= Number.MAX_SAFE_INTEGER ? seconds : Infinity;
+}
+
+const RETRY_AFTER_HEADER_DIAGNOSTIC = "provider_retry_after_header";
+
+function readStandardRetryAfter(source: unknown): string | null {
+  try {
+    // SAFETY: Headers rejects any value that is not a header collection, which the catch handles.
+    return new Headers(ownDataValue(source, "headers") as HeadersInit | undefined).get(
+      "retry-after",
+    );
+  } catch {
+    return null;
+  }
+}
+
+export function recordRetryAfterHeader(message: AssistantMessage, error: unknown): void {
+  const headline = ownDataValue(error, "message");
+  const detail = ownDataValue(ownDataValue(error, "error"), "message");
+  const status = ownDataValue(error, "status");
+  if (
+    typeof detail !== "string" ||
+    (headline !== detail && headline !== `${String(status)} ${detail}`)
+  ) {
+    return;
+  }
+  const value =
+    readStandardRetryAfter(error) ?? readStandardRetryAfter(ownDataValue(error, "response"));
+  const seconds = parseRetryAfterHeadersSeconds({ "retry-after": value });
+  if (seconds !== undefined && Number.isFinite(seconds)) {
+    message.diagnostics = [
+      ...(message.diagnostics ?? []),
+      {
+        type: RETRY_AFTER_HEADER_DIAGNOSTIC,
+        timestamp: Date.now(),
+        details: { retryAfterMs: Math.ceil(seconds * 1000) },
+      },
+    ];
+  }
+}
+
+export function readRetryAfterHeaderMs(
+  message: Pick<AssistantMessage, "diagnostics">,
+): number | undefined {
+  const value = message.diagnostics?.findLast(
+    (diagnostic) => diagnostic.type === RETRY_AFTER_HEADER_DIAGNOSTIC,
+  )?.details?.retryAfterMs;
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
 export function parseRetryAfterErrorSeconds(

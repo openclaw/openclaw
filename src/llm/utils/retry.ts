@@ -2,6 +2,7 @@ import {
   resolveResponsesOutputIdentityRetry,
   WEBSOCKET_NON_RETRYABLE_CLOSE_ERROR_CODE,
 } from "@openclaw/ai/diagnostics";
+import { readRetryAfterHeaderMs } from "@openclaw/ai/internal/retry-after";
 import {
   isProviderRefusalAssistantError,
   REASONING_DISABLED_ERROR_CODE,
@@ -86,6 +87,7 @@ export function isRetryableAssistantError(message: AssistantHistoryMessage): boo
     provider: message.provider,
     code: message.errorCode,
     errorType: message.errorType,
+    headerRetryAfterMs: readRetryAfterHeaderMs(message),
     details: extractFailoverSignalDetails(message.errorBody),
     messageVerdict: readProviderMessageVerdict(message),
     ...(status === undefined ? {} : { status }),

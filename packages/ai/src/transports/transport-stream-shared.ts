@@ -9,6 +9,7 @@ import type {
 import { asNonArrayRecord, asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { racePromiseWithAbortSignal } from "../../../retry/src/index.js";
 import { getAiTransportHost } from "../host.js";
+import { recordRetryAfterHeader } from "../internal/retry-after.js";
 import {
   appendAssistantMessageDiagnostic,
   createAssistantMessageDiagnostic,
@@ -658,6 +659,9 @@ export function assignTransportErrorDetails(
       output,
       createAssistantMessageDiagnostic(LOCAL_SERVICE_ERROR_CODE, projection.errorMessage),
     );
+  }
+  if (projection.stopReason === "error") {
+    recordRetryAfterHeader(output, error);
   }
   if (
     output.usage.usageReport?.state !== "available" &&

@@ -254,6 +254,38 @@ function hasIndependentTransientMessage(
   );
 }
 
+const OUTAGE_CODE_RE = /(?:^|_)temporarily_unavailable$/i;
+
+const OUTAGE_TEXT_RE =
+  /\b(?:models?|hosts?|servers?|services?|backends?|providers?|upstreams?|engines?|endpoints?|apis?)\b(?:[^.;!?\n]|\.(?=\S))*\b(?:temporarily (?:unavailable|down|offline|overloaded)|currently unavailable|unavailable right now|restarting|starting up|at capacity)\b/i;
+
+const REQUEST_FIELD_RE =
+  /(?<![a-z])(?:parameters?|arguments?|fields?|options?|propert(?:y|ies))(?![a-z])/i;
+
+function describesTemporaryOutage(message: string): boolean {
+  return (
+    !REQUEST_FIELD_RE.test(message) &&
+    OUTAGE_TEXT_RE.test(message.replace(/(?<!\w)(["'`]).*?\1(?!\w)/gs, " "))
+  );
+}
+
+function isOutageTypedAsInvalidRequest(signal: FailoverSignal, status: number): boolean {
+  const { code, type, message, ...rest }: Record<string, unknown> =
+    safeParseJsonRecord(signal.details?.[0] ?? "") ?? {};
+  return (
+    signal.headerRetryAfterMs !== undefined &&
+    OUTAGE_CODE_RE.test(signal.code ?? "") &&
+    code === signal.code &&
+    type === "invalid_request_error" &&
+    typeof message === "string" &&
+    Object.values(rest).every((value) => value === null) &&
+    describesTemporaryOutage(message) &&
+    failoverReasonFromClassification(
+      classifyFailoverDetailCandidates([message], signal.provider, status, true),
+    ) !== "format"
+  );
+}
+
 export function classifyFailoverSignalCore(
   signal: FailoverSignal,
   classifyProviderError?: ProviderErrorClassifier,
@@ -398,6 +430,26 @@ export function classifyFailoverSignalCore(
   const classification =
     statusClassification ??
     (codeReason ? toReasonClassification(codeReason) : effectiveMessageClassification);
+  if (
+    !providerPluginReason &&
+    inferredStatus !== undefined &&
+    inferredStatus >= 500 &&
+    inferredStatus < 600 &&
+    classification?.kind === "reason" &&
+    classification.reason === "format" &&
+    isOutageTypedAsInvalidRequest(signal, inferredStatus)
+  ) {
+    const outage = classifyFailoverClassificationFromHttpStatus(
+      inferredStatus,
+      signal.message,
+      null,
+      signal.status,
+      signal.provider,
+    );
+    return outage?.kind === "reason"
+      ? { ...outage, retryAfterMs: signal.headerRetryAfterMs }
+      : outage;
+  }
   if (
     !providerPluginReason &&
     inferredStatus !== undefined &&
