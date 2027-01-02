@@ -750,7 +750,7 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
   }
 
   #stopAtStart(view: number): boolean {
-    const hit = this.position.takeStartHit();
+    const hit = this.position.takeStartHit() && this.startDistance <= 1;
     if (this.position.following) {
       return false;
     }
