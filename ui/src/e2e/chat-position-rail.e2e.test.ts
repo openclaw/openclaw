@@ -582,6 +582,80 @@ suite.define(() => {
     );
   });
 
+  it.each(["keyboard", "pointer", "scroll to latest"])(
+    "honors the last destination across history pages: %s",
+    async (input) => {
+      await suite.withPage({ viewport: { height: 900, width: 1440 } }, async ({ page }) => {
+        const messages = Array.from({ length: 90 }, (_, index) => ({
+          __openclaw: { id: `entry-${index}`, seq: index + 1 },
+          role: index % 2 ? "assistant" : "user",
+          content: `Checkpoint ${index}`,
+          timestamp: 1000 + index,
+        }));
+        const history = (start: number, end: number) => ({
+          messages: messages.slice(start, end),
+          sessionId: "rail-history",
+          totalMessages: messages.length,
+          hasMore: start > 0,
+          ...(start ? { olderCursor: `before-${start}`, nextOffset: messages.length - start } : {}),
+        });
+        const gateway = await installMockGateway(page, {
+          sessionKey: "agent:main:main",
+          sessions: [{ key: "agent:main:main", sessionId: "rail-history" }],
+          methodResponses: {
+            "chat.startup": history(10, 90),
+            "chat.history": {
+              cases: [
+                { match: { cursor: "before-10" }, response: history(5, 10) },
+                { match: { cursor: "before-5" }, response: history(0, 5) },
+              ],
+            },
+          },
+        });
+        await prepareRailPage(page, "dark");
+        const thread = page.locator(".chat-thread");
+        const start = thread.getByRole("button", { name: "Jump to start of conversation" });
+        const latest = thread.getByText("Checkpoint 89", { exact: true });
+        await browserExpect(latest).toBeInViewport();
+        if (input === "scroll to latest") {
+          await gateway.deferNext("chat.history");
+          await start.click();
+          await gateway.waitForRequest("chat.history");
+          await page.getByRole("button", { name: "Scroll to latest" }).click();
+          await browserExpect(latest).toBeInViewport();
+          await gateway.resolveDeferred("chat.history");
+          await expect.poll(() => railCount(thread.locator(".chat-position-rail"))).toBe(85);
+          await waitForChatScrollIdle(page);
+          await browserExpect(latest).toBeInViewport();
+          return;
+        }
+        if (input === "keyboard") {
+          await gateway.deferNext("chat.history");
+          await thread.focus();
+          await press(page.keyboard, "Tab", "Home", "Enter");
+          await gateway.waitForRequest("chat.history");
+          await page.keyboard.press("Tab");
+          expect(await thread.locator(".chat-position-rail:focus-within").count()).toBe(0);
+          await gateway.resolveDeferred("chat.history");
+        } else {
+          await start.click();
+        }
+        await browserExpect(thread.getByText("Checkpoint 0", { exact: true })).toBeInViewport();
+        expect(await gateway.getRequests("chat.history")).toMatchObject([
+          { params: { cursor: "before-10" } },
+          { params: { cursor: "before-5" } },
+        ]);
+        if (input === "keyboard") {
+          await thread.focus();
+          await press(page.keyboard, "Tab", "Home");
+          await browserExpect(thread.locator('[data-position-marker-id="entry-0"]')).toBeFocused();
+          await page.keyboard.press("ArrowUp");
+          await browserExpect(start).toBeFocused();
+        }
+      });
+    },
+  );
+
   it("jumps to a message that is still waiting to be sent", async () => {
     await suite.withPage({ viewport: { height: 900, width: 1440 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, {

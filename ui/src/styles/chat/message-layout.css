@@ -45,6 +45,31 @@
   height: var(--chat-position-rail-height);
 }
 
+.chat-position-rail__start {
+  position: absolute;
+  bottom: 100%;
+  inset-inline-start: -8px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  color: var(--muted);
+  background: transparent;
+  cursor: var(--cursor-action);
+
+  &:hover,
+  &:focus-visible {
+    color: var(--text);
+  }
+
+  svg {
+    width: 16px;
+    height: 16px;
+  }
+}
+
 .chat-position-rail__marks {
   --chat-position-fade-top: 0px;
   --chat-position-fade-bottom: 0px;

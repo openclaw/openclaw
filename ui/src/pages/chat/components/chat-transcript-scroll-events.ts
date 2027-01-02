@@ -33,6 +33,7 @@ export function captureChatSessionScrollPosition(
 }
 
 export type TranscriptScrollObservation =
+  | { type: "navigate" }
   | { type: "resize"; viewport: TranscriptViewportMeasurement }
   | { type: "input"; event: Event; touching: boolean }
   | {

@@ -27,6 +27,8 @@ type RailInteraction = {
 };
 
 export type PositionRailParams = {
+  hasEarlier?: boolean;
+  onJumpToStart?: (signal: AbortSignal) => Promise<void>;
   positions: ChatPositionIndex;
   transcript: ChatTranscriptSession;
   assistant?: PositionRailAssistant;
@@ -38,6 +40,8 @@ function initialInteraction(): RailInteraction {
 
 export function createPositionRail(props: PositionRailParams) {
   let connected = true;
+  let startJump: AbortController | undefined;
+  let focusedStart: HTMLButtonElement | undefined;
 
   let session: ChatTranscriptSession | null = null;
   let interactionState = initialInteraction();
@@ -248,6 +252,8 @@ export function createPositionRail(props: PositionRailParams) {
   }
 
   function disconnectVisibility() {
+    startJump?.abort();
+    focusedStart = undefined;
     stopTranscriptScroll?.();
     stopTranscriptScroll = undefined;
     stopMessageElements?.();
@@ -281,7 +287,8 @@ export function createPositionRail(props: PositionRailParams) {
       stopTranscriptScroll = subscribeTranscriptScroll(root, (observation) => {
         if (observation.type === "offset") {
           requestObservation();
-        } else if (observation.type === "input") {
+        } else if (observation.type === "input" || observation.type === "navigate") {
+          startJump?.abort();
           if (reader.followingResize) {
             reader.followActive = true;
             scheduleLayout();
@@ -480,7 +487,10 @@ export function createPositionRail(props: PositionRailParams) {
 
   function syncTabStop() {
     const rovingId = interactionState.focusedId ?? currentActiveId ?? markerIds[0];
-    syncPositionRailTabStop(markerElements.values(), markerElements.get(rovingId ?? ""));
+    syncPositionRailTabStop(
+      markerElements.values(),
+      focusedStart ?? markerElements.get(rovingId ?? ""),
+    );
   }
 
   const bindScroller = (element?: Element) => {
@@ -541,7 +551,11 @@ export function createPositionRail(props: PositionRailParams) {
   };
 
   function readView(params: PositionRailParams): PositionRailViewParams | undefined {
-    const { positions, transcript, assistant } = params;
+    const { positions, transcript, assistant, onJumpToStart } = params;
+    if (!onJumpToStart) {
+      startJump?.abort();
+      focusedStart = undefined;
+    }
     if (session !== transcript) {
       session = transcript;
       interactionState = initialInteraction();
@@ -594,7 +608,9 @@ export function createPositionRail(props: PositionRailParams) {
     if (markersChanged || targetsChanged || refreshingWindow || previewLayout) {
       scheduleLayout();
     }
-    const rovingId = interaction.focusedId ?? currentActiveId ?? markers[0]!.id;
+    const rovingId = focusedStart
+      ? undefined
+      : (interaction.focusedId ?? currentActiveId ?? markers[0]!.id);
     const moveFocus = (event: KeyboardEvent, index: number) => {
       const nextIndex =
         event.key === "Home"
@@ -628,6 +644,19 @@ export function createPositionRail(props: PositionRailParams) {
         ? undefined
         : markers[markerIndexes.get(interaction.hoveredId ?? interaction.focusedId ?? "") ?? -1],
       dismissPreview,
+      hasEarlier: params.hasEarlier,
+      onStart: onJumpToStart
+        ? () => {
+            startJump?.abort();
+            startJump = new AbortController();
+            void onJumpToStart(startJump.signal);
+          }
+        : undefined,
+      onStartFocus: (button) => {
+        focusedStart = button;
+        refreshWindow();
+        syncTabStop();
+      },
       bindMarker,
       bindScroller,
       bindPreview,

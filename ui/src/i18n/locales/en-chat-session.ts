@@ -195,6 +195,7 @@ const enChatSession = {
       noMatches: "No matches in the messages loaded so far.",
       noMessages: "No messages yet",
       positionRail: "Conversation position",
+      positionStart: "Jump to start of conversation",
       positionMarker: "{label}, marker {position} of {count}",
       positionUserMessage: "User message",
       positionAssistantMessage: "Assistant message",

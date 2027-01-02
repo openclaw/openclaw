@@ -494,6 +494,33 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     this.evaluateHistoryEdge(false, true, true);
   }
 
+  protected readonly jumpToHistoryStart = async (signal: AbortSignal) => {
+    this.transcript.cancelScroll();
+    this.transcript.scrollToOffset(0);
+    if (!this.hasOlderMessages()) {
+      return;
+    }
+    const scope = this.captureConnectionScope();
+    if (!scope) {
+      return;
+    }
+    const { sessionKey, currentSessionId } = scope.state;
+    const current = () =>
+      !signal.aborted &&
+      this.presented &&
+      this.ownsHeaderOutcomeScope(scope) &&
+      scope.state.sessionKey === sessionKey &&
+      scope.state.currentSessionId === currentSessionId;
+    while (current() && this.hasOlderMessages()) {
+      if (!(await this.loadOlderMessagesForNavigation())) {
+        break;
+      }
+    }
+    if (current()) {
+      this.transcript.scrollToOffset(0);
+    }
+  };
+
   protected readonly searchEarlier = () => {
     if (this.#activeOlder) {
       this.#activeOlder.background = false;
