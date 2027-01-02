@@ -250,7 +250,6 @@ export const AgentParamsSchema = closedObject({
   sessionId: Type.Optional(Type.String()),
   sessionKey: Type.Optional(Type.String()),
   createSessionIfMissing: Type.Optional(Type.Boolean()),
-  acceptedSessionId: Type.Optional(NonEmptyString),
   expectedExistingSessionId: Type.Optional(NonEmptyString),
   expectedExistingSessionLifecycleRevision: Type.Optional(
     Type.Union([NonEmptyString, Type.Null()]),

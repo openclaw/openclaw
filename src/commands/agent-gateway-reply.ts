@@ -51,7 +51,6 @@ export function readAcceptedRunContext(payload: unknown) {
   return {
     runId: normalizeOptionalString(accepted.runId),
     sessionKey: normalizeOptionalString(accepted.sessionKey),
-    sessionId: normalizeOptionalString(accepted.sessionId),
     agentId: normalizeOptionalString(accepted.agentId),
   };
 }

@@ -222,11 +222,10 @@ export async function prepareAgentRequestRouting(params: {
       throw error;
     }
   }
-  const acceptedSessionId = params.request.acceptedSessionId;
-  if (acceptedSessionId && loaded?.entry?.sessionId !== acceptedSessionId) {
+  if (requestedSessionKey && !loaded?.entry && params.request.createSessionIfMissing === false) {
     params.clearDedupe();
     return rejectInvalidRequest(
-      "Your message already arrived, but its chat was deleted or replaced since. It was not run again.",
+      `Chat ${requestedSessionKey} does not exist. This request did not start a turn.`,
     );
   }
   if (params.execApprovalFollowupApprovalId && requestedSessionKeyRaw) {

@@ -629,9 +629,9 @@ async function agentViaGatewayCommand(
     to: opts.to,
     replyTo: opts.replyTo,
     sessionId: opts.sessionId,
-    sessionKey,
-    createSessionIfMissing: deferSessionId || undefined,
-    acceptedSessionId: runContext.requestSent ? runContext.accepted?.sessionId : undefined,
+    sessionKey:
+      deferSessionId && runContext.requestSent ? runContext.accepted?.sessionKey : sessionKey,
+    createSessionIfMissing: runContext.requestSent ? false : deferSessionId || undefined,
     thinking: opts.thinking,
     deliver: Boolean(opts.deliver),
     channel,
@@ -821,7 +821,11 @@ async function agentViaGatewayCommandWithTransientRetries(
       const connectionLost =
         isGatewayRpcUnavailableError(err) || isTransientGatewayAgentConnectClose(err);
       if (
-        (dispatched && connectionLost && isGatewayTransportError(err) && err.code) ||
+        (runContext.accepted &&
+          dispatched &&
+          connectionLost &&
+          isGatewayTransportError(err) &&
+          err.code) ||
         (restarted && (err.turnWasRunning || !runContext.resendUntil))
       ) {
         runContext.resendUntil =
@@ -848,7 +852,7 @@ async function agentViaGatewayCommandWithTransientRetries(
                 : undefined;
       const retriesLeft = runContext.resendUntil
         ? resendWaitMs > 0
-        : attempt < GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS.length;
+        : !runContext.requestSent && attempt < GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS.length;
       if (!retriesLeft || !failure) {
         const unavailable =
           isRefusedGatewayAgentConnect(err) || isRestartingGatewayAgentUpgrade(err);

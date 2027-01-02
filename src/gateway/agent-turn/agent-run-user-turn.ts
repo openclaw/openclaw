@@ -143,7 +143,7 @@ function captureQueuedAgentSource(params: Parameters<typeof prepareAgentRunUserT
   if (source?.kind !== "gateway" && source?.kind !== "local-owner") {
     return undefined;
   }
-  const { message: _message, acceptedSessionId: _accepted, ...agentRequest } = params.request;
+  const { message: _message, ...agentRequest } = params.request;
   try {
     const toolsAllow = params.client?.internal?.pluginSubagentToolsAllow;
     return decodeQueuedOperatorRecoverySource({

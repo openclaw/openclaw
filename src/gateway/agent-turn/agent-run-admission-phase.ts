@@ -746,7 +746,6 @@ export async function prepareAgentRunDispatch(
   const accepted = {
     runId: params.runId,
     sessionKey: params.resolvedSessionKey,
-    ...(params.resolvedSessionKey ? { sessionId: params.getAdmittedSessionId() } : {}),
     agentId: params.activeSessionAgentId,
     status: "accepted" as const,
     acceptedAt: Date.now(),
