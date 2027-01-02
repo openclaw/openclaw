@@ -79,15 +79,28 @@ function pendingApprovalSnapshot(params: {
   expiresAtMs?: number;
 }) {
   const kind = params.kind ?? "exec";
+  const createdAtMs = Date.now() - 1_000;
   return {
     approval: {
       id: params.id,
+      urlPath: `/approvals/${encodeURIComponent(params.id)}`,
+      createdAtMs,
       status: "pending",
       expiresAtMs: params.expiresAtMs ?? Date.now() + 60_000,
-      presentation: {
-        kind,
-        allowedDecisions: params.allowedDecisions ?? ["allow-once", "allow-always", "deny"],
-      },
+      presentation:
+        kind === "system-agent"
+          ? {
+              kind,
+              title: "OpenClaw change",
+              description: "Apply the requested change",
+              proposalHash: "a".repeat(64),
+              allowedDecisions: params.allowedDecisions ?? ["allow-once", "deny"],
+            }
+          : {
+              kind,
+              commandText: "echo hello",
+              allowedDecisions: params.allowedDecisions ?? ["allow-once", "allow-always", "deny"],
+            },
     },
   };
 }
@@ -623,6 +636,110 @@ describe("exec approvals pending and resolve CLI", () => {
       "allow-always is not allowed for system-agent approvals; allowed decisions: allow-once, deny",
     );
     expect(callGatewayFromCli).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    null,
+    undefined,
+    {},
+    { approval: null },
+    { approval: {} },
+    { approval: { status: "pending" } },
+    { approval: { status: "pending", presentation: null } },
+    { approval: { status: "pending", presentation: { kind: "exec" } } },
+  ])("rejects malformed approval.get replies %j", async (reply) => {
+    const message =
+      "Gateway approval.get reply did not include a valid approval. Try again, or contact the Gateway admin if the problem persists.";
+    callGatewayFromCli.mockResolvedValueOnce(reply);
+    await expect(runApprovalsCommand(resolveArgs("bad-get", "deny"))).rejects.toMatchObject({
+      message,
+      humanOutput: message,
+      machineOutput: message,
+    });
+    expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+    expect(defaultRuntime.log).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    null,
+    undefined,
+    {},
+    { applied: true },
+    { applied: "true", approval: terminalApprovalSnapshot({ id: "x", decision: "deny" }) },
+    { applied: true, approval: null },
+    { applied: true, approval: { id: "x" } },
+  ])("rejects malformed approval.resolve replies %j", async (reply) => {
+    const message =
+      "Gateway approval.resolve reply did not include a valid outcome. Try again, or contact the Gateway admin if the problem persists.";
+    callGatewayFromCli.mockImplementation(async (method: string) =>
+      method === "approval.get" ? pendingApprovalSnapshot({ id: "bad-resolve" }) : reply,
+    );
+    await expect(runApprovalsCommand(resolveArgs("bad-resolve", "deny"))).rejects.toMatchObject({
+      message,
+      humanOutput: message,
+      machineOutput: message,
+    });
+    expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+    expect(defaultRuntime.log).not.toHaveBeenCalled();
+  });
+
+  it("rejects an approval lookup with an unsupported presentation kind before resolving", async () => {
+    const message =
+      "Gateway approval.get reply did not include a valid approval. Try again, or contact the Gateway admin if the problem persists.";
+    const lookup = pendingApprovalSnapshot({ id: "bogus-kind" });
+    callGatewayFromCli.mockResolvedValueOnce({
+      approval: {
+        ...lookup.approval,
+        presentation: { kind: "bogus", allowedDecisions: ["deny"] },
+      },
+    });
+    await expect(runApprovalsCommand(resolveArgs("bogus-kind", "deny"))).rejects.toMatchObject({
+      message,
+      humanOutput: message,
+      machineOutput: message,
+    });
+    expect(callGatewayFromCli.mock.calls.map(([method]) => method)).toEqual(["approval.get"]);
+    expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+    expect(defaultRuntime.log).not.toHaveBeenCalled();
+  });
+
+  it("rejects a pending approval.resolve reply that is not terminal", async () => {
+    const message =
+      "Gateway approval.resolve reply did not include a valid outcome. Try again, or contact the Gateway admin if the problem persists.";
+    const pending = pendingApprovalSnapshot({ id: "still-pending" }).approval;
+    callGatewayFromCli.mockImplementation(async (method: string) =>
+      method === "approval.get"
+        ? { approval: pending }
+        : { applied: true, approval: { ...pending, decision: "deny" } },
+    );
+    await expect(runApprovalsCommand(resolveArgs("still-pending", "deny"))).rejects.toMatchObject({
+      message,
+      humanOutput: message,
+      machineOutput: message,
+    });
+    expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+    expect(defaultRuntime.log).not.toHaveBeenCalled();
+  });
+
+  it("rejects an approval.resolve reply with a non-string resolver id", async () => {
+    const message =
+      "Gateway approval.resolve reply did not include a valid outcome. Try again, or contact the Gateway admin if the problem persists.";
+    const terminal = terminalApprovalSnapshot({ id: "bad-resolver", decision: "deny" });
+    callGatewayFromCli.mockImplementation(async (method: string) =>
+      method === "approval.get"
+        ? pendingApprovalSnapshot({ id: "bad-resolver" })
+        : {
+            applied: true,
+            approval: { ...terminal, resolver: { kind: "device", id: 123 } },
+          },
+    );
+    await expect(runApprovalsCommand(resolveArgs("bad-resolver", "deny"))).rejects.toMatchObject({
+      message,
+      humanOutput: message,
+      machineOutput: message,
+    });
+    expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+    expect(defaultRuntime.log).not.toHaveBeenCalled();
   });
 
   it("escapes hostile grant fields visibly in the standing-grant ledger", async () => {
