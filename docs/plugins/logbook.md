@@ -27,14 +27,20 @@ You need:
 - A connected node that exposes `screen.snapshot` or `logbook.snapshot`. The
   macOS app node needs Screen Recording permission. A headless macOS node host
   (`openclaw node run`) gets `logbook.snapshot` from the plugin.
-- The bundled Codex plugin enabled and authenticated. Sign in with
+- The official Codex plugin, enabled and authenticated. Sign in with
   `openclaw models auth login --provider openai`; see
   [Codex harness](/plugins/codex-harness) for other auth paths.
 - A working default agent model.
 
 ## Quickstart
 
-Enable the Codex and Logbook plugins:
+If the Codex plugin is not installed yet, install it:
+
+```bash
+openclaw plugins install @openclaw/codex
+```
+
+Then enable the Codex and Logbook plugins:
 
 ```bash
 openclaw plugins enable codex

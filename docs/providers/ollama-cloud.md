@@ -27,7 +27,8 @@ export OLLAMA_API_KEY="<your-ollama-cloud-api-key>" # pragma: allowlist secret
 Non-interactive onboarding accepts the key directly:
 
 ```bash
-openclaw onboard --auth-choice ollama-cloud --ollama-cloud-api-key "<key>"
+openclaw onboard --non-interactive --accept-risk --skip-health \
+  --auth-choice ollama-cloud --ollama-cloud-api-key "<key>"
 ```
 
 Onboarding selects the first recommended Ollama Cloud model your key can use, or

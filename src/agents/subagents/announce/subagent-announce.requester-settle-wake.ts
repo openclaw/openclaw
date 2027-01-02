@@ -33,6 +33,7 @@ import {
   getLatestLiveSubagentRunByChildSessionKey,
   listSubagentRunsForRequester,
 } from "../registry/subagent-registry-read.js";
+import { readAbandonedRequesterYield } from "../registry/subagent-registry-requester-yield.js";
 import type {
   RequesterSettleWakeState,
   SubagentRunRecord,
@@ -204,7 +205,10 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     settledBatch = selectConnectedSettledSubagentWave(
       subagentRuns.selectCompletionAuthorityBatch(
         readRequesterRuns().filter(
-          (entry) => hasCurrentWake(entry) && isRequesterSettleMemberReady(entry),
+          (entry) =>
+            hasCurrentWake(entry) &&
+            isRequesterSettleMemberReady(entry) &&
+            !readAbandonedRequesterYield(subagentRuns, entry),
         ),
         currentSettledEntry,
       ),

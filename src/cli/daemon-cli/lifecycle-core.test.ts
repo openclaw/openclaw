@@ -261,6 +261,29 @@ it("rejects unsupported-platform start before not-loaded recovery", async () => 
   });
 });
 
+it("suggests the selected node host when systemd is unavailable", async () => {
+  missingService();
+  mockProcessPlatform("linux");
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  vi.spyOn(
+    await import("../../daemon/systemd.js"),
+    "isSystemdUserServiceAvailable",
+  ).mockResolvedValue(false);
+  vi.spyOn(await import("../../infra/wsl.js"), "isWSL").mockResolvedValue(false);
+
+  await expect(start({ serviceNoun: "Node" })).rejects.toThrow("__exit__:1");
+
+  const { hintItems } = readJsonLog();
+  expect(hintItems).toContainEqual({
+    kind: "systemd-unavailable",
+    text: expect.stringContaining("run the node host under your supervisor"),
+  });
+  expect(hintItems).toContainEqual({
+    kind: "container-foreground",
+    text: expect.stringContaining("openclaw --profile work node run"),
+  });
+});
+
 it("fails restart with the container hint when no service is installed", async () => {
   missingService();
   const hasInstalledDefinition = vi.fn(async () => false);

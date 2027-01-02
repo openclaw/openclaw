@@ -18,8 +18,14 @@ type RecordedPlacement = DeliveryPlacementEvidence & {
   readonly invalidIdentity?: true;
   readonly transportContexts?: readonly TransportContext[];
   readonly preparedThreadId?: string | number | null;
+  readonly placementApi?: PlacementApi;
 };
-type PlacementContext = { channel: string; to: string; threadId?: string | number | null };
+type PlacementContext = {
+  channel: string;
+  to: string;
+  accountId?: string | null;
+  threadId?: string | number | null;
+};
 type PlacementProof = { canonicalTo?: string };
 type PlacementApi = {
   captureTransportContext?: (result: {
@@ -61,7 +67,7 @@ export function resolveDeliveryPlacementEvidence(
     context.threadId == null && preparedThreadId != null
       ? { ...context, threadId: preparedThreadId }
       : context;
-  const api = placementApi(context.channel);
+  const api = recorded.placementApi ?? placementApi(context.channel);
   if (api?.resolveDeliveryPlacement) {
     return api.resolveDeliveryPlacement({
       intended,
@@ -111,6 +117,7 @@ export function createDeliveryPlacementEvidenceRecorder(channel?: string) {
   let invalid = false;
   let invalidIdentity = false;
   const transportContexts: TransportContext[] = [];
+  let capturedApi: PlacementApi | undefined;
   return {
     observe(result: OutboundDeliveryResult) {
       let api: PlacementApi | undefined;
@@ -134,7 +141,8 @@ export function createDeliveryPlacementEvidenceRecorder(channel?: string) {
         const meta = asOptionalRecord(record.meta);
         if (channel && meta) {
           if (!apiLoaded) {
-            api = placementApi(channel);
+            api = capturedApi ?? placementApi(channel);
+            capturedApi ??= api;
             apiLoaded = true;
           }
           const fact = api?.captureTransportContext?.({ meta });
@@ -205,6 +213,9 @@ export function createDeliveryPlacementEvidenceRecorder(channel?: string) {
           value: Object.freeze([...transportContexts]),
           enumerable: false,
         });
+      }
+      if (capturedApi) {
+        Object.defineProperty(snapshot, "placementApi", { value: capturedApi, enumerable: false });
       }
       if (preparedThreadId != null) {
         Object.defineProperty(snapshot, "preparedThreadId", {

@@ -37,6 +37,7 @@ internal enum class SettingsRoute(
   CronJobs(nativeText("Automations"), ClawIcons.Automations, SettingsCategory.Workspace),
   Usage(nativeText("Usage"), ClawIcons.Usage, SettingsCategory.Workspace),
   Skills(nativeText("Skills"), ClawIcons.Skills, SettingsCategory.Tools),
+  Plugins(nativeText("Plugins"), ClawIcons.Plugins, SettingsCategory.Tools),
   SystemAgent(nativeText("Setup assistant"), ClawIcons.OpenClaw, SettingsCategory.OpenClaw),
   NodesDevices(nativeText("Nodes & devices"), ClawIcons.Devices, SettingsCategory.Security),
   Channels(nativeText("Channels"), ClawIcons.Channels, SettingsCategory.Configuration),

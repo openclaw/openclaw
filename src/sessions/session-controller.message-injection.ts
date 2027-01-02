@@ -17,6 +17,8 @@ import {
   MessageInjectionTargetUnavailableError,
 } from "../auto-reply/reply/message-injection-authority.js";
 import { isDiskFull } from "../config/sessions/storage-wait.js";
+import { withdrawCronReport } from "../infra/agent-run-registry.automation.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { promptAnswerMediaKind, promptInputMedia } from "../media/prompt-image-input.js";
 import { recordRunInjectedInputDevice } from "../plugins/hook-requester-device.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -587,6 +589,7 @@ async function beginPreparedReplyMessageInjectionTarget(
     return { targetRunId: target.runId, acceptance, outcome };
   }
   const targetRunId = normalizeOptionalString(resolved.backend.runId);
+  withdrawCronReport(targetRunId);
   const userTurnTranscriptRecorder = queueOptions?.userTurnTranscriptRecorder;
   const idempotencyKey = userTurnTranscriptRecorder?.message?.idempotencyKey;
   let admissions = idempotencyKey
@@ -724,6 +727,10 @@ async function beginPreparedReplyMessageInjectionTarget(
           };
         }
         if (targetRunId) {
+          const run = getAgentRunContext(targetRunId);
+          if (run?.peerRunJoinable && options?.mayJoinPeerRun) {
+            run.peerRunJoined = true;
+          }
           await userTurnTranscriptRecorder?.confirmSteerTargetRunIdForPersistence?.(
             targetRunId,
             nativeInputIdentity,

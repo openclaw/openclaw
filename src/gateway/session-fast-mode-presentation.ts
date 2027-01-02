@@ -36,31 +36,63 @@ export function projectModelFastModeCatalog<
   T extends { models?: ModelChoice[]; decisionModels?: ModelChoice[] },
 >(payload: T, client?: GatewayClient | null): T {
   const present = prepareSessionFastModePresentation(client);
-  if (present("ultrafast") !== true) {
+  const supportsExpiry =
+    !client ||
+    isSyntheticGatewayCaller(client) ||
+    hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.MODEL_LISTING_EXPIRY);
+  const relative = hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.MODEL_LISTING_TTL);
+  const now = Date.now();
+  const visible = (models?: ModelChoice[]) => {
+    if (!models?.some((row) => row.listingValidUntil !== undefined)) {
+      return models;
+    }
+    return models.flatMap((model) => {
+      if (model.listingValidUntil === undefined) {
+        return [model];
+      }
+      const { listingValidUntil, ...row } = model;
+      if (listingValidUntil <= now) {
+        return [];
+      }
+      if (relative) {
+        return [{ ...row, listingValidForMs: listingValidUntil - now }];
+      }
+      return supportsExpiry ? [model] : [];
+    });
+  };
+  const models = visible(payload.models);
+  const decisionModels = visible(payload.decisionModels);
+  if (
+    present("ultrafast") !== true &&
+    models === payload.models &&
+    decisionModels === payload.decisionModels
+  ) {
     return payload;
   }
-  const project = (models: ModelChoice[]) =>
-    models.map((model) => {
-      const runtimeChoices = model.runtimeChoices?.some(
-        (choice) => choice.effectiveFastMode === "ultrafast",
-      )
-        ? model.runtimeChoices.map((choice) =>
-            choice.effectiveFastMode === "ultrafast"
-              ? { ...choice, effectiveFastMode: true }
-              : choice,
+  const project = (rows: ModelChoice[]) =>
+    present("ultrafast") !== true
+      ? rows
+      : rows.map((model) => {
+          const runtimeChoices = model.runtimeChoices?.some(
+            (choice) => choice.effectiveFastMode === "ultrafast",
           )
-        : model.runtimeChoices;
-      return model.effectiveFastMode !== "ultrafast" && runtimeChoices === model.runtimeChoices
-        ? model
-        : {
-            ...model,
-            ...(model.effectiveFastMode === "ultrafast" ? { effectiveFastMode: true } : {}),
-            ...(runtimeChoices ? { runtimeChoices } : {}),
-          };
-    });
+            ? model.runtimeChoices.map((choice) =>
+                choice.effectiveFastMode === "ultrafast"
+                  ? { ...choice, effectiveFastMode: true }
+                  : choice,
+              )
+            : model.runtimeChoices;
+          return model.effectiveFastMode !== "ultrafast" && runtimeChoices === model.runtimeChoices
+            ? model
+            : {
+                ...model,
+                ...(model.effectiveFastMode === "ultrafast" ? { effectiveFastMode: true } : {}),
+                ...(runtimeChoices ? { runtimeChoices } : {}),
+              };
+        });
   return {
     ...payload,
-    ...(payload.models ? { models: project(payload.models) } : {}),
-    ...(payload.decisionModels ? { decisionModels: project(payload.decisionModels) } : {}),
+    ...(models ? { models: project(models) } : {}),
+    ...(decisionModels ? { decisionModels: project(decisionModels) } : {}),
   };
 }

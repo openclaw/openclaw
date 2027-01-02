@@ -7,8 +7,6 @@ import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.OUTBOX_BRANCH_CHANGED_ERROR
 import ai.openclaw.app.chat.chatOutboxDisplayError
 import ai.openclaw.app.gateway.GatewayLoadedImage
-import ai.openclaw.app.gateway.GatewayLoadedMedia
-import ai.openclaw.app.gateway.GatewayMediaKind
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.BorderStroke
@@ -157,6 +155,7 @@ fun ChatOutboxBubble(
   item: ChatOutboxItem,
   retryEnabled: Boolean = true,
   loadImagePreview: suspend (ChatOutboxAttachment) -> ByteArray? = { null },
+  reference: @Composable () -> Unit = {},
   onRetry: () -> Unit,
   onDelete: () -> Unit,
 ) {
@@ -204,6 +203,7 @@ fun ChatOutboxBubble(
     user = true,
     speaker = nativeString("You"),
   ) {
+    reference()
     // Same shape as the sent bubble: photo, the author's text (no "See attached."), voice row.
     val parts = remember(item.text, item.attachments) { chatOutboxBubbleParts(item.text, item.attachments) }
     // Page queued photos like the sent bubble so only one window of stored previews is decoded at once.
@@ -335,11 +335,15 @@ internal const val CHAT_MESSAGE_IMAGE_WINDOW = 4
 /** Players remain in their existing playback owner; only passive attachments detach. */
 internal fun ChatMessageContent.isDetachedChatAttachment(): Boolean = (type == "image" || type == "file") && !isAudioAttachment() && !isVideoAttachment()
 
+internal fun ChatMessageContent.isPluginPart(): Boolean = pluginRecommendation != null || pluginInstall != null
+
+private fun ChatMessageContent.sharesGroupWith(other: ChatMessageContent): Boolean = isDetachedChatAttachment() == other.isDetachedChatAttachment() && isPluginPart() == other.isPluginPart()
+
 /** Adjacent runs only: authored assistant text/image order must not change. */
 internal fun chatMessageContentGroups(content: List<ChatMessageContent>): List<List<ChatMessageContent>> {
   val groups = mutableListOf<MutableList<ChatMessageContent>>()
   content.forEach { part ->
-    if (groups.lastOrNull()?.last()?.isDetachedChatAttachment() != part.isDetachedChatAttachment()) groups.add(mutableListOf())
+    if (groups.lastOrNull()?.last()?.sharesGroupWith(part) != true) groups.add(mutableListOf())
     groups.last().add(part)
   }
   return groups
@@ -352,7 +356,6 @@ internal fun ChatMessageAttachmentGroup(
   resolverReady: Boolean,
   inboundMediaBasePath: String?,
   loadImage: suspend (String) -> GatewayLoadedImage?,
-  loadMedia: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   photoSlots: Semaphore,
   modifier: Modifier = Modifier,
 ) {
@@ -365,16 +368,19 @@ internal fun ChatMessageAttachmentGroup(
     runs.forEachIndexed { index, run ->
       key(index) {
         if (run.first().type == "image") {
-          ChatPhotoGroup(
-            photos = remember(run) { run.map(ChatMessageContent::toChatPhoto) },
-            user = user,
-            resolverReady = resolverReady,
-            inboundMediaBasePath = inboundMediaBasePath,
-            loadImage = loadImage,
-            slots = photoSlots,
-          )
+          Column(horizontalAlignment = if (user) Alignment.End else Alignment.Start) {
+            ChatPhotoGroup(
+              photos = remember(run) { run.map(ChatMessageContent::toChatPhoto) },
+              user = user,
+              resolverReady = resolverReady,
+              inboundMediaBasePath = inboundMediaBasePath,
+              loadImage = loadImage,
+              slots = photoSlots,
+            )
+            run.toAttachmentDescriptors().forEach { ChatAttachmentStatus(it) }
+          }
         } else {
-          Box(Modifier.widthIn(max = 360.dp)) { ChatFileAttachment(content = run.single(), resolverReady = resolverReady, loadMedia = loadMedia) }
+          ChatFileAttachment(run.single())
         }
       }
     }

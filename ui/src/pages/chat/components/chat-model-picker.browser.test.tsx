@@ -14,7 +14,7 @@ import {
   modelPickerProps,
   waitForModelMenu,
 } from "./chat-model-picker.test-support.tsx";
-import { ChatModelPicker } from "./chat-model-picker.tsx";
+import { ChatModelPicker, ChatModelPickerPanel } from "./chat-model-picker.tsx";
 import { ChatModelProviderRail } from "./chat-model-provider-rail.tsx";
 import { installChatComposerPickerDismissal } from "./chat-picker-overlay.ts";
 import { loadModelProviderOrder, saveModelProviderOrder } from "./model-provider-order.ts";
@@ -1191,3 +1191,21 @@ it.each([true, false])(
     expect(option("example/alpha").textContent).not.toContain("Audio input");
   },
 );
+
+it("accepts navigation as soon as search receives focus before the first panel mount", async () => {
+  await ChatModelPickerPanel.preload();
+  const { picker, params } = mountPicker();
+  let hadOptionsAtFocus: boolean | undefined;
+  picker.addEventListener("focusin", (event) => {
+    if (event.target === getSearch()) {
+      hadOptionsAtFocus = Boolean(option("example/alpha"));
+      getSearch().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    }
+  });
+  await page.getByText("Alpha", { exact: true }).first().click();
+  await waitForModelMenu(picker);
+  expect(hadOptionsAtFocus).toBe(false);
+  expect(document.activeElement).toBe(getSearch());
+  await userEvent.keyboard("{Enter}");
+  expect(params.onModelSelect).toHaveBeenCalledExactlyOnceWith("example/beta", "main", undefined);
+});

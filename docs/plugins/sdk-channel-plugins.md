@@ -510,6 +510,10 @@ If you support `toolsBySender`, pass the complete `ChannelGroupContext` to the s
 
 `access.toolPolicy` and `MsgContext.ConversationToolPolicy` are deprecated. Move to these hooks; see the [compatibility lifetime](/plugins/sdk-migration/compatibility-policy#channel-prepared-tool-policy).
 
+### Configured chat prompts
+
+Return per-chat prompt config from `groups.resolveSystemPrompt(context)`, not `GroupSystemPrompt`, so background turns get it too. In direct chats, `groupId` is the peer. `recorded` means no message started the turn and names come from the session. Never return chat text.
+
 <a id="native-plugin-command-ownership"></a>
 
 ### Native plugin commands
@@ -588,15 +592,17 @@ When the turn finishes, OpenClaw can call `onVisibleWorkSessions(sessions)` agai
 
 ## Reply delivery
 
-These hooks are optional. Use them when the channel needs previews, its own status display, or custom reply targets.
+Optional hooks customize channel delivery.
 
 ### Outbound adapters
 
-| Item                        | Meaning                                                                                                                                     |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `chunker(text, limit, ctx)` | Splits text. Apply `ctx.formatting` values such as `maxLinesPerMessage` here, not after chunking.                                           |
-| `replyToIdSource`           | `implicit` or `explicit`: where the native reply target came from. Explicit reply tags do not use up an implicit single-use reply.          |
-| `sessionKey`                | The session that produced the send, not one inferred from the target. It does not say whether a user or an internal event started the turn. |
+| Item                        | Meaning                                                                                                |
+| --------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `chunker(text, limit, ctx)` | Splits text. Apply `ctx.formatting`, including `maxLinesPerMessage`, here rather than afterward.       |
+| `replyToIdSource`           | `implicit` or `explicit` target. Explicit reply tags do not consume implicit single-use replies.       |
+| `sessionKey`                | Producing session, not target-inferred identity. Does not distinguish user turns from internal events. |
+
+`messaging.resolveOutboundSessionRoute` can return `recipientSessionExact: true` with `sessionKeySource: "conversation-binding"` for an active account-scoped binding to an ordinary session owned by the requested agent. Unlike `"delivery-identity"`, it supports main, dashboard, and cross-channel session keys.
 
 ### Payload helpers
 

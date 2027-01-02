@@ -355,7 +355,8 @@ class ChatControllerOutboxTest {
             buildJsonObject {
               put("key", JsonPrimitive(requestedKey))
               put("agentId", JsonPrimitive(requestedAgentId))
-              put("sessionId", JsonPrimitive(responseSessionId))
+              val saved = requestedKey == null || !isLocalChatKey(requestedKey) || deliveredSends.any { it.sessionKey == requestedKey }
+              if (saved) put("sessionId", JsonPrimitive(responseSessionId))
               sessionSettings[requestedAgentId to requestedKey]?.forEach { (key, value) -> put(key, value) }
             }
           val inFlightField = inFlightRunId?.let { ""","inFlightRun":{"runId":"$it","text":""}""" }.orEmpty()
@@ -557,6 +558,33 @@ class ChatControllerOutboxTest {
       val created = gateway.createdChats.single()
       assertEquals(listOf(newKey, newKey, "main"), listOf("key", "idempotencyKey", "parentSessionKey").map { (created[it] as JsonPrimitive).content })
       assertTrue(second.outboxItems.value.isEmpty())
+    }
+
+  @Test
+  fun newChatReachesTheGatewayOnlyWithItsFirstMessage() =
+    outboxTest {
+      gateway.online = true
+      val chat = controller()
+      chat.load("main")
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+
+      assertTrue(chat.startNewChat())
+      advanceUntilIdle()
+      assertTrue(chat.isUnsentLocalChat())
+      assertTrue(chat.openLocalChat("scout"))
+      advanceUntilIdle()
+      assertTrue(chat.sessionKey.value.startsWith("agent:scout:"))
+      assertTrue(chat.openLocalChat("main"))
+      advanceUntilIdle()
+      assertTrue(gateway.createdChats.isEmpty())
+
+      val key = chat.sessionKey.value
+      assertTrue(chat.send("Plan the trip"))
+      advanceUntilIdle()
+      assertEquals(listOf(key), gateway.sentSessionKeys)
+      val created = gateway.createdChats.single()
+      assertEquals(listOf(key, "main"), listOf("key", "parentSessionKey").map { (created[it] as JsonPrimitive).content })
     }
 
   @Test

@@ -74,9 +74,10 @@ it("runs daily maintenance once per agent as a service job that a stop waits for
   expect(mocks.diet).not.toHaveBeenCalled();
 });
 
-it("schedules decay without skill diet in propose mode when experimental.skillWorkshopDecay is enabled", async () => {
+it("does not schedule decay in propose mode when experimental.skillWorkshopDecay is enabled", async () => {
   mocks.archive.mockReset();
   mocks.diet.mockReset();
+  mocks.note.mockReset();
   mocks.archive.mockResolvedValue({ archived: [] });
   const runtime = createPluginRuntimeMock();
   vi.spyOn(runtime.config, "current").mockReturnValue({
@@ -97,8 +98,9 @@ it("schedules decay without skill diet in propose mode when experimental.skillWo
   const ctx = { config: {}, stateDir: "/tmp/skill-workshop-test", logger: api.logger, scheduler };
   await service?.start(ctx);
 
-  agentEnd?.({}, { agentId: "propose-decay-agent" });
-  await vi.waitFor(() => expect(mocks.archive).toHaveBeenCalledTimes(1));
+  await agentEnd?.({}, { agentId: "propose-decay-agent" });
+  expect(mocks.note).toHaveBeenCalled();
+  expect(mocks.archive).not.toHaveBeenCalled();
   await service?.stop?.(ctx);
   await scheduler.stop();
   expect(mocks.diet).not.toHaveBeenCalled();

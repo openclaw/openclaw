@@ -45,8 +45,9 @@ type PublishComposerInput = (
   wrap?: (edit: ComposerInputEdit, emit: () => void, next: string) => void,
 ) => void;
 
-export type ComposerEditorOptions = {
+export type ComposerEditorOptions<Step extends ComposerEditorSnapshot> = {
   extensions: Extension;
+  replayEffects?: (step: Step) => readonly StateEffect<unknown>[];
   sync?: (view: EditorView, previous: string) => readonly StateEffect<unknown>[];
   restoresAtomicRanges?: (effect: StateEffect<unknown>) => boolean;
   onEdit?: (update: ViewUpdate, publish: PublishComposerInput) => void;
@@ -54,13 +55,48 @@ export type ComposerEditorOptions = {
 
 export type ComposerEditorSnapshot = {
   value: string;
+  userEvent?: "input.type";
   selection: { start: number; end: number; direction: "forward" | "backward" | "none" };
 };
 
-export function mountComposerEditor(
+export type ComposerEditorHistory<Step extends ComposerEditorSnapshot> = Step & {
+  steps?: readonly Step[];
+  redo?: readonly { before: Step; after: Step }[];
+};
+
+function changedText(
+  previous: string,
+  next: string,
+  selection?: ComposerEditorSnapshot["selection"],
+) {
+  let from = 0;
+  const limit = Math.min(next.length, selection?.start ?? previous.length);
+  while (from < limit && next[from] === previous[from]) {
+    from++;
+  }
+  let oldEnd = previous.length,
+    newEnd = next.length;
+  while (
+    oldEnd > (selection?.end ?? from) &&
+    newEnd > from &&
+    previous[oldEnd - 1] === next[newEnd - 1]
+  ) {
+    oldEnd--;
+    newEnd--;
+  }
+  return { from, to: oldEnd, insert: next.slice(from, newEnd) };
+}
+
+function snapshotSelection({ start, end, direction }: ComposerEditorSnapshot["selection"]) {
+  return direction === "backward"
+    ? EditorSelection.single(end, start)
+    : EditorSelection.single(start, end);
+}
+
+export function mountComposerEditor<Step extends ComposerEditorSnapshot>(
   input: HTMLTextAreaElement,
-  options: ComposerEditorOptions,
-  initialHistory?: ComposerEditorSnapshot,
+  options: ComposerEditorOptions<Step>,
+  initialHistory?: ComposerEditorHistory<Step>,
 ) {
   const configuration = new Compartment();
   const undoHistory = new Compartment();
@@ -188,14 +224,7 @@ export function mountComposerEditor(
     parent: input.parentElement!,
     state: EditorState.create({
       doc: initialHistory?.value ?? input.value,
-      selection: EditorSelection.single(
-        startingSelection.direction === "backward"
-          ? startingSelection.end
-          : startingSelection.start,
-        startingSelection.direction === "backward"
-          ? startingSelection.start
-          : startingSelection.end,
-      ),
+      selection: snapshotSelection(startingSelection),
       extensions: [
         options.extensions,
         configuration.of(extensions()),
@@ -434,17 +463,7 @@ export function mountComposerEditor(
         input.style.getPropertyValue("--chat-composer-editor-height-limit"),
       );
       if (next !== previous) {
-        let from = 0;
-        while (from < next.length && from < previous.length && next[from] === previous[from]) {
-          from++;
-        }
-        let oldEnd = previous.length,
-          newEnd = next.length;
-        while (oldEnd > from && newEnd > from && previous[oldEnd - 1] === next[newEnd - 1]) {
-          oldEnd--;
-          newEnd--;
-        }
-        const changes = view.state.changes({ from, to: oldEnd, insert: next.slice(from, newEnd) });
+        const changes = view.state.changes(changedText(previous, next));
         view.dispatch({
           changes,
           selection: selection?.map(changes),
@@ -541,15 +560,49 @@ export function mountComposerEditor(
   if (initialHistory) {
     syncing = true;
     try {
-      view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: input.value },
-        selection:
-          initialSelection.direction === "backward"
-            ? EditorSelection.single(initialSelection.end, initialSelection.start)
-            : EditorSelection.single(initialSelection.start, initialSelection.end),
-        userEvent: "input.paste",
-        effects: options.sync?.(view, view.state.doc.toString()),
-      });
+      const replay = (step: Step, before?: Step) => {
+        if (before) {
+          view.dispatch({ selection: snapshotSelection(before.selection) });
+        }
+        view.dispatch({
+          changes: before
+            ? changedText(before.value, step.value, before.selection)
+            : { from: 0, to: view.state.doc.length, insert: step.value },
+          selection: snapshotSelection(step.selection),
+          effects: options.replayEffects?.(step),
+          userEvent: step.userEvent ?? "input.paste",
+          annotations: isolateHistory.of("full"),
+        });
+      };
+      const steps = initialHistory.steps ?? [];
+      for (const step of steps) {
+        if (step === steps.at(-1) && step.value === input.value) {
+          break;
+        }
+        replay(step);
+      }
+      const future = initialHistory.redo ?? [];
+      if (steps.length || !future.length || initialHistory.value !== input.value) {
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: input.value },
+          selection: snapshotSelection(initialSelection),
+          userEvent: "input.paste",
+          annotations: isolateHistory.of("full"),
+          effects: options.sync?.(view, view.state.doc.toString()),
+        });
+      }
+      let current = input.value;
+      for (const { before, after } of future) {
+        replay(after, before.value === current ? before : undefined);
+        current = after.value;
+      }
+      future.forEach(() => undo(view));
+      if (future.length) {
+        view.dispatch({
+          selection: snapshotSelection(initialSelection),
+          annotations: Transaction.addToHistory.of(false),
+        });
+      }
     } finally {
       syncing = false;
     }

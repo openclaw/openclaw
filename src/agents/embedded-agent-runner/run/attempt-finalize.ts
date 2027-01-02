@@ -585,7 +585,7 @@ export function createEmbeddedAttemptIdleInterruption(input: {
       phase: input.activeSession.isCompacting ? "compaction" : "prompt",
       source: "idle",
     });
-    input.abortRun(true, error);
+    input.abortRun(true, Object.assign(error, { modelSilent: true }));
     return true;
   };
 }

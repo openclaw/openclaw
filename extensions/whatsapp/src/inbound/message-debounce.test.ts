@@ -47,7 +47,9 @@ describe("WhatsApp inbound debounce", () => {
     ["@bot /stop!!!", true],
     ["//fresh", true],
     ["@Orders /new", true],
-  ])("keeps prose behind a pending album but lets commands pass: %s", async (body, command) => {
+    ["What is the order number? Answer N/A if missing.", false, "quoted"],
+    ["What is the order number? Answer N/A if missing.", false, "native"],
+  ])("orders follow-ups: %s, %s, %s", async (body, command, mediaOrigin?: string) => {
     const runtime = vi
       .spyOn(whatsappRuntime, "getWhatsAppChannelRuntime")
       .mockReturnValue(createPluginRuntimeMock().channel);
@@ -101,15 +103,26 @@ describe("WhatsApp inbound debounce", () => {
       }
       await debouncer.enqueue(
         createTestWebInboundMessage({
-          payload: { body },
+          payload: {
+            body,
+            media: mediaOrigin ? { path: "/follow-up.png", type: "image/png" } : undefined,
+            channelStructuredContext:
+              mediaOrigin === "native"
+                ? [{ label: "WhatsApp media", type: "media", payload: { kind: "image" } }]
+                : undefined,
+          },
+          quote: mediaOrigin
+            ? { id: "photo-1", body: "<media:image>", media: { kind: "image" } }
+            : undefined,
           admission: { conversation: { id: "order-group@g.us", kind: "group" } },
         }),
       );
       const album = { body: "Order 8431", images: ["photo-0", "photo-1"] };
       const question = { body, images: undefined };
-      expect(delivered).toEqual(command ? [question] : [album, question]);
+      const bypassAlbum = command || mediaOrigin === "native";
+      expect(delivered).toEqual(bypassAlbum ? [question] : [album, question]);
       await debouncer.drain();
-      expect(delivered).toEqual(command ? [question, album] : [album, question]);
+      expect(delivered).toEqual(bypassAlbum ? [question, album] : [album, question]);
     } finally {
       await debouncer.drain();
     }

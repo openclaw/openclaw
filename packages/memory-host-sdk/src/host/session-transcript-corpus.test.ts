@@ -15,6 +15,7 @@ import * as transcriptStats from "../../../../src/config/sessions/session-access
 import { markCanonicalSessionValidationPending } from "../../../../src/config/sessions/session-canonical-key.js";
 import { seedCanonicalSessionValidation } from "../../../../src/config/sessions/session-canonical-validation.js";
 import * as transcriptResources from "../../../../src/config/sessions/session-transcript-worker-resources.js";
+import { readSessionTranscriptCorpusInventory } from "../../../../src/config/sessions/session-transcript.worker.js";
 import { runSqliteImmediateTransactionSync } from "../../../../src/infra/sqlite-transaction.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../../../src/state/openclaw-agent-db-lifecycle.js";
 import { registerOpenClawAgentDatabase } from "../../../../src/state/openclaw-agent-db-registry.js";
@@ -31,7 +32,11 @@ import {
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
 import { listSessionTranscriptCorpusEntriesForAgent as listCorpus } from "./session-files.js";
-import { readSessionTranscriptCorpusInventory } from "./session-transcript-corpus.worker.js";
+
+vi.mock("../../../../src/infra/worker-task-server.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../src/infra/worker-task-server.js")>()),
+  serveOwnedWorkerTasks: vi.fn(),
+}));
 
 async function withCorpusState(run: (state: OpenClawTestState) => Promise<void>) {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -320,7 +325,7 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
       }
 
       using revisions = vi.spyOn(transcriptStats, "readTranscriptStatsBatchReadOnlySync");
-      const entries = readSessionTranscriptCorpusInventory(
+      const entries = await readSessionTranscriptCorpusInventory(
         {
           cfg: { session: { store: storePath } },
           env: state.env,

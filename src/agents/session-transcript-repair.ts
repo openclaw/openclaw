@@ -1,12 +1,10 @@
 import type { AgentMessage } from "@openclaw/agent-core";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
-  classifyToolPairingFacts,
   resolveLegacyToolResultId,
   type ToolCallLike,
 } from "../../packages/agent-core/src/harness/session/tool-pairing-facts.js";
 import {
-  type classifyToolUseResultPairing,
+  classifyToolUseResultPairing,
   extractToolCallsFromAssistant,
   isToolUseResultPairingCanonical,
 } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
@@ -16,7 +14,6 @@ import {
   isAllowedToolCallName,
   normalizeAllowedToolNames,
   replayToolResultIds,
-  type ReplayToolResultUpdate,
   type ToolReplayAdapter,
 } from "./tool-call-shared.js";
 
@@ -30,28 +27,12 @@ export type ToolCallInputRepairOptions = {
 
 type ErroredAssistantResultPolicy = "preserve" | "drop";
 
-type ReplayToolPairingFrame<Message> = {
-  startIndex: number;
-  endIndex: number;
-  assistant: Message;
-  remainder: Message[];
-  occurrences: Array<ToolCallLike & { result?: Message }>;
-  failed: boolean;
-};
-
-type ToolUseResultPairingAdapterOptions<Message> = {
-  pairing?: ReplayToolPairingFrame<Message>[];
+type ToolUseResultPairingOptions = {
+  pairing?: ReturnType<typeof classifyToolUseResultPairing>;
   erroredAssistantResultPolicy?: ErroredAssistantResultPolicy;
   missingToolResultText?: string;
   missingToolResultTimestamp?: "assistant";
   preserveUnframedToolResults?: boolean;
-};
-
-type ToolUseResultPairingOptions = Omit<
-  ToolUseResultPairingAdapterOptions<AgentMessage>,
-  "pairing"
-> & {
-  pairing?: ReturnType<typeof classifyToolUseResultPairing>;
 };
 
 function collectFollowingToolResultsWithAdapter<Message, Block>(
@@ -250,22 +231,14 @@ export function sanitizeToolCallInputs(
   return sanitizeToolCallInputsWithAdapter(messages, agentMessageToolReplayAdapter, options);
 }
 
-function sanitizeToolUseResultPairingWithAdapter<Message, Block>(
-  messages: Message[],
-  adapter: ToolReplayAdapter<Message, Block>,
-  options?: ToolUseResultPairingAdapterOptions<Message>,
-): Message[] {
-  return repairToolUseResultPairingWithAdapter(messages, adapter, {
-    ...options,
-    missingToolResultTimestamp: "assistant",
-  }).messages;
-}
-
 export function sanitizeToolUseResultPairing(
   messages: AgentMessage[],
   options?: ToolUseResultPairingOptions,
 ): AgentMessage[] {
-  return sanitizeToolUseResultPairingWithAdapter(messages, agentMessageToolReplayAdapter, options);
+  return repairToolUseResultPairing(messages, {
+    ...options,
+    missingToolResultTimestamp: "assistant",
+  }).messages;
 }
 
 export function sanitizeToolUseResultPairingForModel(
@@ -283,63 +256,15 @@ export function sanitizeToolUseResultPairingForModel(
   });
 }
 
-function repairToolUseResultPairingWithAdapter<Message, Block>(
-  messages: Message[],
-  adapter: ToolReplayAdapter<Message, Block>,
-  options?: ToolUseResultPairingAdapterOptions<Message>,
-): { messages: Message[]; added: Message[] } {
-  const added: Message[] = [];
+export function repairToolUseResultPairing(
+  messages: AgentMessage[],
+  options?: ToolUseResultPairingOptions,
+): { messages: AgentMessage[]; added: Array<Extract<AgentMessage, { role: "toolResult" }>> } {
+  const adapter = agentMessageToolReplayAdapter;
+  const added: AgentMessage[] = [];
   const preserveUnframed = options?.preserveUnframedToolResults === true;
-  const normalizeResult = (
-    index: number,
-    id: string | null,
-    normalizeName: boolean,
-    name?: string,
-  ) => {
-    const message = messages[index]!;
-    const facts = adapter.pairing(message);
-    if (facts?.role !== "toolResult") {
-      return message;
-    }
-    const update: ReplayToolResultUpdate = {};
-    if (id && id !== facts.id) {
-      update.toolCallId = id;
-    }
-    if (normalizeName) {
-      const toolName =
-        normalizeOptionalString(facts.name) ??
-        normalizeOptionalString(name) ??
-        (typeof facts.name === "string" ? "unknown" : undefined);
-      if (toolName && toolName !== facts.name) {
-        update.toolName = toolName;
-      }
-    }
-    return Object.keys(update).length ? adapter.withResult(message, update) : message;
-  };
-  const frames: ReplayToolPairingFrame<Message>[] =
-    options?.pairing ??
-    classifyToolPairingFacts(
-      messages.map((message) => adapter.pairing(message)),
-      {
-        preserveUnframedToolResults: preserveUnframed,
-      },
-    ).map((frame) => ({
-      startIndex: frame.startIndex,
-      endIndex: frame.endIndex,
-      failed: frame.failed,
-      assistant: messages[frame.startIndex]!,
-      occurrences: frame.occurrences.map((occurrence) => ({
-        id: occurrence.id,
-        name: occurrence.name,
-        result: occurrence.result
-          ? normalizeResult(occurrence.result.index, occurrence.result.id, true, occurrence.name)
-          : undefined,
-      })),
-      remainder: frame.remainder.map(({ index, id }) =>
-        id !== undefined ? normalizeResult(index, id, false) : messages[index]!,
-      ),
-    }));
-  const out: Message[] = [];
+  const frames = options?.pairing ?? classifyToolUseResultPairing(messages, options);
+  const out: AgentMessage[] = [];
   let cursor = 0;
   const pushUnframedRange = (endIndex: number) => {
     for (; cursor < endIndex; cursor += 1) {
@@ -381,17 +306,8 @@ function repairToolUseResultPairingWithAdapter<Message, Block>(
   pushUnframedRange(messages.length);
   const changed =
     out.length !== messages.length || out.some((message, index) => message !== messages[index]);
-  return { messages: changed ? out : messages, added };
-}
-
-export function repairToolUseResultPairing(
-  messages: AgentMessage[],
-  options?: ToolUseResultPairingOptions,
-): { messages: AgentMessage[]; added: Array<Extract<AgentMessage, { role: "toolResult" }>> } {
-  const result = repairToolUseResultPairingWithAdapter(
-    messages,
-    agentMessageToolReplayAdapter,
-    options,
-  );
-  return { ...result, added: result.added as Array<Extract<AgentMessage, { role: "toolResult" }>> };
+  return {
+    messages: changed ? out : messages,
+    added: added as Array<Extract<AgentMessage, { role: "toolResult" }>>,
+  };
 }

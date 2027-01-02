@@ -153,6 +153,9 @@ describe("scheduled session prompts", () => {
     ["parent vs child", {}, { threadId: "234567890123456789" }, false],
     ["changed recipient", sameThread, { to: "channel:222" }, false],
     ["changed account", sameThread, { accountId: "other" }, false],
+    ["default account left out", { accountId: "default" }, { accountId: undefined }, true],
+    ["default account spelled out", { accountId: undefined }, { accountId: "default" }, true],
+    ["named account left out", {}, { accountId: undefined }, false],
     ["changed channel", sameThread, { channel: "other" }, false],
     [
       "DM with matching id",
@@ -177,7 +180,11 @@ describe("scheduled session prompts", () => {
       function context({
         requested = true,
         ...route
-      }: Partial<typeof baseRoute> & { threadId?: string; requested?: boolean }) {
+      }: Partial<Omit<typeof baseRoute, "accountId">> & {
+        accountId?: string | undefined;
+        threadId?: string;
+        requested?: boolean;
+      }) {
         const deliveryPlan = { source: "delivery", mode: "announce", requested } as const;
         const resolvedDelivery = { ok: true, mode: "explicit", ...baseRoute, ...route } as const;
         return {
@@ -605,6 +612,39 @@ describe("scheduled session execution custody", () => {
     });
     expect(onExecutionStarted).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    { reported: true, delivered: true, state: undefined },
+    { reported: false, delivered: undefined, state: { status: "unknown", error: "no receipt" } },
+  ])(
+    "keeps the job report's delivery apart from an unconfirmed answer (reported: $reported)",
+    async ({ reported, delivered, state }) => {
+      fixture.enqueue.mockReturnValue(
+        receipt(
+          Promise.resolve({
+            status: "completed",
+            executionStarted: true,
+            delivered: true,
+            deliveryAmbiguous: true,
+            deliveryError: "no receipt",
+            sourceDeliveryOutcome: {
+              visibleDeliveries: [],
+              verifiedMessageToolDelivery: reported,
+              satisfiesSourceDelivery: reported,
+              unverifiedMessageToolDelivery: false,
+            },
+          }),
+        ),
+      );
+      const run = await runCronSessionTurn(input());
+      expect(run.delivered).toBe(delivered);
+      if (state) {
+        expect(run.deliveryState).toMatchObject(state);
+      } else {
+        expect(run.deliveryState).toBeUndefined();
+      }
+    },
+  );
 
   it.each(["failed", "cancelled"] as const)("records controller %s as error", async (status) => {
     fixture.enqueue.mockReturnValue(

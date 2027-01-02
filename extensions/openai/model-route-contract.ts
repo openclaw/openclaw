@@ -1,3 +1,4 @@
+import inheritedProfiles from "./model-profile-routes.json" with { type: "json" };
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 export const OPENAI_DEFAULT_RUNTIME_CONTEXT_TOKENS = 272_000;
@@ -22,6 +23,28 @@ export const OPENAI_GPT_56_MODEL_ID = "gpt-5.6";
 export const OPENAI_GPT_56_SOL_MODEL_ID = "gpt-5.6-sol";
 export const OPENAI_GPT_56_TERRA_MODEL_ID = "gpt-5.6-terra";
 export const OPENAI_GPT_56_LUNA_MODEL_ID = "gpt-5.6-luna";
+
+function inheritedProfileRoute(
+  { nameSuffix, parentName }: { nameSuffix: string; parentName: string },
+  catalogModelIds: readonly string[],
+) {
+  const profileName = `openai-gpt-${nameSuffix}` as const;
+  return {
+    profileName,
+    parentProfileId: `openclaw/${parentName}`,
+    classId: `openclaw:${profileName}`,
+    catalogModelIds,
+  } as const;
+}
+
+export const OPENAI_SOL_PROFILE_ROUTES = {
+  gpt6: inheritedProfileRoute(
+    inheritedProfiles.gpt6,
+    OPENAI_GPT_6_MODEL_IDS.filter((id) => id.endsWith("-sol")),
+  ),
+  gpt56: inheritedProfileRoute(inheritedProfiles.gpt56, [OPENAI_GPT_56_SOL_MODEL_ID]),
+} as const;
+
 export const OPENAI_GPT_55_MODEL_ID = "gpt-5.5";
 export const OPENAI_GPT_55_PRO_MODEL_ID = "gpt-5.5-pro";
 export const OPENAI_GPT_54_MODEL_ID = "gpt-5.4";

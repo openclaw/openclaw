@@ -78,9 +78,7 @@ function stopSkillExperienceReview(params: {
 }
 
 function scheduleDailyWorkshopMaintenance(config: OpenClawConfig, agentId: string): void {
-  const mode = resolveSkillWorkshopConfig(config).autonomous.mode;
-  const smartDecayEnabled = config.agents?.defaults?.experimental?.skillWorkshopDecay === true;
-  if (mode === "off" || (mode !== "auto" && !smartDecayEnabled)) {
+  if (resolveSkillWorkshopConfig(config).autonomous.mode !== "auto") {
     return;
   }
   const scheduler = serviceScheduler;
@@ -168,7 +166,7 @@ export function registerSkillWorkshopReview(api: OpenClawPluginApi): void {
       return;
     }
     try {
-      const turnNote = !event.success ? { ...ctx, countTurn: false } : ctx;
+      const turnNote = event.success === false ? { ...ctx, countTurn: false } : ctx;
       await noteUnusedArchiveTurn(agentId, turnNote).catch((error: unknown) => {
         workshopLog().warn(`unused skill archive turn note failed: ${formatErrorMessage(error)}`);
       });

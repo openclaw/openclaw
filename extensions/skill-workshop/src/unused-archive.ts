@@ -38,11 +38,8 @@ export async function runWorkshopDecayPass(
 ): Promise<WorkshopDecayResult> {
   const liveDecayEnabled = () => isSkillWorkshopDecayEnabled(readWorkshopRuntimeConfig());
   const currentSmartDecayEnabled = () => isSkillWorkshopDecayEnabled(config) && liveDecayEnabled();
-  const decayAllowed = () => {
-    const live = readWorkshopRuntimeConfig();
-    const mode = resolveSkillWorkshopConfig(live).autonomous.mode;
-    return isSkillWorkshopDecayEnabled(live) ? mode !== "off" : mode === "auto";
-  };
+  const decayAllowed = () =>
+    resolveSkillWorkshopConfig(readWorkshopRuntimeConfig()).autonomous.mode === "auto";
   const assertLive = () => {
     if (!decayAllowed()) {
       throw new WorkshopWriteError("Learning is off.");

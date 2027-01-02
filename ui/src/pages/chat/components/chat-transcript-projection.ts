@@ -4,6 +4,7 @@ import { currentThemeBranding } from "../../../app/theme-branding.ts";
 import { i18n } from "../../../i18n/index.ts";
 import { channelSenderAvatarMemoKey } from "../../../lib/chat/channel-sender-avatar.ts";
 import type { MessageGroup, ToolCard } from "../../../lib/chat/chat-types.ts";
+import { isRealUserInput } from "../../../lib/chat/message-normalizer.ts";
 import { localParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
 import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
 import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
@@ -24,6 +25,7 @@ import {
   getExplicitToolExpansion,
   getExpandedToolCards,
   getExpandedUserMessages,
+  syncReasoningExpansionState,
   syncToolCardExpansionState,
   toggleExpansionState,
 } from "../chat-thread.ts";
@@ -245,6 +247,9 @@ export function projectChatTranscript(
     transcriptItems,
     props.chatBubbleMode === true,
   );
+  if (!searchFiltering && expandedUserMessages.size) {
+    syncReasoningExpansionState(expandedUserMessages, chatItems, reasoning, showReasoning);
+  }
   const replyNavigationId = props.replyMessageAccess?.navigationId;
   if (replyNavigationId) {
     expandReplyTargetWork(
@@ -599,7 +604,51 @@ export function projectChatTranscript(
       overflow: props.typingOverflow,
     });
   }
-  const transcriptRows = projectTranscriptRows(rows, contentRows, !searchFiltering);
+  const tail = rows.at(-1);
+  const next = props.queue[0];
+  const waitingLocally =
+    next &&
+    !next.queueMode &&
+    !next.localCommandName &&
+    !next.sendError &&
+    (!next.sendState || next.sendState === "waiting-idle");
+  if (
+    (!props.runWorking || props.runFinalizing) &&
+    !props.fallbackRunError &&
+    !searchFiltering &&
+    tail?.kind === "item" &&
+    tail.item.kind === "agent-run-frame" &&
+    (tail.item.outcome.kind === "completed" ||
+      (tail.item.outcome.kind === "active" && props.runFinalizing)) &&
+    (waitingLocally ||
+      props.pendingInputs?.some(
+        (input) =>
+          input.queued &&
+          input.state === "queued" &&
+          !input.steerNow &&
+          !input.paused &&
+          !input.stuck &&
+          isRealUserInput(input.message),
+      ))
+  ) {
+    if (state.queuedReply?.key !== tail.key) {
+      const indicator = transcript.messageElements.workingIndicators.values().next().value;
+      const row = indicator?.closest<HTMLElement>(".chat-virtual-row");
+      state.queuedReply =
+        row?.dataset.virtualRowKey === tail.key
+          ? { key: tail.key, height: row.getBoundingClientRect().height }
+          : undefined;
+    }
+  } else {
+    state.queuedReply = undefined;
+  }
+  const transcriptRows = projectTranscriptRows(
+    tail && state.queuedReply
+      ? rows.with(rows.length - 1, { ...tail, minHeight: state.queuedReply.height })
+      : rows,
+    contentRows,
+    !searchFiltering,
+  );
   const renderDependencies = createTranscriptRenderDependencies(
     state.transcriptRenderDependencies,
     (item) => {

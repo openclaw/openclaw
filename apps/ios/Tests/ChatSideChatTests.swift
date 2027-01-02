@@ -1,9 +1,9 @@
 import Foundation
-import OpenClawKit
 import OpenClawProtocol
 import Testing
 @testable import OpenClaw
 @testable import OpenClawChatUI
+@testable import OpenClawKit
 
 struct ChatSideChatTests {
     @Test func `side chat immediately follows new chat for a saved chat only`() {
@@ -25,6 +25,16 @@ struct ChatSideChatTests {
             offersArchive: false,
             canSideChat: true)
         #expect(draft.first == [.newChat])
+    }
+
+    @Test func `moving a side chat out names the exact session`() {
+        var chat = OpenClawChatSessionEntry(key: "agent:main:dashboard:herbs", updatedAt: 1, label: nil)
+        chat.sessionId = "herbs"
+        let request = ChatSideChat.moveToTopLevelRequest(chat)
+        #expect(request.method == "sessions.patch")
+        #expect(request.params["key"]?.value as? String == "agent:main:dashboard:herbs")
+        #expect(request.params["expectedSessionId"]?.value as? String == "herbs")
+        #expect(request.params["sidebarRoot"]?.value as? Bool == true)
     }
 
     @Test func `creating a side chat requires write access`() {
@@ -550,5 +560,72 @@ struct ChatSideChatTests {
         #expect(request.params["agentId"]?.value as? String == "design")
         #expect(request.params["forkFrom"]?.value as? String == "last-completed")
         #expect(request.params["incognito"]?.value as? Bool == true)
+    }
+
+    @Test @MainActor func `a side chat keeps its owner through a reconnect, until the login or account changes`() async throws {
+        let isolation = await GatewayRegistryTestIsolation()
+        defer { isolation.restore() }
+        let url = try #require(URL(string: "ws://127.0.0.1:29475"))
+        func config(_ token: String) -> GatewayConnectConfig {
+            GatewayConnectConfig(
+                url: url,
+                stableID: "side-chat-owner",
+                token: token,
+                nodeOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        }
+        let app = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        app.activeGatewayConnectConfig = config("synthetic-first")
+        app.apply(.connected(GatewaySessionInfo(profileID: "ana")), to: .operator, route: nil)
+        let visit = ChatSideChatVisit(key: "agent:main:dashboard:side", appModel: app, incognito: true)
+        defer { visit.model.detachTransport() }
+        let owner = try #require(visit.owner)
+        #expect(owner.profileID == "ana")
+        func current() -> ChatSideChatOwner? {
+            ChatSideChatOwner.current(app, continuing: [visit])
+        }
+
+        app.apply(.dropped, to: .operator, route: nil)
+        #expect(current() == owner)
+        app.apply(.connected(GatewaySessionInfo(profileID: nil)), to: .operator, route: nil)
+        #expect(ChatSideChatOwner(app)?.profileID == nil)
+        #expect(current() == owner)
+        let next = ChatSideChatVisit(
+            key: "agent:main:dashboard:next", appModel: app, incognito: true, owner: current())
+        defer { next.model.detachTransport() }
+        #expect(ChatSideChatOwner.current(app, continuing: [next]) == owner)
+        let unknown = ChatSideChatVisit(key: "agent:main:dashboard:unknown", appModel: app, incognito: true)
+        defer { unknown.model.detachTransport() }
+        #expect(ChatSideChatOwner.current(app, continuing: [unknown]) == unknown.owner)
+        app.apply(.connected(GatewaySessionInfo(profileID: "ana")), to: .operator, route: nil)
+        #expect(current() == owner)
+
+        app.apply(.connected(GatewaySessionInfo(profileID: "ben")), to: .operator, route: nil)
+        #expect(current()?.profileID == "ben")
+        app.apply(.connected(GatewaySessionInfo(profileID: "ana")), to: .operator, route: nil)
+        app.activeGatewayConnectConfig = config("synthetic-second")
+        #expect(current() != owner)
+        #expect(current()?.profileID == nil)
+        app.apply(.connected(GatewaySessionInfo(profileID: nil)), to: .operator, route: nil)
+        #expect(current() != owner)
+        #expect(ChatSideChatOwner.current(app, continuing: [unknown]) != unknown.owner)
+        app.apply(.connected(GatewaySessionInfo(profileID: "ana")), to: .operator, route: nil)
+        #expect(current() == owner)
+    }
+
+    @Test @MainActor func `side chat lookup subscribes only to session changes`() async {
+        let gateway = GatewayNodeSession()
+        let subscription = await ChatSideChatLookup.makeSessionEventSubscription(gateway: gateway)
+        await gateway._test_broadcastServerEvent(EventFrame(type: "event", event: "sessions.changed"))
+        for index in 0..<50 {
+            await gateway._test_broadcastServerEvent(EventFrame(
+                type: "event", event: index.isMultiple(of: 2) ? "chat" : "agent"))
+        }
+        await gateway._test_broadcastServerEvent(EventFrame(type: "event", event: "sessions.changed"))
+        subscription.cancel()
+        var events: [String] = []
+        for await frame in subscription.events {
+            events.append(frame.event)
+        }
+        #expect(events == ["sessions.changed", "sessions.changed"])
     }
 }

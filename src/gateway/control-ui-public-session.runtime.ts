@@ -10,6 +10,7 @@ import {
   buildPublicSessionMediaBaseUrl,
   buildPublicSessionWidgetUrl,
 } from "./control-ui-public-session-attachments.js";
+import { weakEtag } from "./control-ui-public-session-cache.js";
 import { isSecurePublicSessionIngress } from "./control-ui-public-session-ingress.js";
 import {
   getPublicSessionCardMedia,
@@ -37,6 +38,7 @@ import {
 } from "./control-ui-session-entry-path.js";
 import { resolveControlUiSessionPath } from "./control-ui-session-path-resolve.js";
 import { resolveControlUiShareOrigin } from "./control-ui-share.js";
+import { encodeControlUiHtmlBody, setControlUiHtmlEncodingHeaders } from "./control-ui-static.js";
 import { resolveControlUiSavedPageWaitMs } from "./control-ui.js";
 import { matchesHttpIfNoneMatch } from "./http-conditional.js";
 import type { GatewayAttributedIngress } from "./ingress-attribution.js";
@@ -131,34 +133,49 @@ export async function servePublicSessionRepresentation(params: {
           : {}),
       });
     },
-    consume: (representation) =>
-      withReadySessionRows(
+    consume: async (representation) => {
+      if (!representation) {
+        return 404 as const;
+      }
+      if (!representation.isCurrent()) {
+        return false as const;
+      }
+      const { body } = representation;
+      if (typeof body !== "string") {
+        return 503 as const;
+      }
+      const htmlEtag = weakEtag(representation.etag);
+      const matchesIfNoneMatch = matchesHttpIfNoneMatch(req.headers["if-none-match"], htmlEtag);
+      const encoded = matchesIfNoneMatch
+        ? undefined
+        : await encodeControlUiHtmlBody(req, body, { allowIdentityFallback: true });
+      const encoding = encoded?.kind === "encoded" ? encoded.encoding : "identity";
+      return withReadySessionRows(
         projection,
         () => [{ key: locator.sessionKey, agentId: locator.agentId }],
         () => {
-          if (!representation || !isPublicSessionShareActive(config, locator, projection)) {
+          if (!isPublicSessionShareActive(config, locator, projection)) {
             return 404 as const;
           }
           if (!representation.isCurrent()) {
             return false as const;
           }
-          const { body, etag } = representation;
-          if (typeof body !== "string") {
-            return 503 as const;
-          }
-          res.setHeader("ETag", etag);
-          if (matchesHttpIfNoneMatch(req.headers["if-none-match"], etag)) {
+          res.setHeader("ETag", htmlEtag);
+          setControlUiHtmlEncodingHeaders(res, encoding);
+          if (matchesIfNoneMatch) {
             res.statusCode = 304;
             res.end();
           } else {
+            const payload = encoded?.kind === "encoded" ? encoded.body : body;
             res.statusCode = 200;
             res.setHeader("Content-Type", "text/html; charset=utf-8");
-            res.setHeader("Content-Length", Buffer.byteLength(body));
-            res.end(body);
+            res.setHeader("Content-Length", Buffer.byteLength(payload));
+            res.end(payload);
           }
           return undefined;
         },
-      ),
+      );
+    },
   });
   if (result.kind !== "ok") {
     await unavailable(
@@ -211,11 +228,17 @@ export async function serveControlUiPublicChat(params: {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
   res.setHeader("Content-Security-Policy", PUBLIC_SESSION_CONTENT_SECURITY_POLICY);
-  const end = (status: number, body: string) => {
+  const end = async (status: number, body: string) => {
+    const encoded = await encodeControlUiHtmlBody(req, body, { allowIdentityFallback: true });
+    const payload = encoded.kind === "encoded" ? encoded.body : body;
     res.statusCode = status;
     res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.setHeader("Content-Length", Buffer.byteLength(body));
-    res.end(req.method === "HEAD" ? undefined : body);
+    res.setHeader("Content-Length", Buffer.byteLength(payload));
+    setControlUiHtmlEncodingHeaders(
+      res,
+      encoded.kind === "encoded" ? encoded.encoding : "identity",
+    );
+    res.end(req.method === "HEAD" ? undefined : payload);
     return true as const;
   };
   const offsetText = url.searchParams.get("offset") ?? "0";
@@ -226,11 +249,11 @@ export async function serveControlUiPublicChat(params: {
     url.searchParams.getAll("offset").length > 1 ||
     !/^(?:0|[1-9][0-9]{0,9})$/u.test(offsetText)
   ) {
-    return end(404, "Not found");
+    return await end(404, "Not found");
   }
   if (req.method === "HEAD") {
     res.setHeader("Allow", "GET");
-    return end(405, "");
+    return await end(405, "");
   }
   const entryUrl = buildControlUiSessionEntryUrl(entryPath, basePath);
   const clientAuthBasePath =
@@ -240,7 +263,7 @@ export async function serveControlUiPublicChat(params: {
     await params.serveApp(entryPath);
     return true;
   }
-  const unavailable = (status: 404 | 429 | 503 = 404, retryAfterSeconds = 1) => {
+  const unavailable = async (status: 404 | 429 | 503 = 404, retryAfterSeconds = 1) => {
     if (status !== 404) {
       res.setHeader("Retry-After", status === 429 ? retryAfterSeconds : "1");
       return end(
@@ -268,13 +291,13 @@ export async function serveControlUiPublicChat(params: {
   };
   const admitted = gate.admitClient(params.ingress.rateLimit.subject.key);
   if (admitted.kind === "rate-limited") {
-    return unavailable(429, admitted.retryAfterSeconds);
+    return await unavailable(429, admitted.retryAfterSeconds);
   }
   if (!secureIngress) {
-    return unavailable();
+    return await unavailable();
   }
   if (!projection) {
-    return unavailable(503);
+    return await unavailable(503);
   }
   try {
     const selected = await resolveControlUiSessionPath({
@@ -284,7 +307,7 @@ export async function serveControlUiPublicChat(params: {
       publicOnly: true,
     });
     if (!selected) {
-      return unavailable();
+      return await unavailable();
     }
     const query = { key: selected.key, agentId: selected.agentId };
     const queries = () => [query];
@@ -295,7 +318,7 @@ export async function serveControlUiPublicChat(params: {
         : undefined;
     });
     if (!share) {
-      return unavailable();
+      return await unavailable();
     }
     const locator = {
       agentId: selected.agentId,
@@ -337,6 +360,6 @@ export async function serveControlUiPublicChat(params: {
       unavailable,
     });
   } catch {
-    return unavailable(503);
+    return await unavailable(503);
   }
 }

@@ -450,6 +450,11 @@ struct OpenClawChatComposer: View {
                 }
             }
         }
+        #if os(iOS)
+        .anchorPreference(key: ChatSlashPanelAnchor.self, value: .bounds) { bounds in
+                .init(panel: self.isSlashPopoverPresented ? .init(editor: bounds, composer: self) : nil)
+            }
+        #endif
     }
 
     @ViewBuilder
@@ -665,9 +670,6 @@ struct OpenClawChatComposer: View {
     private var editor: some View {
         ChatComposerSection { self.editorContent }
             #if os(iOS)
-                .anchorPreference(key: ChatSlashPanelAnchor.self, value: .bounds) { bounds in
-                    .init(panel: self.isSlashPopoverPresented ? .init(editor: bounds, composer: self) : nil)
-                }
                 .onChange(of: self.slashCommandsUnavailable, initial: true) { _, unavailable in
                     self.postSlashCommandsStatus(unavailable: unavailable)
                 }
@@ -1413,9 +1415,9 @@ extension OpenClawChatComposer {
                 }
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.white)
+            .foregroundStyle(OpenClawChatTheme.composerActionInk)
             #if os(iOS)
-            .tint(.white)
+            .tint(OpenClawChatTheme.composerActionInk)
             #endif
             .frame(width: self.sendButtonSize, height: self.sendButtonSize)
             .background(

@@ -19,6 +19,15 @@ it("keeps only a bounded model, an applicable deadline and allowlisted access co
     expect(cause).toEqual({ provider: "fixture", code });
     expect(readRunFailureCause(cause)).toEqual(cause);
   }
+  const expired = { provider: "fixture", code: "api_key_expired" };
+  for (const [provider, name] of [
+    ["Fixture", "Fixture"],
+    [undefined, "your model provider"],
+  ]) {
+    expect(readProviderRunFailurePresentation(expired, { names: { provider } })?.description).toBe(
+      `Create a new key with ${name} and replace the one OpenClaw uses.`,
+    );
+  }
   const mixed = { provider: "p", code: "api_key_expired", providerErrorCode: "api_key_rejected" };
   expect(readRunFailureCause(mixed)?.code).toBe("api_key_rejected");
   expect(
@@ -260,7 +269,7 @@ describe("provider notice presentation", () => {
       { code: "api_key_expired", failoverReason: "auth" },
       {
         title: "API key expired",
-        description: "Create a new key with your model provider and replace the one OpenClaw uses.",
+        description: "Create a new key with Example Router and replace the one OpenClaw uses.",
         recoveries: ["open_models"],
       },
     ],

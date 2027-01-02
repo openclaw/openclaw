@@ -13,6 +13,7 @@ import {
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import { resolveSessionStoreKey } from "../../gateway/session-store-key.js";
 import { shouldResumeParentSubagent } from "../../gateway/session-subagent-resume.js";
+import { readRunningCronJobId } from "../../infra/agent-run-registry.automation.js";
 import {
   logSessionOwnershipLookupFailure,
   lookupFailedDenialMessage,
@@ -493,11 +494,15 @@ export async function executeSessionsSend(
         }
       }
       let targetSessionEntry = targetSession.store[targetSession.canonicalKey];
+      const reportingJobId = readRunningCronJobId(opts?.requesterTurnRunId);
       const forwarded = {
         kind: "inter_session" as const,
         sourceSessionKey: requesterSessionKey,
         sourceChannel: opts?.agentChannel,
         sourceTool: "sessions_send",
+        ...(reportingJobId && reportingJobId === opts?.cronSelfRemoveOnlyJobId
+          ? { jobId: reportingJobId, runId: opts?.requesterTurnRunId }
+          : {}),
         ...(description ? { sourceSummary: description } : {}),
         ...(requesterIsSubagent ? { sourceRole: "subagent" as const } : {}),
         ...visibleParentInputProvenance(requesterSessionKey, deliveryKey, targetSessionEntry),
@@ -564,6 +569,7 @@ export async function executeSessionsSend(
           sourcePermissionPolicy: opts?.sessionPermissionPolicy,
           sourceExecOverrides: opts?.execOverrides,
           expectTask: opts?.expectTargetTask,
+          oneWay: timeoutSeconds === 0,
           source,
           target: targetEndpoint(),
           addressedJob,
