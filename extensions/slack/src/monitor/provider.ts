@@ -30,7 +30,7 @@ import { formatSlackError } from "../errors.js";
 import { normalizeSlackWebhookPath } from "../http/paths.js";
 import { registerSlackInstallationState } from "../installation-identity-state.js";
 import { getSlackRuntime } from "../runtime.js";
-import { setSlackDefaultSendIdentity } from "../send.js";
+import { registerSlackRelayIdentity } from "../send.js";
 import {
   formatSlackBotTokenIdentityWarning,
   resolveSlackAppToken,
@@ -737,15 +737,20 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
           turnAdoptionLifecycle,
         });
       });
-      await relaySource.monitorSlackRelaySource({
-        config: relayConfig,
-        acceptRelayEvent: durableIngress.acceptRelayEvent,
-        runtime,
-        abortSignal: opts.abortSignal,
-        identityHealth: ctx.identityHealth,
-        setStatus: opts.setStatus,
-        setIdentity: (identity) => setSlackDefaultSendIdentity(account.accountId, identity),
-      });
+      const relayIdentity = registerSlackRelayIdentity(account.accountId, opts.abortSignal);
+      try {
+        await relaySource.monitorSlackRelaySource({
+          config: relayConfig,
+          acceptRelayEvent: durableIngress.acceptRelayEvent,
+          runtime,
+          abortSignal: opts.abortSignal,
+          identityHealth: ctx.identityHealth,
+          setStatus: opts.setStatus,
+          setIdentity: relayIdentity.setIdentity,
+        });
+      } finally {
+        relayIdentity.release();
+      }
     } else {
       runtime.log?.(`slack http mode listening at ${slackWebhookPath}`);
       await waitUntilAbort(opts.abortSignal);
@@ -755,9 +760,6 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
     runtimeStarted = false;
     presenceRequestAbort?.abort();
     await presenceMonitor?.stop();
-    if (slackMode === "relay") {
-      setSlackDefaultSendIdentity(account.accountId, undefined);
-    }
     opts.abortSignal?.removeEventListener("abort", stopOnAbort);
     unregisterSocketModeConnectionDiagnostics();
     unregisterHttpHandler?.();
