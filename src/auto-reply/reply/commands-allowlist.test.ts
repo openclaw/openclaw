@@ -220,6 +220,82 @@ describe("handleAllowlistCommand", () => {
     expect(result?.reply?.text).toContain("DM allowFrom (config): 123");
   });
 
+  it("targets the active chat account on the origin channel when --account is omitted", async () => {
+    const cfg = config({
+      telegram: {
+        defaultAccount: "default",
+        accounts: {
+          default: { allowFrom: ["100"], configWrites: false },
+          work: { allowFrom: ["100", "200"], configWrites: true },
+        },
+      },
+    });
+    readChannelAllowFromStoreMock.mockResolvedValueOnce(["555"]);
+
+    const listed = await handleAllowlistCommand(
+      buildAllowlistParams("/allowlist list dm", cfg, { AccountId: "work" }),
+      true,
+    );
+    expectReply(listed, "Channel: telegram (account work)");
+    expect(listed?.reply?.text).toContain("DM allowFrom (config): 100, 200");
+    expect(listed?.reply?.text).toContain("Paired allowFrom (store): 555");
+    expect(readChannelAllowFromStoreMock).toHaveBeenCalledWith("telegram", process.env, "work");
+
+    mockConfigSnapshot(cfg);
+    const added = await runOwnerCommand("/allowlist add dm 789", cfg, { AccountId: "work" });
+    expectReply(added, "channels.telegram.accounts.work.allowFrom + pairing store");
+    expect(addChannelAllowFromStoreEntryMock).toHaveBeenCalledWith({
+      channel: "telegram",
+      entry: "789",
+      accountId: "work",
+    });
+    expect(replaceConfigFileMock).toHaveBeenLastCalledWith({
+      nextConfig: {
+        ...cfg,
+        channels: {
+          telegram: {
+            ...cfg.channels?.telegram,
+            accounts: {
+              ...cfg.channels?.telegram?.accounts,
+              work: { allowFrom: ["100", "200", "789"], configWrites: true },
+            },
+          },
+        },
+      },
+      afterWrite: { mode: "auto" },
+    });
+
+    mockConfigSnapshot(cfg);
+    const removed = await runOwnerCommand("/allowlist remove dm 200", cfg, { AccountId: "work" });
+    expectReply(removed, "channels.telegram.accounts.work.allowFrom + pairing store");
+    expect(removeChannelAllowFromStoreEntryMock).toHaveBeenCalledWith({
+      channel: "telegram",
+      entry: "200",
+      accountId: "work",
+    });
+  });
+
+  it("does not carry the active chat account across to a different --channel target", async () => {
+    const cfg = config({
+      telegram: {
+        accounts: {
+          default: { allowFrom: ["100"] },
+          work: { allowFrom: ["100", "200"] },
+        },
+      },
+      discord: { allowFrom: ["400"] },
+    });
+
+    const listed = await handleAllowlistCommand(
+      buildAllowlistParams("/allowlist list dm --channel discord", cfg, { AccountId: "work" }),
+      true,
+    );
+
+    expectReply(listed, "Channel: discord (account default)");
+    expect(listed?.reply?.text).toContain("DM allowFrom (config): 400");
+    expect(readChannelAllowFromStoreMock).toHaveBeenCalledWith("discord", process.env, "default");
+  });
+
   it.each([
     [
       "account",
