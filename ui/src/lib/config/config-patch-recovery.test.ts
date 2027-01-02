@@ -617,19 +617,22 @@ describe("config patch recovery", () => {
   });
 
   it.each([
-    { lost: "answer", raw: { enabled: false }, saved: true },
-    { lost: "answer", raw: { count: null }, saved: true },
-    { lost: "request", raw: { enabled: false }, saved: false },
-    { lost: "request", raw: { count: null }, saved: false },
-  ])("settles $raw from the stored config after losing the $lost", async ({ lost, raw, saved }) => {
+    { raw: { enabled: false }, stored: { count: 1, enabled: false }, saved: true },
+    { raw: { count: null }, stored: {}, saved: true },
+    { raw: { enabled: false }, stored: null, saved: false },
+    { raw: { count: null }, stored: null, saved: false },
+  ])("settles lost change $raw from stored config $stored", async ({ raw, stored, saved }) => {
     const server = createPatchServer();
     const dropped = deferred<unknown>();
     const request = vi.fn(async (method: string, params?: unknown) => {
       if (method !== "config.patch") {
         return server.request(method, params);
       }
-      if (lost === "answer") {
-        await server.request(method, params);
+      if (stored) {
+        await server.store.request("config.set", {
+          raw: JSON.stringify(stored),
+          baseHash: "hash-1",
+        });
       }
       return dropped.promise;
     });
