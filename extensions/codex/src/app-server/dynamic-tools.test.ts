@@ -69,6 +69,7 @@ import {
   type JsonValue,
 } from "./protocol.js";
 import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
+import { buildCodexToolResultGuidance } from "./thread-prompt.js";
 
 const CODEX_OPENCLAW_DYNAMIC_TOOL_NAMESPACE = "openclaw";
 
@@ -287,6 +288,9 @@ describe("createCodexDynamicToolBridge", () => {
         namespace: CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
       };
       const bridge = createBridge(filterCodexDynamicTools(tools, {}));
+      expect(buildCodexToolResultGuidance(bridge.availableSpecs)).not.toContain(
+        "a text file read returns",
+      );
       const response = await bridge.handleToolCall(call);
       expect(response.success).toBe(true);
       expect(firstInputText(response)).toContain(source.trim());
@@ -512,6 +516,41 @@ describe("createCodexDynamicToolBridge", () => {
       "memory-lancedb",
     );
   });
+
+  it.each(["direct", "searchable"] as const)(
+    "describes how Code Mode reads text and memory matches with %s loading",
+    async (loading) => {
+      const markdown = "# Sample itinerary\nTake the coastal path.";
+      const matches = [{ path: "memory/trails.md", snippet: "Coastal path" }];
+      const bridge = createBridge(
+        [
+          createTool("read", {
+            description: "Read a file.",
+            execute: async () => textToolResult(markdown),
+          }),
+          createTool("memory_search", {
+            description: "Search memory.",
+            execute: async () => textToolResult(JSON.stringify({ results: matches })),
+          }),
+        ],
+        { loading },
+      );
+      const specs = flattenSpecsWithNamespace(bridge.specs);
+      expect(specs.find((tool) => tool.name === "read")?.description).toBe("Read a file.");
+      expect(specs.find((tool) => tool.name === "memory_search")?.description).toBe(
+        "Search memory.",
+      );
+      const guidance = buildCodexToolResultGuidance(bridge.availableSpecs);
+      expect(guidance).toContain("plain string");
+      expect(guidance).toContain("JSON.parse(result).results");
+      expect(guidance).toContain("If the text is truncated");
+
+      const read = toCodexDynamicToolProtocolResponse(await callTool(bridge, "read"));
+      const search = toCodexDynamicToolProtocolResponse(await callTool(bridge, "memory_search"));
+      expect(firstInputText(read)).toBe(markdown);
+      expect(JSON.parse(firstInputText(search)).results).toEqual(matches);
+    },
+  );
 
   it("keeps model-visible tools stable when plugin discovery order changes", () => {
     const tools = [
