@@ -152,6 +152,8 @@ public struct OpenClawChatOutboxCommand: Hashable, Sendable, Identifiable {
     /// Scope epoch observed alongside this row snapshot.
     public let scopeBranchEpoch: Int?
     var expectedLeafEntryID: String?
+    var expectedSessionID: String?
+    var mentions: [OpenClawChatHumanMention] = []
     public let text: String
     /// Attachment bytes remain owned by SQLite until canonical history proves
     /// delivery or the user explicitly deletes the command.

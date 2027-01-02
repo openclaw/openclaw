@@ -3,6 +3,7 @@ import { DEFAULT_CRON_FORM } from "../../lib/cron/editor-state.ts";
 import { validateCronModelThinkingSelection } from "../../lib/cron/model-thinking-validation.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
+import { waitForElement } from "./cron-assertions.test-support.ts";
 import { editJob, waitForCronPage } from "./cron-page.test-support.tsx";
 import { cronRpc, mountCronPage } from "./cron-rpc.test-support.ts";
 import { createCronViewJob } from "./view.test-support.ts";
@@ -48,7 +49,7 @@ it("blocks an incompatible new pair at submit, then saves after a supported repa
     "cron.add": () => ({ id: "created" }),
   });
   const { page } = mountCronPage(createTestGatewayClient(request));
-  page.querySelector<HTMLButtonElement>('[data-test-id="cron-new-task"]')!.click();
+  (await waitForElement(page, '[data-test-id="cron-new-task"]')).click();
   await waitForCronPage(() =>
     expect(page.cronCatalogModels).toEqual(["fixture-provider/fixture-model"]),
   );

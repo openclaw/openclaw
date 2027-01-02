@@ -82,6 +82,7 @@ export function createSessionEventReplyDelivery(params: {
   const job = params.options.scheduledAutomation?.job;
   const runStartedAt = job?.state.runningAtMs ?? Date.now();
   let labeled = false;
+  let reportReady = false;
   const conversation = () => {
     const target = params.target();
     if (
@@ -131,14 +132,14 @@ export function createSessionEventReplyDelivery(params: {
       const metadata = getReplyPayloadMetadata(payload);
       const answer =
         kind !== "tool" &&
-        !metadata?.precedingInputAnswer &&
         isReplyPayloadTerminalContent(payload) &&
         payload.isError !== true &&
         (!isHostNoticePayload(payload) || metadata?.commandReply === true) &&
         !metadata?.runFailureReply &&
         !metadata?.terminalProviderError &&
         !metadata?.continuationStatus;
-      const terminalAnswer = kind === "final" && answer;
+      const currentInputAnswer = answer && !metadata?.precedingInputAnswer;
+      const terminalAnswer = kind === "final" && currentInputAnswer;
       const saved = params.options.execDelivery;
       const operation = params.operation?.();
       if (saved?.reportRoute !== undefined) {
@@ -213,6 +214,12 @@ export function createSessionEventReplyDelivery(params: {
       }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
       state.deliveryAttempted ||= !callbackOwned;
+      const afterReport = reportReady && !metadata?.beforeFirstInput;
+      if (!reportReady && job && answer && metadata?.beforeFirstInput) {
+        reportReady = true;
+        state.delivered = state.deliveryAmbiguous = false;
+        state.deliveryError = undefined;
+      }
       let stale: string | undefined;
       if (job?.payload.kind === "agentTurn") {
         const { resolveStaleCronDeliveryError } =
@@ -258,7 +265,9 @@ export function createSessionEventReplyDelivery(params: {
         );
         assertDeliveryCurrent();
         const confirm = (receipt: { visibleReplySent: boolean }) => {
-          state.delivered ||= receipt.visibleReplySent && !stale;
+          if (!afterReport) {
+            state.delivered ||= receipt.visibleReplySent && !stale;
+          }
           if (terminalAnswer) {
             state.answerConfirmed = state.answerConfirmed !== false && receipt.visibleReplySent;
             if (receipt.visibleReplySent) {
@@ -286,8 +295,11 @@ export function createSessionEventReplyDelivery(params: {
         },
         assertCurrent: assertDeliveryCurrent,
       });
-      state.delivered ||= result.delivered && !stale;
-      if (answer) {
+      if (!afterReport) {
+        state.delivered ||= result.delivered && !stale;
+        state.deliveryAmbiguous ||= result.ambiguous === true;
+      }
+      if (currentInputAnswer) {
         state.answerMayArrive ||=
           result.delivered || result.ambiguous === true || result.queueCustody === "held";
       }
@@ -298,9 +310,9 @@ export function createSessionEventReplyDelivery(params: {
           params.onDelivered?.();
         }
       }
-      state.deliveryAmbiguous ||= result.ambiguous === true;
       if (!result.ok) {
-        state.deliveryError = result.error ?? "Session event delivery failed";
+        const error = result.error ?? "Session event delivery failed";
+        state.deliveryError = afterReport ? (state.deliveryError ?? error) : error;
         if (!params.options.scheduledAutomation) {
           const error = new Error(state.deliveryError);
           if (metadata?.precedingInputAnswer) {

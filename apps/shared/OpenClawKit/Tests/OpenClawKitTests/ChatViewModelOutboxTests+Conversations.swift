@@ -344,6 +344,39 @@ extension ChatViewModelOutboxTests {
 
     @Test(.timeLimit(.minutes(1)))
     @MainActor
+    func `a reset that shows up live releases the next message without waiting for a check`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let now = Date().timeIntervalSince1970
+        for (index, text) in ["/reset Plan", "second"].enumerated() {
+            try #require(await store.enqueueCommand(outboxTestCommand(
+                id: text, text: text, createdAt: now + Double(index))))
+        }
+        let transport = OutboxTestTransport(healthy: true)
+        transport.releaseModelPatch()
+        await transport.state.update { $0.staleHistoryRows = [] }
+        let model = await makeOutboxViewModel(
+            transport: transport, outbox: store, retryDelaysMs: [60000, 120_000])
+        defer { model.detachTransport() }
+        model.applyTransportHealth(true)
+        while model.heldOutboxScopes.isEmpty || model.outboxDeliveryTask != nil {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(await transport.state.startedMessages == ["/reset Plan"])
+
+        await model.confirmOutboxCommandsNow(in: [OpenClawChatMessage(
+            role: "user", content: [], timestamp: 1, idempotencyKey: "/reset Plan:user")])
+        for _ in 0..<2000 where await transport.state.sentMessages.count < 2 {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(await transport.state.sentMessages == ["/reset Plan", "second"])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    @MainActor
     func `a message in another chat does not postpone the next check of a reset chat`() async throws {
         let (store, databases, directory) = try makeOutboxStore()
         defer {

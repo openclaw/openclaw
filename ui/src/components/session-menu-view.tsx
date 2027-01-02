@@ -3,6 +3,7 @@ import { createMemo, createSignal } from "solid-js";
 import { registerSessionMenuEnglish } from "../i18n/locales/en-session-menu.ts";
 import { EDITOR_IDS, EDITOR_LABELS } from "../lib/editor-links.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../lib/keyboard-shortcut-contract.ts";
+import { formatRelativeTimestamp } from "../lib/reactive/format.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { createTimeout } from "../lib/reactive/timers.ts";
 import { resolveSessionRowTitle } from "../lib/session-display.ts";
@@ -195,7 +196,7 @@ export function useSessionMenuEntries(
     if (view === "group" || view === "hand-over") {
       setGroupQuery("");
       if (view === "hand-over") {
-        actions.loadHandOverTargets();
+        actions.loadHandOverTargets("");
       }
     } else if (view === "icon") {
       appearance.prepare();
@@ -242,8 +243,10 @@ export function useSessionMenuEntries(
   function handOverOptions(): MenuEntry[] {
     const targets = actions
       .handOverTargets()
-      .map((row) => ({ key: row.key, label: resolveSessionRowTitle(row) }));
+      .map((row) => ({ key: row.key, label: resolveSessionRowTitle(row), at: row.updatedAt }));
     const matches = targets.filter((target) => matchesQuery(target.label));
+    const list = actions.handOverList;
+    const searched = groupQuery().trim() === actions.handOverSearch[0]();
     return [
       ...(targets.length > GROUP_SEARCH_MIN_COUNT || actions.hasMoreChats ? [chatSearchEntry] : []),
       ...(matches.length
@@ -252,18 +255,26 @@ export function useSessionMenuEntries(
             label: target.label,
             class: "session-menu__item",
             labelClass: "session-menu__text",
+            details:
+              matches.some((other) => other !== target && other.label === target.label) &&
+              formatRelativeTimestamp(target.at),
             disabled: actions.actionDisabled("hand-over"),
           }))
         : [
             {
               id: "chats-empty",
-              label: t("sessionsView.noChatsMatch"),
+              label:
+                list?.error ??
+                t(searched && list?.result ? "sessionsView.noChatsMatch" : "common.loading"),
               class: "session-menu__item",
               labelClass: "session-menu__text",
               disabled: true,
               focusableWhenDisabled: true,
             },
           ]),
+      ...(list?.error
+        ? [{ id: "chats-retry", label: t("common.retry"), closeOnSelect: false }]
+        : []),
     ];
   }
   function groupOptions(): MenuEntry[] {

@@ -38,7 +38,15 @@ import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.
 import { chatStartupStatusLabel } from "./chat-run-startup.ts";
 import { isChatRunWorking } from "./chat-run-working.ts";
 import type { ChatState } from "./chat-state-contract.ts";
-import { collectUnreadSteers, localQueueRows, splitUnreadSteers } from "./chat-unread-steers.ts";
+import {
+  buildLocalSteeringInput,
+  buildPendingSteeringInput,
+  collectUnreadSteers,
+  isActiveLocalSteeringItem,
+  localQueueRows,
+  splitUnreadSteers,
+  type PendingSteeringInput,
+} from "./chat-unread-steers.ts";
 import type { ChatPlacementStartupNoticeProps } from "./chat-view-notices.tsx";
 import type { AsyncQuestionPresentation } from "./components/chat-async-question.types.ts";
 import { createChatAttachmentDropHandlers } from "./components/chat-attachments.ts";
@@ -225,6 +233,40 @@ export function createChatViewFrame(
     [...inputDisplay.pendingInputs, ...inputDisplay.queuedInputs],
     props.runId,
   );
+  const activeSteers = steers.filter((steer) => steer.steering === true);
+  const queuedSteers = steers.filter((steer) => !steer.steering);
+  const localRows = localQueueRows(inputDisplay.queue, unread);
+  const activeLocalSteers = localRows.filter(isActiveLocalSteeringItem);
+  const remainingLocalRows = localRows.filter((item) => !isActiveLocalSteeringItem(item));
+  const activeSteerTargetRunId = props.runId ?? undefined;
+  const steeringInputs: PendingSteeringInput[] = [];
+  const steeringRunIds = new Set<string>();
+  for (const steer of activeSteers) {
+    const built = buildPendingSteeringInput(
+      steer,
+      steer.runId ? unread.get(steer.runId) : undefined,
+      activeSteerTargetRunId,
+    );
+    if (built) {
+      steeringInputs.push(built);
+      if (built.runId) {
+        steeringRunIds.add(built.runId);
+      }
+    }
+  }
+  for (const item of activeLocalSteers) {
+    const runId = item.sendRunId ?? item.pendingRunId;
+    if (runId && steeringRunIds.has(runId)) {
+      continue;
+    }
+    const built = buildLocalSteeringInput(item, activeSteerTargetRunId);
+    if (built) {
+      steeringInputs.push(built);
+      if (built.runId) {
+        steeringRunIds.add(built.runId);
+      }
+    }
+  }
   const commentSourceBubbles = () => props.transcript.messageElements?.elements.values();
   const openSelectionComment = async (
     selection: ChatSelectionSource,
@@ -348,6 +390,10 @@ export function createChatViewFrame(
     }
     return undefined;
   });
+  const onSteerNow =
+    props.connected && props.canSteerNow && historyState
+      ? (runId: string) => void mutateChatPendingInput(historyState, { kind: "steer", runId })
+      : undefined;
   const threadProps: ChatThreadProps = merge(presentation ?? props, {
     get messages() {
       return threadMessages();
@@ -362,6 +408,8 @@ export function createChatViewFrame(
           (input) => !steers.some((steer) => steer.runId === input.runId),
         )
       : displayedPendingInputs,
+    steeringInputs: steeringInputs.length ? steeringInputs : undefined,
+    onSteerNow,
     canResend: props.canSend && !props.suggestionComposer,
     runActive: props.runActive === true,
     runWorking,
@@ -454,7 +502,7 @@ export function createChatViewFrame(
   const displayQueue = [
     ...buildPendingInputQueueItems(
       [
-        ...steers,
+        ...queuedSteers,
         ...inputDisplay.queuedInputs,
         ...(displayedPendingInputs?.filter(
           (input) => input.state === "cancelled" && input.endCause === "revoked",
@@ -465,8 +513,9 @@ export function createChatViewFrame(
         props.historyState &&
         isGatewayCapabilityAdvertised(props.historyState, CHAT_SEND_REPLACES_QUEUED),
       ),
+      pendingInputs?.steerErrors,
     ),
-    ...localQueueRows(inputDisplay.queue, unread),
+    ...remainingLocalRows,
   ];
   const hiddenPausedCount = queuedInputs.filter(
     (input) => input.paused && !isRealUserInput(input.message),
@@ -489,10 +538,7 @@ export function createChatViewFrame(
   return {
     approvalSourceSession,
     pendingInputs,
-    onSteerNow:
-      props.connected && props.canSteerNow && historyState
-        ? (runId: string) => void mutateChatPendingInput(historyState, { kind: "steer", runId })
-        : undefined,
+    onSteerNow,
     asyncQuestions,
     openImmediateImage,
     attachmentDropHandlers,

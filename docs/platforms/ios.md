@@ -132,7 +132,7 @@ When a Gateway URL or setup code reaches a Cloudflare Access challenge, tap **Co
 Select a session to chat by text or voice. Tap its title for **Dashboard**.
 
 - **Side Chat**: in a saved conversation on a supported Gateway, tap **… → Side Chat** to ask a separate question with current context. A folded iPhone Duo shows its own button when it fits. **Show context** displays it: after compaction or reset, usually kept and later messages. Your first send copies context through the last completed reply; closing unsent creates nothing. Reopening returns to the latest; tap its title to switch, archive, or **Move to top level**. Side chats use normal permissions and are archived or deleted with their main chat. Incognito starts on open, in memory.
-- **Offline outbox**: up to 50 messages per Gateway, including new chats, wait above the composer. Hold to **Delete**. They send in order on reconnect, expire after 48 hours, and clear on **Forget** or **Reset Onboarding**.
+- **Offline outbox**: up to 50 messages per Gateway, including new chats, wait above the composer. Hold to **Delete**. They send in order on reconnect, or stay **Not sent** if the chat was reset from another device. They expire after 48 hours and clear on **Forget** or **Reset Onboarding**.
 - **Not sent**: tap or hold for **Try Again**, **Edit**, or **Discard**. Expired or failed messages can return to an empty composer. Tap **Not sent** to resume at the end. Editing or sending clears the notice. Retrying **May not have sent** risks duplicates.
 - **During replies**: Send follows the Gateway's [queue mode](/concepts/queue). Hold Send for **Steer Now** or **Queue Next**, or type `/steer`.
 - **Message actions**: hold for **Copy Message**, **Select Text**, **Reply**, **Listen**, or **Rewind to Here**. **Listen** uses Gateway `tts.speak` with on-device fallback. Talk, push-to-talk, dictation and voice recording stop and disable playback.
@@ -283,7 +283,7 @@ Chat shows pending Gateway questions as native cards for connections with `opera
 
 ## Agent finished alerts
 
-In **Settings → Notifications**, turn on **Allow Notifications**, then **Agent finished** (off by default). Replies to chats you started on that iPhone then alert you while you are away, with generic text only. If the Gateway has not confirmed the change, tap **Retry**. After a Gateway restart, reconnect the app to register again.
+In **Settings → Notifications**, enable **Allow Notifications**, then **Agent finished** (off by default). Get generic alerts for replies to chats started here while you’re away. For temporary failures, tap **Try Again**. Unsupported builds retain your choice unless you select **Turn Off for Future Versions**. Offline opt-outs sync on reconnect. Reconnect after Gateway restarts.
 
 ## Relay-backed push for official builds
 

@@ -171,7 +171,15 @@ describe("prepared reply routing", () => {
     }
   });
 
-  it.for(["stored", "rejected", "declined", "successive", "shared", "stale"] as const)(
+  it.for([
+    "stored",
+    "rejected",
+    "declined",
+    "successive",
+    "shared",
+    "stale",
+    "report-rejected",
+  ] as const)(
     "preserves source replies and confirms only stored task answers: %s",
     async (writeOutcome, { signal }) => {
       const scope = { agentId: "main", sessionKey: "agent:main:joined-event" };
@@ -181,12 +189,17 @@ describe("prepared reply routing", () => {
       const buffered = createDeferred();
       const taskWrites: Array<{ id: string; texts: string[] }> = [];
       const stale = writeOutcome === "stale";
+      const reportRejected = writeOutcome === "report-rejected";
+      const scheduled = stale || reportRejected;
       const successive = writeOutcome === "successive";
       const shared = writeOutcome === "shared";
       const stored = writeOutcome !== "rejected" && writeOutcome !== "declined";
       fixtures.register({
         deliveryMode: "direct",
         sendText: async ({ text }) => {
+          if (reportRejected) {
+            throw new Error("report rejected");
+          }
           visible.push({ text });
           return { channel: "matrix", messageId: "earlier-answer" };
         },
@@ -266,13 +279,15 @@ describe("prepared reply routing", () => {
         ...scope,
         options: {
           ...scope,
-          source: stale ? "session" : "exec",
+          source: scheduled ? "session" : "exec",
           deliveryContext: route,
-          ...(stale
+          ...(scheduled
             ? {
                 scheduledAutomation: {
                   ...TEST_SCHEDULED_TURN,
-                  job: makeCronJob({ state: { nextRunAtMs: 1, runningAtMs: 14_400_001 } }),
+                  job: makeCronJob({
+                    state: { nextRunAtMs: 1, runningAtMs: stale ? 14_400_001 : 1 },
+                  }),
                 },
               }
             : {}),
@@ -301,7 +316,7 @@ describe("prepared reply routing", () => {
       dispatcher.sendBlockReply(
         setReplyPayloadMetadata(
           { text: "earlier block" },
-          { precedingInputAnswer: true, ...(stale ? { beforeFirstInput: true as const } : {}) },
+          { precedingInputAnswer: true, ...(scheduled ? { beforeFirstInput: true as const } : {}) },
         ),
       );
       dispatcher.sendBlockReply(block);
@@ -310,7 +325,7 @@ describe("prepared reply routing", () => {
       dispatcher.sendFinalReply(
         setReplyPayloadMetadata(
           { text: "earlier answer" },
-          { precedingInputAnswer: true, ...(stale ? { beforeFirstInput: true as const } : {}) },
+          { precedingInputAnswer: true, ...(scheduled ? { beforeFirstInput: true as const } : {}) },
         ),
       );
       if (successive) {
@@ -345,7 +360,7 @@ describe("prepared reply routing", () => {
         operation.complete();
         await withinTest(writeStarted.promise, signal);
         expect(visible).toEqual(
-          stale ? [] : [{ text: "earlier block" }, { text: "earlier answer" }],
+          scheduled ? [] : [{ text: "earlier block" }, { text: "earlier answer" }],
         );
         expect(taskWrites).toEqual([]);
         expect(outcome.getDeliveredPayload()).toBeUndefined();
@@ -369,9 +384,9 @@ describe("prepared reply routing", () => {
             : [],
         );
         expect(outcome.getDeliveredPayload()?.text).toBe(stored ? "joined answer" : undefined);
-        if (stale) {
+        if (scheduled) {
           expect(delivery.delivered).toBe(false);
-          expect(delivery.deliveryError).toContain("started 240m late");
+          expect(delivery.deliveryError).toContain(stale ? "started 240m late" : "report rejected");
         }
       } finally {
         operation.complete();

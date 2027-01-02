@@ -232,6 +232,7 @@ function staysRecent(
     ...(input.guardianNotices ?? []),
     ...(input.questionPrompts ?? []),
     ...(input.pendingInputs ?? []),
+    ...(input.steeringInputs ?? []),
     ...(input.queue ?? []).map(({ sendRunId }) => ({ runId: sendRunId })),
     { runId: input.soleActiveRunId },
   ].flatMap((owner) => (owner?.runId ? [`run:${owner.runId}`] : []));

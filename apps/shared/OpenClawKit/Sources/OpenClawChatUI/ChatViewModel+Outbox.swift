@@ -858,6 +858,8 @@ extension OpenClawChatViewModel {
         draftAttachments: [OpenClawPendingAttachment] = [],
         queueMode: OpenClawChatQueueMode? = nil,
         replyToId: String? = nil,
+        expectedSessionID: String? = nil,
+        mentions: [OpenClawChatHumanMention] = [],
         session: SessionSnapshot) async -> Bool
     {
         guard let outbox else { return false }
@@ -893,7 +895,7 @@ extension OpenClawChatViewModel {
             canonicalSessionKey: deliverySessionKey,
             agentID: agentID,
             sessionRoutingContract: routingContract)
-        let command = OpenClawChatOutboxCommand(
+        var command = OpenClawChatOutboxCommand(
             id: id,
             sessionKey: session.key,
             deliverySessionKey: deliverySessionKey,
@@ -917,6 +919,9 @@ extension OpenClawChatViewModel {
             status: .queued,
             retryCount: 0,
             lastError: nil)
+        command.expectedSessionID = ChatPayloadDecoding
+            .trimmedNonEmptyString(expectedSessionID ?? self.composedSessionID)
+        command.mentions = mentions
         await self.waitForBootstrapOutboxBranchCapture(for: session)
         // Recheck restored or stale drafts before durable admission; an oversized
         // row would otherwise retry the same connection-closing frame after reconnect.
@@ -928,6 +933,9 @@ extension OpenClawChatViewModel {
                 attachments: draftAttachments)
         } else {
             nil
+        }
+        if expectedSessionID == nil, await self.transport.hasLiveConnection() != false {
+            command.expectedSessionID = nil
         }
         let accepted = if let composerDraftStore {
             await composerDraftStore.enqueueCommand(command, consumingComposerDraft: draftConsumption)
@@ -985,6 +993,7 @@ extension OpenClawChatViewModel {
         runId: String,
         text: String,
         replyToId: String?,
+        mentions: [OpenClawChatHumanMention],
         thinking: String,
         messageID: UUID,
         session: SessionSnapshot,
@@ -998,7 +1007,7 @@ extension OpenClawChatViewModel {
               let deliverySessionKey = self.outboxDeliverySessionKey(for: session, agentID: agentID),
               let routingContract = self.outboxRoutingContract(for: session)
         else { return false }
-        let command = OpenClawChatOutboxCommand(
+        var command = OpenClawChatOutboxCommand(
             id: runId,
             sessionKey: session.key,
             deliverySessionKey: deliverySessionKey,
@@ -1014,6 +1023,7 @@ extension OpenClawChatViewModel {
             lastError: deliveryIsAmbiguous
                 ? OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError
                 : nil)
+        command.mentions = mentions
         await self.waitForBootstrapOutboxBranchCapture(for: session)
         guard await outbox.enqueueCommand(command) else { return false }
         guard self.isCurrentSession(session) else { return true }
@@ -1143,6 +1153,11 @@ extension OpenClawChatViewModel {
             let result = await outbox.confirmCommand(id: command.id, attemptVersion: command.attemptVersion)
             if result == .updated || result == .confirmed {
                 self.clearOutboxState(forCommandID: command.id)
+                let scope = Self.outboxBranchScope(for: command)
+                if command.startsConversation, self.startingChatChecks.removeValue(forKey: scope) != nil {
+                    self.heldOutboxScopes[scope] = nil
+                    self.flushOutboxIfNeeded()
+                }
             }
         }
     }
@@ -1863,7 +1878,11 @@ extension OpenClawChatViewModel {
                 expectedSessionSettings: command.expectedSessionSettings,
                 queueMode: command.queueMode)
             target.replyToId = command.replyToId
-            if routeLease.supportsInputCustody { target.expectedLeafEntryID = command.expectedLeafEntryID }
+            target.mentions = command.mentions
+            if routeLease.supportsInputCustody {
+                target.expectedLeafEntryID = command.expectedLeafEntryID
+                target.expectedSessionID = command.expectedSessionID
+            }
             self.outboxDispatchedCommandIDs.insert(command.id)
             let response = try await routeLease.sendMessage(
                 sessionKey: command.deliverySessionKey,
@@ -1933,7 +1952,9 @@ extension OpenClawChatViewModel {
                     command, outbox: outbox, reason: OpenClawChatSQLiteTranscriptCache.outboxChangedTargetError)
                 return parked ? .continueFlush : .stop
             }
-            if error.detailsReason == Self.activeLeafChangedReason {
+            if error.detailsReason == Self.activeLeafChangedReason ||
+                error.detailsReason == "session-incarnation-changed"
+            {
                 let parked = await self.parkOutboxCommand(
                     command, outbox: outbox, reason: Self.branchChangedError)
                 guard parked else { return .stop }
