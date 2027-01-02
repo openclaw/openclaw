@@ -1,7 +1,7 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { scheduledKnowledgeScribeBindings } from "../knowledge-scribe-scope.js";
 import {
@@ -785,6 +785,132 @@ it("restarts an unfinished message at its nonzero offset without losing prior pa
     );
   }
   expect(work.publicationWindow(key, 2)).toBe(2);
+});
+
+it("continues a first piece restarted at zero after an ordinary history page", async () => {
+  const key = "agent:main:restart-first-piece";
+  const message = {
+    role: "user",
+    timestamp: 3,
+    content: "x".repeat(100_000),
+    __openclaw: { id: "large" },
+  };
+  const readWindow = { source: "retained", latestResetRawSeq: null };
+  let appended = false;
+  const { tool, work, read, observe } = scribeHistory(key, 3, ({ method }) =>
+    method === "chat.message.get"
+      ? { ok: true, message, readWindow }
+      : {
+          messages: appended ? [message] : [{ role: "user", timestamp: 2, content: "short" }],
+          offset: 0,
+          totalMessages: appended ? 3 : 2,
+          hasMore: true,
+          nextOffset: 1,
+          readWindow,
+        },
+  );
+  await read(0);
+  appended = true;
+  let page = await read(0);
+  let text = "";
+  for (let count = 0; count < 10; count++) {
+    expect(page.messagePiece).toBeDefined();
+    assert(Array.isArray(page.messages));
+    const content = asOptionalRecord(page.messages[0])?.content;
+    assert(typeof content === "string");
+    text += content;
+    if (typeof page.messageCursor !== "string") {
+      break;
+    }
+    page = observe(
+      await tool.execute("continue", {
+        sessionKey: key,
+        conversationOnly: true,
+        messageCursor: page.messageCursor,
+      }),
+    );
+  }
+  expect(text).toBe(message.content);
+  expect(page).toMatchObject({ hasMore: true, nextOffset: 1 });
+  expect(() => work.publicationWindow(key, 3)).toThrow("No complete read");
+});
+
+it("omits unusable piece timestamps and leaves checkpoint evidence incomplete", async () => {
+  const key = "agent:main:undated-pieces";
+  const message = { role: "user", content: "x".repeat(100_000), __openclaw: { id: "undated" } };
+  const readWindow = { source: "undated", latestResetRawSeq: null };
+  const { tool, work, read, observe } = scribeHistory(key, 3, ({ method }) =>
+    method === "chat.message.get"
+      ? { ok: true, message, readWindow }
+      : { messages: [message], offset: 0, totalMessages: 1, hasMore: false, readWindow },
+  );
+  let page = await read(0);
+  let text = "";
+  for (let count = 0; count < 10; count++) {
+    expect(Value.Check(tool.outputSchema!, page)).toBe(true);
+    const serializedPage = JSON.stringify(page);
+    expect(JSON.parse(serializedPage)).not.toHaveProperty("through");
+    assert(Array.isArray(page.messages));
+    const content = asOptionalRecord(page.messages[0])?.content;
+    assert(typeof content === "string");
+    text += content;
+    if (typeof page.messageCursor !== "string") {
+      break;
+    }
+    page = observe(
+      await tool.execute("continue", {
+        sessionKey: key,
+        conversationOnly: true,
+        messageCursor: page.messageCursor,
+      }),
+    );
+  }
+  expect(text).toBe(message.content);
+  expect(() => work.publicationWindow(key, 3)).toThrow("No complete read");
+});
+
+it("probes a nonempty long source without hydrating it or crediting a read", async () => {
+  const key = "agent:main:probe-pieces";
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active only, from any time.\n- Each run: learn up to 2 pending conversations.\nUse knowledge_plan_conversations.",
+  )!;
+  work.observe(
+    "sessions_list",
+    { details: { sessions: [{ key, updatedAt: 3 }], hasMore: false } },
+    false,
+  );
+  work.inventory();
+  const message = {
+    role: "user",
+    timestamp: 3,
+    content: "x".repeat(100_000),
+    __openclaw: { id: "large" },
+  };
+  const readWindow = { source: "probe", latestResetRawSeq: null };
+  let exactReads = 0;
+  const { tool } = historyFixture(
+    ({ method }) => {
+      if (method === "chat.message.get") {
+        exactReads++;
+        return { ok: true, message, readWindow };
+      }
+      return { messages: [message], offset: 0, totalMessages: 1, hasMore: false, readWindow };
+    },
+    { agentSessionKey: key, historyAfter: work.historyAfter.bind(work) },
+  );
+  const plan = { pending: [key], covered: [], coveredCount: 0, remaining: 0 };
+  expect(await work.confirmedEmpty(plan, tool)).toEqual([]);
+  expect(exactReads).toBe(0);
+  expect(() => work.publicationWindow(key, 3)).toThrow("No complete read");
+  const first = await tool.execute("actual-read", {
+    sessionKey: key,
+    offset: 0,
+    limit: 1,
+    conversationOnly: true,
+  });
+  expect(readHistoryDetails(first).messagePiece).toBeDefined();
+  expect(exactReads).toBe(1);
 });
 
 it.each(["not_visible", "oversized", "window_reset"])(

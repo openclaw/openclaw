@@ -596,6 +596,7 @@ export class ConversationScribeWork {
         scan: this.inventoryScan,
         history: window.history,
         restarted: window.restarted,
+        probing: window.probing,
         activity: validActivity(activity) ? activity : null,
       });
     }

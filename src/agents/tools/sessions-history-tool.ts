@@ -1300,6 +1300,7 @@ export function createSessionsHistoryTool(opts?: {
             const pendingBytes = pending ? jsonUtf8Bytes(pending.pendingInputs) : 0;
             if (
               tracking &&
+              !tracking.probing &&
               tracked &&
               read &&
               !windowReset &&
@@ -1347,13 +1348,23 @@ export function createSessionsHistoryTool(opts?: {
                   const whole = compactLearningPage([hydrated]);
                   const message = asOptionalRecord(whole.messages[0]);
                   if (!hydrated.truncated && message) {
+                    const piecePayload = { ...payload };
+                    if (whole.timestamps.length) {
+                      piecePayload.through = Math.max(...whole.timestamps);
+                    } else {
+                      delete piecePayload.through;
+                    }
                     const state: PendingMessageRead = {
                       pieces: new HistoryMessagePieces(message),
                       snapshot: {},
                       positions: new Set(),
                       messageId: id,
-                      payload: { ...payload, through: Math.max(...whole.timestamps) },
-                      tracking: { ...tracking, timestamps: whole.timestamps },
+                      payload: piecePayload,
+                      tracking: {
+                        ...tracking,
+                        history: reportedOffset === 0 ? undefined : tracking.history,
+                        timestamps: whole.timestamps,
+                      },
                       readWindow: expectedReadWindow,
                     };
                     const result = messagePieceResult(state, 0, pageBudget);
