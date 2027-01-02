@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeChatType } from "../channels/chat-type.js";
 import { resolveLegacyConversationToolPolicy } from "../channels/inbound-event/legacy-tool-policy.js";
 import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
@@ -6,10 +7,7 @@ import type { SessionConversationScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { normalizeInputProvenance } from "../sessions/input-provenance.js";
-import {
-  readSessionConversationScope,
-  resolveSessionKeyConversationScope,
-} from "../sessions/session-conversation-scope.js";
+import { readSessionConversationScope } from "../sessions/session-conversation-scope.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import {
@@ -362,16 +360,12 @@ export function resolveRequesterConversationToolPolicy(
   );
 }
 
-/**
- * The room a scheduled run's owner session recorded when it was forked from a group, for an owner
- * key that names no group itself. The run then gets the same room policy as the room's own session.
- */
-function readScheduledOwnerConversationScope(
+function readScheduledOwnerContext(
   params: RequesterToolPolicyParams,
-): SessionConversationScope | undefined {
+): Pick<RequesterToolPolicyParams, "conversationScope" | "groupSpace"> {
   const sessionKey = params.groupPolicySessionKey;
-  if (!sessionKey || params.requesterOrigin || resolveSessionKeyConversationScope(sessionKey)) {
-    return undefined;
+  if (!sessionKey || params.requesterOrigin) {
+    return {};
   }
   let entry: SessionCapabilityEntry | undefined;
   try {
@@ -384,16 +378,19 @@ function readScheduledOwnerConversationScope(
             store: params.preparedSessionCapabilityStore,
           });
   } catch (error) {
-    // Outside a prepared read the owner row is unavailable: no room layer, as before.
-    if (isUnpreparedSessionCapabilityRead(error)) {
-      return undefined;
+    if (!isUnpreparedSessionCapabilityRead(error)) {
+      throw error;
     }
-    throw error;
   }
   const forkSource = entry?.forkSource;
-  return isRecord(forkSource)
-    ? readSessionConversationScope(forkSource.conversationScope)
-    : undefined;
+  return {
+    groupSpace: entry && "space" in entry ? normalizeOptionalString(entry.space) : undefined,
+    conversationScope:
+      params.conversationScope ??
+      (isRecord(forkSource)
+        ? readSessionConversationScope(forkSource.conversationScope)
+        : undefined),
+  };
 }
 
 export function hasVerifiedRequesterCompletionHandoff(
@@ -445,7 +442,7 @@ export function resolveRequesterToolPolicies(
   const groupPolicy = resolveCurrentRequesterPolicy
     ? resolveRequesterConversationToolPolicy({
         ...params,
-        conversationScope: params.conversationScope ?? readScheduledOwnerConversationScope(params),
+        ...readScheduledOwnerContext(params),
       })
     : undefined;
   const senderPolicy =

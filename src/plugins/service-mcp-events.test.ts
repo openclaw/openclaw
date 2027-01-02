@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { McpConnectionAuthorityError } from "../agents/mcp-connection-authority-error.js";
+import { withTestChannelRegistry } from "../channels/message-access/host-ingress.test-support.js";
+import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronStoredJob } from "../cron/types.js";
@@ -8,6 +10,7 @@ import { makeContextParams } from "../gateway/server-request-context.test-suppor
 import { isSecretValueRegisteredForRedaction } from "../logging/secret-redaction-registry.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createPluginRuntimeCapabilityLease } from "./capability-lease.js";
 import { createPluginServiceMcpEvents } from "./service-mcp-events.js";
 import { createServiceCronHost } from "./services.test-support.js";
@@ -227,6 +230,29 @@ it("serves external event plugins only for their own authored source namespace",
   }
   f.job.schedule.source = "other-plugin";
   await expect(f.capability.prepareSource(source)).rejects.toThrow("source is no longer current");
+});
+it("rejects a Teams creator's denied server before resolving credentials", async () => {
+  const { msteamsPlugin } = await loadBundledPluginFacade<{ msteamsPlugin: ChannelPlugin }>({
+    pluginId: "msteams",
+    artifactBasename: "api.ts",
+  });
+  const policy = await vi.importActual<typeof import("../agents/agent-tools.policy.js")>(
+    "../agents/agent-tools.policy.js",
+  );
+  mocks.group.mockImplementationOnce(policy.resolveGroupToolPolicy);
+  mocks.entry!.space = "staff";
+  const teams = { staff: { channels: { "*": { tools: { deny: ["calendar__*"] } } } } };
+  f.cfg.channels = { msteams: { teams } };
+  const sessionKey = "agent:main:msteams:channel:room";
+  f.job.owner!.sessionKey = sessionKey;
+  f.job.scheduledToolPolicy!.ownerSessionKey = sessionKey;
+  f.job.toolsAllowProvenance!.callerOrigin = { kind: "external", channel: "msteams" };
+  f.job.toolsAllowProvenance!.channelRequester!.channel = "msteams";
+  useResolver();
+  await withTestChannelRegistry(msteamsPlugin, async () => {
+    await expect(prepare()).rejects.toThrow("unavailable under the creator's policy");
+  });
+  expect(mocks.resolver).not.toHaveBeenCalled();
 });
 it("resolves the saved requester without accepting caller-supplied principal fields", async () => {
   useResolver().credential = "private-fixture";

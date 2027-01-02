@@ -1,6 +1,8 @@
 import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { prepareReplyToolAuthority } from "../auto-reply/reply/reply-tool-authority.js";
+import { withTestChannelRegistry } from "../channels/message-access/host-ingress.test-support.js";
+import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -8,6 +10,7 @@ import {
   consumeSubagentCompletionToolHandoff,
   registerSubagentCompletionToolHandoff,
 } from "../gateway/subagent-completion-tool-handoff.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { resolvePluginHarnessToolPolicies } from "./harness/execution-environment.js";
 import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
@@ -403,6 +406,31 @@ describe("resolveRequesterToolPolicies", () => {
         config: { tools: { deny: ["web_search"] } },
       }).allowed,
     ).toBe(false);
+  });
+
+  it("uses the scheduled owner's Teams wildcard, not the delivery team's", async () => {
+    const { msteamsPlugin } = await loadBundledPluginFacade<{ msteamsPlugin: ChannelPlugin }>({
+      pluginId: "msteams",
+      artifactBasename: "api.ts",
+    });
+    const owner = "agent:main:msteams:channel:owner-room";
+    const guest = "agent:main:msteams:channel:guest-room";
+    await writeSession(owner, { space: "staff" });
+    await writeSession(guest, { space: "guest" });
+    const teams = { staff: { channels: { "*": { tools: { deny: ["exec"] } } } }, guest: {} };
+    const scheduled = (groupPolicySessionKey: string, groupSpace: string) =>
+      resolvePolicy({
+        config: config({ channels: { msteams: { teams } } }),
+        sessionKey: "agent:main:cron:job",
+        groupPolicySessionKey,
+        groupSpace,
+        senderPolicyMode: "never",
+        requireConfiguredGroupAccount: true,
+      });
+    await withTestChannelRegistry(msteamsPlugin, async () => {
+      expect((await scheduled(owner, "guest")).groupPolicy).toEqual({ deny: ["exec"] });
+      expect((await scheduled(guest, "staff")).groupPolicy).toBeUndefined();
+    });
   });
 
   it("runs a scheduled turn owned by a forked room session under that room's policy", async () => {

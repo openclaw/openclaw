@@ -127,6 +127,7 @@ export async function prepareMcpEventConnection(params: {
           config: cfg,
           sessionKey: principal.sessionKey,
           accountId: principal.account.id,
+          groupSpace: entry?.space,
           messageProvider: principal.account.channel,
           requireConfiguredAccount: true,
           senderPolicyMode: principal.requester ? "always" : "never",

@@ -98,7 +98,8 @@ export function resolveStableMessageToolAvailability(params: {
       normalizeOptionalString(ctx.GroupSubject) ??
       normalizeOptionalString(sessionEntry?.groupChannel) ??
       normalizeOptionalString(sessionEntry?.subject),
-    groupSpace: normalizeOptionalString(ctx.GroupSpace),
+    groupSpace:
+      normalizeOptionalString(ctx.GroupSpace) ?? normalizeOptionalString(sessionEntry?.space),
     accountId: ctx.AccountId ?? deliveryContextFromSession(sessionEntry)?.accountId,
   });
   return resolveReplyMessageToolAvailability({

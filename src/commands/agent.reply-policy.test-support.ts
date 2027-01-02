@@ -2,8 +2,11 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { prepareAgentCommandExecution } from "../agents/command/prepare.js";
 import { resolveSessionStableReplyMode } from "../auto-reply/reply/session-stable-reply-mode.js";
+import { withTestChannelRegistry } from "../channels/message-access/host-ingress.test-support.js";
+import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { writeSessionStoreSeed } from "./agent-session.test-support.js";
 
@@ -20,6 +23,32 @@ export function registerAgentReplyPolicyTests({
   ) => OpenClawConfig;
   runtime: RuntimeEnv;
 }) {
+  it("keeps automatic CLI reply binding when the saved Teams channel denies message", async () => {
+    const { msteamsPlugin } = await loadBundledPluginFacade<{ msteamsPlugin: ChannelPlugin }>({
+      pluginId: "msteams",
+      artifactBasename: "api.ts",
+    });
+    const replyPolicy = await vi.importActual<
+      typeof import("../auto-reply/reply/session-stable-reply-mode.js")
+    >("../auto-reply/reply/session-stable-reply-mode.js");
+    await withTempHome(async (home) => {
+      const store = path.join(home, "sessions.json");
+      const sessionKey = "agent:main:msteams:channel:room";
+      await writeSessionStoreSeed(store, { [sessionKey]: { chatType: "channel", space: "staff" } });
+      const cfg = mockConfig(home, store, { models: {} });
+      const teams = { staff: { channels: { "*": { tools: { deny: ["message"] } } } } };
+      cfg.channels = { msteams: { teams } };
+      cfg.messages = { visibleReplies: "message_tool" };
+      vi.mocked(resolveSessionStableReplyMode).mockImplementationOnce(
+        replyPolicy.resolveSessionStableReplyMode,
+      );
+      const prepared = await withTestChannelRegistry(msteamsPlugin, () =>
+        prepareAgentCommandExecution({ message: "resume", sessionKey }, runtime),
+      );
+      expect(prepared.opts.cliSessionBindingFacts?.sourceReplyDeliveryMode).toBe("automatic");
+    });
+  });
+
   it.each([
     {
       name: "global tool-only",
