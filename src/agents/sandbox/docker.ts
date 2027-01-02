@@ -310,20 +310,18 @@ async function ensureSandboxContainerLifecycle<T>(
         plan: mountPlan,
         mounts: state.mounts,
       });
-      if (mounts !== "match" && params.temporarySkills?.sourceInaccessible) {
+      if (mounts !== "match" && params.temporarySkills) {
+        const recovery = params.temporarySkills.sourceInaccessible
+          ? "The reusable skills directory is inaccessible. Check its ownership and restore write access to the original source before retrying."
+          : "Verify the container and its mounts, then back up any files you need before replacing it.";
         throw new Error(
-          `Sandbox mounts changed for ${containerName}. The reusable skills directory is inaccessible and a private copy cannot replace its bind. Inspect the retained container and restore write access to the original source before retrying.`,
+          `Sandbox mounts changed for ${containerName}. The ${running ? "running" : "stopped"} container was preserved. ${recovery} See https://docs.openclaw.ai/cli/agent#recover-a-retained-container`,
         );
       }
       return mounts;
     };
-    if (!hashMismatch && params.temporarySkills && (await compareMounts()) !== "match") {
-      handleHotSandboxConfigMismatch({
-        containerName,
-        scope: params.cfg.scope,
-        sessionKey: params.scopeKey,
-        mountsChanged: true,
-      });
+    if (!hashMismatch && params.temporarySkills) {
+      await compareMounts();
     }
     if (hashMismatch) {
       const lastUsedAtMs = registryEntry?.lastUsedAtMs;

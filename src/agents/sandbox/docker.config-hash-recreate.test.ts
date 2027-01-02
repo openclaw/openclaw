@@ -821,7 +821,11 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       );
       custody.mockResolvedValue(kind === "persistent");
       if (kind !== "disposable") {
-        await expect(ensure({ temporarySkills })).rejects.toThrow("Sandbox mounts changed");
+        const rejected = ensure({ temporarySkills });
+        await expect(rejected).rejects.toThrow(
+          /Sandbox mounts changed.*stopped.*agent#recover-a-retained-container/,
+        );
+        await expect(rejected).rejects.not.toThrow("sandbox recreate");
         expectNoMutation();
         expect(sync).not.toHaveBeenCalled();
         return;
@@ -866,7 +870,11 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       mount(workspaceDir, "/workspace"),
       mount("/data", "/alias"),
     ]);
-    await expect(ensure({ temporarySkills })).rejects.toThrow("Sandbox mounts changed");
+    const rejected = ensure({ temporarySkills });
+    await expect(rejected).rejects.toThrow(
+      /Sandbox mounts changed.*running.*agent#recover-a-retained-container/,
+    );
+    await expect(rejected).rejects.not.toThrow("sandbox recreate");
     expect(syncSkills).toHaveBeenCalledTimes(2);
     expect(calls("create")).toHaveLength(1);
   });
