@@ -289,6 +289,7 @@ describe("TTS runtime native voice-note routing", () => {
         await import("openclaw/plugin-sdk/provider-auth");
       expect(
         await resolveProviderAuthProfileApiKey({
+          cfg: {},
           provider: "mock",
           agentDir: state.agentDir("main"),
           profileTypes: ["api_key"],
