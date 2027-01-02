@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { zstdDecompressSync } from "node:zlib";
-import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it } from "vitest";
 import { getAiTransportHost, runWithAiTransportHost } from "../../packages/ai/src/host.js";
 import { streamOpenAICodexResponses } from "../../packages/ai/src/providers/openai-chatgpt-responses.js";
 import { createJwt } from "../../packages/ai/src/providers/openai-chatgpt-responses.test-helpers.js";
@@ -43,15 +43,11 @@ beforeAll(async () => {
   origin = await listen();
   otherOrigin = await listen();
 });
-afterEach(() => {
-  for (const server of servers) {
-    server.closeAllConnections();
-  }
-});
 afterAll(async () => {
   for (const server of servers.splice(0)) {
     await new Promise((resolve) => {
       server.close(resolve);
+      server.closeAllConnections();
     });
   }
 });
