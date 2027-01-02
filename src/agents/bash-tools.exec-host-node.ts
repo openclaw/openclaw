@@ -180,7 +180,11 @@ async function reviewNodeHostCommand(
       allowlistSatisfied: nodeAllowlistSatisfied,
       durableApprovalSatisfied,
     }) || inlineEvalHit !== null;
-  if (prepared.requiresCwdReview && !requiresAsk) {
+  if (
+    prepared.legacyRelativeCwd &&
+    !requiresAsk &&
+    (effectiveSecurity !== "full" || nodeSecurity === undefined || prepared.plan.mutableFileOperand)
+  ) {
     throw new Error(INVALID_NODE_PREPARE_RESPONSE);
   }
   if (
@@ -319,7 +323,7 @@ async function reviewNodeHostCommand(
     const autoReviewBlockedByNodePolicy =
       params.autoReview === true &&
       hostAsk !== "always" &&
-      (prepared.requiresCwdReview ||
+      (prepared.legacyRelativeCwd ||
         !nodeApprovalPolicyKnown ||
         nodeAsk === "always" ||
         (nodeSecurity !== undefined && minSecurity(hostSecurity, nodeSecurity) !== hostSecurity));
@@ -431,7 +435,7 @@ async function reviewNodeHostCommand(
           fallback: Awaited<ReturnType<typeof resolveCurrentTimeoutFallback>> | undefined,
         ) =>
           Boolean(target.machine) ||
-          prepared.requiresCwdReview === true ||
+          prepared.legacyRelativeCwd === true ||
           (fallback?.requiresExplicitApproval ?? inlineEvalHit !== null),
         requiresAutoReviewHumanApproval: autoReviewRequiresHumanApproval,
       };

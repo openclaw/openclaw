@@ -378,6 +378,8 @@ describe("direct node run", () => {
     ["linux", "reports", "reports", false],
     ["linux", "reports", "/srv/../reports", false],
     ["linux", "reports", "C:\\reports", false],
+    ["darwin", "q:reports", "/srv/q:reports", true],
+    ["darwin", "q:reports", "/srv/reports", false],
     ["win32", "reports/daily", "C:\\work\\reports\\daily", true],
     ["win32", "reports\\old/../daily", "C:\\work\\reports\\daily", true],
     ["win32", "..\\reports", "C:\\work\\reports", false],

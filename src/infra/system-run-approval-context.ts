@@ -72,7 +72,7 @@ export type NodeAllowAlwaysCoverage = {
 
 type PreparedRunPayload = {
   plan: SystemRunApprovalPlan;
-  requiresCwdReview?: boolean;
+  legacyRelativeCwd?: boolean;
   execHost?: "app";
   appSupportsCwdArgvV2?: boolean;
   appSupportsCallerAllowlist?: boolean;
@@ -232,7 +232,7 @@ export function parsePreparedSystemRunPayload(
   if (!plan || allowAlwaysCoverage === null) {
     return null;
   }
-  let requiresCwdReview = false;
+  let legacyRelativeCwd = false;
   if (request?.workdir) {
     const { workdir, windows } = request;
     const skill = workdir.startsWith("node://");
@@ -249,16 +249,16 @@ export function parsePreparedSystemRunPayload(
     if (
       resolution === undefined &&
       !skill &&
-      !path.win32.parse(workdir).root &&
+      !(windows ? path.win32 : path.posix).parse(workdir).root &&
       (request.ask !== "off" || (execPolicy && execPolicy.ask !== "off"))
     ) {
       if (!plan.cwd || !matchesRelativeWorkdir(workdir, plan.cwd, windows)) {
         return null;
       }
-      requiresCwdReview = true;
+      legacyRelativeCwd = true;
     }
     const canonical =
-      requiresCwdReview ||
+      legacyRelativeCwd ||
       (resolution === undefined && workdir === plan.cwd) ||
       (plan.cwd &&
         (resolution === undefined
@@ -288,7 +288,7 @@ export function parsePreparedSystemRunPayload(
   }
   return {
     plan,
-    ...(requiresCwdReview ? { requiresCwdReview } : {}),
+    ...(legacyRelativeCwd ? { legacyRelativeCwd } : {}),
     ...(raw.execHost === "app"
       ? {
           execHost: raw.execHost,

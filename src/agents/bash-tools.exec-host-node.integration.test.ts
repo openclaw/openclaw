@@ -89,7 +89,7 @@ let rawPolicyReadable: boolean;
 let legacyPrepare: boolean;
 let legacyForwarding: boolean;
 let afterPrepare: (payload: {
-  plan: { argv: string[]; commandText: string; cwd: string };
+  plan: execApprovals.SystemRunApprovalPlan;
   cwdResolution?: { requested: string; resolved: string };
   allowAlwaysCoverage?: { complete: boolean; patterns: ExecAllowlistEntry[] };
   appSupportsCwdArgvV2?: boolean;
@@ -2327,6 +2327,27 @@ it.each([
     expect(invokeCount).toBe(0);
   },
 );
+
+it("runs a legacy relative directory without a prompt under full access with ask on miss", async () => {
+  savePolicy({ security: "full", ask: "on-miss" });
+  afterPrepare = async (payload) => {
+    delete payload.cwdResolution;
+    delete payload.plan.mutableFileOperand;
+  };
+  const workdir = "src/agents";
+  const result = await execute({
+    command: "/bin/pwd -P",
+    workdir,
+    ask: "on-miss",
+    nonInteractiveApproval: true,
+  });
+  expect(result.details).toMatchObject({
+    status: "completed",
+    aggregated: (await fs.realpath(workdir)) + "\n",
+  });
+  expect(calledRpc("exec.approval.request")).toBe(false);
+  expect(invokeCount).toBe(1);
+});
 
 it("does not use a saved match to accept an unverified relative directory", async () => {
   saveRules([{ pattern: await fs.realpath("/bin/pwd") }]);
