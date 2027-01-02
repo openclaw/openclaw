@@ -251,8 +251,13 @@ function matchesRelativeWorkdir(
   platform?: string | null,
 ): boolean {
   const target = isWindowsNodePlatform(platform) ? path.win32 : path.posix;
+  const drive = target.parse(requested).root;
+  if (drive && prepared.slice(0, drive.length).toLowerCase() !== drive.toLowerCase()) {
+    return false;
+  }
   const parts = target
     .normalize(requested)
+    .slice(drive.length)
     .split(target.sep)
     .filter((part) => part && part !== ".");
   return (
@@ -304,7 +309,7 @@ export function parsePreparedSystemRunPayload(
       (request.ask !== "off" || (execPolicy && execPolicy.ask !== "off"))
     ) {
       const target = isWindowsNodePlatform(platform) ? path.win32 : path.posix;
-      if (!target.parse(workdir).root) {
+      if (!target.isAbsolute(workdir)) {
         if (!plan.cwd || !matchesRelativeWorkdir(workdir, plan.cwd, platform)) {
           return null;
         }
