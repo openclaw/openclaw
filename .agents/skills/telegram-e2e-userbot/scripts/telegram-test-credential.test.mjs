@@ -280,13 +280,14 @@ test("removes restored Convex state before releasing the lease", async (context)
     },
     hostEnv,
     env: brokerEnv,
-    publishedUpgrade: true,
+    publishedUpgradeRunId: "upgrade-123456abcdef",
   });
   stateRoot = credential.stateRoot;
   assert.equal(credential.driverEnv.TELEGRAM_USER_DRIVER_TDLIB_PATH, process.execPath);
   const receipt = path.join(path.dirname(stateRoot), "lease.json");
   const recovery = readJson(receipt);
   assert.equal(recovery.publishedUpgrade, true);
+  assert.equal(recovery.publishedUpgradeRunId, "upgrade-123456abcdef");
   assert.equal(recovery.identity.credentialId, "credential-1");
   assert.equal(recovery.identity.leaseToken, "lease-token-1");
   assert.equal(fs.statSync(receipt).mode & 0o777, 0o600);

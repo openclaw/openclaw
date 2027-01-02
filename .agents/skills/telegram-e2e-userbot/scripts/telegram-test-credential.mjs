@@ -228,7 +228,13 @@ async function cleanupTemporaryCredential(leaseDir, upstreamRelease) {
   fs.rmSync(leaseDir, { recursive: true, force: true });
 }
 
-async function restoreTemporaryCredential(payload, lease, hostEnv, publishedUpgrade, prepared) {
+async function restoreTemporaryCredential(
+  payload,
+  lease,
+  hostEnv,
+  publishedUpgradeRunId,
+  prepared,
+) {
   const upstreamRelease = lease.release;
   let leaseDir;
   try {
@@ -243,7 +249,9 @@ async function restoreTemporaryCredential(payload, lease, hostEnv, publishedUpgr
     fs.writeFileSync(
       path.join(leaseDir, "lease.json"),
       JSON.stringify(
-        publishedUpgrade ? { ...lease.recovery, publishedUpgrade: true } : lease.recovery,
+        publishedUpgradeRunId
+          ? { ...lease.recovery, publishedUpgrade: true, publishedUpgradeRunId }
+          : lease.recovery,
       ),
       {
         mode: 0o600,
@@ -277,7 +285,7 @@ export async function acquireTelegramTestCredential({
   hostEnv = process.env,
   signal,
   prepareRuntime = prepareTelegramRuntime,
-  publishedUpgrade = false,
+  publishedUpgradeRunId,
 } = {}) {
   const prepared = await prepareRuntime(signal, hostEnv);
   signal?.throwIfAborted();
@@ -286,7 +294,7 @@ export async function acquireTelegramTestCredential({
     lease.payload,
     lease,
     hostEnv,
-    publishedUpgrade,
+    publishedUpgradeRunId,
     prepared,
   );
   return {

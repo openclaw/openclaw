@@ -254,8 +254,11 @@ node "$TELEGRAM_E2E_SKILL_DIR/scripts/run-mock-sut-user-e2e.mjs" \
 
 For observation only, use `record` with a chat, duration and record path.
 Without a configured bot or `--sut-user-id`, events have `isSut: false`
-and the summary leaves bot totals empty. Sending and reply checks still
-require a bot identity.
+and the summary leaves bot totals empty. Direct `send` commands can send text
+or photos to a verified chat without a bot ID. For `wait` and `probe`, pass
+`--from-bot` or save the bot ID or username. The driver resolves a username
+to a private chat and matches replies by numeric sender ID. Active recording
+requires the numeric bot ID.
 
 Each recognized event keeps its raw TDLib update in NDJSON. The summary adds a
 normalized timeline:
@@ -387,6 +390,14 @@ Threaded Mode off, and removes confirmed run-owned forums, groups, and credentia
 state before releasing it. `release` handles a retained broker receipt only after
 credential state is gone. A rejected revalidation is a real authority stop; never
 use the saved session directly after it.
+
+Recovery probes the installed TDLib build or the operator’s explicit
+`TELEGRAM_USER_DRIVER_TDLIB_PATH`. It ignores paths in retained session settings.
+For an interrupted published upgrade, use the original private proof directory’s
+`tmp` as the temporary root. Keep the fixture and cleanup receipts beside it.
+Once the receipts confirm deletion of the owned forum or revocation of the run’s
+messages, `cleanup` can finish the broker release without repeating Telegram
+operations. Missing or contradictory evidence keeps the lease for reconciliation.
 
 These commands are conveniences, not the limit of agent recovery. Adapt the
 harness under the revalidated lease when more inspection is needed. For an

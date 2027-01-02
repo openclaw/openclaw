@@ -6,6 +6,7 @@ export function bindingCleanupConfirmed(fixture, cleanup, { allowNoop = false } 
   if (
     cleanup?.ok !== true ||
     cleanup.retainedLease === true ||
+    (cleanup.runId !== undefined && cleanup.runId !== fixture?.runId) ||
     typeof fixture?.owned !== "boolean"
   ) {
     return false;

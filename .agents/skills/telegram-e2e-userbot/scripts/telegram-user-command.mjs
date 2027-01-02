@@ -39,11 +39,11 @@ function positive(value, name) {
 }
 
 async function replySender(request, user, selector) {
-  if (selector === undefined) {
+  if (selector === undefined && (user.sutUserId !== undefined || !user.sutUsername)) {
     return positive(user.sutUserId, "SUT user id");
   }
-  const from = selector.replace(/^@+/u, "");
-  if (/^\d+$/u.test(from)) {
+  const from = selector?.replace(/^@+/u, "") ?? user.sutUsername;
+  if (selector !== undefined && /^\d+$/u.test(from)) {
     return positive(from, "bot user id");
   }
   if (from && user.sutUserId && from.toLowerCase() === user.sutUsername.toLowerCase()) {
@@ -366,7 +366,7 @@ export async function runTelegramUserCommand(
     }
     check();
     if (deliver || command === "wait") {
-      const sender = await replySender(request, user, values["from-bot"]);
+      const sender = probe ? await replySender(request, user, values["from-bot"]) : undefined;
       const target = { chatId, sutUserId: sender, probe, replyTo, threadId, signal: stop };
       if (waiting) {
         return finish(await waitForReply({ ...target, updates: waiting, afterId }));

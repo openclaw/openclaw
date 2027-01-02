@@ -372,8 +372,7 @@ async function cleanupShared({ identity, client, request, signal }, spec) {
   return { ok: true, deleted: receipts.size, permanentDeletionObserved: true, readback404: true };
 }
 
-async function binding(ctx, mode, path) {
-  const spec = JSON.parse(readFileSync(path, "utf8"));
+function bindingChatId(spec, mode) {
   const chatId = Number(spec.chatId);
   requireFact(
     typeof spec.owned === "boolean" && /^upgrade-[0-9a-f]{12}$/u.test(spec.runId),
@@ -385,6 +384,67 @@ async function binding(ctx, mode, path) {
       "INVALID_UPGRADE_FIXTURE",
     );
   }
+  return chatId;
+}
+
+function checkOwnedBinding(record, spec, chatId, identity) {
+  requireFact(
+    record.environment === "test" &&
+      record.runId === spec.runId &&
+      record.testerUserId === identity.testerUserId &&
+      record.sutBotId === identity.sutBotId &&
+      (spec.chatId === null || (record.chatId === chatId && record.topicId === spec.topicId)),
+    "OWNED_FORUM_RECEIPT_IDENTITY_MISMATCH",
+  );
+}
+
+export function verifySettledBinding(spec, cleanup, identity, { record, eventsPath, summary }) {
+  const chatId = bindingChatId(spec, "cleanup");
+  const uncertain = "RECEIPT_CLEANUP_UNCONFIRMED";
+  if (spec.owned) {
+    if (!record) {
+      requireFact(
+        cleanup.reason === "creation-intent-never-written" && !cleanup.groupDeleted,
+        uncertain,
+      );
+      return;
+    }
+    checkOwnedBinding(record, spec, chatId, identity);
+    requireFact(!record.creationUncertain && record.pending === null, uncertain);
+    if (cleanup.groupDeleted === true) {
+      requireFact(
+        record.status === "deleted" && record.deletionReceipt?.["@type"] === "ok",
+        uncertain,
+      );
+    } else {
+      requireFact(
+        cleanup.reason === "creation-refused" &&
+          record.status === "createNewSupergroupChat-refused",
+        uncertain,
+      );
+    }
+    return;
+  }
+  requireFact(!record, uncertain);
+  if (!eventsPath) {
+    requireFact(
+      !summary && cleanup.reason === "recorder-never-started" && cleanup.deleted === 0,
+      uncertain,
+    );
+    return;
+  }
+  requireFact(summary?.recordingComplete === true, uncertain);
+  const receipts = sharedReceipts({ ...spec, eventsPath }, identity);
+  requireFact(
+    receipts.size === cleanup.deleted &&
+      (receipts.size > 0 || cleanup.reason === "no-run-messages"),
+    uncertain,
+  );
+}
+
+async function binding(ctx, mode, path) {
+  const spec = JSON.parse(readFileSync(path, "utf8"));
+  const chatId = bindingChatId(spec, mode);
   if (!spec.owned) {
     requireFact(mode !== "prepare", "CANNOT_CREATE_SHARED_FORUM");
     return mode === "verify" ? verifyForum(ctx, chatId, spec.topicId) : cleanupShared(ctx, spec);
@@ -410,14 +470,7 @@ async function binding(ctx, mode, path) {
     return { ok: true, deleted: 0, reason: "creation-intent-never-written" };
   }
   const { record } = state;
-  requireFact(
-    record.environment === "test" &&
-      record.runId === spec.runId &&
-      record.testerUserId === ctx.identity.testerUserId &&
-      record.sutBotId === ctx.identity.sutBotId &&
-      (spec.chatId === null || (record.chatId === chatId && record.topicId === spec.topicId)),
-    "OWNED_FORUM_RECEIPT_IDENTITY_MISMATCH",
-  );
+  checkOwnedBinding(record, spec, chatId, ctx.identity);
   if (mode === "verify") {
     requireFact(record.status === "ready", "OWNED_FORUM_PREPARATION_INCOMPLETE");
     return await verifyForum(ctx, chatId, spec.topicId, record);

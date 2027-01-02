@@ -11,8 +11,8 @@ const scripts = process.env.TELEGRAM_E2E_SKILL_DIR
 export const USER_DRIVER_PATH = path.join(scripts, "user-driver.mjs");
 const execute = promisify(execFile);
 
-function libraryEnvironment(hostEnv) {
-  const library = localTelegramLibrary(hostEnv);
+function libraryEnvironment(hostEnv, config) {
+  const library = localTelegramLibrary(hostEnv, config);
   if (!library) {
     return {};
   }
@@ -30,21 +30,24 @@ function libraryEnvironment(hostEnv) {
   return env;
 }
 
-// Verify the same detached runtime the worker will load. Never pass broker
-// credentials to a native import or spend lease time installing dependencies.
-export async function prepareTelegramRuntime(signal, hostEnv = process.env) {
-  signal?.throwIfAborted();
+function probeOptions(signal) {
   const { PATH, SystemRoot, TMPDIR, TEMP, TMP } = process.env;
-  let prepared;
-  const options = {
+  return {
     signal,
     timeout: 30_000,
     killSignal: "SIGKILL",
     maxBuffer: 65536,
     env: { PATH, SystemRoot, TMPDIR, TEMP, TMP },
   };
+}
+
+// Verify the same detached runtime the worker will load. Never pass broker
+// credentials to a native import or spend lease time installing dependencies.
+export async function prepareTelegramLibrary(signal, hostEnv, { useSavedPath = false } = {}) {
+  signal?.throwIfAborted();
+  const options = probeOptions(signal);
   try {
-    const overrides = libraryEnvironment(hostEnv);
+    const overrides = libraryEnvironment(hostEnv, useSavedPath ? undefined : {});
     const selected = overrides.TELEGRAM_USER_DRIVER_TDLIB_PATH;
     const probe = await execute(
       process.execPath,
@@ -56,16 +59,21 @@ export async function prepareTelegramRuntime(signal, hostEnv = process.env) {
     if (!path.isAbsolute(library) || (selected && selected !== library) || !result.version) {
       throw new Error("No TDLib library");
     }
-    prepared = { ...overrides, TELEGRAM_USER_DRIVER_TDLIB_PATH: library };
+    signal?.throwIfAborted();
+    return { ...overrides, TELEGRAM_USER_DRIVER_TDLIB_PATH: library };
   } catch {
     signal?.throwIfAborted();
     throw new Error(
       "TDLib probe failed. Check the selected library and its search path, or run npm ci --include=optional --ignore-scripts in the skill's runtime directory.",
     );
   }
+}
+
+export async function prepareTelegramRuntime(signal, hostEnv = process.env) {
+  const prepared = await prepareTelegramLibrary(signal, hostEnv, { useSavedPath: true });
   signal?.throwIfAborted();
   try {
-    await execute("tar", ["--version"], options);
+    await execute("tar", ["--version"], probeOptions(signal));
   } catch {
     signal?.throwIfAborted();
     throw new Error("Install tar to restore the leased Telegram session.");

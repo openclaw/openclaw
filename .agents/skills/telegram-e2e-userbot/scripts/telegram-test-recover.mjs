@@ -5,9 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import { resumeQaLease } from "./qa-credential-lease.mjs";
 import { runCommand, sanitizeChildEnvironment } from "./run-mock-sut-user-e2e.mjs";
+import { verifySettledBinding } from "./telegram-binding-forum.mjs";
+import { bindingCleanupConfirmed } from "./telegram-binding-upgrade-verdict.mjs";
 import { runTelegramCli, withTelegramRun } from "./telegram-run-scope.mjs";
 import {
   createTelegramRuntimeEnvironment,
+  prepareTelegramLibrary,
   telegramDriverResult,
   USER_DRIVER_PATH,
 } from "./telegram-runtime.mjs";
@@ -97,12 +100,86 @@ function validateRetainedLayout() {
   }
 }
 
-function removeReleasedReceipt() {
+function validateSameReceipt(initial) {
   validateRetainedLayout();
+  if (fs.readFileSync(receipt, "utf8") !== initial) {
+    throw new Error("Retained Telegram lease changed during recovery.");
+  }
+}
+
+function removeReleasedReceipt(initial) {
+  validateSameReceipt(initial);
   fs.unlinkSync(receipt);
   if (fs.readdirSync(leaseDir).length === 0) {
     fs.rmdirSync(leaseDir);
   }
+}
+
+function reconcileUpgrade() {
+  throw new Error(
+    "Reconcile the published upgrade forum and message receipts before broker-only release.",
+  );
+}
+
+function retainedUpgradeRoot(recovery) {
+  const temp = path.dirname(leaseDir);
+  const proof = path.dirname(temp);
+  const published =
+    path.basename(temp) === "tmp" &&
+    path.basename(proof).startsWith("openclaw-telegram-published-upgrade-");
+  if (published) {
+    return proof;
+  }
+  if (recovery.publishedUpgrade !== undefined || recovery.publishedUpgradeRunId !== undefined) {
+    reconcileUpgrade();
+  }
+}
+
+function verifyUpgrade(proof, recovery, credential) {
+  const temp = path.join(proof, "tmp");
+  requireOwnedPath(proof, true);
+  requireOwnedPath(temp, true);
+  const candidates = fs
+    .readdirSync(temp)
+    .filter((name) => name.startsWith("openclaw-tg-test-credential-"));
+  if (
+    candidates.length !== 1 ||
+    fs.lstatSync(path.join(proof, "owned-forum.json.next"), { throwIfNoEntry: false })
+  ) {
+    reconcileUpgrade();
+  }
+  function file(name) {
+    const location = path.join(proof, name);
+    const stat = fs.lstatSync(location, { throwIfNoEntry: false });
+    if (!stat) {
+      return undefined;
+    }
+    requireOwnedPath(location, false, false);
+    if (stat.nlink !== 1) {
+      reconcileUpgrade();
+    }
+    return location;
+  }
+  function read(name) {
+    const location = file(name);
+    return location && JSON.parse(fs.readFileSync(location, "utf8"));
+  }
+  const fixture = read("fixture.json");
+  const record = read("owned-forum.json");
+  const cleanup = read("cleanup.json");
+  if (
+    !bindingCleanupConfirmed(fixture, cleanup, { allowNoop: true }) ||
+    cleanup.leaseReleased === true ||
+    (recovery.publishedUpgradeRunId !== undefined &&
+      (fixture.runId !== recovery.publishedUpgradeRunId || cleanup.runId !== fixture.runId))
+  ) {
+    reconcileUpgrade();
+  }
+  verifySettledBinding(fixture, cleanup, credential, {
+    record,
+    eventsPath: file("events.ndjson"),
+    summary: fixture.owned ? undefined : read("summary.json"),
+  });
 }
 
 function reportFailure(error) {
@@ -112,27 +189,35 @@ function reportFailure(error) {
 
 runTelegramCli(async (signal) => {
   validateRetainedLayout();
-  const recovery = JSON.parse(fs.readFileSync(receipt, "utf8"));
+  const initial = fs.readFileSync(receipt, "utf8");
+  const recovery = JSON.parse(initial);
   if (recovery.identity.kind !== "telegram-test-userbot") {
     throw new Error("Recovery receipt is not a Telegram lease.");
   }
-  if (recovery.publishedUpgrade === true && command === "cleanup") {
-    throw new Error(
-      "Reconcile the published upgrade forum and message receipts before broker-only release.",
-    );
-  }
+  const upgrade = command === "cleanup" && retainedUpgradeRoot(recovery);
   const lease = await resumeQaLease({ recovery, signal });
   return await withTelegramRun(
     async (scope) => {
-      if (command === "release") {
-        if (fs.existsSync(stateRoot)) {
+      async function finish(evidence) {
+        scope.assertActive();
+        validateSameReceipt(initial);
+        if (command === "cleanup") {
+          fs.rmSync(stateRoot, { recursive: true });
+        } else if (fs.existsSync(stateRoot)) {
           throw new Error("Remove owned fixtures and credential state before broker-only release.");
         }
         await lease.release();
-        removeReleasedReceipt();
-        return { ok: true, leaseReleased: true };
+        removeReleasedReceipt(initial);
+        return { ok: true, ...evidence, leaseReleased: true };
       }
-      if (command === "status" && !fs.existsSync(stateRoot)) {
+      if (command === "release") {
+        return await finish();
+      }
+      validateSameReceipt(initial);
+      if (!fs.existsSync(stateRoot)) {
+        if (command === "cleanup") {
+          throw new Error("No credential state remains. Use broker-only release.");
+        }
         return {
           ok: true,
           leaseHealthy: true,
@@ -143,8 +228,14 @@ runTelegramCli(async (signal) => {
       const credential = JSON.parse(
         fs.readFileSync(path.join(stateRoot, "credentials.local.json"), "utf8"),
       );
-
-      const runtimeEnv = createTelegramRuntimeEnvironment(stateRoot);
+      if (upgrade) {
+        verifyUpgrade(upgrade, recovery, credential);
+        return await finish({ publishedUpgradeCleanupConfirmed: true });
+      }
+      const prepared = await prepareTelegramLibrary(scope.signal, process.env);
+      scope.assertActive();
+      validateSameReceipt(initial);
+      const runtimeEnv = createTelegramRuntimeEnvironment(stateRoot, process.env, prepared);
       const runDriver = async (driverCommand) => {
         scope.assertActive();
         const result = await runCommand(
@@ -181,11 +272,7 @@ runTelegramCli(async (signal) => {
       const dmTopic = await runDriver("cleanup-dm-topic");
       const forum = await runDriver("cleanup-forum");
       const group = await runDriver("cleanup-group");
-      validateRetainedLayout();
-      fs.rmSync(stateRoot, { recursive: true, force: true });
-      await lease.release();
-      removeReleasedReceipt();
-      return { ok: true, dmTopic, forum, group, leaseReleased: true };
+      return await finish({ dmTopic, forum, group });
     },
     {
       signal,

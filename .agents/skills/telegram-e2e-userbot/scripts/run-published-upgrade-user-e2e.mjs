@@ -19,6 +19,7 @@ import {
   publicUpgradeReport,
   publicUpgradeFailure,
 } from "./telegram-binding-upgrade-verdict.mjs";
+import { publishState } from "./telegram-recorder.mjs";
 import { withTelegramRun, runTelegramCli } from "./telegram-run-scope.mjs";
 import { acquireTelegramTestCredential } from "./telegram-test-credential.mjs";
 import { checkTelegramTestCredential } from "./telegram-test-doctor.mjs";
@@ -182,7 +183,7 @@ async function runPublishedUpgrade(options, signal) {
     async function acquire(leaseOptions) {
       const credential = await acquireTelegramTestCredential({
         ...leaseOptions,
-        publishedUpgrade: true,
+        publishedUpgradeRunId: runId,
       });
       const originalRelease = credential.release;
       let releasing;
@@ -199,7 +200,6 @@ async function runPublishedUpgrade(options, signal) {
               if (!bindingCleanupConfirmed(fixture, cleanup, { allowNoop: true })) {
                 throw new Error("RECEIPT_CLEANUP_UNCONFIRMED");
               }
-              save("cleanup.json", cleanup);
             } catch {
               save("cleanup.json", {
                 ok: false,
@@ -210,11 +210,12 @@ async function runPublishedUpgrade(options, signal) {
             }
           } else {
             cleanup = { ok: true, deleted: 0, reason: "recorder-never-started" };
-            save("cleanup.json", cleanup);
           }
+          cleanup = { ...cleanup, runId };
+          publishState(join(proof, "cleanup.json"), cleanup);
           await originalRelease();
           cleanup = { ...cleanup, leaseReleased: true };
-          save("cleanup.json", cleanup);
+          publishState(join(proof, "cleanup.json"), cleanup);
         })());
       return credential;
     }

@@ -880,8 +880,10 @@ test("wait discards queued replies on a tester identity mismatch", async (t) => 
   assert.equal(client.closed, 1);
 });
 
-test("wait and probe accept an explicit sender without a saved bot id", async (t) => {
+test("wait and probe resolve an explicit sender or saved username without a bot id", async (t) => {
   for (const [command, from] of [
+    ["wait", undefined],
+    ["probe", undefined],
     ["wait", "42"],
     ["wait", "@TARGET"],
     ["probe", "alternate"],
@@ -891,8 +893,14 @@ test("wait and probe accept an explicit sender without a saved bot id", async (t
       emit({ _: "updateNewMessage", message: delivered(12, "ready") });
       return delivered(10, "question", 43, null);
     });
-    f.save({ sutId: undefined, sutUsername: "target" });
-    const filter = ["--from-bot", from, "--expect", "ready", "--timeout-ms", "500"];
+    f.save({ sutId: undefined, sutUsername: "@target" });
+    const filter = [
+      ...(from ? ["--from-bot", from] : []),
+      "--expect",
+      "ready",
+      "--timeout-ms",
+      "500",
+    ];
     if (command === "wait") {
       const pending = f.run("wait", "--chat", "-71", ...filter);
       const [result] = await Promise.all([
@@ -917,7 +925,7 @@ test("wait and probe accept an explicit sender without a saved bot id", async (t
     }
     assert.deepEqual(
       f.calls.filter((q) => q._ === "searchPublicChat").map((q) => q.username),
-      from === "42" ? [] : [from.replace(/^@/u, "")],
+      from === "42" ? [] : [from?.replace(/^@/u, "") ?? "target"],
     );
   }
 });
@@ -1160,7 +1168,34 @@ for (const source of ["saved", "explicit", "unset"]) {
   });
 }
 
-test("only passive recording permits absent bot identity", async (t) => {
+test("direct text, photo and album sends need a verified chat but no bot identity", async (t) => {
+  for (const count of [0, 1, 2]) {
+    const f = deliveryFixture(t, (query) => {
+      assert.equal(query.chat_id, -71);
+      assert.equal(query._, count === 2 ? "sendMessageAlbum" : "sendMessage");
+      const first = { ...delivered(11, "hello", 43, null), chat_id: -71 };
+      return count === 2 ? { _: "messages", messages: [first, { ...first, id: 12 }] } : first;
+    });
+    f.save({ sutId: undefined });
+    const file = join(f.root, "photo.jpg");
+    writeFileSync(file, "sample");
+    const args = count
+      ? Array.from({ length: count }, () => ["--photo", file]).flat()
+      : ["--text", "hello"];
+    const result = await f.run("send", "--chat", "-71", ...args);
+    assert.equal(result.ok, true);
+    assert.deepEqual(
+      count ? result.sentMessageIds : [result.sent.messageId],
+      count === 2 ? [11, 12] : [11],
+    );
+    assert.deepEqual(
+      f.calls.filter((q) => ["getMe", "getChat", "searchPublicChat"].includes(q._)).map((q) => q._),
+      ["getMe", "getChat"],
+    );
+  }
+});
+
+test("reply checks and active records still require bot identity", async (t) => {
   const { run, root, save, calls } = deliveryFixture(t, () =>
     assert.fail("missing identity must not send"),
   );
@@ -1170,7 +1205,6 @@ test("only passive recording permits absent bot identity", async (t) => {
   const scenario = join(root, "scenario.json");
   writeFileSync(scenario, JSON.stringify({ actions: [{ type: "forwardBurst", text: "fixture" }] }));
   for (const argv of [
-    ["send", "--text", "hello"],
     ["probe", "--text", "hello"],
     ["wait", "--expect", "hello"],
     ["record", "--record", record, "--send", "hello"],
