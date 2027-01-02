@@ -2329,7 +2329,7 @@ it.each([
 );
 
 it("does not use a saved match to accept an unverified relative directory", async () => {
-  saveRules([{ pattern: "/bin/pwd" }, { pattern: "/bin/sh" }]);
+  saveRules([{ pattern: await fs.realpath("/bin/pwd") }]);
   const command = { command: "/bin/pwd -P", workdir: "src/agents", nonInteractiveApproval: true };
   const current = await executeWithApproval(command);
   expect(current.details).toMatchObject({
