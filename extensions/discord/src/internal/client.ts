@@ -313,10 +313,9 @@ export class Client {
     });
   }
 
-  async fetchThreadMember(threadId: string, userId: string) {
-    const key = `thread-member:${threadId}:${userId}`;
-    const { member } = await this.fetchCachedEntity(key, async () => ({
-      member: getThreadMember(this.rest, threadId, userId),
+  async fetchThreadMember(id: string, userId: string) {
+    const { member } = await this.fetchCachedEntity(`thread:${id}:${userId}`, async () => ({
+      member: getThreadMember(this.rest, id, userId),
     }));
     return await member;
   }
