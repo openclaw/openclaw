@@ -62,6 +62,9 @@ async function readSnapshot(state: CronServiceState): Promise<InventorySnapshot>
     searchText: new WeakMap<CronJob, string>(),
     status: Object.freeze({
       enabled: state.deps.cronEnabled,
+      ...(!state.deps.cronEnabled && state.deps.cronDisabledBy?.length
+        ? { disabledBy: state.deps.cronDisabledBy }
+        : {}),
       triggersEnabled: state.deps.cronConfig?.triggers?.enabled !== false,
       storePath: sqlitePath,
       storage: "sqlite" as const,

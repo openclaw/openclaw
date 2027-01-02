@@ -5,7 +5,6 @@ import { stopSessionExecProcesses } from "../agents/bash-process-control.js";
 import * as embeddedRuns from "../agents/embedded-agent-runner/runs.js";
 import { loadPreparedInboundPluginRegistry } from "../agents/prepared-model-runtime.inbound-registry.js";
 import type { CliDeps } from "../cli/deps.types.js";
-import { DEFAULT_CRON_ENABLED } from "../config/cron-limits.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { resolveSessionStoreCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -15,6 +14,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
 import { resolveCronReportDestination } from "../cron/delivery-preview.js";
+import { resolveCronDisabledBy } from "../cron/disabled-by.js";
 import { isCronExecutionIdle } from "../cron/execution-idle.js";
 import { cronScriptFailureMetadata, cronScriptFailureOutcome } from "../cron/script-failure.js";
 import { CronService } from "../cron/service.js";
@@ -117,8 +117,8 @@ export function buildGatewayCronService(params: {
     params.resolvePluginRegistry,
   );
   const { storePath, env = process.env } = params;
-  const cronEnabled =
-    env.OPENCLAW_SKIP_CRON !== "1" && (params.cfg.cron?.enabled ?? DEFAULT_CRON_ENABLED);
+  const cronDisabledBy = resolveCronDisabledBy(params.cfg.cron, env);
+  const cronEnabled = cronDisabledBy.length === 0;
   const hostExecutionDisabled = isTruthyEnvValue(env.OPENCLAW_DISABLE_CRON_HOST_EXECUTION);
   const webhookSsrfPolicy = mergeSsrFPolicies(params.cfg.cron?.webhookSsrfPolicy);
 
@@ -344,6 +344,7 @@ export function buildGatewayCronService(params: {
     scheduler: params.scheduler,
     storePath,
     cronEnabled,
+    cronDisabledBy,
     cronConfig: params.cfg.cron,
     hostExecutionDisabled,
     listConfiguredChannels: () => listConfiguredMessageChannels(getRuntimeConfig()),

@@ -557,6 +557,33 @@ it.each([true, false])("shows upcoming runs only when scheduling, enabled=%s", a
 });
 
 it.each([
+  {
+    disabledBy: ["cron.enabled"],
+    names: ["set `cron.enabled: true`"],
+    omits: ["OPENCLAW_SKIP_CRON"],
+  },
+  {
+    disabledBy: ["OPENCLAW_SKIP_CRON"],
+    names: ["remove `OPENCLAW_SKIP_CRON=1`"],
+    omits: ["cron.enabled"],
+  },
+  {
+    disabledBy: ["cron.enabled", "OPENCLAW_SKIP_CRON"],
+    names: ["set `cron.enabled: true`", "remove `OPENCLAW_SKIP_CRON=1`"],
+    omits: [],
+  },
+])("names only what turned scheduling off: $disabledBy", async ({ disabledBy, names, omits }) => {
+  rpc.mockImplementation(async (method: string) =>
+    method === "cron.status" ? { enabled: false, disabledBy } : { ok: true },
+  );
+  await runCron(["enable", "job-1"]);
+  expectIncludes(output("error"), "scheduler is disabled", "restart the Gateway", ...names);
+  for (const omitted of omits) {
+    expect(output("error")).not.toContain(omitted);
+  }
+});
+
+it.each([
   { args: ["list"], cancel: true },
   { args: ["show", "job-000"], cancel: true },
   { args: ["list"], cancel: false },

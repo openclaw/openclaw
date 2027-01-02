@@ -1,6 +1,6 @@
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
-import { DEFAULT_CRON_ENABLED } from "../config/cron-limits.js";
 import { readRuntimeConfig } from "../config/runtime-snapshot.js";
+import { resolveCronDisabledBy } from "../cron/disabled-by.js";
 import {
   getGatewayServiceInstallation,
   withGatewayServiceInstallation,
@@ -25,8 +25,7 @@ export function createLazyGatewayCronState(
   const runWithReadOnlyWorkers = captureSqliteReadOnlyWorkerScope();
   const env = params.env ?? process.env;
   const storePath = params.storePath;
-  const cronEnabled =
-    env.OPENCLAW_SKIP_CRON !== "1" && (params.cfg.cron?.enabled ?? DEFAULT_CRON_ENABLED);
+  const cronEnabled = resolveCronDisabledBy(params.cfg.cron, env).length === 0;
   if (cronEnabled) {
     expectSessionAutomationSource();
   }

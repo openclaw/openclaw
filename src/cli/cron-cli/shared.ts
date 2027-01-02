@@ -358,10 +358,23 @@ export function requireCronJobId(id: unknown, accepted = "Pass it positionally."
   return jobId;
 }
 
+function formatCronEnableHint(disabledBy: readonly string[] = []): string {
+  const byConfig = disabledBy.includes("cron.enabled");
+  const byEnv = disabledBy.includes("OPENCLAW_SKIP_CRON");
+  if (byConfig && !byEnv) {
+    return "To enable automatic runs, set `cron.enabled: true` (or remove `cron.enabled: false`) in the Gateway config. If automatic config reload is off, restart the Gateway.";
+  }
+  if (byEnv && !byConfig) {
+    return "To enable automatic runs, remove `OPENCLAW_SKIP_CRON=1` from the Gateway's launch environment and restart the Gateway.";
+  }
+  return "To enable automatic runs, set `cron.enabled: true` (or remove `cron.enabled: false`), remove `OPENCLAW_SKIP_CRON=1` from the Gateway's launch environment, and restart the Gateway.";
+}
+
 export async function warnIfCronSchedulerDisabled(opts: GatewayRpcOpts): Promise<boolean> {
   try {
     const res = (await callGatewayFromCli("cron.status", opts, {})) as {
       enabled?: boolean;
+      disabledBy?: readonly string[];
       storePath?: string;
       storage?: string;
       sqlitePath?: string;
@@ -378,7 +391,7 @@ export async function warnIfCronSchedulerDisabled(opts: GatewayRpcOpts): Promise
     defaultRuntime.error(
       [
         "warning: the automations scheduler is disabled in the Gateway; jobs are saved but will not run automatically.",
-        "To enable automatic runs, set `cron.enabled: true` (or remove `cron.enabled: false`), remove `OPENCLAW_SKIP_CRON=1` from the Gateway's launch environment, and restart the Gateway.",
+        formatCronEnableHint(res.disabledBy),
         store ? `store: ${store}` : "",
       ]
         .filter(Boolean)
