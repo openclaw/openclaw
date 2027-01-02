@@ -69,6 +69,19 @@ describe("portable research", () => {
     });
   });
 
+  it("stores the plain title from a wrapped web_fetch result and keeps evidence wrapped", async () => {
+    const { io, evidence } = fixture();
+    const id = "0123456789abcdef";
+    const wrap = (value: string) =>
+      `<<<EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>\nSource: Web Fetch\n---\n${value}\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>`;
+    io.fetch = async (url) => ({ url, title: wrap("River"), text: wrap(evidence.quote) });
+    const result = await runPortableResearch({ question: "River length" }, io);
+    expect(result.sources[0]?.title).toBe("River");
+    expect(result.sources[0]?.text).toBe(wrap(evidence.quote));
+    expect(result.report).toContain("[S1] River");
+    expect(result.report).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
+  });
+
   it("discloses changed runtime ownership across replayed and fresh model receipts", async () => {
     const { io } = fixture();
     const complete = io.complete;

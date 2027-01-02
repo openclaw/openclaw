@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ResearchFinding, ResearchSource } from "./contract.js";
-import { evidenceProblem, renderResearchDocument } from "./evidence.js";
+import { evidenceProblem, renderResearchDocument, researchSourceTitle } from "./evidence.js";
 
 const quote = "In 2026, Alpha reported 12 km and Beta reported 4 km of river restoration.";
 const sources: ResearchSource[] = [
@@ -63,5 +63,24 @@ describe("research numerical evidence", () => {
     expect(report).not.toContain("\n- Fake");
     expect(report).not.toMatch(/(?<!\\)<img/u);
     expect(report).toContain("Measured value.");
+  });
+});
+
+describe("research source titles", () => {
+  const wrap = (title: string, id = "0123456789abcdef") =>
+    `<<<EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>\nSource: Web Fetch\n---\n${title}\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>`;
+
+  it("unwraps web_fetch titles before truncating them", () => {
+    expect(researchSourceTitle(wrap("Geolocation"))).toBe("Geolocation");
+    expect(researchSourceTitle(wrap("x".repeat(300)))).toBe("x".repeat(256));
+  });
+
+  it("leaves plain and mismatched-marker titles unchanged", () => {
+    expect(researchSourceTitle("Plain title")).toBe("Plain title");
+    const mismatched = wrap("Geolocation").replace(
+      'END_EXTERNAL_UNTRUSTED_CONTENT id="0123456789abcdef"',
+      'END_EXTERNAL_UNTRUSTED_CONTENT id="fedcba9876543210"',
+    );
+    expect(researchSourceTitle(mismatched)).toContain("EXTERNAL_UNTRUSTED_CONTENT");
   });
 });
