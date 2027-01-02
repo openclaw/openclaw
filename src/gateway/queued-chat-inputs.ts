@@ -73,7 +73,7 @@ const LEGACY_EXTERNAL_CONTENT_FRAME =
 
 function readQueuedMcpTaskImages(images: unknown, text: string): string | undefined {
   if (typeof images === "string") {
-    return normalizeOptionalString(images);
+    return images;
   }
   return normalizeOptionalString(text.replace(LEGACY_EXTERNAL_CONTENT_FRAME, ""));
 }
