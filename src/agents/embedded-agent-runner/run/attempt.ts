@@ -161,6 +161,7 @@ async function runEmbeddedAttemptOwned(
     sandbox,
     sessionAgentId,
   } = setup;
+  params = { ...params, sandbox: sandbox ?? undefined };
 
   sandbox?.workspaceSync?.defer();
 

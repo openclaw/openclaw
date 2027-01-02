@@ -12,7 +12,10 @@ import {
 } from "./plugin-instance-scope.js";
 import type { PluginInstanceCallLease } from "./plugin-instance.types.js";
 import { mapPluginReturnPromise, resolvePluginReturnPromise } from "./plugin-return-value.js";
-import { createPluginToolExecutionBinding } from "./plugin-tool-execution.js";
+import {
+  createPluginToolExecutionBinding,
+  preserveToolExecutionRefusal,
+} from "./plugin-tool-execution.js";
 
 const { values: valueInstances } = pluginInstanceState;
 const DATA_FIELDS = new Set([
@@ -484,7 +487,7 @@ function createPluginBindings(
       );
       setPluginOriginalValue(bound, property, bindings.instance);
       methods.set(key, { original: property, receiver: resolvedReceiver, wrapped: bound });
-      return bound;
+      return preserveToolExecutionRefusal(key, property, bound);
     };
     const handlers: ProxyHandler<object> = {
       get: (target, key, receiver) => {

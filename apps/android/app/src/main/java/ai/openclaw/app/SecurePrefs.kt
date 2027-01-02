@@ -3,6 +3,7 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.chat.ChatDisplayOptions
+import ai.openclaw.app.chat.ChatEndPullDestination
 import ai.openclaw.app.gateway.GatewayBasicProxyAuthorization
 import ai.openclaw.app.gateway.GatewayBootstrapHandoff
 import ai.openclaw.app.gateway.GatewayCustomHeaders
@@ -71,24 +72,9 @@ data class GatewayCredentials(
     )
 }
 
-internal val defaultSidebarVisiblePages = listOf("home", "threads", "skills", "work")
-internal val defaultSidebarPageOrder =
-  defaultSidebarVisiblePages + listOf("agents", "automations", "usage", "terminal", "desktop")
-
-internal fun sanitizeSidebarPageOrder(pageIds: List<String>): List<String> {
-  val knownIds = defaultSidebarPageOrder.toSet()
-  val supplied =
-    pageIds.map(String::trim).filter { it in knownIds }.distinct()
-  return supplied + defaultSidebarPageOrder.filterNot(supplied::contains)
-}
-
-internal fun sanitizeSidebarVisiblePages(pageIds: List<String>): List<String> {
-  val knownIds = defaultSidebarPageOrder.toSet()
-  val supplied = pageIds.map(String::trim).filter { it in knownIds }.distinct()
-  // The sidebar UI refuses to unpin its final page. An empty persisted set can
-  // therefore only come from corrupt or external state and recovers to defaults.
-  return supplied.ifEmpty { defaultSidebarVisiblePages }
-}
+internal val defaultSidebarPages = listOf("threads", "automations", "usage")
+private val previousSidebarPages = listOf("threads", "skills", "work")
+private val previousSidebarOrder = previousSidebarPages + listOf("agents", "automations", "usage", "terminal", "desktop")
 
 class SecurePrefs(
   context: Context,
@@ -130,6 +116,7 @@ class SecurePrefs(
     private const val appearanceThemeFamilyKey = "appearance.themeFamily"
     private const val appearanceAccentArgbKey = "appearance.accentArgb"
     private const val gatewayAccentArgbKey = "appearance.gatewayAccentArgb"
+    private const val gatewayAccentOwnerKey = "appearance.gatewayAccentOwner"
     private const val appearancePendingPreferencesKey = "appearance.pendingPreferences"
     private const val appearanceLocalOnlyKeysKey = "appearance.localOnlyKeys"
     private const val appearanceSyncMigrationVersionKey = "appearance.syncMigrationVersion"
@@ -288,6 +275,12 @@ class SecurePrefs(
 
   private val _chatWrapCodeLines = MutableStateFlow(plainPrefs.getBoolean("chat.wrapCodeLines", true))
   val chatWrapCodeLines: StateFlow<Boolean> = _chatWrapCodeLines
+
+  private val _chatEndPullEnabled = MutableStateFlow(plainPrefs.getBoolean("chat.endPull.enabled", false))
+  val chatEndPullEnabled: StateFlow<Boolean> = _chatEndPullEnabled
+
+  private val _chatEndPullDestination = MutableStateFlow(ChatEndPullDestination.fromRawValue(plainPrefs.getString("chat.endPull.destination", null)))
+  val chatEndPullDestination: StateFlow<ChatEndPullDestination> = _chatEndPullDestination
   val speakerEnabled: StateFlow<Boolean> = _speakerEnabled
   private val talkChimes = TalkChime.entries.associateWith { MutableStateFlow(plainPrefs.getBoolean(it.key, true)) }
 
@@ -321,9 +314,10 @@ class SecurePrefs(
   private val _appearanceAccentArgb = MutableStateFlow(plainPrefs.takeIf { it.contains(appearanceAccentArgbKey) }?.getLong(appearanceAccentArgbKey, 0L))
   val appearanceAccentArgb: StateFlow<Long?> = _appearanceAccentArgb
 
-  private val _gatewayAccentArgb = MutableStateFlow(plainPrefs.takeIf { it.contains(gatewayAccentArgbKey) }?.getLong(gatewayAccentArgbKey, 0L))
-
-  val gatewayAccentArgb: StateFlow<Long?> = _gatewayAccentArgb
+  private val _gatewayAccentArgb by lazy {
+    MutableStateFlow(if (plainPrefs.contains(gatewayAccentOwnerKey)) savedGatewayAccent(gatewayRegistry.activeStableId.value) else null)
+  }
+  val gatewayAccentArgb: StateFlow<Long?> get() = _gatewayAccentArgb
   private var pendingAppearancePreferences: List<PendingAppearancePreference> = loadPendingAppearancePreferences()
   private var localOnlyAppearancePreferenceKeys: Set<String> = loadLocalOnlyAppearancePreferenceKeys()
   private val appearancePreferenceRevisions = appearanceSyncKeys.associateWith { 0L }.toMutableMap()
@@ -346,11 +340,8 @@ class SecurePrefs(
   private val _sessionCustomGroups = MutableStateFlow(loadStringList(sessionCustomGroupsKey))
   val sessionCustomGroups: StateFlow<List<String>> = _sessionCustomGroups
 
-  private val _sidebarPageOrder = MutableStateFlow(sanitizeSidebarPageOrder(loadStringList(sidebarPageOrderKey)))
-  val sidebarPageOrder: StateFlow<List<String>> = _sidebarPageOrder
-
-  private val _sidebarVisiblePages = MutableStateFlow(sanitizeSidebarVisiblePages(loadStringList(sidebarVisiblePagesKey)))
-  val sidebarVisiblePages: StateFlow<List<String>> = _sidebarVisiblePages
+  private val _sidebarPages = MutableStateFlow(loadSidebarPages())
+  val sidebarPages: StateFlow<List<String>> = _sidebarPages
 
   fun setLastDiscoveredStableId(value: String) = _lastDiscoveredStableId.persistString("gateway.lastDiscoveredStableID", value.trim())
 
@@ -968,6 +959,10 @@ class SecurePrefs(
 
   fun setChatWrapCodeLines(value: Boolean) = _chatWrapCodeLines.persistBoolean("chat.wrapCodeLines", value)
 
+  fun setChatEndPullEnabled(value: Boolean) = _chatEndPullEnabled.persistBoolean("chat.endPull.enabled", value)
+
+  fun setChatEndPullDestination(value: ChatEndPullDestination) = _chatEndPullDestination.persist(value) { putString("chat.endPull.destination", value.rawValue) }
+
   private fun chatDisplayKey(preference: ChatDisplayPreference) = "chat.display.${preference.key}"
 
   // A choice not yet confirmed by the Gateway it was made for outranks the shared one, across restarts and read-only access.
@@ -1057,7 +1052,37 @@ class SecurePrefs(
     )
   }
 
-  internal fun setGatewayAccentArgb(argb: Long?) = _gatewayAccentArgb.persist(argb) { if (argb == null) remove(gatewayAccentArgbKey) else putLong(gatewayAccentArgbKey, argb) }
+  private fun savedGatewayAccent(stableId: String?): Long? =
+    if (stableId != null && gatewayAccentOwner() == stableId && plainPrefs.contains(gatewayAccentArgbKey)) {
+      plainPrefs.getLong(gatewayAccentArgbKey, 0L)
+    } else {
+      null
+    }
+
+  internal fun selectGatewayAccent(stableId: String?) {
+    if (stableId == null) return clearGatewayAccent()
+    _gatewayAccentArgb.value = savedGatewayAccent(stableId)
+  }
+
+  internal fun gatewayAccentOwner(): String? = plainPrefs.getString(gatewayAccentOwnerKey, null)
+
+  internal fun clearGatewayAccent() =
+    _gatewayAccentArgb.persist(null) {
+      remove(gatewayAccentOwnerKey)
+      remove(gatewayAccentArgbKey)
+    }
+
+  internal fun setGatewayAccentArgb(
+    stableId: String,
+    argb: Long?,
+  ) {
+    if (stableId != gatewayRegistry.activeStableId.value) return
+    if (argb == null) return clearGatewayAccent()
+    _gatewayAccentArgb.persist(argb) {
+      putString(gatewayAccentOwnerKey, stableId)
+      putLong(gatewayAccentArgbKey, argb)
+    }
+  }
 
   @Synchronized
   fun setAppearanceTextScale(scale: AppearanceTextScale) = _appearanceTextScale.persist(scale) { putInt(appearanceTextScaleKey, scale.percent) }
@@ -1393,9 +1418,22 @@ class SecurePrefs(
 
   fun setSessionCustomGroups(groups: List<String>) = _sessionCustomGroups.persistStringList(sessionCustomGroupsKey, groups.map(String::trim).filter { it.isNotEmpty() }.distinct())
 
-  fun setSidebarPageOrder(pageIds: List<String>) = _sidebarPageOrder.persistStringList(sidebarPageOrderKey, sanitizeSidebarPageOrder(pageIds))
+  fun setSidebarPages(pageIds: List<String>) {
+    val pages = pageIds.distinct()
+    val stored = listOf("home") + pages
+    val order = loadStringList(sidebarPageOrderKey).distinct()
+    val visible = pages.iterator()
+    val reordered = order.map { if (it in pages) visible.next() else it }
+    persistStringList(sidebarPageOrderKey, (reordered + visible.asSequence().toList() + "home").distinct())
+    persistStringList(sidebarVisiblePagesKey, stored)
+    _sidebarPages.value = pages
+  }
 
-  fun setSidebarVisiblePages(pageIds: List<String>) = _sidebarVisiblePages.persistStringList(sidebarVisiblePagesKey, sanitizeSidebarVisiblePages(pageIds))
+  private fun loadSidebarPages(): List<String> {
+    if (!plainPrefs.contains(sidebarPageOrderKey) && !plainPrefs.contains(sidebarVisiblePagesKey)) return defaultSidebarPages
+    val visible = (loadStringList(sidebarVisiblePagesKey) - "settings").ifEmpty { previousSidebarPages }
+    return (loadStringList(sidebarPageOrderKey) + previousSidebarOrder + visible).distinct().filter { it in visible && it != "home" }
+  }
 
   private fun MutableStateFlow<Boolean>.persistBoolean(
     key: String,

@@ -25,7 +25,7 @@ export function createOpenClawCodingToolsInternal(
   });
 }
 
-/** @deprecated Use createOpenClawCodingToolsAsync to prepare policy through the worker. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use createOpenClawCodingToolsAsync to prepare policy through the worker. Removal is pending until published plugins have migrated. */
 export function createOpenClawCodingTools(options?: PluginCodingToolsOptions): AnyAgentTool[] {
   warnPluginSdkDeprecation({
     family: "tool-surface",

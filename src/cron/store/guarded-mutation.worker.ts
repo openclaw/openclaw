@@ -334,6 +334,8 @@ export function mutateCronJobsInWorker(
           if (
             expected &&
             (!expectedCurrent ||
+              (input.jobMutation.kind !== "remove" &&
+                expectedCurrent.failureDeliveryIntent !== expected.failureDeliveryIntent) ||
               resolveCronJobConfigRevision(expectedCurrent) !== expected.configRevision)
           ) {
             throw new CronJobsStoreChangedError(input.storeKey);

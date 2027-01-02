@@ -4,6 +4,7 @@ import { page, userEvent } from "vitest/browser";
 import { subagentCompletionMessage } from "../../../../src/shared/subagent-completion.js";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import { isApplePlatform } from "../../lib/keyboard-shortcut-contract.ts";
+import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import {
@@ -11,7 +12,9 @@ import {
   renderComposerInto,
   resetComposerFixture,
 } from "./chat-composer.test-support.ts";
+import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { buildPendingInputQueueItems } from "./chat-pending-inputs.ts";
+import { enqueueChatMessage, updateQueuedMessage } from "./chat-queue.ts";
 import { renderChatQueueSolid as ChatQueue } from "./components/chat-composer-queue.tsx";
 import "../../test-helpers/load-styles.ts";
 
@@ -23,6 +26,7 @@ function drawQueue(
 ) {
   const [editing, setEditing] = createSignal(editingId);
   const onEdit = vi.fn((id: string) => setEditing(id));
+  const onEditChange = vi.fn();
   const { container } = mountSolid(() => (
     <ChatQueue
       queue={[
@@ -30,7 +34,7 @@ function drawQueue(
         { id: "second", text: "Second queued prompt", createdAt: 2, sendState: "waiting-idle" },
       ]}
       {...overrides}
-      queuedEdit={{ editingId: editing(), onEdit, onCancel: () => setEditing(null) }}
+      queuedEdit={{ editingId: editing(), onEdit, onEditChange, onCancel: () => setEditing(null) }}
       onQueueRemove={vi.fn()}
     />
   ));
@@ -252,6 +256,74 @@ it("uses the current composer send shortcut when editing a paused queued message
 });
 
 const alex = { profileId: "alex", start: 0, end: 5 };
+
+it("pauses a failed message edit when a participant changes from Send to Suggest", async () => {
+  const { pane, state } = createTestChatPane();
+  const snapshot = pane.context.gateway.snapshot;
+  snapshot.hello = {
+    type: "hello-ok",
+    protocol: 3,
+    auth: { role: "operator", scopes: ["operator.write"] },
+    features: { methods: ["chat.send", "session.suggestions.add", "session.suggestions.list"] },
+  };
+  const setAccess = (invitedAccess: "send" | "suggest") => {
+    state.sessionsResult = sessionsResult([
+      { key: state.sessionKey, kind: "direct", sharingRole: "member", invitedAccess },
+    ]);
+    return pane.render().layout!.primary.chat;
+  };
+  const item = enqueueChatMessage(state, "@Alex review this")!;
+  updateQueuedMessage(state, item.id, (row) => ({
+    ...row,
+    sendState: "failed",
+    sendAttempts: 0,
+    sendSubmittedAtMs: 1,
+    mentions: [alex],
+  }));
+  state.chatMessage = "A separate draft";
+  const send = vi.spyOn(state, "handleSendChat");
+  setAccess("send").failedMessageEdit!.onEdit(item.id, "transcript");
+  const { container, props } = renderComposerFixture();
+  document.body.append(container);
+  onTestFinished(() => resetComposerFixture());
+  const draw = (access: "send" | "suggest") => {
+    const chat = setAccess(access);
+    renderComposerInto(container, {
+      ...props,
+      queue: chat.queue,
+      queuedEdit: chat.queuedEdit,
+      draft: chat.draft,
+      canSend: chat.canSend,
+      suggestionComposer: chat.suggestionComposer,
+      connected: chat.connected,
+      disabledReason: chat.disabledReason,
+    });
+    flush();
+    return chat;
+  };
+  draw("send");
+  expect(state.chatQueuedEdit?.id).toBe(item.id);
+  const editor = page.getByRole("textbox", { name: "Edit queued message" });
+  const remove = page.getByRole("button", { name: "Remove mention" });
+  const submit = page.elementLocator(
+    container.querySelector<HTMLButtonElement>(".chat-queue__edit-submit")!,
+  );
+  const cancel = page.getByRole("button", { name: "Cancel editing and keep the queued message" });
+  await expect.element(editor).toBeEnabled();
+  await expect.element(remove).toBeEnabled();
+  await expect.element(submit).toBeEnabled();
+  expect(draw("suggest")).toMatchObject({ canSend: true, suggestionComposer: true });
+  await expect.element(editor).toBeDisabled();
+  await expect.element(editor).toHaveValue("@Alex review this");
+  await expect.element(remove).toBeDisabled();
+  await expect.element(submit).toBeDisabled();
+  await expect.element(page.getByText("You can’t send messages in this session")).toBeVisible();
+  await expect.element(cancel).toBeEnabled();
+  await cancel.click();
+  expect(state.chatQueuedEdit).toBeNull();
+  expect(state.chatMessage).toBe("A separate draft");
+  expect(send).not.toHaveBeenCalled();
+});
 const undo = () => userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
 
 async function editQueuedMention() {

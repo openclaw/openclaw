@@ -1,16 +1,17 @@
 import path from "node:path";
-import { type MediaKind, mediaKindFromMime } from "./constants.js";
+import { mediaKindFromMime } from "./constants.js";
 import { extnameFromAnyPath } from "./file-name.js";
+import { NATIVE_AUDIO_EXT_BY_MIME, normalizeMimeType } from "./mime-hints.js";
+
+export { kindFromMime } from "./constants.js";
+export {
+  HEADERLESS_CSV_MIME_TYPE,
+  isHeaderlessCsvMime,
+  isNativeAudioFileHint,
+  normalizeMimeType,
+} from "./mime-hints.js";
 
 export const FILE_TYPE_SNIFF_MAX_BYTES = 1024 * 1024;
-
-const NATIVE_AUDIO_EXT_BY_MIME = {
-  "audio/mpeg": ".mp3",
-  "audio/mp3": ".mp3",
-  "audio/wav": ".wav",
-  "audio/wave": ".wav",
-  "audio/x-wav": ".wav",
-};
 
 const EXT_BY_MIME: Record<string, string> = {
   "image/avif": ".avif",
@@ -156,35 +157,36 @@ export function isZipContainerMime(mime: string): boolean {
   return mime.endsWith("+zip") || ZIP_CONTAINER_MIMES.has(mime);
 }
 
-const MIME_SYNONYMS: Record<string, string> = {
-  "image/apng": "image/png",
-  "text/yaml": "application/yaml",
-  "application/x-yaml": "application/yaml",
-  "application/xml": "text/xml",
-  "video/vnd.avi": "video/x-msvideo",
-  "video/matroska": "video/x-matroska",
-};
+const TEXT_APPLICATION_MIME = /^application\/(?:json|javascript|xml|yaml|x-yaml)$/;
 
-export function normalizeMimeType(mime?: string | null): string | undefined {
-  if (!mime) {
-    return undefined;
-  }
-  const cleaned = mime.split(";")[0]?.trim().toLowerCase();
-  if (!cleaned) {
-    return undefined;
-  }
-  return Object.hasOwn(MIME_SYNONYMS, cleaned) ? MIME_SYNONYMS[cleaned] : cleaned;
-}
-
-export const HEADERLESS_CSV_MIME_TYPE = "text/csv; header=absent";
-
-export function isHeaderlessCsvMime(mime: string): boolean {
-  return /^\s*text\/csv\s*(?:;(?!\s*header\s*=)(?:[^";]|"(?:[^"\\]|\\.)*")*)*;\s*header\s*=\s*(?:absent|"\\?a\\?b\\?s\\?e\\?n\\?t")\s*(?:;|$)/i.test(
-    mime,
+export function isTextMime(normalized: string): boolean {
+  return (
+    normalized.startsWith("text/") ||
+    TEXT_APPLICATION_MIME.test(normalized) ||
+    normalized.endsWith("+json") ||
+    normalized.endsWith("+xml")
   );
 }
 
-async function sniffMime(buffer?: Buffer): Promise<string | undefined> {
+const WEAKLY_SIGNED_MEDIA_MIMES = new Set(["image/bmp", "image/gif", "video/quicktime"]);
+
+export function isGifSignature(buffer: Buffer): boolean {
+  return /^GIF8[79]a$/.test(buffer.toString("latin1", 0, 6));
+}
+
+function isTextMistakenForMedia(buffer: Buffer, mime: string): boolean {
+  if (!WEAKLY_SIGNED_MEDIA_MIMES.has(mime)) {
+    return false;
+  }
+  if (mime === "image/gif" && isGifSignature(buffer)) {
+    return false;
+  }
+  return buffer
+    .subarray(0, 4096)
+    .every((byte) => (byte >= 0x20 && byte !== 0x7f) || (byte >= 0x09 && byte <= 0x0d));
+}
+
+async function sniffMime(buffer: Buffer | undefined): Promise<string | undefined> {
   if (!buffer) {
     return undefined;
   }
@@ -251,6 +253,12 @@ export async function detectMimeWithSniff(
     .filter((mime): mime is string => Boolean(mime));
   const headerMime = mimeHints[0];
   const sniffed = await sniffMime(opts.buffer);
+  if (opts.buffer && sniffed && isTextMistakenForMedia(opts.buffer, sniffed)) {
+    const textHint = [extMime, ...mimeHints].find((mime) => mime && isTextMime(mime));
+    if (textHint) {
+      return { mime: textHint, sniffed: undefined };
+    }
+  }
   const sniffedGenericContainer =
     sniffed === "application/octet-stream" || sniffed === "application/zip";
 
@@ -271,14 +279,6 @@ export async function detectMimeWithSniff(
       (mime) => mime && AMBIGUOUS_VIDEO_MIME_BY_AUDIO_MIME[mime] === inferred,
     );
   return { mime: audioContainerHint || inferred || headerMime, sniffed };
-}
-
-export function isNativeAudioFileHint(mime: string, fileName?: string): boolean {
-  const type = normalizeMimeType(mime);
-  return (
-    (type !== undefined && Object.hasOwn(NATIVE_AUDIO_EXT_BY_MIME, type)) ||
-    /\.(?:wav|mp3)$/i.test(fileName ?? "")
-  );
 }
 
 export function extensionForMime(mime?: string | null): string | undefined {
@@ -306,8 +306,4 @@ export function imageMimeFromFormat(format?: string | null): string | undefined 
   }
   const normalized = format.toLowerCase();
   return IMAGE_FORMATS.has(normalized) ? MIME_BY_EXT[`.${normalized}`] : undefined;
-}
-
-export function kindFromMime(mime?: string | null): MediaKind | undefined {
-  return mediaKindFromMime(normalizeMimeType(mime));
 }

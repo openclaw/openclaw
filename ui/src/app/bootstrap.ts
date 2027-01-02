@@ -651,7 +651,11 @@ export function bootstrapApplication(
     },
     start: () => {
       const { bootstrapToken, token, password } = gateway.connection;
-      const waitForHello = bootstrapToken && !token && !password && isDocumentGateway();
+      const waitForHello =
+        (bootstrapToken || gateway.hasStoredDeviceToken?.()) &&
+        !token &&
+        !password &&
+        isDocumentGateway();
       if (!startupLifecycle.signal.aborted && !waitForHello) {
         void config.refresh({ ifNeeded: true, signal: startupLifecycle.signal });
       }

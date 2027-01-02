@@ -3,6 +3,7 @@ import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { hasExplicitOptions } from "../command-options.js";
 import { formatDocsHelp, formatHelpExamples } from "../help-format.js";
 import { collectOption } from "./helpers.js";
+import { applyParentDefaultHelpAction } from "./parent-default-help.js";
 
 async function runAgentsCommandAction(action: () => Promise<void>): Promise<void> {
   const [{ defaultRuntime }, { runCommandWithRuntime }] = await Promise.all([
@@ -96,9 +97,9 @@ export function registerAgentsCommands(program: Command): void {
       });
     });
 
-  agents
-    .command("team")
-    .description("Create a coordinated team of agents")
+  const team = agents.command("team").description("Create a coordinated team of agents");
+  applyParentDefaultHelpAction(team.helpCommand(true));
+  team
     .command("create")
     .description("Create a coordinator and specialists from a bundled preset")
     .option("--preset <name>", "Team preset (team)", "team")

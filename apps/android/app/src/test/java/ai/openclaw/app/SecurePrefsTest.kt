@@ -160,74 +160,40 @@ class SecurePrefsTest {
   }
 
   @Test
-  fun sidebarPageOrderIsSanitizedReactiveAndPersisted() {
-    val context = RuntimeEnvironment.getApplication()
-    context
-      .getSharedPreferences("openclaw.node", Context.MODE_PRIVATE)
-      .edit()
-      .clear()
-      .commit()
-    val prefs = testPrefs(context)
-
-    assertEquals(defaultSidebarPageOrder, prefs.sidebarPageOrder.value)
-
-    prefs.setSidebarPageOrder(listOf("settings", "threads", "home", "threads", "unknown"))
-
-    val legacyOrder = listOf("threads", "home", "skills", "work")
-    val storedOrder = prefs.sidebarPageOrder.value
-    assertEquals(legacyOrder, storedOrder.take(legacyOrder.size))
-    assertTrue("New workspace pages follow the saved order", "usage" in storedOrder.drop(legacyOrder.size))
-    assertEquals(storedOrder.size, storedOrder.distinct().size)
-    assertEquals(storedOrder, testPrefs(context).sidebarPageOrder.value)
-    assertEquals(
-      defaultSidebarPageOrder,
-      sanitizeSidebarPageOrder(listOf("unknown", "unknown")),
-    )
-  }
-
-  @Test
-  fun sidebarVisiblePagesDefaultToMainPagesAndPersistAValidatedSubset() {
-    val context = RuntimeEnvironment.getApplication()
-    context
-      .getSharedPreferences("openclaw.node", Context.MODE_PRIVATE)
-      .edit()
-      .clear()
-      .commit()
-    val prefs = testPrefs(context)
-
-    assertEquals(defaultSidebarVisiblePages, prefs.sidebarVisiblePages.value)
-
-    prefs.setSidebarVisiblePages(listOf("settings", "threads", "usage", "home", "threads", "unknown"))
-
-    val expected = listOf("threads", "usage", "home")
-    assertEquals(expected, prefs.sidebarVisiblePages.value)
-    assertEquals(expected, testPrefs(context).sidebarVisiblePages.value)
-    assertEquals(defaultSidebarVisiblePages, sanitizeSidebarVisiblePages(listOf("unknown")))
-  }
-
-  @Test
-  fun legacySidebarPreferencesDropSettingsAndPreserveOtherPinsAndOrder() {
+  fun sidebarPagesDefaultPersistAndKeepTheShortcutsOfAnEarlierVersion() {
     val context = RuntimeEnvironment.getApplication()
     val plainPrefs = context.getSharedPreferences("openclaw.node", Context.MODE_PRIVATE)
-    for (
-    (storedPins, expectedPins) in
-    listOf(
-      """["settings","threads","work"]""" to listOf("threads", "work"),
-      """["settings"]""" to listOf("home", "threads", "skills", "work"),
-    )
-    ) {
+
+    fun upgraded(
+      order: String?,
+      visible: String?,
+    ): List<String> {
       plainPrefs
         .edit()
         .clear()
-        .putString("sidebar.pageOrder", """["threads","settings","home","work","skills"]""")
-        .putString("sidebar.visiblePages", storedPins)
+        .putString("sidebar.pageOrder", order)
+        .putString("sidebar.visiblePages", visible)
         .commit()
+      return testPrefs(context).sidebarPages.value
+    }
 
-      val prefs = testPrefs(context)
+    assertEquals(defaultSidebarPages, upgraded(null, null))
+    assertEquals(listOf("work", "threads"), upgraded("""["work","settings","home","threads","skills"]""", """["settings","threads","home","work"]"""))
+    assertEquals(listOf("skills", "threads", "work"), upgraded("""["skills","home"]""", null))
+    assertEquals(listOf("threads", "agents"), upgraded(null, """["agents","threads"]"""))
+    assertEquals(emptyList<String>(), upgraded(null, """["home"]"""))
 
-      assertEquals(listOf("threads", "home", "work", "skills"), prefs.sidebarPageOrder.value.take(4))
-      assertFalse("settings" in prefs.sidebarPageOrder.value)
-      assertEquals(expectedPins, prefs.sidebarVisiblePages.value)
+    upgraded("""["home","usage","desktop","threads","agents","skills"]""", """["home","usage","threads"]""")
+    testPrefs(context).setSidebarPages(listOf("threads", "usage"))
+    assertEquals(listOf("threads", "usage"), testPrefs(context).sidebarPages.value)
+    assertEquals(
+      listOf("home", "threads", "desktop", "usage", "agents", "skills"),
+      kotlinx.serialization.json.Json
+        .decodeFromString<List<String>>(requireNotNull(plainPrefs.getString("sidebar.pageOrder", null))),
+    )
+    for (pages in listOf(listOf("usage", "files", "threads"), emptyList())) {
+      testPrefs(context).setSidebarPages(pages)
+      assertEquals(pages, testPrefs(context).sidebarPages.value)
     }
   }
 
