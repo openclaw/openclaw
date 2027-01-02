@@ -1033,9 +1033,11 @@ describe("the turn after a person's command finishes", { timeout: 120_000 }, () 
         await fs.rm(path.join(workspaceDir, `release-${job}`), { force: true });
         await ask(gateway.client, sessionKey, `Run job ${job}.`);
         await release(job);
-        await replyAfter(job);
+        const reply = await replyAfter(job);
+        const account = job === "open" ? ["team-account"] : [];
+        expect(reply?.includes("signed in as team-account")).toBe(job === "open");
+        expect(accounts.toolCallAccounts).toEqual(account);
       }
-      expect(accounts.toolCallAccounts).toEqual(["team-account"]);
     },
   );
 

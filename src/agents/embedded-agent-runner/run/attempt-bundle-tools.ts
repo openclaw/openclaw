@@ -453,7 +453,9 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     const settleSessionEventTools = (callable: typeof toolsRaw, toolsAllow?: string[]) => {
       const coreNames = sessionEventToolNamesRef.filter((name) => !settledNames.includes(name));
       settledNames = [
-        ...callable.filter((tool) => bundledToolNames.has(tool.name)),
+        ...callable.filter(
+          (tool) => bundledToolNames.has(tool.name) && isAgentToolExecutionAvailable(tool),
+        ),
         ...applyEmbeddedToolGrant(signInTools, toolsAllow, { toolMeta: getPluginToolMeta }),
       ].flatMap(toolPolicyNames);
       sessionEventToolNamesRef.splice(0, Infinity, ...coreNames, ...settledNames);
