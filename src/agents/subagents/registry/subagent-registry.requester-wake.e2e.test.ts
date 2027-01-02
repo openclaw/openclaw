@@ -1119,6 +1119,63 @@ describe("requester settle wake product flow", () => {
     },
   );
 
+  const setStopped = async (abortedLastRun: boolean) => {
+    const entry = { ...sessionStore[MAIN_REQUESTER_SESSION_KEY]!, abortedLastRun };
+    sessionStore[MAIN_REQUESTER_SESSION_KEY] = entry;
+    await replaceSessionEntry(
+      { agentId: "main", storePath: sessionStorePath, sessionKey: MAIN_REQUESTER_SESSION_KEY },
+      entry,
+    );
+  };
+
+  it("keeps a stopped chat's yielded result when a sibling without a result to deliver finishes", async () => {
+    await activateRegistry();
+    const stuck = visibleChild("stuck");
+    const sibling = visibleChild("sibling");
+    await spawnVisibleChild({ ...stuck, requesterTurnRunId: "requester-failed" });
+    await registry.registerSubagentRun(
+      createSubagentRunParams({
+        ...sibling,
+        label: sibling.runId,
+        sessionEntry: await prepareChildSession(sibling.childSessionKey, "sess-run-sibling"),
+        requesterSessionKey: MAIN_REQUESTER_SESSION_KEY,
+        expectsCompletionMessage: false,
+      }),
+    );
+    const liveTurn = holdLiveRequesterTurns("requester-failed");
+    await createRequesterYieldTool(MAIN_REQUESTER_SESSION_KEY, "requester-failed").execute(
+      "yield",
+      {},
+    );
+    emitCompleted(stuck.runId, stuck.childSessionKey, "stuck findings");
+    await flushOwnedWork();
+    liveTurn.restore();
+    await setStopped(true);
+    await registry.testing.sweepOnceForTests();
+    await flushOwnedWork();
+    emitCompleted(sibling.runId, sibling.childSessionKey, "sibling findings");
+    await flushOwnedWork();
+    await vi.waitFor(() =>
+      expect(registry.getSubagentRunByRunId(sibling.runId)?.cleanupCompletedAt).toBeDefined(),
+    );
+    await flushOwnedWork();
+    const stuckWakes = () =>
+      getRequesterWakeCalls().filter(({ params }) =>
+        JSON.stringify(params).includes("stuck findings"),
+      );
+    expect(stuckWakes()).toHaveLength(0);
+    expect(registry.getSubagentRunByRunId(stuck.runId)).toMatchObject({
+      requesterTurnYielded: true,
+      delivery: { status: "pending" },
+    });
+
+    await setStopped(false);
+    await registry.testing.sweepOnceForTests();
+    await flushOwnedWork();
+    await waitForDeliveredCleanup(stuck.runId);
+    expect(stuckWakes()).toHaveLength(1);
+  });
+
   it("delivers yielded children's results once after their requester turn ended without settling", async () => {
     await activateRegistry();
     const stuck = visibleChild("stuck");
@@ -1153,14 +1210,6 @@ describe("requester settle wake product flow", () => {
     liveTurn.restore();
     const settle = vi.spyOn(requesterYield, "settleRequesterTurnAfterSessionSpawns");
     onTestFinished(() => settle.mockRestore());
-    const setStopped = async (abortedLastRun: boolean) => {
-      const entry = { ...sessionStore[MAIN_REQUESTER_SESSION_KEY]!, abortedLastRun };
-      sessionStore[MAIN_REQUESTER_SESSION_KEY] = entry;
-      await replaceSessionEntry(
-        { agentId: "main", storePath: sessionStorePath, sessionKey: MAIN_REQUESTER_SESSION_KEY },
-        entry,
-      );
-    };
     await setStopped(true);
     await registry.testing.sweepOnceForTests();
     await flushOwnedWork();
@@ -1175,6 +1224,8 @@ describe("requester settle wake product flow", () => {
     await vi.waitFor(() => expect(getRequesterWakeCalls()).toHaveLength(1));
     expect(settle).toHaveBeenCalledOnce();
     await waitForDeliveredCleanup(stuck.runId);
+    await waitForDeliveredCleanup(twin.runId);
+    expect(registry.getSubagentRunByRunId(twin.runId)?.requesterTurnYielded).toBeUndefined();
     const wake = getRequesterWakeCalls()[0]?.params;
     const findings = String(wake?.internalEvents?.[0]?.result ?? wake?.message);
     expect(findings).toContain("stuck findings");
