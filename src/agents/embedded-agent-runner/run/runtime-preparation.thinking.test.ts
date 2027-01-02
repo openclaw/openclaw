@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AssistantMessageEventStream } from "@openclaw/llm-core";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createAiTransportHost, runWithAiTransportHost } from "../../../../packages/ai/src/host.js";
+import {
+  anthropicEvents,
+  createAnthropicResponse,
+} from "../../../../packages/ai/src/provider-transport-parity.test-support.js";
+import { createAnthropicMessagesTransportStreamFn } from "../../../../packages/ai/src/transports/anthropic-transport-stream.js";
 import { setCurrentPluginMetadataSnapshot } from "../../../plugins/current-plugin-metadata.test-support.js";
 import { loadPluginManifest } from "../../../plugins/manifest.js";
 import { clearPluginMetadataLifecycleCaches } from "../../../plugins/plugin-metadata-lifecycle.js";
@@ -24,6 +31,8 @@ import {
   clearRuntimeAuthProfileStoreSnapshots,
   type AuthProfileStore,
 } from "../../auth-profiles.js";
+import { pickFallbackThinkingLevel } from "../../embedded-agent-helpers/thinking.js";
+import { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import { registerAgentHarness, getRegisteredAgentHarness } from "../../harness/registry.js";
 import {
   runAgentHarnessAttempt,
@@ -37,9 +46,18 @@ import type { PreparedModelThinkingCapability } from "../../model-catalog-lookup
 import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
 import type { ProviderModelProfilePolicy } from "../../model-profile.types.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
+import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
+import { DefaultResourceLoader } from "../../sessions/resource-loader.js";
+import { createAgentSession } from "../../sessions/sdk.js";
+import { SessionManager } from "../../sessions/session-manager.js";
+import { SettingsManager } from "../../sessions/settings-manager.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { makeEmbeddedRunnerAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { createEmptyPreparedModelRuntimeFixture } from "../model.fixture.test-support.js";
+import {
+  createModelGenerationFixture,
+  publishCurrentModelGeneration,
+} from "../model.generation-scope.test-support.js";
 import { createEmptyAgentDiscoveryStores } from "../model.js";
 import { createRunEntryCandidatePlanner } from "../run-entry-runtime.js";
 import { prepareEmbeddedThinking } from "../utils.js";
@@ -100,6 +118,303 @@ const MODEL_ID = "gpt-5.6-luna";
 const PLATFORM = "https://api.openai.com/v1";
 const SUBSCRIPTION = "https://chatgpt.com/backend-api/codex";
 const EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"];
+
+describe("foreground Messages explicit Off handoff", () => {
+  it("hands Off to the active route and keeps the saved preference across account rotation", async () => {
+    const state = await createOpenClawTestState({
+      label: "messages-off-handoff",
+      scenario: "minimal",
+    });
+    onTestFinished(async () => {
+      selectedHarness.id = "codex";
+      setCurrentPluginMetadataSnapshot(undefined);
+      resetPluginRuntimeStateForTest();
+      clearPluginMetadataLifecycleCaches();
+      clearRuntimeAuthProfileStoreSnapshots();
+      await state.cleanup();
+    });
+    selectedHarness.id = "openclaw";
+
+    const workspaceDir = state.workspaceDir;
+    const agentDir = state.agentDir();
+    const provider = "messages-fixture";
+    const modelId = "claude-opus-5-5";
+    const routes: {
+      name: string;
+      mandatoryWire?: true;
+      nativeCapabilityDefault?: true;
+      observeReasoning?: true;
+      thinkingRequired?: true;
+      authoredLevels?: string[];
+      hookLevels?: ("off" | "low" | "high")[];
+      offMappedTo?: "off" | "high" | null;
+      expected: "off" | "low";
+      effort?: "low";
+    }[] = [
+      { name: "optional", expected: "off" },
+      { name: "hook-restricted", hookLevels: ["low", "high"], expected: "low", effort: "low" },
+      { name: "hook-allows-off", hookLevels: ["off", "high"], expected: "off" },
+      {
+        name: "provider-mandatory",
+        mandatoryWire: true,
+        observeReasoning: true,
+        expected: "low",
+        effort: "low",
+      },
+      {
+        name: "native-capability-default",
+        nativeCapabilityDefault: true,
+        observeReasoning: true,
+        expected: "low",
+        effort: "low",
+      },
+      { name: "optional-after-mandatory", observeReasoning: true, expected: "off" },
+      { name: "account-required", thinkingRequired: true, expected: "low", effort: "low" },
+      {
+        name: "authored-excludes-off",
+        authoredLevels: ["low", "high"],
+        expected: "low",
+        effort: "low",
+      },
+      { name: "explicit-off-exclusion", offMappedTo: null, expected: "low", effort: "low" },
+      { name: "off-maps-to-high", offMappedTo: "high", expected: "low", effort: "low" },
+      { name: "off-maps-to-off", offMappedTo: "off", expected: "off" },
+      { name: "empty-authored-levels", authoredLevels: [], expected: "off" },
+      { name: "invalid-authored-levels", authoredLevels: ["unrecognized"], expected: "off" },
+      { name: "authored-off-alias", authoredLevels: ["none", "high"], expected: "off" },
+    ];
+    const profiles = routes.map((route) => `${provider}:${route.name}`);
+    const config = { auth: { order: { [provider]: profiles } } };
+    const generation = createModelGenerationFixture({
+      label: "messages-off-handoff",
+      provider,
+      requestProvider: provider,
+      modelId,
+      runtimeApi: "anthropic-messages",
+      agentDir,
+      workspaceDir,
+      config,
+    });
+    const [entry] = generation.pluginRegistry.providers;
+    assert(entry);
+    const resolveThinkingProfile = vi.fn<NonNullable<ProviderPlugin["resolveThinkingProfile"]>>(
+      ({ baseUrl }) => {
+        const levels = routes.find(
+          ({ name }) => baseUrl === `https://${name}.messages.example.test`,
+        )?.hookLevels;
+        return levels ? { levels: levels.map((id) => ({ id, label: id })) } : undefined;
+      },
+    );
+    entry.provider.resolveThinkingProfile = resolveThinkingProfile;
+    entry.provider.preferRuntimeResolvedModel = () => true;
+    entry.provider.resolveDynamicModel = ({ authProfileId }) => {
+      const route = routes[profiles.indexOf(authProfileId ?? "")] ?? routes[0];
+      assert(route);
+      return {
+        ...generation.resolveDynamicModel(),
+        baseUrl: `https://${route.name}.messages.example.test`,
+        reasoning: route.thinkingRequired !== true,
+        params: route.nativeCapabilityDefault
+          ? undefined
+          : {
+              claudeCapabilities: {
+                adaptiveThinking: true,
+                disabledThinking: route.mandatoryWire !== true,
+              },
+            },
+        thinkingLevelMap: route.offMappedTo === undefined ? undefined : { off: route.offMappedTo },
+        compat: { thinkingRequired: route.thinkingRequired, thinkingLevels: route.authoredLevels },
+      };
+    };
+    publishCurrentModelGeneration(generation);
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: Object.fromEntries(
+        profiles.map((profileId) => [profileId, { type: "api_key", provider, key: "fixture-key" }]),
+      ),
+    } satisfies AuthProfileStore);
+
+    const runId = "messages-off-handoff";
+    const runtime = await withPluginRuntimeGenerationScope(generation.preparedModelRuntime, () =>
+      prepareEmbeddedRunRuntime({
+        assertCurrent: () => {},
+        runParams: {
+          runId,
+          admittedRunContext: createTestAdmittedRunContext(runId),
+          sessionId: runId,
+          sessionKey: `agent:main:${runId}`,
+          agentId: "main",
+          prompt: "Hi",
+          workspaceDir,
+          timeoutMs: 5_000,
+          config,
+          thinkLevel: "low",
+          thinkingExplicit: true,
+          requestedThinkLevel: "off",
+        },
+        provider,
+        modelId,
+        agentDir,
+        workspaceDir,
+        globalLane: "test",
+        hookRunner: undefined,
+        hookContext: { sessionId: runId, workspaceDir },
+        markStartupStage: () => {},
+        notifyExecutionPhase: () => {},
+        fallbackConfigured: false,
+        preparedModelRuntime: generation.preparedModelRuntime,
+      }),
+    );
+
+    try {
+      expect(runtime.profileCandidates.slice(0, profiles.length)).toEqual(profiles);
+      const sessionManager = guardSessionManager(SessionManager.inMemory(workspaceDir), {
+        contextWindowTokens: runtime.snapshot().effectiveModel.contextWindow,
+      });
+      const resourceLoader = new DefaultResourceLoader({ cwd: workspaceDir, agentDir });
+      const settingsManager = SettingsManager.inMemory({
+        compaction: { enabled: false },
+        retry: { enabled: false },
+      });
+      const requests: Request[] = [];
+      const host = createAiTransportHost({
+        buildModelFetch: () => async (input, init) => {
+          requests.push(new Request(input, init));
+          return createAnthropicResponse(anthropicEvents);
+        },
+      });
+      const transport = createAnthropicMessagesTransportStreamFn();
+      const streamSimple = vi.fn((...args: Parameters<typeof transport>) => {
+        const stream = runWithAiTransportHost(host, () => transport(...args));
+        assert(stream instanceof AssistantMessageEventStream);
+        return stream;
+      });
+
+      for (const [index, route] of routes.entries()) {
+        if (index > 0) {
+          expect(
+            await withPluginRuntimeGenerationScope(generation.preparedModelRuntime, () =>
+              runtime.advanceAttemptAuthProfile(),
+            ),
+          ).toBe(true);
+        }
+        const active = runtime.snapshot();
+        const model = active.effectiveModel;
+        expect(active.lastProfileId).toBe(profiles[index]);
+        expect(model).toMatchObject({ id: modelId, provider, reasoning: true });
+        expect(model.compat?.thinkingRequired).toBe(route.thinkingRequired);
+        expect(model.params?.canonicalModelId).toBeUndefined();
+        if (route.hookLevels || route.mandatoryWire) {
+          expect(model.compat?.thinkingLevels).toBeUndefined();
+          expect(resolveThinkingProfile).toHaveBeenCalledWith(
+            expect.objectContaining({ baseUrl: `https://${route.name}.messages.example.test` }),
+          );
+        }
+        const { agentCoreThinkingLevel, providerThinkingLevel } = prepareEmbeddedThinking(
+          active.thinkLevel,
+          active.projectThinkingLevel ?? model,
+        );
+        const modelRegistry = runtime.modelRegistry;
+        modelRegistry.registerProvider(provider, { api: "anthropic-messages", streamSimple });
+        const { session } = await createAgentSession({
+          cwd: workspaceDir,
+          model,
+          thinkingLevel: agentCoreThinkingLevel,
+          thinkingExplicit: true,
+          tools: [],
+          systemPrompt: "Test session prompt",
+          modelRegistry,
+          resourceLoader,
+          sessionManager,
+          settingsManager,
+        });
+        const onReasoningStream = vi.fn();
+        const subscription = route.observeReasoning
+          ? subscribeEmbeddedAgentSession({
+              runId,
+              session,
+              sessionId: runId,
+              reasoningMode: "stream",
+              thinkingLevel: active.thinkLevel,
+              onReasoningStream,
+            })
+          : undefined;
+        try {
+          await session.prompt("Hi");
+          await subscription?.waitForPendingEvents();
+          if (route.observeReasoning) {
+            if (route.expected === "off") {
+              expect.soft(onReasoningStream, route.name).not.toHaveBeenCalled();
+            } else {
+              expect.soft(onReasoningStream, route.name).toHaveBeenCalled();
+            }
+          }
+          if (route.mandatoryWire || route.nativeCapabilityDefault) {
+            const attemptedThinkingLevel = providerThinkingLevel ?? active.thinkLevel;
+            assert(attemptedThinkingLevel);
+            expect
+              .soft(
+                pickFallbackThinkingLevel({
+                  message: "Reasoning is mandatory for this endpoint. Supported values are: low.",
+                  model,
+                  attempted: new Set([attemptedThinkingLevel]),
+                  canRetry: active.canRetryThinkingLevel,
+                  thinkingExplicit: true,
+                }),
+                route.name,
+              )
+              .toBeUndefined();
+          }
+          expect.soft(active.thinkLevel, route.name).toBe(route.expected);
+          expect.soft(session.thinkingLevel, route.name).toBe(route.expected);
+          expect(session.agent.state.messages.at(-1)).toMatchObject({
+            role: "assistant",
+            stopReason: "stop",
+          });
+          expect
+            .soft(
+              sessionManager
+                .getEntries()
+                .flatMap((transcriptEntry) =>
+                  transcriptEntry.type === "thinking_level_change"
+                    ? [transcriptEntry.thinkingLevel]
+                    : [],
+                ),
+              route.name,
+            )
+            .toEqual(["off"]);
+          expect(streamSimple).toHaveBeenCalledTimes(index + 1);
+          expect(streamSimple.mock.lastCall?.[0]).toBe(model);
+          expect.soft(streamSimple.mock.lastCall?.[2], route.name).toMatchObject({
+            reasoning: route.expected,
+            onPayload: expect.any(Function),
+          });
+          expect(requests).toHaveLength(index + 1);
+          const request = requests.at(-1);
+          assert(request);
+          expect(request.method).toBe("POST");
+          expect(new URL(request.url).hostname).toBe(`${route.name}.messages.example.test`);
+          const payload: unknown = await request.json();
+          expect(payload).toMatchObject({ model: modelId });
+          if (route.effort) {
+            expect.soft(payload, route.name).toMatchObject({
+              thinking: { type: "adaptive", display: "summarized" },
+              output_config: { effort: route.effort },
+            });
+          } else {
+            expect.soft(payload, route.name).toMatchObject({ thinking: { type: "disabled" } });
+            expect.soft(payload, route.name).not.toHaveProperty("output_config");
+          }
+        } finally {
+          subscription?.unsubscribe();
+          session.dispose();
+        }
+      }
+    } finally {
+      runtime.stopRuntimeAuthRefreshTimer();
+    }
+  });
+});
 
 describe("selected route thinking metadata at runtime preparation", () => {
   let state: OpenClawTestState;

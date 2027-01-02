@@ -330,6 +330,7 @@ export function createSubagentRegistryPublicApi(config: {
       sessionKey: string;
       agentId: string;
       waitForMessage: boolean;
+      commandsAwaited?: boolean;
       hasPendingWork: () => boolean;
       acknowledgment?: string;
     }) => {

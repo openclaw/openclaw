@@ -1793,6 +1793,7 @@ esac
       detect_downloader() { :; }
       require_bin() { :; }
       download_file() {
+        [[ "$1" != */"$FAILED_DOWNLOAD" ]] || return 4
         case "$1" in
           */SHASUMS256.txt) printf '%s\\n' "$SHASUMS_LINE" > "$2" ;;
           *) printf 'node tarball fixture\\n' > "$2" ;;
@@ -1814,6 +1815,7 @@ esac
       install_node linux x64
     `,
         {
+          FAILED_DOWNLOAD: "",
           SHASUMS_LINE: "fixture-sha  node-v24.24.0-linux-x64.tar.gz",
           ACTUAL_SHA: "fixture-sha",
           ...env,
@@ -1833,6 +1835,16 @@ esac
     );
     expect(failed.stdout).toContain("found Node unknown, SQLite unavailable");
     expectActive(oldRuntime, "v22.23.2");
+    for (const file of ["SHASUMS256.txt", "node-v24.24.0-linux-x64.tar.gz"]) {
+      const offline = install({ FAILED_DOWNLOAD: file });
+      expect(offline.status).toBe(4);
+      expect(offline.stdout).toContain(
+        `Could not download https://nodejs.org/dist/v24.24.0/${file}`,
+      );
+      expect(offline.stdout).toContain("network or proxy settings, then rerun the installer");
+      expect(offline.stdout).toContain("try another --node-version");
+      expectActive(oldRuntime, "v22.23.2");
+    }
     const missingLine = install({ SHASUMS_LINE: "fixture-sha  other-file.tar.gz" });
     expect(missingLine.status).toBe(1);
     expect(missingLine.stdout).toContain("Failed to resolve Node shasum");

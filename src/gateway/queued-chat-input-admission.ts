@@ -5,6 +5,7 @@ import type { SessionPendingInputRow } from "../config/sessions/session-pending-
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import type { GatewayClient } from "./server-methods/client-types.js";
 
 type QueuedChatInputTarget = {
   agentId: string;
@@ -37,6 +38,16 @@ export const queuedChatInputAdmission = resolveGlobalSingleton(
 export function readQueuedChatInputAdmission(runId: string): QueuedChatInputAdmission | undefined {
   const current = queuedChatInputAdmission.getStore();
   return current?.target.runId === runId ? current : undefined;
+}
+
+export function isReplayedUserInput(runId: string, client: GatewayClient | null | undefined) {
+  const waiting = readQueuedChatInputAdmission(runId);
+  return (
+    waiting?.recoverQueuedInput !== undefined &&
+    waiting.operatorAuthority !== undefined &&
+    waiting.operatorAuthority === client?.internal?.operatorRunAuthority &&
+    client.internal.agentToolCaller === undefined
+  );
 }
 
 type QueuePause = Pick<SessionEntry, "queuePausedAt" | "queuePausedFor">;
