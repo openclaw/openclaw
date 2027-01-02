@@ -331,18 +331,19 @@ restricted. If the query fails, Linux uses the process stack limit on glibc or
 the 128 KiB limit on musl. macOS queries `kern.argmax` with `sysctl`. If the
 checker cannot determine the limit, restore `getconf` and retry.
 
-The checker inspects the indexed hook checkout even when Git supplies a different
-working tree or index. It uses the hook’s `language_version` first, then the
-repository’s `default_language_version`. Without either setting, it prefers the
-completed environments from the v2026.12.26 workflow (`python3.14` for zizmor and
-`system` for actionlint). If those are missing it tries other completed versions
-in descending natural order. The cache index does not record which interpreter
-a previous local run used.
+For standard hooks the checker also looks for a completed native scanner in
+the configured pre-commit store, then in OpenClaw's private store. A verified
+scanner can run without its original runner, Python or Go. The checker inspects
+the indexed checkout even when Git supplies a different working tree or index.
+It prefers the environments from the v2026.12.26 workflow (`python3.14` for
+zizmor and `system` for actionlint), then tries other completed versions in
+descending natural order.
 
 To skip one scanner, use `SKIP=actionlint pnpm check:workflows` or
 `SKIP=zizmor pnpm check:workflows`. The repository checks still run.
 The standard actionlint hook runs with `SKIP`, `PREK_SKIP` and `PREK_BINARY`
-cleared after selection. The checker tries an installed prek 0.6.2 first.
+cleared after selection. If it needs a runner, the checker tries an installed
+prek 0.6.2 first.
 On platforms with a prek npm package and a cached actionlint hook, it checks
 whether pnpm can run that version offline. If pnpm cannot launch or validate
 the hook, it tries an installed `pre-commit` or `python3 -m pre_commit` before
@@ -353,13 +354,14 @@ the checker runs the package offline and propagates any hook failure.
 Stock hooks split long file lists into batches.
 An installed runner can still need Git or Go downloads on its first run.
 
-The checker verifies both upstream pins before either scanner runs. Changing a
+The checker verifies both upstream pins before either scanner runs. It checks
+the configuration after each scan and fails if the file has changed. Changing a
 hook, repeating its ID, using a scanner name as an alias or setting global
 options sends the affected checks to a hook runner. A new remote revision
 also goes through the runner until its manifest has been checked for aliases.
 
 For custom hooks the runner reads a private, byte-for-byte copy of the checked
-`.pre-commit-config.yaml`. Changes to the original during the run fail the check.
+`.pre-commit-config.yaml`.
 It resolves aliases, stages, language versions and dependencies in configuration
 order. This includes local and third-party hooks selected by the same name.
 The checker passes the candidate workflow paths and the original `SKIP` value.
@@ -382,7 +384,9 @@ the runner chooses its default. Use a store only you can write to. Custom
 hooks use the same store and trust settings as a direct invocation of the
 runner. The runner may load manifests for other
 repositories in the same file, including skipped hooks. A store containing
-only the scanner executable can still require a download.
+only the scanner executable can still require a download. If you run
+`pre-commit gc`, warm the store again before going offline. The runner can
+discard entries associated only with a temporary copy of the configuration.
 
 When you skip a scanner by ID under prek, the checker asks [prek list](https://github.com/j178/prek/blob/v0.6.2/crates/prek/src/cli/list.rs#L40-L58)
 which hooks match at the pre-commit stage. It clears `SKIP` and sets
@@ -405,10 +409,7 @@ paths. The installation record needs the Go language version and the
 The checker looks for a completed hook in the configured store, the platform
 default and the private OpenClaw caches, in that order. It asks the selected
 prek runner to validate the checkout without fetching. If validation rejects a
-store, the checker skips it for the rest of that scan. Before starting a cold
-prek install, the checker looks for an installed pre-commit runner with a
-completed, verified hook in its configured or private store. A writable checkout
-without a finished installation does not take priority. If the npm runner or hook
+store, the checker skips it for the rest of that scan. If the npm runner or hook
 is missing, the checker prefers an installed pre-commit runner over a download.
 If you uninstall Go, the checker can still use the hook offline when
 other users cannot recreate the toolchain directory.

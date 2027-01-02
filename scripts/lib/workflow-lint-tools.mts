@@ -1539,19 +1539,14 @@ function onCheckoutDrive(path: string) {
 type PreCommitPlan = {
   hook: HookCache;
   check: CheckHook;
-  completedOnly?: boolean;
 };
 
 function privateHookHome() {
   return ownCacheDirectory(join(cacheHome(), "openclaw", "hooks"));
 }
 
-export function cachedPreCommitHome(contents: string, plan: PreCommitPlan) {
-  const external = stockPreCommitHome(plan);
-  if (external) {
-    return { home: external, root: external };
-  }
-  if (plan.completedOnly && !existsSync(join(cacheHome(), "openclaw", "hooks"))) {
+function privateStockLocation(contents: string) {
+  if (!existsSync(join(cacheHome(), "openclaw", "hooks"))) {
     return undefined;
   }
   const root = tryToolInstall(privateHookHome);
@@ -1562,8 +1557,16 @@ export function cachedPreCommitHome(contents: string, plan: PreCommitPlan) {
   if (!existsSync(join(dir, "db.db")) || !cachePathAllowed(dir, root)) {
     return undefined;
   }
-  const home = stockPreCommitHome(plan, dir);
-  return home ? { home, root } : undefined;
+  return { home: dir, root };
+}
+
+export function cachedPreCommitHome(contents: string, plan: PreCommitPlan) {
+  const external = stockPreCommitHome(plan);
+  if (external) {
+    return { home: external, root: external };
+  }
+  const location = privateStockLocation(contents);
+  return location && stockPreCommitHome(plan, location.home) ? location : undefined;
 }
 
 function usableHookConfig(file: string, preCommit: boolean) {
@@ -1830,7 +1833,18 @@ function cachedEnvironment(bin: string, hook: HookCache) {
   return env;
 }
 
-export function resolveCachedHook(hook: HookCache, usable?: CheckHook) {
+export function resolveCachedHook(hook: HookCache, usable?: CheckHook, contents?: string) {
+  const external = readIndexedHook(hook, usable);
+  if (!contents || external?.command || external?.runPinnedZizmor || (!usable && external)) {
+    return external;
+  }
+  const location = privateStockLocation(contents);
+  return location
+    ? (readIndexedHook({ ...hook, home: location.home }, usable) ?? external)
+    : external;
+}
+
+function readIndexedHook(hook: HookCache, usable?: CheckHook) {
   const mode = hook.tool === "zizmor" ? "pinned-input" : "execute";
   return withHookIndex(hook, mode, (db, root) => {
     const row = indexedCheckout(db, root, hook.repo, hook.revision, mode);
@@ -1889,7 +1903,7 @@ function hasHookInstallation(dir: string) {
 }
 
 function stockPreCommitHome(
-  { hook, check, completedOnly }: PreCommitPlan,
+  { hook, check }: PreCommitPlan,
   home?: string,
   mode: "cached" | "allow-install" = "cached",
 ) {
@@ -1899,7 +1913,7 @@ function stockPreCommitHome(
       return undefined;
     }
     if (row === "uncloned") {
-      return mode === "allow-install" && !completedOnly ? root : undefined;
+      return mode === "allow-install" ? root : undefined;
     }
     const { checkout } = row;
     const manifest = join(checkout, ".pre-commit-hooks.yaml");
@@ -1923,13 +1937,8 @@ function stockPreCommitHome(
       }
       installed = true;
     }
-    if (!installed) {
-      if (completedOnly) {
-        return undefined;
-      }
-      if (mode === "cached") {
-        accessSync(checkout, constants.W_OK);
-      }
+    if (!installed && mode === "cached") {
+      accessSync(checkout, constants.W_OK);
     }
     return root;
   });

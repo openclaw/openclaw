@@ -296,11 +296,6 @@ async function runPlan(plan: WorkflowPlan, inputs: ReturnType<typeof workflowInp
   if (plan.kind === "configured") {
     const before = files.map(workflowDigest);
     runConfiguredHook(tool, files, plan.bytes);
-    if (!readFileSync(configPath).equals(plan.bytes)) {
-      throw new Error(
-        `${configPath} changed during the check. Inspect the configuration and rerun.`,
-      );
-    }
     if (files.some((file, i) => workflowDigest(file) !== before[i])) {
       throw new WorkflowFailure({
         message: `[check-workflows] ${tool} changed workflow files. Inspect the changes and rerun.`,
@@ -425,7 +420,7 @@ function runActionlint(
   if (!regular.length) {
     return;
   }
-  const cached = resolveCachedHook(cache, hasPinnedActionlint);
+  const cached = resolveCachedHook(cache, hasPinnedActionlint, plan.configText);
   if (
     runCachedHook(cached, (command, env) =>
       hookExit(runHookBatches("actionlint", command, [], [regular], env)),
@@ -539,24 +534,15 @@ function runStockHook(
   plan: StockPlan,
   selected: string[],
   env: NodeJS.ProcessEnv,
-  supplied: PreCommitRunner | undefined,
-  {
-    temporaryPrek,
-    completedOnly,
-  }: { temporaryPrek?: ReturnType<typeof installedPrek>; completedOnly?: boolean } = {},
+  installed: PreCommitRunner | undefined,
+  { temporaryPrek }: { temporaryPrek?: ReturnType<typeof installedPrek> } = {},
 ) {
   const { tool, configText } = plan;
   const preCommit = {
     hook: plan.cache,
-    completedOnly,
     check: tool === "actionlint" ? hasPinnedActionlint : probeCachedZizmor,
   };
-  const cached =
-    temporaryPrek || completedOnly ? cachedPreCommitHome(configText, preCommit) : undefined;
-  const installed = completedOnly ? cached && installedPreCommit(env) : supplied;
-  if (completedOnly && !installed) {
-    return;
-  }
+  const cached = temporaryPrek ? cachedPreCommitHome(configText, preCommit) : undefined;
   const invoke = (runner: PreCommitRunner) => {
     return withStockHook(
       configText,
@@ -573,8 +559,7 @@ function runStockHook(
     );
   };
   if (installed && (!temporaryPrek || cached)) {
-    invoke(installed);
-    return true as const;
+    return invoke(installed);
   }
   const local = tool === "actionlint" ? temporaryPrek : installedPrek(env);
   if (!local || cached) {
@@ -643,15 +628,7 @@ function runManagedHook(plan: StockPlan, files: string[]) {
   const prepare = () => preparePrekConfig(configText, plan.cache, rejected);
   const warm = packaged ? cached() : undefined;
   const scan = (runner: typeof local) => {
-    let config = runner ? cached(runner) : warm;
-    if (
-      runner &&
-      !config &&
-      runStockHook(plan, selected, env, undefined, { completedOnly: true })
-    ) {
-      return;
-    }
-    config ??= prepare();
+    let config = (runner ? cached(runner) : warm) ?? prepare();
     if (config && !runner && !warm) {
       if (!acquireNpmPrek({ ...env, PREK_HOME: config.home })) {
         console.warn("[check-workflows] pnpm could not acquire prek. Trying the pinned hook.");
@@ -732,7 +709,7 @@ async function runZizmor(plan: StockPlan, filenames: string[]) {
     limit >= 30 * 1024 &&
     chunkFormatFilesForCommand(filenames, ["zizmor", ...args]).length <= 1
       ? undefined
-      : resolveCachedHook(cache, direct ? undefined : probeCachedZizmor);
+      : resolveCachedHook(cache, direct ? undefined : probeCachedZizmor, plan.configText);
   const groups = chunkFormatFilesForCommand(
     filenames,
     [cached?.hookPath ?? "zizmor", ...args],
@@ -784,8 +761,14 @@ try {
   const inputs = workflowInputs();
   const actionlint = workflowPlan(config, "actionlint", ACTIONLINT_REPO, ACTIONLINT_REVISION);
   const zizmor = workflowPlan(config, "zizmor", ZIZMOR_REPO, ZIZMOR_REVISION);
-  await runPlan(actionlint, inputs);
-  await runPlan(zizmor, inputs);
+  for (const plan of [actionlint, zizmor]) {
+    await runPlan(plan, inputs);
+    if (!readFileSync(configPath).equals(config.bytes)) {
+      throw new Error(
+        `${configPath} changed during the check. Inspect the configuration and rerun.`,
+      );
+    }
+  }
 
   run("node", ["scripts/generate-ci-git-owner.mts", "--check"]);
   run("node", ["scripts/check-composite-action-input-interpolation.mjs"]);

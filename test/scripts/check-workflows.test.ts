@@ -160,23 +160,16 @@ describe("check-workflows", () => {
     { store: "ready", expected: ["probe", "checkout", "offline"], status: 7 },
     { store: "installed-default", expected: ["probe", "checkout", "offline"], status: 7 },
     { store: "installed-rejected", expected: ["probe", "checkout", "offline"], status: 7 },
-    { store: "installed-private-ready", expected: ["probe", "checkout", "offline"], status: 7 },
-    {
-      store: "installed-private-rejected",
-      expected: ["probe", "checkout", "retained"],
-      status: 13,
-    },
+    { store: "installed-private-ready", expected: ["private"], status: 1 },
+    { store: "installed-private-rejected", expected: ["private"], status: 1 },
     {
       store: "installed-private-partial-rejected",
       expected: ["probe", "checkout", "offline"],
       status: 7,
     },
-    { store: "installed-private-empty", expected: ["probe", "retained"], status: 13 },
-    {
-      store: "installed-private-inactive-rejected",
-      expected: ["probe", "checkout", "offline"],
-      status: 7,
-    },
+    { store: "installed-private-empty", expected: ["private"], status: 1 },
+    { store: "installed-private-inactive-rejected", expected: ["private"], status: 1 },
+    { store: "installed-private-no-runner", expected: ["private"], status: 1 },
     { store: "installed-misplaced", expected: ["probe", "checkout", "offline"], status: 7 },
     {
       store: "npm-acquired-rejected",
@@ -300,7 +293,10 @@ describe("check-workflows", () => {
         writeCommand(bin, "git", ['/bin/cat "$4/.git/HEAD"']);
         mkdirSync(path.join(dir, "bin"), { recursive: true });
         writeCommand(path.join(dir, "bin"), "actionlint", [
-          "echo v1.7.13-0.20260419144658-011a6d15e749",
+          'if [ "$1" = --version ]; then echo v1.7.13-0.20260419144658-011a6d15e749; exit 0; fi',
+          'test "$#" = 1 && test "$1" = .github/workflows/a.yaml || exit 22',
+          "echo private >> calls",
+          "exit 13",
         ]);
         if (!store.includes("partial")) {
           writeFileSync(path.join(dir, ".install_state_v2"), "");
@@ -313,7 +309,7 @@ describe("check-workflows", () => {
           index.close();
         }
       }
-      if (!acquire) {
+      if (!acquire && store !== "installed-private-no-runner") {
         writeCommand(bin, "pre-commit", [
           'if [ "$1" = "--version" ]; then exit 0; fi',
           'if [ -n "$RETAINED" ] && [ "$PRE_COMMIT_HOME" = "$RETAINED" ]; then echo retained >> calls; exit 13; fi',
@@ -385,6 +381,9 @@ describe("check-workflows", () => {
       if (store === "shared") {
         chmodSync(tools, 0o775);
       }
+      if (store === "installed-private-no-runner") {
+        rmSync(path.join(bin, "pnpm"));
+      }
       const args = [scriptPath];
       if (store.endsWith("-no-links")) {
         const repos = (parse(config) as { repos: { repo: string }[] }).repos.filter(
@@ -414,7 +413,7 @@ describe("check-workflows", () => {
         );
         args.unshift("--import", inject);
       }
-      if (store.startsWith("installed-")) {
+      if (store.startsWith("installed-") && store !== "installed-private-no-runner") {
         writeCommand(bin, "prek", ['exec pnpm --offline dlx @j178/prek@0.6.2 "$@"']);
       }
       const configured =
@@ -2262,6 +2261,28 @@ describe("check-workflows", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "stops before the second scanner when stock actionlint changes the configuration",
+    () => {
+      const { temp } = workflowFixture();
+      writeCommand(temp, "node", ["echo unexpected > post"]);
+      writeCommand(temp, "actionlint", [
+        'if [ "$1" = --version ]; then echo v1.7.13-0.20260419144658-011a6d15e749; exit 0; fi',
+        'echo "repos: []" > .pre-commit-config.yaml',
+      ]);
+      writeCommand(temp, "zizmor", ["echo unexpected > scanned"]);
+      const result = spawnSync(testNodeExecPath, [scriptPath], {
+        cwd: temp,
+        encoding: "utf8",
+        env: { PATH: temp, HOME: temp },
+      });
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toContain(".pre-commit-config.yaml changed during the check");
+      expect(existsSync(path.join(temp, "scanned"))).toBe(false);
+      expect(existsSync(path.join(temp, "post"))).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "runs the checked bytes when the config changes during runner discovery and fails before postchecks",
     () => {
       const { temp, config, configPath } = workflowFixture();
@@ -2710,8 +2731,14 @@ describe("check-workflows", () => {
     "reads only a completed %s hook for the indexed checkout and revision",
     (tool) => {
       const parent = tempDirs.make("check-workflows-cache-");
-      const home = path.join(parent, "private");
-      mkdirSync(home, { mode: 0o700 });
+      const contents = JSON.stringify({ tool });
+      vi.stubEnv("XDG_CACHE_HOME", parent);
+      let home: string;
+      try {
+        home = withStockHook(contents, undefined, (entry) => entry.home);
+      } finally {
+        vi.unstubAllEnvs();
+      }
       const repo = "https://example.invalid/workflow-hook";
       const checkout = path.join(home, "repo-fixture");
       mkdirSync(checkout);
@@ -2781,7 +2808,19 @@ describe("check-workflows", () => {
       const state = path.join(hookDir, ".install_state_v1");
       writeFileSync(state, '{"additional_dependencies":');
       expect(resolveCachedHook(hook, () => true)).toBeUndefined();
-      writeFileSync(state, '{"additional_dependencies": []}');
+      vi.stubEnv("XDG_CACHE_HOME", parent);
+      vi.stubEnv("PRE_COMMIT_HOME", path.join(parent, "empty"));
+      try {
+        const cached = () => resolveCachedHook({ repo, revision, tool }, () => true, contents);
+        expect(cached()).toBeUndefined();
+        writeFileSync(state, '{"additional_dependencies": []}');
+        expect(cached()).toEqual(expected);
+        expect(
+          resolveCachedHook({ repo, revision, tool }, () => true, contents + " "),
+        ).toBeUndefined();
+      } finally {
+        vi.unstubAllEnvs();
+      }
       expect(resolveCachedHook(hook, () => true)).toEqual(expected);
       writeFileSync(state, '{"additional_dependencies":["other"]}');
       expect(resolveCachedHook(hook, () => true)).toBeUndefined();
