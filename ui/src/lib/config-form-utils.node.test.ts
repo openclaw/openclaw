@@ -130,7 +130,7 @@ describe("pruneEmptyConfigForm", () => {
     expect(pruneEmptyConfigForm(form, originalForm)).toEqual(form);
   });
 
-  it("prunes newly empty objects while retaining authored empties and array positions", () => {
+  it("prunes new empty objects when callers do not supply the pre-cleanup draft", () => {
     const form = {
       gateway: { remote: { nested: {} } },
       authored: {},
@@ -143,6 +143,28 @@ describe("pruneEmptyConfigForm", () => {
       authored: {},
       items: [{}, "second"],
       ui: { theme: "dark" },
+    });
+  });
+
+  it("prunes containers emptied by cleanup while retaining authored empties and array positions", () => {
+    const form = {
+      gateway: { remote: {} },
+      providers: { "custom-1": {}, unfinished: {} },
+      authored: {},
+      items: [{ nested: {}, authored: {} }, "second"],
+    };
+    const original = { authored: {} };
+    const beforeCleanup = {
+      ...form,
+      gateway: { remote: { token: "" } },
+      providers: { "custom-1": {}, unfinished: { voiceId: "" } },
+      items: [{ nested: { label: "" }, authored: {} }, "second"],
+    };
+
+    expect(pruneEmptyConfigForm(form, original, beforeCleanup)).toEqual({
+      providers: { "custom-1": {} },
+      authored: {},
+      items: [{ authored: {} }, "second"],
     });
   });
 
