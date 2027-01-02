@@ -359,6 +359,13 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
 
   async function clear(pluginId: string, key?: string, assertCurrent?: () => void): Promise<void> {
     await enqueue(async () => {
+      rows ??= await load();
+      const stored = rows.notifications.some(
+        (row) => row.plugin_id === pluginId && (key === undefined || row.entry_key === key),
+      );
+      if (!stored) {
+        return;
+      }
       await write<void>(
         (scope) =>
           scope.execute({
