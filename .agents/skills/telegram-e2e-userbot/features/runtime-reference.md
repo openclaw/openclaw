@@ -176,6 +176,10 @@ The direct driver also accepts `send --forum-topic-id <id>`. TDLib 1.8.71 uses
 `messageTopicThread`. Inspect `topicType` and `topicId` on both the sent message
 and the SUT reply. A reply in the general topic does not prove topic routing.
 
+If a send falls inside the recording window but readiness or a parent action
+uses up the remaining time, the recorder reports `not-sent` and stops the
+scenario. A send scheduled outside the window stays unsent.
+
 A send confirmation failure stops later scenario actions in both the recorder
 and Node runner. The uncertain send is never retried. Passive Telegram recording
 continues to the original deadline, preserving late updates and the failed

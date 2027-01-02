@@ -891,6 +891,9 @@ export async function recordSelectedChat({
         if (closed) {
           throw closed;
         }
+        if (due < deadline && scheduledAction.type !== "click" && clock() >= deadline) {
+          throw new Error("Recording deadline passed before the scheduled send");
+        }
       } catch (error) {
         signal?.throwIfAborted();
         actionError = recorder.actionFailure(
@@ -901,7 +904,7 @@ export async function recordSelectedChat({
         ).message;
         break;
       }
-      if (due === deadline || clock() >= deadline) {
+      if (due === deadline) {
         if (actions.some((a) => a.awaitReply)) {
           actionError = recorder.actionFailure(
             index,

@@ -1206,6 +1206,10 @@ test("does not dispatch when the last parent barrier arrives after the recording
   const summary = await result;
   assert.equal(requests.length, 0);
   assert.deepEqual(summary.sentMessageIds, []);
+  const missed = json(join(options.root, "action-failure.json"));
+  assert.equal(missed.actionIndex, 1);
+  assert.equal(missed.sendOutcome, "not-sent");
+  assert.equal(missed.error, summary.actionError);
   assert.equal(existsSync(join(options.root, "1")), false);
 });
 

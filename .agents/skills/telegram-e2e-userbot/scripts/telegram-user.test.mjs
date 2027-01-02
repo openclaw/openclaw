@@ -1542,6 +1542,7 @@ test("failed or cancelled sends never publish a successful receipt", async (t) =
 });
 
 function burst(t, fault) {
+  const start = 2_000_000_000_000;
   const { client, root, env, emit } = deliveryFixture(t, () => assert.fail("unexpected send"));
   env.TELEGRAM_E2E_STATE_DIR = root;
   const ready = join(root, "ready.json");
@@ -1594,6 +1595,7 @@ function burst(t, fault) {
       {
         env,
         open: () => client,
+        clock: () => start + (fault === "expired" && existsSync(ready) ? 120 : 0),
         fetchImpl: async (url, init) => {
           if (typeof url !== "string") {
             throw new TypeError("expected a string Bot API URL");
@@ -1610,7 +1612,7 @@ function burst(t, fault) {
             return ok({ id: fault === "bot" ? 44 : 42 });
           }
           assert.equal(existsSync(ready), true);
-          const date = Math.floor(Date.now() / 1000);
+          const date = Math.floor(start / 1000);
           const result = {
             chat: { type: "private", id: fault === "wrong-recipient" ? 42 : 43 },
             from: { id: 42 },
@@ -1664,6 +1666,20 @@ test("forwardBurst uses the leased private peer and tester-side IDs for the post
   assert.deepEqual(f.forwarded, [[37, 39]]);
   assert.deepEqual(result.sentMessageIds, [51, 52]);
   assert.doesNotMatch(readFileSync(f.record, "utf8"), /synthetic/u);
+});
+
+test("forwardBurst reports an in-window action missed while publishing readiness", async (t) => {
+  const f = burst(t, "expired");
+  const result = await f.run();
+  assert.deepEqual(f.calls, ["getMe"]);
+  assert.deepEqual(f.forwarded, []);
+  assert.deepEqual(result.sentMessageIds, []);
+  assert.match(result.actionError, /deadline/u);
+  const [failure] = readRecording(f.record);
+  assert.equal(failure.actionType, "forwardBurst");
+  assert.equal(failure.actionIndex, 0);
+  assert.equal(failure.sendOutcome, "not-sent");
+  assert.equal(failure.error, result.actionError);
 });
 
 test("forwardBurst checks both identities before readiness and never forwards an unverified pair", async (t) => {
