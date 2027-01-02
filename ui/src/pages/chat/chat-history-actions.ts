@@ -1,5 +1,11 @@
-import { estimateBase64DecodedBytes } from "@openclaw/media-core/base64";
-import { MAX_DOCUMENT_BYTES, mediaKindFromMime } from "@openclaw/media-core/constants";
+import { estimateBase64DecodedBytes, isValidBase64 } from "@openclaw/media-core/base64";
+import {
+  isNativeAudioMime,
+  MAX_AUDIO_BYTES,
+  MAX_DOCUMENT_BYTES,
+  MAX_VIDEO_BYTES,
+  mediaKindFromMime,
+} from "@openclaw/media-core/constants";
 import type { SessionsRewindResult } from "../../api/types.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -9,13 +15,20 @@ import {
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
 import { generateAttachmentId, releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
-import { RESTORED_ATTACHMENT_BASE64 } from "./attachment-restoration.ts";
+import { restoreRecordingIntent } from "./attachment-restoration.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { loadChatBranches } from "./chat-history-branches.ts";
-import { resetChatHistoryProjection, setChatError } from "./chat-history-state.ts";
+import { refreshChatBranches } from "./chat-history-branches.ts";
+import {
+  chatHistoryRequests,
+  pendingChatBranchChange,
+  resetChatHistoryProjection,
+  setChatError,
+} from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { getChatPendingInputs, mutateChatPendingInput } from "./chat-pending-inputs.ts";
+import type { ChatPendingInputView } from "./chat-pending-inputs.types.ts";
+import { clearRetainedReconnectReply } from "./chat-reconnect-reply.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import type { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
@@ -30,6 +43,47 @@ import { getChatSessionProjection } from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { clearChatMessagesFromCache } from "./session-message-cache.ts";
 import type { SessionSnapshotInvalidationReason } from "./session-snapshot-invalidation-events.ts";
+
+export async function withdrawQueuedChatInput(
+  state: ChatHistoryHost,
+  view: ChatPendingInputView,
+  input: ChatPendingInputView["queuedInputs"][number],
+  reload = true,
+): Promise<boolean> {
+  const { client } = state;
+  if (!client || !state.connected || !input.runId || view.cancelling?.has(input.id)) {
+    return false;
+  }
+  const cancelling = (view.cancelling ??= new Set());
+  cancelling.add(input.id);
+  chatRunPresentation(state).publish();
+  const connectionIsCurrent = captureChatConnectionOwner(state);
+  try {
+    const result = await requestChatAbort(client, {
+      sessionKey: view.sessionKey,
+      agentId: view.agentId,
+      runId: input.runId,
+      ...(isIncognitoComposerScope(state, view) ? {} : { discardPendingInput: true }),
+    });
+    const current = getChatPendingInputs(state) === view && connectionIsCurrent();
+    if (!current) {
+      return false;
+    }
+    if (result.ok) {
+      if (reload) {
+        await loadChatHistory(state, { supersedeInFlight: true });
+      }
+    } else {
+      state.chatError = formatUiError(result.error);
+    }
+    return result.ok && result.stopped;
+  } finally {
+    cancelling.delete(input.id);
+    if (getChatPendingInputs(state) === view) {
+      chatRunPresentation(state).publish();
+    }
+  }
+}
 
 export function cancelPendingQueuedChatInput(state: ChatHistoryHost, id: string): boolean {
   const view = getChatPendingInputs(state);
@@ -46,40 +100,10 @@ export function cancelPendingQueuedChatInput(state: ChatHistoryHost, id: string)
   const input = view?.queuedInputs.find(
     (item) => `pending-input:${item.id}` === id && item.queued && item.state === "queued",
   );
-  const client = state.client;
   if (!view || !input?.runId) {
     return false;
   }
-  if (!client || !state.connected || view.cancelling?.has(input.id)) {
-    return true;
-  }
-  const cancelling = (view.cancelling ??= new Set());
-  cancelling.add(input.id);
-  chatRunPresentation(state).publish();
-  const connectionIsCurrent = captureChatConnectionOwner(state);
-  const current = () => getChatPendingInputs(state) === view && connectionIsCurrent();
-  void requestChatAbort(client, {
-    sessionKey: view.sessionKey,
-    agentId: view.agentId,
-    runId: input.runId,
-    ...(isIncognitoComposerScope(state, view) ? {} : { discardPendingInput: true }),
-  })
-    .then(async (result) => {
-      if (!current()) {
-        return;
-      }
-      if (!result.ok) {
-        state.chatError = formatUiError(result.error);
-        return;
-      }
-      await loadChatHistory(state, { supersedeInFlight: true });
-    })
-    .finally(() => {
-      cancelling.delete(input.id);
-      if (getChatPendingInputs(state) === view) {
-        chatRunPresentation(state).publish();
-      }
-    });
+  void withdrawQueuedChatInput(state, view, input);
   return true;
 }
 
@@ -130,14 +154,27 @@ export function restoreChatEditorDraft(
   releaseChatAttachmentPayloads(current);
   const attachments: ChatAttachment[] = [];
   let incomplete = result.editorAttachmentsIncomplete;
-  for (const { mimeType, data, fileName } of result.editorAttachments ?? []) {
-    const limit =
-      mediaKindFromMime(mimeType) === "document" ? MAX_DOCUMENT_BYTES : RESTORED_MEDIA_MAX_BYTES;
+  for (const {
+    type,
+    mimeType,
+    data,
+    fileName,
+    origin,
+    recordingRevision,
+  } of result.editorAttachments ?? []) {
+    const kind = mediaKindFromMime(mimeType);
+    const recording = restoreRecordingIntent(type, mimeType, recordingRevision);
+    const limit = recording.recordedAudio
+      ? MAX_AUDIO_BYTES
+      : kind === "document" || (origin && isNativeAudioMime(mimeType))
+        ? MAX_DOCUMENT_BYTES
+        : kind === "video"
+          ? MAX_VIDEO_BYTES
+          : RESTORED_MEDIA_MAX_BYTES;
     if (
       !RESTORED_ATTACHMENT_MIME.test(mimeType) ||
-      data.length % 4 !== 0 ||
       estimateBase64DecodedBytes(data) > limit ||
-      !RESTORED_ATTACHMENT_BASE64.test(data)
+      !isValidBase64(data)
     ) {
       incomplete = true;
       continue;
@@ -145,11 +182,37 @@ export function restoreChatEditorDraft(
     attachments.push({
       id: generateAttachmentId(),
       mimeType,
+      ...recording,
+      ...(origin ? { origin } : {}),
       ...(fileName ? { fileName } : {}),
       dataUrl: `data:${mimeType};base64,${data}`,
     });
   }
   return { draft: result.editorText ?? "", attachments, editorAttachmentsIncomplete: incomplete };
+}
+
+function beginChatBranchChange(
+  state: ChatState,
+  isCurrent: () => boolean,
+  ownsRewind?: (id: string) => boolean,
+) {
+  state.chatInputRecall?.pending?.controller.abort();
+  const changes = (chatHistoryRequests(state).branchChanges ??= new Set());
+  const ready = Promise.withResolvers<boolean>();
+  const change = { isCurrent, ready: ready.promise, ownsRewind };
+  changes.add(change);
+  return (history?: ReturnType<typeof loadChatHistory>) => {
+    if (changes.delete(change)) {
+      ready.resolve(
+        history
+          ? history.then(
+              (result) => Boolean(result) && isCurrent(),
+              () => false,
+            )
+          : false,
+      );
+    }
+  };
 }
 
 export async function rewindChatHistory(
@@ -158,7 +221,7 @@ export async function rewindChatHistory(
   attachmentReads: Pick<ChatAttachmentReadLifecycle, "abortReads" | "readSignal">,
   onIncompleteRestore?: () => void,
 ): Promise<{ editorText?: string } | null> {
-  if (!state.client || !state.connected) {
+  if (!state.client || !state.connected || pendingChatBranchChange(state, entryId)) {
     return null;
   }
   const { sessionKey, agentParams, connectionIsCurrent, viewMatches, viewIsCurrent } =
@@ -174,12 +237,12 @@ export async function rewindChatHistory(
   const composerSignature = readComposer();
   const attachmentReadSignal = attachmentReads.readSignal;
   const ownsComposer = captureChatComposerReplacement(state, sessionKey, agentParams.agentId);
+  const ownsRewind = (id: string) => id === entryId && ownsComposer();
+  const finishChange = beginChatBranchChange(state, viewIsCurrent, ownsRewind);
   try {
     const result = await state.sessions.rewind(sessionKey, entryId, agentParams);
     const editorText = result.editorText ?? "";
     clearCachedChatMessagesForSession(state, sessionKey, agentParams.agentId, "cache-eviction");
-    // The restored prompt is the user's next action, so every exit refills the
-    // composer first and reloads the transcript after.
     const reload = async () => {
       if (!viewMatches()) {
         return;
@@ -190,11 +253,13 @@ export async function rewindChatHistory(
         .slice(0, Math.max(0, rewindIndex))
         .filter((entry) => !entry.pending)
         .map((entry) => entry.message);
+      clearRetainedReconnectReply(state);
       resetChatHistoryProjection(state, agentParams.agentId, retainedHistory);
-      await Promise.all([loadChatHistory(state), loadChatBranches(state)]);
+      state.chatRunError = null;
+      const history = loadChatHistory(state);
+      finishChange(history);
+      await Promise.all([history, refreshChatBranches(state)]);
     };
-    // Rewind commits history independently; only its unchanged composer package
-    // receives the restored prompt.
     if (!connectionIsCurrent() || !ownsComposer() || readComposer() !== composerSignature) {
       await reload();
       return null;
@@ -217,7 +282,6 @@ export async function rewindChatHistory(
     const restored = restoreChatEditorDraft(result, state.chatAttachments);
     state.chatAttachments = restored.attachments;
     state.handleChatDraftChange(restored.draft, []);
-    // Publish the complete restored draft before cancellation notifies the pane.
     if (attachmentReads.readSignal === attachmentReadSignal) {
       attachmentReads.abortReads();
     }
@@ -232,6 +296,8 @@ export async function rewindChatHistory(
       scheduleChatScroll(state);
     }
     return null;
+  } finally {
+    finishChange();
   }
 }
 
@@ -243,14 +309,19 @@ export async function switchChatHistoryBranch(
     return false;
   }
   const { sessionKey, agentParams, viewMatches, viewIsCurrent } = captureChatHistoryView(state);
+  const finishChange = beginChatBranchChange(state, viewIsCurrent);
   try {
     await state.sessions.switchBranch(sessionKey, leafEntryId, agentParams);
     clearCachedChatMessagesForSession(state, sessionKey, agentParams.agentId, "cache-eviction");
     if (!viewMatches()) {
       return false;
     }
+    clearRetainedReconnectReply(state);
     resetChatHistoryProjection(state, agentParams.agentId);
-    await Promise.all([loadChatHistory(state), loadChatBranches(state)]);
+    state.chatRunError = null;
+    const history = loadChatHistory(state);
+    finishChange(history);
+    await Promise.all([history, refreshChatBranches(state)]);
     return viewIsCurrent();
   } catch (error) {
     if (viewIsCurrent()) {
@@ -258,5 +329,7 @@ export async function switchChatHistoryBranch(
       scheduleChatScroll(state);
     }
     return false;
+  } finally {
+    finishChange();
   }
 }

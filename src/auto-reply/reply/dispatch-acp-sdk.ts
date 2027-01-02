@@ -5,7 +5,9 @@ import type {
   PluginHookReplyDispatchResult,
 } from "../../plugins/types.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
+import { readReplyDispatchChatOperatorAuthority } from "./acp-same-chat-authority.js";
 import { hasExplicitCommandContextText } from "./context-text.js";
+import { acpMediaTitleSources } from "./dispatch-acp-media-title.js";
 import { finalizeInboundContextForSdk, isFinalizedInboundContext } from "./inbound-context.js";
 
 const loadDispatchAcpRuntime = createLazyRuntimeModule(() => import("./dispatch-acp.runtime.js"));
@@ -47,6 +49,7 @@ export async function tryDispatchAcpReplyHookCore(
   const legacyFullToolDetails = event.shouldSendFullToolDetailsAsync
     ? undefined
     : event.shouldSendFullToolDetails;
+  let titleSource: string | undefined;
   const result = await runtime.tryDispatchAcpReply({
     ctx: finalizedCtx,
     cfg: ctx.cfg,
@@ -80,20 +83,28 @@ export async function tryDispatchAcpReplyHookCore(
     onReplyStart: ctx.onReplyStart,
     onAgentRunStart: ctx.onAgentRunStart,
     onPreparedAgentRunStart: ctx.onPreparedAgentRunStart,
+    onMediaTitleSource: (source) => {
+      titleSource = source;
+    },
     turnAdoption: ctx.turnAdoption,
     userTurnTranscriptRecorder: ctx.userTurnTranscriptRecorder,
     prepareAssistantTranscriptMessage: ctx.prepareAssistantTranscriptMessage,
     recordProcessed: ctx.recordProcessed,
     markIdle: ctx.markIdle,
+    chatOperatorAuthority: readReplyDispatchChatOperatorAuthority(ctx),
   });
 
   if (!result) {
     return;
   }
 
-  return {
+  const claim = {
     handled: true,
     queuedFinal: result.queuedFinal,
     counts: result.counts,
   };
+  if (titleSource && !ctx.abortSignal?.aborted) {
+    acpMediaTitleSources.getStore()?.set(claim, titleSource);
+  }
+  return claim;
 }

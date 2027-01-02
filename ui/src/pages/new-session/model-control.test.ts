@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { CyberAccessProgram, GatewayAgentRow, ModelCatalogEntry } from "../../api/types.ts";
+import { invalidateModelCatalogCache } from "../../lib/model-catalog-cache.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { buildSelectedSessionCreateParams } from "./draft-create-params.ts";
@@ -16,12 +17,15 @@ import {
 import { contextWith, renderControl } from "./model-control.test-support.ts";
 import type { ModelSelectionChange, NewSessionModelLoadOptions } from "./model-selection.ts";
 import * as modelTarget from "./model-target.ts";
-import { loadNewSessionPreference, replaceBrowserPreference } from "./preferences.ts";
+import {
+  loadNewSessionPreference,
+  replaceBrowserPreference,
+  type NewSessionPreference,
+} from "./preferences.ts";
 
 const luna = { id: "gpt-5.6-luna", name: "GPT-5.6 Luna", provider: "openai" };
 const sol = { id: "gpt-5.6-sol", name: "GPT-5.6 Sol", provider: "openai", reasoning: true };
 
-// The trigger shows the OpenAI mark, so its visible name drops "GPT"; its accessible name stays full.
 function expectCompactTrigger(trigger: Element | null | undefined, full: string, visible: string) {
   expect(trigger?.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
   expect(trigger?.querySelector(".chat-controls__inline-select-label")?.textContent?.trim()).toBe(
@@ -50,7 +54,6 @@ function setup(
   const find = (attribute: string, value?: string) => controlElement(draw(), attribute, value);
   return { ...state, control, changed, targetSelected, draw, find };
 }
-// Keep cold picker compilation outside the interaction readiness checks.
 beforeAll(() =>
   Promise.all([
     import("../chat/components/chat-model-picker-panel.tsx"),
@@ -183,6 +186,7 @@ it("reuses runtime resolution until model inputs change, including mutable defau
   expect(control.resolveAgentRuntime()?.id).toBe("local");
 
   request.mockResolvedValue({ models: [{ ...luna, agentRuntime: hosted }] });
+  invalidateModelCatalogCache(context.gateway.snapshot.client!);
   control.invalidate();
   control.load(context, "main", true, { agent });
   await vi.waitFor(() => expect(control.resolveAgentRuntime()?.id).toBe("hosted"));
@@ -191,7 +195,6 @@ it("reuses runtime resolution until model inputs change, including mutable defau
 });
 
 it("does not borrow a provider for an ambiguous draft target", async () => {
-  // The model view test covers the first open of the lazy panel.
   await import("../chat/components/chat-model-picker-panel.tsx");
   const { control, context, changed } = setup([
     testModel("openai", "model", {
@@ -229,7 +232,6 @@ it("waits for selected-agent defaults after catalog hydration", async () => {
   expect(controlElement(ready, "model-default", "true")?.textContent).toContain(sol.name);
   expectCompactTrigger(controlElement(ready, "model-select"), sol.name, "5.6 Sol");
   expect(controlElement(ready, "thinking-select")?.textContent).toContain("High");
-  // The effort panel is lazy; its first chunk load can land after the synchronous draw.
   await vi.waitFor(() =>
     expect(
       controlElement(draw(effortAgent), "thinking-slider")?.dataset.chatThinkingValues,
@@ -288,6 +290,7 @@ it("does not restore a stale preference when picker-open recovery succeeds", asy
     expect(draw().querySelectorAll("[data-chat-model-option]")).toHaveLength(2),
   );
   request.mockReturnValueOnce(refresh.promise);
+  invalidateModelCatalogCache(context.gateway.snapshot.client!);
   control.invalidate(false);
   control.load(context, "main", true, options);
   expect(find("model-catalog-state")).toBeNull();
@@ -322,7 +325,7 @@ it("drops a stored model and reasoning when manual selection is denied", async (
   });
   expect(request).toHaveBeenCalledOnce();
   expect(control).toMatchObject({ selected: "", thinkingLevel: "" });
-  expect(changed).toHaveBeenLastCalledWith({ model: "", thinkingLevel: "" });
+  expect(changed).toHaveBeenLastCalledWith({ model: "", thinkingLevel: "" }, expect.any(Function));
 });
 
 it("clears xhigh when an interactive model switch targets a profile ending at high", async () => {
@@ -348,7 +351,11 @@ it("clears xhigh when an interactive model switch targets a profile ending at hi
   flush();
   find("model-option", "demo/limited")!.click();
   expect(control).toMatchObject({ selected: "demo/limited", thinkingLevel: "" });
-  expect(changed).toHaveBeenLastCalledWith({ model: "demo/limited", thinkingLevel: "" });
+  expect(changed).toHaveBeenLastCalledWith({
+    model: "demo/limited",
+    agentRuntime: "",
+    thinkingLevel: "",
+  });
 });
 const catalog = (id: string, startTerminal = true) => ({
   id,
@@ -513,6 +520,103 @@ describe("configured defaults", () => {
     };
   }
 
+  it("keeps an explicit model link distinct from a case variant when defaults arrive again", async () => {
+    const { control, load, settled } = setupDefaults();
+    const initialModel = "openai/OTHER-MODEL";
+    load({ initialModel });
+    await settled();
+    expect(control.modelForSubmission()).toBe(initialModel);
+    load({ initialModel });
+    await settled();
+    expect(control.modelForSubmission()).toBe(initialModel);
+  });
+
+  it.each([false, true])(
+    "uses a ready default alias without overriding a pinned runtime (reversed: %s)",
+    async (reversed) => {
+      const aliases = [
+        testModel("codex", "default-model", {
+          available: false,
+          unavailableReason: "missing-auth",
+          agentRuntime: { id: "codex", source: "provider" },
+        }),
+        testModel("openai", "default-model", {
+          available: true,
+          agentRuntime: { id: "openclaw", source: "provider" },
+        }),
+      ];
+      const orderedAliases = reversed ? aliases.toReversed() : aliases;
+      const { control, context } = setup(orderedAliases, [], agent);
+      control.load(context, "main", true, { agent });
+      await control.metadataRead;
+      expect(control.modelSelectionBlockedReason(agent)).toBeUndefined();
+      const target = (runtime: string) =>
+        modelTarget.resolveDraftModelTarget(
+          "openai/default-model",
+          undefined,
+          orderedAliases,
+          runtime,
+        )?.entry;
+      expect(target("codex")?.unavailableReason).toBe("missing-auth");
+      expect(target("openclaw")?.available).toBe(true);
+    },
+  );
+
+  it.each([false, true])(
+    "checks the linked model's account before Send (reversed: %s)",
+    async (reversed) => {
+      const rows = [
+        testModel("fixture", "Voice", { available: false, unavailableReason: "missing-auth" }),
+        testModel("fixture", "voice", { available: true }),
+      ];
+      const { control, context } = setup(reversed ? rows.toReversed() : rows);
+      control.load(context, "main", true, { agent, initialModel: "fixture/Voice" });
+      await control.metadataRead;
+      expect(control.modelForSubmission()).toBe("fixture/Voice");
+      expect(control.modelSelectionBlockedReason(agent)).toContain("No account is available");
+      control.selectModel("fixture/voice");
+      expect(control.modelForSubmission()).toBe("fixture/voice");
+      expect(control.modelSelectionBlockedReason(agent)).toBeUndefined();
+    },
+  );
+
+  it("keeps the linked model when only effort changed before a defaults refresh", async () => {
+    const initialModel = "openai/OTHER-MODEL";
+    const { control, context } = setup(
+      [
+        ...models,
+        testModel("openai", "OTHER-MODEL", {
+          reasoning: true,
+          thinkingLevels: levels(["low", "high"]),
+        }),
+      ],
+      [],
+      agent,
+    );
+    control.load(context, "main", true, { agent, initialModel });
+    await control.metadataRead;
+    expect(control.modelForSubmission()).toBe(initialModel);
+    const props = control.renderProps({ context, agent, agentId: "main", sending: false });
+    props.onThinkingSelect?.("low", props.sessionKey);
+    control.load(context, "main", true, { agent });
+    expect(control.thinkingLevel).toBe("low");
+    expect(control.modelForSubmission()).toBe(initialModel);
+  });
+
+  it("keeps the linked model while restoring late speed and Access preferences", async () => {
+    const { control, load, settled } = setupDefaults();
+    const initialModel = agent.model.primary;
+    load({ initialModel, preference: null });
+    await settled();
+    load();
+    await settled();
+    expect({
+      model: control.modelForSubmission(),
+      fastMode: control.fastMode,
+      access: control.accessProgramForSubmission(),
+    }).toEqual({ model: initialModel, fastMode: true, access: preference.cyberAccessProgram });
+  });
+
   it("preserves URL intent until the next agent", async () => {
     const { control, load, settled } = setupDefaults();
     load({ initialModel: preference.model });
@@ -669,6 +773,133 @@ it("keeps a saved Fast preference without offering it on a route that excludes p
   expect(find("speed-option", "ultrafast")?.getAttribute("aria-checked")).toBe("true");
   find("speed-option", "off")!.click();
   expect(control.fastMode).toBe(false);
+});
+
+it.each(["model", "runtime"] as const)(
+  "clears an Ultrafast draft only on an explicit unsupported %s switch",
+  async (switchKind) => {
+    const agent = { id: "main", model: { primary: "openai/gpt-5.6-luna" } };
+    const { context, control, find } = setup([
+      {
+        ...luna,
+        reasoning: true,
+        available: true,
+        supportsFastMode: true,
+        serviceTiers: ["default", "priority"],
+      },
+      {
+        ...sol,
+        available: true,
+        supportsFastMode: true,
+        serviceTiers: ["default", "priority", "ultrafast"],
+        agentRuntime: { id: "openclaw", source: "model" },
+        runtimeChoices: [
+          {
+            agentRuntime: { id: "codex", source: "model" },
+            available: true,
+            supportsFastMode: true,
+            serviceTiers: ["default", "priority"],
+          },
+        ],
+      },
+    ]);
+    control.load(context, "main", true, { agent, preference: { fastMode: "ultrafast" } });
+    await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+    expect(control.fastMode).toBe("ultrafast");
+    control.selectModel("");
+    expect(control.fastMode).toBe("ultrafast");
+
+    control.selectModel("openai/gpt-5.6-sol");
+    expect(control.fastMode).toBe("ultrafast");
+    if (switchKind === "model") {
+      find("model-option", "openai/gpt-5.6-luna")!.click();
+    } else {
+      find("model-runtime", "codex")!.click();
+    }
+    expect(control.modelForSubmission()).toBe(switchKind === "model" ? "" : "openai/gpt-5.6-sol");
+    expect(control.agentRuntime).toBe(switchKind === "model" ? undefined : "codex");
+    expect(control.fastMode).toBeUndefined();
+    expect(find("speed-option", "off")?.getAttribute("aria-checked")).toBe("true");
+  },
+);
+
+it.each(["unsupported", "supported", "unknown", "runtime", "proxy", "default"] as const)(
+  "submits a restored Ultrafast preference without rewriting it (%s)",
+  async (route) => {
+    const model = "openai/speed-fixture";
+    const { context } = contextWith([
+      testModel("openai", "speed-fixture", {
+        supportsFastMode: true,
+        supportsServiceTierRecovery: route !== "proxy",
+        ...(route === "unknown"
+          ? {}
+          : { serviceTiers: route === "supported" ? ["ultrafast"] : ["default", "priority"] }),
+        ...(route === "runtime"
+          ? {
+              serviceTiers: ["ultrafast"],
+              runtimeChoices: [
+                {
+                  agentRuntime: { id: "codex", source: "model" },
+                  supportsFastMode: true,
+                  serviceTiers: ["default", "priority"],
+                },
+              ],
+            }
+          : {}),
+      }),
+    ]);
+    context.config.current.newSessionModelDefaults = "last-used";
+    if (route === "default") {
+      Object.assign(context.sessions.state.result!.defaults!, {
+        model: "speed-fixture",
+        modelProvider: "openai",
+      });
+    }
+    const { state, persistModelPreference } = createRepositoryFixture();
+    const control = managed.track(state.modelControl);
+    const preference = {
+      model: route === "default" ? "" : model,
+      fastMode: "ultrafast" as const,
+      ...(route === "runtime" ? { agentRuntime: "codex" } : {}),
+    };
+    control.load(context, "main", true, { preference });
+    await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+    const params = buildSelectedSessionCreateParams(state, {
+      message: "Restored speed proof",
+      visibility: "normal",
+    });
+    expect(params.model).toBe(route === "default" ? undefined : model);
+    expect(params.fastMode).toBe("ultrafast");
+    expect(control.fastMode).toBe("ultrafast");
+    expect(preference.fastMode).toBe("ultrafast");
+    expect(persistModelPreference).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps a fresh explicit speed choice in the create request after catalog refresh", async () => {
+  const model = testModel("openai", "speed-fixture", {
+    available: true,
+    supportsFastMode: true,
+    serviceTiers: ["default", "ultrafast"],
+  });
+  const { context, request } = contextWith([model]);
+  const { state } = createRepositoryFixture();
+  const control = managed.track(state.modelControl);
+  control.load(context, "main", true);
+  await control.metadataRead;
+  control.selectModel("openai/speed-fixture");
+  controlElement(renderControl(control, context, "main"), "speed-option", "ultrafast")!.click();
+  request.mockResolvedValue({ models: [{ ...model, serviceTiers: ["default", "priority"] }] });
+  invalidateModelCatalogCache(context.gateway.snapshot.client!);
+  control.invalidate();
+  control.load(context, "main", true);
+  await control.metadataRead;
+  expect(
+    buildSelectedSessionCreateParams(state, {
+      message: "Explicit speed proof",
+      visibility: "normal",
+    }),
+  ).toMatchObject({ model: "openai/speed-fixture", fastMode: "ultrafast" });
 });
 
 it("clears speed when switching to a provider without a wire mapping", async () => {
@@ -893,6 +1124,7 @@ it("preserves an explicit Access choice across model and catalog changes", async
   control.selectModel("openai/gpt-5.6-sol");
   expect(control.draftSelection("main")).toMatchObject({ cyberAccessProgram: "daybreak_red" });
   request.mockResolvedValue({ models: [] });
+  invalidateModelCatalogCache(context.gateway.snapshot.client!);
   control.invalidate();
   control.load(context, "main", true, { preference });
   await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
@@ -1037,3 +1269,338 @@ it.each([
     );
   },
 );
+
+describe("Effort edits and the remembered model", () => {
+  const row = (provider: string, id: string, efforts = ["low", "high", "xhigh"]) =>
+    testModel(provider, id, { reasoning: true, thinkingLevels: levels(efforts) });
+  const fallback = row("example", "default");
+  const remembered = row("remembered", "a");
+  const agent = { id: "main", model: { primary: "example/default" } };
+  const partial = { models: [fallback], pendingProviders: ["remembered"] };
+  const failed = { models: [fallback], refreshFailed: true };
+  const complete = { models: [fallback, remembered] };
+  const removed = { models: [fallback] };
+  const rememberedHigh = { model: "remembered/a", thinkingLevel: "high" };
+
+  function remember(saved: NewSessionPreference, policy: "last-used" | "configured" = "last-used") {
+    const state = contextWith([fallback]);
+    state.context.config.current.newSessionModelDefaults = policy;
+    const store = { main: { ...saved } } as Record<string, NewSessionPreference>;
+    let agentId = "main";
+    const control = managed.make(
+      () => undefined,
+      (patch, patchSaved) => {
+        const change = patchSaved ? patchSaved(store[agentId]) : patch;
+        store[agentId] = { ...store[agentId], ...change };
+      },
+    );
+    const load = (id = agentId) => {
+      agentId = id;
+      control.load(state.context, id, true, {
+        agent: { ...agent, id },
+        preference: { ...store[id] },
+      });
+    };
+    const props = () =>
+      control.renderProps({ context: state.context, agent, agentId, sending: false });
+    return {
+      control,
+      store,
+      load,
+      effort: (level: string) => props().onThinkingSelect?.(level, props().sessionKey),
+      speed: () => props().onFastModeSelect?.("on", props().sessionKey),
+      open: async (result: object) => {
+        state.request.mockResolvedValue(result);
+        load();
+        await control.metadataRead;
+      },
+      reconnect: async (result: object) => {
+        const snapshot: { client: unknown } = state.context.gateway.snapshot;
+        snapshot.client = { request: state.request };
+        state.request.mockResolvedValue(result);
+        load();
+        await control.metadataRead;
+      },
+      publish: async (result: object) => {
+        const calls = state.request.mock.calls.length;
+        state.request.mockImplementation(async () => {
+          if (result instanceof Error) {
+            throw result;
+          }
+          return result;
+        });
+        state.emitCatalogChanged();
+        await waitForFast(() => expect(state.request.mock.calls.length).toBeGreaterThan(calls));
+        await control.metadataRead?.catch(() => undefined);
+      },
+    };
+  }
+  type Draft = ReturnType<typeof remember>;
+
+  it.each<[string, NewSessionPreference, (draft: Draft) => unknown, NewSessionPreference]>([
+    [
+      "keeps both while a provider is pending",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(partial);
+        draft.effort("low");
+        expect(draft.control.thinkingLevel).toBe("low");
+      },
+      rememberedHigh,
+    ],
+    [
+      "keeps both after a failed refresh",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(failed);
+        draft.effort("low");
+      },
+      rememberedHigh,
+    ],
+    [
+      "keeps both through a second edit after the model returns",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(partial);
+        draft.effort("low");
+        await draft.publish(complete);
+        draft.effort("xhigh");
+      },
+      rememberedHigh,
+    ],
+    [
+      "keeps both when the reloaded draft level is unsupported",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(partial);
+        draft.effort("xhigh");
+        draft.load();
+        await draft.publish({ models: [row("example", "default", ["low"]), remembered] });
+      },
+      rememberedHigh,
+    ],
+    [
+      "keeps a picked model that a reconnect no longer lists",
+      { thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open(complete);
+        draft.control.selectModel("remembered/a");
+        expect(draft.store.main).toMatchObject(rememberedHigh);
+        await draft.reconnect(partial);
+        draft.effort("low");
+      },
+      rememberedHigh,
+    ],
+    [
+      "leaves a confirmed removal to the next draft after an Effort edit",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(partial);
+        draft.effort("low");
+        await draft.publish(removed);
+        expect(draft.control.thinkingLevel).toBe("low");
+      },
+      rememberedHigh,
+    ],
+    [
+      "keeps both when an access policy hides the model",
+      rememberedHigh,
+      async (draft) => {
+        const modelSelectionPolicy = { restricted: true, defaultModel: "example/default" };
+        await draft.open({ ...removed, modelSelectionPolicy });
+        expect(draft.control.selected).toBe("");
+      },
+      rememberedHigh,
+    ],
+    [
+      "keeps a Default saved elsewhere when the removal is confirmed",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(partial);
+        draft.store.main = { model: "", thinkingLevel: "high" };
+        await draft.publish(removed);
+      },
+      { model: "", thinkingLevel: "high" },
+    ],
+    [
+      "keeps the level of the same model saved with another runtime",
+      { ...rememberedHigh, agentRuntime: "openclaw" },
+      async (draft) => {
+        const agentRuntime = { id: "openclaw", source: "model" };
+        await draft.open({ models: [fallback, { ...remembered, agentRuntime }] });
+        draft.effort("low");
+        expect(draft.store.main).toMatchObject({ agentRuntime: "openclaw", thinkingLevel: "low" });
+        draft.store.main = { ...rememberedHigh, agentRuntime: "codex" };
+        draft.effort("xhigh");
+      },
+      { ...rememberedHigh, agentRuntime: "codex" },
+    ],
+    [
+      "saves Effort on Default after removal and a later partial reply",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(removed);
+        await draft.publish(partial);
+        draft.effort("low");
+      },
+      { model: "", thinkingLevel: "low" },
+    ],
+    [
+      "saves Effort on a remembered Default while an unrelated provider is pending",
+      { thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open(partial);
+        draft.effort("low");
+      },
+      { thinkingLevel: "low" },
+    ],
+    [
+      "keeps a bare model ID while it resolves provisionally",
+      { model: "a", thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open({ ...complete, pendingProviders: ["late"] });
+        draft.effort("low");
+      },
+      { model: "a", thinkingLevel: "high" },
+    ],
+    [
+      "keeps a bare model ID that a rejected refresh puts back",
+      { model: "a", thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open(complete);
+        await draft.publish(new Error("refresh failed"));
+        expect(draft.control.selected).toBe("a");
+        draft.effort("low");
+      },
+      { model: "a", thinkingLevel: "high" },
+    ],
+    [
+      "saves Effort once a bare model ID is confirmed",
+      { model: "a", thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open({ ...complete, pendingProviders: ["late"] });
+        draft.effort("low");
+        await draft.publish(complete);
+        draft.effort("xhigh");
+      },
+      { model: "remembered/a", thinkingLevel: "xhigh" },
+    ],
+    [
+      "saves Effort once a bare model ID still in the draft is confirmed",
+      { model: "a", thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open(complete);
+        await draft.publish(new Error("refresh failed"));
+        draft.effort("low");
+        await draft.publish(complete);
+        expect(draft.control.selected).toBe("a");
+        draft.effort("xhigh");
+      },
+      { model: "remembered/a", thinkingLevel: "xhigh" },
+    ],
+    [
+      "keeps a bare model ID still in the draft when two providers list it",
+      { model: "a", thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open(complete);
+        await draft.publish(new Error("refresh failed"));
+        draft.effort("low");
+        await draft.publish({
+          models: [...complete.models, { ...remembered, provider: "other" }],
+        });
+        draft.effort("xhigh");
+      },
+      { model: "a", thinkingLevel: "high" },
+    ],
+    [
+      "saves Effort on a provider name in another case after a rejected refresh",
+      { model: "Remembered/a", thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open(complete);
+        await draft.publish(new Error("refresh failed"));
+        expect(draft.control.selected).toBe("Remembered/a");
+        draft.effort("low");
+      },
+      { model: "Remembered/a", thinkingLevel: "low" },
+    ],
+    [
+      "saves Effort on a provider name in another case while a provider is pending",
+      { model: "Remembered/a", thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open({ ...complete, pendingProviders: ["late"] });
+        draft.effort("low");
+      },
+      { model: "Remembered/a", thinkingLevel: "low" },
+    ],
+    [
+      "saves Effort on the remembered model",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(complete);
+        draft.effort("low");
+      },
+      { model: "remembered/a", thinkingLevel: "low" },
+    ],
+    [
+      "saves Effort on Default after an explicit Default pick",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(complete);
+        draft.control.selectModel("");
+        await draft.publish(partial);
+        draft.effort("low");
+      },
+      { model: "", thinkingLevel: "low" },
+    ],
+    [
+      "changes only Speed while a provider is pending",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(partial);
+        draft.speed();
+      },
+      { ...rememberedHigh, fastMode: true },
+    ],
+  ])("%s", async (_name, saved, act, expected) => {
+    const draft = remember(saved);
+    await act(draft);
+    expect(draft.store.main).toMatchObject(expected);
+  });
+
+  it("restores Effort after replacing a missing pinned model with an Automatic pick", async () => {
+    const draft = remember({ ...rememberedHigh, agentRuntime: "openclaw" });
+    const other = { ...row("example", "other"), agentRuntime: { id: "openclaw", source: "model" } };
+    const models = [fallback, other];
+    await draft.open({ ...partial, models });
+    expect(draft.control.selected).toBe("");
+    draft.control.selectModel("example/other");
+    draft.effort("low");
+
+    const reopened = remember(draft.store.main ?? {});
+    await reopened.open({ models });
+    expect(reopened.control).toMatchObject({
+      selected: "example/other",
+      agentRuntime: undefined,
+      thinkingLevel: "low",
+    });
+  });
+
+  it("does not carry a confirmed removal to another agent", async () => {
+    const draft = remember(rememberedHigh);
+    draft.store.other = { ...rememberedHigh };
+    await draft.open(removed);
+    draft.load("other");
+    await draft.publish(partial);
+    draft.effort("low");
+    expect(draft.store.other).toEqual(rememberedHigh);
+  });
+
+  it("keeps remembered history while configured defaults are in use", async () => {
+    const draft = remember(rememberedHigh, "configured");
+    await draft.open(partial);
+    draft.effort("low");
+    await draft.publish(removed);
+    draft.effort("xhigh");
+    expect(draft.store.main).toEqual(rememberedHigh);
+  });
+});

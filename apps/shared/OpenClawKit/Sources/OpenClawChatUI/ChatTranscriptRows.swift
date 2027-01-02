@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 
 enum ChatTranscriptRow: Hashable, Identifiable {
     enum SystemNoticeKind: Hashable {
@@ -39,8 +40,21 @@ enum ChatTranscriptRow: Hashable, Identifiable {
 
     enum HistoryDividerKind: Hashable {
         case compaction
+        case idleCompaction(IdleSizes?)
         case reset
         case projectMove(String)
+        case modelFallback(ChatModelFallback)
+    }
+
+    struct IdleSizes: Hashable {
+        let before: Double
+        let after: Double
+
+        init?(before: Double?, after: Double?) {
+            guard let before, let after else { return nil }
+            self.before = before
+            self.after = after
+        }
     }
 
     struct HistoryDivider: Hashable {
@@ -53,14 +67,27 @@ enum ChatTranscriptRow: Hashable, Identifiable {
             switch self.kind {
             case .compaction:
                 String(localized: "Compacted history")
+            case .idleCompaction:
+                String(localized: "Idle compacted")
             case .reset:
                 String(localized: "Session reset")
+            case let .modelFallback(notice):
+                notice.label(choices: [])
             case let .projectMove(project):
                 String(format: String(localized: "Moved to the %@ project"), project)
             }
         }
 
         var metric: String? {
+            if case let .modelFallback(notice) = self.kind { return notice.reasonLabel }
+            if case let .idleCompaction(sizes) = self.kind {
+                return sizes.map {
+                    String(
+                        format: String(localized: "%1$@ → %2$@ tokens"),
+                        ChatCompactTokenCountFormatter.string($0.before),
+                        ChatCompactTokenCountFormatter.string($0.after))
+                }
+            }
             guard self.kind == .compaction, let savedTokens else { return nil }
             return String(
                 format: String(localized: "saved %@ tokens"),
@@ -69,7 +96,7 @@ enum ChatTranscriptRow: Hashable, Identifiable {
 
         var description: String? {
             switch self.kind {
-            case .compaction, .projectMove:
+            case .compaction, .idleCompaction, .projectMove, .modelFallback:
                 nil
             case .reset:
                 String(localized: "The earlier conversation was cleared.")
@@ -78,12 +105,14 @@ enum ChatTranscriptRow: Hashable, Identifiable {
 
         var systemImage: String {
             switch self.kind {
-            case .compaction:
+            case .compaction, .idleCompaction:
                 "rectangle.compress.vertical"
             case .reset:
                 "arrow.counterclockwise"
             case .projectMove:
                 "folder"
+            case let .modelFallback(notice):
+                notice.phase == .restored ? "arrow.uturn.backward" : "arrow.triangle.swap"
             }
         }
 
@@ -93,26 +122,41 @@ enum ChatTranscriptRow: Hashable, Identifiable {
         }
     }
 
+    #if os(iOS)
+    case pluginViews(PluginViews)
+    case sentMessages(SentMessages)
+    #endif
     case message(OpenClawChatMessage)
     case systemNotice(SystemNotice)
     case historyDivider(HistoryDivider)
     case completedWork(CompletedWork)
+    case delegatedActivity(ChatDelegatedActivity)
 
     var id: UUID {
         switch self {
+        #if os(iOS)
+        case let .pluginViews(views): views.id
+        case let .sentMessages(sent): sent.id
+        #endif
         case let .message(message): message.presentationID
         case let .systemNotice(notice): notice.id
         case let .historyDivider(divider): divider.id
         case let .completedWork(work): work.id
+        case let .delegatedActivity(activity): activity.id
         }
     }
 
     var timestamp: Double? {
         switch self {
+        #if os(iOS)
+        case let .pluginViews(views): views.timestamp
+        case let .sentMessages(sent): sent.timestamp
+        #endif
         case let .message(message): message.timestamp
         case let .systemNotice(notice): notice.timestamp
         case let .historyDivider(divider): divider.timestamp
         case .completedWork: nil
+        case let .delegatedActivity(activity): activity.timestamp
         }
     }
 
@@ -125,16 +169,37 @@ enum ChatTranscriptRow: Hashable, Identifiable {
                 (message.turnBoundary == true && !message.resumesProjectedTurn) || message.isForwardedTurnBoundary
         case .systemNotice:
             true
-        case .historyDivider, .completedWork:
+        #if os(iOS)
+        case .pluginViews, .sentMessages: false
+        #endif
+        case .historyDivider, .completedWork, .delegatedActivity:
             false
         }
     }
 
     init?(_ message: OpenClawChatMessage) {
         let role = message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let notice = message.modelFallback {
+            self = .historyDivider(HistoryDivider(
+                id: message.id,
+                kind: .modelFallback(notice),
+                savedTokens: nil,
+                timestamp: message.timestamp))
+            return
+        }
         if role == "system", let marker = message.historyMarker {
             switch marker.kind {
             case "compaction":
+                #if os(iOS)
+                if marker.idle == true {
+                    self = .historyDivider(HistoryDivider(
+                        id: message.id,
+                        kind: .idleCompaction(IdleSizes(before: marker.tokensBefore, after: marker.tokensAfter)),
+                        savedTokens: nil,
+                        timestamp: message.timestamp))
+                    return
+                }
+                #endif
                 let savedTokens = Self.savedTokens(for: marker)
                 self = .historyDivider(HistoryDivider(
                     id: message.id,
@@ -163,6 +228,10 @@ enum ChatTranscriptRow: Hashable, Identifiable {
                 timestamp: message.timestamp))
             return
         }
+
+        #if os(iOS)
+        if ChatTaskNotice.waiting(in: message) == false, message.subagentCompletions == nil { return nil }
+        #endif
 
         if role == "user", message.provenance?.kind == "internal_system" {
             let kind: SystemNoticeKind
@@ -205,7 +274,34 @@ enum ChatTranscriptRow: Hashable, Identifiable {
     }
 
     static func build(from messages: [OpenClawChatMessage]) -> [Self] {
+        #if os(iOS)
+        var rows: [Self] = []
+        rows.reserveCapacity(messages.count)
+        var seen = Set<PluginViews.Invocation>()
+        var seenSends = Set<String>()
+        var showsIdleCompaction = true
+        for message in messages {
+            if message.role == "user" {
+                if message.steerTargetRunID == nil, message.sourceMetadata?.lateMedia != true {
+                    showsIdleCompaction = true
+                }
+            } else if showsIdleCompaction, let divider = HistoryDivider(idleCompactionIn: message) {
+                showsIdleCompaction = false
+                rows.append(.historyDivider(divider))
+            }
+            guard let row = Self(message) else { continue }
+            rows.append(row)
+            if let views = PluginViews(message, seen: &seen) {
+                rows.append(.pluginViews(views))
+            }
+            if let sent = SentMessages(message, seen: &seenSends) {
+                rows.append(.sentMessages(sent))
+            }
+        }
+        return rows
+        #else
         messages.compactMap(Self.init)
+        #endif
     }
 
     private static func savedTokens(for marker: OpenClawChatHistoryMarker) -> Double? {
@@ -225,6 +321,25 @@ enum ChatTranscriptRow: Hashable, Identifiable {
         return text.hasPrefix(prefix) ? String(text.dropFirst(prefix.count)) : text
     }
 }
+
+#if os(iOS)
+extension ChatTranscriptRow.HistoryDivider {
+    fileprivate init?(idleCompactionIn message: OpenClawChatMessage) {
+        guard message.role == "assistant", let handoff = message.sourceMetadata?.contextHandoff,
+              handoff.idle == true else { return nil }
+        let sizes = ChatTranscriptRow.IdleSizes(
+            before: handoff.promptTokensBefore,
+            after: message.usage?.contextUsage.map { Double($0.promptTokens) })
+        var bytes = message.id.uuid
+        bytes.3 ^= 0x80
+        self.init(
+            id: UUID(uuid: bytes),
+            kind: .idleCompaction(sizes),
+            savedTokens: nil,
+            timestamp: message.timestamp)
+    }
+}
+#endif
 
 extension ChatTranscriptRow {
     static func mergeToolResults(in messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
@@ -286,7 +401,19 @@ extension ChatTranscriptRow {
         let parents = Set(messages.lazy.filter(\.isNestedToolActivity).flatMap(\.content)
             .compactMap(\.parentToolCallId))
         guard !parents.isEmpty else { return messages }
+        var inputs: [String: (runID: String?, args: AnyCodable?)] = [:]
         return messages.compactMap { message in
+            if message.role.lowercased() == "user" { inputs.removeAll() }
+            if message.isNestedToolActivity {
+                var restored = message
+                for index in message.content.indices where message.content[index].hasOmittedInput {
+                    guard let call = message.content[index].parentToolCallId.flatMap({ inputs[$0] }),
+                          call.runID == nil || message.workRunID == nil || call.runID == message.workRunID
+                    else { continue }
+                    restored.content[index].arguments = call.args
+                }
+                return restored
+            }
             if message.isToolResult {
                 let retired = message.toolCallId.map(parents.contains) == true &&
                     ChatToolActivity.isDispatcher(message.toolName)
@@ -296,6 +423,9 @@ extension ChatTranscriptRow {
             let retired = Set(message.content.compactMap { block -> String? in
                 guard block.isToolCall, ChatToolActivity.isDispatcher(block.name),
                       let id = block.id, parents.contains(id) else { return nil }
+                inputs[id] = (
+                    message.workRunID,
+                    ToolDisplayRegistry.operationCall(name: block.name, args: block.arguments).args)
                 return id
             })
             guard !retired.isEmpty else { return message }
@@ -307,6 +437,12 @@ extension ChatTranscriptRow {
             // A message that carried only envelopes would otherwise split the activity around it.
             return kept.content.isEmpty ? nil : kept
         }
+    }
+}
+
+extension OpenClawChatMessageContent {
+    fileprivate var hasOmittedInput: Bool {
+        self.isToolCall && self.arguments?.stringValue == "[Nested tool input omitted: exceeds display limit]"
     }
 }
 

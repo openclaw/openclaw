@@ -1,8 +1,6 @@
 import { compileFunction } from "node:vm";
 import { gitMaintenanceEnvironment } from "../infra/git-maintenance-env.js";
 
-// One program for the resident owner and the existing workspace-exec contract.
-// Keep the portable form for nodes that execute built-ins as ordinary commands.
 const BIND_PROGRAM = String.raw`
 const { origin, commit, branch, workspaceDir: expectedWorkspaceDir, author } = JSON.parse(input);
 if (realpath(workspaceDir) !== realpath(expectedWorkspaceDir)) throw Error("Prepared repository workspace changed");

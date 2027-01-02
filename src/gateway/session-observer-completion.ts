@@ -1,14 +1,6 @@
-import { isFailoverError, readDirectErrorCode } from "../agents/failover/error.js";
-import { resolveSimpleCompletionSelectionForAgent } from "../agents/simple-completion-selection.js";
-import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import type { SessionEntry } from "../config/sessions/types.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
-import { emitAgentEvent, emitAgentEventForOwner } from "../infra/agent-events.js";
-import { getAgentRunContextOwnership } from "../infra/agent-run-registry.js";
-import { formatErrorMessage } from "../infra/errors.js";
 import { redactToolPayloadText } from "../logging/redact.js";
-import { createSubsystemLogger } from "../logging/subsystem.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createActivitySummaryAuthority } from "./session-activity-summary-authority.js";
 import {
@@ -22,71 +14,10 @@ import {
   type SessionObserverState,
 } from "./session-observer-model.js";
 
-const observerLog = createSubsystemLogger("gateway/session-observer");
 const SESSION_OBSERVER_MODEL_TIMEOUT_MS = 30_000;
 const REJECTED_OUTPUT_MAX_CHARS = 160;
-
-export function reportSessionObserverDegradation(
-  state: SessionObserverState,
-  error: unknown,
-  cfg: OpenClawConfig,
-) {
-  const selection = resolveSimpleCompletionSelectionForAgent({
-    cfg,
-    agentId: state.agentId,
-    modelRef: state.utilityModelRef,
-    useUtilityModel: "required",
-  });
-  const modelLabel = selection ? ` "${selection.provider}/${selection.modelId}"` : "";
-  const failure = isFailoverError(error) ? error : undefined;
-  const attempts =
-    failure?.attempts ??
-    (selection && (failure?.reason ?? readDirectErrorCode(error)) === "model_not_found"
-      ? [{ provider: selection.provider, model: selection.modelId, reason: "model_not_found" }]
-      : []);
-  const missing = attempts
-    ?.filter((attempt) => attempt.reason === "model_not_found")
-    .map((attempt) => attempt.provider + "/" + attempt.model);
-  const details = [
-    ...(missing?.length
-      ? ["Unavailable model IDs: " + [...new Set(missing)].join(", ") + "."]
-      : []),
-    ...(attempts.length > 1
-      ? [
-          "Utility fallbacks exhausted (" +
-            attempts
-              .map((attempt) => attempt.provider + "/" + attempt.model + ": " + attempt.reason)
-              .join("; ") +
-            ").",
-        ]
-      : []),
-  ].join(" ");
-  const notice = {
-    runId: state.runId,
-    sessionKey: state.sessionKey,
-    agentId: state.agentId,
-    stream: "notice",
-    data: {
-      phase: "warning",
-      message: `Session observer assessments stopped for this run after utility model${modelLabel} failed repeatedly.${details ? ` ${details}` : ""} To restore assessments, choose a capable utility model or add capable utilityModel.fallbacks.`,
-    },
-  };
-  const utility = readUtilityModelSetting(cfg, state.agentId);
-  if (utility.kind === "explicit" || (utility.kind === "auto" && utility.fallbacks.length > 0)) {
-    const owner = getAgentRunContextOwnership(state.runId)?.exclusiveClaimId;
-    if (owner) {
-      emitAgentEventForOwner(notice, owner);
-    } else {
-      emitAgentEvent(notice);
-    }
-  }
-  observerLog.warn("session observer disabled after consecutive failures", {
-    sessionKey: state.sessionKey,
-    runId: state.runId,
-    consecutiveFailures: state.consecutiveFailures,
-    error: formatErrorMessage(error),
-  });
-}
+const OUTPUT_LIMIT_MESSAGE =
+  "session observer got no usable reply: output tokens ran out before a reply was finished; choose a utility model that uses less reasoning";
 
 export class SessionObserverOwnerRefusal extends Error {
   constructor(readonly reason: "agent-denied" | "role-policy") {
@@ -162,6 +93,7 @@ export function createSessionObserverCompletion(params: {
         const prepared = await ensurePrepared(state);
         clearTimeout(timeout);
         let lastRejectedText = "";
+        let outputLimitReached = false;
         for (let attempt = 0; attempt < 2; attempt += 1) {
           if (!params.isCurrent(state) || controller.signal.aborted) {
             throw new Error("session observer state is no longer active");
@@ -178,15 +110,20 @@ export function createSessionObserverCompletion(params: {
             abortSignal: controller.signal,
             answerTokenBudget: 300,
             streamParams: { temperature: 0.2 },
+            streamParamsMode: "preferred",
             classifyResult: ({ result: candidateResult }) => {
               parsed = normalizeSessionObserverModelOutput(candidateResult.text);
-              return parsed
-                ? undefined
-                : {
-                    message: "session observer returned invalid JSON",
-                    code: "invalid_response",
-                    preserveResultOnExhaustion: true,
-                  };
+              if (parsed) {
+                return undefined;
+              }
+              outputLimitReached ||= candidateResult.truncated === true;
+              return {
+                message: candidateResult.truncated
+                  ? OUTPUT_LIMIT_MESSAGE
+                  : "session observer returned invalid JSON",
+                code: "invalid_response",
+                preserveResultOnExhaustion: true,
+              };
             },
           });
           parsed ??= normalizeSessionObserverModelOutput(result.text);
@@ -194,14 +131,16 @@ export function createSessionObserverCompletion(params: {
             return parsed;
           }
           lastRejectedText = result.text;
+          outputLimitReached ||= result.truncated === true;
         }
         const prefix = sanitizeSessionObserverModelText(
           redactToolPayloadText(lastRejectedText),
           REJECTED_OUTPUT_MAX_CHARS,
         );
-        throw new Error(
-          `session observer returned invalid JSON twice; last rejected output: ${prefix}`,
-        );
+        const reason = outputLimitReached
+          ? OUTPUT_LIMIT_MESSAGE
+          : "session observer returned invalid JSON twice";
+        throw new Error(`${reason}; last rejected output: ${prefix}`);
       };
       return await racePromiseWithAbortSignal(
         ownedWork.track(execute),

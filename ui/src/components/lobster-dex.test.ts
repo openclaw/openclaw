@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as dex from "./lobster-dex.ts";
 
 beforeEach(() => {
-  // Vitest storage must be an own value property for getSafeLocalStorage.
   vi.stubGlobal("localStorage", window.localStorage);
 });
 afterEach(() => {

@@ -1,9 +1,11 @@
 import { EditorView } from "@codemirror/view";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import MarkdownIt from "markdown-it";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { canReloadControlUiDocument } from "../../../app/document-reload-guard.ts";
+import { loadCodeLanguage } from "../../../components/code-language.ts";
 import { readFileDraft, setFileDraft } from "./chat-file-drafts.ts";
 import type { FileReaderDraftState, FileSidebarContent } from "./chat-sidebar-content-types.ts";
 import { createChatSidebarContainer } from "./chat-sidebar.test-support.ts";
@@ -29,6 +31,7 @@ function editableFile(
 
 type DetailPanel = HTMLElement & {
   content: FileSidebarContent;
+  filePresented: boolean;
   updateComplete: Promise<unknown>;
 };
 
@@ -119,6 +122,11 @@ const shortcut = (key: string) =>
   userEvent.keyboard(
     navigator.platform === "MacIntel" ? `{Meta>}${key}{/Meta}` : `{Control>}${key}{/Control}`,
   );
+
+beforeAll(async () => {
+  await import("./file-editor-view.ts");
+  await Promise.all([loadCodeLanguage("diagram.svg"), loadCodeLanguage("large.md")]);
+});
 
 afterEach(() => {
   for (const panel of mounted.splice(0)) {
@@ -260,6 +268,27 @@ describe("chat file editor", () => {
       await click(panel, "Preview");
       await expect.poll(() => preview().querySelector("h2")?.textContent).toBe("Final heading");
       expect(panel.content.content).toBe(source);
+
+      const parse = vi.spyOn(MarkdownIt.prototype, "parse");
+      onTestFinished(() => parse.mockRestore());
+      const next =
+        "# Next report\n\n[Guide](docs/guide.md) `agent:main:main`\n\n" +
+        "Document body. ".repeat(4_500);
+      panel.content = file(next, {
+        name: "next.md",
+        path: "next.md",
+        sessionFileSource: { sessionKey: "agent:main:main", path: "next.md" },
+      });
+      await expect.poll(() => preview().querySelector("h1")?.textContent).toBe("Next report");
+      expect(
+        preview().querySelector(
+          '[data-file-path="docs/guide.md"][data-file-document-relative="true"]',
+        ),
+      ).not.toBeNull();
+      expect(preview().querySelector('[data-session-key="agent:main:main"]')).not.toBeNull();
+      panel.filePresented = false;
+      await panel.updateComplete;
+      expect(parse.mock.calls.filter(([text]) => text === next)).toHaveLength(1);
     },
   );
 
@@ -425,7 +454,6 @@ describe("chat file editor", () => {
       expect(counter()).toBe("1/3");
       const focusTarget = control === "input" ? input : button(panel, control);
       if (control === "input") {
-        // WebKit can send the IME-confirming Enter after compositionend with its flags cleared.
         input.dispatchEvent(new CompositionEvent("compositionend"));
         input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
         input.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true }));
@@ -442,13 +470,11 @@ describe("chat file editor", () => {
         await userEvent.keyboard(" ");
         expect(counter()).toBe("1/3");
       }
-      // Close replaces Search under the pointer while the new input receives focus.
       const tooltipTrigger = control === "input" ? button(panel, "Close") : focusTarget;
       await userEvent.hover(editorOf(panel));
       await userEvent.hover(tooltipTrigger);
       const tooltip = tooltipTrigger.closest("openclaw-tooltip")!;
       await expect.poll(() => tooltip.hasAttribute("open")).toBe(true);
-      // Escape dismisses the active tooltip before the surrounding find controls.
       await userEvent.keyboard("{Escape}");
       await expect.poll(() => tooltip.hasAttribute("open")).toBe(false);
       await expect.element(input).toBeVisible();

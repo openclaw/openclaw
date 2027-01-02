@@ -26,8 +26,6 @@ export function emitAgentAttemptRuntimeStart(
   info: { phase: string },
   onAgentEvent: (evt: AgentAttemptLifecycleEvent) => void | Promise<void>,
 ): void {
-  // CLI preparation and child launch do not prove a native turn. Parsed
-  // assistant/tool activity does, even when the backend omits lifecycle events.
   if (info.phase === "assistant_output_started" || info.phase === "tool_execution_started") {
     void onAgentEvent({ stream: "lifecycle", data: { phase: "start" } });
   }
@@ -36,6 +34,7 @@ export function emitAgentAttemptRuntimeStart(
 export function createAgentAttemptLifecycleCallbacks(
   state: AgentAttemptLifecycleState,
   onRuntimeTurnStarted?: () => void | Promise<void>,
+  onTellPersonWaiting?: () => void,
 ): {
   onAttemptStart: () => void;
   onAttemptTerminalReplaced: () => void;
@@ -49,12 +48,14 @@ export function createAgentAttemptLifecycleCallbacks(
       }
     },
     onAgentEvent: (evt) => {
+      if (evt.stream === "run_status" && evt.data?.tellPerson === true) {
+        onTellPersonWaiting?.();
+        return;
+      }
       if (evt.stream !== "lifecycle" || typeof evt.data?.phase !== "string") {
         return;
       }
       if (evt.data.phase === "start") {
-        // Replacing a deferred result or reporting untimed activity does not
-        // publish a new start to the subagent registry.
         resetAgentAttemptLifecycle(state);
         state.attemptStartedAt = asFiniteNumber(evt.data.startedAt) ?? state.attemptStartedAt;
         return onRuntimeTurnStarted?.();
@@ -63,8 +64,6 @@ export function createAgentAttemptLifecycleCallbacks(
         state.lifecycleError = evt.data.error;
         state.lifecycleErrorObservation = asOptionalRecord(evt.data.errorObservation);
       }
-      // Finishing means output ended but transcript/session persistence may still
-      // need to run; end/error means the runtime lifecycle is complete.
       if (evt.data.phase === "finishing") {
         state.lifecycleFinishing = true;
         return;

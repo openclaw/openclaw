@@ -333,8 +333,6 @@ export function readNodeCacheQualification(input: {
       parseVitestExecutionReport(reportFile, workload, definition.lane, definition.expected),
       `${kind} oracle`,
     );
-    // Scratch was removed after the controls settled; bind its recorded path
-    // without requiring that deleted directory to exist again.
     const diagnostic = parseNodeCacheDiagnostic(
       log.toString("utf8"),
       sourceUrl,

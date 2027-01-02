@@ -1,21 +1,27 @@
-// Implements initialize, tools/list, tools/call, and notification handling.
 import crypto from "node:crypto";
 import type { ContentBlock } from "@modelcontextprotocol/client";
 import { ContentBlockSchema } from "@modelcontextprotocol/core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
+import { USER_TOOL_INTERRUPTION_MESSAGE } from "../../packages/agent-core/src/tool-interruption.js";
 import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
+import { executeAgentToolGate } from "../agents/agent-tool-availability.js";
 import { runBeforeToolCallHook, type HookContext } from "../agents/agent-tools.before-tool-call.js";
+import { runLoopbackTool } from "../agents/cli-runner/loopback-tool-interruption.js";
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
 import { runAgentHarnessAfterToolCallHook } from "../agents/harness/hook-helpers.js";
 import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
+import { presentToolError, presentToolErrorResult } from "../agents/tool-error-text.js";
 import {
   formatToolExecutionErrorMessage,
   protectNetworkToolExecutionError,
   resolveToolExecutionErrorKind,
 } from "../agents/tool-execution-error.js";
-import { resolveToolResultFailureKind } from "../agents/tool-result-error.js";
+import {
+  readToolResultDetails,
+  resolveToolResultFailureKind,
+} from "../agents/tool-result-error.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
 import type { McpLoopbackToolCallOutcome } from "./mcp-http.loopback-runtime.js";
 import {
@@ -38,9 +44,6 @@ function stringifyMcpContent(value: unknown): string {
 
 const MCP_LOOPBACK_CONTENT_TYPES = new Set<ContentBlock["type"]>(["text", "image", "resource"]);
 
-// Tool implementations may return MCP content blocks, plain strings, or
-// arbitrary JSON. Preserve the valid block types shared by every protocol revision
-// this server advertises; newer and malformed shapes remain visible as text.
 function normalizeToolCallContent(result: unknown): ContentBlock[] {
   const content = (result as { content?: unknown })?.content;
   if (Array.isArray(content)) {
@@ -63,16 +66,13 @@ function normalizeToolCallContent(result: unknown): ContentBlock[] {
   ];
 }
 
-/** Handles one MCP loopback JSON-RPC message and returns a response or notification null. */
 export async function handleMcpJsonRpc(params: {
   message: JsonRpcRequest;
   tools: McpLoopbackTool[];
   toolSchema: McpToolSchemaEntry[];
-  /** Upstream guidance for bridged configured MCP servers, sent on initialize. */
   serverInstructions?: string;
   hookContext?: HookContext;
   signal?: AbortSignal;
-  /** Revalidate short-lived client authority immediately before side effects. */
   authorizeToolCall?: () => boolean;
   onToolCallResult?: (
     call: {
@@ -89,8 +89,6 @@ export async function handleMcpJsonRpc(params: {
   switch (method) {
     case "initialize": {
       const clientVersion = (methodParams?.protocolVersion as string) ?? "";
-      // Prefer the client-requested protocol when supported, otherwise fall
-      // back to the newest/first supported version advertised by this server.
       const negotiated =
         MCP_LOOPBACK_SUPPORTED_PROTOCOL_VERSIONS.find((version) => version === clientVersion) ??
         MCP_LOOPBACK_SUPPORTED_PROTOCOL_VERSIONS[0];
@@ -112,9 +110,6 @@ export async function handleMcpJsonRpc(params: {
     case "tools/call": {
       const requestedToolName =
         typeof methodParams?.name === "string" ? methodParams.name.trim() : "";
-      // "cron" is a permanently accepted inbound alias for the scheduler tool
-      // (owner decision, RFC 0026; same contract as bash -> exec). Resolve it to
-      // the published canonical tool without re-advertising it in tools/list.
       const toolName =
         !params.toolSchema.some((tool) => tool.name === requestedToolName) &&
         isAutomationsToolName(requestedToolName)
@@ -133,11 +128,11 @@ export async function handleMcpJsonRpc(params: {
       if (!tool) {
         return toolError(`Tool not available: ${toolName || "unknown"}`);
       }
+      const errorSource = { toolName, toolCallId: `mcp-${crypto.randomUUID()}` };
       const execution = await executeMcpLoopbackToolCall({
         tool,
-        toolName,
+        ...errorSource,
         toolArgs,
-        toolCallId: `mcp-${crypto.randomUUID()}`,
         hookContext: params.hookContext,
         signal: params.signal,
         authorizeToolCall: params.authorizeToolCall,
@@ -146,10 +141,27 @@ export async function handleMcpJsonRpc(params: {
         present: (result, isError) =>
           copyInternalToolResultState(
             result,
-            jsonRpcResult(id, { content: normalizeToolCallContent(result), isError }),
+            jsonRpcResult(id, {
+              content: presentToolErrorResult(
+                {
+                  content: normalizeToolCallContent(result),
+                  details: readToolResultDetails(result),
+                  isError,
+                },
+                errorSource,
+              ).content,
+              isError,
+            }),
           ),
       });
-      return "message" in execution ? toolError(execution.message) : execution.value;
+      if (!("message" in execution)) {
+        return execution.value;
+      }
+      return toolError(
+        execution.thrown
+          ? presentToolError({ ...errorSource, text: execution.message })
+          : execution.message,
+      );
     }
     default:
       return jsonRpcError(id, -32601, `Method not found: ${method}`);
@@ -175,7 +187,7 @@ export async function executeMcpLoopbackToolCall<T>(params: {
   onToolCallPrepared?: (call: { toolName: string; args: Record<string, unknown> }) => void;
   validateFinalArgs?: (args: Record<string, unknown>) => Promise<void>;
   present: (result: McpLoopbackToolResult, isError: boolean) => T;
-}): Promise<{ value: T } | { message: string }> {
+}): Promise<{ value: T } | { message: string; thrown?: true }> {
   const { tool, toolName, toolArgs, toolCallId } = params;
   const startedAt = Date.now();
   let executedToolArgs = toolArgs;
@@ -205,13 +217,11 @@ export async function executeMcpLoopbackToolCall<T>(params: {
         args: executedToolArgs,
         ...outcome,
       });
-    } catch {
-      // Observability callbacks must never alter the tool result returned to the MCP client.
-    }
+    } catch {}
   };
   try {
     if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
-      const result = await tool.execute(toolCallId, toolArgs, params.signal);
+      const result = await executeAgentToolGate(tool, toolCallId, toolArgs, params.signal);
       reportToolCallResult({ outcome: "blocked", deniedReason: "tool_result_blocked" }, result);
       return { value: params.present(result, true) };
     }
@@ -227,9 +237,6 @@ export async function executeMcpLoopbackToolCall<T>(params: {
         })
       : toolArgs;
     executedToolArgs = preparedToolArgs as Record<string, unknown>;
-    // Gateway before-tool hooks still run for loopback MCP calls so policy
-    // and audit behavior matches native tool calls from normal chat runs.
-    // Preserve prepared params so exec can restore private workdir/env state after hooks.
     const hookResult = await runBeforeToolCallHook({
       toolName,
       params: preparedToolArgs,
@@ -256,9 +263,7 @@ export async function executeMcpLoopbackToolCall<T>(params: {
     executedToolArgs = finalizedToolArgs as Record<string, unknown>;
     try {
       params.onToolCallPrepared?.({ toolName, args: executedToolArgs });
-    } catch {
-      // Observability callbacks must never alter the tool result returned to the MCP client.
-    }
+    } catch {}
     if (params.validateFinalArgs) {
       await params.validateFinalArgs(executedToolArgs);
     }
@@ -271,22 +276,38 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       return { message: "Tool call authorization expired" };
     }
     assertGatewayToolPolicy(finalizedToolArgs);
-    let result: Awaited<ReturnType<typeof tool.execute>>;
+    let execution: Awaited<ReturnType<typeof runLoopbackTool>>;
     try {
       const { authorizeToolCall } = params;
-      result = await runWithSessionMcpToolCallAuthority(
+      execution = await runWithSessionMcpToolCallAuthority(
         authorizeToolCall &&
           (() => {
             if (!authorizeToolCall()) {
               throw new Error("Tool call authorization expired");
             }
           }),
-        () => tool.execute(toolCallId, finalizedToolArgs, params.signal),
+        () =>
+          runLoopbackTool(
+            tool,
+            params.hookContext?.runId,
+            toolCallId,
+            finalizedToolArgs,
+            params.signal,
+          ),
       );
     } catch (error) {
       throw tool.resultContentSource === "network"
         ? protectNetworkToolExecutionError(error, "tool execution failed", params.signal)
         : error;
+    }
+    const { result, interrupted } = execution;
+    if (interrupted) {
+      reportToolCallResult(
+        { outcome: "cancelled", result },
+        result,
+        USER_TOOL_INTERRUPTION_MESSAGE,
+      );
+      return { value: params.present(result, false) };
     }
     const refusal = readToolExecutionRefusal(result);
     const failureKind = refusal ? "blocked" : resolveToolResultFailureKind(result);
@@ -300,8 +321,6 @@ export async function executeMcpLoopbackToolCall<T>(params: {
     );
     return { value: params.present(result, failureKind !== undefined) };
   } catch (error) {
-    // A disconnected request does not identify the enclosing run outcome,
-    // but its payload may prove partial delivery and prevent a duplicate send.
     const message = formatToolExecutionErrorMessage(error, "tool execution failed");
     reportToolCallResult(
       {
@@ -311,6 +330,6 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       error,
       message,
     );
-    return { message: message || "tool execution failed" };
+    return { message: message || "tool execution failed", thrown: true };
   }
 }

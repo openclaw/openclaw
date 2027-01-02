@@ -183,7 +183,6 @@ describe("Telegram JSON spool Doctor import", () => {
 
   it("backs up published spool bytes, replays pending claims in order, and retains failure tombstones", () =>
     withSpool(async ({ file, migrate, queue: createQueue }) => {
-      // These are the v2026.5.28 writer's three committed file shapes.
       const fixtures = [
         ["0000000000000041.json", pending(41)],
         [
@@ -223,7 +222,6 @@ describe("Telegram JSON spool Doctor import", () => {
         await expectMissing(file(name));
       }
       const queue = createQueue();
-      // Fresh imported work remains eligible for replay within Telegram’s 24-hour window.
       expect(await queue.prune({ pendingTtlMs: 86_400_000, now: importStartedAt })).toBe(0);
       const beforeRetry = await queue.listPending({ orderBy: "id" });
       expect(beforeRetry.map((row) => row.payload)).toEqual([pending(41), pending(42)]);
@@ -240,7 +238,6 @@ describe("Telegram JSON spool Doctor import", () => {
       ]);
       expect(await queue.resubmit?.("0000000000000043")).toMatchObject({ kind: "unrecoverable" });
 
-      // Replay the archive-removal crash window: committed rows are not overwritten or duplicated.
       for (const [name, bytes] of originals) {
         await fs.writeFile(file(name), bytes);
       }
@@ -253,7 +250,6 @@ describe("Telegram JSON spool Doctor import", () => {
       expect((await queue.claimNext({ orderBy: "id" }))?.id).toBe("0000000000000042");
       await queue.prune({ completedTtlMs: 1, failedTtlMs: 1, now: receivedAt + 1_002 });
       await fs.writeFile(file("0000000000000041.json"), originals.get("0000000000000041.json")!);
-      // A pending twin remains suppressed even when its historical failure file was removed first.
       await fs.writeFile(file("0000000000000043.json"), originals.get("0000000000000043.json")!);
       const claim = file(
         "0000000000000041.json.doctor-importing-4242-12345678-1234-4234-8234-123456789abc",
@@ -268,7 +264,6 @@ describe("Telegram JSON spool Doctor import", () => {
       expect(await queue.listFailed?.()).toEqual([]);
       expect((await queue.listClaims()).map((row) => row.id)).toEqual(["0000000000000042"]);
 
-      // A replaced source has a distinct content receipt; the original receipt remains permanent.
       await fs.writeFile(
         file("0000000000000041.json"),
         JSON.stringify(pending(41, "replacement bytes")),
@@ -309,7 +304,6 @@ describe("Telegram JSON spool Doctor import", () => {
       expect(await fs.readFile(file("0000000000000042.json.migrated"), "utf8")).toBe(
         "invalid JSON\n",
       );
-      // A conflict records no completed receipt: removing it still permits the legacy import.
       expect(await queue.delete("0000000000000041")).toBe(true);
       expect((await migrate())[0]?.warnings).toHaveLength(1);
       expect((await queue.listPending()).map((row) => row.payload)).toEqual([pending(41)]);

@@ -5,7 +5,9 @@ import { MemoryFlushToolsUnavailableError } from "../../agents/agent-tools.memor
 import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-budget.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
+import { combineMemoryCheckpointSignal } from "../../agents/embedded-agent-runner/run/memory-checkpoint.js";
 import { emitInternalRunUsageDiagnostic } from "../../agents/internal-run-usage.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import {
   resolveCompatibleAgentRuntimeForProvider,
   resolveSessionRuntimeOverrideForProvider,
@@ -17,9 +19,7 @@ import {
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { emitAgentRunStatusEvent } from "../../infra/agent-run-status-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { isMemoryFlushPlanNativeProviderOwned } from "../../plugins/memory-state.js";
 import { CommandLane } from "../../process/lanes.js";
-import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import type { ReplyPayload } from "../types.js";
@@ -41,21 +41,21 @@ import {
   buildEmbeddedRunExecutionParams,
   buildModelResolveContext,
   buildRunEntryThinking,
+  resolveRunFastModeForFallbackCandidate,
 } from "./agent-runner-utils.js";
+import { resolveMemoryFlushCycle } from "./memory-flush-cycle.js";
 import {
   buildVisibleMemoryFlushFailure,
   resolveVisibleMemoryFlushErrorPayloads,
 } from "./memory-flush-errors.js";
 import { recordMemoryFlushFailure, recordMemoryFlushSuccess } from "./memory-flush-outcome.js";
 import {
-  isToolsMemoryFlushPlan,
   memoryFlushResultIsSilent,
-  resolveMemoryFlushPlanForRun,
+  resolveChatMemoryFlushPlan,
   type MemoryFlushPlanForRunResolution,
 } from "./memory-flush-plan.js";
 import {
   estimatePromptTokensForMemoryFlush,
-  hasAlreadyFlushedForCurrentCompaction,
   resolveCompactionThreshold,
   resolveProjectedPromptTokens,
   shouldRunPreflightCompaction,
@@ -76,10 +76,13 @@ const memoryFlushPreparationLoader = createLazyImportLoader(
 export async function runMemoryFlushIfNeeded(
   params: MemoryFlushRunParams,
 ): Promise<MemoryFlushResult> {
-  const abortSignal = resolveFollowupAbortSignal({
-    abortSignal: params.replyOperation?.abortSignal ?? params.abortSignal,
-    operatorAuthority: params.followupRun.operatorAuthority,
-  });
+  const abortSignal = combineMemoryCheckpointSignal(
+    resolveFollowupAbortSignal({
+      abortSignal: params.replyOperation?.abortSignal ?? params.abortSignal,
+      operatorAuthority: params.followupRun.operatorAuthority,
+    }),
+    params.attemptSignal,
+  );
   const assertMemoryFlushCurrent = () => abortSignal?.throwIfAborted();
   const { writable: memoryFlushWritable, toolPolicy: sandboxToolPolicy } =
     await resolveMemoryFlushSandbox(params, assertMemoryFlushCurrent);
@@ -87,42 +90,53 @@ export async function runMemoryFlushIfNeeded(
   const entry =
     params.sessionEntry ??
     (params.sessionKey ? params.sessionStore?.[params.sessionKey] : undefined);
-  if (entry?.incognito === true || isIncognitoSessionKey(params.sessionKey)) {
-    return { sessionEntry: entry, outcome: "skipped" };
-  }
   const runtimeParams = { ...params, sessionEntry: entry };
   const runtimeId = resolveFollowupAgentRuntimeId(runtimeParams);
   const isCli =
     followupUsesCliRuntime(runtimeParams, runtimeId) ||
     followupOwnsNativeCompaction(runtimeParams, runtimeId);
-  const canAttemptFlush = (memoryFlushWritable || isMemoryFlushPlanNativeProviderOwned()) && !isCli;
-  if (!canAttemptFlush) {
+  if (isCli) {
     return { sessionEntry: entry, outcome: "skipped" };
   }
 
   const flushRunId = crypto.randomUUID();
   let flushRunRegistered = false;
-  const recordFailure = (error: unknown) => recordMemoryFlushFailure(error, params, entry);
+  const transcriptSource = {
+    agentId: params.followupRun.run.agentId,
+    sessionId: params.followupRun.run.sessionId,
+    sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
+    storePath: params.storePath,
+    abortSignal,
+  };
+  let compactionCount = entry?.compactionCount ?? 0;
+  const resolveCycle = async () => {
+    compactionCount = await resolveMemoryFlushCycle(transcriptSource, compactionCount);
+  };
+  const recordFailure = (error: unknown) =>
+    recordMemoryFlushFailure(error, params, compactionCount, entry);
   const contextWindowTokens = Math.min(
     resolveFollowupContextTokens(runtimeParams, runtimeId),
     params.recoveryContextTokenBudget ?? Number.POSITIVE_INFINITY,
   );
   let memoryFlushResolution: MemoryFlushPlanForRunResolution | null;
   try {
-    memoryFlushResolution = resolveMemoryFlushPlanForRun({ cfg: params.cfg, contextWindowTokens });
+    memoryFlushResolution = resolveChatMemoryFlushPlan({
+      cfg: params.cfg,
+      contextWindowTokens,
+      sessionKey: params.sessionKey,
+      incognito: entry?.incognito,
+      writable: memoryFlushWritable,
+    });
   } catch (error) {
+    await resolveCycle();
     return await recordFailure(error);
   }
   if (!memoryFlushResolution) {
     return { sessionEntry: entry, outcome: "skipped" };
   }
   const memoryFlushPlan = memoryFlushResolution.plan;
-  if (!isToolsMemoryFlushPlan(memoryFlushPlan) && !memoryFlushWritable) {
-    return { sessionEntry: entry, outcome: "skipped" };
-  }
 
-  if (!entry || hasAlreadyFlushedForCurrentCompaction(entry)) {
-    assertMemoryFlushCurrent();
+  if (!entry) {
     return { sessionEntry: entry, outcome: "skipped" };
   }
   const promptTokenEstimate = estimatePromptTokensForMemoryFlush(
@@ -147,14 +161,10 @@ export async function runMemoryFlushIfNeeded(
 
   const forceFlushTranscriptBytes = memoryFlushPlan.forceFlushTranscriptBytes;
   const sessionLogSnapshot = await readSessionLogSnapshot({
-    agentId: params.followupRun.run.agentId,
-    sessionId: params.followupRun.run.sessionId,
-    sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
-    storePath: params.storePath,
+    ...transcriptSource,
     includeByteSize: asPositiveFiniteNumber(forceFlushTranscriptBytes) !== undefined,
     includeTurnTaint: true,
     includeUsage: shouldReadTranscript,
-    abortSignal,
   });
   assertMemoryFlushCurrent();
   const transcriptByteSize = sessionLogSnapshot.byteSize;
@@ -197,10 +207,14 @@ export async function runMemoryFlushIfNeeded(
   if (!shouldFlushMemory) {
     return { sessionEntry: entry, outcome: "skipped" };
   }
+  await resolveCycle();
+  assertMemoryFlushCurrent();
+  if (entry.memoryFlush?.compactionCount === compactionCount) {
+    return { sessionEntry: entry, outcome: "skipped" };
+  }
   await params.beforeFlush?.();
   assertMemoryFlushCurrent();
 
-  params.replyOperation?.setPhase("memory_flushing");
   let bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
     entry?.systemPromptReport ??
       (params.sessionKey
@@ -218,6 +232,7 @@ export async function runMemoryFlushIfNeeded(
       ...params,
       sessionEntry: entry,
       flushRunId,
+      compactionCount,
       resolution: memoryFlushResolution,
       sandboxToolPolicy,
       abortSignal,
@@ -251,7 +266,6 @@ export async function runMemoryFlushIfNeeded(
     sessionFile: memorySession.sessionFile,
     abortSignal: stallGuard?.signal ?? abortSignal,
   });
-  const flushedCompactionCount = entry?.compactionCount ?? 0;
   let visibleErrorPayloads: ReplyPayload[] = [];
   const parentRunId = params.opts?.runId;
   if (parentRunId) {
@@ -262,6 +276,8 @@ export async function runMemoryFlushIfNeeded(
     });
   }
   const stopHeartbeat = startFollowupRunPreAdoptionHeartbeat(params.followupRun, abortSignal);
+  const replyOperationPhaseBeforeFlush = params.replyOperation?.phase;
+  params.replyOperation?.setPhase("memory_flushing");
   try {
     if (params.sessionKey) {
       registerAgentRunContext(flushRunId, {
@@ -298,7 +314,10 @@ export async function runMemoryFlushIfNeeded(
           trigger: "memory",
         }),
       },
-      selection: buildRunEntrySelection(selection, params.followupRun.run),
+      selection: {
+        ...buildRunEntrySelection(selection, params.followupRun.run),
+        ...(params.onlyAccount ? { fallbacksOverride: [] } : {}),
+      },
       identity: {
         runId: flushRunId,
         agentId: params.followupRun.run.agentId,
@@ -326,6 +345,7 @@ export async function runMemoryFlushIfNeeded(
       abortSignal: deferredLifecycle.signal,
       runCandidate: async (provider, model, runOptions) => {
         stallGuard?.setModel(provider, model);
+        const { servedSpeed } = params;
         const sessionRuntimeOverride = runOptions.agentHarnessRuntimeOverride;
         const keepPin =
           !sessionRuntimeOverride ||
@@ -335,6 +355,20 @@ export async function runMemoryFlushIfNeeded(
             ...maintenanceRun,
             thinkLevel: runOptions.plan.thinkLevel,
             thinkingExplicit: runOptions.plan.thinkingExplicit,
+            ...(servedSpeed?.provider === provider && servedSpeed.model === model
+              ? { fastMode: servedSpeed.fastMode }
+              : resolveRunFastModeForFallbackCandidate({
+                  run: maintenanceRun,
+                  config: params.cfg,
+                  provider,
+                  model,
+                  sessionEntry: entry,
+                  sessionModel: resolveSessionSpeedModelRef(
+                    params.cfg,
+                    entry,
+                    maintenanceRun.agentId,
+                  ),
+                })),
           },
           sessionCtx: {},
           hasRepliedRef: undefined,
@@ -342,14 +376,16 @@ export async function runMemoryFlushIfNeeded(
           model,
           runId: flushRunId,
           promptCacheKey: params.opts?.promptCacheKey,
-          allowTransientCooldownProbe: runOptions.allowTransientCooldownProbe,
+          cooldownProbe: runOptions,
         });
         const runtime = await embeddedAgentRuntimeLoader.load();
         const result = await runtime.runEmbeddedAgent({
           preparedRunAdmission,
           ...runBaseParams,
+          requestedThinkLevel: runOptions.plan.requestedThinkLevel,
           awaitSessionDiffBaseline: params.followupRun.runObservers?.awaitSessionDiffBaseline,
           ...memorySession,
+          ...(params.onlyAccount ? { allowAuthProfileFallback: false } : {}),
           ...stallGuard?.runObservers(deferredLifecycle.signal),
           agentHarnessId: keepPin
             ? resolveCompatibleAgentRuntimeForProvider({
@@ -372,7 +408,6 @@ export async function runMemoryFlushIfNeeded(
           initialTurnTainted:
             !params.followupRun.run.senderIsOwner || sessionLogSnapshot?.turnTainted === true,
           prompt: memoryFlushPlan.prompt,
-          transcriptPrompt: "",
           extraSystemPrompt: flushSystemPrompt,
           isFinalFallbackAttempt: runOptions.isFinalFallbackAttempt,
           resolvedModelSelection: runOptions.resolvedModelSelection,
@@ -385,6 +420,8 @@ export async function runMemoryFlushIfNeeded(
           onRetryWait: deferredLifecycle.beginRetryWait,
           assistantErrorTranscript: runOptions.assistantErrorTranscript,
           authProfileFailurePolicy: runOptions.authProfileFailurePolicy,
+          modelWorkState: runOptions.modelWorkState,
+          onExecutionPhase: (info) => runOptions.observeMeteredPhase?.(info.phase),
           contextEngineLogicalTurnLease: runOptions.contextEngineLogicalTurnLease,
           onContextEngineTurnCandidate: runOptions.onContextEngineTurnCandidate,
         });
@@ -415,9 +452,13 @@ export async function runMemoryFlushIfNeeded(
     ) {
       throw new Error("no persistence tool call succeeded");
     }
-    return params.compactionPending
+    return params.compactionPending && entry?.memoryFlush?.kind !== "failed"
       ? { sessionEntry: entry, outcome: "completed" }
-      : await recordMemoryFlushSuccess(params, flushedCompactionCount, entry);
+      : await recordMemoryFlushSuccess(
+          params,
+          params.compactionPending ? undefined : compactionCount,
+          entry,
+        );
   } catch (error) {
     if (error instanceof MemoryFlushToolsUnavailableError) {
       memoryFlushLog.debug(error.message);
@@ -427,6 +468,12 @@ export async function runMemoryFlushIfNeeded(
   } finally {
     stallGuard?.stop();
     stopHeartbeat?.();
+    if (
+      replyOperationPhaseBeforeFlush === "running" &&
+      params.replyOperation?.phase === "memory_flushing"
+    ) {
+      params.replyOperation.setPhase("running");
+    }
     if (parentRunId && !abortSignal?.aborted) {
       emitAgentRunStatusEvent({
         runId: parentRunId,

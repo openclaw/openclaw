@@ -6,6 +6,8 @@ import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text
 import { getTerminalTableWidth } from "../../packages/terminal-core/src/table.js";
 import { isRich, theme } from "../../packages/terminal-core/src/theme.js";
 import { resolveNodeExecEligibility } from "../agents/exec-defaults.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
+import { getSelectedCliProfile } from "../cli/profile.js";
 import { withProgress, type ProgressReporter } from "../cli/progress.js";
 import { readConfigFileSnapshot, resolveGatewayPort } from "../config/config.js";
 import { formatConfigIssueLine } from "../config/issue-format.js";
@@ -198,7 +200,10 @@ async function resolveStatusAllLocalDiagnosis(params: {
         ]);
 
   params.progress.setLabel("Checking local state…");
-  const sentinel = await readRestartSentinelReadOnly().catch(() => null);
+  let sentinelUnavailable = false;
+  const sentinel = await readRestartSentinelReadOnly(process.env, () => {
+    sentinelUnavailable = true;
+  }).catch(() => undefined);
   const lastErr = await readLastGatewayErrorLine(process.env).catch(() => null);
   const port = resolveGatewayPort(overview.cfg);
   const bindHost = await resolveGatewayBindHost(
@@ -245,6 +250,7 @@ async function resolveStatusAllLocalDiagnosis(params: {
       snap,
       remoteUrlMissing: overview.gatewaySnapshot.remoteUrlMissing,
       sentinel,
+      sentinelUnavailable: sentinelUnavailable || sentinel === undefined,
       lastErr,
       port,
       portUsage,
@@ -440,7 +446,12 @@ export async function statusAllCommand(
       emitDetail(
         sanitizeTerminalText(redactStatusSecrets(redactSensitiveUrlLikeString(diagnostic.detail))),
       );
-      emitDetail(`Retry: ${diagnostic.retry}`);
+      const profile = getSelectedCliProfile();
+      const retry = formatRecoveryCommand(diagnostic.retry, {
+        OPENCLAW_PROFILE: profile,
+        OPENCLAW_CONTAINER_HINT: profile ? undefined : process.env.OPENCLAW_CONTAINER_HINT,
+      });
+      emitDetail(`Retry: ${retry}`);
     };
 
     lines.push("");
@@ -494,6 +505,8 @@ export async function statusAllCommand(
       for (const line of formatUpdateRestartActionLines(diagnosis.sentinel.payload, diagnosis)) {
         emitDetail(line);
       }
+    } else if (diagnosis.sentinelUnavailable) {
+      emitCheck("Restart sentinel: unknown (could not read restart state)", "warn");
     } else {
       emitCheck("Restart sentinel: none", "ok");
     }
@@ -719,7 +732,7 @@ export async function statusAllCommand(
 
     lines.push("");
     lines.push(muted("Pasteable debug report. Auth tokens redacted."));
-    lines.push("Troubleshooting: https://docs.openclaw.ai/troubleshooting");
+    lines.push("Troubleshooting: https://docs.openclaw.ai/help/troubleshooting");
     lines.push("Support: https://community.openclaw.ai/");
     lines.push("");
 
@@ -730,7 +743,5 @@ export async function statusAllCommand(
     progress.setLabel("Rendering…");
     runtime.log(lines.join("\n"));
     progress.tick();
-  }).catch((error: unknown) =>
-    reportStatusScanFailureUnlessInterrupted(error, runtime, opts.timeoutMs),
-  );
+  }).catch((error: unknown) => reportStatusScanFailureUnlessInterrupted(error, runtime, opts));
 }

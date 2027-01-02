@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import type {
   SessionsDeleteParams,
   SessionsDeleteResult,
@@ -14,6 +14,15 @@ import {
 import { readSessionArchiveText } from "../../test/helpers/session-archive.js";
 import { seedCanonicalAcpSessionMeta } from "../acp/runtime/session-meta-fixture.test-support.js";
 import { readAcpSessionEntry } from "../acp/runtime/session-meta.js";
+import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
+import { loadRequesterSessionEntry } from "../agents/subagents/announce/subagent-announce-delivery.runtime.js";
+import {
+  captureSubagentChildCleanupSource,
+  deleteSubagentSessionForCleanup,
+  type SubagentChildSessionCleanupSource,
+  subagentSessionDeleteTarget,
+} from "../agents/subagents/registry/subagent-session-cleanup.js";
+import { getRuntimeConfig } from "../config/config.js";
 import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
 import {
   loadSessionEntry,
@@ -25,6 +34,7 @@ import * as archiveWorker from "../config/sessions/session-accessor.sqlite-archi
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { acquireSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
+import { assertCapturedSessionEntryReadSource } from "../config/sessions/session-entry-read-source.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import {
   getDiagnosticSessionActivitySnapshot,
@@ -44,6 +54,8 @@ import {
 } from "../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { bindGatewayLifecycleRequest } from "./server-lifecycle-runtime-context.js";
 import { deleteIncognitoSessionForReset } from "./session-reset-incognito.js";
 import { embeddedRunMock, rpcReq, testState, writeSessionStore } from "./test-helpers.js";
 import {
@@ -156,6 +168,145 @@ function lifecycleHold<T>(result: T) {
     },
   };
 }
+
+test.each(["native", "in-process"] as const)(
+  "%s cleanup deletes a retained mixed-case child key and limits retries to the original session",
+  async (route) => {
+    const session = await seedSession("agent:main:subagent:mixed-key", "mixed-key-child", {
+      lifecycleRevision: "mixed-key-revision",
+    });
+    const childSessionKey = session.key.toUpperCase();
+    const run = createSubagentRunRecord({
+      runId: "mixed-key-cleanup",
+      childSessionKey,
+      childAgentId: "main",
+      childSessionIdentity: {
+        sessionId: session.id,
+        lifecycleRevision: session.entry.lifecycleRevision!,
+      },
+    });
+    const captured = await loadRequesterSessionEntry(childSessionKey, "main");
+    expect(captured.entry?.sessionId).toBe(session.id);
+    const sources = new Map<object, SubagentChildSessionCleanupSource>();
+    const select = (current: typeof captured) =>
+      captureSubagentChildCleanupSource(sources, run, current);
+    const selected = select(captured);
+    assert(selected.status === "ready");
+    expect(select(captured).status).toBe("ready");
+    const context = createDirectChatContext({ getRuntimeConfig });
+    if (route === "in-process") {
+      const [{ createGatewayInstanceRuntime }, { createRequestGatewayMethodRegistry }] =
+        await Promise.all([import("./server-instance-runtime.js"), import("./server-methods.js")]);
+      const runtime = createGatewayInstanceRuntime({
+        getContext: () => context,
+        getMethodRegistry: () => createRequestGatewayMethodRegistry(),
+        isDispatchAvailable: () => true,
+      });
+      context.localEmbedded = true;
+      context.lifecycleRuntime = runtime.lifecycle;
+      onTestFinished(() => runtime.close());
+    }
+    const cleanup = () =>
+      deleteSubagentSessionForCleanup({
+        callGateway: (request) => bindGatewayLifecycleRequest(() => context)(request),
+        gatewayBinding: { resolveGatewayContext: () => context },
+        childSessionKey,
+        ...subagentSessionDeleteTarget(selected),
+        isCurrent: () => {
+          selected.assertSourceCurrent();
+          return true;
+        },
+      });
+    expect(await cleanup()).toBe("deleted");
+    expect(session.read()).toBeUndefined();
+    await expect(
+      fs.access(path.join(path.dirname(session.storePath), `${session.id}.jsonl`)),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    const missing = await loadRequesterSessionEntry(childSessionKey, "main");
+    expect(select(missing).status).toBe("changed");
+    selected.recordDeleted();
+    expect(select(missing).status).toBe("deleted");
+    run.childSessionIdentity = undefined;
+    expect(select(missing).status).toBe("changed");
+    const replacements = [
+      { sessionId: session.id, lifecycleRevision: "next-revision" },
+      { sessionId: "next-child", lifecycleRevision: session.entry.lifecycleRevision! },
+    ];
+    for (const replacement of replacements) {
+      run.childSessionIdentity = replacement;
+      expect(select(missing).status).toBe("changed");
+      await session.write(replacement.sessionId, replacement);
+      expect(select(await loadRequesterSessionEntry(childSessionKey, "main")).status).toBe(
+        "changed",
+      );
+      expect(await cleanup()).toBe("changed");
+      expect(session.read()).toMatchObject(replacement);
+    }
+  },
+);
+
+test.each(["native", "in-process"] as const)(
+  "%s subagent cleanup refuses a copied store with the same child incarnation",
+  async (route) => {
+    const session = await seedSession("agent:main:subagent:cleanup-source", "same-child", {
+      lifecycleRevision: "same-revision",
+    });
+    const captured = await loadRequesterSessionEntry(session.key, "main");
+    const source = captured.source;
+    assert(source);
+    const cfg = getRuntimeConfig();
+    const otherStore = path.join(path.dirname(source.path), "cleanup-copy.sqlite");
+    const otherTarget = { agentId: "main", sessionKey: session.key, storePath: otherStore };
+    await replaceSessionEntry(otherTarget, session.entry);
+    let activeConfig = cfg;
+    activeConfig = { ...cfg, session: { ...cfg.session, store: otherStore } };
+    const context = createDirectChatContext({ getRuntimeConfig: () => activeConfig });
+    if (route === "in-process") {
+      const [{ createGatewayInstanceRuntime }, { createRequestGatewayMethodRegistry }] =
+        await Promise.all([import("./server-instance-runtime.js"), import("./server-methods.js")]);
+      const runtime = createGatewayInstanceRuntime({
+        getContext: () => context,
+        getMethodRegistry: () => createRequestGatewayMethodRegistry(),
+        isDispatchAvailable: () => true,
+      });
+      context.localEmbedded = true;
+      context.lifecycleRuntime = runtime.lifecycle;
+      onTestFinished(() => runtime.close());
+    }
+    const cleanup = () =>
+      deleteSubagentSessionForCleanup({
+        callGateway: (request) => bindGatewayLifecycleRequest(() => context)(request),
+        gatewayBinding: { resolveGatewayContext: () => context },
+        childSessionKey: session.key,
+        childAgentId: "main",
+        expectedSessionId: session.id,
+        expectedLifecycleRevision: session.entry.lifecycleRevision,
+        expectedSessionMutationTarget: {
+          agentId: "main",
+          sessionKey: session.key,
+          sessionId: session.id,
+          storePath: source.path,
+        },
+        isCurrent: () => {
+          assertCapturedSessionEntryReadSource(source);
+          return true;
+        },
+      });
+
+    expect(loadSessionEntry(otherTarget)).toMatchObject(session.entry);
+    expect(await cleanup()).toBe("changed");
+    expect(session.read()).toMatchObject(session.entry);
+    expect(loadSessionEntry(otherTarget)).toMatchObject(session.entry);
+    expect(closeTabs).not.toHaveBeenCalled();
+    expect(retireRuntime).not.toHaveBeenCalled();
+    expect(unbind).not.toHaveBeenCalled();
+
+    activeConfig = cfg;
+    expect(await cleanup()).toBe("deleted");
+    expect(session.read()).toBeUndefined();
+    expect(loadSessionEntry(otherTarget)).toMatchObject(session.entry);
+  },
+);
 
 test("sessions.delete recovers a pending default-store archive with a custom configured store", async ({
   signal,
@@ -548,6 +699,118 @@ test("sessions.delete serializes a patch behind asynchronous runtime cleanup", a
     await Promise.allSettled([deletion, patch]);
     preflight.mockRestore();
   }
+});
+
+test("sessions.delete finishes while a change to the main chat and its side chat is waiting", async ({
+  signal,
+}) => {
+  const mainChat = "agent:main:dashboard:main-chat";
+  const sideChat = "agent:main:dashboard:side-chat";
+  const { storePath } = await seedSessions(
+    [mainChat, "main-chat"],
+    [sideChat, "side-chat", { parentSessionKey: mainChat, createdSurface: "side-chat" }],
+  );
+  const read = (sessionKey: string) => loadSessionEntry({ agentId: "main", storePath, sessionKey });
+  const hold = lifecycleHold(undefined);
+  disposeRuntime.mockImplementation(async (...args: unknown[]) => {
+    if (JSON.stringify(args).includes("main-chat")) {
+      await hold.run();
+    }
+  });
+  onTestFinished(() => {
+    disposeRuntime.mockReset();
+  });
+  const deletion = deleteSession({ key: mainChat });
+  await hold.started;
+  const both = runSessionMutation({
+    targets: [
+      { scope: storePath, identities: [mainChat, "main-chat"] },
+      { scope: storePath, identities: [sideChat, "side-chat"] },
+    ],
+    run: async () => {},
+  });
+  hold.release();
+  const [deleted] = await withinTest(Promise.all([deletion, both]), signal);
+  expect(deleted.ok, deleted.error?.message).toBe(true);
+  expect([read(mainChat), read(sideChat)]).toEqual([undefined, undefined]);
+});
+
+test("sessions.delete keeps side chats when their main chat is replaced meanwhile", async () => {
+  const mainChat = "agent:main:dashboard:main-chat";
+  const sideChat = "agent:main:dashboard:side-chat";
+  const { storePath } = await seedSessions(
+    [mainChat, "main-chat"],
+    [sideChat, "side-chat", { parentSessionKey: mainChat, createdSurface: "side-chat" }],
+  );
+  const target = (sessionKey: string) => ({ agentId: "main", storePath, sessionKey });
+  const hold = lifecycleHold(undefined);
+  disposeRuntime.mockImplementation(async (...args: unknown[]) => {
+    if (JSON.stringify(args).includes("side-chat")) {
+      await hold.run();
+    }
+  });
+  onTestFinished(() => {
+    disposeRuntime.mockReset();
+  });
+  const deletion = deleteSession({ key: mainChat, expectedSessionId: "main-chat" });
+  await hold.started;
+  await replaceSessionEntry(target(mainChat), sessionStoreEntry("replacement"));
+  hold.release();
+  expect((await deletion).ok).toBe(false);
+  expect(loadSessionEntry(target(mainChat))?.sessionId).toBe("replacement");
+  expect(loadSessionEntry(target(sideChat))?.sessionId).toBe("side-chat");
+});
+
+test("sessions.delete limited to archived chats keeps an active side chat", async () => {
+  const mainChat = "agent:main:dashboard:main-chat";
+  const sideChat = "agent:main:dashboard:side-chat";
+  const { storePath } = await seedSessions(
+    [mainChat, "main-chat", { archivedAt: 1 }],
+    [sideChat, "side-chat", { parentSessionKey: mainChat, createdSurface: "side-chat" }],
+  );
+  const read = (sessionKey: string) => loadSessionEntry({ agentId: "main", storePath, sessionKey });
+  const refused = await deleteSession({ key: mainChat, archivedOnly: true });
+  expect(refused).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+  expect([read(mainChat)?.sessionId, read(sideChat)?.sessionId]).toEqual([
+    "main-chat",
+    "side-chat",
+  ]);
+});
+
+test("sessions.delete purges side chats with their main chat", async () => {
+  const mainChat = "agent:main:dashboard:main-chat";
+  const sideChat = "agent:main:dashboard:side-chat";
+  const { storePath } = await seedSessions(
+    [mainChat, "main-chat"],
+    [sideChat, "side-chat", { parentSessionKey: mainChat, createdSurface: "side-chat" }],
+  );
+  const purged = await deleteSession({
+    key: mainChat,
+    purge: true,
+    expectedSessionId: "main-chat",
+  });
+  expect(purged.ok, purged.error?.message).toBe(true);
+  expect(purged.payload).toMatchObject({ purgeStatus: "purged" });
+  const read = (sessionKey: string) => loadSessionEntry({ agentId: "main", storePath, sessionKey });
+  expect([read(mainChat), read(sideChat)]).toEqual([undefined, undefined]);
+});
+
+test("sessions.delete removes an incognito main chat's side chats", async () => {
+  const mainChat = await seedIncognito("main");
+  const sideChat = await seedIncognito("side", {
+    parentSessionKey: mainChat.key,
+    createdSurface: "side-chat",
+    modelSelectionLocked: true,
+  });
+  const refused = await deleteSession({
+    key: mainChat.key,
+    purge: true,
+    expectedSessionId: mainChat.id,
+  });
+  expect(refused).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+  await sideChat.write(sideChat.id, { modelSelectionLocked: undefined });
+  await expectSessionDeleteSucceeds({ key: mainChat.key });
+  expect([mainChat.read(), sideChat.read()]).toEqual([undefined, undefined]);
 });
 
 test("sessions.patch waits for an in-flight session lifecycle mutation", async () => {

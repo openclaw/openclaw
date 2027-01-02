@@ -156,7 +156,6 @@ describe("assertSandboxPath", () => {
           await expectPathRejection(root, target);
         }
       }
-      // Root admission still checks live metadata; it must not rescan ancestors.
       expect(lstat.mock.calls.filter(([entry]) => entry === parent)).toHaveLength(0);
     });
   });

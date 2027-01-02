@@ -10,6 +10,7 @@ import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "../../auto-reply/reply/session-event-handoff.js";
+import { assertChannelEnabled } from "../../channels/account-config-enabled.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import type { CliDeps } from "../../cli/deps.types.js";
 import { getRuntimeConfig } from "../../config/io.js";
@@ -31,6 +32,7 @@ import { validateExplicitMessageAccountSelection } from "../../infra/outbound/me
 import { redactToolPayloadText } from "../../logging/redact.js";
 import type { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
+import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import type { PluginRuntime } from "../../plugins/runtime/types.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { CommandLane } from "../../process/lanes.js";
@@ -146,11 +148,11 @@ async function validateHookAgentDeliveryAccount(params: {
   cfg: OpenClawConfig;
   value: HookAgentDispatchPayload;
 }): Promise<HookAgentDispatchPayload> {
-  if (
-    params.value.delivery.mode !== "announce" ||
-    params.value.delivery.channel === "last" ||
-    !params.value.delivery.to
-  ) {
+  if (params.value.delivery.mode !== "announce" || params.value.delivery.channel === "last") {
+    return params.value;
+  }
+  assertChannelEnabled(params.cfg, params.value.delivery.channel);
+  if (!params.value.delivery.to) {
     return params.value;
   }
   const accountId = params.value.delivery.accountId
@@ -228,12 +230,20 @@ export function createGatewayHookDispatcher(params: {
   const loadIsolatedAgentModule = () =>
     (isolatedAgentModulePromise ??= import("../../cron/isolated-agent.js"));
 
-  const dispatchWakeHook = createHookWakeDispatcher((outcome) => {
-    logHooks.warn(
-      "hook wake failed",
-      sanitizeHookLogMetadata({ status: outcome.status, error: outcome.error }),
+  const enqueueHookEvent: typeof enqueueSessionEventForHost = (...args) =>
+    withPluginRuntimeGatewayContextResolver(scheduledGatewayContextResolver, () =>
+      enqueueSessionEventForHost(...args),
     );
-  }, params.deferHookWake);
+  const dispatchWakeHook = createHookWakeDispatcher(
+    enqueueHookEvent,
+    (outcome) => {
+      logHooks.warn(
+        "hook wake failed",
+        sanitizeHookLogMetadata({ status: outcome.status, error: outcome.error }),
+      );
+    },
+    params.deferHookWake,
+  );
 
   const dispatchAgentHook = async (
     value: HookAgentDispatchPayload,
@@ -369,7 +379,7 @@ export function createGatewayHookDispatcher(params: {
           });
           return;
         }
-        const receipt = enqueueSessionEventForHost(text, {
+        const receipt = enqueueHookEvent(text, {
           agentId: eventAgentId,
           sessionKey: eventSessionKey,
           source: "hook",

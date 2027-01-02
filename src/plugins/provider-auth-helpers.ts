@@ -103,7 +103,7 @@ export function buildApiKeyCredential(
   };
 }
 
-/** @deprecated Use upsertApiKeyProfileAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use upsertApiKeyProfileAsync. Removal is pending until published plugins have migrated. */
 export function upsertApiKeyProfile(params: {
   provider: string;
   input: SecretInput;

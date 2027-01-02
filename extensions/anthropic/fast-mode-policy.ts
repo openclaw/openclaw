@@ -10,25 +10,55 @@ import { CLAUDE_CLI_BACKEND_ID } from "./cli-constants.js";
 export type AnthropicServiceTier = "auto" | "standard_only";
 
 type LearnedFastModeUnsupported = {
-  ready(): Promise<void>;
+  live(): boolean;
+  ready(): Promise<boolean>;
+  saveUnsaved(): void;
   has(modelId: string): boolean;
   record(modelId: string): void;
 };
 
-// Set once by plugin registration; policy-only loads (no registration) keep the static answer.
 let learnedUnsupported: LearnedFastModeUnsupported | undefined;
+const startedUnsupported: LearnedFastModeUnsupported[] = [];
 
-/** Install the plugin's record of models Anthropic said lack fast mode. */
 export function setLearnedFastModeUnsupported(models: LearnedFastModeUnsupported): void {
+  if (startedUnsupported.length === 0) {
+    learnedUnsupported = models;
+  }
+}
+
+export function startLearnedFastModeUnsupported(models: LearnedFastModeUnsupported): void {
+  startedUnsupported.push(models);
   learnedUnsupported = models;
 }
 
-/** Resolves once stored answers are loaded, so a request decides with them. */
-export function whenFastModeAnswersLoaded(): Promise<void> {
-  return learnedUnsupported?.ready() ?? Promise.resolve();
+export function stopLearnedFastModeUnsupported(models: LearnedFastModeUnsupported): void {
+  startedUnsupported.splice(0, Infinity, ...startedUnsupported.filter((entry) => entry !== models));
+  if (learnedUnsupported === models) {
+    learnedUnsupported = startedUnsupported.at(-1) ?? models;
+  }
 }
 
-/** Record that Anthropic rejected fast mode for this model. */
+export const hasStartedFastModeAnswers = () => startedUnsupported.length > 0;
+
+export async function whenFastModeAnswersLoaded(
+  alreadyRead?: LearnedFastModeUnsupported,
+): Promise<void> {
+  const installed = learnedUnsupported;
+  if (
+    installed &&
+    installed !== alreadyRead &&
+    (hasStartedFastModeAnswers() || installed.live()) &&
+    !(await installed.ready())
+  ) {
+    await whenFastModeAnswersLoaded(installed);
+  }
+}
+
+export function retryFastModeSaves(serving: LearnedFastModeUnsupported): void {
+  const owner = !hasStartedFastModeAnswers() && serving.live() ? serving : learnedUnsupported;
+  owner?.saveUnsaved();
+}
+
 export function recordFastModeUnsupported(modelId: string): void {
   learnedUnsupported?.record(modelId);
 }
@@ -49,11 +79,9 @@ export function normalizeAnthropicServiceTier(value: unknown): AnthropicServiceT
   return normalized === "auto" || normalized === "standard_only" ? normalized : undefined;
 }
 
-/** The request wrapper and model controls share this plan; it does not claim vendor entitlement. */
 export function resolveAnthropicFastModePlan(
   context: ProviderFastModePolicyContext,
 ): "native" | "service-tier" | false | undefined {
-  // Claude Code reports fast mode per model in its menu and owns the request and its fallback.
   if (context.runtimeId === CLAUDE_CLI_BACKEND_ID) {
     return context.modelParams?.claudeCodeFastMode === true ? "native" : false;
   }

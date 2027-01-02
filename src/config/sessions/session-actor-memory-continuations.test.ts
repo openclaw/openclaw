@@ -13,6 +13,7 @@ import {
   releaseSessionPendingInputOwner,
   assertSessionPendingInputLifetimeCurrent,
 } from "./session-accessor.sqlite-pending-inputs.js";
+import { appendTranscriptMessage } from "./session-accessor.sqlite-transcript-write.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { commitMemory, readMemory } from "./session-actor-memory-publication.test-support.js";
 import { acquireSessionActorStorage } from "./session-actor-storage-acquisition.js";
@@ -27,18 +28,11 @@ import { preparePendingInputStore } from "./session-pending-input-store.js";
 import { discardSessionPendingInput } from "./session-pending-input-withdrawal.js";
 import type { SessionEntry } from "./types.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory continuation opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory continuation allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory continuation opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory continuation allocated a worker"));
 
 const scope = {
   agentId: "main",
@@ -259,6 +253,42 @@ describe("memory continuation adapters", () => {
       await store.release();
     }
   });
+
+  it.each(["stage", "append"])(
+    "rejects a different run before an Incognito recording %s",
+    async (operation) => {
+      const { binding } = await fixture();
+      await binding.actor.release();
+      const first = await appendTranscriptMessage(scope, {
+        message: userMessage("start", "start:user"),
+      });
+      assert(first);
+      await appendTranscriptMessage(scope, {
+        message: {
+          role: "assistant",
+          content: "reply",
+          timestamp: 2,
+          __openclaw: { runId: "turn" },
+        },
+      });
+      const send = (runId: string) => {
+        const options = {
+          message: userMessage("clip", "clip:user"),
+          recordingLeaf: { leaf: first.messageId, runId },
+        };
+        return operation === "append"
+          ? appendTranscriptMessage(scope, options)
+          : stageSessionPendingInput(scope, { ...options, runId: "clip", assertCurrent() {} });
+      };
+      await expect(send("other")).rejects.toThrow("active-leaf-changed");
+      const accepted = await send("turn");
+      assert(accepted);
+      if ("finish" in accepted) {
+        accepted.finish("interrupted", "failed");
+        await accepted.settled?.();
+      }
+    },
+  );
 
   it("acquires unbound input custody and retains it through collected receipt callbacks", async () => {
     const { owner, binding } = await fixture();

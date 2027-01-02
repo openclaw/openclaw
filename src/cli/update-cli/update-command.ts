@@ -1,4 +1,6 @@
+import { positiveSecondsToSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
+import { withStateMaintenanceWait } from "../../infra/gateway-state-owner-cold-admission.js";
 import { prepareGitReleaseLayout } from "../../infra/git-release-paths.js";
 import type { PackageActivationRuntime } from "../../infra/package-update-activation-runtime.types.js";
 import { tryProcessCwd } from "../../infra/safe-cwd.js";
@@ -9,11 +11,14 @@ import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "../../infra/update-run-timeouts.
 import { reportUpdateStepCompletion } from "../../infra/update-runner-command.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { withSystemPackageOwnershipRun } from "../../infra/update-system-package-ownership.js";
+import { selectInstalledNodeVersion } from "../../node-host/installed-version-selection.js";
 import { resolveDebugProxySettings } from "../../proxy-capture/env.js";
 import { withDeferredDebugProxyCapture } from "../../proxy-capture/runtime-deferral.js";
 import { defaultRuntime } from "../../runtime.js";
+import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../../state/openclaw-state-db-contract.js";
 import { tryRunSystemServicePackageUpdate } from "../../update/cli.js";
 import { VERSION } from "../../version.js";
+import { throwExpectedCliError } from "../expected-cli-error.js";
 import type { createUpdateProgress } from "./progress.js";
 import { confirmUpdateDowngrade, type UpdateCommandOptions } from "./shared.js";
 import {
@@ -48,12 +53,17 @@ import { resolveServiceRefreshEnv, withUpdateInProgressEnv } from "./update-comm
 import type { UpdateCommandRecoveryState } from "./update-command-service.js";
 import { resolveUpdateCommandTarget } from "./update-command-target.js";
 
-type PreparedUpdate = NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>>;
+type PreparedUpdate = Parameters<typeof tryRunReleaseUpdateCommand>[1];
 
 export async function updateCommand(
   inputOpts: UpdateCommandOptions,
   executorOptions?: UpdateCommandExecutorOptions,
 ): Promise<void> {
+  if (inputOpts.tag !== undefined && !inputOpts.tag.trim()) {
+    throwExpectedCliError(
+      "--tag must not be blank. Supply a package tag or version, or omit --tag to use the channel default.",
+    );
+  }
   return await withSystemPackageOwnershipRun(() =>
     withDeferredDebugProxyCapture(async () => {
       const { tryRunImmutableUpdateCommand } = await import("./update-command-immutable.js");
@@ -67,7 +77,13 @@ export async function updateCommand(
       await preparePostgresPoolForUpdate("openclaw update repair");
       const { withRetainedUpdateRuntime } = await import("../../infra/update-retained-runtime.js");
       return await withRetainedUpdateRuntime(import.meta.url, (retainRuntime) =>
-        updateCommandWithRuntime(inputOpts, retainRuntime, executorOptions),
+        withStateMaintenanceWait(
+          () => updateCommandWithRuntime(inputOpts, retainRuntime, executorOptions),
+          Math.min(
+            OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            positiveSecondsToSafeMilliseconds(inputOpts.timeout?.trim()) ?? Infinity,
+          ),
+        ),
       );
     }),
   );
@@ -116,8 +132,15 @@ async function updateCommandWithRuntime(
       return await withUpdateDatabaseEngine(
         env,
         async (configReadable, malformedConfig) => {
-          if (await tryRunReleaseUpdateCommand(inputOpts, prepared, env)) {
-            return;
+          const startedAtMs = Date.now();
+          const settleNode = async (owned = false) => {
+            const installed = recoveryState.triageTarget.failureResult ?? { root };
+            if (!inputOpts.dryRun) {
+              await selectInstalledNodeVersion(env, installed.root, startedAtMs, owned);
+            }
+          };
+          if (configReadable && (await tryRunReleaseUpdateCommand(inputOpts, prepared, env))) {
+            return await settleNode(true);
           }
           if (inputOpts.dryRun && resolveDebugProxySettings(env).enabled) {
             defaultRuntime.error("Warning: Debug HTTP capture is disabled during update dry runs.");
@@ -171,9 +194,9 @@ async function updateCommandWithRuntime(
                 malformedConfig,
               },
               executorOptions,
-            );
+            ).then(() => settleNode());
           }
-          return await execute();
+          return await execute().then(() => settleNode());
         },
         inputOpts,
       );
@@ -293,6 +316,7 @@ async function updateCommandInternal(
     const schemaPreflight = await preflightUpdateCommandSchemas({
       ...target,
       callerLegacyConfigPlan: initialization?.callerLegacyConfigPlan,
+      preparesRelease: prepared.preparesRelease,
       shouldRestart,
       updateStepTimeoutMs,
       invocationCwd,

@@ -1,4 +1,6 @@
 import type { FollowupRun } from "../../auto-reply/reply/queue.js";
+import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { captureSessionEntrySourceAssertion } from "../../config/sessions/session-entry-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import {
   prepareAgentCommandExecutionIdentity,
@@ -11,7 +13,6 @@ import type { PreparedAgentCommandExecution } from "./prepare.js";
 import type { EmbeddedSessionState } from "./session-preparation.js";
 import type { AgentCommandOpts } from "./types.js";
 
-/** Build a new system-owned request, without retaining foreground callbacks or writer custody. */
 export function createCommandMaintenanceFollowup(params: {
   prepared: PreparedAgentCommandExecution;
   sessionEntry: SessionEntry;
@@ -19,11 +20,11 @@ export function createCommandMaintenanceFollowup(params: {
   provider: string;
   model: string;
   thinkLevel: FollowupRun["run"]["thinkLevel"];
-  /** The selected route's catalog; maintenance budgets its declared context window. */
   thinkingCatalog: FollowupRun["run"]["thinkingCatalog"];
+  fastMode: FollowupRun["run"]["fastMode"];
   profiles: CommandMaintenanceProfiles;
-  /** The command's trusted source owner status; it selects only the flush memory audience. */
   senderIsOwner: boolean | undefined;
+  operatorAuthority?: FollowupRun["operatorAuthority"];
 }): FollowupRun {
   const { prepared, sessionEntry } = params;
   return createSessionMaintenanceFollowup({
@@ -42,6 +43,8 @@ export function createCommandMaintenanceFollowup(params: {
       skillsSnapshot: params.embeddedSessionState.skillsSnapshot,
       thinkingCatalog: params.thinkingCatalog,
       thinkLevel: params.thinkLevel,
+      fastMode: params.fastMode,
+      fastModeOverride: params.fastMode !== undefined,
       verboseLevel: params.embeddedSessionState.resolvedVerboseLevel ?? "off",
       timeoutMs: prepared.timeoutMs,
       senderIsOwner: params.senderIsOwner,
@@ -52,6 +55,7 @@ export function createCommandMaintenanceFollowup(params: {
     provider: params.provider,
     model: params.model,
     auth: params.profiles,
+    ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
   });
 }
 
@@ -64,7 +68,6 @@ type CommandPreflight = {
   lifecycleGeneration: string;
 };
 
-/** Bind recovery and runtime preparation to the session the command runs on. */
 export function prepareCommandForegroundRun(
   params: CommandPreflight & { ingress: AgentCommandAdmissionIngress },
 ) {
@@ -93,4 +96,65 @@ export function prepareCommandForegroundRun(
       lifecycleGeneration: params.lifecycleGeneration,
     }),
   };
+}
+
+export async function readCommandMemoryCheckpointSessionEntry(params: {
+  agentId: string;
+  sessionKey?: string;
+  storePath?: string;
+  sessionStore?: Record<string, SessionEntry>;
+  sessionEntry?: SessionEntry;
+  sessionId: string;
+  assertCurrent: () => void;
+}): Promise<SessionEntry | undefined> {
+  params.assertCurrent();
+  if (!params.sessionKey || !params.storePath) {
+    return (
+      (params.sessionKey ? params.sessionStore?.[params.sessionKey] : undefined) ??
+      params.sessionEntry
+    );
+  }
+  const { sessionKey, storePath } = params;
+  const sourceMoved = new Error("Source session moved");
+  try {
+    return await withSessionEntryReadOnlyInWorker(
+      { agentId: params.agentId, storePath, sessionKey, readConsistency: "latest" },
+      params.assertCurrent,
+      async (read, owner) => {
+        if (!read.ok) {
+          throw read.error;
+        }
+        if (!read.value) {
+          return undefined;
+        }
+        const source = captureSessionEntrySourceAssertion({
+          scope: {
+            agentId: params.agentId,
+            sessionKey,
+            storePath: owner.source?.path ?? storePath,
+          },
+          readSource: owner.source,
+          expected: { sessionId: params.sessionId },
+          fields: ["sessionId"],
+          assertCurrent: params.assertCurrent,
+          assertHostCurrent: params.assertCurrent,
+          refuse: () => {
+            throw sourceMoved;
+          },
+        });
+        const authority = await source.prepareSessionSource();
+        try {
+          authority.assertCurrent();
+          return read.value;
+        } finally {
+          await authority.release?.();
+        }
+      },
+    );
+  } catch (error) {
+    if (error === sourceMoved) {
+      return undefined;
+    }
+    throw error;
+  }
 }

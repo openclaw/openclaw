@@ -35,6 +35,11 @@ export {
 } from "../agents/model-catalog-access-programs.js";
 
 export { AgentHarnessRuntimeUpdateRequiredError };
+export { checkPluginRuntimeRefreshPending } from "../agents/plugin-runtime-refresh.js";
+export {
+  reportAgentHarnessUnconsumedUserInput,
+  runWithAgentHarnessUserInputContinuation,
+} from "../agents/harness/user-input-continuation.js";
 
 export function createAgentHarnessAttemptCancellation(params: {
   upstreamSignal?: AbortSignal;
@@ -535,6 +540,7 @@ export class AgentHarnessProjectionSettlement<
 }
 
 export { buildCurrentInboundPrompt } from "../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+export { buildModelProfileReport } from "../agents/system-prompt-profile-report.js";
 
 export {
   NativeToolOutputAccumulator,
@@ -547,3 +553,9 @@ export {
 export { makeZeroUsageSnapshot } from "../agents/usage.js";
 export { resolveStoredSessionPermissionPolicy } from "../agents/tool-fs-policy.js";
 export { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+export { emitAgentEventWithAssistantSourceIfCurrent } from "../infra/agent-events.js";
+export { isAgentHarnessThinkLevelClampAllowed } from "../agents/harness/think-level-clamp-scope.js";
+export {
+  normalizeThinkLevel,
+  selectSupportedThinkingLevel,
+} from "../auto-reply/thinking.shared.js";

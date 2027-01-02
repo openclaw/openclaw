@@ -1,4 +1,3 @@
-// Integration tests preserve provider-native Discord thread ids through QA Lab and final send routing.
 import { discordPlugin } from "@openclaw/discord/channel-plugin-api.js";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { describe, expect, it, vi } from "vitest";

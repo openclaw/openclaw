@@ -12,8 +12,6 @@ import "./menu-surface.ts";
 import overlayStyles from "./solid/overlay.css?inline";
 import "./resizable-divider.ts";
 
-// Nav's stacking context is below the resizer. Plain overlays need a top-layer
-// surface; owned Menus use their own popover. jsdom cannot prove paint order.
 const hasPopoverApi = typeof HTMLElement.prototype.showPopover === "function";
 const originalTheme = ["data-theme", "data-theme-mode"].map(
   (name) => [name, document.documentElement.getAttribute(name)] as const,
@@ -33,7 +31,6 @@ afterEach(async () => {
   }
 });
 
-// The mobile drawer hides the resizer; import lazily for jsdom collection.
 async function useDesktopViewport() {
   const { page } = await import("vitest/browser");
   await page.viewport(1280, 800);
@@ -42,7 +39,6 @@ async function useDesktopViewport() {
 function mountShell() {
   const shell = document.createElement("div");
   shell.className = "shell";
-  // Keep fixed positioning and hit-testing independent of the entry animation.
   shell.style.animation = "none";
   shell.innerHTML = `<div class="shell-nav"></div>
     <resizable-divider class="sidebar-resizer"></resizable-divider><main class="content"></main>`;
@@ -60,7 +56,6 @@ function createSortMenu() {
   return menu;
 }
 
-/** Places the menu so it straddles the divider, then hit-tests on the divider line. */
 function hitTestOnDivider(menu: HTMLElement, divider: HTMLElement): Element | null {
   const dividerBounds = divider.getBoundingClientRect();
   menu.style.left = `${Math.round(dividerBounds.left) - 120}px`;
@@ -137,8 +132,6 @@ describe.skipIf(!hasPopoverApi)("sidebar menu stacking", () => {
     expect(menu.contains(hit)).toBe(true);
     expect(surface.getBoundingClientRect().width).toBe(0);
     menu.style.left = "250px";
-    // Occlusion samples geometry on animation frames. Wait for that boundary
-    // rather than racing a wall-clock poll against background WebKit frames.
     await animationFrame();
     expect(nearby).toEqual([false, true]);
     expect(distant).toEqual([false]);
@@ -168,7 +161,6 @@ describe.skipIf(!hasPopoverApi)("sidebar menu stacking", () => {
       },
       nav,
     );
-    // Popover membership precedes positioning; hit-test only after the completed show.
     const menu = await openMenu(nav);
     expect(menu.matches(":popover-open")).toBe(true);
     expect(menu.closest("openclaw-menu-surface")).toBeNull();
@@ -259,7 +251,6 @@ describe.skipIf(!hasPopoverApi)("submenu parent highlight", () => {
       expect(document.activeElement).toBe(parent);
     }
     await expect.poll(() => parent.getAttribute("aria-expanded")).toBe("true");
-    // Keyboard focus can precede submenu presentation and its final highlight transition.
     await submenuShown;
     expect(submenu.dataset.phase).toBe("open");
     const gap = getComputedStyle(submenu).getPropertyValue("--menu-item-gap").trim();
@@ -271,7 +262,6 @@ describe.skipIf(!hasPopoverApi)("submenu parent highlight", () => {
     expect(getComputedStyle(parent).backgroundColor).toBe(highlight);
 
     if (input === "pointer") {
-      // Hover preserves keyboard focus; ArrowRight transfers it into the submenu.
       await userEvent.keyboard("{ArrowRight}");
       await expect.poll(() => document.activeElement).toBe(child);
     }
@@ -280,7 +270,6 @@ describe.skipIf(!hasPopoverApi)("submenu parent highlight", () => {
     await userEvent.keyboard("{ArrowDown}");
     await expect.poll(() => document.activeElement).toBe(sibling);
     await expect.poll(() => parent.getAttribute("aria-expanded")).toBe("false");
-    // Hover highlights independently of submenu expansion and keyboard focus.
     await page.elementLocator(sibling).hover();
     await expect.poll(() => parent.matches(":hover")).toBe(false);
     await expect.poll(() => getComputedStyle(parent).backgroundColor).toBe("rgba(0, 0, 0, 0)");

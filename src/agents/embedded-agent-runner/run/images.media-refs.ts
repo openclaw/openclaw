@@ -1,19 +1,12 @@
-import { trySafeFileURLToPath } from "@openclaw/fs-safe/advanced";
+import { buildInboundMediaNoteProjection } from "../../../auto-reply/media-note.js";
 import {
+  asOrdinaryAudioUpload,
   isImageMediaFact,
   normalizeMediaFacts,
   type MediaFact,
 } from "../../../media/media-facts.js";
-import { resolveUserPath } from "../../../utils.js";
-
-const URL_SCHEME_PATTERN = /^[a-z][a-z0-9+.-]*:/i;
-const WINDOWS_DRIVE_PATH_PATTERN = /^[A-Za-z]:[\\/]/;
-
-export type MediaFileRef = {
-  raw: string;
-  type: "path" | "media-uri";
-  resolved: string;
-};
+import { formatAudioTranscriptForAgent } from "../../../shared/audio-transcript.js";
+import { resolveMediaFactLocalRef, type MediaFileRef } from "../../media-fact-local-ref.js";
 
 export type MediaImageRef = MediaFileRef & {
   aliases: string[];
@@ -34,32 +27,20 @@ export function isOpenClawCliImageCachePath(filePath: string): boolean {
   });
 }
 
-export function resolveMediaFactLocalRef(fact: MediaFact): MediaFileRef | undefined {
-  const mediaUri =
-    (fact.staged || fact.workspaceDir) && fact.path && !fact.path.startsWith("media://")
-      ? undefined
-      : [fact.url, fact.path].find((value) => value?.startsWith("media://inbound/"));
-  const identity = mediaUri ?? fact.path ?? fact.url;
-  if (!identity) {
+export function audioUploadText(
+  fact: MediaFact,
+  transcripts?: ReadonlyMap<string, string>,
+): string | undefined {
+  const ref = fact.nativeAudio && fact.audioUpload && resolveMediaFactLocalRef(fact);
+  if (!ref || ref.type !== "media-uri") {
     return undefined;
   }
-  let resolved = mediaUri;
-  if (!resolved && /^file:/i.test(identity)) {
-    resolved = trySafeFileURLToPath(identity);
-  } else if (
-    !resolved &&
-    (!URL_SCHEME_PATTERN.test(identity) || WINDOWS_DRIVE_PATH_PATTERN.test(identity))
-  ) {
-    resolved = identity;
-  }
-  if (!resolved) {
-    return undefined;
-  }
-  return {
-    raw: identity,
-    type: mediaUri ? "media-uri" : "path",
-    resolved: resolved.startsWith("~") ? resolveUserPath(resolved) : resolved,
-  };
+  const transcript = transcripts?.get(ref.raw);
+  return transcript
+    ? formatAudioTranscriptForAgent(transcript)
+    : buildInboundMediaNoteProjection({
+        media: [{ ...asOrdinaryAudioUpload(fact), path: ref.raw, url: ref.raw }],
+      }).text;
 }
 
 export function mediaFactToImageRef(fact: MediaFact, factIndex: number): MediaImageRef | undefined {
@@ -85,9 +66,6 @@ export function mediaFactToImageRef(fact: MediaFact, factIndex: number): MediaIm
   };
 }
 
-// Guards for transports that cannot carry attachments (paired-node CLI): only
-// facts that will actually hydrate an image count; described/remote-only facts
-// whose hydration is suppressed must not block text-only prompts.
 export function hasHydratableMediaImages(media?: readonly MediaFact[]): boolean {
   return normalizeMediaFacts(media)
     .map(mediaFactToImageRef)

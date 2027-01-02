@@ -1,12 +1,33 @@
 import childProcess from "node:child_process";
-import os from "node:os";
-import { isUpdateCommandArgv } from "../infra/cli-root-options.js";
 import {
-  RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS,
-  resolveLauncherStopTimeoutMs,
-} from "../infra/gateway-shutdown-budget.js";
+  createRespawnEscalation as createEscalation,
+  resolveRespawnChildExitCode as resolveExitCode,
+} from "../../node-runtime-recovery.mjs";
+import { isUpdateCommandArgv } from "../infra/cli-root-options.js";
+import { resolveLauncherStopTimeoutMs } from "../infra/gateway-shutdown-budget.js";
 import { attachChildProcessBridge } from "./child-process-bridge.js";
 import { signalProcessTree } from "./kill-tree.js";
+
+declare module "../../node-runtime-recovery.mjs" {
+  export function createRespawnEscalation(params: {
+    stopTimeoutMs: number;
+    signalChild: (signal: "SIGTERM" | "SIGKILL") => void;
+  }): {
+    schedule: (signal: NodeJS.Signals) => void;
+    clear: () => void;
+    state: {
+      readonly firstForwardedSignal: NodeJS.Signals | null;
+      readonly hardKillBackstopStarted: boolean;
+    };
+  };
+  export function resolveRespawnChildExitCode(params: {
+    code: number | null;
+    signal: NodeJS.Signals | null;
+    failed: boolean;
+    firstForwardedSignal: NodeJS.Signals | null | undefined;
+    hardKillBackstopStarted: boolean;
+  }): number;
+}
 
 export function runRespawnChildWithSignalBridge(params: {
   command: string;
@@ -26,23 +47,12 @@ export function runRespawnChildWithSignalBridge(params: {
     windowsHide: !stdioIsTerminal,
   });
 
-  const signalExitGraceMs =
-    resolveLauncherStopTimeoutMs({
-      platform: process.platform,
-      foreground: false,
-      update: isUpdateCommandArgv(process.argv),
-    }) - RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS;
-  let signalExitTimer: NodeJS.Timeout | undefined;
-  let signalForceKillTimer: NodeJS.Timeout | undefined;
-  let firstForwardedSignal: NodeJS.Signals | undefined;
-  let hardKillBackstopStarted = false;
+  const stopTimeoutMs = resolveLauncherStopTimeoutMs({
+    platform: process.platform,
+    foreground: false,
+    update: isUpdateCommandArgv(process.argv),
+  });
   let childExited = false;
-  const clearSignalTimers = (): void => {
-    clearTimeout(signalExitTimer);
-    clearTimeout(signalForceKillTimer);
-    signalExitTimer = undefined;
-    signalForceKillTimer = undefined;
-  };
   const signalChild = (signal: "SIGTERM" | "SIGKILL"): void => {
     try {
       if (detachForProcessTree && typeof child.pid === "number" && child.pid > 0) {
@@ -52,33 +62,19 @@ export function runRespawnChildWithSignalBridge(params: {
       }
     } catch {}
   };
-  const scheduleParentExit = (signal: NodeJS.Signals): void => {
-    if (childExited) {
-      return;
+  const escalation = createEscalation({ stopTimeoutMs, signalChild });
+  const bridge = attachChildProcessBridge(child, (signal) => {
+    if (!childExited) {
+      escalation.schedule(signal);
     }
-    firstForwardedSignal ??= signal;
-    if (signalExitTimer) {
-      return;
-    }
-    signalExitTimer = setTimeout(() => {
-      signalChild("SIGTERM");
-      signalForceKillTimer = setTimeout(() => {
-        hardKillBackstopStarted = true;
-        signalChild("SIGKILL");
-      }, RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS);
-      signalForceKillTimer.unref?.();
-    }, signalExitGraceMs);
-    signalExitTimer.unref?.();
-  };
-
-  const bridge = attachChildProcessBridge(child, scheduleParentExit);
+  });
 
   child.once("exit", () => {
     childExited = true;
-    if (firstForwardedSignal && detachForProcessTree) {
+    if (escalation.state.firstForwardedSignal && detachForProcessTree) {
       signalChild("SIGKILL");
     }
-    clearSignalTimers();
+    escalation.clear();
   });
 
   return new Promise<number>((resolve) => {
@@ -89,32 +85,20 @@ export function runRespawnChildWithSignalBridge(params: {
         return;
       }
       failed = true;
-      clearSignalTimers();
+      escalation.clear();
       try {
         reporting = Promise.resolve(onError(error)).catch(() => undefined);
       } catch {}
     });
     child.once("close", (code, signal) => {
       childExited = true;
-      clearSignalTimers();
-      const signalCode = signal && os.constants.signals[signal];
-      const forwardedSignalExitCode =
-        !hardKillBackstopStarted && signal === firstForwardedSignal
-          ? signal === "SIGINT"
-            ? 130
-            : signal === "SIGTERM"
-              ? 143
-              : undefined
-          : undefined;
-      const exitCode = failed
-        ? 1
-        : signal
-          ? process.platform === "win32"
-            ? (forwardedSignalExitCode ?? 1)
-            : signalCode
-              ? 128 + signalCode
-              : 1
-          : (code ?? 1);
+      escalation.clear();
+      const exitCode = resolveExitCode({
+        code,
+        signal,
+        failed,
+        ...escalation.state,
+      });
       resolve(
         reporting.then(() => {
           bridge.detach();

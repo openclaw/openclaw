@@ -14,6 +14,7 @@ import {
   type PluginCache,
 } from "../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
+import * as pluginMigrations from "../plugins/plugin-state-migration-readiness.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import * as pluginTools from "../plugins/tools.js";
@@ -67,6 +68,18 @@ it.each([
         },
       },
       async (state) => {
+        const pendingPluginId = variant === "tools" && !fails ? "pending-tool" : undefined;
+        const migrationReason = "Package convergence must wait for the updating parent.";
+        if (pendingPluginId) {
+          vi.spyOn(pluginMigrations, "readPluginStateMigrationReadinessAsync").mockResolvedValue([
+            {
+              pluginId: pendingPluginId,
+              reason: migrationReason,
+              command: "openclaw update repair",
+              requiresStateMigration: true,
+            },
+          ]);
+        }
         const events = state.path("doctor-tool-events.jsonl");
         const unexpectedProbe = state.path("requester-server-probed");
         const ids = [
@@ -74,6 +87,7 @@ it.each([
           "fleet-tool",
           "failed-tool",
           "excluded-tool",
+          ...(pendingPluginId ? [pendingPluginId] : []),
           ...(providerOnly && !providerFirst ? [providerPluginId] : []),
         ];
         const paths = ids.map((id) => {
@@ -142,7 +156,12 @@ module.exports = { id, register(api) {
           tools: {
             allow: withoutPluginTools
               ? ["web_search", "requester__*"]
-              : [toolName, "failed_tool", "requester__*"],
+              : [
+                  toolName,
+                  "failed_tool",
+                  "requester__*",
+                  ...(pendingPluginId ? ["pending_tool"] : []),
+                ],
           },
         });
         const cfg: OpenClawConfig = {
@@ -287,8 +306,20 @@ module.exports = { id, register(api) {
           if (!withoutPluginTools) {
             expectFinding({
               target: "failed-tool",
+              message: expect.stringContaining("because registration failed"),
               requirement: expect.stringContaining("fixture registration unavailable"),
             });
+          }
+          if (pendingPluginId) {
+            expect(findings.filter((finding) => finding.target === pendingPluginId)).toEqual([
+              expect.objectContaining({
+                severity: "warning",
+                message:
+                  "Plugin pending-tool tool schemas were not inspected because its data/settings upgrade is unfinished.",
+                requirement: "plugin-state-migration",
+                fixHint: expect.stringContaining('Run "openclaw update repair"'),
+              }),
+            ]);
           }
           if (variant === "cleanup-errors") {
             expectFinding({

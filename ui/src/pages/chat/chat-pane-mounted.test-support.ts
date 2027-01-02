@@ -20,6 +20,8 @@ const responseMethods = [
   "chat.startup",
   "models.authStatus",
   "models.list",
+  "openclaw.setup.welcome.start",
+  "question.list",
   "sessions.describe",
   "sessions.list",
   "sessions.patch",
@@ -55,6 +57,8 @@ export function createMountedPanes(
         return { agentId: params?.agentId, name: "Assistant" };
       case "sessions.subscribe":
         return { subscribed: true };
+      case "sessions.processes.list":
+        return { sessionId: row?.sessionId ?? "mounted-session", processes: [], truncated: false };
       case "sessions.list":
         await readBarrier;
         return sessionsResult(
@@ -87,11 +91,9 @@ export function createMountedPanes(
           "openclaw-chat-runtime-test",
           ChatPaneRuntime,
         )) as unknown as typeof fixture.pane;
-    // Configure the detached owner before the view starts its connection lifecycle.
     Object.defineProperty(pane, "isConnected", { configurable: true, value: false });
     pane.context = context;
     pane.sessionKey = sessionKey;
-    // Composer and transcript state belongs to each mounted presentation.
     pane.presentationId = crypto.randomUUID();
     Object.assign(pane, { agentId: paneAgentId });
     panes.push(pane);

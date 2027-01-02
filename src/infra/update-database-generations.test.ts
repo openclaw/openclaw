@@ -79,7 +79,6 @@ function generationFixture(layout = "delete") {
   vi.spyOn(readOnlyLocation, "prepareSqliteReadOnlyLocationSyncInProcess").mockImplementation(
     (pathname, _staging, ...rest) => prepare(pathname, staging, ...rest),
   );
-  // These fixtures pin the private copy, which owns every refusal.
   const immutableRead = vi
     .spyOn(nodeSqlite, "resolveImmutableSqliteFileUri")
     .mockImplementation(() => {
@@ -104,7 +103,6 @@ function expectedClosedGeneration(file: string): string {
     .digest("hex");
 }
 
-// Hook the final stable read so a real native connection changes the family mid-read.
 function duringGenerationRead(event: () => void) {
   const read = fileGeneration.readStableSqliteFileGeneration;
   vi.spyOn(fileGeneration, "readStableSqliteFileGeneration").mockImplementationOnce((...args) => {
@@ -136,7 +134,7 @@ it.for([
     process.platform === "win32" &&
     (change === "symlink to original" || change.startsWith("linked "))
   ) {
-    skip(); // File symlinks require privileges on Windows.
+    skip();
   }
   const { file, staging } = generationFixture();
   if (change === "coarse-clock write") {
@@ -179,7 +177,6 @@ it.for([
     fs.symlinkSync(`${file}.sidecar`, `${file}-${change === "linked journal" ? "journal" : "wal"}`);
   } else {
     const header = Buffer.alloc(96);
-    // Torn: copy 1 disagrees. Changing: both copies change. Appearing: iChange is nonzero.
     const appearing = change === "appearing committed SHM header";
     if (change === "torn SHM header") {
       header[0] = 1;
@@ -267,7 +264,6 @@ it.each([
       connection.prepare("SELECT count(*) FROM receipt").get();
     } else {
       connection.exec("INSERT INTO receipt VALUES ('committed'); PRAGMA wal_checkpoint(TRUNCATE);");
-      // The index this close removes carries commit evidence, but the WAL holds no frames.
       expect(fs.readFileSync(`${file}-shm`).readUInt32LE(8)).not.toBe(0);
       expect(fs.statSync(`${file}-wal`).size).toBe(0);
     }
@@ -285,7 +281,6 @@ it.each([
   try {
     const pair = readUpdateDatabaseGenerationPair([file]);
     expect(fs.existsSync(`${file}-shm`)).toBe(opens);
-    // The opener's zero-commit index stays bound; its closed equivalent is the alternate.
     expect(opens ? pair.emptyReaderAlternates[file] : pair.committed[file]).toBe(expected);
     expect(readUpdateDatabaseGenerationPair([file]).committed).toEqual(pair.committed);
   } finally {
@@ -295,7 +290,6 @@ it.each([
   expect(fs.readdirSync(staging)).toEqual([]);
 });
 
-// Readers that outlive the last writer retain its index, even after a checkpoint.
 function retainedWalFixture(checkpointed = false) {
   const fixture = generationFixture("wal");
   const writer = new DatabaseSync(fixture.file);
@@ -316,7 +310,6 @@ function retainedWalFixture(checkpointed = false) {
 }
 
 it("hashes SQLite's lock bytes as the zeros SQLite leaves", () => {
-  // Windows enforces SQLite's EXCLUSIVE lock on these 512 bytes: reading them fails with EBUSY.
   const lockBytes = 0x4000_0000;
   const file = path.join(dirs.make("update-generation-lock-bytes-"), "state.sqlite");
   fs.writeFileSync(file, "SQLite format 3\0");
@@ -565,8 +558,6 @@ it.each([
   );
   expect(appeared).toBe(true);
   expect(acquired).toBe(false);
-  // Staging leases own a separate SQLite token; neither source nor private
-  // payload may reach native recovery/admission after eligibility changes.
   for (const [location] of open.mock.calls) {
     const opened = location.startsWith("file:") ? fileURLToPath(location) : location;
     expect(path.basename(opened)).toBe("owner.sqlite");
@@ -589,7 +580,6 @@ it.each([
   const timestamp = BigInt(Math.floor(now / 2_000) * 2_000) * 1_000_000n;
   const sourceStat = (stat: fs.BigIntStats) => {
     if (coarse && stat.dev === source.dev && stat.ino === source.ino) {
-      // A real write may collide in a filesystem clock quantum.
       Object.defineProperties(stat, {
         mtimeNs: { value: timestamp },
         ctimeNs: { value: timestamp },
@@ -619,8 +609,6 @@ it.each([
       ? sourceStat(statSync(args[0], { bigint: true }))
       : statSync(...args);
     if (!mutated && String(args[0]) === file && acquired === (timing !== "before acquisition")) {
-      // The digest is already computed; the outer identity check sees the
-      // same inode and size. Subsequent content verification must catch it.
       fs.writeFileSync(file, changed);
       mutated = true;
     }
@@ -725,7 +713,6 @@ it.each([
     const size = Number(source.size);
     expect(generationBytes).toBe(passes * size);
     expect(sourceBytes).toBeGreaterThanOrEqual(passes * size);
-    // A byte-copy fallback can add one source pass. Headers are bounded overhead.
     expect(sourceBytes).toBeLessThanOrEqual((passes + 1) * size + 256);
     expect(privateBytes).toBe(size);
     expect(fs.readdirSync(staging)).toEqual([]);
@@ -747,7 +734,6 @@ it("preserves update custody when database timestamps drift during hashing", asy
     }
     const stat = fstat(args[0], { bigint: true });
     if (stat.dev === identity.dev && stat.ino === identity.ino) {
-      // Model delayed filesystem metadata publication on the pinned source.
       stat.ctimeNs += BigInt(++observations) * 1_000_000_000n;
       stat.birthtimeNs = stat.ctimeNs;
     }
@@ -805,7 +791,6 @@ it("reuses only a bare, unchanged database from an earlier Doctor observation", 
   expect(observe()).toBe(original.size * 2);
   fs.unlinkSync(file + "-wal");
   expect(observe()).toBe(original.size * 2);
-  // SQLite may open an empty WAL after both stable reads but before the last family stat.
   duringGenerationRead(() => fs.writeFileSync(file + "-wal", ""));
   expect(observe()).toBe(original.size);
   fs.unlinkSync(file + "-wal");
@@ -815,6 +800,7 @@ it("reuses only a bare, unchanged database from an earlier Doctor observation", 
   expect(observe()).toBe(original.size * 2);
   fs.copyFileSync(file, file + ".new");
   fs.renameSync(file + ".new", file);
+  fs.utimesSync(file, 1, 1);
   expect(observe()).toBe(original.size * 2);
   const db = new DatabaseSync(file);
   db.exec("UPDATE receipt SET value='after!'");

@@ -168,13 +168,8 @@ export async function preparePackageUpdateRuntime(params: {
     const selection = result.value;
     if (selection.replacedNodeRunner && !params.opts.json) {
       defaultRuntime.log(
-        theme.warn(
-          `Managed gateway service Node (${selection.replacedNodeRunner}) cannot run openclaw@${selection.targetVersion ?? params.tag}.`,
-        ),
-      );
-      defaultRuntime.log(
         theme.muted(
-          `Using compatible Node (${selection.nodeRunner}) for the update and managed service refresh.`,
+          `Using Node (${selection.nodeRunner}) in place of managed Gateway Node (${selection.replacedNodeRunner}) for the openclaw@${selection.targetVersion ?? params.tag} update and service refresh.`,
         ),
       );
     }

@@ -11,7 +11,6 @@ import type { CodexAppServerClient } from "./client.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const threadId = "native-thread";
-// The bound rollout path means the reader never asks the app-server for one.
 const client = {} as CodexAppServerClient;
 
 const line = (type: string, payload: unknown) => `${JSON.stringify({ type, payload })}\n`;
@@ -66,11 +65,9 @@ describe("readCodexWorkspaceModelContext", () => {
         base_instructions: { text: "Base policy.", provenance: { type: "custom" } },
       }) +
         output +
-        // A nested "world_state" string inside a message must not count as a record.
         line("response_item", { type: "message", content: [{ text: '"type":"world_state"' }] }) +
         worldState(true, { agents_md: { directory: "/workspace", text: "Use tabs." } }) +
         worldState(false, { agents_md: { text: "Use spaces." } }) +
-        // Codex may still be writing the last record when the turn settles.
         '{"type":"world_state","payload":{"full":true,',
     );
     const state = workspaceState();
@@ -93,7 +90,6 @@ describe("readCodexWorkspaceModelContext", () => {
       '"state":{"agents_md":{"directory":"/workspace","text":"Rewritten."}}}}\n' +
         line("compacted", { message: "" }),
     );
-    // A compaction drops the baseline until Codex records the next full world state.
     await expect(read()).resolves.toEqual({ baseInstructions: "Base policy." });
 
     await fs.appendFile(
@@ -133,11 +129,9 @@ describe("readCodexWorkspaceModelContext", () => {
     const read = (signal?: AbortSignal) =>
       readCodexWorkspaceModelContext(client, state, sessionsRoot, rolloutPath, threadId, 8, signal);
 
-    // An abandoned read reports nothing; the next read still sees the full history.
     await expect(read(AbortSignal.abort())).rejects.toThrow();
     await expect(read()).resolves.toMatchObject({ agentsMd: { text: "Rolled-back rules." } });
 
-    // Codex replays without the dropped turn's patch; never report the discarded text.
     await fs.appendFile(
       rolloutPath,
       line("event_msg", { type: "thread_rolled_back", num_turns: 1 }),

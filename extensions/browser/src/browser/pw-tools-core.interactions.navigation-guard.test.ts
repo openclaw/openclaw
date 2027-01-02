@@ -73,7 +73,6 @@ function holdClick(options: Partial<Parameters<typeof mod.clickViaPlaywright>[0]
 }
 async function settle<T>(run: () => Promise<T>): Promise<T> {
   return await withFakeTimers(async () => {
-    // Handle rejection before advancing timers, including when a frame is denied early.
     const result = run().then(
       (value) => ({ ok: true as const, value }),
       (error: unknown) => ({ ok: false as const, error }),
@@ -220,11 +219,12 @@ describe("pw-tools-core interaction navigation guard", () => {
             runInNewContext(`(${fn.toString()})(element, args)`, {
               element: { textContent: "Ada" },
               args,
-              setTimeout: () => 0,
+              setTimeout,
+              clearTimeout,
             }),
           )
         : vi.fn(async (fn: (args: unknown) => unknown, args: unknown) =>
-            runInNewContext(`(${fn.toString()})(args)`, { args, setTimeout: () => 0 }),
+            runInNewContext(`(${fn.toString()})(args)`, { args, setTimeout, clearTimeout }),
           );
       install(
         { url: vi.fn(() => localPageUrl), ...(!ref && { evaluate }) },

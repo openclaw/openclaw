@@ -1,23 +1,50 @@
-// Only proven immutable graphs enter this set; their lifetime follows the snapshot.
-const immutableSnapshots = new WeakSet<object>();
+import { copyDiagnosticTraceOrigin } from "./diagnostic-trace-origin.js";
+import type { DiagnosticTraceContext } from "./diagnostic-trace-types.js";
 
-/** Owned envelopes contain data properties; their nested values still belong to producers. */
+const immutableSnapshots = new WeakSet<object>();
+const publicTraceFields = [
+  "traceId",
+  "spanId",
+  "parentSpanId",
+  "traceFlags",
+  "parentKind",
+  "httpRequest",
+] as const satisfies readonly (keyof DiagnosticTraceContext)[];
+
+function listenerTrace(trace: object) {
+  const fields: Record<string, unknown> = {};
+  for (const key of publicTraceFields) {
+    const field = Object.getOwnPropertyDescriptor(trace, key);
+    if (field && "value" in field) {
+      fields[key] = field.value;
+    }
+  }
+  return fields;
+}
+
 export function cloneDiagnosticValueForListener<T extends object>(value: T, owned = false): T {
   if (immutableSnapshots.has(value)) {
     return value;
   }
+  const trace = "trace" in value ? value.trace : undefined;
+  const hasTrace = typeof trace === "object" && trace !== null;
   if (
     owned &&
+    (!hasTrace || immutableSnapshots.has(trace)) &&
     Object.getOwnPropertySymbols(value).length === 0 &&
     Object.values(value).every((nested) => isImmutableDiagnosticValue(nested))
   ) {
     immutableSnapshots.add(value);
     return Object.freeze(value);
   }
-  return freezeOwnedDiagnosticSnapshot(structuredClone(value));
+  const snapshot = structuredClone(hasTrace ? { ...value, trace: listenerTrace(trace) } : value);
+  if ("trace" in snapshot && typeof snapshot.trace === "object" && snapshot.trace !== null) {
+    copyDiagnosticTraceOrigin(value, snapshot);
+    freezeOwnedDiagnosticSnapshot(snapshot.trace);
+  }
+  return freezeOwnedDiagnosticSnapshot(snapshot);
 }
 
-/** Takes ownership of a data graph assembled by core telemetry producers. */
 export function freezeOwnedDiagnosticSnapshot<T extends object>(snapshot: T): T {
   if (freezeDiagnosticValue(snapshot, new WeakSet())) {
     immutableSnapshots.add(snapshot);
@@ -25,7 +52,6 @@ export function freezeOwnedDiagnosticSnapshot<T extends object>(snapshot: T): T 
   return snapshot;
 }
 
-/** Capture lazily so filtered listeners never read the producer's payload. */
 export function createDiagnosticValueForListeners<T extends object>(
   value: T,
   owned = false,
@@ -60,7 +86,6 @@ function isImmutableDiagnosticValue(value: unknown, seen?: WeakSet<object>): boo
   let visited = seen;
   return Reflect.ownKeys(value).every((key) => {
     const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
-    // Frozen getters can still return mutable data; only plain data is shareable.
     if (typeof key === "symbol" || !("value" in descriptor)) {
       return false;
     }
@@ -75,13 +100,10 @@ function freezeDiagnosticValue(value: unknown, seen: WeakSet<object>): boolean {
   if (!value || typeof value !== "object" || immutableSnapshots.has(value) || seen.has(value)) {
     return true;
   }
-  // Nonempty typed arrays cannot be frozen; keep buffer views listener-local.
   if (ArrayBuffer.isView(value)) {
     return false;
   }
   seen.add(value);
-  // Cloned plain graphs are immutable after freezing; Map/Date/etc. retain
-  // mutable internals and must keep their individual listener copies.
   const prototype = Object.getPrototypeOf(value);
   let shareable =
     prototype === Object.prototype || prototype === Array.prototype || prototype === null;

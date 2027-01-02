@@ -26,7 +26,6 @@ import { normalizeToolModelOverride, ToolAuthorizationError } from "./common.js"
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 import type { ResolvedStatusSessionEntry as ResolvedStatusSession } from "./session-status-session-resolve.js";
 
-/** Gateway requests use the mutation owner; standalone runs retain their local store contract. */
 export async function patchSessionStatusModel(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -138,7 +137,6 @@ export async function patchSessionStatusModel(params: {
     };
   }
   if (!modelSelection) {
-    // Resetting to the default needs a configured model.
     throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
   }
   const selection = modelSelection;

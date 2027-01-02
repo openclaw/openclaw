@@ -30,6 +30,31 @@ import type { GatewayWsClient } from "./server/ws-types.js";
 type RuntimeClient = NonNullable<GatewayRequestOptions["client"]> &
   Pick<GatewayWsClient, "preparedRecipientProfileId">;
 
+const clientProfileSource = Symbol("clientProfileSource");
+type ScopedRuntimeClient = RuntimeClient & { [clientProfileSource]: RuntimeClient };
+const clientProfileAccessors = {
+  preparedSessionProfile: {
+    configurable: true,
+    enumerable: true,
+    get(this: ScopedRuntimeClient) {
+      return this[clientProfileSource].preparedSessionProfile;
+    },
+    set(this: ScopedRuntimeClient, profile: RuntimeClient["preparedSessionProfile"]) {
+      this[clientProfileSource].preparedSessionProfile = profile;
+    },
+  },
+  preparedRecipientProfileId: {
+    configurable: true,
+    enumerable: true,
+    get(this: ScopedRuntimeClient) {
+      return this[clientProfileSource].preparedRecipientProfileId;
+    },
+    set(this: ScopedRuntimeClient, profileId: RuntimeClient["preparedRecipientProfileId"]) {
+      this[clientProfileSource].preparedRecipientProfileId = profileId;
+    },
+  },
+};
+
 export function createSyntheticPluginRuntimeClient(
   params?: Pick<RuntimeClient, "authenticatedUserProfile"> &
     Pick<
@@ -167,26 +192,20 @@ export function mergePluginRuntimeClientInternal(
   if (!client || (!internal && !scopes)) {
     return client ?? null;
   }
-  return {
-    ...client,
-    ...(scopes ? { connect: { ...client.connect, scopes } } : {}),
-    get preparedSessionProfile() {
-      return client.preparedSessionProfile;
+  return Object.defineProperties(
+    {
+      ...client,
+      ...(scopes ? { connect: { ...client.connect, scopes } } : {}),
+      internal: bindInProcessSubagentResume(
+        { ...client.internal, ...internal },
+        readInProcessSubagentResume(client.internal),
+      ),
     },
-    set preparedSessionProfile(profile) {
-      client.preparedSessionProfile = profile;
+    {
+      [clientProfileSource]: { value: client },
+      ...clientProfileAccessors,
     },
-    get preparedRecipientProfileId() {
-      return client.preparedRecipientProfileId;
-    },
-    set preparedRecipientProfileId(profileId) {
-      client.preparedRecipientProfileId = profileId;
-    },
-    internal: bindInProcessSubagentResume(
-      { ...client.internal, ...internal },
-      readInProcessSubagentResume(client.internal),
-    ),
-  };
+  );
 }
 
 export function resolvePluginSubagentToolsAlsoAllow(params: {

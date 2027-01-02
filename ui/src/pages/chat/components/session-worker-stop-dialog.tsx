@@ -8,7 +8,6 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 
 registerEnglishCatalog(registerSessionMachineDetailsEnglish);
 
-/** The placement owner retains the captured identity and performs the effect. */
 function SessionWorkerStopDialog(props: {
   description: string;
   title?: string;
@@ -110,7 +109,6 @@ export async function showSessionWorkerStopDialog(options: {
           confirming = true;
           setPending(true);
           try {
-            // Owner publications must not join the dialog's held transition and block navigation.
             if ((yield Promise.resolve().then(options.confirm)) === "close") {
               finish();
             }

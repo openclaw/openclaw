@@ -12,8 +12,6 @@ import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coer
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { AutocompleteInteraction, CommandOptions } from "../internal/discord.js";
 
-// Discord application command and option descriptions are limited to 1-100 chars.
-// https://discord.com/developers/docs/interactions/application-commands#application-command-object-application-command-structure
 const DISCORD_COMMAND_DESCRIPTION_MAX = 100;
 
 export function truncateDiscordCommandDescription(params: { value: string }): string {
@@ -110,6 +108,7 @@ export function buildDiscordCommandOptions(params: {
             command,
             arg,
             cfg: currentCfg,
+            agentId: context?.agentId,
             provider: context?.provider,
             model: context?.model,
             agentRuntime: context?.agentRuntime,

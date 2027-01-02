@@ -646,6 +646,13 @@ async function mutatePreparedSessionAtMessage({
             isBrowser: Boolean(client?.browserOrigin),
             acceptsWarnings: includeAttachmentWarnings,
             envelopeBytes,
+            acceptsInlineVideo:
+              !memory &&
+              includeAttachmentWarnings &&
+              hasGatewayClientCap(
+                client?.connect.caps,
+                GATEWAY_CLIENT_CAPS.SESSION_EDITOR_INLINE_VIDEO,
+              ),
           });
           attachments = editor.attachments;
           incomplete ||= editor.incomplete;

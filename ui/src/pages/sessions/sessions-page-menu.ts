@@ -2,9 +2,10 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { togglePinnedSession } from "../../app/bootstrap-navigation-preferences.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasSessionArchiveDescendants } from "../../components/session-menu-descendants.ts";
+import { moveSessionFromMenu } from "../../components/session-menu-move.ts";
 import { fetchSessionMenuWork } from "../../components/session-menu-work.ts";
-import { moveSessionFromMenu } from "../../components/session-placement-action.ts";
 import { t } from "../../i18n/index.ts";
+import { expectedSessionPlacement } from "../../lib/sessions/placement-guards.ts";
 import { setSessionInvolvement as writeSessionInvolvement } from "../../lib/sessions/session-involvement-write.runtime.ts";
 import { sessionAgentId, sessionPathAgentId } from "./agent-scope.ts";
 import type { createSessionsArchive } from "./archive-actions.ts";
@@ -18,7 +19,6 @@ import {
 import type { createSessionsPageMutations } from "./sessions-page-mutations.ts";
 import type { SessionsPageState } from "./sessions-page-state.types.ts";
 
-/** One menu lifetime owns its anchor, optional destinations, and management dispatch. */
 export function createSessionsPageMenu(host: {
   context: ApplicationContext;
   state: Pick<
@@ -201,18 +201,30 @@ export function createSessionsPageMenu(host: {
             }).catch((error: unknown) => host.publishError(scope, error));
           }
           case "fork":
-            return mutations.forkSession(row.key, row.hasActiveRun === true);
+            return mutations.forkSession(row.key, row.hasActiveRun === true, row.agentId);
           case "plugin":
             return mutations.runPluginAction(action.id, menu);
           case "move-to-top-level":
             return mutations.patchSession(
               row.key,
-              { sidebarRoot: true },
+              { ...expectedSessionPlacement(row), sidebarRoot: true },
               undefined,
               row.sessionId,
               {
                 sessionScope: true,
               },
+            );
+          case "hand-over":
+            return mutations.patchSession(
+              row.key,
+              {
+                ...expectedSessionPlacement(row),
+                sidebarParentKey: action.parentKey,
+                reportsToParent: true,
+              },
+              undefined,
+              row.sessionId,
+              { sessionScope: true },
             );
           case "move-to-group":
             return groups.assign(row.key, action.category);

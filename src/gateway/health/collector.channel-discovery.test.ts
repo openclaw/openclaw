@@ -11,6 +11,7 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as deliveryQueueState from "../../infra/delivery-queue-sqlite.js";
 import { setGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
+import { PluginInstanceUnavailableError } from "../../plugins/plugin-instance-error.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
@@ -188,3 +189,77 @@ it("preserves ingress failures and pressure when outbound admission capture fail
   expect(capture).toHaveBeenCalledTimes(1);
   expect(countOutbound).not.toHaveBeenCalled();
 });
+
+it.each(["marked", "retired", "retired after listing", "retired during the probe"] as const)(
+  "publishes health for the other channels and agents while a plugin is %s",
+  async (phase) => {
+    const unavailable = () => {
+      throw new PluginInstanceUnavailableError("retiring-chat");
+    };
+    vi.mocked(configRuntime.getRuntimeConfig).mockReturnValue({
+      agents,
+      bindings: [{ agentId: "main", match: { channel: "retiring-chat", accountId: "unrecorded" } }],
+    });
+    const healthy = createChannelTestPluginBase({ id: "healthy-chat" });
+    const retiring: ChannelPlugin = createChannelTestPluginBase({ id: "retiring-chat" });
+    const list = vi.fn(phase.startsWith("retired ") ? () => ["default"] : unavailable);
+    retiring.config.listAccountIds = list;
+    if (phase === "retired during the probe") {
+      retiring.config.resolveAccount = () => ({ enabled: true, configured: true });
+      retiring.status = { probeAccount: async () => unavailable() };
+    } else {
+      retiring.config.resolveAccount = unavailable;
+    }
+    setActivePluginRegistry(
+      createTestRegistry([
+        { pluginId: "healthy-owner", plugin: healthy, source: "fixture" },
+        { pluginId: "retiring-owner", plugin: retiring, source: "fixture" },
+      ]),
+    );
+    const running = phase !== "marked";
+    const recorded = {
+      accountId: "default",
+      running,
+      connected: running,
+      lifecycle: running ? ("ready" as const) : ("stopped" as const),
+    };
+    const blocked = {
+      accountId: "ops",
+      running: false,
+      lifecycle: "blocked" as const,
+      healthState: "auth-failed",
+      lastError: "Sign in again",
+    };
+    const snapshot = await collectHealth({
+      audience: "public",
+      probe: true,
+      runtimeSnapshot: {
+        channels: { "retiring-chat": recorded },
+        channelAccounts: { "retiring-chat": { default: recorded, ops: blocked } },
+        reloadingChannels: phase === "marked" ? new Map([["retiring-chat", "default"]]) : undefined,
+      },
+    });
+
+    expect(list).toHaveBeenCalledTimes(phase === "marked" ? 0 : 1);
+    expect(snapshot.channels["healthy-chat"]?.accountId).toBe("default");
+    const recordedOnly = phase === "marked" || phase === "retired";
+    expect(snapshot.channels["retiring-chat"]).toMatchObject({
+      accountId: recordedOnly ? "default" : "unrecorded",
+      running: false,
+      healthState: "not-running",
+      accounts: {
+        default: {
+          running: false,
+          connected: false,
+          lifecycle: "stopped",
+          healthState: "not-running",
+        },
+        ops: { healthState: "auth-failed", lastError: "Sign in again" },
+      },
+    });
+    if (recordedOnly) {
+      expect(snapshot.channels["retiring-chat"]?.accounts).not.toHaveProperty("unrecorded");
+    }
+    expect(snapshot.agents).toMatchObject([{ agentId: "main" }]);
+  },
+);

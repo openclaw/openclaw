@@ -4,8 +4,6 @@ import {
   pathMatchesTypeAssertionRoot,
 } from "./type-assertion-guard-scope.mjs";
 
-// Live reads of an operator's role, role policy and profile access. A run admits once and then
-// keeps the frozen facts on its admitted operator authority (AGENTS.md "Decide authority once").
 const READERS = new Set([
   "authorizeCurrentOperatorRoleScopes",
   "captureResidentUserProfileAccess",
@@ -15,16 +13,9 @@ const READERS = new Set([
   "resolveOperatorRolePolicyForProfile",
   "resolveOperatorRoleSelection",
 ]);
-// The one constructor of run authority. A new caller is how a second decision or a revocation
-// signal gets into a started run.
 const MINTER = "createAdmittedRunOperatorAuthority";
 const MINTER_OWNER = "src/agents/admitted-run-context.ts";
 
-// Each list maps a file to the references it has today. Shrink only: lower a count when a
-// reference goes away. New code takes scopes, role, policy and liveness from the admitted
-// operator authority instead of raising a count or joining a list.
-
-// Owners and work starts that may read live permissions.
 export const ADMISSION_FILES = new Map([
   ["src/commands/doctor/cron/execution-context-check.ts", 3],
   ["src/flows/doctor-member-roles.store.ts", 2],
@@ -36,14 +27,13 @@ export const ADMISSION_FILES = new Map([
   ["src/gateway/github-publication-inspect-reader.ts", 2],
   ["src/gateway/github-publication-requester.ts", 2],
   ["src/gateway/http-auth-user-profile.ts", 5],
-  ["src/gateway/human-mention-policy.ts", 7],
+  ["src/gateway/human-mention-policy.ts", 6],
   ["src/gateway/ios-approval-push-authority.ts", 2],
   ["src/gateway/openclaw-id/member-profiles.ts", 2],
   ["src/gateway/openclaw-id/member-role-change.ts", 2],
   ["src/gateway/operator-access-policy.ts", 4],
   ["src/gateway/operator-admission.ts", 5],
   ["src/gateway/operator-model-presentation.ts", 2],
-  // Includes the existing role-loss comparison moved from the role RPC module.
   ["src/gateway/operator-role-policy.ts", 26],
   ["src/gateway/operator-run-authority.ts", 3],
   ["src/gateway/project-access.ts", 2],
@@ -67,7 +57,6 @@ export const ADMISSION_FILES = new Map([
   ["src/gateway/server-methods/users-model-account-access.ts", 2],
   ["src/gateway/server-methods/users-personal-file.ts", 2],
   ["src/gateway/server-methods/users-profile-access.ts", 2],
-  // Profile enumeration presents effective roles; the policy owner compares role changes.
   ["src/gateway/server-methods/users-role.ts", 2],
   ["src/gateway/server/ws-connection/authenticated-request-dispatch.ts", 2],
   ["src/gateway/server/ws-connection/connect-hello.ts", 4],
@@ -88,7 +77,6 @@ export const ADMISSION_FILES = new Map([
   ["src/state/user-profile-list.ts", 1],
 ]);
 
-// Files that build run authority. Admission is the owner; the others pass admitted authority on.
 export const MINT_FILES = new Map([
   ["src/gateway/cron-stream-sandbox-authority.ts", 2],
   ["src/gateway/operator-admission.ts", 2],
@@ -98,9 +86,6 @@ export const MINT_FILES = new Map([
   ["src/plugin-sdk/plugin-test-runtime.ts", 2],
 ]);
 
-// Agent tools that still read the sender bit. Owner-only tools are gated once by the turn tool
-// gate; a tool reads the admitted grant, never the sender. Forwarding the bit to another
-// factory counts too. `session-portal-target.ts` builds the turn gate's owner-only denylist.
 export const TOOL_OWNER_READ_FILES = new Map([
   ["src/agents/openclaw-tools.gateway.ts", 1],
   ["src/agents/openclaw-tools.plugin-context.ts", 1],
@@ -122,9 +107,6 @@ const TOOL_ROOTS = [
   `${BOUNDARY_GUARD_FIXTURE_ROOT}/tool-owner-read-violation.ts`,
 ];
 
-// Stop on access loss is a command from a permission writer, never a decision. Its module selects
-// work by the recorded requester only; reading admission, roles or membership there would turn it
-// into a mid-run re-check.
 const STOP_MODULES = new Set([
   "src/gateway/chat-abort-stop-work.ts",
   `${BOUNDARY_GUARD_FIXTURE_ROOT}/stop-work-authority-read-violation.ts`,
@@ -152,8 +134,6 @@ const CHECKS = {
     message: () =>
       `Run authority minted: ${MINTER} outside admission. Pass the admitted run authority on; a started run keeps it until it ends.`,
   },
-  // Requests that re-check their connection's access after admission. The count reached zero;
-  // the check keeps it there.
   recheck: {
     files: new Map(),
     message: () =>
@@ -202,7 +182,6 @@ export default {
     const toolModule = TOOL_ROOTS.some((root) => repoPath.startsWith(root));
     const stopModule = STOP_MODULES.has(repoPath);
     const report = (kind, node) => {
-      // Shorthand import, export and destructuring specifiers share one span.
       if (seen.has(node.start)) {
         return;
       }

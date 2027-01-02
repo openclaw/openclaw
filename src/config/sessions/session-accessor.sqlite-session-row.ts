@@ -146,7 +146,7 @@ function normalizeSqliteCreatedActorType(value: unknown) {
   return value === "human" || value === "agent" || value === "system" ? value : null;
 }
 
-function resolveSqliteSessionScope(
+export function resolveSqliteSessionScope(
   entry: Pick<SessionEntry, "chatType">,
   sessionKey: string,
 ): "conversation" | "shared-main" | "group" | "channel" {

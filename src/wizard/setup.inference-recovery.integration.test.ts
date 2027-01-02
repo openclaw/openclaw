@@ -279,7 +279,6 @@ it("wizard recovery restores serialized model defaults after provider canonicali
     ...providerConfig("example", provider),
   });
   const failure = new Error("activation refused");
-  // The real wizard commits only changes from its captured runtime merge base.
   const mergeBase = materializeRuntimeConfig(before);
   const target = createWizardInferenceConfigTarget(async (next, options) => {
     const committed = await writeWizardConfigFile(next, { ...options, mergeBase });

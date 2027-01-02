@@ -85,6 +85,11 @@ function applyMutation(
   mutation: Exclude<UserGitHubConnectionMutation, { kind: "disconnect" | "cancel" }>,
 ): UserGitHubConnection | undefined {
   switch (mutation.kind) {
+    case "publishingPreference":
+      return {
+        ...(current ?? disconnectedUserGitHubConnection()),
+        allowConversationalPublishing: mutation.enabled,
+      };
     case "start":
       return {
         ...(current ?? disconnectedUserGitHubConnection()),

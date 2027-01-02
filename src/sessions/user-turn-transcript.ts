@@ -7,7 +7,10 @@ import {
   type TranscriptEntryAnchor,
 } from "../config/sessions/session-accessor.js";
 import {
+  bindPendingChatRecovery,
   bindSessionPendingInputMentionInvitation,
+  prepareCollectedInputOrigin,
+  readRedeliveredPendingInputMedia,
   readSessionPendingInputRequesterOrigin,
   readWithdrawnSessionPendingInputId,
 } from "../config/sessions/session-accessor.pending-inputs.js";
@@ -20,6 +23,8 @@ import {
   composeSessionSourceAssertion,
   createDynamicSessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { isTemporaryStorageFailure } from "../config/sessions/storage-wait.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { cancelSelfSnooze, isOriginalVisibleUserInput } from "./session-self-snooze.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
@@ -34,6 +39,7 @@ import { createUserTurnProcessingCompletion } from "./user-turn-transcript-proce
 import {
   capturePersistedModelPromptProjection,
   createAudioApiKeyFailureCapture,
+  confirmPersistedRecording,
   confirmPersistedSteerTargetRunId,
   preparePersistedModelPromptProjection,
 } from "./user-turn-transcript-updates.js";
@@ -58,6 +64,7 @@ import {
 import type {
   CreateUserTurnTranscriptRecorderParams,
   NativeSteerInputIdentity,
+  UserTurnCommittedEntry,
   UserTurnTranscriptAdmissionReceipt,
   UserTurnOriginalInputCommit,
   UserTurnTranscriptPersistResult,
@@ -133,6 +140,7 @@ export function createUserTurnTranscriptRecorder(
   let pendingInput: Awaited<ReturnType<typeof stageUserTurnPendingInput>>;
   let acceptedPendingInputRunId: string | undefined;
   let acceptedPendingInputId: string | undefined;
+  let acceptedPendingInputMedia: ReturnType<typeof readRedeliveredPendingInputMedia>;
   let staging: Promise<boolean> | undefined;
   const processing = createUserTurnProcessingCompletion(
     () => pendingInput,
@@ -218,9 +226,13 @@ export function createUserTurnTranscriptRecorder(
       if (sources.length > 0 && sources.length !== params.pendingInputSources.length) {
         throw new Error("Collected input cannot mix staged and unstaged source approval");
       }
-      pendingInput = bindSessionPendingInputSources(sources, resolved);
-      if (pendingInput) {
-        adoptPendingInput(pendingInput);
+      const collected = bindSessionPendingInputSources(sources, resolved);
+      if (collected) {
+        const renewal = prepareCollectedInputOrigin(collected);
+        if (renewal) {
+          await renewal;
+        }
+        adoptPendingInput(collected);
       }
     }
     return pendingInput?.message ?? resolved;
@@ -313,6 +325,46 @@ export function createUserTurnTranscriptRecorder(
       (confirmed) => confirmed && refreshAdmission(confirmed.admission, confirmed.message),
       identity ? undefined : handlePersistenceError,
     );
+
+  const admitRuntimeMessage = (
+    receipt: TranscriptEntryAnchor | UserTurnTranscriptAdmissionReceipt,
+    persistedMessage: PersistedUserTurnMessage,
+    appended: boolean,
+  ): Promise<void> => {
+    if (appended) {
+      notifyOriginalInputCommitted({ message: persistedMessage, anchor: receipt });
+    }
+    const admission = recordAdmission(receipt, persistedMessage, true);
+    const runId = confirmedSteerTargetRunId;
+    if (!runId) {
+      return admission;
+    }
+    const stamped = admission.then(async () => {
+      await runInDetachedAsyncContext(() => stampSteer(runId));
+    });
+    admissionWrite = stamped;
+    stamped.catch(() => undefined);
+    return stamped;
+  };
+
+  const resolveRuntimeAdmission = async (
+    persistedMessage: PersistedUserTurnMessage,
+    appended: boolean,
+    committed: UserTurnCommittedEntry,
+  ): Promise<void> => {
+    const result = await resolveCommittedUserTurnTranscript(
+      {
+        appended,
+        message: persistedMessage,
+        messageId: committed.entryId,
+        sessionEntry: undefined,
+      },
+      { ...committed.target, sessionEntry: undefined, logicalTurnId },
+    );
+    if (result && !admissionReceipt) {
+      await admitRuntimeMessage(result.admission, result.message, appended);
+    }
+  };
 
   const waitForRuntimePersistence = async () => {
     if (runtimePersistencePromise) {
@@ -532,7 +584,10 @@ export function createUserTurnTranscriptRecorder(
       }
       return result;
     } catch (error) {
-      if ((committedInput || pendingInput) && selfPersistencePromise === persistencePromise) {
+      if (
+        (committedInput || pendingInput || isTemporaryStorageFailure(error)) &&
+        selfPersistencePromise === persistencePromise
+      ) {
         selfPersistencePromise = undefined;
       }
       handlePersistenceError(error);
@@ -576,15 +631,18 @@ export function createUserTurnTranscriptRecorder(
           const adopt = (receipt: NonNullable<typeof pendingInput>) => {
             acceptedPendingInputRunId ??= runId;
             acceptedPendingInputId ??= receipt.inputId;
+            acceptedPendingInputMedia = readRedeliveredPendingInputMedia(receipt);
             adoptPendingInput(receipt);
           };
           pendingInput = await stageUserTurnPendingInput(recorder, target, {
             ...options,
             runId,
             reattachInputId: acceptedPendingInputId,
+            reattachMedia: acceptedPendingInputMedia,
             requestFingerprint: params.pendingInputRequestFingerprint,
             reclaimCancelledSourceTurn: params.reclaimCancelledSourceTurn,
             trackCompletion: params.trackInputCompletion,
+            awaitsCommittedReply: params.awaitsCommittedReply,
             retryCancelled: options.retryCancelled,
             replaySourceSessionKeys: params.pendingInputReplaySourceSessionKeys,
             message: projectUserTurnRequesterOrigin(candidate, requesterOrigin),
@@ -604,7 +662,16 @@ export function createUserTurnTranscriptRecorder(
           }
           adopt(pendingInput);
           return pendingInput.state !== "consumed";
-        })();
+        })().catch((error: unknown) => {
+          if (
+            recorder.prepareQueuedMessage &&
+            !pendingInput &&
+            !hasSqliteWorkerOutcomeUnknown(error)
+          ) {
+            staging = undefined;
+          }
+          throw error;
+        });
         return staging;
       }),
     getPendingInputMessage: () => pendingInput?.message,
@@ -642,19 +709,36 @@ export function createUserTurnTranscriptRecorder(
     setAdmissionHandler: (handler) => {
       admissionHandler = handler;
     },
-    markSentToProvider: () => {
+    markSentToProvider: (assertCurrent) => {
       if (sentToProvider) {
         return;
       }
+      assertCurrent?.();
       sentToProvider = true;
-      if (!params.onInputSubmitted) {
+      const rewrite = admissionOwner.rewriteRecording;
+      delete admissionOwner.rewriteRecording;
+      if (params.onInputSubmitted) {
+        try {
+          void Promise.resolve(params.onInputSubmitted()).catch(handlePersistenceError);
+        } catch (error) {
+          handlePersistenceError(error);
+        }
+      }
+      const revision = admittedMessage?.["__openclaw"]?.chatSendRuntime?.recordingRevision;
+      if (blocked || !revision || !admissionReceipt || !admittedMessage?.excludeFromContext) {
         return;
       }
-      try {
-        void Promise.resolve(params.onInputSubmitted()).catch(handlePersistenceError);
-      } catch (error) {
-        handlePersistenceError(error);
-      }
+      admissionWrite = confirmPersistedRecording(
+        admissionReceipt,
+        revision,
+        assertCurrent,
+        rewrite,
+      ).then((result) => {
+        if (result) {
+          refreshAdmission(result.admission, result.message);
+          notifyOriginalInputCommitted({ anchor: result.admission, message: result.message });
+        }
+      }, handlePersistenceError);
     },
     markRuntimePersistencePending: (pending) => {
       runtimePersistencePromise = pending;
@@ -663,15 +747,13 @@ export function createUserTurnTranscriptRecorder(
       runtimePersistedMessage = persistedMessage;
       runtimePersisted = true;
       if (persistedMessage && receipt) {
-        if (persistence?.appended === true) {
-          notifyOriginalInputCommitted({ message: persistedMessage, anchor: receipt });
-        }
-        const admission = recordAdmission(receipt, persistedMessage, true);
-        const runId = confirmedSteerTargetRunId;
-        if (runId) {
-          admissionWrite = admission.then(() => runInDetachedAsyncContext(() => stampSteer(runId)));
-          admissionWrite.catch(() => undefined);
-        }
+        void admitRuntimeMessage(receipt, persistedMessage, persistence?.appended === true);
+      } else if (persistedMessage && persistence?.committed && !admissionReceipt) {
+        const { appended, committed } = persistence;
+        admissionWrite = runInDetachedAsyncContext(() =>
+          resolveRuntimeAdmission(persistedMessage, appended, committed),
+        );
+        void admissionWrite.catch(handlePersistenceError);
       }
       if (persistedMessage && persistedResult) {
         persistedResult = {
@@ -683,6 +765,9 @@ export function createUserTurnTranscriptRecorder(
     },
     markBlocked: () => {
       blocked = true;
+      if (pendingInput) {
+        bindPendingChatRecovery(pendingInput, undefined);
+      }
     },
     hasPersisted: () =>
       committedInput !== undefined || persistedResult !== undefined || runtimePersisted,
@@ -707,7 +792,7 @@ export function createUserTurnTranscriptRecorder(
           })
         : undefined,
     persistBlocked: async (blockedMessage, options) => {
-      blocked = true;
+      recorder.markBlocked();
       return await persistPrepared({
         ...options,
         waitForRuntime: false,
@@ -728,6 +813,13 @@ export function createUserTurnTranscriptRecorder(
   });
   deferredAdmissionBinders.set(recorder, (admission) => {
     deferredAdmission = admission;
+    if (
+      !blocked &&
+      pendingInput &&
+      (!pendingInput.message.provenance || pendingInput.message.provenance.kind === "external_user")
+    ) {
+      bindPendingChatRecovery(pendingInput, admission.sessionLifecyclePatch?.resumeAfterRestart);
+    }
   });
   const admissionOwner = registerUserTurnTranscriptAdmissionOwner(recorder, params, {
     markInputAccepted: () => {

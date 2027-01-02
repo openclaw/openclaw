@@ -5,6 +5,7 @@ import {
 import { resolvePrimaryStringValue } from "../../packages/normalization-core/src/string-coerce.js";
 import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-selection-normalize.js";
 import {
+  modelForConfigWrite,
   normalizeAgentModelMapForConfig,
   normalizeAgentModelRefForConfig,
 } from "../config/model-input.js";
@@ -15,6 +16,7 @@ import type {
   ModelProviderConfig,
 } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { mapArrayIfChanged } from "../shared/map-array-if-changed.js";
 
 export type { OpenClawConfig, ModelApi, ModelDefinitionConfig, ModelProviderConfig };
 
@@ -277,19 +279,12 @@ function mergeOnboardProviderRequest(
   return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
-function withoutCatalogFamilies(provider: ModelProviderConfig): ModelProviderConfig {
-  return provider.models?.some((model) => model.family !== undefined)
-    ? { ...provider, models: provider.models.map(({ family: _family, ...model }) => model) }
-    : provider;
-}
-
 function mergeOnboardProviderConfigs(
   existingProviders: Record<string, ModelProviderConfig> | undefined,
   patchProviders: Record<string, ModelProviderConfig>,
 ): Record<string, ModelProviderConfig> {
   const merged: Record<string, ModelProviderConfig> = { ...existingProviders };
   for (const [providerId, patchProvider] of Object.entries(patchProviders)) {
-    const providerConfig = withoutCatalogFamilies(patchProvider);
     const normalizedProviderId = normalizeProviderId(providerId);
     const patchProviderKey = Object.hasOwn(patchProviders, normalizedProviderId)
       ? normalizedProviderId
@@ -297,6 +292,11 @@ function mergeOnboardProviderConfigs(
     if (providerId !== patchProviderKey) {
       continue;
     }
+    const models =
+      patchProvider.models &&
+      mapArrayIfChanged(patchProvider.models, (model) => modelForConfigWrite(providerId, model));
+    const providerConfig =
+      models === patchProvider.models ? patchProvider : { ...patchProvider, models };
     const existingProviderKey = findNormalizedProviderKey(existingProviders ?? {}, providerId);
     const existingProvider =
       existingProviders?.[providerId] ??

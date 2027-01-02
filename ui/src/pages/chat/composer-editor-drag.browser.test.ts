@@ -46,8 +46,6 @@ function drag(
 ) {
   focusComposerInput(source.input);
   selectComposerInput(source.input, 0, 5);
-  // Exercise CodeMirror's browser drag handlers with real DataTransfer state.
-  // Synthetic DragEvents do not claim trusted OS pointer-gesture coverage.
   const dataTransfer = new DataTransfer();
   const options = { bubbles: true, cancelable: true, dataTransfer, ctrlKey: copy, altKey: copy };
   source.content.dispatchEvent(new DragEvent("dragstart", options));
@@ -73,7 +71,6 @@ it.each([false, true])(
     const f = editor("@Alex + @Alex done ", initial);
     drag(f, f, copy);
     expect(f.input.value).toBe(copy ? "@Alex + @Alex done @Alex" : " + @Alex done @Alex");
-    // Owners treat a move like any drop, never as typed text containing "@".
     expect(f.inputTypes).toEqual(["insertFromDrop"]);
     const moved = copy
       ? [...initial, { profileId: "alex-one", start: 19, end: 24 }]
@@ -113,8 +110,6 @@ it("drags the grabbed selection when a fast first pointer move precedes dragstar
   selectComposerInput(f.input, 0, 7);
   const grab = f.view.coordsAtPos(6)!;
   const pointer = { bubbles: true, cancelable: true, clientY: (grab.top + grab.bottom) / 2 };
-  // WebKit's order for a quick drag: mousedown, a mousemove past CodeMirror's
-  // selection threshold, and only then dragstart.
   f.content.dispatchEvent(
     new MouseEvent("mousedown", { ...pointer, clientX: grab.left + 1, detail: 1 }),
   );
@@ -146,7 +141,6 @@ it("forgets a grabbed selection once the press ends without a drag", () => {
     new MouseEvent("mousedown", { ...pointer, clientX: grab.left + 1, detail: 1 }),
   );
   document.dispatchEvent(new MouseEvent("mouseup", pointer));
-  // A touch drag has no mousedown of its own; it must move the current selection.
   selectComposerInput(f.input, 8, 13);
   const dataTransfer = new DataTransfer();
   f.content.dispatchEvent(new DragEvent("dragstart", { ...pointer, dataTransfer }));
@@ -159,7 +153,6 @@ it("moves focus one stop when Tab leaves the rich editor", async () => {
   const stops = [document.createElement("button"), document.createElement("button")];
   f.input.parentElement!.append(...stops);
   focusComposerInput(f.input);
-  // WebKit ran a second default Tab for the copy forwarded to the hidden port.
   await userEvent.tab();
   expect(document.activeElement).toBe(stops[0]);
 });

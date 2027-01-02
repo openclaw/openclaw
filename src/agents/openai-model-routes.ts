@@ -1,4 +1,3 @@
-/** Cold adapter for provider-owned OpenAI model route facts. */
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelApi } from "../config/types.models.js";
@@ -10,21 +9,20 @@ import type {
   ProviderResolveModelRoutesContext,
   ProviderRouteOverridePresence,
 } from "../plugin-sdk/provider-model-types.js";
-import {
-  createProviderModelRoutesResolver,
-  resolveProviderModelCatalogId,
-  resolveProviderModelPolicySurface,
-} from "../plugins/provider-model-routes.js";
-import type { ModelCatalogEntry } from "./model-catalog.types.js";
+import { createProviderModelRoutesResolver } from "../plugins/provider-model-routes.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { resolveModelRouteIntent } from "./model-runtime-policy.js";
 import type { ProviderModelAuthSourcePlan } from "./provider-model-auth-source-plan.js";
 import { selectProviderModelRouteAuth } from "./provider-model-route-auth.js";
 import { createProviderModelCatalogRoutePolicy } from "./provider-model-route.js";
 
+export {
+  createModelCatalogIdentityKeyResolver,
+  resolveModelCatalogIdentityKey,
+} from "./model-catalog-lookup.js";
+
 const OPENAI_PROVIDER_ID = "openai";
 
-/** Prepared callers share config-only indexes; agent/account route intent stays per call. */
 export function createOpenAIModelRoutesResolver(
   params: {
     config?: OpenClawConfig;
@@ -98,41 +96,6 @@ export function selectOpenAIModelRouteAuth(params: {
 export const openAIModelCatalogRoutePolicy =
   createProviderModelCatalogRoutePolicy(OPENAI_PROVIDER_ID);
 
-/** Canonical catalog identity without ambiguity between provider and model segments. */
-export function resolveModelCatalogIdentityKey(
-  entry: Pick<ModelCatalogEntry, "provider" | "id">,
-): string {
-  return resolveModelCatalogIdentityKeyWithPolicies(entry);
-}
-
-/** Reuses each provider policy only for one synchronous catalog operation. */
-export function createModelCatalogIdentityKeyResolver() {
-  const policies = new Map<string, ReturnType<typeof resolveProviderModelPolicySurface>>();
-  return (entry: Pick<ModelCatalogEntry, "provider" | "id">) =>
-    resolveModelCatalogIdentityKeyWithPolicies(entry, policies);
-}
-
-function resolveModelCatalogIdentityKeyWithPolicies(
-  entry: Pick<ModelCatalogEntry, "provider" | "id">,
-  policies?: Map<string, ReturnType<typeof resolveProviderModelPolicySurface>>,
-): string {
-  const provider = normalizeProviderId(entry.provider);
-  const modelId = splitTrailingAuthProfile(entry.id).model;
-  let surface = policies?.get(provider);
-  if (policies && surface === undefined) {
-    surface = resolveProviderModelPolicySurface(provider);
-    policies.set(provider, surface);
-  }
-  const id =
-    resolveProviderModelCatalogId({
-      provider,
-      modelId,
-      surface,
-    }) ?? entry.id;
-  return JSON.stringify([provider, id]);
-}
-
-/** Resolves provider-owned OpenAI route state without loading the full provider runtime. */
 export function resolveOpenAIModelRoutes(
   params: {
     provider?: string;

@@ -3,6 +3,14 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatCommandEntry
 import java.util.Locale
 
+private val sideChatCommand = Regex("""^/(?:side|btw)(?=\s|:|$):?""", RegexOption.IGNORE_CASE)
+
+internal fun sideChatQuestion(input: String): String? {
+  val text = input.trim()
+  val command = sideChatCommand.find(text) ?: return null
+  return text.substring(command.range.last + 1).trim()
+}
+
 internal fun slashCommandQuery(input: String): String? {
   val trimmed = input.trimStart()
   if (!trimmed.startsWith("/")) return null
@@ -27,8 +35,22 @@ internal fun matchingSlashCommands(
         slashCommandPrefixes(command).any { prefix -> prefix.startsWith(query) }
       }
     }
-  return matches.take(6)
+  return matches
 }
+
+internal fun matchingSkills(
+  query: String,
+  commands: List<ChatCommandEntry>,
+): List<ChatCommandEntry> =
+  commands
+    .filter { it.isSkill && "${slashCommandText(it)} ${it.description}".contains(query.trim(), ignoreCase = true) }
+    .distinctBy(::slashCommandText)
+
+/** Skills run only from the start of a message, so the rest of the draft follows the command. A half-typed command gives way to it. */
+internal fun draftWithSkill(
+  draft: String,
+  skill: ChatCommandEntry,
+): String = "${slashCommandText(skill)} " + if (shouldShowSlashCommandMenu(draft)) "" else draft.trimStart()
 
 internal fun slashCommandText(command: ChatCommandEntry): String {
   command.textAliases

@@ -2,10 +2,12 @@ import { sanitizeForPlainText } from "openclaw/plugin-sdk/channel-outbound";
 import { formatTextWithAttachmentLinks } from "openclaw/plugin-sdk/reply-payload";
 import {
   FormatCapabilityProfile,
-  markdownToIR,
+  markdownToIRWithMeta,
   renderMarkdownIRChunksWithinLimit,
   renderMarkdownWithMarkers,
   sanitizeAssistantVisibleText,
+  type MarkdownIR,
+  type MarkdownStyleSpan,
 } from "openclaw/plugin-sdk/text-chunking";
 
 export const GOOGLE_CHAT_FORMAT_PROFILE = FormatCapabilityProfile.define({
@@ -36,7 +38,6 @@ const GOOGLE_CHAT_LITERAL_FALLBACKS = new Map([
   ["|", "｜"],
 ]);
 
-/** Removes unsafe HTML and internal scaffolding while retaining source Markdown for chunking. */
 export function sanitizeGoogleChatText(text: string): string {
   return sanitizeForPlainText(sanitizeAssistantVisibleText(text), {
     style: "markdown",
@@ -48,7 +49,6 @@ export function formatGoogleChatMediaText(
   mediaUrls: readonly string[],
 ): string {
   const remoteUrls = mediaUrls.filter((value) => {
-    // Controls are ASCII; check code units before URL parsing strips them.
     if (
       value.split("").some((character) => character <= " " || character === "\u007f") ||
       !/^https?:\/\//iu.test(value)
@@ -64,7 +64,6 @@ export function formatGoogleChatMediaText(
   if (remoteUrls.length !== mediaUrls.length) {
     throw new Error("Google Chat outbound attachments require remote HTTP(S) URLs.");
   }
-  // Preserve Markdown indentation; the shared plain-text formatter trims captions.
   return [text, formatTextWithAttachmentLinks(undefined, remoteUrls)].filter(Boolean).join("\n\n");
 }
 
@@ -72,18 +71,44 @@ function isSelfLabeledLink(label: string, href: string): boolean {
   return label === href || `mailto:${label}` === href;
 }
 
-/** Renders CommonMark into byte-bounded Google Chat app-message chunks. */
+function extendQuotesOverCode(ir: ReturnType<typeof markdownToIRWithMeta>["ir"]): MarkdownIR {
+  const blocks = (ir.blocks ?? []).toSorted(
+    (a, b) => (a.sourceStartLine ?? 0) - (b.sourceStartLine ?? 0) || a.depth - b.depth,
+  );
+  if (!blocks.some((block) => block.kind === "code_block" && block.blockquoteDepth)) {
+    return ir;
+  }
+  const quotes: MarkdownStyleSpan[] = [];
+  const latestQuoteByDepth: MarkdownStyleSpan[] = [];
+  for (const { kind, start, end, blockquoteDepth = 0 } of blocks) {
+    if (kind === "blockquote") {
+      const quote: MarkdownStyleSpan = { start, end, style: "blockquote" };
+      latestQuoteByDepth[blockquoteDepth] = quote;
+      quotes.push(quote);
+    } else if (kind === "code_block") {
+      for (const quote of latestQuoteByDepth.slice(1, blockquoteDepth + 1)) {
+        quote.end = Math.max(quote.end, end);
+      }
+    }
+  }
+  return {
+    ...ir,
+    styles: [...ir.styles.filter((span) => span.style !== "blockquote"), ...quotes],
+  };
+}
+
 export function formatGoogleChatTextChunks(
   text: string,
-  limit = GOOGLE_CHAT_FORMAT_PROFILE.chunk.limit,
+  characterLimit = GOOGLE_CHAT_FORMAT_PROFILE.chunk.limit,
 ): string[] {
   const sanitized = sanitizeGoogleChatText(text);
-  let ir = markdownToIR(sanitized, {
+  const { ir: parsed } = markdownToIRWithMeta(sanitized, {
     enableSpoilers: true,
     enableTaskLists: true,
     headingStyle: "rich",
     tableMode: "bullets",
   });
+  let ir = extendQuotesOverCode(parsed);
   {
     let codeText = ir.text;
     const styles = ir.styles.filter((span) => {
@@ -194,12 +219,14 @@ export function formatGoogleChatTextChunks(
   }
   const markerText = ir.text;
   let candidate = 0;
-  const rangeSize = 0x1900;
+  const halfSize = 0xc80;
+  const firstCharacterStart = 0xe000;
+  const secondCharacterStart = firstCharacterStart + halfSize;
   const nextMarker = () => {
     while (true) {
       const marker = String.fromCharCode(
-        0xe000 + Math.floor(candidate / rangeSize),
-        0xe000 + (candidate % rangeSize),
+        firstCharacterStart + Math.floor(candidate / halfSize),
+        secondCharacterStart + (candidate % halfSize),
       );
       candidate += 1;
       if (!markerText.includes(marker)) {
@@ -211,6 +238,8 @@ export function formatGoogleChatTextChunks(
     list: nextMarker(),
     blockquoteOpen: nextMarker(),
     blockquoteClose: nextMarker(),
+    codeBlockOpen: nextMarker(),
+    codeBlockClose: nextMarker(),
   };
   {
     const markerToken = markers.list;
@@ -232,10 +261,12 @@ export function formatGoogleChatTextChunks(
     }
     ir = characters ? { ...ir, text: characters.join("") } : ir;
   }
+  const byteLimit = GOOGLE_CHAT_FORMAT_PROFILE.chunk.limit;
   return renderMarkdownIRChunksWithinLimit<string>({
     ir,
-    limit: Math.min(limit, GOOGLE_CHAT_FORMAT_PROFILE.chunk.limit),
-    measureRendered: (rendered: string) => Buffer.byteLength(rendered, "utf8"),
+    limit: Math.min(characterLimit, byteLimit),
+    measureRendered: (rendered) =>
+      Buffer.byteLength(rendered, "utf8") > byteLimit ? Number.POSITIVE_INFINITY : rendered.length,
     renderChunk: (chunkIr) => {
       const rendered = renderMarkdownWithMarkers(
         chunkIr,
@@ -245,7 +276,7 @@ export function formatGoogleChatTextChunks(
             italic: { open: "_", close: "_" },
             strikethrough: { open: "~", close: "~" },
             code: { open: "`", close: "`" },
-            code_block: { open: "```\n", close: "```" },
+            code_block: { open: markers.codeBlockOpen, close: markers.codeBlockClose },
             blockquote: { open: markers.blockquoteOpen, close: markers.blockquoteClose },
           },
           escapeText: (value) => value,
@@ -264,7 +295,6 @@ export function formatGoogleChatTextChunks(
             if (!/[<>|]/u.test(href) && !/[<>|*_~`]/u.test(label) && !labelHasStyles) {
               return { start: link.start, end: link.end, open: `<${href}|`, close: ">" };
             }
-            // Without <href|label> markup the label stays visible; a URL or address label is the link already.
             return isSelfLabeledLink(label, href)
               ? null
               : { start: link.end, end: link.end, open: "", close: ` (${href})` };
@@ -274,19 +304,55 @@ export function formatGoogleChatTextChunks(
       );
       let depth = 0;
       let lineStart = true;
+      let inCodeBlock = false;
+      let fenceOpen = false;
+      let afterCodeBlock = false;
       let blockquoteText = "";
+      const closeFence = () => {
+        if (!fenceOpen) {
+          return;
+        }
+        blockquoteText += `${lineStart ? "> ".repeat(depth) : ""}\`\`\``;
+        fenceOpen = false;
+        lineStart = false;
+        afterCodeBlock = true;
+      };
       for (let index = 0; index < rendered.length; index += 1) {
         if (rendered.startsWith(markers.blockquoteOpen, index)) {
+          closeFence();
           depth += 1;
           index += markers.blockquoteOpen.length - 1;
           continue;
         }
         if (rendered.startsWith(markers.blockquoteClose, index)) {
+          closeFence();
           depth = Math.max(0, depth - 1);
           index += markers.blockquoteClose.length - 1;
           continue;
         }
+        if (rendered.startsWith(markers.codeBlockOpen, index)) {
+          inCodeBlock = true;
+          index += markers.codeBlockOpen.length - 1;
+          continue;
+        }
+        if (rendered.startsWith(markers.codeBlockClose, index)) {
+          closeFence();
+          inCodeBlock = false;
+          index += markers.codeBlockClose.length - 1;
+          continue;
+        }
         const character = rendered[index] ?? "";
+        const opensFence = inCodeBlock && !fenceOpen;
+        if (afterCodeBlock && (opensFence || character !== "\n")) {
+          blockquoteText += "\n";
+          lineStart = true;
+        }
+        afterCodeBlock = false;
+        if (opensFence) {
+          blockquoteText += `${lineStart ? "> ".repeat(depth) : ""}\`\`\`\n`;
+          fenceOpen = true;
+          lineStart = true;
+        }
         if (lineStart && depth > 0) {
           blockquoteText += "> ".repeat(depth);
         }

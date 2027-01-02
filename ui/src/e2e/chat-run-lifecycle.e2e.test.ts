@@ -1,15 +1,22 @@
-// Control UI E2E tests cover chat run lifecycle behavior through the Gateway WebSocket.
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { BrowserContextOptions, Locator, Page } from "playwright";
 import { afterEach, expect, it } from "vitest";
+import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import { prepareChatHistoryFixture } from "../test-helpers/chat-activity-fixtures.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { openAiAuthor } from "./chat-flow.test-support.ts";
-import { openMockAbortableRun } from "./chat-run-lifecycle.test-support.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { readOutboxQueue } from "./chat-outbox-payloads.test-support.ts";
+import {
+  advancePastPointerSendGuard,
+  openMockAbortableRun,
+} from "./chat-run-lifecycle.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  holdModuleResponse,
+} from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI chat run lifecycle",
@@ -18,7 +25,6 @@ const CHAT_RUN_STATUS_TOAST_DURATION_MS = 5_000;
 const SESSION_EVENT_REFRESH_DEBOUNCE_MS = 5_000;
 const rosterMatch = { includeGlobal: true };
 
-// Browser contexts preserve test isolation; keep one process warm for this file.
 let activePage: Page | undefined;
 
 type Gateway = Awaited<ReturnType<typeof installMockGateway>>;
@@ -277,11 +283,11 @@ suite.define(() => {
   it("excludes a reply-less failed turn's idle time from the next successful turn", async () => {
     const page = await newPage();
     const sessionKey = "agent:main:dashboard:failed-turn-elapsed";
+    const chunk = await holdModuleResponse(page, /\/assets\/chat-failed-reply-[^/]+\.js$/u);
     const gateway = await installMockGateway(page, { sessionKey });
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
     const composer = page.locator(".agent-chat__input textarea");
     await composer.fill("First attempt");
-    // Freeze wall time without pausing the animation frames that publish sends.
     const firstStartedAt = Date.now();
     await page.clock.setFixedTime(firstStartedAt);
     const messages: Record<string, unknown>[] = [];
@@ -321,15 +327,27 @@ suite.define(() => {
       state: "error",
       errorMessage: diagnostic,
     });
-    const failedAlert = page.locator(".chat-error--reply");
-    await failedAlert.waitFor();
-    expect(await failedAlert.locator(".app-toast__message").textContent()).toBe(renderedDiagnostic);
-    expect(await failedAlert.locator(".app-toast__message").getAttribute("role")).toBe("alert");
-    expect(await failedAlert.locator(".app-toast__description").count()).toBe(0);
+    const failedAlert = page.locator(".chat-run-failure-row");
+    try {
+      await chunk.request;
+      await failedAlert.waitFor();
+      expect(await failedAlert.locator(".chat-run-failure__title").textContent()).toBe(
+        renderedDiagnostic,
+      );
+      expect(await failedAlert.locator(".chat-run-failure__heading svg").count()).toBe(1);
+    } finally {
+      chunk.release();
+    }
+    await failedAlert.getByRole("alert").waitFor();
+    expect(await failedAlert.locator(".chat-run-failure__title").textContent()).toBe(
+      renderedDiagnostic,
+    );
+    expect(await page.locator(".chat-footer .chat-error").count()).toBe(0);
+    expect(await failedAlert.locator(".chat-run-failure__details").count()).toBe(0);
     expect(
       await failedAlert.getByRole("button", { name: "Show details", exact: true }).count(),
     ).toBe(0);
-    expect(await page.locator(".chat-group.assistant").count()).toBe(0);
+    expect(await page.locator(".chat-group.assistant:not(.chat-run-failure-row)").count()).toBe(0);
     expect(await stopButton(page).count()).toBe(0);
 
     await page.clock.setFixedTime(firstStartedAt + 981_000);
@@ -358,14 +376,11 @@ suite.define(() => {
     });
     await page.clock.setFixedTime(firstStartedAt + 994_000);
     const reply = {
-      // Creation precedes the long final request; the saved write marks its completion.
       ...historyMessage("Success after the earlier failure.", firstStartedAt + 983_000),
       ...openAiAuthor,
       __openclaw: { id: "successful-reply", runId, recordTimestampMs: firstStartedAt + 994_000 },
     };
     messages.push(reply);
-    // The same canonical history must survive a full page reload, not just
-    // the live terminal projection or its retained local timestamps.
     const completedSession = {
       key: sessionKey,
       sessionId: `session:${sessionKey}`,
@@ -379,7 +394,6 @@ suite.define(() => {
       runtimeMs: 13_000,
       updatedAt: firstStartedAt + 994_000,
     };
-    // A terminal event also refreshes the roster; every read must retain its timing.
     await gateway.setSessionsListResponse({ sessions: [completedSession] });
     await gateway.setMethodResponse("chat.history", {
       ...prepareChatHistoryFixture(messages),
@@ -529,43 +543,77 @@ suite.define(() => {
     await stopButton(page).waitFor();
   });
 
-  it("replays the exact-run Stop and keeps the follow-up paused after reconnect", async () => {
-    const page = await newPage({});
-    const sessionKey = "agent:main:main";
-    const gateway = await installMockGateway(page, { sessionKey });
+  it.each([
+    { followUp: "saved", confirmed: true },
+    { followUp: "unconfirmed", confirmed: false },
+  ])(
+    "replays the exact-run Stop and keeps the $followUp follow-up paused after reconnect",
+    async ({ confirmed }) => {
+      const page = await newPage({});
+      await page.clock.install();
+      const sessionKey = "agent:main:main";
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        featureCapabilities: [
+          GATEWAY_SERVER_CAPS.SESSION_ABORT_KEEPS_QUEUE,
+          GATEWAY_SERVER_CAPS.SESSION_QUEUE_CONTROL,
+        ],
+      });
 
-    await page.goto(suite.server.baseUrl + "settings/appearance");
-    await page.locator("[data-settings-follow-up-mode]").selectOption("queue");
-    await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-    const runId = await sendPrompt(page, gateway, "keep this run stoppable");
-    const stop = stopButton(page);
-    await stop.waitFor({ state: "visible" });
-    const composer = page.locator(".agent-chat__input textarea");
+      await page.goto(suite.server.baseUrl + "settings/appearance");
+      await page.locator("[data-settings-follow-up-mode]").selectOption("queue");
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const runId = await sendPrompt(page, gateway, "keep this run stoppable");
+      const stop = stopButton(page);
+      await stop.waitFor({ state: "visible" });
+      const composer = page.locator(".agent-chat__input textarea");
 
-    await composer.fill("wait for Resume");
-    await composer.press("Enter");
-    await page.locator(".chat-queue__item", { hasText: "wait for Resume" }).waitFor();
-    await gateway.setOnline(false);
-    await expect
-      .poll(() => page.evaluate(() => window.openclawControlUi?.snapshot().gatewayPhase))
-      .toBe("reconnecting");
-    await stop.waitFor({ state: "visible" });
-    expect(await stop.isEnabled()).toBe(true);
+      if (!confirmed) {
+        await gateway.deferNext("chat.send");
+      }
+      await composer.fill("wait for Resume");
+      await composer.press("Enter");
+      await page.locator(".chat-queue__item", { hasText: "wait for Resume" }).waitFor();
+      await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(2);
+      await expect.poll(async () => (await readOutboxQueue(page)).length).toBe(confirmed ? 0 : 1);
+      await gateway.setOnline(false);
+      await expect
+        .poll(() => page.evaluate(() => window.openclawControlUi?.snapshot().gatewayPhase))
+        .toBe("reconnecting");
+      await stop.waitFor({ state: "visible" });
+      expect(await stop.isEnabled()).toBe(true);
 
-    await stop.click();
-    expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
-    await composer.fill("keep this draft");
-    expect(await composer.inputValue()).toBe("keep this draft");
+      await advancePastPointerSendGuard(page);
+      await stop.click();
+      expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
+      await composer.fill("keep this draft");
+      expect(await composer.inputValue()).toBe("keep this draft");
 
-    await gateway.setOnline(true);
-    const abort = await gateway.waitForRequest("chat.abort");
-    expect(abort.params).toEqual({ runId, sessionKey, userInitiated: true });
-    await page.getByText("Queue paused", { exact: true }).waitFor();
-    await stop.waitFor({ state: "detached" });
-    expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-    expect(await gateway.getRequests("chat.abort")).toHaveLength(1);
-    expect(await composer.inputValue()).toBe("keep this draft");
-  });
+      await gateway.setOnline(true);
+      const abort = await gateway.waitForRequest("sessions.abort");
+      expect(abort.params).toEqual({
+        key: sessionKey,
+        runId,
+        pauseQueued: true,
+        userInitiated: true,
+      });
+      await page.getByText("Queue paused", { exact: true }).waitFor();
+      await stop.waitFor({ state: "detached" });
+      expect(await gateway.getRequests("chat.send")).toHaveLength(2);
+      expect(await gateway.getRequests("sessions.abort")).toHaveLength(1);
+      expect(await composer.inputValue()).toBe("keep this draft");
+      if (!confirmed) {
+        await page.locator(".chat-queue__resume").click();
+        await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(3);
+        const sends = await gateway.getRequests("chat.send", { message: "wait for Resume" });
+        const keys = sends.map(
+          ({ params }) => (params as { idempotencyKey: string }).idempotencyKey,
+        );
+        expect(keys).toHaveLength(2);
+        expect(new Set(keys).size).toBe(1);
+      }
+    },
+  );
 
   it("keeps a finalizing mock-Gateway run active after a no-op Stop refresh", async () => {
     const run = await openAbortable("finalizing-run");
@@ -612,7 +660,6 @@ suite.define(() => {
       abortedRunId: runId,
     });
     await page.locator(".chat-working-indicator").waitFor({ state: "visible" });
-    // An answer retires visual activity, not the accepted abort's run ownership.
     await gateway.emitGatewayEvent("chat", {
       sessionKey,
       runId,
@@ -721,8 +768,6 @@ suite.define(() => {
     const abort = await gateway.waitForRequest("sessions.abort");
     expect(abort.params).toEqual({ key: sessionKey, userInitiated: true });
     expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
-    // Post-Stop reads begin when the Gateway answers Stop. Publishing them earlier
-    // lets a still-pending startup read settle the run before Stop is clicked.
     await gateway.setMethodResponse("chat.history", {
       messages: [{ role: "assistant", content: "Cached activity has finished." }],
       sessionId: `session:${sessionKey}`,
@@ -732,7 +777,6 @@ suite.define(() => {
     await composer.fill("keep this draft");
     await gateway.resolveDeferred("sessions.abort", noSessionAbort);
     await gateway.waitForRequest("chat.history", { after: historyCount });
-    // A newer sidebar read may publish while Stop's history is still pending.
     await evaluateControlUiContext(page, async (application) => {
       await application.sessions.refreshList({ force: true });
     });
@@ -772,7 +816,6 @@ suite.define(() => {
     await writeFile(join(suite.artifactDir, "compaction-savings.png"), frame.png);
     console.log("COMPACTION_SAVINGS_PROOF", suite.artifactDir);
     await page.locator(".agent-chat__input textarea").fill("keep working");
-    // Fix wall time without freezing the mock ACK and rendering timers.
     const startedAt = Date.now();
     await page.clock.setFixedTime(startedAt);
     await sendButton(page).click();
@@ -802,7 +845,6 @@ suite.define(() => {
       if (terminalState === "error") {
         const readMatch = { key: "agent:main:main", unread: false };
         const readsBeforeError = (await gateway.getRequests("sessions.patch", readMatch)).length;
-        // Inspect the terminal result before the visible pane acknowledges it as read.
         await gateway.deferNext("sessions.patch", readMatch);
         await gateway.emitGatewayEvent("chat", {
           runId,
@@ -816,7 +858,6 @@ suite.define(() => {
             match: readMatch,
           });
           await page.getByRole("alert").filter({ hasText: diagnostic }).waitFor();
-          // Home stays a navigation button; the shared row owns terminal attention.
           await expect
             .poll(() =>
               evaluateControlUiContext(page, (application) => {
@@ -876,8 +917,6 @@ suite.define(() => {
       expect(await stopButton(page).count()).toBe(0);
       expect(await mainSessionRunIndicator.count()).toBe(0);
 
-      // Event timestamps must follow the page's virtual clock so freshness checks
-      // see the same elapsed suppression window that the UI just observed.
       const otherSessionUpdatedAt = await page.evaluate(() => Date.now());
       const emitOther = await deferRosterEvent(page, gateway);
       await emitOther({
@@ -890,8 +929,6 @@ suite.define(() => {
       await expectIdle(page);
       await gateway.resolveDeferred("sessions.list");
 
-      // Re-publish after the former 10-second suppression window. The completed
-      // run identity stays terminal until the Gateway publishes different state.
       await page.clock.fastForward(CHAT_RUN_STATUS_TOAST_DURATION_MS + 250);
       const lateStaleUpdatedAt = await page.evaluate(() => Date.now());
       const emitLateStale = await deferRosterEvent(page, gateway);

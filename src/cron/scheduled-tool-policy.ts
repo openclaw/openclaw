@@ -1,7 +1,27 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeOptionalAccountId } from "../routing/account-id.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import { snapshotOwnCronRecord } from "./own-record.js";
+
+export const CRON_CREATOR_CHANNEL_RECOVERY = `In the creator's conversation, ask the agent to save the same tool list from the original account. Set toolsAllowMode to "exact" to exclude default tools.`;
+
+export class MissingCronCreatorChannelError extends Error {
+  constructor(accountId: string) {
+    super(
+      `Scheduled account "${accountId}" is unavailable: the job has no recorded creator channel. ${CRON_CREATOR_CHANNEL_RECOVERY}`,
+    );
+  }
+}
+
+export function cronCreatorChannelRefusal(error: unknown) {
+  return error instanceof MissingCronCreatorChannelError
+    ? {
+        error: error.message,
+        errorClassification: { kind: "missing-creator-channel" } as const,
+      }
+    : undefined;
+}
 
 export type CronScheduledToolCallerOrigin =
   | { kind: "external"; channel: string }
@@ -223,7 +243,7 @@ export function normalizeCronScheduledToolPolicy(
 }
 
 export function resolveCronScheduledToolPolicy(params: {
-  toolsAllow?: readonly string[];
+  toolsAllow?: ToolGrant<readonly string[]>;
   scheduledToolPolicy?: unknown;
   owner?: { sessionKey?: string; accountId?: string };
 }): CronScheduledToolPolicy | undefined {

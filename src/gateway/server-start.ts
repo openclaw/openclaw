@@ -1,5 +1,6 @@
 import { formatErrorMessage } from "../infra/errors.js";
 import { getResourceProfile } from "../infra/gateway-resource-profile.js";
+import { setAsyncRegularFileConsoleEnabled } from "../logging/console-stdio-transport.js";
 import { createLegacyPluginSdkReplyDispatch } from "../plugins/legacy-sdk-reply-dispatch.js";
 import { LegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
 import { hasRetainedPluginRuntimeCloseError } from "../plugins/runtime-close-error.js";
@@ -22,6 +23,7 @@ export async function startGatewayServerCore(
   port = 18789,
   opts: GatewayServerOptions = {},
 ): Promise<GatewayServer> {
+  setAsyncRegularFileConsoleEnabled(true);
   await installGatewayDatabaseEngine(
     opts.startupConfigSnapshotRead?.snapshot,
     opts.startupConfigSnapshotRead?.databaseEngineSelection,
@@ -89,13 +91,15 @@ async function startGatewayServerWithSdkHost(
       },
       ...(!gatewayKernel.minimalTestGateway && gatewayKernel.tailscaleMode !== "off"
         ? {
-            prepareManagedTailscaleIngress: async (backend) => {
+            prepareManagedTailscaleIngress: async (backend, sandbox, sandboxWanted) => {
               const { startGatewayTailscaleExposure } = await import("./server-tailscale.js");
               const cleanup = await startGatewayTailscaleExposure({
                 tailscaleMode: gatewayKernel.tailscaleMode,
                 preserveFunnel: gatewayKernel.tailscaleConfig.preserveFunnel ?? false,
                 port,
                 backend,
+                sandbox,
+                sandboxWanted,
                 controlUiBasePath: gatewayKernel.controlUiBasePath,
                 logTailscale,
                 signal,

@@ -296,8 +296,6 @@ suite.define(() => {
           element.addEventListener("overlay-after-hide", () => resolve(), { once: true });
         }),
     );
-    // The avatar and name both open the agent picker. Click the composer to
-    // exercise outside-pointer dismissal without opening another picker.
     const message = page.locator(".new-session-page__message");
     await message.click();
     await afterPointerHide;
@@ -311,7 +309,6 @@ suite.define(() => {
     const slashMenu = page.locator("#chat-new-session-slash-menu-listbox");
     await pollLocatorText(slashMenu).toContain("/status");
     expect(await slashMenu.textContent()).not.toContain("/clear");
-    // Presence in the list doesn't mean the first command survived pane clipping.
     const menuBox = await bounds(slashMenu);
     const scrollBox = await bounds(page.locator(".new-session-page__scroll"));
     expect(menuBox.y).toBeGreaterThanOrEqual(scrollBox.y);

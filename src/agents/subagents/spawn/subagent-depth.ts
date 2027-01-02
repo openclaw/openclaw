@@ -65,8 +65,6 @@ function resolveEntryForSessionKey(params: {
   );
   for (const agentId of candidateAgentIds) {
     const storePath = resolveSessionStorePathCore(params.cfg.session?.store, { agentId });
-    // A fixed path still exposes an agent-scoped logical view. Reusing another
-    // agent's snapshot can erase cross-agent lineage or adopt the wrong row.
     const cacheKey = `${storePath}\0${normalizeAgentId(agentId)}`;
     let store = params.cache.get(cacheKey);
     if (!store) {
@@ -90,6 +88,7 @@ export function getSubagentDepthFromSessionStore(
     cfg?: OpenClawConfig;
     store?: SessionCapabilityStore;
     agentId?: string;
+    lineageOnly?: boolean;
   },
 ): number {
   const cache = new Map<string, SessionCapabilityLookup>();
@@ -97,14 +96,17 @@ export function getSubagentDepthFromSessionStore(
   if (store?.scope) {
     cache.set(`${store.scope.storePath}\0${normalizeAgentId(store.scope.agentId)}`, store);
   }
-  return getSubagentDepthFromEntryLookup(sessionKey, (key) =>
-    resolveEntryForSessionKey({
-      sessionKey: key,
-      cfg: opts?.cfg,
-      store,
-      cache,
-      agentId: opts?.agentId,
-    }),
+  return getSubagentDepthFromEntryLookup(
+    sessionKey,
+    (key) =>
+      resolveEntryForSessionKey({
+        sessionKey: key,
+        cfg: opts?.cfg,
+        store,
+        cache,
+        agentId: opts?.agentId,
+      }),
+    opts,
   );
 }
 

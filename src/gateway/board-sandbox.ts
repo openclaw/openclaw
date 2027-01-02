@@ -7,7 +7,6 @@ type BoardWidgetSandboxMetadata = Pick<BoardWidgetHtmlViewMetadata, "declared" |
   resourceOrigins?: readonly string[];
 };
 
-// This policy depends only on frozen process constants, never a widget or viewer.
 let fixedSandboxPath: string | undefined;
 
 function grantedConnectOrigins(document: BoardWidgetSandboxMetadata): string[] | undefined {
@@ -25,8 +24,6 @@ export function buildBoardWidgetSandboxPath(document: BoardWidgetSandboxMetadata
     return fixedSandboxPath;
   }
   const pathname = buildSandboxHostPath({
-    // Best-effort hardening for the documented WebRTC residual; the DOM guard
-    // reduces fresh descendant realms but is not an authorization boundary.
     blockDescendantFrames: true,
     mediaDomains: [...WIDGET_MEDIA_SOURCES, ...(document.resourceOrigins ?? [])],
     resourceDomains: [...new Set([...WIDGET_CDN_ORIGINS, ...(document.resourceOrigins ?? [])])],
@@ -38,7 +35,6 @@ export function buildBoardWidgetSandboxPath(document: BoardWidgetSandboxMetadata
   return pathname;
 }
 
-/** Defense in depth for direct/legacy widget document loads outside the proxy host. */
 export function buildBoardWidgetContentSecurityPolicy(
   document: BoardWidgetSandboxMetadata,
 ): string {

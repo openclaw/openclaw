@@ -1,6 +1,3 @@
-// Actual serving-Gateway archive/status owner workload for session-reader-preparation-measure.
-// The caller seeds 5,000 sessions. Preparation archives distinct synthetic transcripts once;
-// each measured restore consumes one, so cooldown/fixture writes never enter its timing window.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -173,7 +170,6 @@ export async function prepareColdStorageWorkload({
   }
 }
 
-// Each window owns one real pruning pass; fixture SQL and durable checks run outside it.
 async function preparePagePruningWorkload({
   load,
   options,
@@ -236,7 +232,6 @@ async function preparePagePruningWorkload({
       }, databaseOptions);
       fs.mkdirSync(archiveDirectory, { recursive: true });
       fs.writeFileSync(archivePath, content);
-      // Normalize layout and WAL outside the window so each pass deletes equal page work.
       database().db.exec("VACUUM");
       database().db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
       prepared = {

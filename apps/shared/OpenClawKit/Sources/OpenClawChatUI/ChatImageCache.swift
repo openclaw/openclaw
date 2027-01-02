@@ -10,6 +10,7 @@ public enum OpenClawChatImageVariant: Int, Sendable {
 public enum OpenClawChatImageUpdate: Sendable {
     case image(CGImage, replacing: Bool = false), removed, unavailable
 
+    @concurrent
     public static func decoded(
         _ media: OpenClawChatMediaData,
         for variant: OpenClawChatImageVariant,
@@ -20,12 +21,10 @@ public enum OpenClawChatImageUpdate: Sendable {
         case .intermediate: ChatMediaImageDecoder.maximumThumbnailPixels
         case .original: ChatImageViewerItem.maximumPixelSize
         }
-        return await Task.detached(priority: .userInitiated) {
-            guard let pixels = ChatMediaImageDecoder.decodePixels(media.data, maxPixelSize: maxPixelSize) else {
-                return Self.unavailable
-            }
-            return Self.image(pixels, replacing: replacing)
-        }.value
+        guard !Task.isCancelled,
+              let pixels = ChatMediaImageDecoder.decodePixels(media.data, maxPixelSize: maxPixelSize)
+        else { return .unavailable }
+        return .image(pixels, replacing: replacing)
     }
 }
 
@@ -64,12 +63,30 @@ public final class OpenClawChatImageVisit {
     }
 }
 
+public struct OpenClawChatImageScope: Sendable {
+    let memory: OpenClawChatImageMemory
+    let key: @Sendable (String) -> OpenClawChatMediaCacheKey
+
+    public init(memory: OpenClawChatImageMemory, key: @escaping @Sendable (String) -> OpenClawChatMediaCacheKey) {
+        self.memory = memory
+        self.key = key
+    }
+}
+
 public protocol OpenClawChatImageTransport: Sendable {
+    @MainActor func imageScope(sessionKey: String) -> OpenClawChatImageScope?
+
     func displayImage(
         sessionKey: String,
         artifactID: String,
         variant: OpenClawChatImageVariant,
         receive: @escaping @MainActor @Sendable (OpenClawChatImageUpdate) async -> Void) async
+}
+
+extension OpenClawChatImageTransport {
+    public func imageScope(sessionKey _: String) -> OpenClawChatImageScope? {
+        nil
+    }
 }
 
 public struct OpenClawChatMediaCacheKey: Sendable, Equatable {
@@ -132,6 +149,12 @@ public final class OpenClawChatMediaCache: @unchecked Sendable {
     private let directoryURL: URL
     private let lock = NSLock()
     private var queue: DatabaseQueue?
+    private var pixels = OpenClawChatImageMemory()
+
+    public var decodedImages: OpenClawChatImageMemory {
+        self.lock.withLock { self.pixels }
+    }
+
     private let imageMemory: NSCache<NSNumber, ChatImageMemoryEntry> = {
         let cache = NSCache<NSNumber, ChatImageMemoryEntry>()
         cache.totalCostLimit = 16 * 1024 * 1024
@@ -169,6 +192,7 @@ public final class OpenClawChatMediaCache: @unchecked Sendable {
         try self.lock.withLock {
             try self.queue?.close()
             self.queue = nil
+            self.pixels = OpenClawChatImageMemory()
             self.imageMemory.removeAllObjects()
         }
     }
@@ -178,6 +202,7 @@ public final class OpenClawChatMediaCache: @unchecked Sendable {
             try db.execute(sql: "DELETE FROM cached_media WHERE gateway_id = ?", arguments: [gatewayID])
             self.imageMemory.removeAllObjects()
         }
+        self.lock.withLock { self.pixels = OpenClawChatImageMemory() }
     }
 
     public func byteCount() async throws -> Int64 {
@@ -190,8 +215,9 @@ public final class OpenClawChatMediaCache: @unchecked Sendable {
         try await self.database().write { db in
             try db.execute(sql: "DELETE FROM cached_media")
             self.imageMemory.removeAllObjects()
-            return 0
         }
+        await self.decodedImages.clear()
+        return 0
     }
 
     static let imageByteLimit = 128 * 1024 * 1024
@@ -268,6 +294,7 @@ public final class OpenClawChatMediaCache: @unchecked Sendable {
 
     public func removeImages(for key: OpenClawChatMediaCacheKey) async throws {
         try await self.database().write { db in try self.deleteImageVariants(key, in: db) }
+        await self.decodedImages.remove(key)
     }
 
     private func deleteImageVariants(_ key: OpenClawChatMediaCacheKey, in db: Database) throws {

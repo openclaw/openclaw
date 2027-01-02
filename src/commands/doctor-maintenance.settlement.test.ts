@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
+import * as cliProfile from "../cli/profile.js";
 import { waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import { UpdateFinalizationLifecycle } from "../cli/update-cli/update-finalization-lifecycle.js";
 import { GatewayServiceStopUnsafeError } from "../daemon/service-inspection-error.js";
@@ -764,7 +765,7 @@ it.each([false, true])(
     expectCalls(0, "restart", "health");
     expect(maintenance!.warnings).toEqual(
       reportStoppedService
-        ? [expect.stringMatching(/Gateway service is stopped.*openclaw gateway start/)]
+        ? [expect.stringMatching(/already stopped when this repair ran.*openclaw gateway start/)]
         : [],
     );
   },
@@ -776,6 +777,30 @@ const leaseCode = "agent-database-lease-active";
 const leaseFact = { check: "doctor", code: leaseCode, message: leaseGuidance };
 const privateCause =
   "private-lease-class /synthetic/private-state/private.db token=fixture-only-token alice@example.invalid";
+
+it.each([
+  ["work", "work", undefined, "openclaw --profile work doctor --fix"],
+  ["default", "default", undefined, "openclaw --profile default doctor --fix"],
+  [undefined, "work", undefined, "openclaw doctor --fix"],
+  [undefined, undefined, "lab", "openclaw --container lab doctor --fix"],
+] as const)(
+  "keeps the lease retry scoped to CLI profile %s, environment %s and container %s",
+  async (selected, profile, container, command) => {
+    vi.spyOn(cliProfile, "getSelectedCliProfile").mockReturnValue(selected);
+    vi.stubEnv("OPENCLAW_PROFILE", profile);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
+    boundary.external.mockReturnValue(true);
+    boundary.lease.mockImplementation(() => {
+      throw new OpenClawAgentDatabaseLeaseActiveError(privateCause);
+    });
+
+    const refusal: unknown = await begin().catch((error: unknown) => error);
+    const message = expect.stringContaining(`then rerun ${command}.`);
+    expect(refusal).toMatchObject({ message });
+    expect(collectUpdateDoctorFailureFacts(refusal)).toEqual([{ ...leaseFact, message }]);
+    expectCalls(0, "stop", "restart");
+  },
+);
 
 it("refuses an external active agent lease before serving-Gateway coordinator contention", async () => {
   boundary.external.mockReturnValue(true);

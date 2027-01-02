@@ -28,7 +28,7 @@ vi.mock("../../logging/subsystem.js", async (importOriginal) => {
   };
 });
 
-type CallGatewayRequest = Parameters<typeof gatewayCall>[0];
+type CallGatewayRequest<T = unknown> = Parameters<typeof gatewayCall<T>>[0];
 const SESSION_LINK_BASE = "http://127.0.0.1:18789/control";
 const SESSION_LINK_RULE = describeSessionLinkRule(SESSION_LINK_BASE);
 const MAIN = "agent:main:main";
@@ -136,16 +136,11 @@ async function searchFixture(
   return { requests, result: await search(tool, params), tool };
 }
 
-function expectSearch(
-  requests: CallGatewayRequest[],
-  agentId: string,
-  sessionKeys: string[],
-  query = "text",
-) {
+function expectSearch(requests: CallGatewayRequest[], agentId: string, sessionKeys: string[]) {
   expect(requests).toContainEqual(
     expect.objectContaining({
       method: "sessions.search",
-      params: { agentId, query, limit: 25, sessionKeys },
+      params: { agentId, query: "text", limit: 25, sessionKeys },
     }),
   );
 }
@@ -199,7 +194,6 @@ describe("sessions_search tool", () => {
                     visibilityMs: 0,
                     admissionMs: 0,
                     workerMs: 0,
-                    indexStatusMs: 0,
                   },
                 ],
               ],
@@ -216,7 +210,7 @@ describe("sessions_search tool", () => {
       vi.useFakeTimers();
       const entered = createDeferred();
       const response = createDeferred<{ results: Array<Record<string, unknown>> }>();
-      const tool = searchTool(async <T>(request: CallGatewayRequest): Promise<T> => {
+      const tool = searchTool(async <T>(request: CallGatewayRequest<T>): Promise<T> => {
         const pending = waitForGatewayDispatch(
           request.method,
           response.promise,
@@ -229,7 +223,6 @@ describe("sessions_search tool", () => {
       const pending = tool.execute("slow-search", { query: "needle" }).finally(() => {
         settled = true;
       });
-      // Observe rejection before advancing the dispatch deadline's fake clock.
       const result = pending.then(
         (value) => ({ value }),
         (error: unknown) => ({ error }),
@@ -489,7 +482,6 @@ describe("sessions_search tool", () => {
 
   it("preserves and truncates snippets, limits rows, and caps bytes", async () => {
     const token = ["sk", "or", "v1", "abcdef0123456789"].join("-");
-    // Assembled so the pre-review secret scanner never sees a key-shaped literal.
     const keyShaped = `${["OPENROUTER", "API", "KEY"].join("_")}=${token}`;
     const results = Array.from({ length: 12 }, (_, index) =>
       hit({

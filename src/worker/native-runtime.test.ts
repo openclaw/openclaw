@@ -15,8 +15,8 @@ import { createAnthropicMessagesTransportStreamFn } from "@openclaw/ai/transport
 import { build } from "esbuild";
 import { afterAll, beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkerModelEvent } from "../../packages/gateway-protocol/src/schema/worker-model-observation.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { sealSecretSentinel } from "../secrets/sentinel.js";
 import { createNativeInferenceStreamGuard } from "./native-inference-stream.js";
 import {
@@ -394,7 +394,7 @@ describe("native runtime startup authority", () => {
     expect(events.filter((e) => e.stage === "attempt")).toHaveLength(expected);
   });
   it("keeps concurrent native attempts separate when the same model answers in reverse order", async () => {
-    const entered = createDeferred<ServerResponse>();
+    const entered = createTestCheckpoint<ServerResponse>();
     let count = 0;
     const reject = (res: ServerResponse, status: number) =>
       res
@@ -423,11 +423,7 @@ describe("native runtime startup authority", () => {
         ).result(),
       );
     const pending = run(first);
-    const held = await awaitGateBeforeSettlement(
-      entered.promise,
-      pending,
-      "no first provider request",
-    );
+    const held = await entered.waitBefore(pending, "no first provider request");
     try {
       expect((await run(second)).stopReason).toBe("error");
     } finally {

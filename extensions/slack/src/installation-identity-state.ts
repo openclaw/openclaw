@@ -1,4 +1,3 @@
-// Slack plugin module owns authenticated installation identity state.
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-resolution";
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 
@@ -11,6 +10,7 @@ type SlackInstallationStateEntry = {
 };
 
 type SlackInstallationStateRegistration = {
+  isCurrent: () => boolean;
   update: (kind: SlackInstallationKind, teamId?: string) => void;
   release: () => void;
 };
@@ -28,9 +28,11 @@ export function registerSlackInstallationState(
   const normalizedAccountId = normalizeAccountId(accountId);
   const owner = Symbol(`slack-installation:${normalizedAccountId}`);
   slackInstallationStates.set(normalizedAccountId, { kind, teamId, owner });
+  const isCurrent = () => slackInstallationStates.get(normalizedAccountId)?.owner === owner;
   return {
+    isCurrent,
     update: (nextKind, nextTeamId) => {
-      if (slackInstallationStates.get(normalizedAccountId)?.owner === owner) {
+      if (isCurrent()) {
         slackInstallationStates.set(normalizedAccountId, {
           kind: nextKind,
           teamId: nextTeamId,
@@ -39,7 +41,7 @@ export function registerSlackInstallationState(
       }
     },
     release: () => {
-      if (slackInstallationStates.get(normalizedAccountId)?.owner === owner) {
+      if (isCurrent()) {
         slackInstallationStates.delete(normalizedAccountId);
       }
     },
@@ -55,7 +57,6 @@ export function getSlackInstallationTeamId(accountId: string): string | undefine
   return state?.kind === "workspace" ? state.teamId : undefined;
 }
 
-/** Retain the authenticated monitor owner, not just its current installation label. */
 export function captureSlackWorkspaceInstallation(accountId: string) {
   const key = normalizeAccountId(accountId);
   const captured = slackInstallationStates.get(key);

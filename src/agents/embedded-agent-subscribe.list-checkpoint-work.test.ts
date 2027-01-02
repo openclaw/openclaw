@@ -29,7 +29,6 @@ it("bounds list checkpoint work through the subscriber handler", async () => {
   );
   const visible = `\`\`\`json\n{"enabled":true}\n\`\`\`\n\n${items.join("\n")}\n`;
   const source = `[tool:read] {"path":"notes.md"}\n${visible}`;
-  // Match the coalesced chunk size measured in the contributor's Gateway trace.
   const chunk = 98;
   const ctx = createMessageUpdateContext();
   checkpointWork.characters = 0;

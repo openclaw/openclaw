@@ -8,6 +8,7 @@ export interface CompactionDetails {
   latestUnresolvedUserRequest?: string;
   qualityDegraded?: true;
   summaryRefused?: true;
+  historyDropped?: true;
 }
 
 export function parseCompactionDetails(value: unknown): CompactionDetails | undefined {
@@ -26,5 +27,6 @@ export function parseCompactionDetails(value: unknown): CompactionDetails | unde
     ...(latestUnresolvedUserRequest ? { latestUnresolvedUserRequest } : {}),
     ...(details.qualityDegraded === true ? { qualityDegraded: true as const } : {}),
     ...(details.summaryRefused === true ? { summaryRefused: true as const } : {}),
+    ...(details.historyDropped === true ? { historyDropped: true as const } : {}),
   };
 }

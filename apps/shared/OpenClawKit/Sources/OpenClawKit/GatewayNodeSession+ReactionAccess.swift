@@ -1,7 +1,6 @@
 import Foundation
 import OpenClawProtocol
 
-/// Hello facts and the viewer's profile belong to one admitted socket, including reconnects.
 public struct GatewayReactionAccessFacts: Sendable {
     public let routeID: UUID
     public let role: String?
@@ -9,7 +8,6 @@ public struct GatewayReactionAccessFacts: Sendable {
     public let roleAllowsAdmin: Bool?
     public let sessionCap: String?
     public let methods: Set<String>?
-    /// This socket's presence row, which the roster marks as you.
     public let connectionID: String?
     public internal(set) var userID: String?
 
@@ -43,8 +41,6 @@ extension GatewayNodeSession {
             struct Profile: Decodable { let id: String }
             let profile: Profile
         }
-        // Session-only operators may have no presence row. The same users.self owner as the
-        // Control UI supplies their immutable profile; retain successful reads until disconnect.
         let data = try? await self.request(method: "users.self", params: [:], ifCurrentRoute: route)
         guard await self.currentRoute() == route, self.reactionAccess?.routeID == access.routeID else { return nil }
         if let data, let profile = try? JSONDecoder().decode(SelfProfile.self, from: data) {

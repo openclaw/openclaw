@@ -29,6 +29,7 @@ import { whatsappDoctor } from "./doctor.js";
 import { resolveWhatsAppConfigPath } from "./group-config-path.js";
 import {
   resolveWhatsAppGroupRequireMention,
+  resolveWhatsAppGroupSystemPrompt,
   resolveWhatsAppGroupToolPolicy,
 } from "./group-policy.js";
 import { resolveLegacyGroupSessionKey } from "./group-session-contract.js";
@@ -159,12 +160,6 @@ export function createWhatsAppPluginBase() {
         },
       },
     },
-    // Root/account `enabled` flips must restart the channel so a disabled
-    // provider is torn down;
-    // the broad `channels.whatsapp` noop prefix below otherwise swallows it as a
-    // hot no-op and leaves the account connected until a full restart.
-    // Allowlists are read per message, so an account's list changes in place like the root one;
-    // linking a personal phone writes it right after the channel starts.
     reload: {
       configPrefixes: [
         "channels.whatsapp.enabled",
@@ -174,6 +169,8 @@ export function createWhatsAppPluginBase() {
       noopPrefixes: [
         "channels.whatsapp",
         "channels.whatsapp.accounts.*.allowFrom",
+        "channels.whatsapp.accounts.*.groups",
+        "channels.whatsapp.accounts.*.direct",
         "messages.inbound",
         "messages.ackReactionScope",
       ],
@@ -209,6 +206,7 @@ export function createWhatsAppPluginBase() {
     groups: {
       resolveRequireMention: resolveWhatsAppGroupRequireMention,
       resolveToolPolicy: resolveWhatsAppGroupToolPolicy,
+      resolveSystemPrompt: resolveWhatsAppGroupSystemPrompt,
     },
   });
   return {

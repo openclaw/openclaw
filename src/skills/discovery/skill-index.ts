@@ -22,11 +22,25 @@ export function isSkillUserInvocable(entry: SkillEntry): boolean {
   return (entry.exposure ?? entry.invocation)?.userInvocable ?? true;
 }
 
-/** Missing prerequisites exclude intentional disablement and are independent of agent exposure. */
 export function hasMissingSkillRequirements(
   skill: Pick<SkillStatusEntry, "eligible" | "disabled" | "blockedByAllowlist">,
 ): boolean {
   return !skill.eligible && !skill.disabled && !skill.blockedByAllowlist;
+}
+
+export function resolveSkillReadEntry<T extends { name: string; disableModelInvocation?: boolean }>(
+  skills: readonly T[],
+  name: string,
+): T | undefined {
+  const exact = skills.find((skill) => skill.name === name && !skill.disableModelInvocation);
+  if (exact) {
+    return exact;
+  }
+  const lower = name.toLowerCase();
+  const matches = skills.filter(
+    (skill) => !skill.disableModelInvocation && skill.name.toLowerCase() === lower,
+  );
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 export function resolveSkillStatusEntry<T extends Pick<SkillStatusEntry, "name" | "skillKey">>(
@@ -40,8 +54,6 @@ export function resolveSkillStatusEntry<T extends Pick<SkillStatusEntry, "name" 
 
   const lower = raw.toLowerCase();
   const normalized = normalizeSkillIndexName(raw);
-  // Names outrank metadata aliases. A tie at the strongest matching level
-  // must not redirect inspection or Workshop updates to the first loaded skill.
   const matchers: Array<(skill: T) => boolean> = [
     (skill) => skill.name === raw,
     (skill) => skill.skillKey === raw,

@@ -69,7 +69,6 @@ function activityFixture(note = "") {
     content: [call("batch-" + index, "exec", { title: `Batch ${index + 1}`, code: "// Read" })],
     timestamp: 1000,
   }));
-  // Keep the expanded activity tall enough to exercise scrolling with compact rows.
   for (let index = 0; index < 48; index++) {
     const message = child(index, "batch-" + Math.floor(index / 12));
     if (index === 0 && note) {

@@ -22,7 +22,6 @@ export function settingsNavigationOwnerRoute(routeId: NavigationRouteId): Naviga
   return SETTINGS_SUBPAGE_OWNER_ROUTES[routeId] ?? routeId;
 }
 
-/** The page one level up, or null when this page is already a top-level section. */
 function settingsParentRoute(
   routeId: NavigationRouteId,
   pathname = "",
@@ -38,7 +37,6 @@ function settingsParentRoute(
   return owner === routeId ? null : owner;
 }
 
-/** The location one level up for Back and Escape, including plugin detail subviews. */
 export function settingsParentTarget(
   routeId: NavigationRouteId,
   location: { pathname: string; search: string } | undefined,
@@ -88,6 +86,9 @@ let settingsSearchSegmenterLocale = "";
 let settingsSearchSegmenter: Intl.Segmenter | null = null;
 
 function settingsSearchHasWordPrefix(value: string, query: string): boolean {
+  if (!value.includes(query)) {
+    return false;
+  }
   const locale = i18n.getLocale();
   if (!settingsSearchSegmenter || settingsSearchSegmenterLocale !== locale) {
     settingsSearchSegmenterLocale = locale;
@@ -117,9 +118,17 @@ export function settingsSearchTitleRank(titles: readonly string[], query: string
   return candidates.some((title) => matchesNormalizedText(title, normalizedQuery)) ? 2 : 3;
 }
 
-export function createSettingsSearchTextMatcher(query: string): (value: string) => boolean {
+export type SettingsSearchTextMatcher = ((value: string) => boolean) & {
+  matchNormalized?: (normalizedCandidate: string) => boolean;
+};
+
+export function createSettingsSearchTextMatcher(query: string): SettingsSearchTextMatcher {
   const normalizedQuery = normalizeSettingsSearchText(query);
-  return (value) => matchesNormalizedText(normalizeSettingsSearchText(value), normalizedQuery);
+  const matcher: SettingsSearchTextMatcher = (value) =>
+    matchesNormalizedText(normalizeSettingsSearchText(value), normalizedQuery);
+  matcher.matchNormalized = (normalizedCandidate) =>
+    matchesNormalizedText(normalizedCandidate, normalizedQuery);
+  return matcher;
 }
 
 function matchesNormalizedText(candidate: string, query: string): boolean {
@@ -127,3 +136,5 @@ function matchesNormalizedText(candidate: string, query: string): boolean {
     ? candidate.includes(query)
     : Boolean(query) && settingsSearchHasWordPrefix(candidate, query);
 }
+
+export const accessPageBack: { go?: () => void } = {};

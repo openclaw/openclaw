@@ -76,8 +76,7 @@ enum WideAreaGatewayDiscovery {
             let txtRaw = await context.dig(
                 ["+short", "+time=1", "+tries=1", "@\(nameserver)", ptrName, "TXT"],
                 min(self.defaultTimeoutSeconds, remaining()))
-            let txtTokens = txtRaw.map(self.parseTxtTokens) ?? []
-            let txt = self.mapTxt(tokens: txtTokens)
+            let txt = txtRaw.map(self.parseTxt) ?? [:]
 
             let displayName = txt["displayName"] ?? instanceName
             let beacon = WideAreaGatewayBeacon(
@@ -129,30 +128,58 @@ enum WideAreaGatewayDiscovery {
         return (host, port)
     }
 
-    private static func parseTxtTokens(_ stdout: String) -> [String] {
-        stdout.split(whereSeparator: \.isNewline).flatMap { line in
-            line.matches(of: /"([^"]*)"/).map { self.unescapeTxt(String($0.1)) }
+    private static func parseTxt(_ output: String) -> [String: String] {
+        var fields: [String: String] = [:]
+        for line in output.split(whereSeparator: \.isNewline) {
+            for match in line.matches(of: /"((?:\\.|[^"\\])*)"/) {
+                let raw = match.1.unicodeScalars
+                guard let separator = raw.firstIndex(of: "=") else { continue }
+                let key = self.decodeDigTxtField(raw[..<separator])
+                guard !key.isEmpty else { continue }
+                fields[key] = self.decodeDigTxtField(raw[raw.index(after: separator)...])
+            }
         }
+        return fields
     }
 
-    private static func unescapeTxt(_ value: String) -> String {
-        value
-            .replacingOccurrences(of: "\\\\", with: "\\")
-            .replacingOccurrences(of: "\\\"", with: "\"")
-            .replacingOccurrences(of: "\\n", with: "\n")
-    }
-
-    private static func mapTxt(tokens: [String]) -> [String: String] {
-        var out: [String: String] = [:]
-        for token in tokens {
-            guard let idx = token.firstIndex(of: "=") else { continue }
-            let key = String(token[..<idx]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let rawValue = String(token[token.index(after: idx)...])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let value = self.decodeDnsSdEscapes(rawValue)
-            if !key.isEmpty { out[key] = value }
+    private static func decodeDigTxtField(_ field: Substring.UnicodeScalarView) -> String {
+        let scalars = Array(field)
+        var decoded: [UInt8] = []
+        var contentEnd = 0
+        var index = 0
+        while index < scalars.count {
+            let scalar = scalars[index]
+            index += 1
+            if scalar == "\\", index < scalars.count {
+                let digits = scalars[index..<min(index + 3, scalars.count)]
+                if digits.count == 3, digits.allSatisfy({ (48...57).contains($0.value) }),
+                   let octet = UInt8(exactly: digits.reduce(UInt32(0)) { $0 * 10 + ($1.value - 48) })
+                {
+                    decoded.append(octet)
+                    index += 3
+                } else {
+                    decoded.append(contentsOf: scalars[index].utf8)
+                    index += 1
+                }
+            } else if CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                // Only literal presentation padding is trimmed, never an escaped value octet.
+                if !decoded.isEmpty { decoded.append(contentsOf: scalar.utf8) }
+                continue
+            } else {
+                decoded.append(contentsOf: scalar.utf8)
+            }
+            contentEnd = decoded.count
         }
-        return out
+        var result = ""
+        var octets = decoded.prefix(contentEnd).makeIterator()
+        var utf8 = UTF8()
+        while true {
+            switch utf8.decode(&octets) {
+            case let .scalarValue(scalar): result.unicodeScalars.append(scalar)
+            case .error: result.unicodeScalars.append("\u{FFFD}")
+            case .emptyInput: return result
+            }
+        }
     }
 
     private static func parseInt(_ value: String?) -> Int? {

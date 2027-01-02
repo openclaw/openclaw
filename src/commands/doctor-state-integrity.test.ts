@@ -435,6 +435,22 @@ describe("state storage", () => {
   });
 
   describe("cloud-synced state directories", () => {
+    it.each([
+      { segments: ["Mobile Documents", "com~apple~CloudDocs"], storage: "iCloud Drive" },
+      { segments: ["CloudStorage", "Box-Box"], storage: "CloudStorage provider" },
+    ])("detects account-home $storage rather than relocated HOME", ({ segments, storage }) => {
+      const home = fs.realpathSync(tempDirs.make("openclaw-cloud-storage-"));
+      const relocatedHome = path.join(home, "relocated");
+      vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+      vi.spyOn(os, "homedir").mockReturnValue(relocatedHome);
+      vi.spyOn(os, "userInfo").mockReturnValue({ ...os.userInfo(), homedir: home });
+      const stateDir = path.join(home, "Library", ...segments, "state");
+      expect(detectMacCloudSyncedStateDir(stateDir)).toEqual({ path: stateDir, storage });
+      expect(
+        detectMacCloudSyncedStateDir(path.join(relocatedHome, "Library", ...segments, "state")),
+      ).toBeNull();
+    });
+
     it.each([false, true])(
       "resolves a missing macOS state leaf through its ancestor (local symlink=%s)",
       (local) => {
@@ -452,9 +468,7 @@ describe("state storage", () => {
         }
         const stateDir = path.join(syncedDir, "OpenClaw", ".openclaw");
         expect(fs.existsSync(stateDir)).toBe(false);
-        vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-        vi.spyOn(os, "homedir").mockReturnValue(home);
-        expect(detectMacCloudSyncedStateDir(stateDir)).toEqual(
+        expect(detectMacCloudSyncedStateDir(stateDir, home)).toEqual(
           local ? null : { path: stateDir, storage: "CloudStorage provider" },
         );
       },

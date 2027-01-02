@@ -14,6 +14,7 @@ export const SESSION_ROW_DETAIL_FIELDS = [
   "contextBudgetStatus",
   "agentRuntime",
   "pluginExtensions",
+  "goalWaitingChildren",
 ] as const;
 
 export const SESSION_DASHBOARD_ROW_FIELDS: ReadonlySet<string> = new Set([
@@ -43,10 +44,14 @@ export const SESSION_DASHBOARD_ROW_FIELDS: ReadonlySet<string> = new Set([
   "pinnedAt",
   "isDock",
   "sidebarRoot",
+  "sidebarParentHidden",
+  "sidebarParentKey",
+  "reportsToParent",
   "spawnedBy",
   "controlOwnerSessionKey",
   "parentSessionKey",
   "childSessions",
+  "sidebarMoves",
   "childOwnerSessionKeys",
   "isMain",
   "worktree",
@@ -77,6 +82,7 @@ export const SESSION_SIDEBAR_ROW_FIELDS: ReadonlySet<string> = new Set([
   "expandedParticipants",
   "participantCount",
   "archivedBy",
+  "archivedWithParent",
   "snoozedUntil",
   "unread",
   "lastReadAt",

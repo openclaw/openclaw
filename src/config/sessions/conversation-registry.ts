@@ -4,6 +4,7 @@ import { err, ok } from "@openclaw/normalization-core/result";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { createSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
+import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import {
   withOpenClawAgentDatabaseReadOnly,
   type OpenClawAgentReadOnlyDatabase,
@@ -615,6 +616,25 @@ export async function resolveCurrentConversationByDelivery(
         candidate.conversationRef !== conversation?.conversationRef,
     )
   ) {
+    const observedDm = conversations.find(
+      (row) =>
+        row.kind === "direct" &&
+        row.threadId === undefined &&
+        row.routeContext?.peerId === row.peerId &&
+        !isSubagentSessionKey(row.sessionKey),
+    );
+    if (
+      observedDm &&
+      conversations.every(
+        (row) =>
+          row === observedDm ||
+          (row.conversationRef === observedDm.conversationRef &&
+            !row.routeContextObserved &&
+            isSubagentSessionKey(row.sessionKey)),
+      )
+    ) {
+      return { conversation: observedDm };
+    }
     const primary = conversations.find((row) => row.role === "primary" && row.kind !== "direct");
     if (
       primary &&

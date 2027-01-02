@@ -48,7 +48,6 @@ export function protectTelegramAssistantTranscriptRoleHeaders(html: string): str
   }
   append(decodeTelegramHtmlEntities(html.slice(lastIndex)));
 
-  // Header delimiters must be literal or entity-encoded before Markdown parsing.
   if (!visibleText.includes("[") && !visibleText.includes("<") && !visibleText.includes("&")) {
     return html;
   }
@@ -75,6 +74,5 @@ export function protectTelegramAssistantTranscriptRoleHeaders(html: string): str
   ) {
     return html;
   }
-  // Supported raw HTML is promoted after Markdown parsing and can reveal hidden text.
   return `${TELEGRAM_ASSISTANT_TRANSCRIPT_PREFIX}${html}`;
 }

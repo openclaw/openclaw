@@ -14,9 +14,7 @@ type SynologyChatConfigFields = {
   allowInsecureSsl?: boolean;
 };
 
-/** Raw channel config from openclaw.json channels.synology-chat */
 export interface SynologyChatChannelConfig extends SynologyChatConfigFields {
-  /** Raw per-account config (overrides base config). */
   accounts?: Record<string, SynologyChatConfigFields>;
 }
 
@@ -28,7 +26,6 @@ export type ResolvedSynologyChatAccount = Required<
   allowedUserIds: string[];
 };
 
-/** Payload received from Synology Chat outgoing webhook (form-urlencoded) */
 export interface SynologyWebhookPayload {
   token: string;
   channel_id?: string;

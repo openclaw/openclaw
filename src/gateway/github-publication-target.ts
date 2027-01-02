@@ -19,12 +19,10 @@ import { parseGitHubRemoteUrl } from "./github-remote.js";
 import { resolveGitHubRepositoryTarget } from "./github-repository-target.js";
 import { readableFirstPublicationBranch } from "./session-worktree-binding.js";
 
-/** Resolve the authoritative Git remote and GitHub PR parent with the selected publisher. */
 export async function prepareGitHubPublicationTarget(params: {
   worktree: Awaited<ReturnType<typeof readGitHubPublicationWorktreeOwner>>["worktree"];
   identity: PreparedGitHubPublicationIdentity;
   pullRequest?: SessionGitHubPullRequestBinding;
-  /** A publishing session; its first publication may replace a generated fallback branch. */
   entry?: SessionEntry;
   assertCurrent?: () => void;
 }): Promise<GitHubPublicationTarget> {
@@ -61,7 +59,6 @@ export async function prepareGitHubPublicationTarget(params: {
     });
   }
   const pushRepository = `${remote.owner}/${remote.repo}`;
-  // Publication pushes HEAD's commit to the recorded session branch; the local name may differ.
   let branch = worktree.branch;
   const readable = readableFirstPublicationBranch(worktree, params.entry);
   if (
@@ -109,7 +106,6 @@ export async function prepareGitHubPublicationTarget(params: {
       `The session branch ${branch} is the pull request base`,
     );
   }
-  // An open PR for this head branch keeps its current base, including after a retarget.
   const open: unknown = JSON.parse(
     await requirePublicationCommand(
       [

@@ -1,7 +1,10 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { assertChannelEnabled } from "../../channels/account-config-enabled.js";
 import { resolveChannelAccount } from "../../channels/account-resolution.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
+import { formatRecoveryCommand } from "../../cli/command-format.js";
 import { formatUnknownChannelMessage } from "../../cli/error-format.js";
+import { getSelectedCliProfile } from "../../cli/profile.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   type OfficialExternalPluginRepairHint,
@@ -10,6 +13,7 @@ import {
 } from "../../plugins/official-external-plugin-repair-hints.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isAccountEnabled } from "../../shared/account-enabled.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import {
   isDeliverableMessageChannel,
   normalizeMessageChannel,
@@ -125,6 +129,7 @@ async function listConfiguredMessageChannelPlugins(
   const plugins: ChannelPlugin[] = [];
   for (const plugin of listRuntimeVisibleChannelPlugins()) {
     if (
+      isAccountEnabled(cfg.channels?.[plugin.id]) &&
       resolveOutboundChannelPlugin({ channel: plugin.id, cfg }) &&
       (await isPluginConfigured(plugin, cfg, accountResolution))
     ) {
@@ -138,6 +143,8 @@ export async function listConfiguredMessageChannels(cfg: OpenClawConfig): Promis
   return (await listConfiguredMessageChannelPlugins(cfg)).map((plugin) => plugin.id);
 }
 
+export class NoConfiguredMessageChannelError extends Error {}
+
 export async function resolveMessageChannelSelection(params: {
   cfg: OpenClawConfig;
   channel?: string | null;
@@ -148,6 +155,7 @@ export async function resolveMessageChannelSelection(params: {
 }): Promise<{
   channel: string;
   plugin: ChannelPlugin;
+  channelInferred?: true;
 }> {
   const normalized = normalizeMessageChannel(params.channel);
   for (const field of ["channel", "fallbackChannel"] as const) {
@@ -157,6 +165,7 @@ export async function resolveMessageChannelSelection(params: {
     if (!channel) {
       continue;
     }
+    assertChannelEnabled(cfg, channel);
     const selectedPlugin = resolveOutboundChannelPlugin({
       channel,
       cfg,
@@ -170,6 +179,11 @@ export async function resolveMessageChannelSelection(params: {
 
   if (normalized) {
     if (!isDeliverableMessageChannel(normalized) && !getRuntimeVisibleChannelPlugin(normalized)) {
+      if (normalized === INTERNAL_MESSAGE_CHANNEL) {
+        throw new Error(
+          "WebChat replies stay in the current conversation. WebChat cannot be selected as an outbound channel.",
+        );
+      }
       throw new Error(formatUnknownChannelMessage({ channel: normalized }));
     }
     const repairHint = isConfiguredChannel(params.cfg, normalized)
@@ -194,6 +208,7 @@ export async function resolveMessageChannelSelection(params: {
     return {
       channel: plugin.id,
       plugin,
+      channelInferred: true,
     };
   }
   if (configured.length === 0) {
@@ -203,10 +218,16 @@ export async function resolveMessageChannelSelection(params: {
         `Channel is required (no available channels detected). ${formatMissingOfficialExternalChannelsMessage(repairHints)}`,
       );
     }
-    throw new Error(
+    const env = {
+      OPENCLAW_PROFILE: getSelectedCliProfile(),
+      OPENCLAW_CONTAINER_HINT: process.env.OPENCLAW_CONTAINER_HINT,
+    };
+    const add = formatRecoveryCommand("openclaw channels add", env);
+    const list = formatRecoveryCommand("openclaw channels list --all", env);
+    throw new NoConfiguredMessageChannelError(
       "Channel is required (no configured channels detected). " +
-        "Run openclaw channels add to configure one, or pass --channel <channel> after enabling a channel. " +
-        "Use openclaw channels list --all to see available channel ids.",
+        `Run ${add} to configure one, or pass --channel <channel> after enabling a channel. ` +
+        `Use ${list} to see available channel ids.`,
     );
   }
   throw new Error(

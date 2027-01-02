@@ -28,7 +28,6 @@ export async function loadPackagedSettingsView(
     throw new Error("Settings presentation requires one packaged owner.");
   }
   const distribution = matches[0]!;
-  // The IDs this placement's view may draw, for the host rows to admit.
   const settings = distribution.settingsViews.find((item) =>
     sameSettingsPlacement(item, placement),
   )!.settings;
@@ -52,7 +51,7 @@ export async function loadPackagedSettingsView(
   disposers.add(listen(lifetime, "abort", dispose, { once: true }));
   const styles: HTMLLinkElement[] = [];
   try {
-    const { loadControlUiPluginAssets } = await import("./control-ui-loader.ts");
+    const { loadControlUiPluginAssets } = await import("./control-ui-asset-loader.ts");
     const module = await raceWithTimeout(
       loadControlUiPluginAssets(
         distribution.pluginId,

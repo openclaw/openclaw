@@ -1,9 +1,12 @@
 import type { FinishReason } from "@google/genai";
 import { appendAssistantThinking } from "@openclaw/llm-core/event-stream";
+import { asNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import { calculateCost } from "../model-utils.js";
 import {
   createEmptyTransportUsage,
-  transportAbortError,
+  finalizeTransportStream,
+  iterateModelStream,
+  throwIfModelStreamAborted,
   type WritableTransportStream,
 } from "../transports/transport-stream-shared.js";
 import type {
@@ -14,6 +17,7 @@ import type {
   ThinkingContent,
   ToolCall,
   Tool,
+  Usage,
 } from "../types.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import { mapGoogleToolArguments } from "./google-tool-parameters.js";
@@ -86,6 +90,11 @@ const stopReasons = new Map<string, StopReason>(
     TOO_MANY_TOOL_CALLS: "error",
     UNEXPECTED_TOOL_CALL: "error",
     NO_IMAGE: "error",
+    ESCALATION: "error",
+    MALFORMED_RESPONSE: "error",
+    MISSING_THOUGHT_SIGNATURE: "error",
+    MODEL_ARMOR: "error",
+    PUP_LIMITED_DISABLED: "error",
   } satisfies Record<FinishReason, StopReason>),
 );
 
@@ -113,19 +122,22 @@ export async function consumeGoogleGenerateContentStream(params: {
   const preserveParts = params.profile !== "managed";
   const normalizeModelId =
     params.normalizeModelId ?? ((id: string) => id.replace(GOOGLE_MODEL_RESOURCE_PREFIX, ""));
+  throwIfModelStreamAborted(params.signal);
   params.stream.push({ type: "start", partial: params.output });
   let currentBlock: TextContent | ThinkingContent | null = null;
   const blocks = params.output.content;
-  let sawTerminalReason = false;
+  let terminalAt: number | undefined;
   let terminalGenerationError: (Error & { code: string; type: string }) | undefined;
+  let reportedCacheRead: number | undefined;
   const knownUsage = {
     promptTokenCount: 0,
-    cachedContentTokenCount: 0,
     toolUsePromptTokenCount: 0,
     candidatesTokenCount: 0,
     thoughtsTokenCount: 0,
   };
+  let reportedThoughts = false;
   const toolCallIds = new Set<string>();
+  const toolAcceptance: { confirmed?: boolean } = {};
   for (const block of blocks) {
     if (block.type === "toolCall") {
       toolCallIds.add(block.id);
@@ -146,7 +158,8 @@ export async function consumeGoogleGenerateContentStream(params: {
     currentBlock = null;
   };
 
-  for await (const chunk of params.chunks) {
+  for await (const chunk of iterateModelStream(params.chunks, params.signal)) {
+    throwIfModelStreamAborted(params.signal);
     notifyLlmRequestActivity(params.signal);
     params.output.responseId ||= chunk.responseId;
     const responseModel = chunk.modelVersion?.trim();
@@ -156,7 +169,6 @@ export async function consumeGoogleGenerateContentStream(params: {
     if (chunk.usageMetadata) {
       for (const field of [
         "promptTokenCount",
-        "cachedContentTokenCount",
         "toolUsePromptTokenCount",
         "candidatesTokenCount",
         "thoughtsTokenCount",
@@ -167,22 +179,30 @@ export async function consumeGoogleGenerateContentStream(params: {
         }
       }
       const promptTokens = knownUsage.promptTokenCount;
-      const cacheRead = knownUsage.cachedContentTokenCount;
+      // A sparse terminal chunk may omit an earlier measurement. Only an
+      // explicit zero means the provider measured a miss.
+      reportedCacheRead =
+        asNonNegativeInteger(chunk.usageMetadata.cachedContentTokenCount) ?? reportedCacheRead;
+      const cacheRead = reportedCacheRead ?? 0;
       const toolUsePromptTokens = knownUsage.toolUsePromptTokenCount;
       const outputTokens = knownUsage.candidatesTokenCount + knownUsage.thoughtsTokenCount;
       const usageReported =
-        sawTerminalReason ||
+        terminalAt !== undefined ||
         chunk.candidates?.some(
           (candidate) =>
             candidate.finishReason && candidate.finishReason !== "FINISH_REASON_UNSPECIFIED",
         ) === true;
       const contextPromptTokens = promptTokens + toolUsePromptTokens;
-      params.output.usage = {
+      if (typeof chunk.usageMetadata.thoughtsTokenCount === "number") {
+        reportedThoughts = true;
+      }
+      const usage: Usage & { reasoningTokens?: number } = {
         ...createEmptyTransportUsage(),
         usageReport: { state: usageReported ? "available" : "unavailable" },
         input: Math.max(0, promptTokens - cacheRead) + toolUsePromptTokens,
         output: outputTokens,
         cacheRead,
+        cacheTelemetry: { state: reportedCacheRead === undefined ? "unavailable" : "available" },
         contextUsage:
           usageReported && promptTokens > 0
             ? {
@@ -193,12 +213,17 @@ export async function consumeGoogleGenerateContentStream(params: {
             : { state: "unavailable" },
         totalTokens:
           chunk.usageMetadata.totalTokenCount ?? promptTokens + outputTokens + toolUsePromptTokens,
+        ...(params.profile === "managed" && reportedThoughts
+          ? { reasoningTokens: knownUsage.thoughtsTokenCount }
+          : {}),
       };
+      params.output.usage = usage;
       calculateCost(params.model, params.output.usage);
     }
     const candidate = chunk.candidates?.[0];
     const promptFeedback = chunk.promptFeedback;
     if (!candidate && promptFeedback) {
+      toolAcceptance.confirmed = false;
       const blockReason =
         (preserveParts
           ? promptFeedback.blockReason
@@ -217,6 +242,7 @@ export async function consumeGoogleGenerateContentStream(params: {
     }
     if (candidate?.content?.parts) {
       for (const [partIndex, part] of candidate.content.parts.entries()) {
+        throwIfModelStreamAborted(params.signal);
         const text = part.text;
         const hasText = typeof text === "string";
         const hasThoughtSignature =
@@ -338,27 +364,35 @@ export async function consumeGoogleGenerateContentStream(params: {
             partial: params.output,
           });
           const streamingCall = { ...toolCall, partialJson: JSON.stringify(toolCall.arguments) };
-          params.stream.push({
-            type: "toolcall_delta",
-            contentIndex: blockIndex(),
-            delta: streamingCall.partialJson,
-            partial: {
-              ...params.output,
-              content: [...params.output.content.slice(0, -1), streamingCall],
+          params.stream.push(
+            {
+              type: "toolcall_delta",
+              contentIndex: blockIndex(),
+              delta: streamingCall.partialJson,
+              buffered: true,
+              partial: {
+                ...params.output,
+                content: [...params.output.content.slice(0, -1), streamingCall],
+              },
             },
-          });
-          params.stream.push({
-            type: "toolcall_end",
-            contentIndex: blockIndex(),
-            toolCall,
-            partial: params.output,
-          });
+            { toolAcceptance },
+          );
+          params.stream.push(
+            {
+              type: "toolcall_end",
+              contentIndex: blockIndex(),
+              toolCall,
+              partial: params.output,
+            },
+            { toolAcceptance },
+          );
         }
       }
     }
 
     if (candidate?.finishReason && candidate.finishReason !== "FINISH_REASON_UNSPECIFIED") {
-      sawTerminalReason = true;
+      terminalAt ??= Date.now();
+      toolAcceptance.confirmed = false;
       params.output.stopReason = (params.resolveStopReason ?? mapStopReason)(
         candidate.finishReason,
       );
@@ -377,16 +411,15 @@ export async function consumeGoogleGenerateContentStream(params: {
       ) {
         params.output.stopReason = "toolUse";
       }
+      toolAcceptance.confirmed = !terminalGenerationError && params.output.stopReason === "toolUse";
     }
   }
 
+  throwIfModelStreamAborted(params.signal);
+
   endCurrentBlock();
 
-  if (params.signal?.aborted) {
-    throw transportAbortError(params.signal);
-  }
-
-  if (!sawTerminalReason) {
+  if (terminalAt === undefined) {
     terminalGenerationError = Object.assign(
       new Error("Google stream ended before a terminal finish reason"),
       { code: "STREAM_INCOMPLETE", type: "google_incomplete_stream" },
@@ -400,15 +433,5 @@ export async function consumeGoogleGenerateContentStream(params: {
     throw terminalGenerationError;
   }
 
-  if (params.output.stopReason === "aborted" || params.output.stopReason === "error") {
-    throw new Error("An unknown error occurred");
-  }
-
-  params.output.usage.contextUsage ??= { state: "unavailable" };
-  params.stream.push({
-    type: "done",
-    reason: params.output.stopReason,
-    message: params.output,
-  });
-  params.stream.end();
+  finalizeTransportStream({ stream: params.stream, output: params.output, terminalAt });
 }

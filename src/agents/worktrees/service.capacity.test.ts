@@ -50,7 +50,6 @@ describe("ManagedWorktreeService capacity", () => {
     repo = await initializeRepository(root);
     stateDir = path.join(root, "state");
     env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
-    // Exercise full-checkout admission; clone allowances have their own suite.
     service = new ManagedWorktreeService({
       env,
       getConfig: () => ({ worktreeAcceleration: false }),
@@ -510,7 +509,6 @@ describe("ManagedWorktreeService capacity", () => {
       env,
       getConfig: () => ({ worktreeAcceleration: false }),
     });
-    // One tracked 4 KiB blob, with the allocation's two-copy allowance, fits once.
     availableBytes = 4 * GiB + 8 * 1024;
     const release = createDeferred();
     const waiting = createDeferred();
@@ -527,8 +525,6 @@ describe("ManagedWorktreeService capacity", () => {
       }
       const result = await realRun(argv, options);
       if (isWorktreeHydration(argv) && result.code === 0) {
-        // The first checkout still passes its postchecks, but a second checkout
-        // cannot fit its estimate after waiting for the first reservation to settle.
         availableBytes = 4 * GiB;
         pressureInjected = true;
       }
@@ -613,7 +609,6 @@ describe("ManagedWorktreeService capacity", () => {
           signal,
         );
         expect(settled).toBe(false);
-        // Advance only elapsed acquisition time; keep the real holder's expiry and timers live.
         elapsedMs = 6 * 60_000;
         await withinTest(
           awaitGateBeforeSettlement(

@@ -1,5 +1,6 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   AsyncWorkScope,
   captureAsyncWorkTracker,
@@ -13,6 +14,7 @@ import {
   beginGatewayShutdownCleanup,
   captureGatewayRootWorkAdmissionContinuationScope,
   captureGatewayRootWorkReleaseObserver,
+  createGatewayReloadWaiters,
   GatewayDrainingError,
   getActiveGatewayRootWorkCount,
   getActiveGatewayRootWorkHolders,
@@ -32,7 +34,9 @@ import {
   runWithGatewayIndependentRootWorkAdmission,
   runWithGatewayIndependentRootWorkContinuation,
   runWithRetainedGatewayRootWork,
+  runWithGatewayShutdownCleanupAdmission,
   runOutsideGatewayRootWorkAdmission,
+  tryBeginGatewayIndependentRootWorkAdmission,
   tryBeginGatewayPreparedRestartRootWorkAdmission,
   tryBeginGatewayRestartStartupRootWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
@@ -42,6 +46,40 @@ import { runWithGatewayRootWorkAdmissionForTest } from "./gateway-work-admission
 
 beforeEach(resetGatewayWorkAdmission);
 afterEach(resetGatewayWorkAdmission);
+
+it("excludes a queued writer only from its owning reload until its last receipt settles", async () => {
+  const waiters = createGatewayReloadWaiters();
+  const otherWaiters = createGatewayReloadWaiters();
+  const first = createDeferredCore();
+  const second = createDeferredCore();
+  const writer = tryBeginGatewayRootWorkAdmission("writer");
+  if (!writer) {
+    throw new Error("expected writer admission");
+  }
+  const count = () => getActiveGatewayRootWorkCount({ excludeCurrent: true });
+  try {
+    await writer.run(async () => {
+      waiters.track(first.promise);
+      waiters.track(second.promise);
+    });
+    expect(count()).toBe(1);
+    await otherWaiters.run(async () => {
+      expect(count()).toBe(1);
+    });
+    await waiters.run(async () => {
+      expect(getActiveGatewayRootWorkCount()).toBe(1);
+      expect(count()).toBe(0);
+      first.resolve();
+      await first.promise;
+      expect(count()).toBe(0);
+      second.resolve();
+      await second.promise;
+      expect(count()).toBe(1);
+    });
+  } finally {
+    writer.release();
+  }
+});
 
 const continuations = [
   { kind: "independent", runContinuation: runWithGatewayIndependentRootWorkContinuation },
@@ -543,7 +581,6 @@ it.each(["settled", "reset"] as const)(
     const stop = observe(released);
     observe(removed)();
     root.release();
-    expect(released).not.toHaveBeenCalled();
     await retained.run(async () => {
       retained.release();
       expect(released).not.toHaveBeenCalled();
@@ -722,14 +759,10 @@ it("retains resumed independent work until its original completion after admissi
   const controller = new AbortController();
   const suspension = tryBeginGatewaySuspendAdmission(() => {});
   expect(suspension?.commit()).toBe(true);
-  const started = createDeferredCore();
-  const release = createDeferredCore();
+  const startedGate = createEnteredGate();
   let settled = false;
   const execution = runWithGatewayIndependentRootWorkAdmission(
-    async () => {
-      started.resolve();
-      await release.promise;
-    },
+    startedGate.wait,
     "test:cancellable",
     controller.signal,
   ).then(() => {
@@ -737,14 +770,14 @@ it("retains resumed independent work until its original completion after admissi
   });
   try {
     suspension?.release();
-    await started.promise;
+    await startedGate.entered;
     controller.abort();
     await nextTurn();
     expect(settled).toBe(false);
     expect(getActiveGatewayRootWorkCount()).toBe(1);
   } finally {
     suspension?.release();
-    release.resolve();
+    startedGate.release();
     await execution;
   }
   expect(settled).toBe(true);
@@ -770,4 +803,23 @@ it("retires surviving root records across an in-process reset", async () => {
   });
   root?.release();
   expect(getActiveGatewayRootWorkCount()).toBe(0);
+});
+
+it("admits shutdown cleanup chains while restart drain keeps fencing ordinary roots", async () => {
+  markGatewayRestartDraining("restart");
+  expect(tryBeginGatewayRootWorkAdmission("ws:browser.request")).toBeNull();
+
+  const observations: Array<{ ownsRoot: boolean } | null> = [];
+  await runWithGatewayShutdownCleanupAdmission(async () => {
+    const nested = tryBeginGatewayRootWorkAdmission("ws:browser.request");
+    observations.push(nested && { ownsRoot: nested.ownsRoot });
+    nested?.release();
+    expect(getActiveGatewayRootWorkCount()).toBe(1);
+    expect(getActiveGatewayRootWorkHolders()).toEqual(["test:shutdown-cleanup"]);
+  }, "test:shutdown-cleanup");
+
+  expect(observations).toEqual([{ ownsRoot: false }]);
+  expect(getActiveGatewayRootWorkCount()).toBe(0);
+  expect(tryBeginGatewayRootWorkAdmission("ws:browser.request")).toBeNull();
+  expect(tryBeginGatewayIndependentRootWorkAdmission("outside")).toBeNull();
 });

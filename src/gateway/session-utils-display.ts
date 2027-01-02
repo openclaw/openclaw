@@ -10,7 +10,10 @@ import {
   resolveSessionGoalDisplayState,
   type InternalSessionEntry as SessionEntry,
 } from "../config/sessions.js";
+import { projectSessionGoal } from "../config/sessions/goals-transitions.js";
 import { buildGroupDisplayName, buildGroupDisplayTitle } from "../config/sessions/group-display.js";
+import { isRouteIdentityOriginLabel } from "../config/sessions/metadata-projection.js";
+import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
 import {
   type prepareProjectedAgentRunProgressState,
   resolveProjectedAgentRunProgressState,
@@ -86,15 +89,7 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
     return undefined;
   }
   const originLabel = origin?.label;
-  const normalizedOriginFrom = normalizeOptionalString(origin?.from);
-  const routeIdentityTail = normalizedOriginFrom?.split(":").at(-1);
-  const routeIdentityTailIsOpaque =
-    routeIdentityTail != null &&
-    (routeIdentityTail.includes("@") || /^[+]?[\d\s().-]+$/.test(routeIdentityTail));
-  const originIsRouteIdentity =
-    originLabel != null &&
-    (originLabel === normalizedOriginFrom ||
-      (routeIdentityTailIsOpaque && originLabel === routeIdentityTail));
+  const originIsRouteIdentity = isRouteIdentityOriginLabel(originLabel, origin?.from);
   const originIsGenericGroupFallback =
     channel === "imessage" &&
     isGroupSession &&
@@ -193,31 +188,40 @@ export function projectGatewaySessionRunState(params: {
     runtimeMs: entry?.runtimeMs,
   };
   if (subagent) {
-    const { endedAt, status: subagentStatus } = subagent;
-    fields.subagentRunState = liveSubagentRunActive
-      ? "active"
-      : subagent.paused
+    if (liveSubagentRunActive) {
+      fields.subagentRunState = "active";
+      fields.status = subagent.status;
+      fields.startedAt = subagent.startedAt;
+      fields.endedAt = subagent.endedAt;
+      fields.runtimeMs = subagent.runtimeMs;
+    } else {
+      const { endedAt } = subagent;
+      fields.subagentRunState = subagent.paused
         ? "paused"
         : typeof endedAt === "number" ||
             isTerminalSessionStatus(fields.status) ||
             typeof fields.endedAt === "number"
           ? "historical"
           : "interrupted";
-    fields.status = liveSubagentRunActive
-      ? subagentStatus
-      : (fields.status ?? (typeof endedAt === "number" ? subagentStatus : undefined));
-    const fallbackEndedAt =
-      typeof fields.startedAt === "number" &&
-      typeof endedAt === "number" &&
-      fields.startedAt > endedAt
-        ? undefined
-        : endedAt;
-    fields.startedAt = (liveSubagentRunActive ? undefined : fields.startedAt) ?? subagent.startedAt;
-    fields.endedAt = liveSubagentRunActive ? endedAt : (fields.endedAt ?? fallbackEndedAt);
-    fields.runtimeMs = liveSubagentRunActive
-      ? subagent.runtimeMs
-      : (fields.runtimeMs ??
-        (typeof fallbackEndedAt === "number" ? subagent.runtimeMs : undefined));
+      const fallbackRun =
+        typeof endedAt === "number" &&
+        (typeof fields.startedAt !== "number" || fields.startedAt <= endedAt)
+          ? subagent
+          : undefined;
+      const runId = entry?.lifecycleRunId ?? entry?.lastRunId;
+      const collectorStatus =
+        typeof endedAt === "number" &&
+        runId !== undefined &&
+        (matchesPersistedClientRunId(runId, subagent.runId) ||
+          (subagent.swarmRunId !== undefined &&
+            matchesPersistedClientRunId(runId, subagent.swarmRunId)))
+          ? subagent.collectorStatus
+          : undefined;
+      fields.status = collectorStatus ?? fields.status ?? fallbackRun?.status;
+      fields.startedAt ??= subagent.startedAt;
+      fields.endedAt ??= fallbackRun?.endedAt;
+      fields.runtimeMs ??= fallbackRun?.runtimeMs;
+    }
   }
   const value = { directActive, subagent, fields };
   if (params.cache) {
@@ -237,11 +241,14 @@ export function resolveGatewaySessionGoal(
     | Pick<SessionEntry, "totalTokens" | "totalTokensFresh" | "totalTokensVersion">
     | undefined = entry,
 ) {
-  return entry?.goal
-    ? resolveSessionGoalDisplayState({ ...usage, goal: entry.goal }, now, {
-        adoptFreshBaseline: false,
-      })
+  const goal = entry?.goal
+    ? resolveSessionGoalDisplayState(
+        { ...usage, goal: entry.goal, agentHarnessId: entry.agentHarnessId },
+        now,
+        { adoptFreshBaseline: false },
+      )
     : undefined;
+  return goal && projectSessionGoal(goal);
 }
 
 export function projectGatewaySessionActiveRun(

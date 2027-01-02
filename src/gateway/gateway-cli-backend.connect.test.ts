@@ -1,5 +1,3 @@
-// Gateway CLI backend connect tests exercise the minimal WebSocket handshake,
-// device identity payload, auth token forwarding, and backend request framing.
 import type { AddressInfo } from "node:net";
 import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { WebSocketServer } from "ws";
@@ -93,8 +91,6 @@ describe("gateway cli backend connect", () => {
       let client: Awaited<ReturnType<typeof connectTestGatewayClient>> | undefined;
 
       try {
-        // Actor preparation leaves its command runtime lazy. Join a real fixture read
-        // before timing the handshake, which still loads fresh token facts itself.
         await expect(
           loadDeviceAuthToken({ deviceId: deviceIdentity.deviceId, role: "operator" }),
         ).resolves.toBeNull();

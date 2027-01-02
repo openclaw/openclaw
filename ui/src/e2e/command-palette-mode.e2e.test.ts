@@ -151,7 +151,6 @@ suite.define(() => {
             )
           : undefined;
         try {
-          // Keep the same foreground draft/focus contract for the cold launcher too.
           await page.goto(controlUiSessionUrl(suite.server.baseUrl, foregroundKey));
           const composer = page.locator(".agent-chat__composer-combobox textarea:visible");
           await composer.fill(foregroundDraft);
@@ -174,7 +173,6 @@ suite.define(() => {
               page.getByRole("tab", { name: "Search", exact: true }).getAttribute("aria-selected"),
             )
             .toBe("true");
-          // IME is not submission, even with the primary modifier.
           await input.dispatchEvent("keydown", {
             key: "Enter",
             code: "Enter",

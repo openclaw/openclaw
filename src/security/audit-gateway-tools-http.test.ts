@@ -1,4 +1,3 @@
-// Verifies gateway tool HTTP exposure audit findings.
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { collectGatewayConfigFindings } from "./audit-gateway-config.js";
@@ -22,6 +21,7 @@ describe("security audit gateway HTTP tool findings", () => {
     { allow: ["automations", "cron", "cron"], expectedTools: "automations, cron (→ automations)" },
     { allow: ["automations"], expectedTools: "automations" },
     { allow: ["exec"], expectedTools: "exec" },
+    { allow: ["sessions_create"], expectedTools: "sessions_create" },
     {
       allow: [" GATEWAY ", "exec", "sessions_spawn"],
       expectedTools: "exec, sessions_spawn, gateway",

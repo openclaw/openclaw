@@ -8,6 +8,10 @@ import {
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { withTimeout } from "openclaw/plugin-sdk/security-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
@@ -74,7 +78,6 @@ async function withIngressQueue<T>(
 function observeIngressCompletion(queue: IrcIngressQueue): Promise<string> {
   const completed = createDeferred<string>();
   const complete = queue.complete.bind(queue);
-  // An empty pending list also hides active claims; observe the real terminal write.
   queue.complete = async (idOrClaim, ...args) => {
     const result = await complete(idOrClaim, ...args);
     if (result) {
@@ -112,6 +115,7 @@ async function startMonitorServer(
   const joined = createDeferred<void>(),
     rejoined = createDeferred<void>();
   const replacementQuitReceived = createDeferred<void>();
+  const privmsgReceived = createDeferred<void>();
   const server = await startIrcTestServer((socket) => {
     const index = sockets.length;
     sockets.push(socket);
@@ -124,6 +128,9 @@ async function startMonitorServer(
       }
       if (index === 1 && line.startsWith("QUIT :")) {
         replacementQuitReceived.resolve();
+      }
+      if (line.startsWith("PRIVMSG ")) {
+        privmsgReceived.resolve();
       }
       if (!line.startsWith("USER ")) {
         return;
@@ -150,6 +157,7 @@ async function startMonitorServer(
     joined: joined.promise,
     rejoined: rejoined.promise,
     replacementQuitReceived: replacementQuitReceived.promise,
+    privmsgReceived: privmsgReceived.promise,
     get connectionCount() {
       return sockets.length;
     },
@@ -209,7 +217,6 @@ function installMonitorRuntime(debug = vi.fn(), verbose = false) {
   });
   vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher).mockImplementation(
     async ({ replyOptions }) => {
-      // Let the real ingress lifecycle complete the claim at reply-lane adoption.
       await replyOptions?.turnAdoptionLifecycle?.onAdopted();
       return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
     },
@@ -241,6 +248,89 @@ function installPairingMonitorRuntime(
 }
 
 describe("IRC automatic reply outcomes", () => {
+  it("applies DM isolation and identity unlinking without reconnecting", async ({ signal }) => {
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const core = installMonitorRuntime();
+    const dispatch = vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher);
+    await withIngressQueue(async (_queue, resources) => {
+      const left = await resources.server(startMonitorServer());
+      const right = await resources.server(startMonitorServer());
+      const config: CoreConfig = {
+        ...monitorConfig(left.port, "bot", {
+          dmPolicy: "open",
+          allowFrom: ["*"],
+          channels: ["#openclaw"],
+          accounts: { left: { port: left.port }, right: { port: right.port } },
+        }),
+        agents: { ownership: "explicit", entries: { main: {} } },
+        bindings: [{ agentId: "main", match: { channel: "irc", accountId: "*" } }],
+        session: {
+          dmScope: "main",
+          identityLinks: { shared: ["irc:alice", "irc:bob"] },
+        },
+      };
+      setRuntimeConfigSnapshot(config, config);
+      await resources.monitor({ config, accountId: "left" });
+      await resources.monitor({ config, accountId: "right" });
+      await withinTest(Promise.all([left.joined, right.joined]), signal);
+      const sendPair = async () => {
+        for (const [accountId, server, sender] of [
+          ["left", left, "alice"],
+          ["right", right, "bob"],
+        ] as const) {
+          const completed = observeIngressCompletion(resources.queue(accountId));
+          server.sendInbound("bot", false, sender);
+          await withinTest(completed, signal);
+        }
+      };
+      await sendPair();
+      const isolated: CoreConfig = {
+        ...config,
+        session: { ...config.session, dmScope: "per-account-channel-peer" },
+      };
+      setRuntimeConfigSnapshot(isolated, isolated);
+      await sendPair();
+      const unlinked: CoreConfig = { ...config, session: { dmScope: "per-channel-peer" } };
+      setRuntimeConfigSnapshot(unlinked, unlinked);
+      await sendPair();
+      expect(dispatch.mock.calls.map(([{ ctx }]) => [ctx.AccountId, ctx.SessionKey])).toEqual([
+        ["left", "agent:main:main"],
+        ["right", "agent:main:main"],
+        ["left", "agent:main:irc:left:direct:shared"],
+        ["right", "agent:main:irc:right:direct:shared"],
+        ["left", "agent:main:irc:direct:alice"],
+        ["right", "agent:main:irc:direct:bob"],
+      ]);
+      expect([left.connectionCount, right.connectionCount]).toEqual([1, 1]);
+    });
+  });
+
+  it("keeps the caption and later link when replying with a local file", async ({ signal }) => {
+    await withIngressQueue(async (_queue, resources) => {
+      const core = createPluginRuntimeMock();
+      vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher).mockImplementation(
+        async ({ dispatcherOptions }) => {
+          await dispatcherOptions.deliver(
+            { text: "Bird", mediaUrls: ["/work/bird.png", "https://example.org/bird"] },
+            { kind: "final" },
+          );
+          return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+        },
+      );
+      setIrcRuntime(core);
+      const server = await resources.server(startMonitorServer());
+      await resources.monitor({
+        config: monitorConfig(server.port, "bot", { dmPolicy: "open", allowFrom: ["*"] }),
+        runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      });
+      server.sendInbound("bot");
+      await withinTest(server.privmsgReceived, signal);
+      expect(server.lines.filter((line) => line.startsWith("PRIVMSG "))).toEqual([
+        "PRIVMSG alice :Bird  Attachment: (file not sent because this chat only supports links) Attachment: https://example.org/bird",
+      ]);
+    });
+  });
+
   it("reports sanitized-empty replies without recording outbound delivery", async ({ signal }) => {
     await withIngressQueue(async (ingressQueue, resources) => {
       const completed = observeIngressCompletion(ingressQueue);
@@ -514,8 +604,6 @@ describe("irc monitor reconnect", () => {
         expect(completedId).toBe(enqueueSpy.mock.calls[0]?.[0]);
         expect(await ingressQueue.listPending({ limit: "all" })).toEqual([]);
         expect(await ingressQueue.listClaims()).toEqual([]);
-        // Let the delayed send finish before shutdown can suppress it.
-        // Peer-observed QUIT follows any reply bytes queued on the replacement socket.
         await monitor.stop();
         await withTimeout(server.replacementQuitReceived, 3000, "replacement IRC QUIT");
         expect(
@@ -628,7 +716,6 @@ describe("irc monitor inbound target", () => {
         await withinTest(completed, signal);
         const ctx = dispatch.mock.calls.at(-1)?.[0].ctx;
         expect(ctx).toMatchObject({ SenderName: nick, SenderId: `${nick}!ident@example.org` });
-        // Resolve through the plugin hook core consults, using the sender facts the monitor produced.
         policies[nick] = ircPlugin.groups?.resolveToolPolicy?.({
           cfg: config as never,
           groupId: ctx?.GroupSubject,

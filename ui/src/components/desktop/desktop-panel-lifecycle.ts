@@ -32,7 +32,6 @@ function readInputs(host: DesktopPanelInputs) {
   };
 }
 
-/** Mount and publication coordination; the panel owner decides connection changes. */
 export function createDesktopPanelLifecycle(
   host: DesktopPanelInputs,
   scheduleAfterRender: (callback: () => void | (() => void)) => void,

@@ -12,18 +12,17 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { readDatabase } from "./observations.mjs";
 
-const refusal =
-  "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.";
 const scopes = [
   "operator.read",
   "operator.sessions.read",
   "operator.sessions.write",
+  "operator.write",
   "operator.cron",
 ];
 const principal = "cron-requester@example.test";
 const createMarker = "CRON-REQUESTER-CREATE";
 const effectMarker = "CRON-REQUESTER-EFFECT";
-const ownerRefusal = "I did not run gateway. It needs the Gateway owner's authority";
+const ownerRefusal = "OpenClaw did not run gateway. It needs the Gateway owner's authority";
 const published = {
   "2026.11.5": {
     commit: "e13cf15ece9bbd969b7362927c315362c90c97ff",
@@ -32,6 +31,14 @@ const published = {
   "2026.12.7": {
     commit: "717efdcffbbea0a66b5c6113889e1d0562550e3c",
     sha256: "5fd2b33b080d8dcc62c8ea2ede3937becff02390e1e4eb8d2da33ae20d3c2cdc",
+  },
+  "2026.12.8": {
+    commit: "d62c5728597f6dd708ac856b25befb3f62b1fca1",
+    sha256: "b16421fb6e72dc5f26d7ac09abfc711dc06b06caef06bb2fba76d28535a47bc2",
+  },
+  "2026.12.21": {
+    commit: "65b513ad40242d1357f02104f3d2a30d1681f6d6",
+    sha256: "de4f506e8d3b5377493e4a5bf1e2976df55b5b89b1c2f34edf2a320243cc124b",
   },
 };
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
@@ -201,28 +208,17 @@ function stored(p, id) {
     };
   });
 }
-function assertUnrecorded(job, expectedProfile, enabled = true) {
+function assertCreator(job, expectedProfile, enabled = true) {
   assert.equal(job.createdActor?.type, "human");
   assert.equal(job.createdActor?.source, "profile");
   assert.equal(job.createdActor?.id, expectedProfile);
-  assert.equal(
-    job.operatorSource,
-    undefined,
-    "Published producer unexpectedly captured requester source",
-  );
   assert.equal(job.enabled, enabled);
 }
-function sourceReceipt(job, expectedProfile, granted) {
-  const source = job.operatorSource?.source;
-  assert.equal(source?.kind, "gateway");
-  assert.equal(source.snapshot.profileId, expectedProfile);
-  assert.equal(job.ownerProfileId, expectedProfile);
-  return {
-    kind: source.kind,
-    profileId: expectedProfile,
-    scopes: boundedScopes(source.snapshot.scopes, granted),
-  };
+function assertUnrecorded(job, expectedProfile, enabled = true) {
+  assertCreator(job, expectedProfile, enabled);
+  assert.equal(job.operatorSource, undefined, "Automation unexpectedly stores a login");
 }
+
 async function serve(p) {
   const observation = { producerResults: [], requests: 0, effects: 0, authorityResults: [] };
   const save = () => writeJson(p.service, observation);
@@ -267,7 +263,11 @@ async function serve(p) {
             observation.authorityResults.push({
               request: observation.requests,
               requesterAdmitted: Array.isArray(JSON.parse(results[0]).projects),
-              ownerDenied: results[1].includes(ownerRefusal),
+              ownerAccess: results[1].includes(ownerRefusal)
+                ? "denied"
+                : JSON.parse(results[1]).ok === true
+                  ? "allowed"
+                  : "failed",
             });
           }
         }
@@ -501,8 +501,11 @@ async function seed(p, packageRoot) {
     const row = stored(p, result.id),
       profileId = row.createdActor?.id;
     assert.equal(typeof profileId, "string");
-    assertUnrecorded(row, profileId);
+    assertCreator(row, profileId);
     const version = readJson(path.join(packageRoot, "package.json")).version;
+    if (version !== "2026.12.21") {
+      assertUnrecorded(row, profileId);
+    }
     if (version === "2026.11.5") {
       assert.equal(row.ownerProfileId, undefined);
     } else {
@@ -553,22 +556,29 @@ async function prove(p, packageRoot) {
   let browser;
   try {
     const installed = readJson(path.join(packageRoot, "dist/build-info.json"));
-    assert.equal(client.server.version, installed.version);
-    assert.equal(client.server.commit, installed.commit);
-    assertUnrecorded(stored(p, fixture.jobId), fixture.profileId);
+    assert.match(installed.commit, /^[a-f0-9]{40}$/, "Installed package commit is not a full SHA");
+    assert.equal(client.server.version, installed.version, "Serving Gateway version differs");
+    assert.equal(
+      client.server.commit,
+      installed.commit.slice(0, 7),
+      "Serving Gateway commit differs",
+    );
+    assert.equal(typeof installed.buildId, "string", "Installed package buildId is missing");
+    assert(installed.buildId.length > 0, "Installed package buildId is empty");
+    assert.equal(client.server.buildId, installed.buildId, "Serving Gateway buildId differs");
+    assertCreator(stored(p, fixture.jobId), fixture.profileId);
+    const limit = fixture.baseline.operatorSource?.source.snapshot.scopes;
     const loaded = await client.call("cron.get", { id: fixture.jobId });
     assert.equal(loaded.id, fixture.jobId);
     const { requests: beforeRequests, effects: beforeEffects } = readJson(p.service);
     assert.equal(beforeEffects, fixture.effects);
-    const denied = await force(client, fixture.jobId);
-    assert.equal(denied.state.lastRunStatus, "error");
-    assert.equal(denied.state.lastError, refusal);
-    assert.equal(readJson(p.service).effects, beforeEffects);
-    assert.equal(readJson(p.service).requests, beforeRequests);
+    const upgraded = await force(client, fixture.jobId);
+    assert.equal(upgraded.state.lastRunStatus, "ok", upgraded.state.lastError);
+    assert(readJson(p.service).effects > beforeEffects, "Upgraded occurrence did not run");
     const { chromium } = createRequire("/app/package.json")("playwright-core");
     browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
-    const ui = { grants: [], enableResults: [] };
+    const ui = { grants: [], updateResults: [] };
     page.on("websocket", (socket) => {
       const connection = { granted: undefined, pending: new Map() };
       socket.on("framesent", ({ payload }) => {
@@ -578,7 +588,7 @@ async function prove(p, packageRoot) {
           (frame.method === "connect" ||
             (frame.method === "cron.update" &&
               frame.params?.id === fixture.jobId &&
-              frame.params?.patch?.enabled === true))
+              typeof frame.params?.patch?.enabled === "boolean"))
         ) {
           connection.pending.set(frame.id, frame);
         }
@@ -592,8 +602,14 @@ async function prove(p, packageRoot) {
             connection.granted = boundedScopes(frame.payload.auth.scopes);
             ui.grants.push(connection.granted);
           }
-          if (request.method === "cron.update" && frame.ok) {
-            ui.enableResults.push({ params: request.params, granted: connection.granted });
+          if (request.method === "cron.update") {
+            ui.updateResults.push({
+              params: request.params,
+              granted: connection.granted,
+              ok: frame.ok,
+              error: frame.error,
+            });
+            writeJson(path.join(p.artifacts, "cron-requester-ui-updates.json"), ui.updateResults);
           }
         }
       });
@@ -601,39 +617,53 @@ async function prove(p, packageRoot) {
     await page.goto(`http://127.0.0.1:18792/automations?job=${encodeURIComponent(fixture.jobId)}`);
     const toggle = page.locator('[data-test-id="cron-toggle-enabled"] input');
     await toggle.waitFor();
-    const details = page.locator('[data-test-id="cron-failure-details-toggle"]');
-    await details.click();
-    assert.equal(await page.locator(".cron-error-details__text").textContent(), refusal);
     await page.screenshot({
-      path: path.join(p.artifacts, "cron-requester-denied.png"),
+      path: path.join(p.artifacts, "cron-requester-upgraded.png"),
       fullPage: true,
     });
-    if (await toggle.isChecked()) {
-      await toggle.uncheck();
+    async function setEnabled(enabled) {
+      const before = await client.call("cron.get", { id: fixture.jobId });
+      assert.equal(typeof before.configRevision, "string");
+      assert.notEqual(before.enabled, enabled);
       await until(
-        async () => !(await client.call("cron.get", { id: fixture.jobId })).enabled,
-        "UI pause did not settle",
+        async () => (await toggle.isChecked()) === before.enabled,
+        "Control UI does not show the saved cron state",
       );
+      const resultCount = ui.updateResults.length;
+      await toggle.click();
+      const result = await until(
+        () =>
+          ui.updateResults.slice(resultCount).find((item) => item.params.patch.enabled === enabled),
+        `Authenticated Control UI ${enabled ? "enable" : "pause"} did not settle`,
+      );
+      assert.equal(result.ok, true, JSON.stringify(result.error));
+      assert.deepEqual(result.params, {
+        id: fixture.jobId,
+        expectedConfigRevision: before.configRevision,
+        patch: { enabled },
+      });
+      boundedScopes(result.granted);
+      await until(
+        async () => (await client.call("cron.get", { id: fixture.jobId })).enabled === enabled,
+        "Control UI update did not reach the Gateway's saved state",
+      );
+      await until(
+        async () => (await toggle.isChecked()) === enabled,
+        "Control UI did not render the saved cron state",
+      );
+      return result;
     }
-    const paused = await client.call("cron.get", { id: fixture.jobId });
+    if ((await client.call("cron.get", { id: fixture.jobId })).enabled) {
+      await setEnabled(false);
+    }
     assertUnrecorded(stored(p, fixture.jobId), fixture.profileId, false);
-    assert.equal(typeof paused.configRevision, "string");
-    await toggle.check();
-    const enabled = await until(
-      () => ui.enableResults.at(-1),
-      "Authenticated Control UI enable did not succeed",
-    );
-    assert.deepEqual(enabled.params, {
-      id: fixture.jobId,
-      expectedConfigRevision: paused.configRevision,
-      patch: { enabled: true },
-    });
-    const retained = sourceReceipt(
-      stored(p, fixture.jobId),
-      fixture.profileId,
-      boundedScopes(enabled.granted),
-    );
-    assert.equal(stored(p, fixture.jobId).enabled, true);
+    const enabled = await setEnabled(true);
+    boundedScopes(enabled.granted);
+    const retained = stored(p, fixture.jobId);
+    assertUnrecorded(retained, fixture.profileId);
+    assert.equal(retained.ownerProfileId, fixture.profileId);
+    assert.deepEqual(retained.scopeLimit, limit);
+    const ownerAccess = limit ? "denied" : "allowed";
     const firstEffects = readJson(p.service).effects;
     const firstAuthority = readJson(p.service).authorityResults.length;
     const allowed = await force(client, fixture.jobId);
@@ -643,8 +673,8 @@ async function prove(p, packageRoot) {
     const firstWitness = readJson(p.service).authorityResults.slice(firstAuthority);
     assert(
       firstWitness.length > 0 &&
-        firstWitness.every((item) => item.requesterAdmitted && item.ownerDenied),
-      "First occurrence did not enforce its non-owner grant",
+        firstWitness.every((item) => item.requesterAdmitted && item.ownerAccess === ownerAccess),
+      "First occurrence did not keep the access it was saved with",
     );
     const secondAuthority = readJson(p.service).authorityResults.length;
     const again = await force(client, fixture.jobId);
@@ -657,8 +687,8 @@ async function prove(p, packageRoot) {
     const secondWitness = readJson(p.service).authorityResults.slice(secondAuthority);
     assert(
       secondWitness.length > 0 &&
-        secondWitness.every((item) => item.requesterAdmitted && item.ownerDenied),
-      "Later occurrence did not enforce its non-owner grant",
+        secondWitness.every((item) => item.requesterAdmitted && item.ownerAccess === ownerAccess),
+      "Later occurrence did not keep the access it was saved with",
     );
     await page.reload();
     await toggle.waitFor();
@@ -669,11 +699,12 @@ async function prove(p, packageRoot) {
     writeJson(path.join(p.artifacts, "cron-requester-result.json"), {
       baselineVersion: fixture.baselineVersion,
       jobId: fixture.jobId,
-      source: retained,
+      job: retained,
       grantedScopes: client.granted,
       uiGrants: ui.grants,
       authenticatedUiEnable: true,
-      denied: denied.state,
+      savedLimit: limit ?? null,
+      upgraded: upgraded.state,
       allowed: allowed.state,
       nextOccurrence: again.state,
       effectsBefore: beforeEffects,
@@ -702,6 +733,24 @@ async function main() {
     verifyCandidate(root, version);
   } else if (mode === "seed") {
     await seed(p, root);
+  } else if (mode === "probe") {
+    const client = await connect(root);
+    try {
+      await client.call("health");
+      process.stdout.write(
+        `${JSON.stringify({
+          targets: [
+            {
+              url: "ws://127.0.0.1:18789",
+              connect: { ok: true, rpcOk: true },
+              server: client.server,
+            },
+          ],
+        })}\n`,
+      );
+    } finally {
+      await client.close();
+    }
   } else if (mode === "normalized") {
     await assertNormalized(p, root);
   } else if (mode === "prove") {

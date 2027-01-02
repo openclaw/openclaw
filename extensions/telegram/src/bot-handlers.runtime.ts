@@ -20,7 +20,6 @@ export const createTelegramHandlers = (
   const authorization = createTelegramHandlerAuthorization(params);
   const pipelineContext = { params, message, authorization };
   const inboundPipeline = createTelegramInboundPipeline(pipelineContext);
-  // Same synthetic native-command turn the callback router uses for command buttons.
   const continuePluginCommandTurn: TelegramPluginCommandContinuation = async (turn) => {
     await message.processMessageWithReplyChain({
       ctx: turn.ctx,
@@ -43,6 +42,7 @@ export const createTelegramHandlers = (
         params: { ...params, nativeCommandCallbackDispatcher },
         message,
         authorization,
+        cancelPending: inboundPipeline.cancelPending,
       });
       const eventBindings = createTelegramEventBindings(pipelineContext);
       eventBindings.registerChatMembership();

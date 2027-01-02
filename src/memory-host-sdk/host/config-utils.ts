@@ -1,4 +1,3 @@
-/** Core-facing memory host config helpers. */
 export {
   normalizeConfiguredMemoryExtraPaths,
   resolveRememberAcrossConversations,

@@ -113,6 +113,25 @@ const option = (value: string, label: string, disabled?: true) => ({
   ...(disabled ? { disabled } : {}),
 });
 
+it("does not recreate a missing listing from a chat default or session override", () => {
+  const beta = "xai/grok-5-beta";
+  const entry = model("grok-5-beta", "Grok 5 Beta", "xai");
+  const state = modelState({ agentDefaultModel: beta, modelOverrides: { main: beta } });
+  for (const chatModelCatalog of [[], [entry], [{ ...entry, listingValidUntil: Date.now() }]]) {
+    expect(resolveChatModelSelectState({ ...state, chatModelCatalog })).toMatchObject({
+      currentOverride: "",
+      defaultModel: "",
+      options: [],
+    });
+  }
+  const chatModelCatalog = [{ ...entry, listingValidUntil: Date.now() + 60_000 }];
+  expect(resolveChatModelSelectState({ ...state, chatModelCatalog })).toMatchObject({
+    defaultModel: beta,
+    options: [{ value: beta }],
+  });
+  expect(state.modelOverrides.main).toBe(beta);
+});
+
 it("retains disabled legacy routes with provider-disambiguated names", () => {
   expectModel(
     {
@@ -216,6 +235,22 @@ it.each<[string, ModelCatalogEntry[], string]>([
       }),
     ),
   ).toEqual({ currentOverride: expected, defaultModel: expected });
+});
+
+it("keeps the selected model distinct from a ready default with a different ID case", () => {
+  const state = modelState({
+    chatModelCatalog: [
+      model("voice", "Default", "custom", { available: true }),
+      model("Voice", "Saved", "custom", { available: false, unavailableReason: "missing-auth" }),
+    ],
+    sessionsResult: session("Voice", "custom", { defaultsModel: "voice" }),
+  });
+  const selection = { currentOverride: "custom/Voice", defaultModel: "custom/voice" };
+  expect(resolveChatModelSelectValues(state)).toEqual(selection);
+  expect(resolveChatModelSelectState(state)).toMatchObject({
+    ...selection,
+    options: [{ value: "custom/voice" }, { value: "custom/Voice", disabled: true }],
+  });
 });
 
 it("preserves unknown value-only model identities instead of matching display aliases", () => {
@@ -377,7 +412,6 @@ it.each<[Partial<ModelCatalogEntry> | null, string, boolean | undefined]>([
 ])(
   "requires current runtime access before showing Ultrafast (%j, %s)",
   (fields, id, ultrafastSupported) => {
-    // Runtime alternatives are complete projections, not overlays on the base route.
     const input = fastRoute({
       agentRuntime: runtime(),
       serviceTiers: ["priority", "ultrafast"],

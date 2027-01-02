@@ -17,16 +17,12 @@ export type DelegatedToolPolicy = NonNullable<SessionEntry["delegatedToolPolicy"
 export type DelegatedToolPolicyContext = {
   inheritedToolAllowlist?: string[];
   inheritedToolDenylist?: string[];
-  /** Prepared by the host before policy flattening; never accepted from tool arguments. */
   delegatedToolDenyFloor?: DelegatedToolDenyFloor;
-  /** Immediate requester execution snapshot; ordinary inherited denies retain revocation fallback. */
   requesterToolDenylist?: string[];
-  /** Bound at tool construction so an awaited spawn cannot pin a superseded runtime config. */
   readDelegationConfig?: () => OpenClawConfig;
-  /** A mediated producer cannot export its active native delegation exception. */
   delegatedToolPolicyUnavailable?: boolean;
-  /** Restrictive requester policy originated at trusted sender/channel ingress. */
   inheritedToolPolicySource?: "sender";
+  readInheritedToolPolicyScope?: () => SessionEntry["inheritedToolPolicyScope"];
 };
 
 export type DelegatedToolDenyFloor = {
@@ -59,7 +55,6 @@ function hasCurrentDelegationGrant(
     return false;
   }
   const requester = resolveAgentConfig(config, requesterAgentId)?.subagents;
-  // This exact per-agent grant has no wildcard or global-default fallback.
   if (
     !requester?.delegateToolsTo?.includes(targetAgentId) ||
     (allow !== undefined && !canDelegateToolAllowlist(requester))
@@ -75,7 +70,6 @@ function hasCurrentDelegationGrant(
   }).ok;
 }
 
-/** The creation owner composes this with its existing synchronous pre-commit assertion. */
 export function captureDelegatedToolPolicyAssertion(
   config: OpenClawConfig,
   policy: DelegatedToolPolicy | undefined,
@@ -91,7 +85,6 @@ export function captureDelegatedToolPolicyAssertion(
   };
 }
 
-/** Only trusted native spawn callers receive the separately prepared deny floor. */
 export function selectDelegatedToolPolicy(params: {
   config: OpenClawConfig;
   requesterSessionKey: string;
@@ -151,7 +144,6 @@ export function selectDelegatedToolPolicy(params: {
   };
 }
 
-/** Select and bind one native handoff before either spawn adapter awaits preparation. */
 export function prepareNativeDelegatedToolPolicy(params: {
   config: OpenClawConfig;
   requesterSessionKey: string;
@@ -185,7 +177,6 @@ export function prepareNativeDelegatedToolPolicy(params: {
   };
 }
 
-/** Malformed/legacy facts never manufacture an exception to the ordinary snapshot. */
 export function readDelegatedToolPolicy(value: unknown): DelegatedToolPolicy | undefined {
   if (
     !isRecord(value) ||
@@ -227,7 +218,6 @@ export function readDelegatedToolPolicy(value: unknown): DelegatedToolPolicy | u
   };
 }
 
-/** Lineage is verified by the envelope owner; current config still owns the exception. */
 export function resolveDelegatedExecutionToolPolicy(params: {
   config?: OpenClawConfig;
   sessionKey: string;

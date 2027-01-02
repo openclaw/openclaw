@@ -15,8 +15,6 @@ import {
 import { writeOpenAiResponsesText } from "./helpers/openai-responses-sse.js";
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
 
-// A real Gateway and provider request catch preference-to-prompt wiring that
-// publication renderer and profile-component tests cannot exercise.
 it(
   "applies opt-in PR attribution to new agent sessions without GitHub coauthor identity",
   {

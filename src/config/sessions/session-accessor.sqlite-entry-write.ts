@@ -203,6 +203,19 @@ function prepareSessionEntryWrite(
   ) {
     delete normalizedEntry.publicShare;
   }
+  if (
+    !Object.hasOwn(normalizedEntry, "participantToolGrants") &&
+    canonicalPreviousEntry?.sessionId === normalizedEntry.sessionId &&
+    canonicalPreviousEntry.participantToolGrants
+  ) {
+    normalizedEntry.participantToolGrants = canonicalPreviousEntry.participantToolGrants;
+  }
+  if (
+    normalizedEntry.incognito === true ||
+    normalizedEntry.participantToolGrants?.sessionId !== normalizedEntry.sessionId
+  ) {
+    delete normalizedEntry.participantToolGrants;
+  }
   const previousEntry = normalized.previousEntry;
   const updatedAt = normalizedEntry.updatedAt;
   const canonicalEntry = stripRuntimeOnlySessionSkillsFields(
@@ -244,11 +257,17 @@ function prepareSessionEntryWrite(
     canonicalPreviousEntry !== undefined &&
     JSON.stringify(usageFacts) !==
       JSON.stringify(bindSessionUsageSourceFacts(sessionKey, canonicalPreviousEntry));
-  const previousColumns = new Map(Object.entries(canonicalPreviousRow ?? {}));
+  const previousColumns: Record<string, unknown> | undefined = canonicalPreviousRow;
   const nodeChanged =
     options.allowStoredAliases === true ||
-    canonicalPreviousRow === undefined ||
-    Object.entries(sessionNode).some(([key, value]) => previousColumns.get(key) !== value);
+    previousColumns === undefined ||
+    (options.metadataOnly
+      ? sessionNode.entry_json !== previousColumns.entry_json ||
+        sessionNode.updated_at !== previousColumns.updated_at ||
+        sessionNode.last_read_at !== previousColumns.last_read_at ||
+        sessionNode.pinned_at !== previousColumns.pinned_at ||
+        sessionNode.icon !== previousColumns.icon
+      : Object.entries(sessionNode).some(([key, value]) => previousColumns[key] !== value));
   if (!options.allowStoredAliases) {
     validateCanonicalSessionRow({
       ...sessionNode,
@@ -279,26 +298,40 @@ function prepareSessionEntryWrite(
         ...(options.routeContext !== undefined ? { routeContext: options.routeContext } : {}),
         sessionScope: boundSessionRoot.session_scope,
       };
-      const retainedConversation = actorPreparation
-        ? prepareRetainedSessionConversationForWrite(conversationInput)
-        : undefined;
+      const retainedWindow =
+        options.metadataOnly &&
+        canonicalPreviousEntry?.updatedAt === updatedAt &&
+        preparedWindow?.row?.session_key === sessionKey &&
+        preparedWindow.row.session_id === normalizedEntry.sessionId
+          ? preparedWindow.row
+          : undefined;
+      const retainedConversation = retainedWindow
+        ? { conversation: null, primaryConversationId: retainedWindow.primary_conversation_id }
+        : actorPreparation
+          ? prepareRetainedSessionConversationForWrite(conversationInput)
+          : undefined;
       if (actorPreparation && !retainedConversation) {
         return undefined;
       }
       const { conversation, primaryConversationId } =
         retainedConversation ?? prepareSessionConversationForWrite(conversationInput);
       const retainWindowOwner = canonicalPreviousEntry?.sessionId === normalizedEntry.sessionId;
-      const window = prepareSessionEntryWindowRow({
-        boundSessionRow: { ...boundSessionRoot, primary_conversation_id: primaryConversationId },
-        database,
-        entry: normalizedEntry,
-        previousEntry,
-        retainOwner: retainWindowOwner,
-        prepared: preparedWindow,
-        stagedTranscriptUpdatedAt: actor
-          ? undefined
-          : readStagedSessionTranscriptUpdatedAt(database, normalizedEntry.sessionId),
-      });
+      const window = retainedWindow
+        ? { changed: false as const, postimage: retainedWindow, row: undefined }
+        : prepareSessionEntryWindowRow({
+            boundSessionRow: {
+              ...boundSessionRoot,
+              primary_conversation_id: primaryConversationId,
+            },
+            database,
+            entry: normalizedEntry,
+            previousEntry,
+            retainOwner: retainWindowOwner,
+            prepared: preparedWindow,
+            stagedTranscriptUpdatedAt: actor
+              ? undefined
+              : readStagedSessionTranscriptUpdatedAt(database, normalizedEntry.sessionId),
+          });
       if (actorPreparation && window.changed) {
         return undefined;
       }
@@ -344,12 +377,14 @@ function prepareSessionEntryWrite(
                       { node: sessionNode, snapshots: persisted.snapshotUpserts },
                       withLegacySources,
                     );
-                  } else if (writeNodeWithWindow) {
+                  } else if (writeNodeWithWindow && window.changed) {
                     writeNodeWithWindow(
                       { node: sessionNode, window: window.row },
                       withLegacySources,
                       retainWindowOwner,
                     );
+                  } else if (nodeChanged && options.metadataOnly) {
+                    queries.metadata(sessionNode);
                   } else if (nodeChanged) {
                     const writeNode = withLegacySources
                       ? queries.nodeWithLegacySources
@@ -379,7 +414,7 @@ function prepareSessionEntryWrite(
                       ...(previousEntry?.sessionId
                         ? { previousSessionId: previousEntry.sessionId }
                         : {}),
-                      sessionId: window.row.session_id,
+                      sessionId: window.postimage.session_id,
                       conversation,
                       updatedAt,
                     });
@@ -390,7 +425,7 @@ function prepareSessionEntryWrite(
           },
         );
       const publish = (writeGeneration: ReturnType<typeof trackSessionEntryCacheWrite>) => {
-        if (changed || options.publishConversationBinding) {
+        if ((changed && !retainedWindow) || options.publishConversationBinding) {
           conversationPublication.stageRows(database, {
             nodes: [
               {
@@ -440,7 +475,7 @@ function prepareSessionEntryWrite(
                   owner: canonicalPreviousEntry?.owner,
                 }),
               entryJson: persisted.entryJson,
-              snapshotEntry: canonicalEntry,
+              snapshotEntry: options.metadataOnly ? undefined : canonicalEntry,
               snapshots,
               sideMetadata,
               previousEntry: canonicalPreviousEntry,
@@ -471,7 +506,7 @@ function prepareSessionEntryWrite(
             ? projectSessionEntryCacheUpdate(
                 persisted.entryJson,
                 sideMetadata,
-                canonicalEntry,
+                options.metadataOnly ? undefined : canonicalEntry,
                 snapshots,
               )
             : (actor || options.postimages) && publishedEntry;

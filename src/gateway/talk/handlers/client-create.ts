@@ -1,8 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalString,
-} from "@openclaw/normalization-core/string-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
   errorShape,
@@ -127,7 +124,6 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       mode,
       brain,
       transport,
-      wantsGatewayControl,
       wantsCameraFrames,
     });
     if (transportError) {
@@ -163,6 +159,13 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       clientControl,
     });
     const providerCapabilities = resolution.capabilities;
+    const protocol = providerCapabilities?.browserSessionProtocol;
+    if (protocol && !client?.connect.caps?.includes(protocol)) {
+      return rejectRequest(
+        ErrorCodes.UNAVAILABLE,
+        `This client cannot use the configured realtime browser protocol "${protocol}". Update the client or select gateway-relay for audio.`,
+      );
+    }
     const { brain: effectiveBrain, controlSource } = resolveTalkRealtimeControl(
       providerCapabilities,
       "browser-session",
@@ -179,7 +182,11 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         `Realtime provider "${resolution.provider.id}" does not support gateway-control-v1 with its configured authentication`,
       );
     }
-    if (wantsCameraFrames && providerCapabilities?.supportsVideoFrames !== true) {
+    if (
+      wantsCameraFrames &&
+      providerCapabilities?.supportsWebRTCVideo !== true &&
+      (wantsGatewayControl || providerCapabilities?.supportsVideoFrames !== true)
+    ) {
       return rejectRequest(
         ErrorCodes.INVALID_REQUEST,
         `Realtime provider ${resolution.provider.id} does not support browser video frames`,
@@ -201,7 +208,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         effectiveBrain === "none" || providerCapabilities?.supportsToolCalls === false
           ? []
           : [REALTIME_VOICE_AGENT_CONSULT_TOOL, REALTIME_VOICE_AGENT_CONTROL_TOOL];
-      if (wantsCameraFrames && tools.length > 0) {
+      if (wantsCameraFrames && providerCapabilities?.supportsVideoFrames && tools.length > 0) {
         tools.push(REALTIME_VOICE_DESCRIBE_VIEW_TOOL);
       }
       const instructions =
@@ -227,7 +234,6 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         context,
         hasCurrentClientAuthority,
       });
-      // The realtime model runs on the Gateway's provider credential under the caller's role.
       if (runAuthority.operatorAuthority?.modelPolicy) {
         const model =
           normalizeOptionalString(resolution.providerConfig.model) ??
@@ -253,7 +259,6 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         try {
           await voiceCreation;
         } catch (error) {
-          // Acknowledged creation retains close custody even if later cleanup failed.
           if (!logicalSessionCreated) {
             throw error;
           }
@@ -444,8 +449,6 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
             },
           }
         : undefined;
-      // Native delegation can use lifecycle callbacks without negotiated control.
-      // Keep the ownership claim and its required binding in one request variant.
       const controlRequest = gatewayControl
         ? clientControl
           ? { clientControl, gatewayControl }
@@ -488,16 +491,9 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
           }),
         );
         assertCommitAllowed();
-        // Client-owned voice records are minted only for client-owned transports;
-        // relay sessions are created via talk.session.create and keyed by relaySessionId.
-        // Widening this guard would hand relay calls a mismatched voiceSessionId.
-        // Google WebRTC is not supported by this client-owned flow.
         if (
           (session.transport === "webrtc" || session.transport === "provider-websocket") &&
-          !(
-            session.transport === "webrtc" &&
-            normalizeLowercaseStringOrEmpty(session.provider) === "google"
-          ) &&
+          (session.transport !== "webrtc" || session.protocol === protocol) &&
           (!transport || session.transport === transport)
         ) {
           const sessionEntryDeadlineAt =
@@ -505,9 +501,6 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
               ? undefined
               : session.expiresAt - REALTIME_VOICE_CLIENT_SESSION_MIN_TTL_MS;
           assertTalkClientSessionEntryDeadline(sessionEntryDeadlineAt);
-          // Existing rows use the admitted identity; the live guards below and
-          // voice transaction still revalidate it. Missing rows are initialized
-          // only after the provider returns a usable client transport.
           const admittedTarget = sessionMutationAuthorization?.admittedTarget;
           const ensuredSessionId =
             admittedTarget?.agentId === sessionTarget.agentId &&
@@ -552,9 +545,6 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
           replacement?.assertCurrent(target);
           gatewayControlOwner.assertOpen();
           voiceSessionSource = initialVoiceSource;
-          // Recovering 6h-abandoned calls (and retrying their digests) is not on the
-          // start path; running it inline would delay use of time-sensitive provider
-          // credentials behind slow channel sends. Fire it off the response path.
           void closeStaleClientVoiceSessions({
             agentId,
             config: runtimeConfig,
@@ -578,8 +568,6 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
                       sessionKey,
                       provider: resolution.provider.id,
                       origin: "client",
-                      // Deployed clients sent sessionKey before transcripts existed, so capability
-                      // must be negotiated explicitly to describe transcript support truthfully.
                       transcriptCapable:
                         wantsGatewayControl ||
                         params.capabilities?.includes("voice-transcript") === true,
@@ -614,9 +602,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
                   if (!hasSqliteWorkerOutcomeUnknown(error)) {
                     try {
                       voiceSessionSource = writer.source;
-                    } catch {
-                      // Keep the original fence if the creator cannot certify its admitted file.
-                    }
+                    } catch {}
                   }
                   throw error;
                 } finally {

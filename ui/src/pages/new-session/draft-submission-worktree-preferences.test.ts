@@ -24,7 +24,6 @@ import {
 } from "./draft-worktree-submission.test-support.ts";
 import { decodeIdentityPreferences } from "./preferences.ts";
 
-// These cases own preference ordering, not cold picker code loading.
 beforeAll(async () => {
   await import("../chat/components/chat-model-picker-panel.tsx");
 });
@@ -257,7 +256,6 @@ it.each(["name", "base"])("orders accepted clear before newer %s edits", async (
   } else {
     next.place.setBaseRef("next-base");
   }
-  // Give queued preference continuations a turn while the previous write remains unacknowledged.
   await new Promise<void>((resolve) => {
     setTimeout(resolve, 0);
   });
@@ -319,7 +317,6 @@ it.each([false, true])(
     const baseRef = conflict ? "external-base" : "release";
     expect(prefs.stored()).toMatchObject({ baseRef, worktreeName: "first-task" });
     expect(observer.gateway.readPreference("main")?.baseRef).toBe(conflict ? "main" : "release");
-    // Confirmed defaults refresh the projection, not another open draft’s active fields.
     expect(observer.place.baseRef).toBe("main");
     const next = await readyPreferenceDraft(prefs, first.context.gateway);
     expect(next.place).toMatchObject({ baseRef, worktreeName: "first-task" });

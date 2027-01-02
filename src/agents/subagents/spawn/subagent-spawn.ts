@@ -9,6 +9,7 @@ import { listRegisteredPluginAgentPromptGuidance } from "../../../plugins/comman
 import { getCanonicalGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { hasDeliveryTargetFields } from "../../../utils/delivery-context.shared.js";
 import { runWithAgentToolSourceExecutionScope } from "../../agent-tool-source-execution-guard.js";
+import { reserveChildAdmissionSlot } from "../../child-admission.js";
 import { prepareNativeDelegatedToolPolicy } from "../../delegated-tool-policy.js";
 import { runSpawnPipeline, type SpawnBackendAdapter } from "../../spawn-pipeline.js";
 import { withGatewayToolOperatorContinuation } from "../../tools/gateway-caller-context.js";
@@ -234,6 +235,7 @@ export async function spawnSubagentDirect(
         targetAgentId,
         childSessionKey,
         label: label || undefined,
+        task: params.task,
         incognito,
         requesterInternalKey,
         parentTarget: requestResolution.resolved.requesterTarget,
@@ -251,6 +253,7 @@ export async function spawnSubagentDirect(
         inheritedToolAllowlist: ctx.inheritedToolAllowlist,
         inheritedToolDenylist: delegation.inheritedToolDenylist,
         inheritedToolPolicySource: ctx.inheritedToolPolicySource,
+        inheritedToolPolicyScope: ctx.readInheritedToolPolicyScope?.(),
         delegatedToolPolicy,
         modelPatch: plan.initialSessionPatch,
         swarmGroupId,
@@ -272,6 +275,7 @@ export async function spawnSubagentDirect(
         targetAgentId,
         requesterInternalKey,
         childSessionKey,
+        signal: ctx.signal,
       }),
     );
     if (preparedSpawnContext.status === "error") {
@@ -279,8 +283,6 @@ export async function spawnSubagentDirect(
     }
     const childEntry = preparedSpawnContext.childEntry ?? initialSession.entry;
     if (childEntry) {
-      // Only preparation's committed entry can advance cleanup ownership. A reread
-      // of the key could capture a reset/rebound successor that this spawn does not own.
       provisionalSessionIdentity = captureSubagentSessionCleanupIdentity(childEntry);
     }
     if (requestThreadBinding) {
@@ -309,8 +311,6 @@ export async function spawnSubagentDirect(
       childSessionOrigin =
         mergeDeliveryContext(bindResult.deliveryOrigin, childSessionOrigin) ?? childSessionOrigin;
     }
-    // Binding owns direct delivery. Resolve once afterward so the launch, child
-    // instructions, and requester receipt cannot disagree about completion.
     const completionMode = params.collect
       ? "collector"
       : requestThreadBinding && spawnMode === "session" && hasBoundThreadDeliveryOrigin
@@ -320,6 +320,7 @@ export async function spawnSubagentDirect(
           : "quiet";
     const envelope = buildSubagentSpawnEnvelope({
       completionMode,
+      runTimeoutSeconds,
       completionTarget: params.completionTarget,
       soleCollectorChild: soleImplicitMember,
       spawnMode,
@@ -536,24 +537,29 @@ export async function spawnSubagentDirect(
         await cleanupCreatedSession(emitLifecycleHooks);
       },
     };
-    // The pipeline now owns initialization, dispatch and registration failures.
     cleanupUnlaunchedSession = undefined;
+    let collectorSlot: { release: () => void } | undefined;
     const runPipeline = () =>
       runSpawnPipeline({
         ...withExecRequestOwners({}, readExecRequestOwners(ctx)),
         adapter,
         assertActive,
-        admissionReservation,
+        admissionReservation: admissionReservation ?? { release: () => collectorSlot?.release() },
         progressOrigin,
         progressSessionKey: requesterInternalKey,
         buildRegistration: (_state, runId) => {
-          if (params.collect) {
-            const latestAdmission = resolveAdmission();
+          if (params.collect && swarmSchedulerGroupKey) {
+            const latestAdmission = reserveChildAdmissionSlot({
+              controllerSessionKey: swarmSchedulerGroupKey,
+              childSessionKey: runId,
+              resolveAdmission,
+            });
             if (!latestAdmission.ok) {
               throw Object.assign(new Error(latestAdmission.error), {
                 spawnStatus: "forbidden" as const,
               });
             }
+            collectorSlot = latestAdmission;
           }
           return {
             runId,
@@ -620,7 +626,6 @@ export async function spawnSubagentDirect(
       const canLaunch = pipelineResult.registrationScope?.canLaunch() !== false;
       if (swarmReservation?.isCurrent() !== false) {
         const selection = { operatorAuthority, requesterOrigin: requester?.requesterOrigin };
-        // The scheduler also settles registrations that have lost launch authority.
         withGatewayToolOperatorContinuation(selection, () =>
           activateSwarmRun({
             groupId: swarmSchedulerGroupKey,
@@ -663,7 +668,6 @@ export async function spawnSubagentDirect(
       await spawnLifecycle.spawned(childRunId);
     }
 
-    // Publish only after preparation releases its hold and exposes the scheduler's capacity state.
     await swarmReservation?.release();
     emitSessionLifecycleEvent({
       sessionKey: childSessionKey,

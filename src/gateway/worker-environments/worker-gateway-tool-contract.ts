@@ -19,6 +19,7 @@ export type WorkerGatewayToolRuntime = {
   getSurface(identity: WorkerConnectionIdentity): Promise<WorkerToolSurface>;
   getPromptProjection(identity: WorkerConnectionIdentity): Promise<{
     tools: NonNullable<WorkerInferenceContext["tools"]>;
+    codeModeShellAvailable: boolean;
     toolSchemaDirectoryPrompt?: string;
     runGrantedToolDirectory?: string;
   }>;

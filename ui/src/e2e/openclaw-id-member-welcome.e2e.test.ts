@@ -54,7 +54,6 @@ suite.define(() => {
             presenceUsers: [{ id: "profile-member", name: "sam.rivera", self: true }],
           };
           const gateway = await installMockGateway(page, scenario, {
-            // Hold the first reply and model a local send exception after dispatch.
             afterInitScript: `
               (() => {
                 const send = WebSocket.prototype.send;
@@ -94,11 +93,9 @@ suite.define(() => {
             }),
           );
           const step = page.locator(".openclaw-id-welcome-step");
-          // The default landing takes a new member to a new session, not the main one.
           await page.goto(suite.server.baseUrl);
           await page.waitForURL((url) => url.pathname.endsWith("/new"));
           await step.getByText("What should people here call you?").waitFor();
-          // An explicit link to a session is kept; the welcome stands in for its composer.
           await page.goto(suite.server.baseUrl + "chat/main/~key/elsewhere");
           await step.getByText("What should people here call you?").waitFor();
           expect(await page.getByRole("textbox", { name: "Chat composer" }).count()).toBe(0);
@@ -107,7 +104,6 @@ suite.define(() => {
           await step.getByText("Welcome to harbor. Demo owner invited you.").waitFor();
           await step.getByText("You are signed in as sam.rivera@example.test.").waitFor();
           const composer = page.locator(".new-session-page textarea");
-          // The welcome stands where the composer will be: there is no other place to type.
           expect(await composer.count()).toBe(0);
           expect(await page.locator(".agent-chat__suggestion").count()).toBe(0);
           const name = step.getByLabel("Your name");
@@ -143,7 +139,6 @@ suite.define(() => {
           await name.press("Tab");
           await expectFocusRingInsidePage(skip);
           await capture("1-ask-name");
-          // Listening early turns on chooser interception well before the keypress that needs it.
           page.on("filechooser", () => {});
           const nameTarget = { profileId: "profile-member", displayName: "Sam Rivera" };
           await gateway.deferNext("users.setDisplayName", nameTarget);
@@ -171,9 +166,7 @@ suite.define(() => {
           await step.getByText("Nice to meet you, Sam Rivera. Want to add a photo?").waitFor();
           expect(await composer.count()).toBe(0);
 
-          // The photo control is a real button: reachable and operable from the keyboard.
           const upload = step.getByRole("button", { name: "Upload photo", exact: true });
-          // The button stays disabled until the name save settles.
           await expect.poll(() => upload.isEnabled()).toBe(true);
           await upload.focus();
           const chooser = page.waitForEvent("filechooser");
@@ -210,7 +203,6 @@ suite.define(() => {
             after: beforeAvatar,
             match: avatarTarget,
           });
-          // The upload was sent, but this reply cannot confirm what happened to the photo.
           await gateway.resolveDeferred(
             "users.setAvatar",
             { avatarRevision: 1 },

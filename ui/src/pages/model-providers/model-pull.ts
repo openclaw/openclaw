@@ -11,18 +11,9 @@ export const MODEL_PULL_START_METHOD = "ollama.pull.start";
 const MODEL_PULL_CANCEL_METHOD = "ollama.pull.cancel";
 const MODEL_PULL_PROGRESS_EVENT = "plugin.ollama.pull.progress";
 
-/** llmman first, Ollama second. */
 export const MODEL_PULL_PROVIDERS = ["llmman", "ollama"] as const;
 export type ModelPullProvider = (typeof MODEL_PULL_PROVIDERS)[number];
-/**
- * Ollama stops the download with the Gateway's request. llmman's download outlives it, so the
- * button can only stop watching ("detached"); the Gateway reports the matching outcome.
- */
 export const modelPullCancelsServerWork = (provider: ModelPullProvider) => provider === "ollama";
-/**
- * The first configured server, else llmman. Reachability is not probed: a pull to an unreachable
- * server fails visibly, and the person can pick the other server.
- */
 export function defaultModelPullProvider(configured: readonly string[]): ModelPullProvider {
   return MODEL_PULL_PROVIDERS.find((provider) => configured.includes(provider)) ?? "llmman";
 }
@@ -34,19 +25,14 @@ export type ModelPullRun = {
   provider: ModelPullProvider;
   model: string;
   phase: "pulling" | "cancelling" | "succeeded" | "failed" | "cancelled" | "detached";
-  /** The server's latest status line, such as "pulling manifest". */
   status: string;
-  /** Bytes reported by the server; absent until it knows the size. */
   completed?: number;
   total?: number;
-  /** Server notices (llmman verification notes), newest last. */
   notices: readonly string[];
-  /** The failure reason, or why a cancel or stop request did not go through. */
   message: string;
 };
 
 type ModelPullState = {
-  /** The person's pick; null follows the configured default. */
   provider: ModelPullProvider | null;
   model: string;
   run: ModelPullRun | null;
@@ -56,7 +42,6 @@ function byteCount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
-/** Whole percent done, or null while the size is unknown. */
 export function modelPullPercent(run: Pick<ModelPullRun, "completed" | "total">): number | null {
   return run.total && run.completed !== undefined
     ? Math.min(100, Math.floor((100 * run.completed) / run.total))
@@ -65,14 +50,9 @@ export function modelPullPercent(run: Pick<ModelPullRun, "completed" | "total">)
 
 const owners = new WeakMap<ApplicationGateway, ModelPullOperations>();
 
-/**
- * One owner per Gateway connection: leaving the Models page does not drop an admitted pull, but
- * switching connections does. The store keeps the same ApplicationGateway across a switch.
- */
 export function modelPullOperations(gateway: ApplicationGateway): ModelPullOperations {
   let owner = owners.get(gateway);
   if (!owner) {
-    // Detached: the first Models page to ask must not own the projection later pages observe.
     owner = createDetachedRoot(() => new ModelPullOperations(gateway));
     owners.set(gateway, owner);
   }
@@ -94,14 +74,9 @@ class ModelPullOperations {
 
   constructor(private readonly gateway: ApplicationGateway) {
     this.connectionRevision = gateway.connectionRevision;
-    // The owner lives as long as its Gateway, so the subscription needs no release.
     gateway.subscribe(() => this.synchronize());
   }
 
-  /**
-   * A new connection starts clean. The run and draft belong to the old one; its in-flight request
-   * can no longer match the current run, so it publishes nothing and refreshes nothing.
-   */
   synchronize() {
     const revision = this.gateway.connectionRevision;
     if (revision !== this.connectionRevision) {
@@ -117,7 +92,6 @@ class ModelPullOperations {
     return phase === "pulling" || phase === "cancelling";
   }
 
-  /** Runs once per successful pull that is still the current run. Returns the unsubscribe. */
   onPulled(listener: () => void): () => void {
     this.pulledListeners.add(listener);
     return () => this.pulledListeners.delete(listener);
@@ -131,14 +105,12 @@ class ModelPullOperations {
     this.state.model = model;
   }
 
-  /** Clears a finished outcome. A running pull stays. */
   dismiss() {
     if (!this.running) {
       this.state.run = null;
     }
   }
 
-  /** Starts only from the explicit Pull action. Resolves when the server finishes. */
   async start(provider: ModelPullProvider): Promise<ModelPullRun["phase"] | undefined> {
     this.synchronize();
     const client = this.gateway.snapshot.client;
@@ -216,7 +188,6 @@ class ModelPullOperations {
     return phase;
   }
 
-  /** The start request still delivers the final outcome; this only asks the Gateway to stop. */
   async cancel() {
     this.synchronize();
     const client = this.gateway.snapshot.client;

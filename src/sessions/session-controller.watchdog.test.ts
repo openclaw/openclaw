@@ -82,6 +82,7 @@ function watchdogFixture(
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(0);
+  vi.spyOn(performance, "now").mockImplementation(() => Date.now());
   setDiagnosticsEnabledForProcess(false);
 });
 afterEach(() => {
@@ -89,6 +90,7 @@ afterEach(() => {
   releasePlacementProvider = undefined;
   testing.resetSessionControllerForTest();
   resetDiagnosticEventsForTest();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -162,24 +164,31 @@ describe("nested compaction attempts", () => {
     watchdog.close();
   });
 
-  it("lets quiet compaction outlast the stall window while Stop still cancels it", async () => {
-    const { operation, cancel } = running();
-    operation.watchdog.attachAttempt({ assertCurrent() {} });
-    const compaction = operation.watchdog.attachAttempt({ nested: true, assertCurrent() {} });
-    compaction.setExecutionDeadline(10 * 60_000);
-    const summaryAt = 7 * 60_000;
-    await tickAt(operation.watchdog, summaryAt);
-    expect(cancel).not.toHaveBeenCalled();
-    compaction.close();
-    await tickAt(operation.watchdog, summaryAt + abortMs - 1);
-    expect(cancel).not.toHaveBeenCalled();
+  it.each(["parented", "standalone"] as const)(
+    "lets quiet %s compaction outlast the stall window while Stop still cancels it",
+    async (shape) => {
+      const { operation, cancel } = running();
+      if (shape === "parented") {
+        operation.watchdog.attachAttempt({ assertCurrent() {} });
+      }
+      const compaction = operation.watchdog.attachAttempt({ nested: true, assertCurrent() {} });
+      compaction.setExecutionDeadline(10 * 60_000);
+      const summaryAt = 7 * 60_000;
+      await tickAt(operation.watchdog, summaryAt);
+      expect(cancel).not.toHaveBeenCalled();
+      compaction.close();
+      await tickAt(operation.watchdog, summaryAt + 1_000);
+      expect(cancel).not.toHaveBeenCalled();
+      await tickAt(operation.watchdog, summaryAt + abortMs - 1);
+      expect(cancel).not.toHaveBeenCalled();
 
-    const next = operation.watchdog.attachAttempt({ nested: true, assertCurrent() {} });
-    next.setExecutionDeadline(summaryAt + abortMs + 10 * 60_000);
-    operation.abort(createAgentRunDirectAbortError("rpc"));
-    expect(operation.abortSignal.aborted).toBe(true);
-    expect(next.isCurrent()).toBe(false);
-  });
+      const next = operation.watchdog.attachAttempt({ nested: true, assertCurrent() {} });
+      next.setExecutionDeadline(summaryAt + abortMs + 10 * 60_000);
+      operation.abort(createAgentRunDirectAbortError("rpc"));
+      expect(operation.abortSignal.aborted).toBe(true);
+      expect(next.isCurrent()).toBe(false);
+    },
+  );
 });
 
 describe("execution deadline recovery", () => {
@@ -554,6 +563,62 @@ describe("operation-owned watchdog through controller admission", () => {
     watchdog.close();
   });
 
+  it("reports cleanup exhausted only when no cleanup expiry is still due", async () => {
+    let phase: "active" | "terminal" = "active";
+    const expireCleanup = vi.fn(() => "blocked" as const);
+    const watchdog = watchdogFixture({
+      readPhase: () => phase,
+      requestStop: () => {
+        phase = "terminal";
+        watchdog.beginTerminal();
+        return "blocked";
+      },
+      expireCleanup,
+    });
+    watchdog.attachAttempt({ assertCurrent() {} });
+    expect(watchdog.isCleanupExhausted()).toBe(false);
+    await tickAt(watchdog, abortMs);
+    expect(watchdog.decide().action).toBe("blocked");
+    expect(watchdog.isCleanupExhausted()).toBe(false);
+    expect(await tickAt(watchdog, abortMs + SESSION_WATCHDOG_CLEANUP_MS)).toEqual({
+      action: "blocked",
+      reason: "cleanup_pending",
+    });
+    expect(expireCleanup).toHaveBeenCalledOnce();
+    expect(watchdog.isCleanupExhausted()).toBe(true);
+    watchdog.close();
+    expect(watchdog.isCleanupExhausted()).toBe(false);
+
+    const unfinished = watchdogFixture({});
+    unfinished.attachAttempt({ assertCurrent() {} });
+    await tickAt(unfinished, abortMs * 2);
+    expect(unfinished.isCleanupExhausted()).toBe(true);
+    unfinished.close();
+  });
+
+  it("does not report cleanup exhausted while a cleanup expiry is still running", async () => {
+    let phase: "active" | "terminal" = "active";
+    const hung = createDeferredCore<SessionWatchdogEffectResult>();
+    const watchdog = watchdogFixture({
+      readPhase: () => phase,
+      requestStop: () => {
+        phase = "terminal";
+        watchdog.beginTerminal();
+        return "blocked";
+      },
+      expireCleanup: () => hung.promise,
+    });
+    watchdog.attachAttempt({ assertCurrent() {} });
+    await tickAt(watchdog, abortMs);
+    void tickAt(watchdog, abortMs + SESSION_WATCHDOG_CLEANUP_MS);
+    await tickAt(watchdog, abortMs + SESSION_WATCHDOG_CLEANUP_MS * 2);
+    expect(watchdog.decide().action).toBe("blocked");
+    expect(watchdog.isCleanupExhausted()).toBe(false);
+    hung.resolve("blocked");
+    await vi.waitFor(() => expect(watchdog.isCleanupExhausted()).toBe(true));
+    watchdog.close();
+  });
+
   it("uses actual approval expiry and revocation, without a second timeout", async () => {
     const { operation, cancel } = running();
     const expiry = abortMs * 3;
@@ -641,7 +706,7 @@ describe("operation-owned watchdog through controller admission", () => {
     });
     try {
       await started.promise;
-      await tickAt(operation.watchdog, SESSION_WATCHDOG_QUIET_TOOL_MS);
+      await vi.advanceTimersByTimeAsync(SESSION_WATCHDOG_QUIET_TOOL_MS);
       await rejected;
       expect(operation.watchdog.snapshot().tools).toEqual([]);
       expect(log).toHaveBeenCalledWith(

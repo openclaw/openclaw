@@ -7,6 +7,7 @@ import {
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { sessionToolListPages } from "../../shared/session-tool-list-page.js";
 import * as stateReads from "../../state/openclaw-state-db-readonly.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -77,11 +78,19 @@ it("shares ordered sidebar pins with session RPCs, not rail-only shortcuts, lega
       { sessionId: snoozed, updatedAt: 0, snoozedUntil: wakeAt },
     );
     await initializeSessionReadContext(context);
-    async function rpc(client: GatewayClient, method: string, params: Record<string, unknown>) {
+    async function rpc(
+      client: GatewayClient,
+      method: string,
+      params: Record<string, unknown>,
+      toolPage = false,
+    ) {
       const respond = vi.fn<RespondFn>();
+      if (toolPage) {
+        sessionToolListPages.add(params);
+      }
       const options: GatewayRequestHandlerOptions = {
         req: { type: "req", id: "pins", method, params },
-        acceptsSerializedJson: true,
+        acceptsSerializedJson: !toolPage,
         client,
         context,
         params,
@@ -129,6 +138,21 @@ it("shares ordered sidebar pins with session RPCs, not rail-only shortcuts, lega
     }
     await rpc(alice, "users.prefs.set", { entries: { [PREF]: shortcuts } });
     await rpc(bob, "users.prefs.set", { entries: { [PREF]: [`session:${a}`] } });
+    for (const offset of [0, 1, 3]) {
+      const query = { agentId: "main", search: "agent:main:", limit: 2, offset };
+      const standard = await rpc(alice, "sessions.list", query);
+      const toolPage = await rpc(alice, "sessions.list", query, true);
+      expect(toolPage.nextOffset).toBe(standard.nextOffset);
+      expect(toolPage).toMatchObject({
+        hasMore: standard.hasMore,
+        sessions: standard.sessions.map(
+          ({ key: sessionKey, pinned }: { key: string; pinned?: boolean }) => ({
+            key: sessionKey,
+            pinned,
+          }),
+        ),
+      });
+    }
     const reader = { ...alice, connect: { ...alice.connect, scopes: ["operator.read"] } };
     for (const rowMode of ["compact", "sidebar"]) {
       const page = { rowMode, limit: 2 };

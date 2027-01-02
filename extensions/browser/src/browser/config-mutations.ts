@@ -113,7 +113,6 @@ export async function createBrowserProfileConfig(params: {
   return mutation.result;
 }
 
-/** Delete the exact persisted browser profile definition captured by the caller. */
 export async function deleteBrowserProfileConfig(params: {
   name: string;
   expected: BrowserProfileConfig;

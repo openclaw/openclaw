@@ -77,7 +77,6 @@ export function mergeCatalogSessionRows(
 }
 
 export function sessionCatalogPageFailed(host: Pick<SessionCatalogHost, "error">): boolean {
-  // Discovery frontiers and client-side filter fallbacks are successful partial pages.
   return (
     host.error !== undefined && !["DISCOVERY_TRUNCATED", "FILTER_PARTIAL"].includes(host.error.code)
   );
@@ -123,8 +122,6 @@ export async function refetchExpandedSessionCatalogPages(params: {
         previousCatalog?.hosts.map((host) => [host.hostId, host]) ?? [],
       );
       const catalogError = sessionCatalogPageFailed(catalog) ? catalog.error : undefined;
-      // Both native catalogs use this marker when paired-node enumeration fails.
-      // It cannot withdraw nodes, but successfully read local hosts remain authoritative.
       const nodeInventoryError = catalog.hosts.find(
         (host) =>
           host.kind === "node" &&
@@ -176,7 +173,6 @@ export async function refetchExpandedSessionCatalogPages(params: {
             );
           const requestedCursors = new Set<string>();
           for (let loadedPages = 0; loadedPages < pageDepth && nextCursor; loadedPages += 1) {
-            // Pausing automatic replay must retain the full visible window, not its partial prefix.
             if (!params.canRequestPage()) {
               return preserveExpandedCatalogHost(
                 catalog.requiresFreshList ? { ...host, pending: true } : host,

@@ -10,7 +10,6 @@ type MemoryProviderTestParams = {
   };
   getActiveMemoryProvider: Mock;
   getActiveMemorySearchManager: Mock;
-  /** Selects a slot owner that registers the provider-neutral runtime. */
   useNativeProvider: () => void;
   runEmbeddedAgent: Mock;
   registerPluginConfig: (overrides: Record<string, unknown>) => void;
@@ -35,7 +34,6 @@ function triggerProvider(hits: MemorySearchHit[] = []) {
   };
 }
 
-/** Registers legacy and provider-neutral Active Memory recall, cache, authority, and tool-selection coverage. */
 export function registerActiveMemoryProviderTests(params: MemoryProviderTestParams): void {
   const ownerAudience = { kind: "owner-private", agentId: "main" } as const;
   const ownerContext = {

@@ -11,6 +11,7 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import { ExecApprovalManager, type ExecApprovalRecord } from "../exec-approval-manager.js";
 import { createTestApprovalManager } from "../exec-approval-manager.test-support.js";
 import { isApprovalRecordVisibleToClient } from "./approval-record-lookup.js";
@@ -20,11 +21,12 @@ import {
 } from "./approval-request.test-support.js";
 import {
   bindApprovalReviewerDeviceIds,
-  handleApprovalWaitDecision,
+  createApprovalReadHandlers,
   handlePendingApprovalRequest,
 } from "./approval-shared.js";
 import { handleApprovalResolve, requestedEvent } from "./approval.test-support.js";
-import type { GatewayRequestContext } from "./types.js";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
+import type { GatewayRequestContext, RespondFn } from "./types.js";
 
 const hasApprovalTurnSourceRouteMock = vi.hoisted(() => vi.fn(() => true));
 const prepareApprovalChannelCustodyMock = vi.hoisted(() => vi.fn());
@@ -87,6 +89,32 @@ function approvalClientContext(clients?: Array<Parameters<typeof createApprovalC
       throw new Error("expected visibility-filtered approval client lookup");
     }),
   };
+}
+
+function waitForExecApprovalDecision({
+  manager,
+  id,
+  respond,
+  client,
+  hasAbortMarker = () => false,
+}: {
+  manager: ExecApprovalManager;
+  id: string;
+  respond: RespondFn;
+  client: ReturnType<typeof createApprovalClient>;
+  hasAbortMarker?: (runId: string) => boolean;
+}) {
+  return createApprovalReadHandlers("exec", manager).waitDecision({
+    req: { type: "req", id, method: "exec.approval.waitDecision" },
+    params: { id },
+    respond,
+    client,
+    isWebchatConnect: () => false,
+    context: {
+      ...approvalClientContext(),
+      chatRunState: { hasAbortMarker },
+    } as unknown as GatewayRequestContext,
+  });
 }
 
 function expectDecision(respond: ReturnType<typeof vi.fn>, id: string, decision: string | null) {
@@ -294,8 +322,8 @@ describe("handlePendingApprovalRequest", () => {
       } else {
         expect((await manager.getSnapshot(record.id))?.resolvedAtMs).toBeUndefined();
       }
-      expect(respond).toHaveBeenCalledWith(
-        true,
+      expectRpcResult(
+        respond,
         expect.objectContaining({
           id,
           status: "accepted",
@@ -303,7 +331,6 @@ describe("handlePendingApprovalRequest", () => {
             ? {}
             : { deliveryRoute: route === "plugin" ? "turn-source" : "approval-client" }),
         }),
-        undefined,
       );
 
       expect(await manager.resolve(record.id, "allow-once")).toBe(true);
@@ -463,8 +490,7 @@ describe("handlePendingApprovalRequest", () => {
     await manager.resolve(record.id, "deny", "control-ui");
     publication.resolve(0);
     await requestPromise;
-    expect(publishRequested).not.toHaveBeenCalled();
-    expect(deliverRequest).not.toHaveBeenCalled();
+    expectNoCalls(publishRequested, deliverRequest);
     expect(respond).toHaveBeenCalledExactlyOnceWith(
       true,
       expect.objectContaining({ id: record.id, decision: "deny" }),
@@ -571,9 +597,7 @@ describe("handlePendingApprovalRequest", () => {
       deliverRequest,
     });
 
-    expect(broadcast).not.toHaveBeenCalled();
-    expect(deliverRequest).not.toHaveBeenCalled();
-    expect(hasApprovalTurnSourceRouteMock).not.toHaveBeenCalled();
+    expectNoCalls(broadcast, deliverRequest, hasApprovalTurnSourceRouteMock);
     expectNoRoute(await manager.getSnapshot(record.id));
     expectDecision(respond, record.id, null);
   });
@@ -605,9 +629,7 @@ describe("handlePendingApprovalRequest", () => {
       expect.objectContaining({ id: record.id }),
       expect.objectContaining({ dropIfSlow: true }),
     );
-    expect(deliverRequest).not.toHaveBeenCalled();
-    expect(publishRequested).not.toHaveBeenCalled();
-    expect(hasApprovalTurnSourceRouteMock).not.toHaveBeenCalled();
+    expectNoCalls(deliverRequest, publishRequested, hasApprovalTurnSourceRouteMock);
     expect((await manager.getSnapshot(record.id))?.resolvedAtMs).toBeUndefined();
 
     expect(await manager.resolve(record.id, "allow-once")).toBe(true);
@@ -641,10 +663,7 @@ describe("handlePendingApprovalRequest", () => {
       afterDecision,
     });
 
-    expect(afterDecision).not.toHaveBeenCalled();
-    expect(deliverRequest).not.toHaveBeenCalled();
-    expect(publishRequested).not.toHaveBeenCalled();
-    expect(hasApprovalTurnSourceRouteMock).not.toHaveBeenCalled();
+    expectNoCalls(afterDecision, deliverRequest, publishRequested, hasApprovalTurnSourceRouteMock);
     expectNoRoute(await manager.getSnapshot(record.id));
     expectDecision(respond, record.id, null);
   });
@@ -658,9 +677,9 @@ describe("handlePendingApprovalRequest", () => {
     );
     expect(await manager.resolve(record.id, "allow-once")).toBe(true);
 
-    await handleApprovalWaitDecision({
+    await waitForExecApprovalDecision({
       manager,
-      inputId: record.id,
+      id: record.id,
       respond,
       client: createApprovalClient({
         connId: "conn-other",
@@ -670,14 +689,10 @@ describe("handlePendingApprovalRequest", () => {
       }),
     });
 
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        message: "approval expired or not found",
-      }),
-    );
+    expectRpcError(respond, {
+      code: "INVALID_REQUEST",
+      message: "approval expired or not found",
+    });
   });
 
   it("releases run-aborted waiters without changing timeout terminal state", async () => {
@@ -698,14 +713,14 @@ describe("handlePendingApprovalRequest", () => {
     }
     const wait = (
       record: ExecApprovalRecord,
-      respond: Parameters<typeof handleApprovalWaitDecision>[0]["respond"],
-      resolveTerminalReason?: () => "run-aborted",
+      respond: RespondFn,
+      hasAbortMarker?: (runId: string) => boolean,
     ) =>
-      handleApprovalWaitDecision({
+      waitForExecApprovalDecision({
         manager,
-        inputId: record.id,
+        id: record.id,
         respond,
-        resolveTerminalReason,
+        hasAbortMarker,
         client: createApprovalClient({
           connId: "conn-owner-approval",
           clientId: "client-owner",
@@ -719,10 +734,9 @@ describe("handlePendingApprovalRequest", () => {
       decision: string | null,
       terminalReason: string,
     ) => {
-      expect(respond).toHaveBeenCalledWith(
-        true,
+      expectRpcResult(
+        respond,
         expect.objectContaining({ id: record.id, decision, terminalReason }),
-        undefined,
       );
     };
     const record = await register("echo ok", "run-aborted", "approval-wait-run-aborted");
@@ -754,7 +768,7 @@ describe("handlePendingApprovalRequest", () => {
     );
     expect(await manager.resolve(allowedRecord.id, "allow-once")).toBe(true);
     const allowedRespond = vi.fn();
-    await wait(allowedRecord, allowedRespond, () => "run-aborted");
+    await wait(allowedRecord, allowedRespond, (runId) => runId === "run-allowed-before-abort");
     expectTerminal(allowedRespond, allowedRecord, "allow-once", "run-aborted");
     await manager.drain();
     await closeOpenClawStateDatabaseByPathAsync(path.join(tempDir, "state.sqlite"));
@@ -844,14 +858,10 @@ describe("handlePendingApprovalRequest", () => {
         expect(respond).toHaveBeenCalledWith(true, { ok: true }, undefined);
         expect((await manager.getSnapshot(record.id))?.decision).toBe("allow-once");
       } else {
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            code: "INVALID_REQUEST",
-            message: "unknown or expired approval id",
-          }),
-        );
+        expectRpcError(respond, {
+          code: "INVALID_REQUEST",
+          message: "unknown or expired approval id",
+        });
         expect((await manager.getSnapshot(record.id))?.decision).toBeUndefined();
       }
       if (recipients) {

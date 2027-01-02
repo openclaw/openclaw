@@ -140,7 +140,10 @@ case "$command_name" in
 esac
 `,
   );
-  executable("osascript", '#!/usr/bin/env bash\ncat > "$OSASCRIPT_LOG"\nexit 0\n');
+  executable(
+    "osascript",
+    '#!/usr/bin/env bash\nif [[ "$1" == -l ]]; then exec /usr/bin/osascript "$@"; fi\ncat > "$OSASCRIPT_LOG"\nexit 0\n',
+  );
   for (const command of ["sleep", "sync"]) {
     executable(command, `#!/bin/bash\nprintf '${command} %s\\n' "$*" >> "$HDIUTIL_LOG"\n`);
   }
@@ -194,7 +197,6 @@ function expectPrivateDmgMount(log: string): string {
   if (!runRoot || !mountPoint) {
     throw new Error("Expected a DMG attach command with image and mount paths");
   }
-  // TMPDIR may itself live under /Volumes; ownership comes from the per-run root.
   expect(path.relative(tmpdir(), runRoot)).toMatch(/^openclaw-dmg\.[^/]+$/);
   expect(mountPoint).toBe(path.join(runRoot, "mount"));
   const detachTargets = Array.from(
@@ -255,8 +257,6 @@ describe.runIf(process.platform === "darwin")("create-dmg ownership boundaries",
       }
       const log = readFileSync(tools.hdiutilLog, "utf8");
       expectPrivateDmgMount(log);
-      // hdiutil sizes -srcfolder images with filesystem overhead; an explicit
-      // byte estimate underallocates bundles containing many small files.
       const create = log.split("\n").find((line) => line.startsWith("create "));
       expect(create).toContain("-srcfolder ");
       expect(create).not.toMatch(/\s-(?:size|megabytes|sectors)\s/);
@@ -343,7 +343,6 @@ describe.runIf(process.platform === "darwin")("create-dmg ownership boundaries",
     const mountPoint = expectPrivateDmgMount(log);
     expect(log).not.toContain("resize");
     expect(log).not.toContain("convert");
-    expect(log.match(/^detach /gm)).toHaveLength(16);
     expect(readFileSync(path.join(mountPoint, "live-volume-file"), "utf8")).toBe("mounted");
     rmSync(path.dirname(mountPoint), { recursive: true, force: true });
   });

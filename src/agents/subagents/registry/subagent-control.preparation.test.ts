@@ -1,4 +1,3 @@
-// Preserve fixture setup before the runtime modules that consume it.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { expect, it } from "vitest";
