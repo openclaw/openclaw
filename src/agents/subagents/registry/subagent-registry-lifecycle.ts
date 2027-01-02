@@ -6,6 +6,7 @@ import {
   getGatewayContextResolver,
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import {
+  isGatewayRestartDrainError,
   runWithGatewayDetachedWorkContinuation,
   runWithGatewayIndependentRootWorkContinuation,
 } from "../../../process/gateway-work-admission.js";
@@ -58,6 +59,7 @@ import {
   commitRequesterTransfer,
   hasSingleRunWakeBatch,
   markRequesterTurnYieldedInRuns,
+  readAbandonedRequesterYield,
   settleRequesterTurnAfterSessionSpawns,
   type RequesterInitialTransfer,
 } from "./subagent-registry-requester-yield.js";
@@ -614,6 +616,21 @@ export class SubagentLifecycleController {
 
   resumeRequesterSettleWake = (runId: string, entry: SubagentRunRecord) => {
     this.trackRun(entry);
+    const abandoned = readAbandonedRequesterYield(this.options.runs, entry);
+    if (abandoned) {
+      void this.runRequesterSettleWake(
+        entry,
+        () => this.settleRequesterTurnAfterSessionSpawns(abandoned, "restore"),
+        () =>
+          !this.pendingRequesterTransfers.has(getSubagentRunRuntimeKey(entry)) &&
+          readAbandonedRequesterYield(this.options.runs, entry) !== undefined,
+      ).catch((error: unknown) => {
+        if (!isGatewayRestartDrainError(error)) {
+          this.options.warn("failed to settle an abandoned requester yield", { runId, error });
+        }
+      });
+      return;
+    }
     scheduleRequesterSettleWake(this, runId, entry, undefined, true);
   };
 

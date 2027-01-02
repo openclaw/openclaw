@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { ProgressContinuationState } from "../../../channels/progress-continuation.js";
 import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
+import { getActiveAgentRunDelegatedAuthority } from "../../../infra/agent-run-registry.js";
 import { getSystemEventStorePath } from "../../../infra/system-event-ownership.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -49,6 +50,7 @@ import {
   isSubagentPausedByYield,
   hasRequesterTurn,
 } from "./subagent-requester-turn-custody.js";
+import { isClaimedByLiveRequesterTurn } from "./subagent-requester-turn-liveness.js";
 import {
   bindSubagentRunRuntimeKey,
   compareSubagentRunGeneration,
@@ -399,6 +401,44 @@ function selectRequesterTurnChildren(
 
 const nextRearmGeneration = (entries: readonly SubagentRunRecord[]) =>
   Math.max(0, ...entries.map((entry) => entry.requesterSettleWake?.rearmGeneration ?? 0)) + 1;
+
+export function readAbandonedRequesterYield(
+  runs: ReadonlyMap<string, SubagentRunRecord>,
+  observed: SubagentRunRecord,
+) {
+  const entry = runs.get(observed.runId);
+  const instance = entry && subagentRuns.getRequesterRunInstance(entry);
+  if (
+    !entry?.requesterTurnRunId ||
+    !hasRequesterTurnYielded(entry) ||
+    !hasSubagentRunEnded(entry) ||
+    isTerminalDiscardedSubagentRun(entry) ||
+    entry.requesterSettleWake?.batchRunIds !== undefined ||
+    isClaimedByLiveRequesterTurn(entry) ||
+    (instance && getActiveAgentRunDelegatedAuthority(instance))
+  ) {
+    return undefined;
+  }
+  const retired: SubagentRunRecord[] = [];
+  const children = selectRequesterTurnChildren(
+    runs,
+    entry.requesterSessionKey,
+    entry.requesterAgentId,
+    entry.requesterTurnRunId,
+    retired,
+  );
+  return {
+    requesterSessionKey: entry.requesterSessionKey,
+    requesterAgentId: entry.requesterAgentId,
+    requesterTurnRunId: entry.requesterTurnRunId,
+    requesterYielded: true,
+    acceptedSessionSpawns: [...children, ...retired].map((child) => ({
+      runId: child.taskRunId ?? child.runId,
+      childSessionKey: child.childSessionKey,
+      expectsCompletionMessage: true,
+    })),
+  };
+}
 
 export async function markRequesterTurnYieldedInRuns(params: {
   requesterSessionKey: string;

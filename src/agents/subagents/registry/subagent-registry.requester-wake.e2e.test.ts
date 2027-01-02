@@ -50,6 +50,7 @@ import { registerRequesterFinalAttachment } from "../requester-final-attachment.
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { buildScopedSubagentRunReadIndexFromRuns } from "./subagent-registry-queries.js";
 import { resolveSubagentYieldWaitSource } from "./subagent-registry-read.js";
+import * as requesterYield from "./subagent-registry-requester-yield.js";
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import {
   createExternalRequesterSessionEntry,
@@ -1117,6 +1118,96 @@ describe("requester settle wake product flow", () => {
       expect(getRequesterWakeCalls()).toHaveLength(2);
     },
   );
+
+  it("delivers yielded children's results once after their requester turn ended without settling", async () => {
+    await activateRegistry();
+    const stuck = visibleChild("stuck");
+    const twin = visibleChild("twin");
+    const busy = visibleChild("busy");
+    await spawnVisibleChild({ ...stuck, requesterTurnRunId: "requester-failed" });
+    await spawnVisibleChild({ ...twin, requesterTurnRunId: "requester-failed" });
+    await spawnVisibleChild({ ...busy, requesterTurnRunId: "requester-later" });
+    const liveTurn = holdLiveRequesterTurns("requester-failed");
+    await createRequesterYieldTool(MAIN_REQUESTER_SESSION_KEY, "requester-failed").execute(
+      "yield",
+      {},
+    );
+    emitCompleted(stuck.runId, stuck.childSessionKey, "stuck findings");
+    emitCompleted(twin.runId, twin.childSessionKey, "twin findings");
+    await flushOwnedWork();
+    await spawnVisibleChild({
+      ...stuck,
+      runId: "run-stuck-followup",
+      requesterTurnRunId: "requester-later",
+    });
+
+    await registry.testing.sweepOnceForTests();
+    await flushOwnedWork();
+    expect(getRequesterWakeCalls()).toHaveLength(0);
+    expect(registry.getSubagentRunByRunId(stuck.runId)).toMatchObject({
+      requesterTurnYielded: true,
+      delivery: { status: "pending" },
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
+    });
+
+    liveTurn.restore();
+    const settle = vi.spyOn(requesterYield, "settleRequesterTurnAfterSessionSpawns");
+    onTestFinished(() => settle.mockRestore());
+    await registry.testing.sweepOnceForTests();
+    await flushOwnedWork();
+    await vi.waitFor(() => expect(getRequesterWakeCalls()).toHaveLength(1));
+    expect(settle).toHaveBeenCalledOnce();
+    await waitForDeliveredCleanup(stuck.runId);
+    const wake = getRequesterWakeCalls()[0]?.params;
+    const findings = String(wake?.internalEvents?.[0]?.result ?? wake?.message);
+    expect(findings).toContain("stuck findings");
+    expect(findings).toContain("twin findings");
+    const settled = registry.getSubagentRunByRunId(stuck.runId);
+    expect(settled?.requesterSettleWake).toBeUndefined();
+    expect(settled?.requesterTurnYielded).toBeUndefined();
+
+    await registry.testing.sweepOnceForTests();
+    await flushOwnedWork();
+    expect(getRequesterWakeCalls()).toHaveLength(1);
+  });
+
+  it("delivers a hidden child's result once when it finished before its yielded requester failed", async () => {
+    await activateRegistry();
+    const child = visibleChild("hidden");
+    await registry.registerSubagentRun(
+      createSubagentRunParams({
+        ...child,
+        label: child.runId,
+        sessionEntry: await prepareChildSession(child.childSessionKey, "sess-run-hidden"),
+        requesterSessionKey: MAIN_REQUESTER_SESSION_KEY,
+        requesterTurnRunId: "requester-failed",
+        completionTarget: "parent",
+      }),
+    );
+    const liveTurn = holdLiveRequesterTurns("requester-failed");
+    await createRequesterYieldTool(MAIN_REQUESTER_SESSION_KEY, "requester-failed").execute(
+      "yield",
+      {},
+    );
+    emitCompleted(child.runId, child.childSessionKey, "hidden findings");
+    await flushOwnedWork();
+    await registry.testing.sweepOnceForTests();
+    await flushOwnedWork();
+    expect(getAgentCalls()).toHaveLength(0);
+
+    liveTurn.restore();
+    for (let sweep = 0; sweep < 2; sweep++) {
+      await registry.testing.sweepOnceForTests();
+      await flushOwnedWork();
+      await waitForDeliveredCleanup(child.runId);
+      expect(getAgentCalls()).toHaveLength(1);
+    }
+    const params = getAgentCalls()[0]?.params;
+    expect(String(params?.internalEvents?.[0]?.result ?? params?.message)).toContain(
+      "hidden findings",
+    );
+    expect(sendMessageMock).not.toHaveBeenCalled();
+  });
 
   it("retires a delivered wave while a yielded cohort settles during its evaluation", async () => {
     vi.setSystemTime(100_000);

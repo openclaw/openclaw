@@ -20,6 +20,7 @@ import {
   listAwaitedSubagentSpawningRunIds,
   listUnsettledRequesterChildrenInRuns,
   markRequesterTurnYieldedInRuns,
+  readAbandonedRequesterYield,
   settleRequesterTurnAfterSessionSpawns,
 } from "./subagent-registry-requester-yield.js";
 import { createRequesterInitialTransferFixture } from "./subagent-registry-requester-yield.test-support.js";
@@ -582,6 +583,27 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
       runs.get(current.runId),
       "settle",
     );
+  });
+
+  it("recovers an abandoned yield beside a superseded retired child", async () => {
+    const retired = {
+      ...makeRun("run-retired"),
+      killReconciliation: { killedAt: 2_000, supersededAt: 2_100 },
+    };
+    const current = makeRun("run-current");
+    const runs = runMap(retired, current);
+    const abandoned = readAbandonedRequesterYield(runs, current);
+
+    expect(await settleRuns([], { ...abandoned, runs })).toBe(true);
+    expect(runs.get(current.runId)?.requesterSettleWake?.batchRunIds).toEqual([current.runId]);
+    expect(runs.get(retired.runId)).toEqual(retired);
+  });
+
+  it("leaves a discarded child of an abandoned yield to its ordinary wake", () => {
+    const child = makeRun("run-discarded");
+    expect(readAbandonedRequesterYield(runMap(child), child)).toBeDefined();
+    child.delivery = { status: "discarded", discardReason: "expired" };
+    expect(readAbandonedRequesterYield(runMap(child), child)).toBeUndefined();
   });
 
   it.each(["yield intent", "cohort release"] as const)(
