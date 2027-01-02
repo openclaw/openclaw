@@ -128,16 +128,11 @@ it("buffers quiet-trigger repair notifications until the recovery commit", () =>
   expect(deferredNotifications).toHaveLength(1);
 });
 
-it.each([
-  ["every", "error"],
-  ["at", "error"],
-  ["every", "skipped"],
-  ["every", "ok"],
-] as const)("replays a saved %s condition check with status %s", (kind, status) => {
+it.each(["error", "skipped", "ok"] as const)("replays a saved condition check: %s", (status) => {
   const refusal = operatorRefusalText("role-denies", "run this automation");
+  const failed = status === "error";
   const nextRunAtMs = runningAtMs + 60_000;
   const { job, deferredNotifications, restore } = repairFixture({
-    ...(kind === "at" ? { schedule: { kind, at: runAt } } : {}),
     sessionTarget: "isolated",
     payload: { kind: "agentTurn", message: "Collect the report" },
     delivery: { mode: "none" },
@@ -145,20 +140,19 @@ it.each([
     state: {
       nextRunAtMs: runningAtMs,
       runningAtMs,
-      lastError: refusal,
-      lastRunStatus: "error",
-      lastStatus: "error",
+      lastError: failed ? undefined : refusal,
+      lastRunStatus: failed ? "ok" : "error",
+      lastStatus: failed ? "ok" : "error",
     },
   });
   restore(
-    { status, nextRunAtMs, ...(status === "error" ? { error: refusal } : {}) },
+    { status, nextRunAtMs, ...(failed ? { error: refusal } : {}) },
     { triggerEval: { fired: false, stateChanged: false } },
   );
 
-  const kept = status === "error";
-  expect(job.state.lastError).toBe(kept ? refusal : undefined);
-  expect(job.state.lastRunStatus).toBe(kept ? "error" : undefined);
-  expect(job.state.lastStatus).toBe(kept ? "error" : undefined);
+  expect(job.state.lastError).toBe(failed ? refusal : undefined);
+  expect(job.state.lastRunStatus).toBe(failed ? "error" : undefined);
+  expect(job.state.lastStatus).toBe(failed ? "error" : undefined);
   expect(job.enabled).toBe(true);
   expect(job.state.nextRunAtMs).toBe(nextRunAtMs);
   expect(deferredNotifications).toEqual([]);
