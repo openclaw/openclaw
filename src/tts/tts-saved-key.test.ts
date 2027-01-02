@@ -180,6 +180,46 @@ describe("speech with a saved ElevenLabs key", () => {
     },
   );
 
+  it("recovers an inherited speech key despite unrelated legacy credentials", () =>
+    withOpenClawTestState({}, async (state) => {
+      const cfg: OpenClawConfig = {
+        agents: { entries: { main: {}, work: {} } },
+        plugins: { allow: ["openai"] },
+        models: {
+          providers: {
+            openai: {
+              baseUrl: "https://api.openai.com/v1",
+              models: [],
+              apiKey: "openai:speech",
+            },
+          },
+        },
+      };
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg, cfg);
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: { "openai:speech": { type: "api_key", provider: "openai", key: "speech-key" } },
+      });
+      await state.writeAuthProfiles({ version: 1, profiles: {} }, "work");
+      await state.writeJson("agents/work/agent/auth-profiles.json", {
+        version: 1,
+        profiles: {
+          "unrelated:legacy": { type: "api_key", provider: "unrelated", key: "legacy-key" },
+        },
+      });
+      const provider = getSpeechProvider("openai", cfg);
+      expect(
+        await provider?.resolveSavedApiKey?.({
+          cfg,
+          agentDir: state.agentDir("work"),
+          providerConfig: {},
+          timeoutMs: 1000,
+          selectedExplicitly: true,
+        }),
+      ).toBe("speech-key");
+    }));
+
   it("keeps a working chosen speech key independent of a Models token binding", () =>
     withSpeech({ provider: "elevenlabs" }, async ({ cfg, baseUrl, keys, state }) => {
       cfg.models = {

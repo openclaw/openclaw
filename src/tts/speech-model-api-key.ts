@@ -31,6 +31,8 @@ export async function resolveBoundSpeechApiKey(params: {
   const store = await loadAuthProfileStoreForRuntimeAsync(agentDir, {
     readOnly: true,
     allowKeychainPrompt: false,
+    migrationProvider: params.provider,
+    config: params.cfg,
   });
   const reference = resolveProviderEntryApiKeyProfileReference({ ...params, store });
   if (reference.kind !== "profile" || reference.credential.type !== "api_key") {

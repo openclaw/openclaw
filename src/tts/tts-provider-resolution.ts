@@ -31,10 +31,8 @@ import {
   type TtsUserPrefs,
 } from "./tts-settings.js";
 import {
-  resolvePrimaryVoiceProviderCandidate,
   resolveSupportedVoiceModelRefs,
   resolveVoiceModelRefs,
-  resolveVoiceProviderCandidates,
   voiceProviderSupportsModel,
   type VoiceModelRef,
   type VoiceProviderCandidate,
@@ -571,39 +569,75 @@ export function resolveTtsProviderOrder(
   return [...ordered];
 }
 
-export function resolveTtsProviderCandidates(
+export async function* resolveTtsProviderCandidates(
   primary: TtsProvider,
-  cfg?: OpenClawConfig,
-  registry: TtsProviderRegistry = defaultProviderRegistry,
-): VoiceProviderCandidate[] {
-  const effectiveCfg = cfg ? resolveProviderRuntimeConfig(cfg, registry) : undefined;
+  cfg: OpenClawConfig,
+  registry: TtsProviderRegistry,
+  resolveProvider: (providerId: string) => Promise<SpeechProviderPlugin | undefined>,
+): AsyncGenerator<VoiceProviderCandidate> {
+  const effectiveCfg = resolveProviderRuntimeConfig(cfg, registry);
   const normalizedPrimary = registry.canonicalizeSpeechProviderId(primary, effectiveCfg) ?? primary;
   const providers = sortSpeechProvidersForAutoSelection(effectiveCfg, undefined, registry);
-  return resolveVoiceProviderCandidates({
-    primaryProvider: normalizedPrimary,
-    providers,
-    voiceModelConfig: normalizeSpeechVoiceModelConfig(
-      effectiveCfg?.agents?.defaults?.voiceModel,
-      providers,
-    ),
-  });
-}
-
-export function resolvePrimaryTtsProviderCandidate(
-  primary: TtsProvider,
-  cfg?: OpenClawConfig,
-  registry: TtsProviderRegistry = defaultProviderRegistry,
-): VoiceProviderCandidate {
-  const effectiveCfg = cfg ? resolveProviderRuntimeConfig(cfg, registry) : undefined;
-  const providers = sortSpeechProvidersForAutoSelection(effectiveCfg, undefined, registry);
-  return resolvePrimaryVoiceProviderCandidate({
-    primaryProvider: registry.canonicalizeSpeechProviderId(primary, effectiveCfg) ?? primary,
-    providers,
-    voiceModelConfig: normalizeSpeechVoiceModelConfig(
-      effectiveCfg?.agents?.defaults?.voiceModel,
-      providers,
-    ),
-  });
+  const primaryProvider = registry.getSpeechProvider(normalizedPrimary, effectiveCfg);
+  const modelProviders =
+    primaryProvider && !findInventoryProvider(providers, normalizedPrimary)
+      ? [...providers, primaryProvider]
+      : providers;
+  const voiceModelConfig = normalizeSpeechVoiceModelConfig(
+    effectiveCfg.agents?.defaults?.voiceModel,
+    modelProviders,
+  );
+  const refs = resolveVoiceModelRefs(voiceModelConfig);
+  const configuredPrimary = voiceModelConfig.primary ? refs[0] : undefined;
+  const primaryRef = refs.find(
+    (ref) =>
+      findInventoryProvider(modelProviders, ref.provider)?.id === normalizedPrimary &&
+      voiceProviderSupportsModel(primaryProvider, ref.model),
+  );
+  yield primaryRef
+    ? { provider: normalizedPrimary, voiceModel: primaryRef }
+    : { provider: normalizedPrimary };
+  const seenProviders = new Set([normalizedPrimary]);
+  for (const ref of refs) {
+    if (ref === primaryRef && ref === configuredPrimary) {
+      continue;
+    }
+    const known = findInventoryProvider(modelProviders, ref.provider);
+    const provider =
+      known ??
+      registry.getSpeechProvider(ref.provider, effectiveCfg) ??
+      (await resolveProvider(ref.provider));
+    if (!provider) {
+      continue;
+    }
+    if (!known) {
+      const [normalized] = resolveVoiceModelRefs(
+        normalizeSpeechVoiceModelConfig(
+          { primary: `${ref.provider}/${ref.model}`, timeoutMs: ref.timeoutMs },
+          [provider],
+        ),
+      );
+      if (!normalized) {
+        continue;
+      }
+      ref.model = normalized.model;
+    }
+    if (!voiceProviderSupportsModel(provider, ref.model)) {
+      continue;
+    }
+    ref.provider = provider.id;
+    const candidate = { provider: provider.id, voiceModel: ref };
+    if (ref !== configuredPrimary && !seenProviders.has(provider.id)) {
+      yield candidate;
+    }
+    seenProviders.add(provider.id);
+    yield candidate;
+  }
+  for (const provider of providers) {
+    if (!seenProviders.has(provider.id)) {
+      yield { provider: provider.id };
+    }
+  }
 }
 
 /** @deprecated Use isTtsProviderConfiguredAsync. Removal is pending until published plugins have migrated. */

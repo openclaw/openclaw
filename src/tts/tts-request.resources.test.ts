@@ -365,6 +365,53 @@ describe.each([
     },
   );
 
+  it("does not open a later fallback when an earlier one succeeds", async () => {
+    const primary = createFixture("primary-voice", true);
+    const fallback = createFixture("fallback-voice");
+    const unused = createFixture("unused-voice");
+    const fixtures: [SpeechFixture, ...SpeechFixture[]] = [primary, fallback, unused];
+    fixtures.forEach((fixture) => fixture.resume());
+    await withFixtures(fixtures, async () => {
+      const cfg = combineConfig(primary, [fallback, unused]);
+      cfg.tts = {
+        provider: primary.id,
+        providers: { [primary.id]: {}, [fallback.id]: {} },
+      };
+      cfg.agents = {
+        defaults: {
+          voiceModel: { fallbacks: ["fallback-voice/native-model", "unused-voice/native-model"] },
+        },
+      };
+      const result = await primary.run({ cfg, timeoutMs: undefined });
+      expect(result).toMatchObject({
+        success: true,
+        provider: fallback.id,
+        audioBuffer: pcm,
+        attemptedProviders: [primary.id, fallback.id],
+      });
+      expect(unused.state.connections).toHaveLength(0);
+      expectDisposed(fixtures);
+    });
+  });
+
+  it("does not resubmit a preferred provider's configured fallback model", async () => {
+    const catalog = createFixture("catalog-voice");
+    const preferred = createFixture("preferred-voice", true);
+    const fixtures: [SpeechFixture, ...SpeechFixture[]] = [catalog, preferred];
+    fixtures.forEach((fixture) => fixture.resume());
+    fs.writeFileSync(catalog.prefsPath, JSON.stringify({ tts: { provider: preferred.id } }));
+    await withFixtures(fixtures, async () => {
+      const cfg = combineConfig(catalog, [preferred]);
+      cfg.agents = { defaults: { voiceModel: { fallbacks: ["preferred-voice/native-model"] } } };
+      const result = await catalog.run({ cfg, timeoutMs: undefined });
+      expect(result).toMatchObject({ success: true, provider: catalog.id, audioBuffer: pcm });
+      expect(preferred.state.connections.flatMap((entry) => entry.requests)).toMatchObject([
+        { selectedExplicitly: true, providerConfig: { model: "native-model" } },
+      ]);
+      expectDisposed(fixtures);
+    });
+  });
+
   it("keeps preference-only direct providers out of the override fallback catalog", async () => {
     const catalog = createFixture("catalog-voice", false, 20);
     const override = createFixture("override-voice", true, 10);

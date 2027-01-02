@@ -25,10 +25,8 @@ import {
   getResolvedSpeechProviderConfigForVoiceModel,
   mergeProviderConfigWithPersona,
   resolveChosenTtsProvider,
-  resolveConfiguredSpeechProviders,
   prepareTtsProviderConfiguration,
   resolvePersonaProviderConfig,
-  resolvePrimaryTtsProviderCandidate,
   resolveSpeechProviderTimeoutMs,
   resolveTtsProviderAsync,
   resolveTtsProviderCandidates,
@@ -167,7 +165,7 @@ export async function acquireTtsRequest(
         !overrideProvider && !preferredProvider ? config.provider : undefined,
         ...catalog.map((provider) => provider.id),
       ];
-      let providers = await queries.resolveProviders({ cfg });
+      const providers = await queries.resolveProviders({ cfg });
       const lookups = new Map<string, SpeechProviderPlugin | undefined>();
       const requested = new Set(
         [...requestedInputs, ...providers.map((provider) => provider.id)].flatMap((id) => {
@@ -200,29 +198,25 @@ export async function acquireTtsRequest(
         params.isTalk ? undefined : prefs,
         providerRegistry,
       );
-      if (params.disableFallback) {
-        providers = [providerRegistry.getSpeechProvider(provider, cfg)].filter(
-          (entry) => entry !== undefined,
-        );
-      }
       async function* candidates(): AsyncGenerator<VoiceProviderCandidate> {
-        const first = resolvePrimaryTtsProviderCandidate(provider, cfg, providerRegistry);
-        yield first;
-        if (params.disableFallback) {
-          return;
-        }
-        providers = await resolveConfiguredSpeechProviders(cfg, providers, (providerId) =>
-          queries.resolveProvider({ providerId, cfg }),
-        );
-        const [primary, ...fallbacks] = resolveTtsProviderCandidates(
+        for await (const candidate of resolveTtsProviderCandidates(
           provider,
           cfg,
           providerRegistry,
-        );
-        for (const fallback of fallbacks) {
-          yield fallback.voiceModel && fallback.voiceModel === primary?.voiceModel
-            ? first
-            : fallback;
+          async (providerId) => {
+            const resolved = await queries.resolveProvider({ providerId, cfg });
+            lookups.set(providerId, resolved);
+            const canonical = normalizeSpeechProviderId(resolved?.id);
+            if (canonical) {
+              lookups.set(canonical, resolved);
+            }
+            return resolved;
+          },
+        )) {
+          yield candidate;
+          if (params.disableFallback) {
+            return;
+          }
         }
       }
       return {
