@@ -561,20 +561,26 @@ it("keeps a rejected offline message ahead of the later ones until it is retried
   });
 });
 
-it.each(["/reset", "/clear"])(
-  "keeps the old position off a message written offline behind its own %s",
-  async (command) => {
-    const queue = await saveOffline("anchor", "Before", command, "After");
-    expect(queue.map(({ text, expectedLeafEntryId }) => [text, expectedLeafEntryId])).toEqual([
-      ["Before", "anchor"],
-      [command, undefined],
-      ["After", undefined],
-    ]);
-    expect(listStoredChatOutboxes(makeAnchoredHost({}))[0]?.queue.at(-1)).toMatchObject({
-      text: "After",
-      sessionId: "original",
-      offlineTarget: "captured",
+it.each([
+  { command: "/reset", confirmed: true },
+  { command: "/reset", confirmed: false },
+  { command: "/clear", confirmed: true },
+  { command: "/clear", confirmed: false },
+])(
+  "drops the old position behind an own $command only once it succeeded: $confirmed",
+  async ({ command, confirmed }) => {
+    const queue = await saveOffline("anchor", command, "After");
+    expect(queue.at(-1)).toMatchObject({ text: "After", expectedLeafEntryId: "anchor" });
+    const send = vi.fn(ack("ok"));
+    const host = makeAnchoredHost({
+      "chat.send": send,
+      "sessions.reset": { ok: true, key: "agent:main", entry: { sessionId: "original" } },
     });
+    host.confirmConversationReset = async () => confirmed;
+    await subscribeAndResume(host);
+    await waitForFast(() => expect(host.chatQueue).toEqual([]));
+    expect(send.mock.lastCall?.[0]).toMatchObject({ message: "After" });
+    expect(send.mock.lastCall?.[0].expectedLeafEntryId === "anchor").toBe(!confirmed);
   },
 );
 

@@ -428,7 +428,7 @@ export async function admitChatSend(
           assertExpectedLeafActive(
             latestSession,
             expectedLeafEntryId,
-            p.expectedSessionId !== undefined,
+            request.targetPrecondition !== undefined,
           );
         }
         if (backingSessionId && latestSessionId !== backingSessionId) {
