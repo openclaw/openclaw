@@ -316,19 +316,26 @@ it.each([
   async (selected, inherited, expectedCommand) => {
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     cliProfile.selected = selected;
-    const { stateDir, packageDir } = makePlugin();
+    const home = tempDirs.make("openclaw-host-links-profile-home-");
+    const stateDir =
+      inherited === "work"
+        ? path.join(home, ".openclaw-work")
+        : tempDirs.make("openclaw-doctor-plugin-host-links-");
+    const { packageDir } = makePlugin({ stateDir });
     await writeInstallRecords(stateDir, {
       email: { source: "clawhub", installPath: packageDir } as PluginInstallRecord,
     });
     const baseParams = doctorParams(stateDir, false);
-    const params = {
-      ...baseParams,
-      env: {
-        ...baseParams.env,
-        OPENCLAW_PROFILE: inherited,
-        OPENCLAW_CONTAINER_HINT: undefined,
-      },
+    const env: NodeJS.ProcessEnv = {
+      ...baseParams.env,
+      HOME: home,
+      OPENCLAW_PROFILE: inherited,
+      OPENCLAW_CONTAINER_HINT: undefined,
     };
+    if (inherited === "work") {
+      delete env.OPENCLAW_STATE_DIR;
+    }
+    const params = { ...baseParams, env };
     await maybeRepairPluginOpenClawHostLinks(params);
     platform.mockRestore();
     expect(note).toHaveBeenCalledWith(
@@ -342,19 +349,22 @@ it.each([
 it("keeps the environment-selected profile on PowerShell replay", async () => {
   const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
   cliProfile.selected = undefined;
-  const { stateDir, packageDir } = makePlugin();
+  const home = tempDirs.make("openclaw-host-links-win-profile-home-");
+  const stateDir = path.join(home, ".openclaw-work");
+  const { packageDir } = makePlugin({ stateDir });
   await writeInstallRecords(stateDir, {
     email: { source: "clawhub", installPath: packageDir } as PluginInstallRecord,
   });
   const baseParams = doctorParams(stateDir, false);
-  await maybeRepairPluginOpenClawHostLinks({
-    ...baseParams,
-    env: {
-      ...baseParams.env,
-      OPENCLAW_PROFILE: "work",
-      OPENCLAW_CONTAINER_HINT: undefined,
-    },
-  });
+  const env: NodeJS.ProcessEnv = {
+    ...baseParams.env,
+    HOME: home,
+    USERPROFILE: home,
+    OPENCLAW_PROFILE: "work",
+    OPENCLAW_CONTAINER_HINT: undefined,
+  };
+  delete env.OPENCLAW_STATE_DIR;
+  await maybeRepairPluginOpenClawHostLinks({ ...baseParams, env });
   platform.mockRestore();
   expect(note).toHaveBeenCalledWith(
     expect.stringContaining("Repair with the following command to relink"),
@@ -366,6 +376,78 @@ it("keeps the environment-selected profile on PowerShell replay", async () => {
       "  & { $previous=$env:OPENCLAW_PROFILE; try { $env:OPENCLAW_PROFILE='work'; openclaw doctor --fix } finally { $env:OPENCLAW_PROFILE=$previous } }",
       "Command Prompt:",
       '  cmd /c "set OPENCLAW_PROFILE=work&& openclaw doctor --fix"',
+    ].join("\n"),
+  );
+});
+
+it("preserves a command-scoped state directory override when the named profile .env redirects state", async () => {
+  const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  cliProfile.selected = undefined;
+  const home = tempDirs.make("openclaw-host-links-home-");
+  const canonicalWork = path.join(home, ".openclaw-work");
+  const redirectedWork = path.join(home, "custom-work");
+  fs.mkdirSync(canonicalWork, { recursive: true });
+  fs.writeFileSync(
+    path.join(canonicalWork, ".env"),
+    `OPENCLAW_STATE_DIR=${redirectedWork}\n`,
+    "utf8",
+  );
+  const { stateDir, packageDir } = makePlugin({ stateDir: canonicalWork });
+  await writeInstallRecords(stateDir, {
+    email: { source: "clawhub", installPath: packageDir } as PluginInstallRecord,
+  });
+  const baseParams = doctorParams(stateDir, false);
+  await maybeRepairPluginOpenClawHostLinks({
+    ...baseParams,
+    env: {
+      ...baseParams.env,
+      HOME: home,
+      OPENCLAW_PROFILE: "work",
+      OPENCLAW_STATE_DIR: canonicalWork,
+      OPENCLAW_CONTAINER_HINT: undefined,
+    },
+  });
+  platform.mockRestore();
+  expect(noteCommandBlock).toHaveBeenCalledExactlyOnceWith(
+    `env OPENCLAW_PROFILE=work OPENCLAW_STATE_DIR=${canonicalWork} openclaw doctor --fix`,
+  );
+});
+
+it("preserves a command-scoped state directory override on Windows shells", async () => {
+  const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  cliProfile.selected = undefined;
+  const home = tempDirs.make("openclaw-host-links-win-home-");
+  const canonicalWork = path.join(home, ".openclaw-work");
+  const redirectedWork = path.join(home, "custom-work");
+  fs.mkdirSync(canonicalWork, { recursive: true });
+  fs.writeFileSync(
+    path.join(canonicalWork, ".env"),
+    `OPENCLAW_STATE_DIR=${redirectedWork}\n`,
+    "utf8",
+  );
+  const { stateDir, packageDir } = makePlugin({ stateDir: canonicalWork });
+  await writeInstallRecords(stateDir, {
+    email: { source: "clawhub", installPath: packageDir } as PluginInstallRecord,
+  });
+  const baseParams = doctorParams(stateDir, false);
+  await maybeRepairPluginOpenClawHostLinks({
+    ...baseParams,
+    env: {
+      ...baseParams.env,
+      USERPROFILE: home,
+      OPENCLAW_PROFILE: "work",
+      OPENCLAW_STATE_DIR: canonicalWork,
+      OPENCLAW_CONTAINER_HINT: undefined,
+    },
+  });
+  platform.mockRestore();
+  const quotedHome = `'${canonicalWork.replaceAll("'", "''")}'`;
+  expect(noteCommandBlock).toHaveBeenCalledExactlyOnceWith(
+    [
+      "PowerShell:",
+      `  & { $previous=$env:OPENCLAW_PROFILE; $previousStateDir=$env:OPENCLAW_STATE_DIR; try { $env:OPENCLAW_PROFILE='work'; $env:OPENCLAW_STATE_DIR=${quotedHome}; openclaw doctor --fix } finally { $env:OPENCLAW_PROFILE=$previous; $env:OPENCLAW_STATE_DIR=$previousStateDir } }`,
+      "Command Prompt:",
+      `  cmd /c "set OPENCLAW_PROFILE=work&& set "OPENCLAW_STATE_DIR=${canonicalWork}"&& openclaw doctor --fix"`,
     ].join("\n"),
   );
 });
