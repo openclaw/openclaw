@@ -1555,6 +1555,11 @@ extension OpenClawChatViewModel {
                     }
                 }
                 if hasNewWork, contract == nil { unchecked = await outbox.loadCommandsIfAvailable() ?? [] }
+                if hasNewWork, !self.startingChatChecks.isEmpty,
+                   let commands = await outbox.loadCommandsIfAvailable()
+                {
+                    self.confirmStartingChats(in: commands, routeLease: routeLease)
+                }
                 if contract == nil, self.needsRoutingContract(toSend: unchecked) {
                     contract = await GatewayChannelActor.$preparingChatSend.withValue(true) {
                         await routeLease.loadSessionRoutingContract?()
@@ -1580,9 +1585,6 @@ extension OpenClawChatViewModel {
                 guard let result = await group.next() else { break }
                 guard let (command, disposition) = result else {
                     self.wakeActiveOutboxFlush = nil
-                    if !self.startingChatChecks.isEmpty, let commands = await outbox.loadCommandsIfAvailable() {
-                        self.confirmStartingChats(in: commands, routeLease: routeLease)
-                    }
                     continue
                 }
                 sending -= 1
