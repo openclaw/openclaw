@@ -1,3 +1,5 @@
+import { isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { routeIdFromPath } from "../app-route-paths.ts";
 import { t } from "../i18n/index.ts";
 import { registerAgentCreationEnglish } from "../i18n/locales/en-agent-creation.ts";
@@ -158,9 +160,18 @@ export async function createApplicationAgent(
     if (context.gateway.snapshot.client !== client) {
       return;
     }
-    const message = t(created ? "agentChip.chatStartFailed" : "agentChip.creationFailed", {
-      error: formatUiError(error),
-    });
+    const accountProblem =
+      isGatewayProtocolResponseError(error) &&
+      isRecord(error.details) &&
+      error.details.accountProblem === true;
+    const message = t(
+      created
+        ? "agentChip.chatStartFailed"
+        : accountProblem
+          ? "agentChip.creationAccountFailed"
+          : "agentChip.creationFailed",
+      { error: formatUiError(error) },
+    );
     if (!created) {
       const waiting = ownsForeground();
       restoreUncreatedChat();

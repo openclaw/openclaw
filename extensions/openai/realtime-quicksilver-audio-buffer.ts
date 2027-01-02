@@ -95,9 +95,10 @@ export class OpenAIQuicksilverAudioClock {
         Math.floor((performance.now() - nextFrameAt) / OPENAI_QUICKSILVER_AUDIO_FRAME_DURATION_MS),
       );
       nextFrameAt += (skippedFrames + 1) * OPENAI_QUICKSILVER_AUDIO_FRAME_DURATION_MS;
-      this.timer = setTimeout(tick, Math.max(0, nextFrameAt - performance.now())).unref();
+      const timer = setTimeout(tick, Math.max(0, nextFrameAt - performance.now())).unref();
+      this.timer = timer;
       this.onFrame(skippedFrames);
-      if (this.backlogBytes() > INPUT_JITTER_ALLOWANCE_BYTES) {
+      if (this.timer === timer && this.backlogBytes() > INPUT_JITTER_ALLOWANCE_BYTES) {
         this.onFrame(0);
       }
     };

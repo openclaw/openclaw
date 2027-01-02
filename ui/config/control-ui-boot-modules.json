@@ -1889,7 +1889,7 @@
   "ui/src/pages/chat/components/chat-working-indicator.tsx",
   "ui/src/pages/chat/components/chat-workspace-conflict.tsx",
   "ui/src/pages/chat/components/file-draft-recovery-dialog-loading.tsx",
-  "ui/src/pages/chat/components/side-chat-switcher.tsx",
+  "ui/src/pages/chat/components/side-chat-switcher-lazy.tsx",
   "ui/src/pages/chat/components/submitted-app-context.tsx",
   "ui/src/pages/chat/components/widget-comment-intent.ts",
   "ui/src/pages/chat/components/widget-preview-layout.ts",

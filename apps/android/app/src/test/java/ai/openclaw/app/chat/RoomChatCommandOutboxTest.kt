@@ -50,6 +50,7 @@ class RoomChatCommandOutboxTest {
     idempotencyKey: String? = null,
     attachments: List<OutboxAttachmentPayload> = emptyList(),
     gatedEpoch: Long? = null,
+    mentions: List<ChatHumanMention> = emptyList(),
   ): ChatOutboxEnqueueResult =
     enqueue(
       gatewayId = gatewayId,
@@ -61,6 +62,7 @@ class RoomChatCommandOutboxTest {
       idempotencyKey = idempotencyKey,
       attachments = attachments,
       gatedEpoch = gatedEpoch,
+      mentions = mentions,
     )
 
   private suspend fun ChatCommandOutbox.enqueueQueued(
@@ -73,6 +75,7 @@ class RoomChatCommandOutboxTest {
     idempotencyKey: String? = null,
     attachments: List<OutboxAttachmentPayload> = emptyList(),
     gatedEpoch: Long? = null,
+    mentions: List<ChatHumanMention> = emptyList(),
   ): ChatOutboxItem =
     (
       enqueueResult(
@@ -85,6 +88,7 @@ class RoomChatCommandOutboxTest {
         idempotencyKey = idempotencyKey,
         attachments = attachments,
         gatedEpoch = gatedEpoch,
+        mentions = mentions,
       ) as ChatOutboxEnqueueResult.Queued
     ).item
 
@@ -505,14 +509,15 @@ class RoomChatCommandOutboxTest {
     }
 
   @Test
-  fun freshRetryIdentityKeepsAttachmentMetadataAndChunksReachable() =
+  fun freshRetryIdentityKeepsAttachmentsAndMentionedPeople() =
     runTest {
       val bytes = ByteArray(OUTBOX_ATTACHMENT_CHUNK_BYTES + 17) { (it % 251).toByte() }
       val queued =
         store.enqueueQueued(
-          text = "attachment retry",
+          text = "@Sam retry",
           nowMs = 10,
           attachments = listOf(payload(bytes, fileName = "proof.jpg")),
+          mentions = listOf(ChatHumanMention("sam-1", 0, 4)),
         )
       store.updateStatusIfAttempt(queued.id, 1, ChatOutboxStatus.Accepted, 0, null)
       store.confirmBranchChange("gateway-a", ChatOutboxScope("main", "main"), "leaf-new", OUTBOX_BRANCH_CHANGED_ERROR)
@@ -523,6 +528,7 @@ class RoomChatCommandOutboxTest {
         store.requeueCurrent(parked, nowMs = 20, replacementId = "fresh-attachment-id"),
       )
 
+      assertEquals(listOf(ChatHumanMention("sam-1", 0, 4)), store.load("gateway-a").single().mentions)
       val loaded = store.loadAttachments("fresh-attachment-id").single()
       assertEquals("proof.jpg", loaded.attachment.fileName)
       assertTrue(bytes.contentEquals(loaded.bytes))
@@ -1104,7 +1110,7 @@ class RoomChatCommandOutboxTest {
     }
 
   @Test
-  fun conditionalDeleteNeverRemovesAClaimedRow() =
+  fun conditionalDeleteAndEditNeverTouchAClaimedRow() =
     runTest {
       val first = store.enqueueQueued(text = "delete queued", nowMs = 1, idempotencyKey = "rollback-receipt")
       assertTrue(store.wasAdmitted("rollback-receipt"))
@@ -1112,10 +1118,31 @@ class RoomChatCommandOutboxTest {
       assertTrue(store.load("gateway-a").isEmpty())
       assertFalse(store.wasAdmitted("rollback-receipt"))
 
-      val claimed = store.enqueueQueued(text = "already claimed", nowMs = 2)
-      assertEquals(1, store.claimForSendingIfAttempt(claimed.id, claimed.attemptVersion, retryCount = 0, lastError = null))
-      assertFalse(store.deleteIfQueued(claimed.id))
+      val loaded = store.enqueueQueued(text = "old caption", nowMs = 2, attachments = listOf(payload(byteArrayOf(1, 2))))
+      assertTrue(store.updateQueuedText(loaded.id, "new caption", gatedEpoch = null))
+      // A dispatcher that read the old caption cannot claim the edited message with it.
+      assertEquals(0, store.claimForSendingIfAttempt(loaded.id, loaded.attemptVersion, retryCount = 0, lastError = null))
+      val edited = store.load("gateway-a").single()
+      assertEquals("new caption", edited.text)
+      assertEquals(loaded.attachments, edited.attachments)
+
+      assertEquals(1, store.claimForSendingIfAttempt(edited.id, edited.attemptVersion, retryCount = 0, lastError = null))
+      assertFalse(store.deleteIfQueued(edited.id))
+      assertFalse(store.updateQueuedText(edited.id, "too late", gatedEpoch = null))
+      assertEquals("new caption", store.load("gateway-a").single().text)
       assertEquals(ChatOutboxStatus.Sending, store.load("gateway-a").single().status)
+    }
+
+  @Test
+  fun editingAQueuedMessageKeepsNamingTheSamePersonUntilTheNameChanges() =
+    runTest {
+      val queued = store.enqueueQueued(text = "Ask @Sam", nowMs = 1, mentions = listOf(ChatHumanMention("sam-1", 4, 8)))
+
+      assertTrue(store.updateQueuedText(queued.id, "Please ask @Sam", gatedEpoch = null))
+      assertEquals(listOf(ChatHumanMention("sam-1", 11, 15)), store.load("gateway-a").single().mentions)
+
+      assertTrue(store.updateQueuedText(queued.id, "Please ask @Kim", gatedEpoch = null))
+      assertEquals(emptyList<ChatHumanMention>(), store.load("gateway-a").single().mentions)
     }
 
   @Test

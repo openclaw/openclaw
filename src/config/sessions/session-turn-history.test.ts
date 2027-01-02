@@ -9,6 +9,7 @@ import {
 import { resolveStorePath, upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/session-transcript-runtime.js";
 import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import {
   createOpenClawTestState,
@@ -166,6 +167,25 @@ it.each([
   });
   await Promise.all([history.append([answer("first", "a1")]), history.append(toolGroup())]);
   expect(await savedKeys()).toEqual(["a1", "t1:call", "t1:result"]);
+});
+
+it("keeps a message sent during the turn when the disk is full for a while", async () => {
+  let full = true;
+  const recorder = createUserTurnTranscriptRecorder({
+    input: { text: "one more thing", idempotencyKey: "u1" },
+    target: { ...scope, sessionEntry: undefined },
+    assertOriginalInputCommit: () => {
+      if (full) {
+        full = false;
+        throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
+      }
+    },
+  });
+  const history = createSessionTurnHistory({ ...scope, signal: new AbortController().signal });
+  const save = vi.fn(() => recorder.persistApproved());
+  await Promise.all([history.user(save), history.append([answer("reply", "a1")])]);
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(await savedKeys()).toEqual(["u1", "a1"]);
 });
 
 it("stops waiting for a locked database once the turn is stopped", async () => {

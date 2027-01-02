@@ -407,7 +407,6 @@ final class ChatHistoryProjectionTests: XCTestCase {
                 tokens: nil,
                 variant: .standard,
                 options: [],
-                showsAvatar: false,
                 footerState: nil,
                 speech: nil,
                 onboarding: false,

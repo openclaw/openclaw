@@ -398,8 +398,7 @@ export abstract class ChatPaneStateOwner {
                 (item) =>
                   item.sendRunId === runId &&
                   item.sendAttempts === 0 &&
-                  item.sendState === "waiting-reconnect" &&
-                  !item.retryAbortedAttempt,
+                  item.sendState === "waiting-reconnect",
               ) === true,
           }
         : null,

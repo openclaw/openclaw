@@ -1,154 +1,207 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.GatewayControlPage
+import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatBrowserTab
+import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.ControlUiWebView
-import ai.openclaw.app.ui.design.ClawPlainIconButton
+import ai.openclaw.app.ui.design.ClawEmptyState
+import ai.openclaw.app.ui.design.ClawRow
+import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawSheet
+import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTheme
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 
-/** Keep the browser mounted outside virtualized messages without changing transcript item indices. */
+private val previewShape = RoundedCornerShape(18.dp)
+
+/** Tabs this chat's own agent reported, latest first. The browser's full list may include other chats, so it is never read. */
+internal fun chatBrowserTabs(messages: List<ChatMessage>): List<ChatBrowserTab> =
+  messages
+    .asReversed()
+    .asSequence()
+    .flatMap { message -> message.content.asReversed().mapNotNull { it.toolActivity?.browserTab } }
+    .distinctBy { it.identity }
+    .toList()
+
+/** The last tab of each turn, keyed by the reply it belongs under. */
+internal fun chatTurnBrowserTabs(messages: List<ChatMessage>): Map<String, ChatBrowserTab> = chatTurnResults(messages) { it.toolActivity?.browserTab }.mapValues { it.value.last() }
+
+private val ChatBrowserTab.identity: List<String?> get() = listOf(target, node, profile, targetId)
+
+private val ChatBrowserTab.host: String? get() = url?.toUri()?.host?.takeIf(String::isNotBlank)
+
+private fun ChatBrowserTab.label(): String = title?.takeIf(String::isNotBlank) ?: host ?: nativeString("Browser tab")
+
+/** The page the agent opened, after the turn that opened it. */
 @Composable
-internal fun ChatBrowserLayout(
-  browser: @Composable (Dp) -> Unit,
+internal fun ChatBrowserRow(
+  tab: ChatBrowserTab,
+  onOpen: () -> Unit,
   modifier: Modifier = Modifier,
-  transcript: @Composable BoxScope.() -> Unit,
 ) {
-  BoxWithConstraints(modifier) {
-    val availableHeight = maxHeight
-    Column {
-      Box(Modifier.weight(1f), content = transcript)
-      browser(availableHeight)
+  ClawRow(
+    title = tab.label(),
+    modifier = modifier,
+    detail = tab.host.takeIf { it != tab.label() },
+    icon = ImageVector.vectorResource(R.drawable.ic_symbol_language),
+    trailing = {
+      Icon(ImageVector.vectorResource(R.drawable.ic_symbol_open_in_full), contentDescription = null, modifier = Modifier.size(18.dp), tint = ClawTheme.colors.textMuted)
+    },
+    onClick = onOpen,
+  )
+}
+
+/** Previews the agent's tab. It takes no input until you ask to control it. */
+@Composable
+internal fun ChatBrowserSheet(
+  tabs: List<ChatBrowserTab>,
+  initialTab: ChatBrowserTab,
+  sessionKey: String,
+  page: GatewayControlPage?,
+  connected: Boolean,
+  canControl: Boolean,
+  onReconnect: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var selected by remember { mutableStateOf(initialTab.identity) }
+  val tab = tabs.firstOrNull { it.identity == selected } ?: tabs.firstOrNull()
+  var controlling by remember(tab?.identity, page) { mutableStateOf(false) }
+  var visit by remember(tab?.identity, page) { mutableIntStateOf(0) }
+  LaunchedEffect(connected, canControl) { if (!connected || !canControl) controlling = false }
+  val ready = connected && page != null && canControl && page.browserFocusAvailable
+  ClawSheet(
+    title = nativeString("Browser"),
+    onDismissRequest = onDismiss,
+    onBack = onDismiss,
+    footer =
+      if (tab != null && ready) {
+        {
+          if (controlling) {
+            // The page may hold the browser, which pauses the agent until its connection closes.
+            ClawSecondaryButton(
+              nativeString("Done"),
+              {
+                controlling = false
+                visit++
+              },
+            )
+          } else {
+            ClawSecondaryButton(nativeString("Control browser"), { controlling = true }, icon = ImageVector.vectorResource(R.drawable.ic_symbol_touch_app))
+          }
+        }
+      } else {
+        null
+      },
+  ) {
+    when {
+      tab == null -> {
+        ClawEmptyState(title = nativeString("No open tabs"))
+      }
+
+      !connected || page == null -> {
+        ClawStatusStrip(
+          text = nativeString("Browser disconnected"),
+          modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_cloud_off),
+          actionLabel = nativeString("Reconnect"),
+          onAction = onReconnect,
+        )
+      }
+
+      !ready -> {
+        ClawStatusStrip(
+          text =
+            if (canControl) {
+              nativeString("Update the Gateway to view the browser here.")
+            } else {
+              nativeString("Your access to this Gateway doesn’t include the browser.")
+            },
+          modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_info),
+        )
+      }
+
+      else -> {
+        if (tabs.size > 1) {
+          ChatDetailTabs(tabs.map { it.identity }, tab.identity, { selected = it }) { identity -> tabs.first { it.identity == identity }.label() }
+        }
+        key(visit) { ChatBrowserPreview(tab, sessionKey, page, controlling) }
+        ClawRow(
+          title = tab.label(),
+          detail = tab.host.takeIf { it != tab.label() },
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_language),
+          horizontalPadding = 16.dp,
+        )
+      }
     }
   }
 }
 
 @Composable
-internal fun ChatBrowserCard(
+private fun ChatBrowserPreview(
   tab: ChatBrowserTab,
   sessionKey: String,
-  page: GatewayControlPage?,
-  connected: Boolean,
-  canControl: Boolean,
-  availableHeight: Dp,
-  onClose: () -> Unit,
+  page: GatewayControlPage,
+  controlling: Boolean,
 ) {
-  val identity = listOf(sessionKey, tab.target, tab.node, tab.profile, tab.targetId)
-  var expanded by rememberSaveable(page, identity) { mutableStateOf(false) }
   val uriHandler = LocalUriHandler.current
-  val url = remember(page, identity) { page?.let { chatBrowserUrl(it.baseUrl, sessionKey, tab) } }
-  BackHandler(enabled = expanded) { expanded = false }
-  Surface(
-    shape = RoundedCornerShape(ClawTheme.radii.sheet),
-    color = ClawTheme.colors.surfaceRaised,
-    border = BorderStroke(1.dp, ClawTheme.colors.border),
-    modifier = Modifier.fillMaxWidth(),
+  val url = remember(page, tab.identity) { chatBrowserUrl(page.baseUrl, sessionKey, tab) }
+  val height = (LocalWindowInfo.current.containerDpSize.height * 0.45f).coerceIn(160.dp, 420.dp)
+  val label = tab.label()
+  Box(
+    Modifier
+      .fillMaxWidth()
+      .padding(12.dp)
+      .height(height)
+      .clip(previewShape)
+      .background(ClawTheme.colors.canvas),
   ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Column(Modifier.weight(1f)) {
-          Text(nativeString("Agent browser"), style = ClawTheme.type.body, color = ClawTheme.colors.text)
-          tab.title?.takeIf { it.isNotBlank() }?.let { title ->
-            Text(
-              title,
-              style = ClawTheme.type.caption,
-              color = ClawTheme.colors.textMuted,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
-        }
-        ClawPlainIconButton(
-          icon = if (expanded) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
-          contentDescription = if (expanded) nativeString("Collapse browser") else nativeString("Control browser"),
-          onClick = { expanded = !expanded },
-          enabled = connected && canControl && page?.browserFocusAvailable == true,
-        )
-        ClawPlainIconButton(
-          icon = Icons.Default.Close,
-          contentDescription = nativeString("Close"),
-          onClick = onClose,
-        )
-      }
-      val notice =
-        when {
-          !connected || page == null -> nativeString("Browser offline. Reconnect to continue in this tab.")
-          !canControl -> nativeString("Browser control is unavailable with your current Gateway permissions.")
-          !page.browserFocusAvailable -> nativeString("Browser view unavailable. Update your Gateway and use its bundled web app.")
-          else -> null
-        }
-      if (notice != null) {
-        Text(
-          notice,
-          modifier = Modifier.padding(12.dp),
-          style = ClawTheme.type.caption,
-          color = ClawTheme.colors.textMuted,
-        )
-      } else if (page != null && url != null) {
-        key(page, url) {
-          val expandedHeight = (availableHeight * 0.6f).coerceIn(0.dp, 420.dp)
-          val previewHeight = (availableHeight * 0.3f).coerceIn(0.dp, 180.dp)
-          Box(Modifier.fillMaxWidth().height(if (expanded) expandedHeight else previewHeight)) {
-            ControlUiWebView(
-              page = page,
-              url = url,
-              modifier = Modifier.matchParentSize(),
-              interactive = expanded,
-              onExternalLink = { uriHandler.openUri(it) },
-            )
-            if (!expanded) {
-              Box(
-                Modifier
-                  .matchParentSize()
-                  .semantics { contentDescription = nativeString("Agent browser") }
-                  .clickable(
-                    role = Role.Button,
-                    onClickLabel = nativeString("Control browser"),
-                  ) { expanded = true },
-              )
-            }
-          }
-        }
-      }
+    key(page, url) {
+      ControlUiWebView(
+        page = page,
+        url = url,
+        modifier = Modifier.matchParentSize(),
+        interactive = controlling,
+        onExternalLink = { uriHandler.openUri(it) },
+      )
+    }
+    if (!controlling) {
+      // Touches on the preview stop here instead of reaching the agent's page.
+      Box(
+        Modifier
+          .matchParentSize()
+          .semantics { contentDescription = label }
+          .clickable(remember { MutableInteractionSource() }, indication = null) {},
+      )
     }
   }
 }
