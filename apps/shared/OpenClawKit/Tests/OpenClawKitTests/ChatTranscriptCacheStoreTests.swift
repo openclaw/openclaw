@@ -1336,6 +1336,7 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
             "client-state-outbox-reply-v12",
             "client-state-outbox-new-chat-v14",
             "client-state-outbox-expected-session-v15",
+            "client-state-outbox-mentions-v16",
         ])
     }
 }
@@ -2150,6 +2151,20 @@ final class ChatCommandOutboxStoreTests: ClientDatabaseTestSuite, @unchecked Sen
         let released = try #require(await store.claimNextCommand())
         #expect(released.id == "later")
         #expect(released.expectedSessionID == nil)
+    }
+
+    @Test(arguments: [nil, "broken", #"[{"profileId":"sam","start":0,"end":4}]"#] as [String?])
+    func `a message waiting from an older app still goes out`(saved: String?) async throws {
+        let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
+        #expect(await store.enqueueCommand(outboxCommand(id: "waiting", text: "@Sam look")))
+        try await databases.stateQueue.write { db in
+            try db.execute(sql: "UPDATE outbox_commands SET mentions_json = ?", arguments: [saved])
+        }
+        let state = try #require(await store.branchState(for: scope))
+        _ = try #require(await store.reconcileForTest(scope, previousState: state, gatewayChecksLeaf: true))
+        let claimed = try #require(await store.claimNextCommand())
+        #expect(claimed.text == "@Sam look")
+        #expect(claimed.mentions.map(\.profileId) == (saved?.hasPrefix("[") == true ? ["sam"] : []))
     }
 
     @Test(arguments: [OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError, "refused"])

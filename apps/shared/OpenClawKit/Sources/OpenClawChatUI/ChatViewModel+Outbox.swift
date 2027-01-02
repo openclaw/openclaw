@@ -859,6 +859,7 @@ extension OpenClawChatViewModel {
         queueMode: OpenClawChatQueueMode? = nil,
         replyToId: String? = nil,
         expectedSessionID: String? = nil,
+        mentions: [OpenClawChatHumanMention] = [],
         session: SessionSnapshot) async -> Bool
     {
         guard let outbox else { return false }
@@ -920,6 +921,7 @@ extension OpenClawChatViewModel {
             lastError: nil)
         command.expectedSessionID = ChatPayloadDecoding
             .trimmedNonEmptyString(expectedSessionID ?? self.composedSessionID)
+        command.mentions = mentions
         await self.waitForBootstrapOutboxBranchCapture(for: session)
         // Recheck restored or stale drafts before durable admission; an oversized
         // row would otherwise retry the same connection-closing frame after reconnect.
@@ -991,6 +993,7 @@ extension OpenClawChatViewModel {
         runId: String,
         text: String,
         replyToId: String?,
+        mentions: [OpenClawChatHumanMention],
         thinking: String,
         messageID: UUID,
         session: SessionSnapshot,
@@ -1004,7 +1007,7 @@ extension OpenClawChatViewModel {
               let deliverySessionKey = self.outboxDeliverySessionKey(for: session, agentID: agentID),
               let routingContract = self.outboxRoutingContract(for: session)
         else { return false }
-        let command = OpenClawChatOutboxCommand(
+        var command = OpenClawChatOutboxCommand(
             id: runId,
             sessionKey: session.key,
             deliverySessionKey: deliverySessionKey,
@@ -1020,6 +1023,7 @@ extension OpenClawChatViewModel {
             lastError: deliveryIsAmbiguous
                 ? OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError
                 : nil)
+        command.mentions = mentions
         await self.waitForBootstrapOutboxBranchCapture(for: session)
         guard await outbox.enqueueCommand(command) else { return false }
         guard self.isCurrentSession(session) else { return true }
@@ -1869,6 +1873,7 @@ extension OpenClawChatViewModel {
                 expectedSessionSettings: command.expectedSessionSettings,
                 queueMode: command.queueMode)
             target.replyToId = command.replyToId
+            target.mentions = command.mentions
             if routeLease.supportsInputCustody {
                 target.expectedLeafEntryID = command.expectedLeafEntryID
                 target.expectedSessionID = command.expectedSessionID
