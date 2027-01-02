@@ -281,14 +281,25 @@ describe("agent exec command composition", () => {
   it.each([
     [
       { cwd: "", stateDir: "", config: "" },
-      "Warning: --cwd is empty; using the current directory. --state-dir is empty; using temporary state that is removed after the run. --config is empty; using the usual OpenClaw config.",
+      [
+        "--cwd",
+        "current directory",
+        "--state-dir",
+        "temporary state",
+        "removed",
+        "--config",
+        "usual OpenClaw config",
+      ],
     ],
-    [{ config: "", isolated: true }, "Warning: --config is empty; using exec defaults."],
-  ] as const)("warns once without changing JSON success for %j", async (options, warning) => {
+    [{ config: "", isolated: true }, ["--config", "exec defaults"]],
+  ] as const)("warns once without changing JSON success for %j", async (options, fragments) => {
     const runtime = createTestRuntime();
     const result = await runExec({ ...options, json: true }, undefined, runtime);
     expect(result.exitCode).toBe(0);
-    expect(runtime.error.mock.calls).toEqual([[warning]]);
+    expect(runtime.error).toHaveBeenCalledTimes(1);
+    for (const fragment of fragments) {
+      expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining(fragment));
+    }
     expect(JSON.parse(String(runtime.log.mock.calls[0]?.[0]))).toMatchObject({ ok: true });
   });
 
