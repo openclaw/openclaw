@@ -252,6 +252,9 @@ async function resolveGitHubIdentityFacts(
           ? "refreshing"
           : (oauth.record.refreshFailure ??
             (oauth.record.refreshExpiresAtMs <= Date.now() ? "expired" : "available"));
+  // A retained claim fences automatic retry; only a cleared claim has a retry pending.
+  const refreshRetryEligible =
+    refreshState === "failed" && oauthRecord ? oauthRecord.refreshClaim === undefined : undefined;
   return {
     source: identity.source,
     ...(probe?.status === "available" && probe.stale ? { stale: true } : {}),
@@ -272,6 +275,7 @@ async function resolveGitHubIdentityFacts(
           : "none",
     accessExpiresAtMs: oauthRecord?.accessExpiresAtMs ?? null,
     refreshState,
+    refreshRetryEligible,
     oauthScopes: [...(oauthRecord?.scopes ?? [])],
     repositoryGrants: "unknown",
   };
