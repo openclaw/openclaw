@@ -47,11 +47,10 @@ function refresh(root: HTMLElement, pane: PaneHighlight): void {
   if (pane.disposed) {
     return;
   }
-  const viewport = root.getBoundingClientRect();
-  const clips = new Map<Element, HighlightViewport>();
   const changed =
     pane.queryChanged || pane.geometryDirty ? pane.blocks.keys() : pane.dirty.values();
-  for (const element of changed) {
+  const targets = Array.from(changed);
+  for (const element of targets) {
     const block = pane.blocks.get(element);
     if (!block) {
       continue;
@@ -76,6 +75,20 @@ function refresh(root: HTMLElement, pane: PaneHighlight): void {
         }
       }
       revealMarkdownCodeBlockMatches(new Set(block.result.nodes.map((entry) => entry.clip)));
+    }
+  }
+  const viewport = root.getBoundingClientRect();
+  const clips = new Map<Element, HighlightViewport>();
+  for (const element of targets) {
+    const block = pane.blocks.get(element);
+    if (!block?.result?.nodes.length) {
+      continue;
+    }
+    if (!block.ranges.size) {
+      const box = element.getBoundingClientRect();
+      if (box.height > 0 && (box.bottom <= viewport.top || box.top >= viewport.bottom)) {
+        continue;
+      }
     }
     for (const entry of block.result.nodes) {
       let visibleViewport: HighlightViewport = viewport;

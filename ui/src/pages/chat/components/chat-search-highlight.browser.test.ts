@@ -211,9 +211,11 @@ it("materializes matches as their text enters the viewport without searching it 
   });
   const highlightedNodes = () =>
     Array.from(CSS.highlights.get(CHAT_SEARCH_HIGHLIGHT) ?? [], (range) => range.startContainer);
+  const geometry = vi.spyOn(Range.prototype, "getBoundingClientRect");
   search.setQuery(compileTranscriptSearch("needle"));
   await nextFrame();
   expect(highlightedNodes()).toEqual([first.firstChild]);
+  expect(geometry).toHaveBeenCalledTimes(1);
   const read = vi.spyOn(document, "createTreeWalker");
   root.scrollTop = root.scrollHeight;
   publishTranscriptScroll(root, {
@@ -227,7 +229,7 @@ it("materializes matches as their text enters the viewport without searching it 
   expect(highlightedNodes()).toEqual([last.firstChild]);
   expect(read).not.toHaveBeenCalled();
   search.close();
-  const geometry = vi.spyOn(Range.prototype, "getBoundingClientRect");
+  geometry.mockClear();
   root.scrollTop = 0;
   publishTranscriptScroll(root, {
     type: "offset",
