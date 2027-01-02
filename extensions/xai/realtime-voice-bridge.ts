@@ -38,12 +38,75 @@ class XaiRealtimeMalformedAudioError extends Error {}
 
 const XAI_REALTIME_INPUT_SETTLE_MS = 1_500;
 
+// Terminal order wins. Keep buffered items that a partial response omitted.
+function reconcileTranscript(
+  buffer: ReadonlyMap<string | symbol, string>,
+  terminal: { id?: string; text: string }[],
+) {
+  const pending = new Map(buffer);
+  const buffered = Array.from(pending.values()).join("");
+  const only = terminal.length === 1 ? terminal[0] : undefined;
+  if (only?.text) {
+    // A lone anonymous delta is provisional. A completed item needs a matching prefix.
+    const anonymous = Array.from(pending.keys()).some((key) => !key || typeof key === "symbol");
+    if (
+      (pending.size === 1 && pending.has("")) ||
+      ((!only.id || anonymous) && only.text.startsWith(buffered))
+    ) {
+      return only.text;
+    }
+  }
+  // Reserve exact IDs before pairing anonymous entries, each at most once.
+  const matches = terminal.map<string | symbol | undefined>(({ id }) =>
+    id && pending.has(id) ? id : undefined,
+  );
+  const reserved = new Set(matches.filter((key) => key !== undefined));
+  for (const [index, { id, text }] of terminal.entries()) {
+    if (matches[index] !== undefined || !text) {
+      continue;
+    }
+    for (const [key, value] of pending) {
+      if (reserved.has(key) || (id && typeof key === "string" && key)) {
+        continue;
+      }
+      if (value === text || (key === "" && text.startsWith(value))) {
+        matches[index] = key;
+        reserved.add(key);
+        break;
+      }
+    }
+  }
+  const result: string[] = [];
+  for (const [index, item] of terminal.entries()) {
+    const match = matches[index];
+    if (match !== undefined || !reserved.size) {
+      for (const [key, value] of pending) {
+        if (key === match) {
+          pending.delete(key);
+          reserved.delete(key);
+          result.push(item.text || value);
+          break;
+        }
+        if (!reserved.has(key)) {
+          pending.delete(key);
+          result.push(value);
+        }
+      }
+    }
+    if (match === undefined) {
+      result.push(item.text);
+    }
+  }
+  return [...result, ...pending.values()].join("");
+}
+
 export class XaiRealtimeVoiceBridge
   extends XaiRealtimeVoiceProtocol
   implements RealtimeVoiceBridge
 {
-  private assistantTranscriptBuffer = "";
+  private readonly assistantTranscript = new Map<string | symbol, string>();
   private assistantTranscriptFinalized = false;
+  private pendingTranscriptItem?: string;
   private pendingInputTranscript: { key: string; text: string } | undefined;
   private finalizedInputTranscriptKeys = new Set<string>();
   private inputSpeechSequence = 0;
@@ -189,7 +252,13 @@ export class XaiRealtimeVoiceBridge
   }
 
   close(): void {
-    this.transport.close();
+    try {
+      if (this.config.onIncompleteTranscript) {
+        this.flushAssistantTranscript(undefined, true);
+      }
+    } finally {
+      this.transport.close();
+    }
   }
 
   isConnected(): boolean {
@@ -385,20 +454,41 @@ export class XaiRealtimeVoiceBridge
       case "response.output_text.delta":
       case "response.output_audio_transcript.delta":
         if (event.delta) {
-          this.appendAssistantTranscriptDelta(event.delta);
+          this.appendAssistantTranscriptDelta(event.delta, event.item_id);
         }
         return;
       case "response.text.done":
       case "response.output_text.done":
-      case "response.output_audio_transcript.done":
+      case "response.output_audio_transcript.done": {
         if (this.isCurrentInputResponse(event)) {
           this.flushPendingInputTranscript();
           if (!this.acceptsEvent(connection)) {
             return;
           }
         }
-        this.flushAssistantTranscript(event.transcript ?? event.text);
+        // An item can finish before the enclosing response fails.
+        const itemId = event.item_id ?? this.pendingTranscriptItem;
+        if (itemId === this.pendingTranscriptItem) {
+          this.pendingTranscriptItem = undefined;
+        }
+        const anonymous = this.assistantTranscript.get("");
+        const itemText =
+          event.transcript ||
+          event.text ||
+          this.assistantTranscript.get(this.transcriptKey(itemId)) ||
+          anonymous;
+        if (this.config.onIncompleteTranscript) {
+          if (itemText) {
+            if (!itemId || (anonymous && !this.assistantTranscript.has(itemId))) {
+              this.assistantTranscript.delete("");
+            }
+            this.assistantTranscript.set(itemId || Symbol("completed item"), itemText);
+          }
+        } else {
+          this.flushAssistantTranscript(event.transcript ?? event.text);
+        }
         return;
+      }
       case "conversation.item.input_audio_transcription.delta":
         if (event.delta) {
           this.config.onTranscript?.("user", event.delta, false);
@@ -479,18 +569,31 @@ export class XaiRealtimeVoiceBridge
             }
           }
           if (this.acceptsEvent(connection)) {
-            const terminalTranscript = output
-              .filter((item) => item.type === "message" && item.role === "assistant")
-              .flatMap((item) => (Array.isArray(item.content) ? item.content.filter(isRecord) : []))
-              .map((content) =>
-                typeof content.transcript === "string"
-                  ? content.transcript
-                  : typeof content.text === "string"
-                    ? content.text
-                    : "",
-              )
-              .join("");
-            this.flushAssistantTranscript(terminalTranscript);
+            const messages = output.filter(
+              (item) => item.type === "message" && item.role === "assistant",
+            );
+            const terminal: { id?: string; text: string }[] = [];
+            for (const item of messages) {
+              const text = (Array.isArray(item.content) ? item.content.filter(isRecord) : [])
+                .map((part) =>
+                  typeof part.transcript === "string"
+                    ? part.transcript
+                    : typeof part.text === "string"
+                      ? part.text
+                      : "",
+                )
+                .join("");
+              terminal.push({
+                id: typeof item.id === "string" && item.id ? item.id : undefined,
+                text,
+              });
+            }
+            this.flushAssistantTranscript(
+              this.config.onIncompleteTranscript
+                ? reconcileTranscript(this.assistantTranscript, terminal)
+                : terminal.map((item) => item.text).join(""),
+              outcome.status !== "completed",
+            );
           }
           if (this.outputResponse) {
             this.outputResponse.ended = true;
@@ -617,29 +720,46 @@ export class XaiRealtimeVoiceBridge
     });
   }
 
-  private appendAssistantTranscriptDelta(delta: string): void {
+  private transcriptKey(itemId?: string): string {
+    return this.config.onIncompleteTranscript ? (itemId ?? "") : "";
+  }
+
+  private appendAssistantTranscriptDelta(delta: string, itemId?: string): void {
     if (this.assistantTranscriptFinalized) {
-      this.assistantTranscriptBuffer = "";
+      this.assistantTranscript.clear();
+      this.pendingTranscriptItem = undefined;
       this.assistantTranscriptFinalized = false;
     }
-    this.assistantTranscriptBuffer += delta;
+    this.pendingTranscriptItem = itemId ?? this.pendingTranscriptItem;
+    const key = this.transcriptKey(this.pendingTranscriptItem);
+    const prefix = this.assistantTranscript.get(key) ?? this.assistantTranscript.get("") ?? "";
+    if (key && !this.assistantTranscript.has(key)) {
+      this.assistantTranscript.delete("");
+    }
+    this.assistantTranscript.set(key, prefix + delta);
     this.config.onTranscript?.("assistant", delta, false);
   }
 
-  private flushAssistantTranscript(finalTranscript?: string): void {
+  private flushAssistantTranscript(finalTranscript?: string, incomplete = false): void {
     if (this.assistantTranscriptFinalized) {
       return;
     }
-    const transcript = finalTranscript || this.assistantTranscriptBuffer;
+    const transcript = finalTranscript || Array.from(this.assistantTranscript.values()).join("");
+    this.assistantTranscript.clear();
+    this.pendingTranscriptItem = undefined;
     if (transcript) {
-      this.config.onTranscript?.("assistant", transcript, true);
       this.assistantTranscriptFinalized = true;
+      if (incomplete && this.config.onIncompleteTranscript) {
+        this.config.onIncompleteTranscript(transcript);
+      } else {
+        this.config.onTranscript?.("assistant", transcript, true);
+      }
     }
-    this.assistantTranscriptBuffer = "";
   }
 
   private resetAssistantTranscript(): void {
-    this.assistantTranscriptBuffer = "";
+    this.assistantTranscript.clear();
+    this.pendingTranscriptItem = undefined;
     this.assistantTranscriptFinalized = false;
   }
 

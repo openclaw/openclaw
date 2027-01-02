@@ -79,6 +79,7 @@ export class DiscordRealtimeOutput {
     private readonly params: {
       player: DiscordRealtimePlayer;
       continuous: boolean;
+      deferStart?: boolean;
       onStart: () => void;
       onClose: (output: DiscordRealtimeOutput, reason: string) => void;
       onBargeIn: (reason: string) => boolean;
@@ -93,6 +94,7 @@ export class DiscordRealtimeOutput {
       type: "output-create",
       id: this.id,
       continuous: params.continuous,
+      ...(params.deferStart ? { deferStart: true } : {}),
       clock: this.clock.buffer,
     });
   }

@@ -427,6 +427,30 @@ it.each(["clear", "close"] as const)(
   },
 );
 
+it("keeps an answer's save result when another lane speaks it again", async () => {
+  const fixture = createRealtimePlaybackFixture();
+  const { playback: next } = fixture.createLane();
+  const { playback: first } = fixture;
+  const saved = Promise.resolve(true);
+  try {
+    first.enqueueExactSpeechMessage("On it.");
+    first.enqueueExactSpeechMessage("On it.");
+    first.activeExactSpeech()!.saved = saved;
+    first.close(true);
+    first.transferPendingSpeechTo(next);
+    expect(next.activeExactSpeech()?.saved).toBe(saved);
+    next.handleResponseDone({ status: "completed" });
+    expect(next.activeExactSpeech()).toEqual({ text: "On it." });
+    expect(next.isDiscardedUnheard()).toBe(false);
+    next.clearOutputAudio("barge-in");
+    expect(next.isDiscardedUnheard()).toBe(true);
+    next.handleResponseDone({ status: "completed" });
+    expect(next.activeExactSpeech()).toBeUndefined();
+  } finally {
+    fixture.close();
+  }
+});
+
 it("does not deliver a cancelled lane's Idle or late terminal to its replacement", async () => {
   const fixture = createRealtimePlaybackFixture();
   const next = fixture.createLane();
@@ -850,6 +874,22 @@ it("clears active direct output for room controls without muting continuous repl
     await vi.waitFor(() => expect(fixture.playback.isOutputAudioActive()).toBe(true));
   } finally {
     sender.close();
+    fixture.close();
+  }
+});
+it("does not credit a queued response with earlier playback in the same lane", () => {
+  const fixture = createRealtimePlaybackFixture();
+  const { playback } = fixture;
+  try {
+    playback.beginResponse();
+    playback.sendOutputAudio(Buffer.alloc(24000));
+    fixture.requireActiveState("first answer must be playing");
+    playback.handleResponseDone({ status: "completed" });
+    playback.beginResponse();
+    playback.sendOutputAudio(Buffer.alloc(24000));
+    playback.clearOutputAudio("barge-in");
+    expect(playback.isDiscardedUnheard()).toBe(true);
+  } finally {
     fixture.close();
   }
 });

@@ -27,6 +27,7 @@ import type { DiscordRealtimePlayer } from "./realtime-player.js";
 import {
   DiscordRealtimeRecording,
   type DiscordRealtimeRecordingInput,
+  type RecordingDrains,
 } from "./realtime-recording.js";
 import { resolveDiscordRealtimeSpeakerConfig } from "./realtime-speaker-config.js";
 import { DiscordRealtimeTurns } from "./realtime-turns.js";
@@ -100,6 +101,7 @@ export class DiscordRealtimeSpeakerSession {
       sessionId: string;
       preparedProvider: ResolvedRealtimeVoiceProvider;
       standby?: boolean;
+      recordingDrains?: RecordingDrains;
       conversationHistory?: readonly RealtimeVoiceTranscriptEntry[];
     },
   ) {
@@ -108,6 +110,7 @@ export class DiscordRealtimeSpeakerSession {
       entry: this.params.entry,
       isCurrent: () => this.lifecycle.status !== "stopped",
       warn: (message) => logger.warn(message),
+      roomDrains: this.params.recordingDrains ?? new Set(),
     });
     this.harness = createRealtimeVoiceSessionHarness<AgentProxyConsultState>({
       talk: {
@@ -145,6 +148,7 @@ export class DiscordRealtimeSpeakerSession {
     };
     this.playback = new DiscordRealtimePlayback({
       ...context,
+      replyInput: () => this.recording.replyInput(),
       bridgeReady: () => this.isReady(),
       buildSpeakExactMessage: (text) =>
         buildRealtimeVoiceSpeakExactMessage({
@@ -223,6 +227,7 @@ export class DiscordRealtimeSpeakerSession {
         this.playback.drainQueuedExactSpeechMessages();
       }
     };
+    let itemCompletedAt: number | undefined;
     this.bridge = this.harness.createBridge({
       provider: resolved.provider,
       capabilities,
@@ -266,9 +271,31 @@ export class DiscordRealtimeSpeakerSession {
           this.harness.flushOutput(() => this.playback.clearOutputAudio("provider-clear-audio"));
         },
       },
+      onIncompleteTranscript: () => this.recording.endReply(),
       onTranscript: (role, text, isFinal) => {
         if (this.lifecycle.status === "stopped") {
           return;
+        }
+        if (!isFinal && role === "assistant") {
+          this.recording.beginReply(this.playback.activeExactSpeech());
+        }
+        if (isFinal && role === "assistant") {
+          const duplicate =
+            itemCompletedAt === undefined
+              ? this.playback.suppressDuplicateControlSpeech(text)
+              : this.playback.suppressDuplicateControlSpeech(text, itemCompletedAt);
+          itemCompletedAt = undefined;
+          const recorded = duplicate ? "" : text.trim();
+          if (
+            !this.playback.isDiscardedUnheard() &&
+            this.outputEnabled &&
+            !this.policy.handlesAgentConsult &&
+            recorded
+          ) {
+            this.recording.reply(recorded, this.playback.activeExactSpeech());
+          } else {
+            this.recording.endReply();
+          }
         }
         if (this.lifecycle.status === "closing") {
           if (role === "user" && isFinal && text.trim()) {
@@ -277,9 +304,6 @@ export class DiscordRealtimeSpeakerSession {
           return;
         }
         this.markProviderGenerationObserved();
-        if (isFinal && role === "assistant") {
-          this.playback.suppressDuplicateControlSpeech(text);
-        }
         if (role !== "user") {
           return;
         }
@@ -309,16 +333,29 @@ export class DiscordRealtimeSpeakerSession {
         if (this.isStopped()) {
           return;
         }
+        // Use item completion for the window, but never interrupt before the whole reply is known.
+        if (
+          event.direction === "server" &&
+          (event.type === "response.text.done" ||
+            event.type === "response.output_text.done" ||
+            event.type === "response.output_audio_transcript.done")
+        ) {
+          itemCompletedAt = Date.now();
+        } else if (event.type === "response.created" || event.type === "session.continuity.reset") {
+          itemCompletedAt = undefined;
+        }
         this.handleBridgeEvent(event);
         if (event.direction === "client" && event.type === "session.reconnect.ready") {
           onReady();
         }
       },
       onResponseDone: (outcome) => {
+        itemCompletedAt = undefined;
         if (this.isStopped()) {
           return;
         }
         this.markProviderGenerationObserved();
+        this.recording.endReply();
         this.playback.handleResponseDone(outcome);
         if (outcome.status === "cancelled") {
           logger.info(
@@ -367,6 +404,7 @@ export class DiscordRealtimeSpeakerSession {
     this.drain();
     this.flushSuppressedRealtimeErrors();
     this.consults.close(disposition === "detach");
+    this.recording.beginReply(this.playback.activeExactSpeech());
     this.playback.close(disposition === "detach");
     const finish = () => {
       const dispose = () => {
@@ -377,10 +415,7 @@ export class DiscordRealtimeSpeakerSession {
         this.bridge = null;
         this.realtimeProviderId = undefined;
       };
-      const recordingCompletion = this.recording.finish();
-      if (recordingCompletion) {
-        return recordingCompletion.finally(dispose);
-      }
+      this.recording.finish(disposition === "detach");
       dispose();
       return undefined;
     };
@@ -439,13 +474,13 @@ export class DiscordRealtimeSpeakerSession {
         this.lastActivityAt = Date.now();
         try {
           if (reason === "incomplete-input") {
-            recordingInput?.exclude();
+            recordingInput?.reject();
             this.params.onTerminalError(new Error("Discord realtime received incomplete speech."));
           } else {
             turn.close();
           }
         } catch (error) {
-          recordingInput?.exclude();
+          recordingInput?.reject();
           throw error;
         } finally {
           recordingInput?.seal("audio");
@@ -482,7 +517,16 @@ export class DiscordRealtimeSpeakerSession {
   }
 
   transferPendingSpeechTo(replacement: DiscordRealtimeSpeakerSession): void {
-    this.playback.transferPendingSpeechTo(replacement.playback);
+    const original = this.recording.replyCapture() ?? null;
+    this.playback.transferPendingSpeechTo({
+      deliverRetainedSpeech: (text, retained, capture = original, recording = this.recording) =>
+        replacement.playback.deliverRetainedSpeech(
+          text,
+          retained,
+          retained?.input ? (retained.input.replyCapture ?? null) : capture,
+          recording,
+        ),
+    });
   }
 
   readVoiceSelection(): RealtimeVoiceSelectionInfo {
@@ -615,6 +659,7 @@ export class DiscordRealtimeSpeakerSession {
       this.resetProviderContinuity(event.type);
     }
     if (event.direction === "server" && event.type === "response.created") {
+      this.recording.beginReply(this.playback.activeExactSpeech());
       this.playback.beginResponse();
     }
     if (event.direction === "server" && event.type === "input_audio_buffer.speech_started") {
@@ -640,7 +685,7 @@ export class DiscordRealtimeSpeakerSession {
       this.lifecycle.status = "starting";
     }
     this.providerContinuityEpoch += 1;
-    this.recording.close();
+    this.recording.resetContinuity();
     this.consults.resetProviderContinuity();
     this.turns.resetProviderContinuity();
     this.playback.resetProviderContinuity(reason);

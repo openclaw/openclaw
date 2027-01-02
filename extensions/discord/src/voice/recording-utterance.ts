@@ -3,7 +3,7 @@ import type { DiscordVoiceTranscriptCapture } from "./recording-types.js";
 export type RecordingSource = { guildId: string; channelId: string; voiceSessionKey: string };
 
 export function publishRecordingUtterance(
-  capture: DiscordVoiceTranscriptCapture,
+  capture: Pick<DiscordVoiceTranscriptCapture, "sessionId" | "onUtterance">,
   { guildId, channelId, voiceSessionKey }: RecordingSource,
   speaker: { id: string; label: string },
   { text, startedAt }: { text: string; startedAt?: number },

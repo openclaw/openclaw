@@ -42,6 +42,17 @@ Capture records everyone in the room, including people who cannot command the bo
 Being recorded does not grant access to conversation, agent tools, or run controls.
 Discord identifies speakers by account, so two people on one microphone share a name.
 
+### Assistant replies
+
+An **Assistant** entry records the final text received from the realtime voice model.
+It does not confirm that everyone in the room heard the reply.
+
+- If playback stops early, the transcript can include words that nobody heard.
+- If Discord accepts the final text while audio is queued, the entry stays even if playback never starts.
+- If Discord discards an unheard reply before its final text arrives, the reply is not saved.
+- If the provider marks a final as incomplete, the reply is not saved. Google Live does this when the model is interrupted before sending audio, and for text still pending when the session closes.
+- Replies from GPT-Live models are not saved.
+
 ### Transcription
 
 Recording the full room requires a configured [speech-to-text provider](/nodes/audio).

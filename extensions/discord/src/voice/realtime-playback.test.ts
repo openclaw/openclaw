@@ -133,6 +133,94 @@ defineDiscordVoiceTests(
       }
     });
 
+    it.each(["reset", "next response"])(
+      "does not reuse a playback decision after %s",
+      async (boundary) => {
+        const { DiscordRealtimePlayback } = await import("./realtime-playback.js");
+        const dedupe = vi.spyOn(
+          DiscordRealtimePlayback.prototype,
+          "suppressDuplicateControlSpeech",
+        );
+        const { bridgeParams, entry, manager } = await createJoinedAgentProxyFixture({
+          cfg: ownerConfig,
+        });
+        try {
+          beginSpeakerTurn(entry, { realAdmission: true });
+          bridgeParams.onEvent?.({ direction: "server", type: "response.created" });
+          bridgeParams.onTranscript?.("assistant", "Earlier item", false);
+          expect(dedupe).not.toHaveBeenCalledWith("Earlier item");
+          if (boundary === "reset") {
+            bridgeParams.onEvent?.({ direction: "client", type: "session.continuity.reset" });
+            bridgeParams.onEvent?.({ direction: "client", type: "session.reconnect.ready" });
+          } else {
+            bridgeParams.onEvent?.({ direction: "server", type: "response.created" });
+          }
+          bridgeParams.onTranscript?.("assistant", "New reply", true);
+          expect(dedupe).toHaveBeenCalledWith("New reply");
+        } finally {
+          dedupe.mockRestore();
+          await manager.destroy();
+        }
+      },
+    );
+
+    it.each(
+      [
+        "response.text.done",
+        "response.output_text.done",
+        "response.output_audio_transcript.done",
+      ].flatMap((type) => [0, 4800, 5100].map((elapsed) => ({ type, elapsed }))),
+    )(
+      "stops standalone control speech only on confirmation ($type at $elapsed ms)",
+      async ({ type, elapsed }) => {
+        const text = "Cancelled the active OpenClaw run.";
+        controlRealtimeVoiceAgentRunMock.mockResolvedValueOnce({
+          ok: true,
+          mode: "cancel",
+          sessionKey: "discord:g1:c1",
+          sessionId: "embedded-active",
+          active: true,
+          queued: false,
+          target: "embedded_run",
+          message: text,
+          speak: true,
+          show: true,
+          suppress: false,
+        });
+        const { bridgeParams, entry, manager } = await createJoinedAgentProxyFixture({
+          cfg: ownerConfig,
+          config: { voice: { realtime: { requireWakeName: false } } },
+        });
+        const clock = vi.spyOn(Date, "now");
+        const start = Date.now();
+        clock.mockReturnValue(start);
+        try {
+          beginSpeakerTurn(entry, { realAdmission: true });
+          await emitFinalRealtimeUserTranscript(bridgeParams, "cancel");
+          await vi.waitFor(() => expect(controlRealtimeVoiceAgentRunMock).toHaveBeenCalled());
+          const before = realtimeSessionMock.handleBargeIn.mock.calls.length;
+          bridgeParams.onTranscript?.("assistant", text, false);
+          bridgeParams.onTranscript?.("assistant", text, true);
+          expect(realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before);
+          bridgeParams.onResponseDone?.({ status: "completed" });
+          bridgeParams.onEvent?.({ direction: "server", type: "response.created" });
+          bridgeParams.audioSink.sendAudio(Buffer.alloc(24000, 1));
+          clock.mockReturnValue(start + elapsed);
+          bridgeParams.onEvent?.({ direction: "server", type });
+          bridgeParams.onTranscript?.("assistant", text, false);
+          expect(realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before);
+          clock.mockReturnValue(start + (elapsed ? 5250 : 0));
+          bridgeParams.onTranscript?.("assistant", text, true);
+          expect(realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(
+            before + (elapsed > 5000 ? 0 : 1),
+          );
+        } finally {
+          clock.mockRestore();
+          await manager.destroy();
+        }
+      },
+    );
+
     it("handles semantic realtime agent-control tool calls in Discord VC", async () => {
       controlRealtimeVoiceAgentRunMock.mockResolvedValueOnce({
         ok: true,

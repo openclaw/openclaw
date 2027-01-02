@@ -20,6 +20,7 @@ import { loadDiscordVoiceSdk } from "./sdk-runtime.js";
 const logger = createSubsystemLogger("discord/voice");
 const DISCORD_RAW_PCM_FRAME_BYTES = 3_840;
 const DISCORD_REALTIME_OUTPUT_PREROLL_FRAMES = 25;
+const CONTROL_REPEAT_GRACE_MS = 200;
 const DISCORD_CONTINUOUS_PREROLL_FRAMES = 6;
 const DISCORD_CONTINUOUS_START_DEADLINE_MS = DISCORD_CONTINUOUS_PREROLL_FRAMES * 20;
 const DISCORD_REALTIME_OUTPUT_PLAYBACK_WATCHDOG_MARGIN_MS = 3_000;
@@ -49,6 +50,7 @@ export class DiscordRealtimeOutput {
       clock: BigInt64Array;
       logContext: string;
       continuous: boolean;
+      deferStart?: boolean;
       isOpen?: () => boolean;
       onStart: () => void;
       onClose: (output: DiscordRealtimeOutput, reason: string) => void;
@@ -108,7 +110,13 @@ export class DiscordRealtimeOutput {
       ? DISCORD_CONTINUOUS_PREROLL_FRAMES
       : DISCORD_REALTIME_OUTPUT_PREROLL_FRAMES;
     if (this.activity.snapshot().sinkAudioBytes >= DISCORD_RAW_PCM_FRAME_BYTES * prerollFrames) {
-      this.startPlayback();
+      if (this.params.deferStart && !this.ready) {
+        // Only the next possible duplicate waits; finish and close clear the timer.
+        this.startupTimer ??= setTimeout(() => this.startPlayback(), CONTROL_REPEAT_GRACE_MS);
+        this.startupTimer.unref();
+      } else {
+        this.startPlayback();
+      }
     } else if (this.params.continuous && !this.ready && !this.startupTimer) {
       this.startupTimer = setTimeout(() => {
         this.startupTimer = undefined;

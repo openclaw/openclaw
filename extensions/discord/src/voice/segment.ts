@@ -29,6 +29,7 @@ type DiscordVoiceResponseParams = {
 
 type DiscordVoiceSegmentParams = Pick<DiscordVoiceResponseParams, "entry" | "userId" | "cfg"> & {
   wavPath: string;
+  claimBatch?: () => boolean;
   resolveIngressContext: () => Promise<DiscordVoiceIngressContext | null>;
   isConversationCurrent: () => boolean;
   onConversationOnly: () => void;
@@ -108,7 +109,7 @@ export async function processDiscordVoiceSegment(
     );
     return { status: "empty", conversationAuthorized };
   }
-  if (recording?.capture.isCurrent()) {
+  if (recording?.capture.isCurrent() && (params.claimBatch?.() ?? true)) {
     await publishRecordingUtterance(
       recording.capture,
       entry,

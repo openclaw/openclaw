@@ -198,6 +198,8 @@ Register each capability inside `register(api)` alongside your existing
       works.
     - For cumulative provisional transcripts, pass `{ textMode: "snapshot" }` as the fourth `onTranscript` argument. Send one
       final per utterance, at the real completion boundary.
+    - When an assistant reply ends with unfinished text, call `onIncompleteTranscript(text)` instead of sending a
+      final transcript if the consumer supplied that callback. Otherwise keep the existing transcript behavior.
     - `onEvent` observes diagnostics. It does not confirm receipt.
 
     #### Tool results and close

@@ -12,7 +12,7 @@ import {
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { DiscordRealtimePlayer } from "./realtime-player.js";
-import type { DiscordRealtimeRecordingInput } from "./realtime-recording.js";
+import type { DiscordRealtimeRecordingInput, RecordingDrains } from "./realtime-recording.js";
 import { prepareDiscordRealtimeProvider } from "./realtime-speaker-config.js";
 import {
   DiscordRealtimeSpeakerSession,
@@ -44,6 +44,7 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
   private warmSession: DiscordRealtimeSpeakerSession | undefined;
   private nextSessionId = 0;
   private closed = false;
+  private readonly recordingDrains: RecordingDrains = new Set();
   private textFallback = false;
   private readonly closingSpeakers = new Set<Promise<void>>();
   private closeCompletion: Promise<void> | undefined;
@@ -125,8 +126,10 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
     this.candidates.clear();
     this.speakers.clear();
     this.sessions.clear();
-    if (this.closingSpeakers.size > 0) {
-      this.closeCompletion = Promise.allSettled(this.closingSpeakers).then(() => undefined);
+    if (this.closingSpeakers.size > 0 || this.recordingDrains.size > 0) {
+      this.closeCompletion = Promise.allSettled(this.closingSpeakers).then(async () => {
+        await Promise.all(Array.from(this.recordingDrains, (drain) => drain()));
+      });
     }
     return this.closeCompletion;
   }
@@ -207,6 +210,7 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
     previous?: DiscordRealtimeSpeakerSession,
   ): DiscordRealtimeSpeakerSession {
     const session = new DiscordRealtimeSpeakerSession({
+      recordingDrains: this.recordingDrains,
       ...this.params,
       player: this.player,
       sessionId: `discord:${this.params.entry.voiceSessionKey}:realtime:${++this.nextSessionId}`,

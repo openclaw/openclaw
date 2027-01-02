@@ -322,3 +322,24 @@ it("keeps PCM marks truthful across repeated partial-frame underflows", async ()
     fixture.close();
   }
 });
+
+it.each(["queued", "playing"] as const)(
+  "tracks cleared continuous audio until the next reply: %s",
+  async (position) => {
+    const room = createRealtimePlaybackFixture(undefined, { outputAudioMode: "continuous" });
+    const lane = position === "queued" ? room.createLane() : room;
+    try {
+      room.callbacks.onAudio(pcmTone(500));
+      await room.waitForPlaying(4000);
+      if (position === "queued") {
+        lane.callbacks.onAudio(pcmTone(200));
+      }
+      lane.playback.clearOutputAudio("room-control");
+      expect(lane.playback.isDiscardedUnheard()).toBe(position === "queued");
+      lane.playback.beginResponse();
+      expect(lane.playback.isDiscardedUnheard()).toBe(false);
+    } finally {
+      room.close();
+    }
+  },
+);

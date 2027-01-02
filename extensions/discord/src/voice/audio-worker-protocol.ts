@@ -81,7 +81,13 @@ export type DiscordAudioCommand =
   | { type: "capture-stop"; id: number }
   | { type: "capture-ack"; id: number; bytes: number }
   | { type: "passthrough"; reason: string; expirySeconds: number }
-  | { type: "output-create"; id: number; continuous: boolean; clock: SharedArrayBuffer }
+  | {
+      type: "output-create";
+      id: number;
+      continuous: boolean;
+      deferStart?: boolean;
+      clock: SharedArrayBuffer;
+    }
   | { type: "output-audio"; id: number; audio: Uint8Array; audible: boolean }
   | { type: "output-mark"; id: number; markId: number }
   | { type: "output-finish"; id: number; reason: string; playBuffered: boolean }
