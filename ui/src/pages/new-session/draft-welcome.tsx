@@ -99,8 +99,11 @@ export function DraftWelcome(props: {
       return [];
     }
     i18nRevision();
+    if (audience() === "resolving") {
+      return undefined;
+    }
     const list = personalList() ?? roster()?.read();
-    if (audience() === "resolving" || (list && !list.result && !list.error)) {
+    if (list && !list.result && !list.error) {
       return undefined;
     }
     const selected = scope();

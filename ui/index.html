@@ -751,9 +751,29 @@
           border-radius: 12px;
         }
 
-        @media (min-width: 769px) and (max-width: 900px) and (min-height: 501px) {
-          & .connect-splash__main {
-            padding: 58px 20px 0;
+        @media (769px <= width <= 900px) and (height > 500px) {
+          @media (orientation: portrait) or (not (pointer: coarse)) {
+            & .connect-splash__main {
+              padding: 58px 20px 0;
+            }
+          }
+
+          @media (orientation: landscape) and (pointer: coarse) {
+            & .connect-splash__layout {
+              grid-template-columns: 292px minmax(0, 1fr);
+            }
+
+            & .connect-splash__sidebar {
+              display: flex;
+            }
+
+            & .loading-skeleton {
+              padding-inline: calc(1vw + 18px);
+            }
+
+            & .loading-skeleton__composer {
+              height: 92px;
+            }
           }
         }
 
