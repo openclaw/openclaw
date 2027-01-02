@@ -71,7 +71,10 @@ async function readTailscaleBackendState(
   signal?: AbortSignal,
 ): Promise<string | undefined> {
   try {
-    const { stdout } = await exec(bin, [...(prefix ?? []), "status", "--json"], {
+    const args = prefix?.length
+      ? [...prefix, "status", "--json"]
+      : ["status", "--json", "--peers=false"];
+    const { stdout } = await exec(bin, args, {
       env: TAILSCALE_CLI_ENV,
       timeoutMs: 5_000,
       maxBuffer: 16 * 1024 * 1024,

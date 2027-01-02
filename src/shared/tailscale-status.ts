@@ -117,7 +117,7 @@ export async function inspectTailscaleBackendStateWithRunner(
   const schema = z.object({ BackendState: z.string().min(1) });
   for (const candidate of TAILSCALE_STATUS_COMMAND_CANDIDATES) {
     try {
-      const result = await runCommandWithTimeout([candidate, "status", "--json"], {
+      const result = await runCommandWithTimeout([candidate, "status", "--json", "--peers=false"], {
         timeoutMs: 5000,
       });
       const parsed = parsePossiblyNoisyStatus(schema, result.stdout);

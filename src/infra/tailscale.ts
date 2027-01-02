@@ -123,7 +123,7 @@ export async function getTailnetHostname(exec: typeof runExec = runExec, detecte
       continue;
     }
     try {
-      const { stdout } = await exec(candidate, ["status", "--json"], {
+      const { stdout } = await exec(candidate, ["status", "--json", "--peers=false"], {
         env: TAILSCALE_CLI_ENV,
         timeoutMs: 5000,
         maxBuffer: 16 * 1024 * 1024,
@@ -509,7 +509,7 @@ export async function getTailnetHostnameAfterServe(
   const candidate = await getTailscaleBinary();
   const parsed = await retryAsync(
     async () => {
-      const { stdout } = await exec(candidate, ["status", "--json"], {
+      const { stdout } = await exec(candidate, ["status", "--json", "--peers=false"], {
         env: TAILSCALE_CLI_ENV,
         timeoutMs: 5000,
         maxBuffer: 16 * 1024 * 1024,

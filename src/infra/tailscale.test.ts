@@ -109,7 +109,7 @@ describe("tailscale helpers", () => {
     expect(exec).toHaveBeenCalledTimes(2);
     expect(exec).toHaveBeenCalledWith(
       tailscaleBin,
-      ["status", "--json"],
+      ["status", "--json", "--peers=false"],
       expect.objectContaining({ timeoutMs: 5000, logOutput: false }),
     );
   });
@@ -463,7 +463,7 @@ describe("tailscale helpers", () => {
         .split("\n")
         .map((line) => JSON.parse(line) as { args: string[] });
       expect(commands.map(({ args }) => args)).toEqual([
-        ["status", "--json"],
+        ["status", "--json", "--peers=false"],
         ["serve", "status", "--json"],
         ["-n", fixture, "status", "--json"],
         ["-n", fixture, "status", "--json"],
