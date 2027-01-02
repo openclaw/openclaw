@@ -336,14 +336,15 @@ export function buildPluginRegistrySnapshotReport(
     { surface: "status" },
   );
   const { index, byPluginId: manifestByPluginId, registryDiagnostics } = metadataSnapshot;
+  const plugins = index.plugins.map((plugin) =>
+    buildPluginRecordFromInstalledIndex(plugin, manifestByPluginId.get(plugin.pluginId)),
+  );
   return projectPluginInstallHealth(
     {
       workspaceDir: workspace.workspaceDir,
       workspaceScope: workspace.workspaceScope,
       ...createEmptyPluginRegistry(),
-      plugins: index.plugins.map((plugin) =>
-        buildPluginRecordFromInstalledIndex(plugin, manifestByPluginId.get(plugin.pluginId)),
-      ),
+      plugins,
       diagnostics: appendPluginControlPlaneWorkspaceDiagnostic(
         [
           ...index.diagnostics,
@@ -352,6 +353,7 @@ export function buildPluginRegistrySnapshotReport(
             env,
             workspaceDir: workspace.workspaceDir,
             metadata: metadataSnapshot,
+            plugins,
           }),
         ],
         workspace,

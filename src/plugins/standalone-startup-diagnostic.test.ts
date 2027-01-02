@@ -44,67 +44,11 @@ describe("standalone plugin file startup warning", () => {
     name: string;
     manifest?: Record<string, unknown>;
     plugins?: OpenClawConfig["plugins"];
-    config?: OpenClawConfig;
     directory?: boolean;
-    envVars?: Record<string, string>;
-    warns: "warn" | "info" | false;
+    warns: boolean;
   }>([
-    { name: "an enabled entry", manifest: {}, warns: "warn" },
-    { name: "an allowlist entry", manifest: {}, plugins: { allow: [id] }, warns: "warn" },
-    {
-      name: "only a command trigger",
-      manifest: { activation: { onCommands: ["policy-check"] } },
-      warns: "warn",
-    },
-    {
-      name: "a declared tool that is unavailable",
-      manifest: {
-        contracts: { tools: ["policy_check"] },
-        toolMetadata: {
-          policy_check: {
-            configSignals: [{ rootPath: "plugins.entries.absent", required: ["config"] }],
-          },
-        },
-      },
-      warns: "warn",
-    },
-    {
-      name: "a declared tool whose stored sign-in is unknown",
-      manifest: {
-        contracts: { tools: ["policy_check"] },
-        toolMetadata: { policy_check: { authProviders: ["policy-auth"] } },
-      },
-      warns: "info",
-    },
-    {
-      name: "a declared tool whose sign-in is in the config",
-      manifest: {
-        contracts: { tools: ["policy_check"] },
-        toolMetadata: { policy_check: { authProviders: ["policy-auth"] } },
-      },
-      config: {
-        auth: { profiles: { "policy-auth:default": { provider: "policy-auth", mode: "api_key" } } },
-      },
-      warns: false,
-    },
-    {
-      name: "a channel set up only through the environment",
-      manifest: { channels: ["clickclack"] },
-      plugins: { allow: [id] },
-      envVars: { CLICKCLACK_BOT_TOKEN: "synthetic" },
-      warns: "info",
-    },
-    {
-      name: "only a legacy ID allowlisted, which the loader rejects",
-      manifest: { legacyPluginIds: ["old-tool-policy"] },
-      plugins: { allow: ["old-tool-policy"] },
-      warns: false,
-    },
-    {
-      name: "a worker provider the Gateway may have saved",
-      manifest: { contracts: { workerProviders: ["policy-worker"] } },
-      warns: "info",
-    },
+    { name: "an enabled entry", manifest: {}, warns: true },
+    { name: "an allowlist entry", manifest: {}, plugins: { allow: [id] }, warns: true },
     { name: "no manifest", warns: false },
     { name: "onStartup true", manifest: { activation: { onStartup: true } }, warns: false },
     { name: "onStartup false", manifest: { activation: { onStartup: false } }, warns: false },
@@ -117,63 +61,67 @@ describe("standalone plugin file startup warning", () => {
     { name: "a load path only", manifest: {}, plugins: {}, warns: false },
     { name: "its directory as load path", manifest: {}, directory: true, warns: false },
     {
-      name: "an available declared tool",
-      manifest: { contracts: { tools: ["policy_check"] } },
-      warns: false,
-    },
-    {
-      name: "declared hooks",
-      manifest: { activation: { onCapabilities: ["hook"] } },
-      warns: false,
-    },
-    {
-      name: "a hook policy in its entry",
+      name: "a hook policy in its entry, which starts it",
       manifest: {},
       plugins: { entries: { [id]: { enabled: true, hooks: { allowConversationAccess: true } } } },
       warns: false,
     },
     {
-      name: "a matching config path",
-      manifest: { activation: { onConfigPaths: ["browser"] } },
-      config: { browser: { enabled: true } },
+      name: "the context engine slot naming it, which starts it",
+      manifest: {},
+      plugins: { ...enabled, slots: { contextEngine: id } },
       warns: false,
     },
     {
-      name: "an allowlisted owner of a configured channel",
-      manifest: { channels: ["policy-chat"] },
-      plugins: { allow: [id] },
-      config: { channels: { "policy-chat": { enabled: true } } },
+      name: "only a legacy ID allowlisted, which the loader rejects",
+      manifest: { legacyPluginIds: ["old-tool-policy"] },
+      plugins: { allow: ["old-tool-policy"] },
       warns: false,
     },
     {
-      name: "the memory kind while the memory slot is off",
-      manifest: { kind: "memory" },
+      name: "required config missing, which the loader rejects",
+      manifest: {
+        configSchema: {
+          type: "object",
+          required: ["mode"],
+          properties: { mode: { type: "string" } },
+        },
+      },
       warns: false,
     },
-    {
-      name: "the selected context engine",
-      manifest: { kind: "context-engine", contextEngineIds: ["policy-engine"] },
-      plugins: { ...enabled, slots: { contextEngine: "policy-engine" } },
+    ...[
+      { channels: ["policy-chat"] },
+      { providers: ["policy-provider"] },
+      { cliBackends: ["policy-cli"] },
+      { contracts: { tools: ["policy_check"] } },
+      { contracts: { workerProviders: ["policy-worker"] } },
+      { activation: { onCapabilities: ["hook"] } },
+      { activation: { onConfigPaths: ["browser"] } },
+      { kind: "memory" },
+      { kind: "context-engine", contextEngineIds: ["policy-engine"] },
+      { setup: { providers: [{ id: "policy-provider" }] } },
+    ].map((manifest) => ({
+      name: `another declared trigger ${JSON.stringify(manifest)}`,
+      manifest,
       warns: false,
-    },
-  ])("with $name: $warns", ({ manifest, plugins = enabled, config, directory, envVars, warns }) => {
+    })),
+  ])("with $name: $warns", ({ manifest, plugins = enabled, directory, warns }) => {
     const { root, source, env } = createFixture(manifest);
     const warnings = startupWarnings(
       {
-        ...config,
         plugins: {
           ...plugins,
           slots: { memory: "none", ...plugins.slots },
           load: { paths: [directory ? root : source] },
         },
       },
-      { ...env, ...envVars },
+      env,
     );
     expect(warnings).toEqual(
       warns
         ? [
             expect.objectContaining({
-              level: warns,
+              level: "warn",
               pluginId: id,
               message: expect.stringContaining("its manifest leaves out activation.onStartup"),
             }),

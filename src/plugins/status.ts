@@ -323,6 +323,7 @@ function projectPluginReport(
             env: params?.env,
             workspaceDir,
             metadata: metadataSnapshot,
+            plugins: registry.plugins,
           }),
         ],
         workspace,
