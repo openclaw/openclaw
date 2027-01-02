@@ -10,17 +10,32 @@ import { createContext, createGateway, sources } from "./channels-page.test-supp
 import { ChannelsPage } from "./channels-page.tsx";
 import { pairingSnapshot } from "./pairing.test-support.ts";
 
-it.each(["returns", "fails"])(
-  "keeps a reopened dialog locked without old feedback until the list %s",
-  async (outcome) => {
+it.each([
+  { dialogState: "reopened", reader: "page", outcome: "returns" },
+  { dialogState: "reopened", reader: "page", outcome: "fails" },
+  { dialogState: "open", reader: "sidebar", outcome: "returns" },
+  { dialogState: "open", reader: "sidebar", outcome: "fails" },
+])(
+  "keeps a $dialogState dialog locked until the list read by the $reader $outcome",
+  async ({ dialogState, reader, outcome }) => {
     const answer = createDeferred<unknown>();
     const list = createDeferred<unknown>();
     let reads = 0;
+    let approvals = 0;
     const gateway = createGateway(["operator.admin", "operator.pairing", "operator.read"], {
       "channels.pairing.list": () => (++reads === 1 ? pairingSnapshot() : list.promise),
-      "channels.pairing.approve": () => answer.promise,
+      "channels.pairing.approve": () => (++approvals === 1 ? answer.promise : {}),
     });
     const source = createContext(gateway);
+    if (reader === "sidebar") {
+      onTestFinished(
+        gateway.subscribe((snapshot) => {
+          if (snapshot.phase === "connected") {
+            void source.channels.refreshPairing({ background: true });
+          }
+        }),
+      );
+    }
     const host = document.createElement("openclaw-toast-host");
     document.body.append(host);
     const mounted = mountSolid(() => createComponent(ChannelsPage, {}), {
@@ -59,10 +74,12 @@ it.each(["returns", "fails"])(
     await waitForSolid(() => expect(action(dialog, "Cancel").disabled).toBe(false));
     gateway.emit({ phase: "connected" } as Partial<ApplicationGatewaySnapshot>);
     await waitForSolid(() => expect(reads).toBe(2));
-    action(dialog, "Cancel").click();
-    flush();
-    action(".channels-pairing-request", "Dismiss").click();
-    flush();
+    if (dialogState === "reopened") {
+      action(dialog, "Cancel").click();
+      flush();
+      action(".channels-pairing-request", "Dismiss").click();
+      flush();
+    }
     const confirm = () => document.querySelector<HTMLButtonElement>(`${dialog} button:last-child`)!;
     expect(confirm().disabled).toBe(true);
     expect(action(dialog, "Cancel").disabled).toBe(false);
@@ -75,7 +92,13 @@ it.each(["returns", "fails"])(
     await host.updateComplete;
     await vi.dynamicImportSettled();
     flush();
-    expect(confirm().textContent?.trim()).toBe("Dismiss");
-    expect(host.textContent).not.toContain("Couldn’t confirm");
+    const reported = dialogState === "open" && outcome === "returns";
+    expect(host.textContent?.split("Couldn’t confirm")).toHaveLength(reported ? 2 : 1);
+    if (dialogState === "reopened") {
+      expect(confirm().textContent?.trim()).toBe("Dismiss");
+    } else {
+      confirm().click();
+      await waitForSolid(() => expect(approvals).toBe(2));
+    }
   },
 );
