@@ -28,6 +28,7 @@ export function requestModelsList(params: {
   sessionKey?: string;
   agentId?: string;
   runtimeConfig?: OpenClawConfig;
+  getRuntimeConfig?: () => OpenClawConfig;
   metadataSnapshot?: PluginMetadataSnapshot;
   loadGatewayModelCatalog: (params?: {
     agentId?: string;
@@ -48,7 +49,7 @@ export function requestModelsList(params: {
 }) {
   const respond = vi.fn();
   const runtimeConfig = params.runtimeConfig ?? {};
-  const getRuntimeConfig = () => runtimeConfig;
+  const getRuntimeConfig = params.getRuntimeConfig ?? (() => runtimeConfig);
   const resolveOwnerFacts = () => {
     const config = getRuntimeConfig();
     const agentId = params.agentId ?? resolveDefaultAgentId(config);

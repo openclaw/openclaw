@@ -671,6 +671,28 @@ describe("models.list", () => {
     expect(policy).toHaveBeenCalledTimes(3);
   });
 
+  it("answers a refresh from the new catalog when it is replaced between list steps", async () => {
+    let config: OpenClawConfig = {};
+    const loadGatewayModelCatalog = vi.fn(async (params?: { readOnly?: boolean }) => {
+      if (params?.readOnly === false) {
+        setImmediate(() => {
+          config = {};
+        });
+        return [{ ...EXPECTED_DEMO_IDENTITY, id: "old" }];
+      }
+      return [{ ...EXPECTED_DEMO_IDENTITY, id: "new" }];
+    });
+    const respond = await listModels({
+      view: "all",
+      refresh: true,
+      getRuntimeConfig: () => config,
+      loadGatewayModelCatalog,
+    });
+    expect(respond).toHaveBeenCalledOnce();
+    expect(respond.mock.calls[0]?.[1]).toMatchObject({ models: [{ id: "new" }] });
+    expect(loadGatewayModelCatalog).toHaveBeenCalledTimes(2);
+  });
+
   it("does not advertise a subscription route after deferred auth observes logout", async () => {
     await withoutOpenAIEnvAuth(async () => {
       const runtimeConfig = configForProviders({

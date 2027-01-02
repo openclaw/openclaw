@@ -114,6 +114,13 @@ export async function buildModelsListResult(
   const prepared = await prepareModelsListResult(params);
   if (params.yieldBetweenSteps) {
     await yieldToPendingRequests();
+    if (!prepared.isCurrent()) {
+      return buildModelsListResult({
+        ...params,
+        params: { ...params.params, refresh: false },
+        yieldBetweenSteps: false,
+      });
+    }
   }
   if (!prepared.isCurrent()) {
     throw new PreparedModelRuntimePublicationSupersededError(

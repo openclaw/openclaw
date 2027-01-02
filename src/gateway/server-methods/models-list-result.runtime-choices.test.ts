@@ -19,7 +19,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { WITHOUT_OPENAI_ENV_AUTH } from "../test-helpers.env.js";
-import { buildModelsListResult, prepareModelsListResult } from "./models-list-result.js";
+import { prepareModelsListResult } from "./models-list-result.js";
 import {
   createModelsListTestContext,
   modelAuthStore,
@@ -806,24 +806,3 @@ it.each([
     );
   },
 );
-
-it("asks the caller to retry when the catalog is replaced between list steps", async () =>
-  withModelsListState(
-    async ({ workspaceDir }) => {
-      let current = true;
-      const entries = [modelEntry("custom")];
-      const { params } = preparePicker(
-        pickerConfig(workspaceDir, "custom/model", "openclaw", []),
-        { entries, routeVariants: entries },
-        { isCurrent: () => current },
-      );
-      await buildModelsListResult(params);
-      setImmediate(() => {
-        current = false;
-      });
-      await expect(buildModelsListResult({ ...params, yieldBetweenSteps: true })).rejects.toThrow(
-        "Model catalog changed while preparing this result. Retry the request.",
-      );
-    },
-    { agentEnv: "main" },
-  ));
