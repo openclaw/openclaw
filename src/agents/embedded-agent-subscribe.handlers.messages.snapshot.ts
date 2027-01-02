@@ -6,6 +6,7 @@ import {
 import type { AssistantHistoryMessage } from "../llm/types.js";
 import {
   assistantVisibleTextFilters,
+  minimaxToolCallTextFilter,
   toolCallXmlTextFilter,
 } from "../shared/text/assistant-visible-text.js";
 import { findCodeRegions } from "../shared/text/code-regions.js";
@@ -113,7 +114,11 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
         : toolCallXmlTextFilter(
             { stripFunctionCallsXmlPayloads: true },
             options?.final === false,
-          ).transform(stripDowngradedToolCallText(text, { preserveTrailingWhitespace: true })),
+          ).transform(
+            minimaxToolCallTextFilter(options?.final === false).transform(
+              stripDowngradedToolCallText(text, { preserveTrailingWhitespace: true }),
+            ),
+          ),
     }))
     .filter(
       ({ text }, index) =>

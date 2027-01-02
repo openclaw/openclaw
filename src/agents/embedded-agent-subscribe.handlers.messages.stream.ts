@@ -18,7 +18,10 @@ import {
   parseAssistantTextSignature,
   readAssistantTextBlocksForPhase,
 } from "../shared/chat-message-content.js";
-import { toolCallXmlTextFilter } from "../shared/text/assistant-visible-text.js";
+import {
+  minimaxToolCallTextFilter,
+  toolCallXmlTextFilter,
+} from "../shared/text/assistant-visible-text.js";
 import {
   canReuseMarkdownOwnershipForAppend,
   findCodeOwnership,
@@ -488,6 +491,7 @@ export function resolveAssistantTextChunk(params: {
 export function createStreamingReplyResolver(): StreamingReplyResolver {
   const rawProjection = createTextProjection([
     downgradedToolCallTextFilter(),
+    minimaxToolCallTextFilter(true),
     toolCallXmlTextFilter({ stripFunctionCallsXmlPayloads: true }, true),
   ]);
   let directiveCodePrefix: StreamDirectiveCodePrefix | undefined;
@@ -642,7 +646,11 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
           : toolCallXmlTextFilter(
               { stripFunctionCallsXmlPayloads: true },
               params.evtType !== "text_end",
-            ).transform(stripDowngradedToolCallText(params.rawDirectiveSource));
+            ).transform(
+              minimaxToolCallTextFilter(params.evtType !== "text_end").transform(
+                stripDowngradedToolCallText(params.rawDirectiveSource),
+              ),
+            );
       const split = params.evtType === "text_end" ? undefined : splitTrailingDirective(source);
       const parsed = parseReplyDirectives(split ? split.text : source, {
         onAudioDirective: () => {

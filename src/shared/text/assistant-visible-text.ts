@@ -4,6 +4,7 @@ import {
 } from "../../../packages/tool-call-repair/src/payload.js";
 import { escapeRegExp } from "../regexp.js";
 import {
+  scanMinimaxToolCallXml,
   stripMinimaxToolCallXml,
   stripRelevantMemoriesTags,
   stripAssistantInternalTraceLines,
@@ -76,27 +77,32 @@ function createBoundedTagProjector(
   transform: (text: string) => string,
   tagPattern: RegExp,
   requiredMarker?: RegExp,
+  checkpoint?: TextFilter["checkpoint"],
 ): TextProjector {
   let tail = "";
   let markerSeen = !requiredMarker;
   let tagBoundarySeen = false;
   let active = false;
-  return createConditionalTextProjector(transform, (input) => {
-    if (active) {
-      return true;
-    }
-    const joined = (tail + (input.delta ?? input.text)).toLowerCase().replace(/\s+/g, " ");
-    if (requiredMarker?.test(joined)) {
-      markerSeen = true;
-    }
-    const match = tagPattern.exec(joined);
-    if (match && match.index + match[0].length < joined.length) {
-      tagBoundarySeen = true;
-    }
-    tail = joined.slice(-32);
-    active = markerSeen && tagBoundarySeen;
-    return active;
-  });
+  return createConditionalTextProjector(
+    transform,
+    (input) => {
+      if (active) {
+        return true;
+      }
+      const joined = (tail + (input.delta ?? input.text)).toLowerCase().replace(/\s+/g, " ");
+      if (requiredMarker?.test(joined)) {
+        markerSeen = true;
+      }
+      const match = tagPattern.exec(joined);
+      if (match && match.index + match[0].length < joined.length) {
+        tagBoundarySeen = true;
+      }
+      tail = joined.slice(-32);
+      active = markerSeen && tagBoundarySeen;
+      return active;
+    },
+    checkpoint,
+  );
 }
 
 const memoriesShape = /<\s*\/?\s*relevant[-_]memories\b/;
@@ -167,14 +173,38 @@ export function assistantVisibleTextFilters(
 }
 
 const encodedMinimaxOpen = escapeRegExp("<]minimax[>[<tool_call>");
-const minimaxShape = new RegExp(`<invoke\\b|<\\/?minimax:tool_call|${encodedMinimaxOpen}`);
-const minimaxRequires = new RegExp(`minimax:tool_call|${encodedMinimaxOpen}`);
+const encodedMinimaxInvokeOpen = `${escapeRegExp("<]minimax[>[<invoke")}(?=[\\s>])`;
+const minimaxShape = new RegExp(
+  `<invoke\\b|<\\/?minimax:tool_call|${encodedMinimaxOpen}|${encodedMinimaxInvokeOpen}`,
+);
+const minimaxRequires = new RegExp(
+  `minimax:tool_call|${encodedMinimaxOpen}|${encodedMinimaxInvokeOpen}`,
+);
 export function minimaxToolCallTextFilter(streaming = false): TextFilter {
   const transform = (text: string) =>
     stripMinimaxToolCallXml(text, { recoverUnclosed: !streaming });
   return {
     transform,
-    create: () => createBoundedTagProjector(transform, minimaxShape, minimaxRequires),
+    create: () =>
+      createBoundedTagProjector(
+        transform,
+        minimaxShape,
+        minimaxRequires,
+        (text, settleBefore, context) => {
+          const scan = scanMinimaxToolCallXml(text, {
+            recoverUnclosed: !streaming,
+            codeRegions: context.codeRegions(),
+            settleBefore,
+          });
+          const retainStart =
+            scan.canSettle && settleBefore > context.contentStart ? settleBefore : 0;
+          return {
+            text: scan.text,
+            retainStart,
+            retainedOutputStart: retainStart ? scan.retainedOutputStart : 0,
+          };
+        },
+      ),
   };
 }
 

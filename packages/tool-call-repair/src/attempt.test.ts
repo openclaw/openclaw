@@ -117,6 +117,46 @@ it.each([
   ).toBeUndefined();
 });
 
+const bareMinimaxInvoke =
+  ']<]minimax[>[<invoke name="read">]<]minimax[>[<path>proof.txt]<]minimax[>[</path>]<]minimax[>[</invoke>';
+const bareMinimaxInvokeAlt =
+  '<]minimax[>[<invoke name="read"><]minimax[>[<path>proof.txt<]minimax[>[</path><]minimax[>[</invoke>';
+const wrappedMinimaxInvoke = [
+  "]<]minimax[>[<tool_call>",
+  bareMinimaxInvoke,
+  "]<]minimax[>[</tool_call>",
+].join("\n");
+const mixedWrappedMinimaxInvoke = ["<tool_call>", bareMinimaxInvoke, "</tool_call>"].join("\n");
+const selfClosingBareMinimaxInvoke = ']<]minimax[>[<invoke name="read" />';
+const wrappedMinimaxJson =
+  ']<]minimax[>[<tool_call>{"name":"read","arguments":{"path":"proof.txt"}}]<]minimax[>[</tool_call>';
+
+it.each([
+  [bareMinimaxInvoke, "read"],
+  [bareMinimaxInvokeAlt, "read"],
+  [wrappedMinimaxInvoke, "read"],
+  [mixedWrappedMinimaxInvoke, "read"],
+  [wrappedMinimaxJson, "read"],
+  [`${bareMinimaxInvoke}\n${bareMinimaxInvoke.replaceAll("read", "write")}`, "read"],
+  [`I'll call read now.\n${bareMinimaxInvoke}`, "read"],
+  [bareMinimaxInvoke.replace('name="read"', 'name="unregistered"'), undefined],
+  [`${bareMinimaxInvoke}\nThe report is ready.\n${bareMinimaxInvoke}`, undefined],
+  [`${selfClosingBareMinimaxInvoke}\nThe report is ready.\n${bareMinimaxInvoke}`, undefined],
+  [
+    `]<]minimax[>[<tool_call>\n${bareMinimaxInvoke}\nThe report is ready.\n${bareMinimaxInvoke}\n]<]minimax[>[</tool_call>`,
+    undefined,
+  ],
+  [
+    `I'll call read now.\n${bareMinimaxInvoke}\nThe report is ready.\n${bareMinimaxInvoke}`,
+    undefined,
+  ],
+  [`Here is an example:\n${bareMinimaxInvoke}`, undefined],
+  [`${bareMinimaxInvoke}\nThis is an example; it has not run.`, undefined],
+  ["The literal ]<]minimax[>[ delimiter is not a tool call.", undefined],
+])("classifies encoded MiniMax tool call: %s", (text, expected) =>
+  expect(findPlainTextToolCallName(text, hasToolName)).toBe(expected),
+);
+
 it("uses only the current offered tool names", () => {
   expect(findPlainTextToolCallName(fenced, (name) => name === "read")).toBeUndefined();
 });

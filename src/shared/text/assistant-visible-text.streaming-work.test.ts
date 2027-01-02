@@ -7,7 +7,10 @@ import {
   createAssistantVisibleStreamText,
   sanitizeAssistantVisibleStreamText,
 } from "../../agents/embedded-agent-utils.js";
-import { assistantVisibleTextFilters } from "./assistant-visible-text.js";
+import {
+  assistantVisibleTextFilters,
+  minimaxToolCallTextFilter,
+} from "./assistant-visible-text.js";
 import { canReuseMarkdownOwnership, findCodeOwnership } from "./code-regions.js";
 import { expectPrefixParity, regexWork, streamChunks } from "./streaming.test-support.js";
 import { createTextProjection } from "./text-projection.js";
@@ -120,6 +123,32 @@ it("strips an invoke block whose minimax marker arrives later", () => {
   chunks.forEach((chunk) => stream.append(chunk));
   expect(stream.text).not.toContain("secret");
   expect(stream.text).toBe(sanitizeAssistantVisibleStreamText(chunks.join(""), "final_answer"));
+});
+
+it("keeps a bare encoded minimax non-invoke mention off the whole-reply re-scan", () => {
+  const source = "The ]<]minimax[>[<invoked> marker stays off the hot path.\n\n"
+    .repeat(64)
+    .slice(0, 4096);
+  const projection = createTextProjection([minimaxToolCallTextFilter(true)]);
+  markdownOwnershipWork.scannedCharacters = 0;
+  streamChunks(source, 4, projection);
+  expect(projection.text).toContain("]<]minimax[>[<invoked>");
+  expect(markdownOwnershipWork.scannedCharacters).toBe(0);
+});
+
+it("settles a fenced bare encoded minimax example before long trailing prose", () => {
+  const example =
+    '```xml\n]<]minimax[>[<invoke name="exec">]<]minimax[>[<command>ls]<]minimax[>[</command>]<]minimax[>[</invoke>\n```\n\n';
+  const source =
+    example +
+    Array.from({ length: 100 }, (_, index) => `Paragraph ${index}: the reply continues.\n`).join(
+      "",
+    );
+  const projection = createTextProjection([minimaxToolCallTextFilter(true)]);
+  markdownOwnershipWork.scannedCharacters = 0;
+  streamChunks(source, 4, projection);
+  expect(projection.text).toBe(source);
+  expect(markdownOwnershipWork.scannedCharacters).toBeLessThan(source.length * 4);
 });
 
 it("keeps a split tool header across an unbounded whitespace gap", () => {
