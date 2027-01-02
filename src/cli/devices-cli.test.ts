@@ -690,8 +690,11 @@ describe("malformed pairing list replies", () => {
       ["clear", "--yes"],
       ["rotate", "--device", "device-1", "--role", "operator"],
     ]) {
+      callGateway.mockReset();
       callGateway.mockResolvedValueOnce(reply);
       expect(await refusal(...argv)).toBe(message);
+      expect(callGateway).toHaveBeenCalledOnce();
+      expectCall(0, "device.pair.list");
     }
     expect(runtime.writeJson).not.toHaveBeenCalled();
     expect(runtime.exit).not.toHaveBeenCalled();
