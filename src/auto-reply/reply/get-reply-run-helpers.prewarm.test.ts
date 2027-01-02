@@ -112,4 +112,67 @@ describe("prewarmMediaUnderstandingRuntime", () => {
     await expect(prewarm).resolves.toBeUndefined();
     expect(settled).toBe(true);
   });
+
+  it.each([
+    ["shorter", 5_000],
+    ["longer", 45_000],
+  ])(
+    "uses configured %s media-understanding.prewarm timeout (%i ms)",
+    async (_label, timeoutMs) => {
+      vi.resetModules();
+      vi.useFakeTimers();
+
+      vi.doMock(APPLY_RUNTIME_MODULE, () => new Promise<never>(() => {}));
+      vi.doMock(PROVIDER_REGISTRY_MODULE, () => new Promise<never>(() => {}));
+
+      const { prewarmMediaUnderstandingRuntime } = await import("./get-reply-run-helpers.js");
+
+      let settled = false;
+      const prewarm = prewarmMediaUnderstandingRuntime({
+        config: { timeouts: { "media-understanding.prewarm": timeoutMs } },
+      }).then(() => {
+        settled = true;
+      });
+
+      await vi.advanceTimersByTimeAsync(timeoutMs - 1);
+      expect(settled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(prewarm).resolves.toBeUndefined();
+      expect(settled).toBe(true);
+    },
+  );
+
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, 1.5, 2_147_000_001])(
+    "falls back cleanly to 30 s when media-understanding.prewarm timeout is invalid (%s)",
+    async (invalidTimeoutMs) => {
+      vi.resetModules();
+      vi.useFakeTimers();
+      const warningSpy = vi.spyOn(process, "emitWarning");
+
+      try {
+        vi.doMock(APPLY_RUNTIME_MODULE, () => new Promise<never>(() => {}));
+        vi.doMock(PROVIDER_REGISTRY_MODULE, () => new Promise<never>(() => {}));
+
+        const { prewarmMediaUnderstandingRuntime } = await import("./get-reply-run-helpers.js");
+
+        let settled = false;
+        const prewarm = prewarmMediaUnderstandingRuntime({
+          config: { timeouts: { "media-understanding.prewarm": invalidTimeoutMs } },
+        }).then(() => {
+          settled = true;
+        });
+
+        await vi.advanceTimersByTimeAsync(29_999);
+        expect(settled).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(prewarm).resolves.toBeUndefined();
+        expect(settled).toBe(true);
+        expect(warningSpy).not.toHaveBeenCalled();
+      } finally {
+        warningSpy.mockRestore();
+      }
+    },
+  );
 });

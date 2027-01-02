@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { MediaImageLayout } from "../../agents/embedded-agent-runner/run/prompt-image-metadata.js";
 import type { EmbeddedFullAccessBlockedReason } from "../../agents/embedded-agent-runner/types.js";
 import { updateAmbientTranscriptWatermark } from "../../config/sessions/ambient-transcript-watermark.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isImageMediaFact, type MediaFact } from "../../media/media-facts.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
@@ -176,6 +177,11 @@ export async function prewarmMediaUnderstandingRuntime(options?: {
   isCancelled?: () => boolean;
 }): Promise<void> {
   const isCancelled = options?.isCancelled ?? (() => false);
+  const timeoutMs = resolveTimeoutMs(
+    "media-understanding.prewarm",
+    MEDIA_UNDERSTANDING_PREWARM_TIMEOUT_MS,
+    options?.config,
+  );
   try {
     await settlesWithin(
       Promise.allSettled([
@@ -186,11 +192,9 @@ export async function prewarmMediaUnderstandingRuntime(options?: {
           }
         }),
       ]),
-      MEDIA_UNDERSTANDING_PREWARM_TIMEOUT_MS,
+      timeoutMs,
     );
-  } catch {
-    // Best-effort warmup; the first media turn still loads lazily if prewarm fails.
-  }
+  } catch {}
 }
 
 export async function prewarmReplyRunRuntimes(): Promise<void> {
