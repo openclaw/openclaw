@@ -4,6 +4,33 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 let prepared;
 
+export async function untilAborted(promise, signal) {
+  if (!signal) return promise;
+  signal.throwIfAborted();
+  const interrupted = Promise.withResolvers();
+  const abort = () => interrupted.reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    return await Promise.race([promise, interrupted.promise]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
+export async function duringWindow(operation, ms, signal) {
+  const timeout = new AbortController();
+  const stop = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
+  stop.throwIfAborted();
+  const expired = new Error("Telegram action timed out");
+  if (ms <= 0) throw expired;
+  const timer = setTimeout(() => timeout.abort(expired), ms);
+  try {
+    return await untilAborted(operation(stop), stop);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function proofAuthority({ env = process.env, parentPid, deadlineUnixMs } = {}) {
   const parent = env.TELEGRAM_PROOF_PARENT_PID;
   const file = env.TELEGRAM_PROOF_AUTHORITY_FILE;
@@ -78,8 +105,7 @@ export function probeTelegramRuntime() {
   return { path, version };
 }
 
-export function openTelegramClient(options) {
-  const check = proofAuthority(options);
+export function openTelegramClient({ check = proofAuthority() } = {}) {
   const { tdl } = preparedTdlib(check);
   check();
   // The bare client sends immediately. Automatic login would queue requests

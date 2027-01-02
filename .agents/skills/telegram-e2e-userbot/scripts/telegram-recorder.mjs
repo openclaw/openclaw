@@ -12,6 +12,7 @@ import {
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseScenario } from "./scenario.mjs";
+import { duringWindow, untilAborted } from "./telegram-client.mjs";
 import { forwardRequest, inputQuote, messageRequest, photoFile } from "./telegram-message.mjs";
 
 const timelineFields = [
@@ -109,19 +110,6 @@ function replyFields(message) {
   };
 }
 
-async function untilAborted(promise, signal) {
-  if (!signal) return promise;
-  signal.throwIfAborted();
-  const interrupted = Promise.withResolvers();
-  const abort = () => interrupted.reject(signal.reason);
-  signal.addEventListener("abort", abort, { once: true });
-  try {
-    return await Promise.race([promise, interrupted.promise]);
-  } finally {
-    signal.removeEventListener("abort", abort);
-  }
-}
-
 function schedule(actions, barrierDir, send, postForwardSources, requireDmPeer) {
   if (actions == null || (Array.isArray(actions) && !actions.length)) return [];
   const parsed = parseScenario({ actions }, { preserveActionOrder: true }).actions;
@@ -146,20 +134,6 @@ function schedule(actions, barrierDir, send, postForwardSources, requireDmPeer) 
     scheduled.push({ index, action, files, barriers: [...barriers] });
   }
   return scheduled.sort((a, b) => a.action.atMs - b.action.atMs);
-}
-
-async function duringWindow(operation, ms, signal) {
-  const timeout = new AbortController();
-  const stop = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
-  stop.throwIfAborted();
-  const expired = new Error("Telegram action timed out");
-  if (ms <= 0) throw expired;
-  const timer = setTimeout(() => timeout.abort(expired), ms);
-  try {
-    return await untilAborted(operation(stop), stop);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 class ScenarioError extends Error {}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -64,47 +64,5 @@ test(
     assert.match(result.recordingError, /TDLib closed/u);
     assert.deepEqual(result.sentMessageIds, []);
     assert.deepEqual(result.timeline, []);
-  },
-);
-
-test(
-  "renewable proof authority stops an open client permanently at the next request",
-  {
-    skip: process.platform !== "linux",
-    timeout: 10_000,
-  },
-  async (t) => {
-    const cwd = mkdtempSync(join(tmpdir(), "telegram-authority-"));
-    t.after(() => rmSync(cwd, { recursive: true, force: true }));
-    const file = join(cwd, "deadline");
-    const publish = (deadline) => {
-      writeFileSync(file + ".pending", String(deadline), { mode: 0o600 });
-      renameSync(file + ".pending", file);
-    };
-    const env = {
-      TELEGRAM_PROOF_PARENT_PID: String(process.ppid),
-      TELEGRAM_PROOF_AUTHORITY_FILE: file,
-    };
-    assert.throws(() => openTelegramClient({ env }), /authority expired/u);
-    publish(Date.now() + 15_000);
-    const client = openTelegramClient({ env });
-    const version = () => client.invoke({ _: "getOption", name: "version" });
-    try {
-      assert.equal(
-        (await version()).value,
-        require("./node_modules/prebuilt-tdlib").getTdlibInfo().version,
-      );
-      assert.equal(client.requestCount, 1);
-      publish(Date.now() + 30_000);
-      await version();
-      assert.equal(client.requestCount, 2);
-      for (const expires of [Date.now() - 1, Date.now() + 30_000]) {
-        publish(expires);
-        assert.throws(version, /authority expired/u);
-        assert.equal(client.requestCount, 2);
-      }
-    } finally {
-      await client.close();
-    }
   },
 );

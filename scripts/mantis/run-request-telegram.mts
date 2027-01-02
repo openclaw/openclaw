@@ -24,7 +24,7 @@ import { normalizeTelegramCapture } from "./telegram-capture.ts";
 import {
   probeTelegramRuntime,
   spawnTelegramRecorder,
-  telegramProofChild,
+  telegramUserStatus,
 } from "./telegram-proof-child.mts";
 import { startTelegramProofIngress } from "./telegram-proof-ingress.mts";
 import { parseTelegramProofPlan, type TelegramProofPlan } from "./telegram-proof-plan.ts";
@@ -199,7 +199,7 @@ async function preflight(candidate: string, image: string) {
   await access(tdlib);
   const imageTag = proofImageTag(info.Id);
   await podman(["tag", info.Id, imageTag]);
-  return { imageId: info.Id, imageTag, tdlib, tdlibVersion, storageEnvironment };
+  return { imageId: info.Id, imageTag, tdlibVersion, storageEnvironment };
 }
 const args = process.argv.slice(2);
 if (args[0] === "--preflight") {
@@ -437,17 +437,9 @@ async function run() {
       HOME: privateRoot,
       TELEGRAM_PROOF_AUTHORITY_FILE: authorityFile,
       ...credential.driverEnv,
-      TELEGRAM_USER_DRIVER_TDLIB_PATH: ready.tdlib,
     };
     stage = "leased-identity-validation";
-    const status = await execute(
-      ...telegramProofChild("python3", [path.join(skill, "user-driver.py"), "status", "--json"], {
-        env: driverEnv,
-        timeout: 120_000,
-        maxBuffer: 65536,
-        signal: aborted.signal,
-      }),
-    );
+    const status = await telegramUserStatus(skill, driverEnv, aborted.signal);
     const user = z
       .object({
         ok: z.literal(true),
