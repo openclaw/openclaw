@@ -21,6 +21,12 @@ const smoke = "ui/src/e2e/control-ui-route-readiness.e2e.test.ts";
 const route = "ui/src/pages/cron/route.ts";
 const searchDestination = "ui/src/lib/sessions/message-search-destination.ts";
 const paletteAvatars = "ui/src/e2e/command-palette-avatars.e2e.test.ts";
+const routeAssets = "ui/src/e2e/route-asset-requests.e2e.test.ts";
+const pluginSignIn = "ui/src/e2e/plugins-settings-admin.e2e.test.ts";
+const signInChecks = [smoke, pluginSignIn, routeAssets];
+const settingsLoading = "ui/src/e2e/settings-loading-skeletons.e2e.test.ts";
+const pluginLogin = "ui/src/pages/plugins/plugin-mcp-login.ts";
+const wizardState = "ui/src/components/wizard-login-state.tsx";
 const { mocked, real } = CI_MANIFEST_FIXTURE_TARGETS;
 
 function runManifest(options: Omit<Parameters<typeof runCiManifestFixture>[0], "bundledPlanner">) {
@@ -44,6 +50,9 @@ const cwd = temporary.make("ui-e2e-selection-");
 const fixtureFiles: Record<string, string> = {
   [searchDestination]: "export {};",
   [paletteAvatars]: "export {};",
+  [routeAssets]: "export {};",
+  [pluginSignIn]: "export {};",
+  [settingsLoading]: "export {};",
   [cron]: "export {};",
   [appearance]: "export {};",
   [unknown]: "export {};",
@@ -70,6 +79,11 @@ it.each([
   [[cron], true, "full", fullInventory],
   [["ui/src/unmapped-runtime.ts"], false, "owners", [smoke]],
   [[searchDestination], false, "owners", [paletteAvatars, smoke]],
+  [["ui/src/pages/model-providers/view.tsx"], false, "owners", [smoke, settingsLoading]],
+  [["ui/src/pages/model-setup/wizard-runner.ts"], false, "owners", signInChecks],
+  [["ui/src/pages/model-setup/wizard-view-solid.tsx"], false, "owners", signInChecks],
+  [[pluginLogin], false, "owners", signInChecks],
+  [[wizardState], false, "owners", signInChecks],
   [["ui/src/lib/cron/labels.ts"], false, "owners", [smoke]],
 ] as const)("selects %j / force=%s as %s", (changed, forceFull, mode, files) => {
   const selected = select(changed, forceFull);
