@@ -602,3 +602,41 @@ it.each(["native", "owned", "foreign", "unowned", "replaced"] as const)(
   },
   SESSION_SEND_DM_ROUTING_E2E_TIMEOUT_MS,
 );
+
+it(
+  "rolls an expired destination under a configured reset and still runs the triggering message",
+  { timeout: SESSION_SEND_E2E_TIMEOUT_MS },
+  async () => {
+    const config: OpenClawConfig = {
+      ...allSessions,
+      session: { reset: { mode: "idle", idleMinutes: 60 } },
+    };
+    await writeConfig(config);
+    const stale = Date.now() - 3 * 60 * 60_000;
+    await writeSessionStore({
+      entries: {
+        main: {
+          sessionId: "expired-main",
+          updatedAt: stale,
+          sessionStartedAt: stale,
+          lastInteractionAt: stale,
+          lifecycleRevision: "expired-revision",
+        },
+      },
+    });
+    const spy = mockLifecycleReply("expired-main", "fresh pong", true);
+    spy.mockClear();
+
+    const result = await withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
+      send({ sessionKey: "main" }, "ping after idle", { config }),
+    );
+
+    expectReply(result, "fresh pong", "main");
+    expect(spy).toHaveBeenCalledOnce();
+    expect(spy.mock.calls[0]?.[0]?.message).toContain("ping after idle");
+    const stored = loadSession("agent:main:main");
+    expect(stored?.sessionId).toBe("expired-main");
+    expect(stored?.lifecycleRevision).not.toBe("expired-revision");
+    expect(stored?.sessionStartedAt).toBeGreaterThan(stale);
+  },
+);

@@ -67,8 +67,8 @@ export function createAgentTurnService(
   }: AgentTurnStartRequest): Promise<void> => {
     const promptedAt = Date.now();
     assertAdmissionCurrent?.();
-    const reconcileDurableInput =
-      privateCompletion === true || readInProcessSubagentResume(principal?.internal) !== undefined;
+    const subagentResume = readInProcessSubagentResume(principal?.internal);
+    const reconcileDurableInput = privateCompletion === true || subagentResume !== undefined;
     if (replayAgentTurnIfCached({ preflight, context, io, acceptedOnly: reconcileDurableInput })) {
       return;
     }
@@ -406,6 +406,9 @@ export function createAgentTurnService(
                   ? normalizeOptionalString(principal?.internal?.pluginRuntimeOwnerId)
                   : undefined,
               expectedExistingSessionId,
+              peerInput:
+                preflight.inputProvenance?.sourceTool === "sessions_send" &&
+                subagentResume === undefined,
               requestedSessionId,
               fallbackSessionId,
             });

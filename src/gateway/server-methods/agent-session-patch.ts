@@ -46,6 +46,7 @@ export async function buildAgentSessionPatch(params: {
   canonicalSessionKey: string;
   storePath: string;
   expectedExistingSessionId?: string;
+  peerInput?: boolean;
   resetPolicy: ReturnType<typeof import("../../config/sessions.js").resolveSessionResetPolicy>;
   now: number;
   requestedSessionId?: string;
@@ -69,8 +70,9 @@ export async function buildAgentSessionPatch(params: {
       })
     : undefined;
   const skipImplicitExpiry =
-    params.expectedExistingSessionId !== undefined ||
     params.freshEntry?.modelSelectionLocked === true ||
+    (params.expectedExistingSessionId !== undefined &&
+      !(params.peerInput === true && params.resetPolicy.configured === true)) ||
     (params.resetPolicy.configured !== true && hasProviderOwnedSession(params.freshEntry));
   const freshness: SessionFreshness | undefined = params.freshEntry
     ? skipImplicitExpiry
