@@ -11,7 +11,8 @@ import * as sqliteRuntime from "../plugin-sdk/sqlite-runtime.js";
 import { PluginHostCleanupTimeoutError } from "../plugins/host-hook-cleanup-timeout.js";
 import { getPluginRuntimeGeneration, PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
 import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
-import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
+import { getPluginInstance, type PluginInstanceHandle } from "../plugins/plugin-instance-scope.js";
+import { PluginInstance } from "../plugins/plugin-instance.js";
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { createTestPluginRegistry } from "../plugins/registry-runtime.test-helpers.js";
 import {
@@ -415,7 +416,7 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
         const original = { source: "npm" as const, version: "1.0.0" };
         let installed = original;
         let outlastBudget = false;
-        let selfTurnRefusal = false;
+        let selfTurnRefusal: PluginInstanceHandle | undefined;
         let holds = 0;
         const harness = await createReadyReloader(async () => snapshotOf(config), {
           initialConfig: config,
@@ -431,14 +432,17 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
               );
             }
             const handsOver = turnHandover && plan.drainedPluginInstances?.has(instance);
-            if (selfTurnRefusal && instance.retainedWorkCount > 0) {
+            if (plan.pluginLifecycle && selfTurnRefusal?.retainedWorkCount) {
+              const cause = new PluginSelfTurnReloadDeferredError(selfTurnRefusal);
               throw new PluginRuntimeApplicationError(
-                "Plugin operation failed during prepare: Plugin codex cannot replace itself from its own active turn; retry after the turn finishes.",
-                { ...codexRuntime("held"), phase: "prepare", committed: false },
+                cause.message,
                 {
-                  cause: new PluginSelfTurnReloadDeferredError(instance),
-                  retryAfterDrain: true,
+                  ...codexRuntime("held"),
+                  pluginIds: [...plan.pluginLifecycle.pluginIds],
+                  phase: "prepare",
+                  committed: false,
                 },
+                { cause, retryAfterDrain: true },
               );
             }
             if (handsOver && !instance.pinnedWorkCount && outlastBudget) {
@@ -488,7 +492,7 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           set outlastBudget(next: boolean) {
             outlastBudget = next;
           },
-          set selfTurnRefusal(next: boolean) {
+          set selfTurnRefusal(next: PluginInstanceHandle) {
             selfTurnRefusal = next;
           },
           releaseTurn,
@@ -507,10 +511,10 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
         async (mode) => {
           const test = await createDrainBudgetHarness(mode);
           const { harness } = test;
-          test.selfTurnRefusal = true;
+          test.selfTurnRefusal = test.instance;
           try {
             const refusal = await applyPluginChange(harness, test.config, {
-              pluginIds: ["codex"],
+              pluginIds: mode === "off" ? ["notes", "codex"] : ["codex"],
               reason: "install",
             }).catch((error: unknown) => error);
             expect(refusal).toBeInstanceOf(PluginRuntimeApplicationError);
@@ -520,9 +524,9 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
             expect(pluginRetryTimeouts.get(test.instance)).toBeUndefined();
             if (mode === "off") {
               expect(refusal.message).toContain(
-                "cannot replace itself from its own active turn, and gateway.reload.mode is off",
+                "Plugin codex cannot replace itself from its own active turn, and gateway.reload.mode is off",
               );
-              expect(refusal.message).toContain("openclaw plugins reload codex");
+              expect(refusal.message).toContain("openclaw plugins reload notes codex");
               expect(refusal.message).not.toContain("drain budget");
             }
             expect(harness.onHotReload).toHaveBeenCalledTimes(2);
@@ -543,6 +547,36 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           }
         },
       );
+
+      it("applies a queued update while an unchanged plugin still holds its own turn", async () => {
+        const test = await createDrainBudgetHarness("hybrid");
+        const { harness } = test;
+        const notes = new PluginInstance("notes");
+        const releaseNotes = notes.retainWork("prepared-generation-lease");
+        try {
+          await expect(
+            applyPluginChange(harness, test.config, { pluginIds: ["codex"], reason: "install" }),
+          ).rejects.toMatchObject({ retryAfterDrain: true });
+          test.selfTurnRefusal = notes;
+          await expect(applyPluginChange(harness, test.config)).rejects.toMatchObject({
+            cause: expect.any(PluginSelfTurnReloadDeferredError),
+            retryAfterDrain: true,
+          });
+          await flushReload(harness.reloader, 1_000);
+          test.releaseTurn();
+          await flushReload(harness.reloader, 1_000);
+          expect(notes.retainedWorkCount).toBe(1);
+          const plan = harness.onHotReload.mock.lastCall?.[0];
+          expect(plan?.pluginLifecycle).toBeUndefined();
+          expect(plan?.changedPaths).toEqual(["plugins.installs.codex.version"]);
+          await expect(harness.onHotReload.mock.results.at(-1)?.value).resolves.toMatchObject({
+            status: "applied",
+          });
+        } finally {
+          releaseNotes();
+          await test.close();
+        }
+      });
 
       it.each([
         ["applies", "hybrid", "hybrid"],
