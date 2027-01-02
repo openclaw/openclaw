@@ -248,6 +248,7 @@ export type ChatThreadProps = Omit<
     onOpenSessionLink?: (target: SessionLinkTarget) => void;
     onNavigate?: ApplicationContext["navigate"];
     onHistoryIntent?: (event: Event) => void;
+    onJumpToStart?: (signal: AbortSignal) => Promise<void>;
     onTranscriptAnnouncementRef?: (element: HTMLElement) => void | (() => void);
     onSetReply?: (target: MessageReplyTarget) => void;
     replyMessageAccess?: ReplyMessageAccess;

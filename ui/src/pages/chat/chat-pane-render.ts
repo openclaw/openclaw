@@ -675,6 +675,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onNavigate: (routeId, options) => this.context.navigate(routeId, options),
       onRefresh: this.refreshHistory,
       onHistoryIntent: (event) => this.handleTranscriptHistoryIntent(event),
+      onJumpToStart: nativeConversation ? this.jumpToHistoryStart : undefined,
       onAssistantAttachmentLoaded: () => scheduleChatScroll(state),
       getDraft: () => state.chatMessage,
       mediaOwner: state,

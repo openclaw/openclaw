@@ -193,11 +193,12 @@ GPT-Live uses a ChatGPT sign-in before an OpenAI Platform API key. The browser n
 
 ### History and loading
 
-Scroll up or select **Show earlier** to load older messages. You can type and send while
-history loads. Most slash commands wait for it; `/stop` and `/approve` do not.
+Scroll up or select **Show earlier**. For the first message, click the arrow above the
+left rail or press **Home**, then **Enter** on a marker. While history loads, you can
+send messages, `/stop`, and `/approve`. Most other commands wait.
 
-Very large messages may be replaced with `[chat.history omitted: message too large]`. Long
-tool output shows its first 2,000 characters; choose **Show full output** for the rest.
+Large messages may show `[chat.history omitted: message too large]`. Choose **Show full output**
+to read past the first 2,000 tool output characters.
 
 ### Tool activity
 

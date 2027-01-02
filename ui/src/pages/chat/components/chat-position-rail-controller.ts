@@ -27,6 +27,8 @@ type RailInteraction = {
 };
 
 export type PositionRailParams = {
+  hasEarlier?: boolean;
+  onJumpToStart?: (signal: AbortSignal) => Promise<void>;
   positions: ChatPositionIndex;
   transcript: ChatTranscriptSession;
   assistant?: PositionRailAssistant;
@@ -38,6 +40,7 @@ function initialInteraction(): RailInteraction {
 
 export function createPositionRail(props: PositionRailParams) {
   let connected = true;
+  let startJump: AbortController | undefined;
 
   let session: ChatTranscriptSession | null = null;
   let interactionState = initialInteraction();
@@ -248,6 +251,7 @@ export function createPositionRail(props: PositionRailParams) {
   }
 
   function disconnectVisibility() {
+    startJump?.abort();
     stopTranscriptScroll?.();
     stopTranscriptScroll = undefined;
     stopMessageElements?.();
@@ -282,6 +286,7 @@ export function createPositionRail(props: PositionRailParams) {
         if (observation.type === "offset") {
           requestObservation();
         } else if (observation.type === "input") {
+          startJump?.abort();
           if (reader.followingResize) {
             reader.followActive = true;
             scheduleLayout();
@@ -541,7 +546,7 @@ export function createPositionRail(props: PositionRailParams) {
   };
 
   function readView(params: PositionRailParams): PositionRailViewParams | undefined {
-    const { positions, transcript, assistant } = params;
+    const { positions, transcript, assistant, onJumpToStart } = params;
     if (session !== transcript) {
       session = transcript;
       interactionState = initialInteraction();
@@ -628,6 +633,15 @@ export function createPositionRail(props: PositionRailParams) {
         ? undefined
         : markers[markerIndexes.get(interaction.hoveredId ?? interaction.focusedId ?? "") ?? -1],
       dismissPreview,
+      hasEarlier: params.hasEarlier,
+      onStart: onJumpToStart
+        ? () => {
+            startJump?.abort();
+            startJump = new AbortController();
+            void onJumpToStart(startJump.signal);
+          }
+        : undefined,
+      onStartBlur: () => startJump?.abort(),
       bindMarker,
       bindScroller,
       bindPreview,

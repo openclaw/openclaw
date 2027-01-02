@@ -631,6 +631,8 @@ function ChatThreadContent(
         </span>
         <ChatPositionRail
           positions={current().projection.positionIndex}
+          onJumpToStart={search().read().open ? undefined : input.props.onJumpToStart}
+          hasEarlier={input.props.historyPagination?.hasMore}
           transcript={current().session}
           assistant={{
             ...resolveAssistantDisplayAvatar(input.props),

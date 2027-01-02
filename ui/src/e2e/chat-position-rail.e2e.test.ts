@@ -582,6 +582,54 @@ suite.define(() => {
     );
   });
 
+  it.each(["keyboard", "pointer"])(
+    "reaches the start across history pages by %s",
+    async (input) => {
+      await suite.withPage({ viewport: { height: 900, width: 1440 } }, async ({ page }) => {
+        const messages = Array.from({ length: 90 }, (_, index) => ({
+          __openclaw: { id: `entry-${index}`, seq: index + 1 },
+          role: index % 2 ? "assistant" : "user",
+          content: `Checkpoint ${index}`,
+          timestamp: 1000 + index,
+        }));
+        const history = (start: number, end: number) => ({
+          messages: messages.slice(start, end),
+          sessionId: "rail-history",
+          totalMessages: messages.length,
+          hasMore: start > 0,
+          ...(start ? { olderCursor: `before-${start}`, nextOffset: messages.length - start } : {}),
+        });
+        const gateway = await installMockGateway(page, {
+          sessionKey: "agent:main:main",
+          sessions: [{ key: "agent:main:main", sessionId: "rail-history" }],
+          methodResponses: {
+            "chat.startup": history(10, 90),
+            "chat.history": {
+              cases: [
+                { match: { cursor: "before-10" }, response: history(5, 10) },
+                { match: { cursor: "before-5" }, response: history(0, 5) },
+              ],
+            },
+          },
+        });
+        await prepareRailPage(page, "dark");
+        const thread = page.locator(".chat-thread");
+        await browserExpect(thread.getByText("Checkpoint 89", { exact: true })).toBeInViewport();
+        if (input === "keyboard") {
+          await thread.focus();
+          await press(page.keyboard, "Tab", "Home", "Enter");
+        } else {
+          await thread.getByRole("button", { name: "Jump to start of conversation" }).click();
+        }
+        await browserExpect(thread.getByText("Checkpoint 0", { exact: true })).toBeInViewport();
+        expect(await gateway.getRequests("chat.history")).toMatchObject([
+          { params: { cursor: "before-10" } },
+          { params: { cursor: "before-5" } },
+        ]);
+      });
+    },
+  );
+
   it("jumps to a message that is still waiting to be sent", async () => {
     await suite.withPage({ viewport: { height: 900, width: 1440 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, {

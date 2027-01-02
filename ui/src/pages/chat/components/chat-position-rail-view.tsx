@@ -1,4 +1,5 @@
 import { Errored, For, Loading, Show, createMemo, lazy, onSettled } from "solid-js";
+import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
@@ -49,6 +50,9 @@ export type PositionRailAssistant = {
 };
 
 export type PositionRailViewParams = {
+  hasEarlier?: boolean;
+  onStart?: () => void;
+  onStartBlur: () => void;
   assistant?: PositionRailAssistant;
   markers: Readonly<ChatPositionIndex["markers"]>;
   resolveLiveMessage?: ChatPositionIndex["resolveLiveMessage"];
@@ -76,6 +80,7 @@ export type PositionRailViewParams = {
 
 export function ChatPositionRailView(props: PositionRailViewParams) {
   let scroller!: HTMLDivElement;
+  let start: HTMLButtonElement | undefined;
   onSettled(() => {
     props.bindScroller(scroller);
     const stopInput = ["wheel", "touchstart", "touchmove"].map((type) =>
@@ -128,6 +133,31 @@ export function ChatPositionRailView(props: PositionRailViewParams) {
       onPointerLeave={() => props.onPointerLeave()}
     >
       <div class="chat-position-rail__track">
+        <Show when={props.onStart}>
+          <button
+            ref={(element) => (start = element)}
+            class="chat-position-rail__start"
+            type="button"
+            tabindex={-1}
+            aria-label={t("chat.thread.positionStart")}
+            title={t("chat.thread.positionStart")}
+            onClick={(event) => {
+              event.currentTarget.focus({ preventScroll: true });
+              props.onStart?.();
+            }}
+            onBlur={() => props.onStartBlur()}
+            onKeyDown={(event) => {
+              if (["Home", "ArrowUp", "ArrowLeft"].includes(event.key)) {
+                event.preventDefault();
+                event.stopPropagation();
+              } else {
+                props.onMarkerKeyDown(-1, event);
+              }
+            }}
+          >
+            <Icon name="arrowUp" />
+          </button>
+        </Show>
         <div
           ref={(element) => (scroller = element)}
           class="chat-position-rail__marks"
@@ -165,7 +195,15 @@ export function ChatPositionRailView(props: PositionRailViewParams) {
                       onPointerEnter={() => props.onMarkerHover(entry().marker.id)}
                       onFocus={(event) => props.onMarkerFocus(entry().marker.id, event)}
                       onBlur={() => props.onMarkerBlur()}
-                      onKeyDown={(event) => props.onMarkerKeyDown(entry().index, event)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Home" && props.hasEarlier && props.onStart && start) {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          start.focus({ preventScroll: true });
+                        } else {
+                          props.onMarkerKeyDown(entry().index, event);
+                        }
+                      }}
                       onClick={() => props.onMarkerSelect(entry().marker.anchorId)}
                     >
                       <span class="chat-position-rail__tick" aria-hidden="true" />
