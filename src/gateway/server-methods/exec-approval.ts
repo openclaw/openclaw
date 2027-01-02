@@ -386,6 +386,7 @@ export function createExecApprovalHandlers(
             deviceIds: p.approvalReviewerDeviceIds,
           });
         }
+        record.suppressDelivery = p.suppressDelivery === true;
         const registration = await registerPendingApprovalRecord({
           manager,
           record,

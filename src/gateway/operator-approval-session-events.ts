@@ -127,6 +127,7 @@ export function createOperatorApprovalSessionEventRuntime(params: {
     return (client: GatewayClient | null) =>
       Boolean(
         params.isCurrent?.() !== false &&
+        live?.suppressDelivery !== true &&
         !client?.invalidated &&
         (record.kind !== "exec" ||
           !params.getLiveManager ||
@@ -254,6 +255,9 @@ export function createOperatorApprovalSessionEventRuntime(params: {
     }
     const snapshot = projectOperatorApprovalSnapshot(event.record, controlUiBasePath);
     const boundRecord = manager?.getLiveSnapshot(event.record.id);
+    if (boundRecord?.suppressDelivery === true) {
+      return;
+    }
     if (isParticipationApprovalKind(event.record.kind)) {
       trackParticipationApproval(event.record, pending && boundRecord?.participation !== undefined);
     }
