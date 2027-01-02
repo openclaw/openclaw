@@ -31,7 +31,8 @@ export function bindQueuedMessageRefresh(
   if (lifecycle?.admission !== "exclusive" || !message || !recorder) {
     return;
   }
-  recorder.prepareQueuedMessage = async (signal, batchStartedAt = performance.now()) => {
+  recorder.prepareQueuedMessage = async (signal, batchStartedAt, kind) => {
+    const startedAt = batchStartedAt ?? performance.now();
     if (recorder.hasPersisted() || recorder.getPendingInputMessage?.()) {
       return undefined;
     }
@@ -77,7 +78,7 @@ export function bindQueuedMessageRefresh(
       (transcript === undefined ||
         emptyTranscript ||
         transcript.startsWith(prefix + transcriptOriginal));
-    if (!canRefresh && message.deleted === undefined) {
+    if (!canRefresh && (kind !== "queued_followup" || message.deleted === undefined)) {
       return undefined;
     }
     const finishRead = (accepted: boolean) => {
@@ -85,7 +86,7 @@ export function bindQueuedMessageRefresh(
         retryChildSessionPublication(source.run);
       }
     };
-    const remaining = Math.floor(3_000 - (performance.now() - batchStartedAt));
+    const remaining = Math.floor(3_000 - (performance.now() - startedAt));
     let latest: string | undefined;
     if (remaining > 0) {
       const abort = resolveFollowupAbortSignal(source);
@@ -100,7 +101,7 @@ export function bindQueuedMessageRefresh(
     if (signal.aborted || isFollowupRunAborted(source)) {
       return { finish: finishRead };
     }
-    if (message.deleted) {
+    if (kind === "queued_followup" && message.deleted) {
       return { deleted: true, finish: finishRead };
     }
     if (!canRefresh) {

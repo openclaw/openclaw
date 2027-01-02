@@ -164,6 +164,7 @@ export type UserTurnTranscriptRecorder = {
   prepareQueuedMessage?: (
     signal: AbortSignal,
     batchStartedAt?: number,
+    kind?: "queued_followup",
   ) => Promise<
     | {
         deleted?: boolean;

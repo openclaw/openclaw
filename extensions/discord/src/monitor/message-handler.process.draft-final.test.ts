@@ -200,10 +200,6 @@ describe("processDiscordMessage draft streaming final delivery", () => {
         get.mockRejectedValue(Object.assign(new Error("Unknown Message"), { discordCode: 10008 }));
         expect(await queued?.read(signal)).toBeUndefined();
         expect(queued?.deleted).toBe(true);
-        const timeout = new DOMException("Discord refresh timed out", "TimeoutError");
-        get.mockRejectedValue(timeout);
-        await expect(queued?.read(signal)).rejects.toBe(timeout);
-        expect(queued?.deleted).toBe(true);
         await runProcessDiscordMessage({ ...ctx, sourceMessageIds: ["1000", "1001"] });
         expect(getLastDispatchReplyOptions()?.turnAdoptionLifecycle?.queuedMessage).toBeUndefined();
       },

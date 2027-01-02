@@ -383,7 +383,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
         kind === "queued_followup" && sources.length === 1 ? sources[0] : undefined;
       const prepare = queuedSource?.userTurnTranscriptRecorder?.prepareQueuedMessage;
       if (queuedSource && prepare) {
-        const refresh = await prepare(operation.abortSignal);
+        const refresh = await prepare(operation.abortSignal, undefined, "queued_followup");
         finishQueuedRead = refresh?.finish;
         if (refresh?.deleted) {
           await admitFollowupRunLifecycle(queuedSource);
