@@ -203,8 +203,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   const beginClaudeMessage = (messageId?: string) => {
     finishTaggedReasoningMessage();
     if (stoppedResult && output && pendingNativeText !== undefined) {
-      output.pendingNativeText = claudeVisibleText(pendingNativeText);
-      pendingNativeText = undefined;
+      output.pendingNativeText ||= claudeVisibleText(pendingNativeText);
+      pendingNativeText = "";
       pendingRawStart = undefined;
     }
     taggedReasoningRouter = createLeadingTaggedReasoningRouter();
@@ -853,7 +853,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         output,
         parseErrorText,
         diagnosticUsage: usageObserver.diagnosticUsage(),
-        pendingNativeText,
+        pendingNativeText: output?.pendingNativeText || pendingNativeText,
         texts,
         assistantText: assistantText.slice(nativeReplies.rejectedAt),
         afterRejection: nativeReplies.rejectedAt !== undefined,

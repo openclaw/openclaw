@@ -569,6 +569,39 @@ describe("CLI execution cancellation", () => {
     expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking", "Working."]);
     expect(rows[1]).toMatchObject({ stopReason: "aborted" });
   });
+  const stopHook = { ...finalResult, result: "", terminal_reason: "hook_stopped" };
+  const thirdStart = claudeMessageStart("third");
+  const recorded = [
+    thirdStart,
+    delta("More"),
+    native("more", { type: "text", text: "More" }, "third"),
+  ];
+  const fourthTail = [claudeMessageStart("fourth"), delta("Tail")];
+  const kept = ["Checking", "More", "Working."];
+  it.each([
+    ["keeps it after a newer native record", [...tail, stopHook, ...recorded], kept],
+    ["keeps it after a fourth message", [...tail, stopHook, ...recorded, ...fourthTail], kept],
+    [
+      "keeps it after more text in the recorded message",
+      [...tail, stopHook, ...recorded, delta(" and more")],
+      kept,
+    ],
+    [
+      "keeps the later reply after a second stop",
+      [...tail, stopHook, thirdStart, delta("More"), stopHook],
+      ["Checking", "More"],
+    ],
+    [
+      "keeps a later unfinished message when the stop had no text",
+      [stopHook, ...recorded, ...fourthTail],
+      ["Checking", "More", "Tail"],
+    ],
+  ])("stopped reply: %s", async (_name, frames, texts) => {
+    const rows = await interrupt([note, readTool, ...frames]);
+    expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(texts);
+    expect(rows.at(-1)).toMatchObject({ stopReason: "aborted" });
+    expect(rows.at(-1)).not.toHaveProperty("__openclaw.externalId");
+  });
   it("retains both records when restart follows a clean plugin result", async () => {
     const rows = await interrupt([note, finalResult], "settled");
     expect(rows[1]).toMatchObject({ stopReason: "stop" });
