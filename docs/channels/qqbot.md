@@ -20,7 +20,7 @@ Reactions and threads are not supported.
 ## Install
 
 ```bash
-openclaw plugins install @tencent-connect/openclaw-qqbot
+openclaw plugins install npm:@tencent-connect/openclaw-qqbot
 ```
 
 If the bot was installed as `@openclaw/qqbot` under plugin id `qqbot`,

@@ -21,6 +21,7 @@ import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-supp
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import { resumeStoredChatOutboxes, retryQueuedChatMessage } from "./chat-send-actions.ts";
+import { syncChatSending } from "./chat-send-state.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { persistChatComposerState } from "./composer-draft-storage.ts";
 import { admitStoredChatComposerQueueItemResult } from "./composer-queue-persistence.ts";
@@ -91,6 +92,8 @@ it.each(["retained", "recreated"] as const)(
       unsubscribe();
     }
     const target = pane === "recreated" ? reopen(host) : host;
+    const sibling = makeChatHost({ client: target.client, sessionKey: "agent:main:other" });
+    onTestFinished(chatOutboxOwner(sibling).subscribe(sibling));
     const recoveryReady = vi.spyOn(host.client!, "recoveryScopeReady", "get");
     target.connectionEpoch += 1;
     target.connected = true;
@@ -98,7 +101,12 @@ it.each(["retained", "recreated"] as const)(
       { text: "Synthetic retained input", sendState: "waiting-reconnect" },
     ]);
     recoveryReady.mockReturnValue(false);
+    const queued = target.chatQueue;
+    target.hello!.auth.recoveryScope = target.client!.recoveryScope;
+    syncChatSending(target);
+    syncChatSending(sibling);
     await resumeStoredChatOutboxes(target);
+    expect(target.chatQueue).toBe(queued);
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
     recoveryReady.mockReturnValue(true);
     await resumeStoredChatOutboxes(target);
@@ -267,13 +275,12 @@ function seedRecordedRecovery(
   source: string,
   routingSessionKey: string | undefined,
   extra: Partial<ChatQueueItem> = {},
-  version: 3 | 4 = 4,
 ) {
   const target = storageTargetForGateway(host.settings.gatewayUrl);
   sessionStorage.setItem(
-    version === 3 ? target.blobKey : target.key,
+    target.key,
     JSON.stringify({
-      version,
+      version: 4,
       gatewayOwner: target.gatewayOwner,
       sessions: {
         [`${source.toLowerCase()}\u0000agent:main`]: {
@@ -311,7 +318,6 @@ it.each([
     destination: "agent:main:review",
     fresh: true,
     pendingDefaults: false,
-    sourceVersion: 4 as const,
   },
   {
     label: "recorded case-distinct sibling",
@@ -320,7 +326,6 @@ it.each([
     destination: recoverySecond,
     fresh: true,
     pendingDefaults: false,
-    sourceVersion: 4 as const,
   },
   {
     label: "recorded same conversation",
@@ -329,7 +334,6 @@ it.each([
     destination: recoverySecond,
     fresh: false,
     pendingDefaults: false,
-    sourceVersion: 4 as const,
   },
   {
     label: "legacy same conversation",
@@ -338,7 +342,6 @@ it.each([
     destination: recoverySecond,
     fresh: false,
     pendingDefaults: false,
-    sourceVersion: 4 as const,
   },
   {
     label: "legacy different bucket",
@@ -347,7 +350,6 @@ it.each([
     destination: "agent:main:review",
     fresh: true,
     pendingDefaults: false,
-    sourceVersion: 4 as const,
   },
   {
     label: "recorded relocated bucket",
@@ -356,7 +358,6 @@ it.each([
     destination: "agent:main:main",
     fresh: true,
     pendingDefaults: false,
-    sourceVersion: 3 as const,
   },
   {
     label: "recorded pending-defaults conflict",
@@ -365,11 +366,10 @@ it.each([
     destination: "agent:main:review",
     fresh: true,
     pendingDefaults: true,
-    sourceVersion: 4 as const,
   },
 ])(
   "retries a confirmed $label recovery only in its chosen destination",
-  async ({ source, route, destination, fresh, pendingDefaults, sourceVersion }) => {
+  async ({ source, route, destination, fresh, pendingDefaults }) => {
     const physical = fresh ? "destination-physical" : "source-physical";
     const makeTarget = () =>
       makeChatHost({
@@ -431,7 +431,7 @@ it.each([
       );
       expect(entry).toBeDefined();
     } else {
-      entry = seedRecordedRecovery(host, source, route, {}, sourceVersion);
+      entry = seedRecordedRecovery(host, source, route);
     }
     const captured = captureChatOutboxRecoveryDestination(host, {
       sessionKey: destination,

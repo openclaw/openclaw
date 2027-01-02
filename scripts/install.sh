@@ -493,7 +493,7 @@ ui_error() {
     if [[ -n "$GUM" ]]; then
         "$GUM" log --level error "$msg"
     else
-        echo -e "${ERROR}✗${NC} ${msg}"
+        printf '%b✗%b %s\n' "${ERROR}" "${NC}" "${msg}"
     fi
 }
 
@@ -863,6 +863,10 @@ is_arch_linux() {
     return 1
 }
 
+is_opensuse() {
+    grep -Eq '^ID="?opensuse(-leap|-tumbleweed)?"?$' /etc/os-release 2>/dev/null
+}
+
 is_alpine_linux() {
     if [[ -f /etc/alpine-release ]]; then
         return 0
@@ -911,6 +915,8 @@ install_build_tools_linux() {
     local -a build_tools_cmd=()
     if command -v pacman &> /dev/null && is_arch_linux; then
         build_tools_cmd=(pacman -Sy --noconfirm base-devel python make cmake gcc)
+    elif command -v zypper &> /dev/null && is_opensuse; then
+        build_tools_cmd=(zypper --non-interactive install --no-recommends gcc-c++ make cmake python3)
     elif command -v dnf &> /dev/null; then
         build_tools_cmd=(dnf install -y -q gcc gcc-c++ make cmake python3)
     elif command -v yum &> /dev/null; then
@@ -1453,7 +1459,7 @@ Environment variables:
   OPENCLAW_INSTALL_METHOD=git|npm
   OPENCLAW_RUNTIME=node|bun
   OPENCLAW_BUN_PATH=/absolute/path/to/bun
-  OPENCLAW_VERSION=latest|next|<semver>|<spec>
+  OPENCLAW_VERSION=latest|beta|<semver>|<spec>
   OPENCLAW_BETA=0|1
   OPENCLAW_GIT_DIR=...
   OPENCLAW_GIT_UPDATE=0|1
@@ -2418,7 +2424,6 @@ install_node_with_user_prefix() {
     node_bin_dir="${prefix}/tools/node/bin"
     mktempfile cli_installer
 
-    ui_info "Using a user-space Node.js runtime because the system Node.js links unsafe SQLite"
     run_required_step "Downloading user-space Node.js installer" \
         download_validated_script "https://openclaw.ai/install-cli.sh" "$cli_installer"
 
@@ -2465,6 +2470,12 @@ install_node() {
             return 1
         fi
 
+        if command -v zypper &> /dev/null && is_opensuse; then
+            ui_info "Using a user-space Node.js runtime on openSUSE"
+            install_node_with_user_prefix
+            return
+        fi
+
         ui_info "Installing Linux build tools (make/g++/cmake/python3)"
         if install_build_tools_linux; then
             ui_success "Build tools installed"
@@ -2475,6 +2486,7 @@ install_node() {
 
 
         if should_install_node_with_user_prefix; then
+            ui_info "Using a user-space Node.js runtime because the system Node.js links unsafe SQLite"
             install_node_with_user_prefix
             return 0
         fi
@@ -2604,6 +2616,8 @@ install_git() {
             git_cmd=(apt_get_install git)
         elif command -v pacman &> /dev/null && is_arch_linux; then
             git_cmd=(pacman -Sy --noconfirm git)
+        elif command -v zypper &> /dev/null && is_opensuse; then
+            git_cmd=(zypper --non-interactive install --no-recommends git-core)
         elif command -v dnf &> /dev/null; then
             git_cmd=(dnf install -y -q git)
         elif command -v yum &> /dev/null; then
@@ -3576,6 +3590,7 @@ resolve_package_install_spec() {
 }
 
 install_openclaw() {
+    installer_warn_blank_npm_version "$OPENCLAW_VERSION"
     local package_name="openclaw"
     if [[ -z "${OPENCLAW_VERSION}" ]]; then
         OPENCLAW_VERSION="latest"

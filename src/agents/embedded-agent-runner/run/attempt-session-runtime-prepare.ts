@@ -258,6 +258,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             await import("../../../config/sessions/tool-usage.js");
           const usage = await readAgentToolUsageForRanking({
             agentId: sessionAgentId,
+            sessionKey: attempt.sessionKey,
             config: attempt.config,
             sightings,
             now,

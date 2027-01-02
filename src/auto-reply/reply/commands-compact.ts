@@ -224,6 +224,7 @@ export async function handleCompactCommand(
     return await runtime.runSessionMutation({
       target,
       kind: "compaction",
+      allowPendingInputs: true,
       policy: "preempt",
       signal,
       preempt: {

@@ -111,6 +111,7 @@ export function resolveBedrockCachePoint(
 type BedrockThinkingDisplay = "summarized" | "omitted";
 
 export interface BedrockOptions extends StreamOptions {
+  topP?: number;
   region?: string;
   profile?: string;
   toolChoice?: "auto" | "any" | "none" | { type: "tool"; name: string };
@@ -120,6 +121,41 @@ export interface BedrockOptions extends StreamOptions {
   thinkingDisplay?: BedrockThinkingDisplay;
   requestMetadata?: Record<string, string>;
   bearerToken?: string;
+}
+
+export function acceptsBedrockTopP(ref: string): boolean {
+  return /^(?:arn:aws[a-z-]*:bedrock:[^/]*:(?:foundation-model|inference-profile)\/)?(?:[a-z-]+\.)?(?:amazon\.nova-|deepseek\.|meta\.llama|mistral\.|openai\.gpt-oss-|qwen\.)/i.test(
+    ref.trim(),
+  );
+}
+
+export function resolveBedrockTopP(options: BedrockOptions): number | undefined {
+  const { topP } = options;
+  return typeof topP === "number" && Number.isFinite(topP) && topP >= 0 && topP <= 1
+    ? topP
+    : undefined;
+}
+
+export function buildBedrockInferenceConfig(
+  options: BedrockOptions,
+  model: Pick<Model, "id" | "params">,
+  policy: { adaptiveThinking: boolean },
+) {
+  const { id: modelId } = model;
+  const canonicalModelId = model.params?.canonicalModelId;
+  const topP = resolveBedrockTopP(options);
+  return {
+    ...(options.maxTokens !== undefined && { maxTokens: options.maxTokens }),
+    ...(options.temperature !== undefined &&
+      !policy.adaptiveThinking &&
+      modelId !== "us.xai.grok-4.6" &&
+      modelId !== "global.xai.grok-4.6" && { temperature: options.temperature }),
+    ...(topP !== undefined &&
+      acceptsBedrockTopP(modelId) &&
+      (typeof canonicalModelId !== "string" ||
+        !canonicalModelId.trim() ||
+        acceptsBedrockTopP(canonicalModelId)) && { topP }),
+  };
 }
 
 function resolveBedrockClaudeCachePolicy(

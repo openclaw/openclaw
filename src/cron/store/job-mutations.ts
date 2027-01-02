@@ -15,11 +15,7 @@ import {
   resolveCronDeliveryFields,
 } from "../delivery-defaults.js";
 import { cronChatTarget } from "../delivery-target-validation.js";
-import {
-  clearCronOwnerAccountPins,
-  resolveCronOwnerTransferError,
-  retireTransferredCronAuthority,
-} from "../human-owner.js";
+import { resolveCronOwnerTransferError, retireTransferredCronAuthority } from "../human-owner.js";
 import {
   decodePluginCommandSchedule,
   isPluginCommandScheduleCapPeer,
@@ -40,7 +36,7 @@ import {
   reconcileRuntimeAuthority,
 } from "../service/jobs-tool-policy.js";
 import { assertFailureDestinationSupport } from "../service/jobs-validation.js";
-import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "../service/jobs.js";
+import { applyDeclarativeJobSpec, createJob, prepareCronUpdateDraft } from "../service/jobs.js";
 import {
   selectOpenClawIdJobs,
   requiresCronRecreation,
@@ -124,7 +120,9 @@ function commandDeclarationDefinition(job: CronStoredJob): unknown {
 }
 
 const PREVIOUS_OWNER_REFUSALS: ReadonlySet<string> = new Set([
+  "channel-access-ended",
   "requester-access-ended",
+  "sign-in-ended",
   "role-denies",
   "agent-not-in-role",
   "automation-host-sandbox-required",
@@ -422,19 +420,10 @@ export function planCronJobMutation(
       if (mutation.patch.ownerProfileId !== undefined) {
         delete nextJob.pendingOwnerProfileId;
       }
-      if (options.adoptPersonalOwner) {
-        nextJob.owner = options.adoptPersonalOwner;
-      }
       const patch = previousJob.openClawIdSuspension
         ? { enabled: previousJob.openClawIdSuspension.wasEnabled }
         : mutation.patch;
-      applyJobPatch(nextJob, patch, { ...validation, scheduleValidationNowMs: now });
-      if (options.sourceConversation) {
-        nextJob.sourceConversation = options.sourceConversation;
-      }
-      if (nextJob.ownerProfileId !== previousJob.ownerProfileId) {
-        clearCronOwnerAccountPins(nextJob);
-      }
+      prepareCronUpdateDraft(nextJob, patch, { ...validation, scheduleValidationNowMs: now });
       if (options.bindSourceConversation) {
         assertCronBindApplies(previousJob, options.bindSourceConversation);
         nextJob.sourceConversation = { ...options.bindSourceConversation };

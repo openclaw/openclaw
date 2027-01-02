@@ -96,7 +96,7 @@ export function ChatModelCooldown(props: { until: number }) {
   const search = useContext(ChatModelSearchContext);
   const label = createMemo(() => {
     const remaining =
-      props.until - (search?.open() !== false ? readVisibleTime(30_000) : Date.now());
+      props.until - (search && !search.open() ? Date.now() : readVisibleTime(30_000));
     return remaining > 0
       ? t("chat.modelControls.cooldown", {
           time: formatDurationHuman(Math.ceil(remaining / 60_000) * 60_000),

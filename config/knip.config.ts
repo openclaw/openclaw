@@ -50,9 +50,12 @@ const repositoryScriptEntries = [
   "scripts/ci-qa-runtime.mts!",
   "scripts/ci-vitest-worker-seed.mts!",
   "scripts/ci-xcodebuild.mjs!",
+  "scripts/aot-artifact/verify-output.mjs!",
+  "test/scripts/aot-artifact.node.mjs!",
   "scripts/swift-build-cache-metadata.mjs!",
   "apps/android/scripts/capture-session-snooze.mjs!",
   "apps/android/scripts/verify-snooze-emulator-exit.mjs!",
+  "apps/macos/scripts/audit-async-sleep-frames.mjs!",
   "scripts/install.sh!",
   "scripts/knowledge-recover-device.ts!",
   "scripts/bench-control-ui-http-auth.mts!",
@@ -78,6 +81,7 @@ const repositoryScriptEntries = [
   // Performance drivers and their preloads are invoked directly from documented commands.
   "scripts/perf/**/*.{js,mjs,cjs,ts,mts,cts}!",
   "scripts/check-agent-selection-retention.mjs!",
+  "test/scripts/fixtures/ios-access-restart.mjs!",
   // Spawned directly by native-allocation-profile.test.ts.
   "test/scripts/fixtures/native-profile-census.mjs!",
   // Spawned directly by mantis-telegram-failure.test.ts.
@@ -303,12 +307,14 @@ const repositoryScriptEntries = [
   "scripts/build-mac-swift.mts!",
   // CI passes this native test launcher through the Apple command log wrapper.
   "scripts/test-macos-native.mts!",
-  // CI invokes the settings owner and its per-source producer by path.
+  // CI invokes the settings driver, archive extractor and producer by path.
   "scripts/test-macos-mlx-settings.mts!",
+  "scripts/lib/macos-mlx-settings-source.mts!",
   "test/helpers/macos-mlx-settings-producer.ts!",
   "scripts/check-composite-action-input-interpolation.mjs!",
   "scripts/check-control-ui-performance.mts!",
   "scripts/check-source-comments.mts!",
+  "scripts/check-model-profiles-lint.mts!",
   "scripts/check-control-ui-setting-ids.mts!",
   "scripts/check-configurable-timeouts.mts!",
   "scripts/generate-operation-timeout-catalog.mts!",
@@ -484,6 +490,7 @@ const repositoryScriptEntries = [
   "scripts/lib/gateway-heap-rig-soak-preload.mjs!",
   // The diagnostics guide invokes this offline snapshot comparison CLI by path.
   "scripts/heap-snapshot-diff.mjs!",
+  "scripts/ios-access-restart-proof.mjs!",
   // CI executes screenshot evidence from the workflow-owned harness copy.
   "scripts/ios-screenshot-evidence.mjs!",
   "scripts/ios-release-cut.ts!",
@@ -1472,6 +1479,8 @@ const config = {
         "openssl",
         // Native checkpoint measurements run their synthetic guest through the host engine.
         "podman",
+        // native-ci-budget.mts reads the macOS uptime clock with the host Ruby.
+        "ruby",
         "sleep",
         // usage-refresh-stats-measure.ts inspects benchmark fixtures with the host SQLite CLI.
         "sqlite3",

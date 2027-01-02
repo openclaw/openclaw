@@ -3,22 +3,19 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.GatewayConnectionProblem
 import ai.openclaw.app.GatewayCronJobSummary
-import ai.openclaw.app.GatewayExecApprovalSummary
 import ai.openclaw.app.GatewayNodeCapabilityApproval
-import ai.openclaw.app.GatewayUsageProviderSummary
-import ai.openclaw.app.GatewayUsageWindowSummary
 import ai.openclaw.app.LocationMode
 import ai.openclaw.app.appearanceAccentPalette
-import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.parseGatewayUpdateAvailableSummary
 import ai.openclaw.app.i18n.nativeText
-import ai.openclaw.app.i18n.verbatimText
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.Locale
 
 class SettingsScreensTest {
   @Test
@@ -32,69 +29,25 @@ class SettingsScreensTest {
 
   @Test
   fun androidDistributionChannelUsesBuildFlavorLabels() {
-    assertEquals("Play", androidDistributionChannel("play"))
+    assertEquals("Google Play", androidDistributionChannel("play"))
     assertEquals("Third-party", androidDistributionChannel("thirdParty"))
     assertEquals("Unknown", androidDistributionChannel(""))
     assertEquals("enterpriseInternal", androidDistributionChannel("enterpriseInternal"))
   }
 
   @Test
-  fun aboutAndPermissionFallbacksLocalizeOnlyControlledLabels() {
-    assertEquals("Website", aboutLinkTitle("Website"))
-    assertEquals("Docs", aboutLinkTitle("Docs"))
-    assertEquals("GitHub", aboutLinkTitle("GitHub"))
-    assertEquals("Custom", aboutLinkTitle("Custom"))
+  fun permissionFallbackLocalizesOnlyControlledLabels() {
     assertEquals("Allow all the time", resolvedBackgroundPermissionLabel("  "))
     assertEquals("Android system label", resolvedBackgroundPermissionLabel(" Android system label "))
   }
 
   @Test
-  fun aboutBuildIdentityFormatsVersionShortCommitAndUtcDate() {
-    val identity =
-      aboutBuildIdentity(
-        versionName = "2026.7.1",
-        versionCode = 2026070102,
-        gitCommit = "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
-        buildTimestamp = "2026-07-10T00:30:00.000Z",
-        locale = Locale.US,
-        unknownLabel = "Unknown",
-      )
-
-    assertEquals("2026.7.1 (2026070102)", identity.version)
-    assertEquals("abcdef012345", identity.commit)
-    assertEquals("abcdef0123456789abcdef0123456789abcdef01", identity.fullCommit)
-    assertEquals("Jul 10, 2026", identity.built)
-    assertEquals("2026-07-10T00:30:00.000Z", identity.buildTimestamp)
-  }
-
-  @Test
-  fun aboutBuildIdentityKeepsUnknownFallbacksVisible() {
-    val identity =
-      aboutBuildIdentity(
-        versionName = "dev",
-        versionCode = 1,
-        gitCommit = "unknown",
-        buildTimestamp = "unknown",
-        locale = Locale.US,
-        unknownLabel = "Unbekannt",
-      )
-
-    assertEquals("dev (1)", identity.version)
-    assertEquals("Unbekannt", identity.commit)
-    assertEquals(null, identity.fullCommit)
-    assertEquals("Unbekannt", identity.built)
-    assertEquals(null, identity.buildTimestamp)
-    assertEquals("Unbekannt", aboutCommitAccessibilityValue(identity.fullCommit, "Unbekannt"))
-  }
-
-  @Test
-  fun aboutCommitAccessibilityValueSpellsTheFullHash() {
-    val commit = "abcdef0123456789abcdef0123456789abcdef01"
-
+  fun aboutBuildDetailsIdentifyTheExactBuildAndSkipMissingParts() {
     assertEquals(
-      commit.toCharArray().joinToString(" "),
-      aboutCommitAccessibilityValue(commit, "Unknown"),
+      "OpenClaw 2026.7.1 (2026070102)\nabcdef0\n2026-07-10T00:30:00.000Z",
+      aboutBuildDetails("2026.7.1", 2026070102, "abcdef0", "2026-07-10T00:30:00.000Z"),
     )
+    assertEquals("OpenClaw dev (1)", aboutBuildDetails("dev", 1, "", ""))
   }
 
   @Test
@@ -170,29 +123,13 @@ class SettingsScreensTest {
   }
 
   @Test
-  fun gatewayAccessExplainsLimitedConnectionsAndUpgradePath() {
-    assertEquals("Not available", gatewayAccessLabel(isConnected = false, operatorAdminScopeAvailable = false))
+  fun limitedGatewayAccessPointsAtTheRoleWhenPairingAgainCannotHelp() {
+    assertEquals("Unavailable", gatewayAccessLabel(isConnected = false, operatorAdminScopeAvailable = false))
     assertEquals("Limited", gatewayAccessLabel(isConnected = true, operatorAdminScopeAvailable = false))
     assertEquals("Full", gatewayAccessLabel(isConnected = true, operatorAdminScopeAvailable = true))
-    val deviceLimited = gatewayLimitedAccessUpgradeText(roleAllowsAdmin = true)
-    assertTrue(deviceLimited.contains("full-access setup code"))
-    assertTrue(deviceLimited.contains("wss://"))
-    assertTrue(deviceLimited.contains("Tailscale Serve"))
-    assertTrue(deviceLimited.contains("settings and upgrades"))
-  }
-
-  @Test
-  fun gatewayLimitedAccessGuidanceFollowsTheRoleCeiling() {
-    val roleLimited = gatewayLimitedAccessUpgradeText(roleAllowsAdmin = false)
-    assertTrue(roleLimited.contains("Ask a Gateway admin"))
-    assertTrue(roleLimited.contains("pairing again will not change it"))
-    assertFalse(roleLimited.contains("setup code"))
-
-    val unknown = gatewayLimitedAccessUpgradeText(roleAllowsAdmin = null)
-    assertTrue(unknown.contains("full-access setup code"))
-    assertTrue(unknown.contains("ask a Gateway admin"))
-
-    assertFalse(gatewayLimitedAccessUpgradeText(roleAllowsAdmin = true).contains("Ask a Gateway admin"))
+    assertTrue(gatewayLimitedAccessText(roleAllowsAdmin = false).contains("Ask a Gateway admin"))
+    assertFalse(gatewayLimitedAccessText(roleAllowsAdmin = true).contains("Gateway admin"))
+    assertTrue(gatewayLimitedAccessText(roleAllowsAdmin = null).contains("openclaw qr"))
   }
 
   @Test
@@ -219,30 +156,6 @@ class SettingsScreensTest {
   }
 
   @Test
-  fun cronDetailRefreshRecoversWhenDirtyDraftHasNoLoadedJob() {
-    assertEquals(
-      true,
-      cronDetailRefreshEnabled(
-        isConnected = true,
-        loading = false,
-        hasCurrentJob = false,
-        draftRequiresResolution = true,
-        saveSucceeded = false,
-      ),
-    )
-    assertEquals(
-      false,
-      cronDetailRefreshEnabled(
-        isConnected = true,
-        loading = false,
-        hasCurrentJob = true,
-        draftRequiresResolution = true,
-        saveSucceeded = false,
-      ),
-    )
-  }
-
-  @Test
   fun cronDetailDisposalRetainsTransientStateOnlyForActivityRecreation() {
     assertEquals(false, cronDetailDisposalClearsTransientState(isChangingConfigurations = true))
     assertEquals(true, cronDetailDisposalClearsTransientState(isChangingConfigurations = false))
@@ -265,105 +178,29 @@ class SettingsScreensTest {
     assertEquals(listOf(active), filterCronJobs(listOf(active, paused), "brief", CronJobsListFilter.All))
     assertEquals(listOf(active), filterCronJobs(listOf(active, paused), "", CronJobsListFilter.Active))
     assertEquals(listOf(paused), filterCronJobs(listOf(active, paused), "", CronJobsListFilter.Paused))
-  }
-
-  @Test
-  fun cronDetailDeliveryStatusUsesLocalizedLabelsAndNullFallback() {
-    assertEquals("Delivered", cronJobDeliveryStatusText("delivered"))
-    assertEquals("future-status", cronJobDeliveryStatusText("future-status"))
-    assertEquals("None", cronJobDeliveryStatusText(null))
-  }
-
-  @Test
-  fun approvalActionsUseUnabridgedSafetyLabelsInLargeFontSafeOrder() {
-    assertEquals(
-      listOf(
-        ExecApprovalAction("allow-once", "Allow Once"),
-        ExecApprovalAction("allow-always", "Allow Always"),
-        ExecApprovalAction("deny", "Deny"),
-      ),
-      execApprovalActions(listOf("allow-once", "allow-always", "deny")),
-    )
-  }
-
-  @Test
-  fun approvalPresentationLocalizesControlledCopyAndPreservesGatewayValues() {
-    val approval =
-      GatewayExecApprovalSummary(
-        id = "approval-1",
-        commandText = verbatimText("echo ok"),
-        commandPreview = "echo",
-        warningText = null,
-        allowedDecisions = listOf("allow-once"),
-        host = "node",
-        nodeId = "node-123456",
-        agentId = "agent-123456",
-        createdAtMs = 0,
-        expiresAtMs = 3_660_000,
-      )
-
-    assertEquals(
-      "Node node-123 · Agent agent-12 · Waiting 1h · Expires 1m",
-      execApprovalMetadata(approval, nowMs = 3_600_000),
-    )
-    assertEquals(
-      "ssh.EXAMPLE",
-      execApprovalMetadata(
-        approval.copy(host = "ssh.EXAMPLE", nodeId = null, agentId = null, createdAtMs = null, expiresAtMs = null),
-        nowMs = 0,
-      ),
-    )
-    assertEquals(
-      "Node",
-      execApprovalMetadata(
-        approval.copy(host = "node", nodeId = null, agentId = null, createdAtMs = null, expiresAtMs = null),
-        nowMs = 0,
-      ),
-    )
-    assertEquals(
-      "Gateway",
-      execApprovalMetadata(
-        approval.copy(host = "gateway", nodeId = null, agentId = null, createdAtMs = null, expiresAtMs = null),
-        nowMs = 0,
-      ),
-    )
-    assertEquals("soon", formatApprovalDuration(0))
-    assertEquals("Action Request", approvalActionName(""))
+    assertEquals(CronJobListState.LastRunFailed, cronJobListState(active.copy(lastRunStatus = "error")))
+    assertEquals(CronJobListState.Paused, cronJobListState(paused.copy(lastRunStatus = "error")))
+    assertEquals(CronJobListState.Running, cronJobListState(paused.copy(lastRunStatus = "error", runningAtMs = 1L)))
   }
 
   @Test
   fun cronSessionTargetsLocalizeClosedCodesAndPreserveCustomTargets() {
-    assertEquals("Main", cronSessionTargetLabel("main"))
-    assertEquals("Isolated", cronSessionTargetLabel("isolated"))
-    assertEquals("Current", cronSessionTargetLabel("current"))
-    assertEquals("session:custom", cronSessionTargetLabel("session:custom"))
+    assertEquals("Main chat", cronSessionTargetLabel("main"))
+    assertEquals("New chat each run", cronSessionTargetLabel("isolated"))
+    assertEquals("Original chat", cronSessionTargetLabel("current"))
+    assertEquals("Original chat", cronSessionTargetLabel("session:custom"))
+    assertEquals("future-target", cronSessionTargetLabel("future-target"))
   }
 
   @Test
-  fun usageAndCronSummariesLocalizeOnlyControlledWords() {
-    val provider =
-      GatewayUsageProviderSummary(
-        displayName = "Provider",
-        plan = "Team Plan",
-        error = null,
-        windows =
-          listOf(
-            GatewayUsageWindowSummary(
-              label = "Custom Window",
-              usedPercent = 25.0,
-              resetAtMs = null,
-            ),
-          ),
-      )
-
-    assertEquals("Team Plan · 75% left Custom Window", usageProviderSubtitle(provider))
-    assertEquals("provider error", usageProviderSubtitle(provider.copy(error = "provider error")))
-    assertEquals("Never", formatUsageUpdated(updatedAtMs = null, nowMs = 60_000))
-    assertEquals("Now", formatUsageUpdated(updatedAtMs = 59_999, nowMs = 60_000))
-    assertEquals("None", formatCronWake(timeMs = null, nowMs = 60_000))
-    assertEquals("Due", formatCronWake(timeMs = 60_000, nowMs = 60_000))
-    assertEquals("Soon", formatCronWake(timeMs = 60_001, nowMs = 60_000))
-    assertEquals("None", formatCronTimestamp(null))
+  fun planLimitsSeparateReachedLimitsFromMissingData() {
+    assertEquals(null, usagePercentLeft(null))
+    assertEquals(0, usagePercentLeft(100.0))
+    assertEquals(1, usagePercentLeft(99.6))
+    assertEquals("5 hours", usageWindowLabel("5h"))
+    assertEquals("Weekly", usageWindowLabel("Week"))
+    assertEquals("Custom Window", usageWindowLabel("Custom Window"))
+    assertEquals("$18.40", usageAmount(18.4, "USD"))
   }
 
   @Test
@@ -374,60 +211,21 @@ class SettingsScreensTest {
   }
 
   @Test
-  fun approvalCardShowsTheWholeMonospacedCommandBeforeStackedActions() {
-    val source = settingsSource("ApprovalsSettingsScreen.kt")
-    val cardStart = source.indexOf("private fun ExecApprovalCard(")
-    val reviewCall = source.indexOf("ExecApprovalCommandReview(", cardStart)
-    val actionsCall = source.indexOf("execApprovalActions(", reviewCall)
-    val reviewStart = source.indexOf("private fun ExecApprovalCommandReview(", actionsCall)
-    val reviewEnd = source.indexOf("internal data class ExecApprovalAction", reviewStart)
-    assertTrue(cardStart >= 0 && reviewCall > cardStart && actionsCall > reviewCall)
-    assertTrue(reviewStart > actionsCall && reviewEnd > reviewStart)
-    val reviewBody = source.substring(reviewStart, reviewEnd)
-    val actionBody = source.substring(reviewCall, reviewStart)
-
-    assertTrue(reviewBody.contains("FontFamily.Monospace"))
-    assertFalse(reviewBody.contains("maxLines"))
-    assertFalse(reviewBody.contains("TextOverflow"))
-    assertTrue(actionBody.contains("Column(modifier = Modifier.fillMaxWidth()"))
-    assertFalse(actionBody.contains("Modifier.weight(1f)"))
-  }
-
-  @Test
-  fun gatewayPairingSurfacesStayProminentUntilPaired() {
-    assertTrue(gatewayShowsScanHero(pairedGatewayCount = 0))
-    assertFalse(gatewayShowsScanHero(pairedGatewayCount = 1))
-
-    val endpoint = GatewayEndpoint(stableId = "gw", name = "Studio", host = "10.0.0.5", port = 18789)
-    assertEquals("10.0.0.5:18789", gatewayDiscoveredRowSubtitle(endpoint))
-  }
-
-  @Test
-  fun gatewayScreenOrdersPairingAheadOfManualSetup() {
-    val source = settingsSource("GatewaySettingsScreen.kt")
-    val screenStart = source.indexOf("internal fun GatewaySettingsScreen(")
-    // Pairing stays reachable without scrolling; management precedes technical details.
-    val trailingScan = source.indexOf("trailingAction = {", screenStart)
-    val scanHero = source.indexOf("nativeString(\"Scan QR to Pair\")", screenStart)
-    val addAction = source.indexOf("nativeString(\"Add Gateway\")", screenStart)
-    val pairedPanel = source.indexOf("nativeString(\"Gateways\")", screenStart)
-    val manualPanel = source.indexOf("nativeString(\"Manual Gateway\")", screenStart)
-    assertTrue(screenStart >= 0 && trailingScan > screenStart && scanHero > trailingScan)
-    assertTrue(pairedPanel > scanHero && addAction > pairedPanel && manualPanel > addAction)
-    // Discovered gateways retain per-row Connect behind their own disclosure.
-    val discoveredRows = source.indexOf("discoveredGateways.forEachIndexed", screenStart)
-    val discoveryDisclosure = source.indexOf("if (showDiscovery)", screenStart)
-    assertTrue(discoveredRows > discoveryDisclosure && discoveryDisclosure > pairedPanel)
-  }
-
-  @Test
   fun accentSwatchDescriptionsNameDefaultAndEveryColor() {
-    val descriptions =
-      (listOf<Long?>(null) + appearanceAccentPalette).map(::appearanceAccentSwatchDescription)
+    val descriptions = (listOf<Long?>(null) + appearanceAccentPalette).map(::appearanceAccentName)
 
-    assertEquals(appearanceAccentPalette.size + 1, descriptions.toSet().size)
-    assertEquals("Accent color, Default", descriptions.first())
-    assertTrue(descriptions.drop(1).all { it.startsWith("Accent color, #") })
+    assertEquals(listOf("Theme default", "Yellow", "Red", "Coral", "Amber", "Mint", "Teal", "Blue", "Violet", "Pink"), descriptions)
+    assertEquals("#267C93", appearanceAccentName(0xFF267C93))
+  }
+
+  @Test
+  fun gatewayBehindItsSourceBranchHasAnUpdateEvenWithTheSameVersion() {
+    fun isBehind(details: String) = parseGatewayUpdateAvailableSummary(Json.parseToJsonElement("""{"currentVersion":"1.0.0",$details}""").jsonObject)?.isBehind
+
+    assertEquals(true, isBehind(""""latestVersion":"1.0.0","commitsBehind":3"""))
+    assertEquals(true, isBehind(""""latestVersion":"1.0.1""""))
+    assertEquals(true, isBehind(""""latestVersion":"1.0.0","channel":"dev""""))
+    assertEquals(false, isBehind(""""latestVersion":"1.0.0","commitsBehind":0"""))
   }
 
   private fun settingsSource(fileName: String): String {

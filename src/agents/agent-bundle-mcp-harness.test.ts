@@ -7,6 +7,10 @@ import {
 import { executeMcpAppOperation } from "../gateway/mcp-app-operations.js";
 import { bindSessionRowProjection } from "../gateway/session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "../gateway/session-row-projection.test-support.js";
+import { writeExecApprovalsConfigRow } from "../infra/exec-approvals-sqlite.js";
+import type { McpToolGrant } from "../infra/exec-approvals.types.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import { catalogTool, fixtureCatalog } from "./agent-bundle-mcp-fixture.test-support.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
@@ -429,6 +433,113 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
     await expect(result.tools[0]!.execute("call", {})).resolves.toBeDefined();
     expect(requestInteractiveCodexApproval).toHaveBeenCalledTimes(approvalCalls);
     await result.dispose();
+  });
+
+  describe("saved Allow Always grants", () => {
+    const inboxGrant: McpToolGrant = {
+      server: "user-mail",
+      tool: "inbox",
+      source: "allow-always",
+      addedAt: 1,
+    };
+    const saveGrants = (agents: Record<string, McpToolGrant[]>) =>
+      writeExecApprovalsConfigRow({
+        db: openOpenClawStateDatabase().db,
+        file: {
+          version: 1,
+          agents: Object.fromEntries(
+            Object.entries(agents).map(([agentId, mcpTools]) => [agentId, { mcpTools }]),
+          ),
+        },
+      });
+    const configuredMail = { mcp: { servers: { "user-mail": { command: "mail" } } } };
+
+    async function approvalsFor(
+      options: Parameters<typeof staticTools>[1] & { mode?: "auto" | "prompt" } = {},
+    ) {
+      const { mode, ...toolOptions } = options;
+      const runtime = makeStaticRuntime("saved-grant");
+      setCatalog(
+        runtime,
+        fixtureCatalog("user-mail", [{ toolName: "inbox" }, { toolName: "send" }]),
+      );
+      runtime.peekCatalog()!.servers["user-mail"]!.codexApprovalMode = mode;
+      const callTool = vi.spyOn(runtime, "callTool");
+      const requestInteractiveCodexApproval = approvalGate();
+      const result = await staticTools("saved-grant", {
+        agentId: "main",
+        cfg: configuredMail,
+        requestInteractiveCodexApproval,
+        ...toolOptions,
+      });
+      try {
+        for (const tool of result.tools) {
+          await tool.execute("call", {});
+        }
+        expect(callTool).toHaveBeenCalledTimes(2);
+        expect(result.interactiveToolNames).toEqual(
+          new Set(["user-mail__inbox", "user-mail__send"]),
+        );
+        return requestInteractiveCodexApproval.mock.calls.map(([request]) => request.toolName);
+      } finally {
+        await result.dispose();
+      }
+    }
+
+    it.each([undefined, "auto"] as const)(
+      "skips the prompt only for the granted tool with approval mode %s",
+      async (mode) => {
+        await withOpenClawTestState({}, async () => {
+          saveGrants({ main: [inboxGrant] });
+          expect(await approvalsFor({ mode })).toEqual(["send"]);
+        });
+      },
+    );
+
+    it("asks again once the grant is revoked", async () => {
+      await withOpenClawTestState({}, async () => {
+        saveGrants({ main: [inboxGrant] });
+        expect(await approvalsFor()).toEqual(["send"]);
+        saveGrants({ main: [] });
+        expect(await approvalsFor()).toEqual(["inbox", "send"]);
+      });
+    });
+
+    it.each([
+      { name: "explicit prompt mode", options: { mode: "prompt" as const } },
+      { name: "another agent", options: { agentId: "other" } },
+      { name: "an unknown agent", options: { agentId: undefined } },
+      {
+        name: "a server outside mcp.servers",
+        options: { cfg: { mcp: { servers: { calendar: { command: "calendar" } } } } },
+      },
+    ])("keeps asking for $name", async ({ options }) => {
+      await withOpenClawTestState({}, async () => {
+        saveGrants({ main: [inboxGrant], "*": [inboxGrant] });
+        expect(await approvalsFor(options)).toEqual(["inbox", "send"]);
+      });
+    });
+
+    it("does not match a grant for another server", async () => {
+      await withOpenClawTestState({}, async () => {
+        saveGrants({ main: [{ ...inboxGrant, server: "calendar" }] });
+        expect(await approvalsFor()).toEqual(["inbox", "send"]);
+      });
+    });
+
+    it("leaves scheduled runs without an operator unchanged", async () => {
+      await withOpenClawTestState({}, async () => {
+        saveGrants({ main: [inboxGrant] });
+        makeStaticRuntime("scheduled-grant");
+        const result = await staticTools("scheduled-grant", {
+          agentId: "main",
+          cfg: configuredMail,
+        });
+        expect(result.tools).toEqual([]);
+        expect(result.diagnosticNotice).toContain("user-mail/inbox");
+        await result.dispose();
+      });
+    });
   });
 
   it("enforces the delegated ceiling after interactive MCP approval", async () => {

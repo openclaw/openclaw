@@ -1,6 +1,7 @@
 package ai.openclaw.app.chat
 
 import ai.openclaw.app.asJsonStringOrNull
+import ai.openclaw.app.gateway.Question
 import ai.openclaw.app.gateway.SessionObserverDigest
 import ai.openclaw.app.gateway.isInboundMediaSource
 import kotlinx.serialization.Serializable
@@ -53,10 +54,17 @@ data class ChatMessage(
   val isSyntheticDisplay: Boolean = false,
   val provenance: ChatMessageProvenance? = null,
   val transcriptMarker: ChatTranscriptMarker? = null,
-  val senderLabel: String? = null,
+  val sender: ChatMessageSender? = null,
+  val origin: ChatMessageOrigin? = null,
+  val submittedContext: List<ChatSubmittedContext> = emptyList(),
+  /** Children this receipt reports. Only the receipt itself carries them. */
+  val completedSubagents: List<ChatSubagentCompletion> = emptyList(),
+  /** What woke the turn again, such as "subagent". */
+  val continuation: String? = null,
   val provider: String? = null,
   val model: String? = null,
   val deliveryMirror: ChatDeliveryMirror? = null,
+  val asksQuestion: Boolean = false,
   val usage: ChatMessageUsage? = null,
   val cost: ChatMessageCost? = null,
   /** Starts a turn whose input was intentionally omitted from display history. */
@@ -65,8 +73,9 @@ data class ChatMessage(
   val phase: String? = null,
   val isError: Boolean = false,
   val interrupted: Boolean = false,
-  /** Derived from current history; not retained by the offline transcript cache. */
-  val sourceTools: List<ChatSourceTool> = emptyList(),
+  val replyTo: ChatMessageReply? = null,
+  /** An external session kept only part of this text. Nothing more can be requested. */
+  val catalogTruncated: Boolean = false,
   @kotlinx.serialization.Transient val activity: List<ChatAgentActivity>? = null,
   @kotlinx.serialization.Transient val displayPosition: ChatHistoryPosition? = null,
   /** Canonical content for cache writes and connection retirement. */
@@ -85,6 +94,9 @@ data class ChatMessage(
 @Serializable
 data class ChatDeliveryMirror(
   val kind: String,
+  val phase: String? = null,
+  val fromModel: String? = null,
+  val toModel: String? = null,
 )
 
 private val transcriptOnlyOpenClawModels = setOf("delivery-mirror", "gateway-injected")
@@ -152,6 +164,7 @@ data class ChatTranscriptMarker(
   val tokensBefore: Double? = null,
   val tokensAfter: Double? = null,
   val projectName: String? = null,
+  val conflict: ChatWorkspaceConflict? = null,
 )
 
 /** One selectable transcript branch returned by sessions.branches.list. */
@@ -180,13 +193,6 @@ data class SessionEditorAttachment(
   val fileName: String? = null,
 )
 
-data class ChatTranscriptAnchorState(
-  val sessionKey: String,
-  val newestItemId: String?,
-  val completedEndedAt: Long?,
-  val completedNewestItemId: String?,
-)
-
 /**
  * One content part in a chat message; media carries either bounded base64 or a managed artifact reference.
  */
@@ -209,6 +215,34 @@ data class ChatMessageContent(
   val toolActivity: ChatToolActivity? = null,
   /** True when the Gateway recorded that this audio attachment was transcribed for the turn. */
   val transcribed: Boolean = false,
+  val pluginRecommendation: ChatPluginRecommendation? = null,
+  val pluginInstall: ChatPluginInstallReceipt? = null,
+)
+
+/**
+ * A plugin the Gateway attached to an assistant reply. It only names a catalog listing: whether it is
+ * installed or can be installed is always read again from the Gateway.
+ */
+@Serializable
+data class ChatPluginRecommendation(
+  val id: String,
+  val name: String,
+  val official: Boolean = false,
+  val pluginId: String? = null,
+)
+
+@Serializable
+data class ChatPluginInstallReceipt(
+  val pluginId: String,
+  val name: String,
+  val installed: Boolean,
+  val error: String? = null,
+)
+
+@Serializable
+data class ChatPluginResult(
+  val pluginId: String,
+  val summary: String,
 )
 
 /** Managed images load by artifact ID; sent uploads load by their canonical inbound reference. */
@@ -223,9 +257,21 @@ data class ChatToolActivity(
   val result: String?,
   val isError: Boolean,
   val arguments: kotlinx.serialization.json.JsonObject? = null,
+  val exitCode: Int? = null,
+  val durationMs: Long? = null,
+  /** An external session kept only part of this output. */
+  val catalogTruncated: Boolean = false,
   @kotlinx.serialization.Transient val activity: ChatAgentActivity? = null,
   @kotlinx.serialization.Transient val activityPrepared: Boolean = false,
   @kotlinx.serialization.Transient val browserTab: ChatBrowserTab? = null,
+  @kotlinx.serialization.Transient val connectorSignIn: ChatConnectorSignInRequest? = null,
+  @kotlinx.serialization.Transient val nodePermission: ChatNodePermission? = null,
+  val reviews: List<ChatCommandReview> = emptyList(),
+  /** Confirmed by the Gateway when this call saved an automation. */
+  val createdAutomationId: String? = null,
+  val pluginResult: ChatPluginResult? = null,
+  val askedQuestions: List<Question> = emptyList(),
+  val questionOutcome: ChatQuestionOutcome? = null,
 )
 
 @Serializable
@@ -274,6 +320,7 @@ data class ChatPendingToolCall(
   val runId: String? = null,
   /** Stable across provisional-to-canonical run ownership changes. */
   val presentationId: String? = null,
+  val reviews: List<ChatCommandReview> = emptyList(),
 )
 
 data class ChatDiffStat(
@@ -438,6 +485,24 @@ internal data class ChatActiveRunPresentation(
   val runId: String? = null,
   val clockKey: String? = null,
   val outputTokens: Long? = null,
+  val thinking: Boolean = false,
+  /** Stop was requested for this run and the reply has not ended yet. */
+  val stopping: Boolean = false,
+)
+
+internal data class ChatMessageHit(
+  val sessionKey: String,
+  val ownerAgentId: String,
+  val sessionId: String,
+  val messageId: String,
+  val snippet: String,
+  val session: ChatSessionEntry?,
+)
+
+internal data class ChatMessageTarget(
+  val sessionKey: String,
+  val agentId: String,
+  val messageId: String,
 )
 
 /**
@@ -471,8 +536,13 @@ data class ChatSessionEntry(
   val hasColorMetadata: Boolean = color != null,
   val pinned: Boolean? = null,
   val archived: Boolean? = null,
+  val worktreeState: String? = null,
   val sharingRole: String? = null,
   val visibility: String? = null,
+  /** What an invited person may do here. Absent for the owner and for chats nobody was invited to. */
+  val invitedAccess: String? = null,
+  /** The person who decides here: an assigned owner, or whoever created the chat. */
+  val ownerName: String? = null,
   val hasSharingRoleMetadata: Boolean = sharingRole != null,
   val hasVisibilityMetadata: Boolean = visibility != null,
   val unread: Boolean? = null,
@@ -491,6 +561,7 @@ data class ChatSessionEntry(
   val observerDigest: SessionObserverDigest? = null,
   val hasObserverDigestMetadata: Boolean = observerDigest != null,
   val lastActivityAt: Long? = null,
+  val lastMessagePreview: String? = null,
   val inputTokens: Long? = null,
   val totalTokens: Long? = null,
   val hasTotalTokensMetadata: Boolean = totalTokens != null,
@@ -505,6 +576,8 @@ data class ChatSessionEntry(
   val permissionMode: ChatPermissionMode? = null,
   val hasPermissionModeMetadata: Boolean = permissionMode != null,
   val permissionModePending: Boolean? = null,
+  val toolOverrides: kotlinx.serialization.json.JsonObject? = null,
+  val hasToolOverridesMetadata: Boolean = toolOverrides != null,
   val fastMode: ChatFastMode? = null,
   val effectiveFastMode: ChatFastMode? = null,
   val hasFastModeMetadata: Boolean = fastMode != null,
@@ -512,6 +585,8 @@ data class ChatSessionEntry(
   val contextTokens: Long? = null,
   val estimatedCostUsd: Double? = null,
   val hasContextUsageMetadata: Boolean = totalTokens != null || totalTokensFresh != null || contextTokens != null,
+  /** How the Gateway treats a message sent while a reply is running, unless the message says otherwise. */
+  val effectiveQueueMode: String? = null,
   val hasActiveRun: Boolean? = null,
   val activeRunIds: List<String>? = null,
   val hasActiveRunMetadata: Boolean = hasActiveRun != null || activeRunIds != null,
@@ -521,10 +596,16 @@ data class ChatSessionEntry(
   val sidebarRoot: Boolean? = null,
   val worktreeId: String? = null,
   val hasWorktreeMetadata: Boolean = worktreeId != null,
+  val device: ChatSessionDevice? = null,
+  val hasDeviceMetadata: Boolean = device != null,
   val spawnDepth: Int? = null,
   val forkedFromParent: Boolean? = null,
   val spawnedBy: String? = null,
   val hasActiveSubagentRun: Boolean? = null,
+  val placement: ChatPlacement? = null,
+  val hasPlacementMetadata: Boolean = placement != null,
+  val goal: ChatGoal? = null,
+  val hasGoalMetadata: Boolean = goal != null,
   val subagentRunState: String? = null,
   val swarmGroupId: String? = null,
   val swarmPhase: String? = null,
@@ -541,6 +622,7 @@ data class ChatSessionEntry(
   val hasRunMetadata: Boolean =
     status != null || startedAt != null || endedAt != null || runtimeMs != null || outputTokens != null,
   internal val snapshotAtMs: Long? = null,
+  internal val lastRunId: String? = null,
 ) {
   val localSnoozeWakeMs: Long? get() = snoozedUntil?.let { it + snoozeClockOffsetMs }
 
@@ -609,6 +691,7 @@ data class ChatCommandEntry(
   val category: String? = null,
   val textAliases: List<String> = emptyList(),
   val acceptsArgs: Boolean = false,
+  val isSkill: Boolean = false,
 )
 
 /**
@@ -633,6 +716,7 @@ data class ChatHistoryPosition(
   val source: String,
   val rawSeq: Long,
   val activity: ChatHistoryActivityPosition? = null,
+  val inherited: Boolean = false,
 )
 
 /**
@@ -656,8 +740,11 @@ data class ChatHistory(
   val olderComplete: Boolean = false,
   // Local paging evidence belongs to the accepted rows, not to the session ID.
   internal val loadedOlder: Boolean = false,
+  internal val gap: ChatHistoryGap? = null,
   internal val pendingInputIds: Set<String> = emptySet(),
-  internal val consumedInputIds: Set<String> = emptySet(),
+  internal val pendingReceiptIds: Set<String> = emptySet(),
+  internal val cancelledReceiptIds: Set<String> = emptySet(),
+  internal val consumedInputEntries: Map<String, String> = emptyMap(),
   internal val knownInputIds: Set<String> = emptySet(),
 ) {
   internal fun oldestPagingRow(): ChatMessage? {
@@ -675,6 +762,9 @@ internal data class ChatHistoryPaging(
   val loading: Boolean = false,
   val failed: Boolean = false,
   val olderComplete: Boolean = false,
+  val gapAfterEntryId: String? = null,
+  /** Which range [loading] and [failed] describe. */
+  val part: ChatHistoryPart = ChatHistoryPart.Older,
 )
 
 /**

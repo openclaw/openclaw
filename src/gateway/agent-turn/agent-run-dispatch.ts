@@ -270,27 +270,13 @@ export function dispatchAgentRunFromGateway(params: {
       },
     });
   };
-  const complete = async (producerError?: unknown) => {
+  const completeTerminalProducer = async (producerError?: unknown) => {
     producerCompletion.resolve(producerError);
     let joined: Promise<void> | undefined;
     do {
       joined = terminalSettlement;
       await joined;
     } while (joined !== terminalSettlement);
-  };
-  const terminalProducer = {
-    complete,
-    async settle<T>(execution: Promise<T>): Promise<T> {
-      let producerError: unknown;
-      try {
-        return await execution;
-      } catch (error) {
-        producerError = error;
-        throw error;
-      } finally {
-        await complete(producerError);
-      }
-    },
   };
   const activateAgent = (media?: AgentRunMediaCustody) => {
     assertCurrent();
@@ -310,7 +296,7 @@ export function dispatchAgentRunFromGateway(params: {
           try {
             await media?.finalize(reply);
           } finally {
-            await terminalProducer.complete(producerError);
+            await completeTerminalProducer(producerError);
           }
         },
         isTerminalOutcomeObserved: () =>
@@ -404,7 +390,7 @@ export function dispatchAgentRunFromGateway(params: {
       producerError = error;
       throw error;
     } finally {
-      await terminalProducer.complete(producerError);
+      await completeTerminalProducer(producerError);
     }
   })();
   let inputCompletionWriteFailed = false;

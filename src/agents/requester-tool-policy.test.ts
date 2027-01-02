@@ -1,14 +1,21 @@
 import path from "node:path";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { prepareReplyToolAuthority } from "../auto-reply/reply/reply-tool-authority.js";
+import type { ChannelGroupContext } from "../channels/plugins/types.core.js";
+import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
+import { mergeSessionOrigin } from "../config/sessions/metadata-projection.js";
+import { deriveSessionOrigin } from "../config/sessions/metadata.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { GroupToolPolicyConfig } from "../config/types.tools.js";
 import {
   consumeSubagentCompletionToolHandoff,
   registerSubagentCompletionToolHandoff,
 } from "../gateway/subagent-completion-tool-handoff.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import {
   prepareAgentHarnessNativeToolPolicies,
@@ -25,6 +32,15 @@ const codex = await loadBundledPluginFacade<{
   CODEX_NATIVE_TOOL_REQUIREMENTS: readonly string[];
   CODEX_TOOL_POLICY_SAFE_DENY_NAMES: readonly string[];
 }>({ pluginId: "codex", artifactBasename: "test-api.js" });
+const discord = await loadBundledPluginFacade<{
+  resolveDiscordGroupToolPolicy: (params: ChannelGroupContext) => GroupToolPolicyConfig | undefined;
+}>({ pluginId: "discord", artifactBasename: "api.js" });
+const { msteamsPlugin } = await loadBundledPluginFacade<{
+  msteamsPlugin: Pick<ChannelPlugin, "groups">;
+}>({ pluginId: "msteams", artifactBasename: "api.js" });
+const slack = await loadBundledPluginFacade<{
+  resolveSlackGroupToolPolicy: (params: ChannelGroupContext) => GroupToolPolicyConfig | undefined;
+}>({ pluginId: "slack", artifactBasename: "api.js" });
 
 const ownerOrigin = { sessionKey: "agent:main:subagent:older", messageProvider: "webchat" };
 
@@ -373,13 +389,44 @@ describe("resolveRequesterToolPolicies", () => {
       denied: false,
     },
     { chat: "a chat without a parent", entry: {}, person: "bob", denied: false },
+    { chat: "the group itself", entry: {}, person: "bob", denied: true, key: parentRoom },
+    { chat: "the group itself", entry: {}, person: undefined, denied: true, key: parentRoom },
+    {
+      chat: "the group itself, by the owner",
+      entry: {},
+      person: "bob",
+      requesterIsOwner: true,
+      denied: false,
+      key: parentRoom,
+    },
+    {
+      chat: "a direct chat itself",
+      entry: {},
+      person: "bob",
+      denied: false,
+      key: "agent:main:telegram:direct:42",
+    },
+    {
+      chat: "a direct chat of an account named group",
+      entry: {},
+      person: "bob",
+      denied: false,
+      key: "agent:main:telegram:group:direct:42",
+    },
   ])(
-    "applies the parent room's tool rules to web chat in $chat (person=$person)",
-    async ({ entry, person, requesterIsOwner, denied, saved }) => {
-      const sessionKey = "agent:main:subagent:older";
+    "applies the room's tool rules to web chat in $chat (person=$person)",
+    async ({ entry, person, requesterIsOwner, denied, saved, key }) => {
+      const sessionKey = key ?? "agent:main:subagent:older";
       const policies = await resolvePolicy({
         config: config({
-          channels: { telegram: { groups: { "-100123": { tools: { deny: ["web_search"] } } } } },
+          channels: {
+            telegram: {
+              groups: {
+                "*": { tools: { deny: ["web_fetch"] } },
+                "-100123": { tools: { deny: ["web_search"] } },
+              },
+            },
+          },
         }),
         agentId: "main",
         sessionKey,
@@ -394,9 +441,467 @@ describe("resolveRequesterToolPolicies", () => {
         },
       });
       expect(isToolAllowedByPolicyName("web_search", policies.groupPolicy)).toBe(!denied);
+      expect(isToolAllowedByPolicyName("web_fetch", policies.groupPolicy)).toBe(true);
       expect(policies.inheritedToolPolicy?.deny).toEqual(saved);
     },
   );
+
+  it.each([
+    { chat: "the group", key: parentRoom, saved: "work", denied: true },
+    { chat: "a helper chat", key: "agent:main:subagent:older", saved: "work", denied: true },
+    { chat: "the group", key: parentRoom, saved: "work", named: "other", denied: true },
+    { chat: "the group", key: parentRoom, saved: "other", named: "work", denied: false },
+    { chat: "the group", key: parentRoom, saved: undefined, named: "work", denied: true },
+  ])(
+    "uses the account saved on the group for web chat in $chat (saved=$saved, named=$named)",
+    async ({ key, saved, named, denied }) => {
+      const groups = { "-100123": { tools: { deny: ["web_search"] } } };
+      const room: Partial<SessionEntry> = saved
+        ? {
+            delivery: {
+              kind: "external",
+              route: { channel: "telegram", accountId: saved, target: { to: "-100123" } },
+              context: { channel: "telegram", to: "-100123", accountId: saved },
+              origin: { provider: "telegram", accountId: saved },
+            },
+          }
+        : {};
+      await writeSession(parentRoom, room);
+      if (key !== parentRoom) {
+        await writeSession(key, { spawnedBy: parentRoom });
+      }
+      const policies = await resolvePolicy({
+        config: config({
+          channels: { telegram: { accounts: { work: { groups }, other: { groups: {} } } } },
+        }),
+        sessionKey: key,
+        requesterOrigin: {
+          sessionKey: key,
+          messageProvider: "webchat",
+          chatType: "direct",
+          accountId: named,
+          senderId: "bob",
+        },
+      });
+      expect(isToolAllowedByPolicyName("web_search", policies.groupPolicy)).toBe(!denied);
+    },
+  );
+
+  it.each<{
+    saved?: string;
+    named?: string;
+    standard?: string;
+    assigned?: string[];
+    byPlugin?: boolean;
+    limits: string;
+    denied: boolean;
+  }>([
+    { saved: "gone", limits: "default", denied: true },
+    { saved: "off", limits: "default", denied: true },
+    { saved: "off", limits: "off", denied: false },
+    { saved: "off", named: "off", limits: "default", denied: true },
+    { saved: "off", named: "off", limits: "off", denied: false },
+    { saved: "gone", named: "work", limits: "default", denied: true },
+    { saved: "work", limits: "default", denied: false },
+    { saved: "work", limits: "work", denied: true },
+    { saved: "gone", standard: "work", limits: "work", denied: true },
+    { saved: "gone", standard: "work", limits: "default", denied: false },
+    { saved: undefined, standard: "work", limits: "work", denied: true },
+    { saved: "gone", standard: "work", byPlugin: true, limits: "off", denied: true },
+    { saved: undefined, standard: "gone", limits: "default", denied: true },
+    { saved: "off", standard: "off", limits: "default", denied: true },
+    { saved: "off", standard: "off", limits: "off", denied: false },
+    { saved: "default", standard: "work", limits: "default", denied: true },
+    { saved: "default", standard: "work", limits: "work", denied: false },
+    { saved: "gone", assigned: ["gone"], limits: "default", denied: true },
+    { saved: "gone", assigned: ["gone"], standard: "work", limits: "work", denied: true },
+    { saved: "gone", assigned: ["gone"], standard: "work", limits: "default", denied: false },
+    { saved: "gone", assigned: ["gone", "work"], limits: "work", denied: true },
+    { saved: "gone", assigned: ["gone", "off", "work"], limits: "default", denied: false },
+    { saved: "gone", assigned: ["env", "work"], limits: "default", denied: true },
+    { saved: "gone", assigned: ["env", "work"], limits: "work", denied: false },
+    { saved: "work", assigned: ["default", "work"], limits: "work", denied: true },
+    { saved: "work", assigned: ["default", "work"], limits: "default", denied: false },
+    { saved: "env", assigned: ["env"], limits: "default", denied: false },
+  ])(
+    "uses a saved bot's rules only while it runs (saved=$saved, named=$named, assigned=$assigned, default=$standard, limits=$limits)",
+    async (row) => {
+      const assignedIds = (cfg: OpenClawConfig) =>
+        (cfg.bindings ?? []).flatMap(({ match }) => match.accountId ?? []);
+      const plugin = createChannelTestPluginBase({
+        id: "telegram",
+        config: {
+          listAccountIds: (cfg) => ["default", "work", "off", "env", ...assignedIds(cfg)],
+          defaultAccountId: (cfg) => assignedIds(cfg)[0] ?? row.standard ?? "default",
+        },
+      });
+      const groupRules: ChannelPlugin["groups"] = {
+        resolveToolPolicy: ({ accountId }) =>
+          accountId === "work" ? { deny: ["web_search"] } : undefined,
+      };
+      setActivePluginRegistry(
+        createTestRegistry([
+          {
+            pluginId: "telegram",
+            source: "test",
+            plugin: row.byPlugin ? { ...plugin, groups: groupRules } : plugin,
+          },
+        ]),
+      );
+      onTestFinished(resetPluginRuntimeStateForTest);
+      await writeSession(parentRoom, {
+        delivery: {
+          kind: "external",
+          route: { channel: "telegram", accountId: row.saved, target: { to: "-100123" } },
+          context: { channel: "telegram", to: "-100123", accountId: row.saved },
+          origin: { provider: "telegram", accountId: row.saved },
+        },
+      });
+      const groups = { "-100123": { tools: { deny: ["web_search"] } } };
+      const policies = await resolvePolicy({
+        config: config({
+          channels: {
+            telegram: {
+              accounts: {
+                default: { groups: {} },
+                work: { groups: {} },
+                off: { enabled: false, groups: {} },
+                [row.limits]: { enabled: row.limits !== "off", groups },
+              },
+            },
+          },
+          bindings: row.assigned?.map((accountId) => ({
+            agentId: "main",
+            match: { channel: "telegram", accountId },
+          })),
+        }),
+        sessionKey: parentRoom,
+        requesterOrigin: {
+          sessionKey: parentRoom,
+          messageProvider: "webchat",
+          chatType: "direct",
+          accountId: row.named,
+          senderId: "bob",
+        },
+      });
+      expect(isToolAllowedByPolicyName("web_search", policies.groupPolicy)).toBe(!row.denied);
+    },
+  );
+
+  const expectRoomRule = async (params: {
+    provider: string;
+    groups: ChannelPlugin["groups"];
+    room: string;
+    thread?: string;
+    space: string;
+    channels: OpenClawConfig["channels"];
+    denied: boolean;
+  }) => {
+    const { provider, groups, room } = params;
+    const plugin = { ...createChannelTestPluginBase({ id: provider }), groups };
+    setActivePluginRegistry(createTestRegistry([{ pluginId: provider, source: "test", plugin }]));
+    onTestFinished(resetPluginRuntimeStateForTest);
+    const target = `channel:${room.split(":").slice(4).join(":")}`;
+    const sessionKey = params.thread ? `${room}:thread:${params.thread}` : room;
+    await writeSession(sessionKey, {
+      space: params.space,
+      delivery: {
+        kind: "external",
+        route: { channel: provider, target: { to: target } },
+        context: { channel: provider, to: target },
+        origin: {
+          provider,
+          chatType: "channel",
+          accountId: "default",
+          threadId: params.thread,
+        },
+      },
+    });
+    const policies = await resolvePolicy({
+      config: config({ channels: params.channels }),
+      sessionKey,
+      requesterOrigin: {
+        sessionKey,
+        messageProvider: "webchat",
+        chatType: "direct",
+        senderId: "bob",
+      },
+    });
+    expect(isToolAllowedByPolicyName("web_search", policies.groupPolicy)).toBe(!params.denied);
+  };
+  const noSearch = { tools: { deny: ["web_search"] } };
+  const search = { tools: { allow: ["web_search"] } };
+  type DiscordLimits = {
+    tools?: GroupToolPolicyConfig;
+    toolsBySender?: Record<string, GroupToolPolicyConfig>;
+  };
+  it.each<{
+    where: string;
+    helper?: boolean;
+    thread?: string;
+    name?: string;
+    server: DiscordLimits;
+    channels: Record<string, DiscordLimits>;
+    denied: boolean;
+  }>([
+    { where: "a channel", server: noSearch, channels: {}, denied: true },
+    { where: "a helper chat", helper: true, server: noSearch, channels: {}, denied: true },
+    {
+      where: "a channel with its own rule",
+      server: noSearch,
+      channels: { "777": search },
+      denied: false,
+    },
+    {
+      where: "a channel named in the config",
+      server: noSearch,
+      channels: { ops: search },
+      denied: false,
+    },
+    {
+      where: "a channel, for a person with an exception",
+      server: { ...noSearch, toolsBySender: { "id:bob": {} } },
+      channels: {},
+      denied: false,
+    },
+    { where: "a thread", thread: "777", server: noSearch, channels: {}, denied: true },
+    {
+      where: "a thread whose channel allows it",
+      thread: "777",
+      server: noSearch,
+      channels: { "777": search },
+      denied: false,
+    },
+    {
+      where: "a thread whose channel blocks it",
+      thread: "777",
+      server: {},
+      channels: { "777": noSearch },
+      denied: true,
+    },
+    {
+      where: "a thread with its own rule",
+      thread: "777",
+      server: {},
+      channels: { "555": search, "777": noSearch },
+      denied: false,
+    },
+    {
+      where: "a thread whose channel is only named in the config",
+      thread: "777",
+      server: noSearch,
+      channels: { ops: search },
+      denied: false,
+    },
+    {
+      where: "a thread whose channel is blocked by name",
+      thread: "777",
+      server: search,
+      channels: { ops: noSearch },
+      denied: true,
+    },
+    {
+      where: "a thread named like another channel's rule",
+      thread: "777",
+      server: {},
+      channels: { plans: noSearch },
+      denied: false,
+    },
+    {
+      where: "a channel with a shortened name in the config",
+      name: "café",
+      server: {},
+      channels: { caf: noSearch },
+      denied: true,
+    },
+    {
+      where: "a channel with an underscore in its name",
+      name: "ops_team",
+      server: {},
+      channels: { ops_team: noSearch },
+      denied: true,
+    },
+    {
+      where: "a thread whose channel's name is no longer known",
+      thread: "777",
+      name: "",
+      server: noSearch,
+      channels: { ops: search },
+      denied: true,
+    },
+    {
+      where: "a thread of a channel with a shortened name in the config",
+      thread: "777",
+      name: "café",
+      server: {},
+      channels: { caf: noSearch },
+      denied: true,
+    },
+    {
+      where: "a thread saved without its channel",
+      thread: "",
+      server: noSearch,
+      channels: {},
+      denied: false,
+    },
+  ])("applies a Discord server's rules to web chat in $where", async (row) => {
+    const plugin = {
+      ...createChannelTestPluginBase({ id: "discord" }),
+      groups: { resolveToolPolicy: discord.resolveDiscordGroupToolPolicy },
+    };
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "discord", source: "test", plugin }]));
+    onTestFinished(resetPluginRuntimeStateForTest);
+    const id = row.thread === undefined ? "777" : "555";
+    const channelName = row.name ?? "ops";
+    const room = `agent:main:discord:channel:${id}`;
+    const context = {
+      Provider: "discord",
+      OriginatingChannel: "discord",
+      ChatType: "channel",
+      AccountId: "default",
+      ...(row.thread === undefined
+        ? {}
+        : {
+            MessageThreadId: id,
+            ThreadParentId: row.thread || undefined,
+          }),
+    };
+    const before = deriveSessionOrigin({
+      ...context,
+      GroupPolicyChannel: row.thread === "" ? undefined : "ops",
+    });
+    const origin = mergeSessionOrigin(
+      before,
+      deriveSessionOrigin({
+        ...context,
+        GroupPolicyChannel: row.thread === "" ? undefined : channelName,
+      }),
+    )!;
+    await writeSession(room, {
+      space: "900",
+      groupChannel: row.thread === undefined ? `#${channelName.replaceAll("_", "-")}` : "#plans",
+      delivery: {
+        kind: "external",
+        route: { channel: "discord", target: { to: `channel:${id}` } },
+        context: { channel: "discord", to: `channel:${id}` },
+        origin,
+      },
+    });
+    const sessionKey = row.helper ? "agent:main:subagent:older" : room;
+    if (row.helper) {
+      await writeSession(sessionKey, { spawnedBy: room });
+    }
+    const cfg = config({
+      channels: { discord: { guilds: { "900": { ...row.server, channels: row.channels } } } },
+    });
+    const policies = await resolvePolicy({
+      config: cfg,
+      sessionKey,
+      requesterOrigin: {
+        sessionKey,
+        messageProvider: "webchat",
+        chatType: "direct",
+        senderId: "bob",
+      },
+    });
+    expect(isToolAllowedByPolicyName("web_search", policies.groupPolicy)).toBe(!row.denied);
+    if (row.thread !== "") {
+      const inDiscord = discord.resolveDiscordGroupToolPolicy({
+        cfg,
+        accountId: "default",
+        groupId: id,
+        groupParentId: row.thread,
+        groupChannel: channelName,
+        groupSpace: "900",
+        senderId: "bob",
+      });
+      expect(isToolAllowedByPolicyName("web_search", inDiscord)).toBe(!row.denied);
+    }
+  });
+
+  it.each([
+    { team: noSearch, channel: search, denied: false },
+    { team: noSearch, channel: undefined, denied: true },
+    { thread: "1700000000000", team: noSearch, channel: search, denied: false },
+    { thread: "1700000000000", team: noSearch, channel: undefined, denied: true },
+  ])(
+    "applies a team's rules to web chat in Teams (thread: $thread, denied: $denied)",
+    async (row) => {
+      const channel = "19:channel@thread.tacv2";
+      const groups = msteamsPlugin.groups;
+      await expectRoomRule({
+        provider: "msteams",
+        groups,
+        room: `agent:main:msteams:channel:${channel}`,
+        thread: row.thread,
+        space: "team-1",
+        channels: {
+          msteams: {
+            teams: {
+              "team-1": { ...row.team, channels: row.channel ? { [channel]: row.channel } : {} },
+            },
+          },
+        },
+        denied: row.denied,
+      });
+    },
+  );
+
+  it.each([
+    { everywhere: noSearch, channel: search, denied: false },
+    { everywhere: search, channel: noSearch, denied: true },
+  ])("applies a Slack channel's own rule to web chat (denied: $denied)", async (row) => {
+    await expectRoomRule({
+      provider: "slack",
+      groups: { resolveToolPolicy: slack.resolveSlackGroupToolPolicy },
+      room: "agent:main:slack:channel:c0123456789",
+      space: "T0123456789",
+      channels: { slack: { channels: { "*": row.everywhere, C0123456789: row.channel } } },
+      denied: row.denied,
+    });
+  });
+
+  it.each([
+    { chatType: "direct" as const, denied: false },
+    { chatType: "channel" as const, denied: true },
+  ])("follows the saved conversation kind in a room-shaped chat ($chatType)", async (row) => {
+    const sessionKey = "agent:main:matrix:channel:!room:example.org";
+    await writeSession(sessionKey, {
+      delivery: {
+        kind: "external",
+        route: { channel: "matrix", target: { to: "room:!room:example.org" } },
+        context: { channel: "matrix", to: "room:!room:example.org" },
+        origin: { provider: "matrix", chatType: row.chatType },
+      },
+    });
+    const policies = await resolvePolicy({
+      config: config({
+        channels: { matrix: { groups: { "*": { tools: { deny: ["web_search"] } } } } },
+      }),
+      sessionKey,
+      requesterOrigin: {
+        sessionKey,
+        messageProvider: "webchat",
+        chatType: "direct",
+        senderId: "bob",
+      },
+    });
+    expect(isToolAllowedByPolicyName("web_search", policies.groupPolicy)).toBe(!row.denied);
+  });
+
+  it("doesn't apply the room's tool rules when no requester was captured", async () => {
+    const policies = await resolvePolicy({
+      config: config({
+        channels: { telegram: { groups: { "-100123": { tools: { deny: ["read"] } } } } },
+      }),
+      agentId: "main",
+      sessionKey: parentRoom,
+      preparedSessionCapabilityStore: { [parentRoom]: {} },
+      messageProvider: "webchat",
+      chatType: "direct",
+    });
+    expect(isToolAllowedByPolicyName("read", policies.groupPolicy)).toBe(true);
+  });
 
   it.each([
     { run: "the owner's web chat", expected: true },

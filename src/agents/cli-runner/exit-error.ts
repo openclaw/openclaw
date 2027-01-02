@@ -4,7 +4,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { readStandaloneClaudeLimitReset } from "../../shared/claude-cli-usage-limit.js";
 import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "../../shared/provider-run-failure-shape.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
-import type { CliOutput } from "../cli-output-contracts.js";
+import type { CliNativeToolResultCheckpoint, CliOutput } from "../cli-output-contracts.js";
 import { extractCliErrorMessage } from "../cli-output.js";
 import {
   coerceToFailoverError,
@@ -73,6 +73,24 @@ export function resolveCliRunError(error: unknown, context: PreparedCliRunContex
   return failover && failover !== error
     ? withCliExitUsage(failover, readCliExitUsage(error))
     : (failover ?? error);
+}
+
+const stoppedToolSessions = new WeakMap<
+  Error,
+  { checkpoint: CliNativeToolResultCheckpoint; finalPromptText: string }
+>();
+
+export function attachStoppedCliToolSession(
+  error: Error,
+  checkpoint: CliNativeToolResultCheckpoint,
+  finalPromptText: string,
+): Error {
+  stoppedToolSessions.set(error, { checkpoint, finalPromptText });
+  return error;
+}
+
+export function readStoppedCliToolSession(error: unknown) {
+  return error instanceof Error ? stoppedToolSessions.get(error) : undefined;
 }
 
 const refusedStreamOutputs = new WeakMap<FailoverError, CliOutput>();
