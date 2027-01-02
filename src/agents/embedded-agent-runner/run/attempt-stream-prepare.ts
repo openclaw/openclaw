@@ -382,6 +382,7 @@ function prepareStream(
   let deferredLifecycleOwner: EmbeddedAttemptDeferredLifecycleOwner | undefined;
   const streamSubscription = subscribeEmbeddedAgentSession({
     runId: attempt.runId,
+    replyOperation: attempt.replyOperation,
     sessionId: attempt.sessionId,
     sessionKey: attempt.sessionKey,
     lifecycleGeneration: attempt.lifecycleGeneration,

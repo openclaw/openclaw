@@ -14,7 +14,7 @@ import { createTerminalStoreFixture } from "./task-store.test-support.js";
 
 type InboundParams = Parameters<typeof dispatchA2aInbound>[0];
 type InboundTurn = Parameters<InboundParams["channelRuntime"]["inbound"]["dispatch"]>[0];
-function dispatched(turn: InboundTurn, deferred?: "steer" | "followup") {
+function dispatched(turn: InboundTurn, deferred?: "steer" | "followup", completionOwned = false) {
   return {
     admission: { kind: "dispatch" as const },
     dispatched: true,
@@ -23,6 +23,7 @@ function dispatched(turn: InboundTurn, deferred?: "steer" | "followup") {
     dispatchResult: {
       ...createA2aDispatchResult(),
       ...(deferred ? { deferredToActiveRun: deferred } : {}),
+      ...(completionOwned ? { sourceReplyCompletionOwned: true as const } : {}),
     },
   };
 }
@@ -46,7 +47,8 @@ const registerChannel = () =>
 
 function createA2aInboundFixture(peerName = "hermes") {
   const runtime = createPluginRuntimeMock();
-  const store = new A2aTaskStore(createTerminalStoreFixture());
+  const terminalStore = createTerminalStoreFixture();
+  const store = new A2aTaskStore(terminalStore);
   stores.push(store);
   const task = store.create("ctx-inbound", peerName, "incoming-message");
   store.start(task.id);
@@ -66,6 +68,7 @@ function createA2aInboundFixture(peerName = "hermes") {
   };
   return {
     store,
+    terminalStore,
     task,
     params,
     dispatch: vi.mocked(runtime.channel.inbound.dispatch),
@@ -264,6 +267,30 @@ describe("A2A channel inbound dispatch", () => {
     },
   );
 
+  it("does not confirm a queued answer after the terminal store refuses it", async () => {
+    fixture.terminalStore.register = async () => {
+      throw Object.assign(new Error("storage limit"), { code: "PLUGIN_STATE_LIMIT_EXCEEDED" });
+    };
+    fixture.dispatch.mockImplementation(async (turn) => dispatched(turn, "followup"));
+    await fixture.run();
+    const deliver = fixture.dispatch.mock.calls[0]![0].replyOptions!.onQueuedFollowupReplyBatch!;
+    const receipt = vi.fn();
+    const delivery: Promise<void> | void = deliver(
+      {
+        kind: "queued-followup",
+        runId: "queued-run",
+        originatingChannel: "a2a",
+        payloads: [{ text: "answer" }],
+        completion: { kind: "completed" },
+      },
+      receipt,
+    );
+    await delivery;
+    expect(fixture.task.status.state).toBe("TASK_STATE_FAILED");
+    expect(fixture.terminalStore.rows.size).toBe(0);
+    expect(receipt).toHaveBeenCalledExactlyOnceWith({ visibleReplySent: false });
+  });
+
   it.each([
     [
       "answer",
@@ -310,7 +337,9 @@ describe("A2A channel inbound dispatch", () => {
       }
       expect(fixture.task.status.state).toBe("TASK_STATE_WORKING");
       if (completion) {
-        await deliver?.({ ...batch, completion });
+        const receipt = vi.fn();
+        await deliver?.({ ...batch, completion }, receipt);
+        expect(receipt).toHaveBeenCalledExactlyOnceWith({ visibleReplySent: Boolean(text) });
       } else {
         await turn.replyOptions?.turnAdoptionLifecycle?.onAbandoned?.();
       }
@@ -330,6 +359,54 @@ describe("A2A channel inbound dispatch", () => {
       expect(other.status.state).toBe("TASK_STATE_WORKING");
     },
   );
+
+  it("leaves overlapping event-owned tasks to their terminal callbacks", async () => {
+    const firstQueued = Promise.withResolvers<InboundTurn>();
+    const secondQueued = Promise.withResolvers<InboundTurn>();
+    const releaseFirst = Promise.withResolvers<void>();
+    fixture.dispatch
+      .mockImplementationOnce(async (turn) => {
+        firstQueued.resolve(turn);
+        await releaseFirst.promise;
+        return dispatched(turn, "steer", true);
+      })
+      .mockImplementationOnce(async (turn) => {
+        secondQueued.resolve(turn);
+        return dispatched(turn, "steer", true);
+      });
+    const first = fixture.run();
+    const firstTurn = await firstQueued.promise;
+    const secondTask = fixture.store.create(fixture.task.contextId, "hermes", "second-task");
+    fixture.store.start(secondTask.id);
+    const second = fixture.run({ taskId: secondTask.id, messageId: "second-task" });
+    try {
+      const secondTurn = await secondQueued.promise;
+      await second;
+      releaseFirst.resolve();
+      await first;
+      expect(fixture.task.status.state).toBe("TASK_STATE_WORKING");
+      expect(secondTask.status.state).toBe("TASK_STATE_WORKING");
+      for (const [turn, text] of [
+        [firstTurn, "first answer"],
+        [secondTurn, "second answer"],
+      ] as const) {
+        await turn.replyOptions?.onQueuedFollowupReplyBatch?.({
+          kind: "queued-followup",
+          runId: "event-run",
+          originatingChannel: "a2a",
+          payloads: [{ text }],
+          completion: { kind: "completed" },
+        });
+      }
+      expect(fixture.task.status.state).toBe("TASK_STATE_COMPLETED");
+      expect(secondTask.status.state).toBe("TASK_STATE_COMPLETED");
+      expect(fixture.task.artifacts[0]?.parts).toEqual([{ text: "first answer" }]);
+      expect(secondTask.artifacts[0]?.parts).toEqual([{ text: "second answer" }]);
+    } finally {
+      releaseFirst.resolve();
+      await Promise.allSettled([first, second]);
+    }
+  });
 
   it.each([
     ["completes", "completed", "TASK_STATE_COMPLETED", undefined],

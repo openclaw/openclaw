@@ -61,6 +61,10 @@ import { refreshReplyOperationTyping } from "./reply-run-typing.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority.js";
 import { buildChannelSourceTurnId } from "./source-turn-id.js";
 import {
+  adoptSteeredReplyCompletion,
+  finishSteeredReplyCompletion,
+} from "./steered-reply-completion.js";
+import {
   prepareSteeringDelivery,
   shouldWaitForAutomation,
 } from "./steering-delivery-preparation.js";
@@ -209,6 +213,7 @@ export async function runActiveReplySteer(
   };
   let delivery: ReturnType<typeof prepareSteeringDelivery> | undefined;
   let releaseToolAuthority: (() => void) | undefined;
+  let releaseSteeredCompletion: (() => void) | undefined;
   const parked = reserveSteerCandidate(queueKey, followupRun, resolvedQueue, runFollowup);
   if (!parked) {
     return "handled";
@@ -248,6 +253,7 @@ export async function runActiveReplySteer(
     error?: string,
     runtimeReason?: MessageInjectionRuntimeReason,
   ): Promise<"handled"> => {
+    releaseSteeredCompletion?.();
     assertReadCurrent();
     if (followupRun.controllerInput?.steer && waitsForAutomation(injectionTarget?.runId)) {
       followupRun.controllerInput.steer.requestedAtSequence = undefined;
@@ -498,7 +504,17 @@ export async function runActiveReplySteer(
           )
         : resolveFollowupAbortSignal(followupRun),
       onInputSubmitted: () => parked.submitted(),
-      onQueueAccepted: (accepted) => parked.accepted(accepted, steerNow),
+      onQueueAccepted: (accepted) => {
+        parked.accepted(accepted, steerNow);
+        if (accepted) {
+          releaseSteeredCompletion ??= adoptSteeredReplyCompletion(
+            activeReplyOperation,
+            followupRun,
+            params.sessionCtx,
+            queueIdentity,
+          );
+        }
+      },
       ...(resolvedQueue.debounceMs !== undefined ? { debounceMs: resolvedQueue.debounceMs } : {}),
       ...(followupRun.run.sourceReplyDeliveryMode
         ? { sourceReplyDeliveryMode: followupRun.run.sourceReplyDeliveryMode }
@@ -527,6 +543,9 @@ export async function runActiveReplySteer(
             outcome === "indeterminate"
               ? { status: "skipped", reason: "question-response-indeterminate" }
               : { status: "accepted", mode: "steer" };
+          if (releaseSteeredCompletion) {
+            replyOperationRunState.sourceReplyCompletionOwned = true;
+          }
         }
       },
       onAdopted: () => admitFollowupRunLifecycle(followupRun),
@@ -543,6 +562,11 @@ export async function runActiveReplySteer(
     parked.consume("consumed");
     custodyFinished = true;
     if (finalization.status === "indeterminate") {
+      await finishSteeredReplyCompletion(
+        activeReplyOperation,
+        { kind: "failed", error: AGENT_INPUT_UNCONFIRMED_MESSAGE },
+        followupRun,
+      );
       diagnosticLogger.warn("steering receipt unconfirmed; input kept without replay", {
         error: finalization.outcome.errorMessage.slice(0, 512),
       });
@@ -587,6 +611,7 @@ export async function runActiveReplySteer(
         if (replayForbidden) {
           parked.consume("consumed");
         } else {
+          releaseSteeredCompletion?.();
           parked.fallback();
           const source = followupRun.controllerInput;
           if (source && !source.retirementRequested && !isFollowupRunAborted(followupRun)) {

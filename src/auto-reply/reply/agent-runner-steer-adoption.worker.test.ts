@@ -9,17 +9,20 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
+import { captureSessionControllerSourceSettlement } from "../../sessions/session-controller.mailbox.js";
 import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.state.js";
 import * as controllerState from "../../sessions/session-controller.state.js";
 import { readSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
 import { testing } from "../../sessions/session-controller.test-support.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import type { QueuedFollowupReplyBatch } from "../get-reply-options.types.js";
 import { runActiveReplySteer } from "./agent-runner-steer-adoption.js";
 import {
   attachSteerBackend,
   createSteerParams,
 } from "./agent-runner-steer-adoption.test-support.js";
+import { MessageInjectionWithdrawnError } from "./message-injection-authority.js";
 import { clearSessionQueues } from "./queue/cleanup.js";
 import { getExistingFollowupQueue } from "./queue/state.js";
 import type { FollowupRun } from "./queue/types.js";
@@ -27,6 +30,8 @@ import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
 import { createTestReplyOperation } from "./reply-run-registry.test-helpers.js";
 import { prepareReplyRunToolAuthority, prepareReplyToolAuthority } from "./reply-tool-authority.js";
 import { createQueueTestRun } from "./reply-tool-authority.test-support.js";
+import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
+import { finishSteeredReplyCompletion } from "./steered-reply-completion.js";
 
 afterEach(() => {
   testing.resetSessionControllerForTest();
@@ -64,6 +69,75 @@ function preparedDelivery(
     },
   };
 }
+
+it("returns a withdrawn task to its follow-up without the abandoned event result", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const key = "agent:main:withdrawn-task";
+    const run = createQueueTestRun({
+      prompt: "joined request",
+      messageId: "joined-message",
+      originatingChannel: "a2a",
+    });
+    Object.assign(run.run, { agentId: "main", sessionKey: key, senderIsOwner: true });
+    const deliver = Object.assign(
+      vi.fn(async (_batch: QueuedFollowupReplyBatch) => {}),
+      {
+        ownsCompletion: (channel: string | undefined) => channel === "a2a",
+      },
+    );
+    run.queuedFollowupReplyDisposition = { kind: "deliver", sendPolicy: "allow", deliver };
+    const { operation, fingerprint } = await prepareOperation(run);
+    const event = {
+      ...run,
+      queuedFollowupReplyDisposition: undefined,
+      run: {
+        ...run.run,
+        internalEventExecution: { onStarted: () => {}, onTerminal: async () => {} },
+      },
+    };
+    const continuation = prepareSourceReplyContinuation(
+      { followupRun: event, sessionKey: key, replyOperation: operation },
+      "original-event",
+    );
+    attachSteerBackend(operation, fingerprint, {
+      runId: "original-event",
+      queueMessage: async (_text, options) => {
+        options?.onQueueAccepted?.(true);
+        throw new MessageInjectionWithdrawnError("queued input withdrawn before commit");
+      },
+    });
+    const answer: QueuedFollowupReplyBatch = {
+      kind: "queued-followup",
+      runId: "followup",
+      originatingChannel: "a2a",
+      payloads: [{ text: "followup answer" }],
+      completion: { kind: "completed" },
+    };
+    try {
+      await runActiveReplySteer(
+        createSteerParams(key, run, operation, {
+          runFollowup: async (queued) => {
+            if (queued.queuedFollowupReplyDisposition?.kind === "deliver") {
+              await queued.queuedFollowupReplyDisposition.deliver(answer);
+            }
+          },
+        }),
+      );
+      operation.fail("run_failed", new Error("original event failed"));
+      operation.complete();
+      await operation.ownerSettlement;
+      await captureSessionControllerSourceSettlement(
+        expectDefined(run.controllerInput, "Withdrawn steer source"),
+      );
+      await finishSteeredReplyCompletion(operation);
+      expect(deliver).toHaveBeenCalledExactlyOnceWith(answer);
+    } finally {
+      operation.complete();
+      continuation?.close();
+      clearSessionQueues([key], "reset");
+    }
+  });
+});
 
 it.each(["recovery", "compaction", "no commit"])("steers once after %s", async (waiting) => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {

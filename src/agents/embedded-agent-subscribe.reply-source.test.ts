@@ -18,15 +18,20 @@ import { buildPayloads } from "./embedded-agent-runner/run/payloads.test-helpers
 import { createSubscribedSessionHarness } from "./embedded-agent-subscribe.e2e-harness.js";
 import { persistAgentSessionMessage } from "./sessions/agent-session-transcript.js";
 import { SessionManager } from "./sessions/session-manager.js";
+import { setSteeringMessageIdentity } from "./sessions/steering-message-identity.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 
-function input(messageId: string, conversationRef = "telegram:fixture"): UserTranscriptContext {
+function input(
+  messageId: string,
+  conversationRef = "telegram:fixture",
+  channel = "telegram",
+): UserTranscriptContext {
   const transcriptMessage: PersistedUserTurnMessage = {
     role: "user",
     content: "Synthetic input",
     timestamp: 0,
     __openclaw: {
-      transport: { channel: "telegram", conversationRef, messageId },
+      transport: { channel, conversationRef, messageId },
       senderIdentity: { accountId: "default" },
     },
   };
@@ -37,6 +42,69 @@ const assistant = (text: string) =>
   makeAgentAssistantMessage({ content: [{ type: "text", text }] });
 
 describe("consumed input reply sources", () => {
+  it.each(["together", "tool-only", "silent"] as const)(
+    "freezes consumed input groups across the %s boundary",
+    async (boundary) => {
+      const { emit, subscription } = createSubscribedSessionHarness({
+        runId: "accepted-inputs",
+        messageChannel: "a2a",
+      });
+      onTestFinished(async () => {
+        await subscription.waitForPendingEvents();
+        subscription.unsubscribe();
+      });
+      const steer = (id: string) => {
+        const message = input(id, "a2a:peer", "a2a").runtimeMessage;
+        setSteeringMessageIdentity(message, id);
+        emit({ type: "message_end", message });
+      };
+      steer("first");
+      if (boundary !== "together") {
+        const tool = makeAgentAssistantMessage({
+          content: [
+            ...(boundary === "silent" ? [{ type: "text" as const, text: "NO_REPLY" }] : []),
+            { type: "toolCall", id: "prepare", name: "exec", arguments: { command: "true" } },
+          ],
+          stopReason: "toolUse",
+        });
+        emit({ type: "message_start", message: tool });
+        emit({ type: "message_end", message: tool });
+      }
+      steer("second");
+      const first = makeAgentAssistantMessage({
+        content: [
+          { type: "text", text: "Shared answer" },
+          { type: "toolCall", id: "command", name: "exec", arguments: { command: "true" } },
+        ],
+        stopReason: "toolUse",
+      });
+      emit({ type: "message_start", message: first });
+      emit({ type: "message_end", message: first });
+      steer("third");
+      const second = assistant("Separate answer");
+      emit({ type: "message_start", message: second });
+      emit({ type: "message_end", message: second });
+      await subscription.waitForPendingEvents();
+      const payloads = buildPayloads({
+        assistantTexts: subscription.assistantTexts,
+        answerSegments: subscription.answerSegments,
+        currentAssistant: second,
+        lastAssistant: second,
+        assistantMessageIndex: boundary === "together" ? 2 : 3,
+      });
+      expect(
+        payloads.map((payload) => ({
+          text: payload.text,
+          inputs:
+            getReplyPayloadMetadata(payload)?.assistantTranscriptSource?.consumedSteeringInputIds,
+        })),
+      ).toEqual([
+        { text: "Shared answer", inputs: boundary === "silent" ? ["second"] : ["first", "second"] },
+        { text: "Separate answer", inputs: ["third"] },
+      ]);
+    },
+  );
+
   it("keeps buffered and final answers on their consumed inputs after later steering", async () => {
     const state = await createOpenClawTestState({ label: "reply-source-persistence" });
     onTestFinished(() => state.cleanup());

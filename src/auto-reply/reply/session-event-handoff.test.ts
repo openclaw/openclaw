@@ -6,6 +6,7 @@ import { afterAll, beforeEach, describe, expect, it as baseIt, vi } from "vitest
 import {
   awaitGateBeforeSettlement,
   createDeferred,
+  nextEventLoopTurn,
   withinTest,
 } from "../../../test/helpers/promise.js";
 import {
@@ -71,12 +72,15 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
-import type { GetReplyOptions } from "../get-reply-options.types.js";
+import type { GetReplyOptions, QueuedFollowupReplyBatch } from "../get-reply-options.types.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import {
   captureExecExitDelivery,
   checkExecReportRoute,
   resolveExecExitDelivery,
 } from "./exec-exit-delivery.js";
+import { createQueueTestRun } from "./queue.test-helpers.js";
+import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { buildSessionEventContext } from "./session-event-context.js";
 import type { SessionEventOptions } from "./session-event-contract.js";
 import {
@@ -92,6 +96,11 @@ import {
   readSessionEventTargetTurnSender,
 } from "./session-event-target.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
+import {
+  adoptSteeredReplyCompletion,
+  bindSteeredReplyCompletion,
+  recordSteeredReplyCompletion,
+} from "./steered-reply-completion.js";
 const dispatch = vi.hoisted(() =>
   vi.fn<typeof import("../dispatch.js").dispatchInboundMessageWithRoutedChannelDispatcher>(() => {
     throw new Error("Unexpected reply dispatch for a retired event target");
@@ -232,6 +241,248 @@ afterAll(() => {
 });
 
 describe("session event target custody", () => {
+  it.for([
+    "queued",
+    "queued-stop",
+    "direct",
+    "direct-mixed-write",
+    "direct-earlier-send",
+    "queued-earlier-send",
+    "queued-write",
+    "direct-preparation",
+    "queued-preparation",
+  ] as const)(
+    "retains a steered task failure through the %s event boundary",
+    async (mode, { receiptState: { env }, signal }) => {
+      const target = await captureTarget("main", sessionKey, { env });
+      const cause = new Error("task delivery failed after model completion");
+      const preparation = mode.endsWith("-preparation");
+      const mixedWrite = mode === "direct-mixed-write";
+      const earlierSend = mode.endsWith("-earlier-send");
+      using earlierRoute = earlierSend
+        ? vi.spyOn(await import("./route-reply.js"), "routePreparedReply").mockResolvedValue({
+            ok: false,
+            delivered: false,
+            error: cause.message,
+          })
+        : undefined;
+      const queued = mode === "queued" || mode === "queued-stop";
+      const stopped = mode === "queued-stop";
+      using transform = preparation
+        ? vi.spyOn(loadedChannels, "getLoadedChannelPluginForRead").mockReturnValue({
+            ...createChannelTestPluginBase({ id: "telegram" }),
+            messaging: {
+              transformReplyPayload: ({ payload }) => {
+                if (payload.text === "failed answer") {
+                  throw cause;
+                }
+                return payload;
+              },
+            },
+          })
+        : undefined;
+      void transform;
+      const siblingStarted = createDeferred();
+      const siblingRelease = createDeferred();
+      let hookSettled = false;
+      const deliver = Object.assign(
+        vi.fn(
+          async (
+            _batch: QueuedFollowupReplyBatch,
+            reportDelivery?: (receipt: { visibleReplySent: boolean }) => void,
+          ) => {
+            if (mixedWrite || earlierSend) {
+              if (earlierSend) {
+                siblingStarted.resolve();
+                await siblingRelease.promise;
+              }
+              reportDelivery?.({ visibleReplySent: true });
+            } else if (preparation) {
+              siblingStarted.resolve();
+              await siblingRelease.promise;
+            } else if (!queued) {
+              throw cause;
+            }
+          },
+        ),
+        { ownsCompletion: (channel: string | undefined) => channel === route.channel },
+      );
+      dispatch.mockImplementationOnce(async ({ replyOptions, dispatcherOptions }) => {
+        const operation = createReplyOperation({
+          sessionKey,
+          sessionId: target.sessionId,
+          resetTriggered: false,
+        });
+        try {
+          replyOptions!.onReplyOperationOwned?.(operation);
+          replyOptions!.onReplyOperationAdmitted?.(operation);
+          const execution = replyOptions!.internalEventExecution!;
+          const incoming = createQueueTestRun(
+            {
+              prompt: "joined request",
+              messageId: "joined-message",
+              originatingChannel: route.channel,
+              originatingTo: route.to,
+              originatingAccountId: route.accountId,
+              originatingThreadId: route.threadId,
+              queuedFollowupReplyDisposition: { kind: "deliver", sendPolicy: "allow", deliver },
+            },
+            { ...eventScope, sessionId: target.sessionId },
+          );
+          bindSteeredReplyCompletion(
+            operation,
+            "event-run",
+            {
+              ...incoming,
+              run: { ...incoming.run, internalEventExecution: execution },
+            },
+            () => {},
+          );
+          adoptSteeredReplyCompletion(operation, incoming, {
+            Provider: route.channel,
+            From: route.to,
+          });
+          if (!queued && !preparation && !earlierSend) {
+            const sibling = {
+              ...incoming,
+              queuedFollowupReplyDisposition: {
+                kind: "deliver" as const,
+                sendPolicy: "allow" as const,
+                deliver: Object.assign(
+                  async () => {
+                    siblingStarted.resolve();
+                    await siblingRelease.promise;
+                    if (mixedWrite) {
+                      throw cause;
+                    }
+                  },
+                  { ownsCompletion: deliver.ownsCompletion },
+                ),
+              },
+            };
+            adoptSteeredReplyCompletion(operation, sibling, {
+              Provider: route.channel,
+              From: route.to,
+            });
+          }
+          recordSteeredReplyCompletion(operation, { kind: "completed" });
+          execution.onStarted("event-run");
+          if (mode === "direct-preparation") {
+            await execution.onDeliverySubmitted!();
+            expect(deliver).not.toHaveBeenCalled();
+          }
+          if (queued) {
+            if (stopped) {
+              operation.abort(createAgentRunDirectAbortError("user-stop"));
+              expect(operation.result).toMatchObject({ kind: "aborted", code: "aborted_by_user" });
+            }
+            execution.onFailed?.(cause);
+            await replyOptions!.onQueuedFollowupReplyBatch!({
+              kind: "queued-followup",
+              runId: "event-run",
+              originatingChannel: route.channel,
+              payloads: [],
+              completion: { kind: "failed", error: cause.message },
+            });
+          } else {
+            const payloads = preparation
+              ? [{ text: "retained answer" }, { text: "failed answer" }]
+              : earlierSend
+                ? [
+                    setReplyPayloadMetadata(
+                      { text: "earlier answer" },
+                      { precedingInputAnswer: true },
+                    ),
+                    { text: "accepted answer" },
+                  ]
+                : mixedWrite
+                  ? [{ text: "accepted answer" }]
+                  : [];
+            const direct =
+              mode === "direct-preparation" || mixedWrite || mode === "direct-earlier-send"
+                ? createReplyDispatcher(dispatcherOptions)
+                : undefined;
+            if (direct) {
+              for (const payload of payloads) {
+                direct.sendFinalReply(payload);
+              }
+              direct.markComplete();
+              await direct.waitForDelivery?.();
+            }
+            const finished = mode.startsWith("direct")
+              ? execution.onDelivered!()
+              : replyOptions!.onQueuedFollowupReplyBatch!({
+                  kind: "queued-followup",
+                  runId: "event-run",
+                  originatingChannel: route.channel,
+                  payloads,
+                  completion: { kind: "completed" },
+                });
+            const observed = Promise.resolve(finished).finally(() => {
+              hookSettled = true;
+            });
+            if (mode === "direct-preparation" || earlierSend) {
+              await observed;
+            } else {
+              await expect(observed).rejects.toBe(cause);
+            }
+            if (mode === "queued-preparation") {
+              operation.fail("run_failed", cause);
+            }
+            const receipt = await direct?.waitForIdle();
+            if (earlierSend && direct) {
+              expect(receipt).toMatchObject({
+                counts: { final: { delivered: 1, failedAfterSend: 1 } },
+              });
+            }
+          }
+          return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+        } finally {
+          operation.complete();
+        }
+      });
+      const settled = enqueueCompletion(target).settled;
+      try {
+        if (!queued) {
+          await withinTest(siblingStarted.promise, signal);
+          await nextEventLoopTurn();
+          expect(hookSettled).toBe(false);
+        }
+      } finally {
+        siblingRelease.resolve();
+        await withinTest(settled, signal);
+      }
+      const outcome = await settled;
+      expect(outcome.executionStarted).toBe(true);
+      if (!stopped) {
+        expect(outcome).toMatchObject({
+          status: "failed",
+          error: expect.stringContaining(cause.message),
+        });
+      }
+      if (earlierSend) {
+        expect(earlierRoute).toHaveBeenCalledTimes(1);
+        expect(outcome.deliveryError).toBe(cause.message);
+      }
+      if (mixedWrite || earlierSend) {
+        expect(outcome).toMatchObject({ answered: true, delivered: true });
+        expect(deliver).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            completion: { kind: "completed" },
+            payloads: [expect.objectContaining({ text: "accepted answer" })],
+          }),
+          expect.any(Function),
+        );
+      }
+      if (queued || preparation) {
+        expect(deliver).toHaveBeenCalledTimes(1);
+        expect(deliver.mock.calls[0]?.[0]).toMatchObject({
+          completion: stopped ? { kind: "aborted" } : { kind: "failed", error: cause.message },
+          payloads: [],
+        });
+      }
+    },
+  );
   it.for(["busy", "aborted"] as const)(
     "reports a final dispatch refusal before event execution (%s)",
     async (refusal, { receiptState: { env } }) => {

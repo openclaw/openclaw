@@ -143,6 +143,11 @@ import {
   settleSessionEventAttempt,
   type SessionEventReadmission,
 } from "./session-event-terminal.js";
+import {
+  finishSteeredReplyCompletion,
+  flushSteeredReplyCompletion,
+  recordSteeredReplyCompletion,
+} from "./steered-reply-completion.js";
 
 export { assertSessionEventTargetCurrent, captureSessionEventTargetForHost };
 export { combineSessionEventTargetsForHost } from "./session-event-target.js";
@@ -584,7 +589,7 @@ export function enqueueSessionEventForHost(
           return resolveSessionEventTerminalOutcome({
             operation,
             signal,
-            failure: error ?? failure,
+            failure: error ?? failure ?? delivery.precedingDeliveryFailure,
             genericFailure,
             terminalOutcome,
             previouslyCommitted,
@@ -750,6 +755,7 @@ export function enqueueSessionEventForHost(
     prepareCurrent,
     assertCurrent,
     assertEffectCurrent,
+    operation: () => operation,
     errorReason: () => errorReason,
     joinedReplyOwed: () => owesJoinedChannelReply(operation),
     shouldSuppressFinal: (payload) =>
@@ -767,6 +773,22 @@ export function enqueueSessionEventForHost(
               !getReplyPayloadMetadata(payload)?.toolErrorWarning)))),
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
+  const settleJoinedReplies = async (settleCallbacks: () => Promise<void>) => {
+    if (failure !== undefined) {
+      recordSteeredReplyCompletion(operation, {
+        kind: "failed",
+        error: formatErrorMessage(failure),
+      });
+    }
+    try {
+      await settleCallbacks();
+    } catch (error) {
+      failure ??= error instanceof Error ? error : String(error);
+      throw error;
+    }
+  };
+  const finishJoinedReplies = (completion?: Parameters<typeof finishSteeredReplyCompletion>[1]) =>
+    settleJoinedReplies(() => finishSteeredReplyCompletion(operation, completion));
   const deliveredReplies: ReplyPayload[] = [];
   let attachReplyMedia: ((payloads: ReplyPayload[]) => Promise<void>) | undefined;
   const attachDeliveredMedia = async () => {
@@ -779,19 +801,24 @@ export function enqueueSessionEventForHost(
       log.warn("Could not attach reply media", { occurrenceId, error: formatErrorMessage(error) });
     }
   };
-  const deliverReply = async (payload: ReplyPayload, kind: "block" | "final") => {
-    await deliver(payload, kind);
+  const deliverReply = async (
+    payload: ReplyPayload,
+    kind: "block" | "final",
+    replyPayloadHooked = false,
+  ) => {
+    const result = await deliver(payload, kind, replyPayloadHooked);
     deliveredReplies.push(payload);
+    return result;
   };
-  const deliver: typeof delivery.deliver = async (payload, kind) => {
+  const deliver: typeof delivery.deliver = async (payload, kind, replyPayloadHooked) => {
     if (
       getReplyPayloadMetadata(payload)?.continuationStatus &&
       waitProgress?.carry() &&
       !hasUnansweredSteeredUserInput(operation)
     ) {
-      return;
+      return undefined;
     }
-    await delivery.deliver(payload, kind);
+    return await delivery.deliver(payload, kind, replyPayloadHooked);
   };
   signal.addEventListener("abort", onAbort, { once: true });
   const execute = async () => {
@@ -1003,7 +1030,9 @@ export function enqueueSessionEventForHost(
       ctx,
       dispatcherOptions: {
         deliver: (payload, info) =>
-          info.kind === "tool" ? deliver(payload, info.kind) : deliverReply(payload, info.kind),
+          info.kind === "tool"
+            ? deliver(payload, info.kind, true)
+            : deliverReply(payload, info.kind, true),
         onError: (error) => {
           failure ??= error instanceof Error ? error : String(error);
         },
@@ -1103,7 +1132,12 @@ export function enqueueSessionEventForHost(
             : {}),
           pinnedWidgetAuthoring:
             options.source === "restart" && operatorAuthority ? true : undefined,
-          onDelivered: attachDeliveredMedia,
+          onDeliverySubmitted: () =>
+            settleJoinedReplies(() => flushSteeredReplyCompletion(operation)),
+          onDelivered: async () => {
+            await finishJoinedReplies();
+            await attachDeliveredMedia();
+          },
           prepareInput: async (recorder, sourceSignal) => {
             let stagingSignal = sourceSignal;
             queuedInputSignal = sourceSignal;
@@ -1187,6 +1221,12 @@ export function enqueueSessionEventForHost(
                 : undefined;
           },
           onTerminal: async (runId, outcome, deliveryEvidence) => {
+            recordSteeredReplyCompletion(
+              operation,
+              outcome === "failed"
+                ? { kind: "failed", error: "Agent run failed" }
+                : { kind: outcome },
+            );
             if (options.source === "exec" && options.resumesRunId) {
               recordResumedAgentRunReply(runId, deliveryEvidence?.payloads ?? []);
             }
@@ -1293,6 +1333,7 @@ export function enqueueSessionEventForHost(
           },
         },
         onQueuedFollowupReplyBatch: async (batch) => {
+          const finalizations: Promise<unknown>[] = [];
           if (batch.completion.kind === "failed") {
             failure ??= batch.completion.error;
           } else if (batch.completion.kind === "aborted") {
@@ -1303,17 +1344,38 @@ export function enqueueSessionEventForHost(
               if (batch.completion.kind === "progress" && batch.completion.toolResult) {
                 await deliver(payload, "tool");
               } else {
-                await deliverReply(
+                const deliveryResult = await deliverReply(
                   payload,
                   batch.completion.kind === "progress" ? "block" : "final",
                 );
+                if (isRecord(deliveryResult) && deliveryResult.finalization instanceof Promise) {
+                  finalizations.push(
+                    deliveryResult.finalization.catch((error: unknown) => {
+                      if (!getReplyPayloadMetadata(payload)?.precedingInputAnswer) {
+                        failure ??= error instanceof Error ? error : String(error);
+                      }
+                    }),
+                  );
+                }
               }
             }
             if (batch.completion.kind !== "progress") {
+              await finishJoinedReplies(
+                batch.completion.kind === "completed" ? undefined : batch.completion,
+              );
+              await Promise.all(finalizations);
               await attachDeliveredMedia();
             }
           } catch (error) {
             failure ??= error instanceof Error ? error : String(error);
+            if (batch.completion.kind !== "progress") {
+              await Promise.allSettled([
+                finishJoinedReplies(
+                  batch.completion.kind === "completed" ? undefined : batch.completion,
+                ),
+                ...finalizations,
+              ]);
+            }
             throw error;
           }
         },

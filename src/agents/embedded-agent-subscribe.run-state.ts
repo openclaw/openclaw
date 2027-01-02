@@ -6,6 +6,7 @@ import type { ReplyDirectiveParseResult } from "../auto-reply/reply/reply-direct
 import type { ReasoningLevel } from "../auto-reply/thinking.js";
 import type { AgentItemEventData } from "../infra/agent-activity-events.js";
 import type { AssistantHistoryMessage } from "../llm/types.js";
+import { readConsumedSteeringInputState } from "../sessions/reply-operation-steered-input.js";
 import type { AcceptedSessionSpawn } from "./accepted-session-spawn.js";
 import type { LiveEditDiffProgressState } from "./embedded-agent-live-edit-diff.js";
 import type {
@@ -90,6 +91,7 @@ export type CompletedAssistantAnswer = { assistant: AssistantHistoryMessage; mes
 
 export class EmbeddedAgentSubscribeState {
   assistantTexts: string[] = [];
+  readonly steeringInputs: ReturnType<typeof readConsumedSteeringInputState>;
   answerSegments: Array<{
     textEnd: number;
     messageEnd: number;
@@ -270,6 +272,7 @@ export class EmbeddedAgentSubscribeState {
   constructor(
     params: Pick<
       SubscribeEmbeddedAgentSessionParams,
+      | "replyOperation"
       | "reasoningMode"
       | "thinkingLevel"
       | "internalEvents"
@@ -282,6 +285,7 @@ export class EmbeddedAgentSubscribeState {
       | "initialReplayState"
     >,
   ) {
+    this.steeringInputs = readConsumedSteeringInputState(params.replyOperation);
     const reasoningMode = params.reasoningMode ?? "off";
     const canShowReasoning = params.thinkingLevel !== "off";
     const initialPendingToolMedia = collectAgentInternalEventMedia(params.internalEvents);

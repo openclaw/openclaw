@@ -118,14 +118,22 @@ export async function dispatchA2aInbound(params: {
   const settle = async (payloads: readonly ReplyPayload[], completion: RunCompletion) => {
     if (completion.kind !== "completed") {
       await params.store.fail(params.taskId, `Agent run ${completion.kind}`);
-      return;
+      return { visibleReplySent: false };
     }
     const text = payloads
       .filter((payload) => filterA2aReplyPayload(payload) !== null)
       .map((payload) => payload.text)
       .filter(Boolean)
       .join("\n\n");
-    await params.store.complete(params.taskId, text);
+    const task = await params.store.complete(params.taskId, text);
+    return {
+      visibleReplySent:
+        task?.status.state === "TASK_STATE_COMPLETED" &&
+        Boolean(text.trim()) &&
+        task.artifacts.some((artifact) =>
+          artifact.parts.some((part) => "text" in part && part.text === text),
+        ),
+    };
   };
   const run: ActiveA2aRun = { finals: [], steered: [] };
   let completionRetained = false;
@@ -138,20 +146,23 @@ export async function dispatchA2aInbound(params: {
   };
   const deliverQueuedReply: NonNullable<GetReplyOptions["onQueuedFollowupReplyBatch"]> = async (
     batch,
+    reportDelivery,
   ) => {
     if (batch.completion.kind !== "progress") {
       run.finals.push(...batch.payloads);
-      await settle(batch.payloads, batch.completion);
+      const receipt = await settle(batch.payloads, batch.completion);
       await finishRun(batch.completion);
+      reportDelivery?.(receipt);
     }
   };
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";
-  deliverQueuedReply.onYielded = () => {
+  const retainCompletion = () => {
     completionRetained = true;
     if (activeRuns.get(route.sessionKey) === run) {
       activeRuns.delete(route.sessionKey);
     }
   };
+  deliverQueuedReply.onYielded = retainCompletion;
 
   const activeRun = activeRuns.get(route.sessionKey);
   if (!activeRun) {
@@ -214,6 +225,9 @@ export async function dispatchA2aInbound(params: {
       },
       replyPipeline: {},
     });
+    if (dispatch.dispatched && dispatch.dispatchResult.sourceReplyCompletionOwned) {
+      retainCompletion();
+    }
     if (completionRetained) {
       return;
     }
@@ -229,8 +243,9 @@ export async function dispatchA2aInbound(params: {
       );
     } else if (dispatch.dispatchResult.deferredToActiveRun === "steer" && activeRun) {
       const from = activeRun.finals.length;
-      const settleSteered = (completion: RunCompletion) =>
-        settle(activeRun.finals.slice(from), completion);
+      const settleSteered = async (completion: RunCompletion) => {
+        await settle(activeRun.finals.slice(from), completion);
+      };
       if (activeRun.completion) {
         await settleSteered(activeRun.completion);
       } else {

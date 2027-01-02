@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -17,6 +18,7 @@ import type {
   SessionEventTarget,
 } from "./session-event-contract.js";
 import { getSessionEventRuntimeConfig } from "./session-event-target.js";
+import { captureSteeredReplyPayloads, ownsSteeredReplyRoute } from "./steered-reply-completion.js";
 
 type RouteReplyParams = Parameters<typeof import("./route-reply.js").routeReply>[0];
 type SessionEventDeliveryParams = Pick<
@@ -74,6 +76,7 @@ export function createSessionEventReplyDelivery(params: {
   errorReason?: () => SessionEventOutcome["errorReason"];
   joinedReplyOwed?: () => boolean;
   shouldSuppressFinal: (payload: ReplyPayload) => boolean;
+  operation?: () => ReplyOperation | undefined;
   onDelivered?: () => void;
 }) {
   const job = params.options.scheduledAutomation?.job;
@@ -99,10 +102,15 @@ export function createSessionEventReplyDelivery(params: {
     answerConfirmed?: boolean;
     answerMayArrive?: boolean;
     deliveryError?: string;
+    precedingDeliveryFailure?: Error;
     summary?: string;
     readonly channelRoute: DeliveryContext | undefined;
     readonly shownInSession: boolean;
-    deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
+    deliver: (
+      payload: ReplyPayload,
+      kind: "tool" | "block" | "final",
+      replyPayloadHooked?: boolean,
+    ) => Promise<unknown>;
   } = {
     delivered: false,
     deliveryAttempted: false,
@@ -115,7 +123,7 @@ export function createSessionEventReplyDelivery(params: {
       const current = conversation();
       return current !== undefined && !current.route?.channel;
     },
-    async deliver(payload, kind) {
+    async deliver(payload, kind, replyPayloadHooked = false) {
       await params.prepareCurrent();
       if (
         kind === "final" &&
@@ -135,8 +143,10 @@ export function createSessionEventReplyDelivery(params: {
         !metadata?.runFailureReply &&
         !metadata?.terminalProviderError &&
         !metadata?.continuationStatus;
-      const terminalAnswer = kind === "final" && answer;
+      const currentInputAnswer = answer && !metadata?.precedingInputAnswer;
+      const terminalAnswer = kind === "final" && currentInputAnswer;
       const saved = params.options.execDelivery;
+      const operation = params.operation?.();
       if (saved?.reportRoute !== undefined) {
         const target = params.target();
         if (
@@ -145,11 +155,7 @@ export function createSessionEventReplyDelivery(params: {
           !target ||
           metadata?.precedingInputAnswer
         ) {
-          return;
-        }
-        if (params.shouldSuppressFinal(payload)) {
-          params.onDelivered?.();
-          return;
+          return undefined;
         }
         route = resolveExecExitDelivery(
           params.options,
@@ -157,12 +163,19 @@ export function createSessionEventReplyDelivery(params: {
           params.route() ?? target.deliveryContext,
         ).destination;
         if (
+          params.shouldSuppressFinal(payload) &&
+          (!route || !ownsSteeredReplyRoute(operation, route))
+        ) {
+          params.onDelivered?.();
+          return undefined;
+        }
+        if (
           !route ||
           !(await checkExecReportRoute(target, saved.reportRoute, params.assertEffectCurrent))
         ) {
           state.deliveryError =
             "Background command update withheld because the original conversation or its delivery policy changed.";
-          return;
+          return undefined;
         }
       } else {
         route = state.channelRoute;
@@ -187,19 +200,25 @@ export function createSessionEventReplyDelivery(params: {
           params.assertEffectCurrent();
           params.onDelivered?.();
         }
-        return;
+        return undefined;
       }
       if (
         (params.options.source === "cron_failure_repair" && payload.isCompactionNotice === true) ||
         (params.options.suppressErrorDelivery &&
           payload.isError === true &&
-          !(params.options.execResultStored && endsResultRetries(params.errorReason?.()))) ||
-        (kind === "final" && params.shouldSuppressFinal(payload))
+          !(params.options.execResultStored && endsResultRetries(params.errorReason?.())))
       ) {
-        return;
+        return undefined;
+      }
+      const callbackOwned = kind !== "tool" && ownsSteeredReplyRoute(operation, route, payload);
+      if (kind === "block" && callbackOwned) {
+        return { visibleReplySent: false };
+      }
+      if (kind === "final" && params.shouldSuppressFinal(payload) && !callbackOwned) {
+        return undefined;
       }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
-      state.deliveryAttempted = true;
+      state.deliveryAttempted ||= !callbackOwned;
       const afterReport = report === "joined" && !metadata?.beforeFirstInput;
       const firstReport = metadata?.beforeFirstInput
         ? report !== "joined"
@@ -219,7 +238,7 @@ export function createSessionEventReplyDelivery(params: {
         });
         state.deliveryError = stale ?? state.deliveryError;
         if (stale && (!params.joinedReplyOwed?.() || metadata?.beforeFirstInput)) {
-          return;
+          return undefined;
         }
       }
       const assertDeliveryCurrent = () => {
@@ -245,6 +264,32 @@ export function createSessionEventReplyDelivery(params: {
         );
         labeled = deliveryPayload !== routedPayload;
       }
+      if (callbackOwned) {
+        await params.options.scheduledAutomation?.beforeDeliver?.();
+        assertDeliveryCurrent();
+        const result = await captureSteeredReplyPayloads(operation, route)(
+          [deliveryPayload],
+          replyPayloadHooked ? "reply-hooked" : "raw",
+        );
+        assertDeliveryCurrent();
+        const confirm = (receipt: { visibleReplySent: boolean }) => {
+          if (!afterReport) {
+            state.delivered ||= receipt.visibleReplySent && !stale;
+          }
+          if (terminalAnswer) {
+            state.answerConfirmed = state.answerConfirmed !== false && receipt.visibleReplySent;
+            if (receipt.visibleReplySent) {
+              params.onDelivered?.();
+            }
+          }
+          return receipt;
+        };
+        if ("finalization" in result) {
+          return { ...result, finalization: result.finalization.then(confirm) };
+        }
+        confirm(result);
+        return result;
+      }
       const result = await deliverReply({
         cfg: getSessionEventRuntimeConfig(),
         agentId: params.agentId,
@@ -262,7 +307,7 @@ export function createSessionEventReplyDelivery(params: {
         state.delivered ||= result.delivered && !stale;
         state.deliveryAmbiguous ||= result.ambiguous === true;
       }
-      if (answer) {
+      if (currentInputAnswer) {
         state.answerMayArrive ||=
           result.delivered || result.ambiguous === true || result.queueCustody === "held";
       }
@@ -281,9 +326,17 @@ export function createSessionEventReplyDelivery(params: {
           state.deliveryError ??= error;
         }
         if (!params.options.scheduledAutomation) {
-          throw new Error(error);
+          const failure = new Error(error);
+          if (metadata?.precedingInputAnswer) {
+            state.precedingDeliveryFailure ??= failure;
+            const finalization = Promise.reject(failure);
+            void finalization.catch(() => {});
+            return { visibleReplySent: false, finalization };
+          }
+          throw failure;
         }
       }
+      return undefined;
     },
   };
   return state;

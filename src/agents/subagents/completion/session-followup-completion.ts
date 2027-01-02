@@ -88,6 +88,7 @@ export class SessionFollowupCompletion<
   private readonly result = createDeferredCore<FollowupReply>();
   private terminal?: FollowupReply;
   private acceptedExecution = false;
+  private sourceReplyObserved = false;
   private taking = false;
   private consumed = false;
   private readonly revoked: () => void;
@@ -120,6 +121,16 @@ export class SessionFollowupCompletion<
     }
   }
 
+  static observeSourceReply(runId: string, targetSessionKey: string) {
+    const owner = state.executions.get(runId);
+    if (!owner || owner.request.targetSessionKey !== targetSessionKey) {
+      return undefined;
+    }
+    owner.assertCurrent();
+    owner.sourceReplyObserved = true;
+    return owner.result.promise;
+  }
+
   static recordPreparedReply(
     runId: string,
     sessionKey: string | undefined,
@@ -127,7 +138,8 @@ export class SessionFollowupCompletion<
   ) {
     const owner = state.executions.get(runId);
     if (
-      owner?.request.getSourceReplyDeliveryMode &&
+      owner &&
+      (owner.request.getSourceReplyDeliveryMode || owner.sourceReplyObserved) &&
       owner.request.targetSessionKey === sessionKey
     ) {
       owner.execution.preparedReply = prepare();
@@ -299,9 +311,10 @@ export class SessionFollowupCompletion<
     if (!buildAgentRunTerminalOutcomeFromWaitResult(result)) {
       throw new Error("Followup execution has no terminal outcome.");
     }
-    this.terminal ??= this.request.getSourceReplyDeliveryMode
-      ? { ...result, preparedReply: this.execution.preparedReply }
-      : result;
+    this.terminal ??=
+      this.request.getSourceReplyDeliveryMode || this.sourceReplyObserved
+        ? { ...result, preparedReply: this.execution.preparedReply }
+        : result;
     return { kind: "terminal", reply: this.terminal };
   }
   async take(timeoutMs?: number): Promise<FollowupReply | undefined> {

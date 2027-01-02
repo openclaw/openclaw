@@ -48,6 +48,7 @@ export type AgentEventPayload = {
 };
 
 export type AgentAssistantSourceReceipt = {
+  consumedSteeringInputIds?: readonly string[];
   itemId?: string;
   committedMessageSeq?: number | null;
   committedMessageId?: string;

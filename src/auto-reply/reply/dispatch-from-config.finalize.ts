@@ -426,6 +426,9 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     !sessionWriterDeliveryRevoked &&
     !channelTransformSuppressed;
   const noVisibleReplyFallbackAllowed = () => !suppressDelivery && fallbackEligible();
+  if (state.params.replyOptions?.internalEventExecution) {
+    await Promise.allSettled([state.flushDispatchDelivery()]);
+  }
   let queuedSettleResult: Awaited<ReturnType<typeof turnLedger.settleQueued>> = "settled";
   if (
     noVisibleReplyFallbackAllowed() ||
@@ -490,6 +493,9 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         markInboundDedupeReplayUnsafe();
         const fallbackSend = turnLedger.sendQueued("final", fallbackPayload);
         if (fallbackSend.queued) {
+          if (state.params.replyOptions?.internalEventExecution) {
+            await Promise.allSettled([state.flushDispatchDelivery()]);
+          }
           const fallbackSettle = await turnLedger.settleQueued(getDispatchAbortSignal());
           const outcome = fallbackSettle === "settled" ? await fallbackSend.outcome : undefined;
           throwIfDispatchOperationAborted();
@@ -570,6 +576,9 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       ? { observedReplyDelivery: true }
       : {}),
     ...(acceptedMode ? { deferredToActiveRun: acceptedMode } : {}),
+    ...(state.replyOperationRunState.sourceReplyCompletionOwned
+      ? { sourceReplyCompletionOwned: true as const }
+      : {}),
     ...(queuedSettleResult === "settled" &&
     !noVisibleReplyFallbackDelivered &&
     completion.outcome === "missing" &&

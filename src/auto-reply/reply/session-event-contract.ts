@@ -264,6 +264,7 @@ export type SessionEventExecution = {
   mcpRequesterProfileId?: string;
   requesterSteerEligible?: true;
   pinnedWidgetAuthoring?: true;
+  onDeliverySubmitted?: () => Promise<void>;
   onDelivered?: () => Promise<void>;
   prepareInput?: (
     recorder: UserTurnTranscriptRecorder,

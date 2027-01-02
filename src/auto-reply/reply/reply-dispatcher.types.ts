@@ -143,6 +143,8 @@ export type ReplyDispatcher = {
   ) => void;
   supportsSettledReceipt?: true;
   waitForIdle: () => Promise<void | ReplyDispatchReceipt>;
+  /** @internal Drain payload submission before releasing an owner needed by finalization. */
+  waitForDelivery?: () => Promise<void>;
   /** @deprecated Use settled delivery receipts; this retains admission-time counts. */
   getQueuedCounts: () => Record<ReplyDispatchKind, number>;
   /** @deprecated Read cancellation counts from settled delivery receipts. */

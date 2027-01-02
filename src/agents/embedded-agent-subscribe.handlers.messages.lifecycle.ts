@@ -78,6 +78,10 @@ export function handleMessageStart(
     return;
   }
 
+  const source = readAgentAssistantSource(msg);
+  if (source && ctx.state.steeringInputs.ids !== undefined) {
+    source.consumedSteeringInputIds = ctx.state.steeringInputs.ids;
+  }
   ctx.state.lastReasoningSent = undefined;
   ctx.resetAssistantMessageState(ctx.state.assistantTexts.length);
   ctx.state.assistantMessageStartIndex = ctx.state.assistantMessageIndex;
@@ -91,12 +95,17 @@ export function handleMessageEnd(
   assistantReasoning?: AssistantSnapshotReasoning,
 ): void | Promise<void> {
   const msg = evt.message;
+  const steeringIdentity = msg.role === "user" ? getSteeringMessageIdentity(msg) : undefined;
+  if (steeringIdentity) {
+    const inputs = ctx.state.steeringInputs;
+    inputs.ids = inputs.answered ? [steeringIdentity] : [...(inputs.ids ?? []), steeringIdentity];
+    inputs.answered = false;
+  }
   // A queued input can arrive before a retry emits its first assistant message.
   // Even an empty initial segment owns the sends inherited from the last attempt.
   if (
     msg.role === "user" &&
-    (ctx.state.lastAssistant ||
-      (ctx.state.answerSegments.length === 0 && getSteeringMessageIdentity(msg)))
+    (ctx.state.lastAssistant || (ctx.state.answerSegments.length === 0 && steeringIdentity))
   ) {
     // A completion hook may release these blocks after the input changes.
     // Only the first input can inherit sends from a preceding attempt.
@@ -180,6 +189,10 @@ export function handleMessageEnd(
   const getRawText = () => (rawText ??= extractEmbeddedAssistantText(assistantMessage));
   const snapshot = extractAssistantStreamSnapshot(ctx, assistantMessage);
   const preparedReply = prepareAgentRunTerminalReply({ rawText: snapshot.rawText });
+  ctx.state.steeringInputs.answered ||=
+    assistantMessage.stopReason !== "error" &&
+    assistantMessage.stopReason !== "aborted" &&
+    preparedReply.terminalReply.disposition !== "empty";
   const rawVisibleText = snapshot.text;
   appendRawMessage(getRawText);
   {

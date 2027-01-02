@@ -117,6 +117,7 @@ export type QueuedFollowupReplyBatch = {
 
 export type QueuedFollowupReplyDelivery = ((
   batch: QueuedFollowupReplyBatch,
+  reportDelivery?: (receipt: { visibleReplySent: boolean }) => void,
 ) => Promise<void> | void) & {
   ownsCompletion?: (originatingChannel: string | undefined) => boolean;
   onYielded?: (runId: string) => void;

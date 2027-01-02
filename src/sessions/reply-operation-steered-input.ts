@@ -5,6 +5,7 @@ import { readUnsentRecording } from "./user-turn-transcript-admission.js";
 import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js";
 
 type SteeredInputState = {
+  consumed?: { ids?: readonly string[]; answered: boolean };
   recordings?: Set<UserTurnTranscriptRecorder>;
   accepted?: Set<UserTurnTranscriptRecorder>;
   sourceReplies: number;
@@ -26,6 +27,12 @@ function readState(operation: object): SteeredInputState {
     steeredInputByOperation.set(operation, state);
   }
   return state;
+}
+
+export function readConsumedSteeringInputState(
+  operation: object | undefined,
+): NonNullable<SteeredInputState["consumed"]> {
+  return operation ? (readState(operation).consumed ??= { answered: false }) : { answered: false };
 }
 
 export function trackSteeredRecording(

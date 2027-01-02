@@ -1,17 +1,30 @@
 import path from "node:path";
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/types.public.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { makeCronJob } from "../../cron/delivery.test-helpers.js";
+import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import type { QueuedFollowupReplyBatch } from "../get-reply-options.types.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
+import { createQueueTestRun } from "./queue.test-helpers.js";
+import { shouldRetryReplyDispatch } from "./reply-dispatch-outcome.js";
+import { captureReplyDispatchDeliveryOutcome, createReplyDispatcher } from "./reply-dispatcher.js";
+import { createTestReplyOperation } from "./reply-run-registry.test-helpers.js";
 import { installRouteReplyFixture } from "./route-reply.fixture.test-support.js";
 import { routePreparedReply, routeReply } from "./route-reply.js";
 import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
+import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
+import {
+  adoptSteeredReplyCompletion,
+  recordSteeredReplyCompletion,
+} from "./steered-reply-completion.js";
 
 const destination = {
   cfg: {},
@@ -157,6 +170,233 @@ describe("prepared reply routing", () => {
       clearRuntimeConfigSnapshot();
     }
   });
+
+  it.for([
+    "stored",
+    "rejected",
+    "declined",
+    "successive",
+    "shared",
+    "stale",
+    "report-rejected",
+  ] as const)(
+    "preserves source replies and confirms only stored task answers: %s",
+    async (writeOutcome, { signal }) => {
+      const scope = { agentId: "main", sessionKey: "agent:main:joined-event" };
+      const route = { channel: "matrix", to: "!room:example.invalid", accountId: "default" };
+      const writeStarted = createDeferred();
+      const writeGate = createDeferred();
+      const buffered = createDeferred();
+      const taskWrites: Array<{ id: string; texts: string[] }> = [];
+      const stale = writeOutcome === "stale";
+      const reportRejected = writeOutcome === "report-rejected";
+      const scheduled = stale || reportRejected;
+      const successive = writeOutcome === "successive";
+      const shared = writeOutcome === "shared";
+      const stored = writeOutcome !== "rejected" && writeOutcome !== "declined";
+      fixtures.register({
+        deliveryMode: "direct",
+        sendText: async ({ text }) => {
+          if (reportRejected) {
+            throw new Error("report rejected");
+          }
+          visible.push({ text });
+          return { channel: "matrix", messageId: "earlier-answer" };
+        },
+      });
+      setRuntimeConfigSnapshot({});
+      const taskDelivery = (id: string) =>
+        Object.assign(
+          async (
+            batch: QueuedFollowupReplyBatch,
+            reportDelivery?: (receipt: { visibleReplySent: boolean }) => void,
+          ) => {
+            writeStarted.resolve();
+            await writeGate.promise;
+            if (writeOutcome === "rejected") {
+              throw new Error("task write rejected");
+            }
+            if (writeOutcome === "declined") {
+              reportDelivery?.({ visibleReplySent: false });
+              return;
+            }
+            taskWrites.push({ id, texts: batch.payloads.map((payload) => payload.text ?? "") });
+          },
+          { ownsCompletion: (channel: string | undefined) => channel === "matrix" },
+        );
+      const deliver = taskDelivery("first");
+      const joined = createQueueTestRun(
+        {
+          prompt: "joined question",
+          originatingChannel: route.channel,
+          originatingTo: route.to,
+          originatingAccountId: route.accountId,
+          queuedFollowupReplyDisposition: { kind: "deliver", sendPolicy: "allow", deliver },
+        },
+        { ...scope, agentDir: fixtures.tmpDir(), workspaceDir: fixtures.tmpDir() },
+      );
+      const operation = createTestReplyOperation({ sessionKey: scope.sessionKey });
+      const event = {
+        ...joined,
+        queuedFollowupReplyDisposition: undefined,
+        run: {
+          ...joined.run,
+          internalEventExecution: { onStarted: () => {}, onTerminal: async () => {} },
+        },
+      };
+      const continuation = prepareSourceReplyContinuation(
+        {
+          followupRun: event,
+          sessionKey: scope.sessionKey,
+          replyOperation: operation,
+          opts: undefined,
+        },
+        "event-run",
+      );
+      adoptSteeredReplyCompletion(
+        operation,
+        joined,
+        { Provider: "matrix", From: route.to },
+        "first",
+      );
+      if (successive || shared) {
+        adoptSteeredReplyCompletion(
+          operation,
+          {
+            ...joined,
+            queuedFollowupReplyDisposition: {
+              kind: "deliver",
+              sendPolicy: "allow",
+              deliver: taskDelivery("second"),
+            },
+          },
+          { Provider: "matrix", From: route.to },
+          "second",
+        );
+      }
+      recordSteeredReplyCompletion(operation, { kind: "completed" });
+      const delivery = createSessionEventReplyDelivery({
+        ...scope,
+        options: {
+          ...scope,
+          source: scheduled ? "session" : "exec",
+          deliveryContext: route,
+          ...(scheduled
+            ? {
+                scheduledAutomation: {
+                  ...TEST_SCHEDULED_TURN,
+                  job: makeCronJob({
+                    state: { nextRunAtMs: 1, runningAtMs: stale ? 14_400_001 : 1 },
+                  }),
+                },
+              }
+            : {}),
+        },
+        signal: operation.abortSignal,
+        target: () => undefined,
+        route: () => route,
+        prepareCurrent: async () => {},
+        assertCurrent: () => {},
+        assertEffectCurrent: () => {},
+        shouldSuppressFinal: () => false,
+        joinedReplyOwed: () => true,
+        operation: () => operation,
+      });
+      const dispatcher = createReplyDispatcher({
+        deliver: async (payload, info) => {
+          const result = await delivery.deliver(payload, info.kind);
+          if (payload.text === "joined answer") {
+            buffered.resolve();
+          }
+          return result;
+        },
+      });
+      const block = { text: "joined block" };
+      const blockOutcome = captureReplyDispatchDeliveryOutcome(block);
+      dispatcher.sendBlockReply(
+        setReplyPayloadMetadata(
+          { text: "earlier block" },
+          { precedingInputAnswer: true, ...(scheduled ? { beforeFirstInput: true as const } : {}) },
+        ),
+      );
+      dispatcher.sendBlockReply(block);
+      const answer = { text: "joined answer" };
+      const outcome = captureReplyDispatchDeliveryOutcome(answer);
+      dispatcher.sendFinalReply(
+        setReplyPayloadMetadata(
+          { text: "earlier answer" },
+          { precedingInputAnswer: true, ...(scheduled ? { beforeFirstInput: true as const } : {}) },
+        ),
+      );
+      if (successive) {
+        dispatcher.sendFinalReply(
+          setReplyPayloadMetadata(
+            { text: "first task answer" },
+            {
+              precedingInputAnswer: true,
+              assistantTranscriptSource: { consumedSteeringInputIds: ["first"] },
+            },
+          ),
+        );
+      }
+      dispatcher.sendFinalReply(
+        setReplyPayloadMetadata(answer, {
+          assistantTranscriptSource: {
+            consumedSteeringInputIds: successive
+              ? ["second"]
+              : shared
+                ? ["first", "second"]
+                : ["first"],
+          },
+        }),
+      );
+      dispatcher.markComplete();
+      const settled = dispatcher.waitForIdle();
+      try {
+        await withinTest(buffered.promise, signal);
+        await dispatcher.waitForDelivery?.();
+        expect(shouldRetryReplyDispatch(await withinTest(blockOutcome.promise, signal))).toBe(true);
+        expect(blockOutcome.hasPendingDelivery()).toBe(false);
+        operation.complete();
+        await withinTest(writeStarted.promise, signal);
+        expect(visible).toEqual(
+          scheduled ? [] : [{ text: "earlier block" }, { text: "earlier answer" }],
+        );
+        expect(taskWrites).toEqual([]);
+        expect(outcome.getDeliveredPayload()).toBeUndefined();
+        writeGate.resolve();
+        const receipt = await withinTest(settled, signal);
+        assert(receipt, "Expected the final dispatcher receipt");
+        expect(receipt.counts.final).toMatchObject({
+          delivered: successive ? 3 : stored ? 2 : 1,
+          failedAfterSend: writeOutcome === "rejected" ? 1 : 0,
+        });
+        if (writeOutcome === "declined") {
+          expect(outcome.hasPendingDelivery()).toBe(false);
+          expect(await withinTest(outcome.promise, signal)).toBe("delivered-not-visible");
+        }
+        expect(taskWrites).toEqual(
+          stored
+            ? [
+                { id: "first", texts: [successive ? "first task answer" : "joined answer"] },
+                ...(successive || shared ? [{ id: "second", texts: ["joined answer"] }] : []),
+              ]
+            : [],
+        );
+        expect(outcome.getDeliveredPayload()?.text).toBe(stored ? "joined answer" : undefined);
+        if (scheduled) {
+          expect(delivery.delivered).toBe(false);
+          expect(delivery.deliveryError).toContain(stale ? "started 240m late" : "report rejected");
+        }
+      } finally {
+        operation.complete();
+        writeGate.resolve();
+        await settled;
+        continuation?.close();
+        clearRuntimeConfigSnapshot();
+      }
+    },
+  );
 
   it("takes a session job's summary from the reply behind a status notice", async () => {
     const scope = { agentId: "main", sessionKey: "agent:main:notice-first" };
