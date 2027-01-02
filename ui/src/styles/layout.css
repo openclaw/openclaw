@@ -499,6 +499,14 @@ div.shell.shell--onboarding {
   margin-block-start: -16px;
 }
 
+.lazy-view-state--route[data-route="sessions"] {
+  --hub-inset: 24px;
+}
+
+.lazy-view-state--route[data-route="activity"] {
+  --hub-inset: 16px;
+}
+
 .shell--settings.shell--navigation-rail {
   .settings-sidebar {
     flex: 0 0 calc(100% - var(--shell-nav-rail-width));

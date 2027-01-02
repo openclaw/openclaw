@@ -61,16 +61,18 @@
         var bootPath = location.pathname.slice(bootBase.length) || "/";
         var bootRoute = /^\/new\/?$/.test(bootPath)
           ? "new"
-          : /^\/(?:(?:settings\/)?sessions|systems|projects|worktrees|activity)\/?$/.test(bootPath)
+          : /^\/(?:(?:settings\/)?(?:sessions|worktrees)|systems|projects)\/?$/.test(bootPath)
             ? "sessions"
-            : /^\/(?:automations|cron)\/?$/.test(bootPath)
-              ? "cron"
-              : /^\/settings(?:\/|$)/.test(bootPath)
-                ? "settings"
-                : /^\/chat(?:\/|$)/.test(bootPath) &&
-                    !new URLSearchParams(location.search).has("catalog")
-                  ? "chat"
-                  : "other";
+            : /^\/activity\/?$/.test(bootPath)
+              ? "activity"
+              : /^\/(?:automations|cron)\/?$/.test(bootPath)
+                ? "cron"
+                : /^\/settings(?:\/|$)/.test(bootPath)
+                  ? "settings"
+                  : /^\/chat(?:\/|$)/.test(bootPath) &&
+                      !new URLSearchParams(location.search).has("catalog")
+                    ? "chat"
+                    : "other";
         root.setAttribute("data-openclaw-boot-route", bootRoute);
         if (
           /^\/settings\/(?:agents|devices|approvals|updates|lobsterdex|secrets)(?:\/|$)/.test(
@@ -846,16 +848,19 @@
       @media (min-width: 901px) {
         :is(
             html[data-openclaw-boot-route="sessions"] #openclaw-boot-shell,
-            .connect-splash[data-route="sessions"],
-            :is(.content--systems, .content--session-hub) .lazy-view-state--route
+            html[data-openclaw-boot-route="activity"] #openclaw-boot-shell,
+            [data-route="sessions"],
+            [data-route="activity"]
           )
           .loading-skeleton__header {
-          box-sizing: border-box;
-          width: min(100%, 888px);
           height: 82px;
-          margin-inline: auto;
-          padding-inline: 24px;
+          margin-inline: max(50% - 420px, var(--hub-inset, 44px));
           justify-content: flex-start;
+        }
+
+        html[data-openclaw-boot-route="activity"] #openclaw-boot-shell,
+        [data-route="activity"] {
+          --hub-inset: 36px;
         }
       }
 
