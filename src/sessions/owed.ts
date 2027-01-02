@@ -11,11 +11,11 @@ import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input
 import { preparePendingInputStore } from "../config/sessions/session-pending-input-store.js";
 import {
   isMissingOwedExecRequester,
+  isRetryableSessionPendingInputEndCause,
   readOwedKind,
   restagePendingInputMessageJson,
   type OwedKind,
 } from "../config/sessions/session-pending-input-value.js";
-import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { parseDiagnosticTraceparent } from "../infra/diagnostic-trace-context.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
@@ -29,9 +29,10 @@ import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 const log = createSubsystemLogger("sessions/owed");
 
 type OwedOriginFacts = Readonly<{
-  operatorSource?: QueuedOperatorRecoverySource;
+  operatorSource?: unknown;
   sourcePolicy?: unknown;
   sourceRunId?: string;
+  sharedRuns?: boolean;
   mcpTask?: true;
   execDelivery?: ExecExitDelivery;
   subagent?: SubagentOrigin;
@@ -296,6 +297,15 @@ export async function withhold(
     const { agentId, sessionKey } = item.to;
     emitSessionLifecycleEvent({ agentId, sessionKey, reason: "agent.input.settled" });
   }
+}
+
+export async function mayOweAgain(item: OwedTarget): Promise<boolean> {
+  const opened = await openOwed(item);
+  await opened?.store.release();
+  return (
+    opened !== undefined &&
+    isRetryableSessionPendingInputEndCause(opened.snapshot.existing?.end_cause ?? null)
+  );
 }
 
 export async function shouldWake(chat: ChatRef, takenByRunId?: string): Promise<boolean> {

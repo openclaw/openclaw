@@ -10,6 +10,7 @@ import {
   getAdmittedRunDelegatedAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
+import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
 import { resolveSessionAgentIds } from "../agent-scope.js";
 import { isStrictAgenticExecutionContractActive } from "../execution-contract.js";
 import type { FailoverReason } from "../failover/signal.js";
@@ -190,7 +191,6 @@ export async function runPreparedEmbeddedLoop(
     work.conversationScribe?.resumeAfterRefresh();
     terminalRetryState.completionCheck.conversationScribe = work.conversationScribe;
   }
-  const idleTimeoutBreakerState = { consecutiveIdleTimeoutsBeforeOutput: 0 };
   const terminalToolPresentation = createTerminalToolPresentationTracker();
   const turnTaintState = createAgentTurnTaintState(
     params.initialTurnTainted === true ||
@@ -366,6 +366,7 @@ export async function runPreparedEmbeddedLoop(
             {
               permissionChange: permissionChanges.forAttempt(),
               summaryFallback: contextRecoveryState.takeSummaryFallback(),
+              rejectedPrompt: contextRecoveryState.rejectedPrompt,
               runInput: attemptRunInput,
               preparedRuntime,
               contextEngine,
@@ -511,7 +512,6 @@ export async function runPreparedEmbeddedLoop(
           bootstrapPromptWarningSignaturesSeen,
           usageAccumulator,
           lastRunPromptUsage,
-          idleTimeoutBreakerState,
           contextRecoveryState,
           replayState: accumulatedReplayState,
           lastRetryFailoverReason,
@@ -524,9 +524,6 @@ export async function runPreparedEmbeddedLoop(
         );
         if (continuation) {
           return providerReview.finish(continuation);
-        }
-        if (normalizedAttempt.action === "complete") {
-          return providerReview.finish(normalizedAttempt.result);
         }
         bootstrapPromptWarningSignaturesSeen =
           normalizedAttempt.bootstrapPromptWarningSignaturesSeen;
@@ -630,6 +627,9 @@ export async function runPreparedEmbeddedLoop(
           }
           codexAppServerRecoveryRetries = recovery.codexAppServerRecoveryRetries;
           lastRetryFailoverReason = recovery.lastRetryFailoverReason;
+          if (projectAgentRunAttemptTerminal(attempt.terminal).idleTimedOut) {
+            recordRunRetry(runRetryBudget, "progress_continuation");
+          }
           continue;
         }
         const preparedModelRuntime = admittedRunInput.preparedModelRuntime;

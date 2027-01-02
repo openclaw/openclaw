@@ -29,7 +29,7 @@ import { readToolGrant } from "../../shared/tool-grant.js";
 import type { AgentFallbackCandidateCommonParams } from "./agent-runner-fallback-cycle.types.js";
 import { buildCompletionPrompt } from "./completion-prompt.js";
 import type { FollowupRun } from "./queue.js";
-import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
+import { isChatExecCompletion, resolveReplyRunTrigger } from "./reply-turn-kind.js";
 import {
   hasUnansweredExecRequestUserReply,
   resolveEffectiveRunTerminalReplyExpectation,
@@ -114,7 +114,7 @@ export function resolveModelFallbackOptions(
   const modelFallbackAvailability = resolveModelSelectionFallbackPolicy(
     run,
     config,
-    readsChildResult || fromUser ? "chat" : undefined,
+    readsChildResult || fromUser || isChatExecCompletion(run) ? "chat" : undefined,
   );
   return {
     cfg: config,

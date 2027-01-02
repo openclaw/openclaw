@@ -62,6 +62,7 @@ export type PendingInputMutation =
       messageJson: string;
       originSourceJson?: string;
       absorbedIdempotencyKeys?: readonly string[];
+      replacesIdempotencyKey?: string;
     })
   | (PendingInputSettlementIdentity & {
       kind: "complete";

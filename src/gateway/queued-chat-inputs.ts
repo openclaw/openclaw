@@ -648,8 +648,10 @@ export async function continueSessionQueuedInputs(
             text: owedText,
             originFacts: {
               sourceRunId: normalizeOptionalString(originFacts?.sourceRunId),
+              sharedRuns: originFacts?.sharedRuns === true || undefined,
               execDelivery: readExecExitDelivery(originFacts?.execDelivery),
               mcpTask: originFacts?.mcpTask === true || undefined,
+              operatorSource: owedSource,
               sourcePolicy,
             },
           },

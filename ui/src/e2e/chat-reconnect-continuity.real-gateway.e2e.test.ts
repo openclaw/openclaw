@@ -448,6 +448,8 @@ suite.define(() => {
           await expect.poll(provider.requests, { timeout: 15_000 }).toBe(original.index);
           await original.append(partial);
           await assistant(partial).waitFor();
+          await link.disconnect();
+          await waitForControlUiGatewayReconnecting(page);
           await composer.fill(sibling);
           await exactButton(page, "Queue message").click();
           const row = pane.locator(".chat-queue__item", { hasText: sibling });
@@ -458,19 +460,17 @@ suite.define(() => {
             "active turn",
           );
           await capture("queued", row, stop);
-          await link.disconnect();
-          await waitForControlUiGatewayReconnecting(page);
           await stop.press("Enter");
           const paused = pane.getByText("Queue paused", { exact: true });
           await paused.waitFor();
-          expect(requests("chat.abort")).toHaveLength(0);
+          expect(requests("sessions.abort")).toHaveLength(0);
           await capture("offline", paused);
           link.reconnect();
           await waitForControlUiGatewayReady(page);
           await expect
-            .poll(() => requests("chat.abort")[0]?.params)
-            .toMatchObject({ sessionKey: key, runId, userInitiated: true });
-          await expect.poll(() => link.response(requests("chat.abort")[0]?.id)?.ok).toBe(true);
+            .poll(() => requests("sessions.abort")[0]?.params)
+            .toEqual({ key, runId, pauseQueued: true, userInitiated: true });
+          await expect.poll(() => link.response(requests("sessions.abort")[0]?.id)?.ok).toBe(true);
           await stop.waitFor({ state: "hidden" });
           await paused.waitFor();
           await row.waitFor();
@@ -499,10 +499,10 @@ suite.define(() => {
           await waitForControlUiGatewayReady(page);
           await assistant(last).waitFor();
           expect(prompts()).toEqual([active, selected, sibling]);
-          expect(requests("sessions.abort")).toHaveLength(0);
+          expect(requests("chat.abort")).toHaveLength(0);
           expect(provider.failures).toEqual([]);
           const summary = {
-            aborts: requests("chat.abort").length,
+            aborts: requests("sessions.abort").length,
             sends: prompts().length,
             providerCalls: provider.requests() - original.index + 1,
             partialCopies: await assistant(partial).count(),
@@ -523,7 +523,7 @@ suite.define(() => {
           await capture("complete", assistant(last));
           if (dir) {
             const rpc = link.sent
-              .filter(({ method }) => method === "chat.send" || method === "chat.abort")
+              .filter(({ method }) => method === "chat.send" || method === "sessions.abort")
               .map(({ method, connection, params, id }) => ({
                 method,
                 connection,

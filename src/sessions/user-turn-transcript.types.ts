@@ -115,6 +115,7 @@ export type CreateUserTurnTranscriptRecorderParams = {
   pendingInputRequestFingerprint?: string;
   reclaimCancelledSourceTurn?: boolean;
   trackInputCompletion?: boolean;
+  awaitsCommittedReply?: boolean;
   pendingInputSources?: readonly UserTurnTranscriptRecorder[];
   input?: UserTurnInput;
   message?: PersistedUserTurnMessage;
@@ -179,6 +180,7 @@ export type UserTurnTranscriptRecorder = {
       "input_id" | "request_hash" | "message_json"
     > & { failedTask?: true };
     retryCancelled?: boolean;
+    replacesIdempotencyKey?: string;
     storageTarget?: UserTurnPersistenceOptions["storageTarget"];
     lifecycleAdmission?: SessionInputLifecycleAdmission;
     assertCurrent: () => void;

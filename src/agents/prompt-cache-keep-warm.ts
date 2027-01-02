@@ -1826,7 +1826,11 @@ export async function startEarlySummary(
 ): Promise<number | undefined> {
   const cfg = getRuntimeConfig();
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
-  if (isIdleSummaryDisabled(cfg) || !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
+  if (isIdleSummaryDisabled(cfg)) {
+    return undefined;
+  }
+  if (!turn && !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
+    state.nearHistoryGuard.delete(key);
     return undefined;
   }
   for (const [paused, until] of state.earlyPausedUntil) {
@@ -1952,7 +1956,7 @@ export async function takeCompactionSummary(params: {
   const cfg = getRuntimeConfig();
   const candidate = { ...params.candidate, dueAtMs: 0 };
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
-  if (isIdleSummaryDisabled(cfg) || !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
+  if (isIdleSummaryDisabled(cfg)) {
     return undefined;
   }
   let promptTokens = 0;

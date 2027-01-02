@@ -630,7 +630,9 @@ function replaceEditedCronJob(state: CronState, job: CronJob) {
   const groups = [
     ...CRON_MODE_SECTIONS.filter(
       ([mode]) =>
-        before[mode] !== latest[mode] && !(mode === "payloadKind" && before.payloadLocked),
+        before[mode] !== latest[mode] &&
+        !(mode === "activeHoursEnabled" && form[mode] === latest[mode]) &&
+        !(mode === "payloadKind" && before.payloadLocked),
     ).map(([mode, section]) =>
       keys.filter(
         (key) =>

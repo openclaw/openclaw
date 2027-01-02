@@ -37,7 +37,13 @@ const otherRunId = resolveSessionsSendRunId(RUN, "call_2", {
 
 type Case = {
   name: string;
-  arrived?: { runId: string; waiting: boolean; text?: string; cancelled?: true };
+  arrived?: {
+    runId: string;
+    waiting: boolean;
+    text?: string;
+    cancelled?: true;
+    asPerson?: "sent" | "typed";
+  };
   args?: Record<string, unknown>;
   owner?: string;
   earlierResult?: true;
@@ -110,6 +116,31 @@ const cases: Case[] = [
     state: undefined,
   },
   {
+    name: "arrived as a person's message under an older run ID with a text the saved call does not show",
+    arrived: {
+      runId: "random-run",
+      waiting: false,
+      text: "changed by a plugin",
+      asPerson: "sent",
+    },
+    state: undefined,
+  },
+  {
+    name: "waiting as a person's message under an older run ID with a text the saved call does not show",
+    arrived: {
+      runId: "random-run",
+      waiting: true,
+      text: "changed by a plugin",
+      asPerson: "sent",
+    },
+    state: undefined,
+  },
+  {
+    name: "never arrived, a person typed in the receiving chat",
+    arrived: { runId: "random-run", waiting: false, text: "typed", asPerson: "typed" },
+    state: "failed",
+  },
+  {
     name: "cancelled while waiting under an older run ID with a text the saved call does not show",
     arrived: {
       runId: "random-run",
@@ -172,7 +203,7 @@ it.each(cases)("settles an interrupted send only from proof: $name", async (test
       __openclaw: { runId: RUN },
     });
     if (testCase.arrived) {
-      const { runId, waiting, text, cancelled } = testCase.arrived;
+      const { runId, waiting, text, cancelled, asPerson } = testCase.arrived;
       const message = {
         role: "user" as const,
         content: text ?? TEXT,
@@ -180,11 +211,16 @@ it.each(cases)("settles an interrupted send only from proof: $name", async (test
         idempotencyKey: `${runId}:user`,
         ...(text
           ? {
-              provenance: {
-                kind: "inter_session" as const,
-                sourceSessionKey: SENDER,
-                sourceTool: "sessions_send",
-              },
+              provenance: asPerson
+                ? {
+                    kind: "external_user" as const,
+                    ...(asPerson === "sent" ? { sourceTool: "sessions_send" } : {}),
+                  }
+                : {
+                    kind: "inter_session" as const,
+                    sourceSessionKey: SENDER,
+                    sourceTool: "sessions_send",
+                  },
             }
           : {}),
       };

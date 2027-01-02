@@ -34,7 +34,7 @@ const qaLabFiles = [
   "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
 ] as const;
 const serialGatewayFiles =
-  `agent-create-reconnect automation-session-queue browser-dictation-recovery browser-pair-code browser-talk-end-detach chat-fork-seq chat-github-tool-surface chat-provider-failure-cause chat-send-again chat-send-leaf-ancestor chat-session-file-names chat-steer-deferred-custody chat-stop-external-run chat-steer-send-now chat-video-original chat-yield-pending-reply deepseek-search desktop-resize gateway-fresh-visit guest-owner-filter hidden-home-landing labs-graduation new-session-personal-recents plugin-inline-view session-management.new-nested theme-startup template-upload`
+  `agent-create-reconnect automation-session-queue browser-dictation-recovery browser-pair-code browser-talk-end-detach chat-fork-seq chat-github-tool-surface chat-provider-failure-cause chat-send-again chat-send-leaf-ancestor chat-session-file-names chat-steer-deferred-custody chat-stop-external-run chat-steer-send-now chat-video-original chat-yield-pending-reply deepseek-search desktop-resize gateway-fresh-visit guest-owner-filter hidden-home-landing labs-graduation new-session-personal-recents new-session-worker-reconnect organize-reconnect plugin-inline-view session-management.new-nested theme-startup template-upload`
     .split(/\s+/u)
     .concat(
       "chat-attachment-reconnect",

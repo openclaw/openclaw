@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatHistoryPaging
+import ai.openclaw.app.chat.ChatHistoryPart
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
@@ -225,6 +226,8 @@ internal fun rememberChatReaderScrollController(
   localSendAdmission: String? = null,
   anchors: ChatReaderAnchors = rememberChatReaderAnchors(sessionKey),
   historyPaging: ChatHistoryPaging = ChatHistoryPaging(),
+  arriving: ChatReturnPoint? = null,
+  onArrived: () -> Unit = {},
   onLoadOlderHistory: () -> Unit = {},
 ): ChatReaderScrollController {
   val listState = checkNotNull(anchors.listState)
@@ -232,7 +235,7 @@ internal fun rememberChatReaderScrollController(
   val targetTolerancePx = with(LocalDensity.current) { 24.dp.roundToPx() }
   val jumpDistancePx = with(LocalDensity.current) { 48.dp.roundToPx() }
   val itemIndexOffset = if (historyPaging.hasNewer) 1 else 0
-  val currentOnLoadOlderHistory by rememberUpdatedState(onLoadOlderHistory.takeIf { historyPaging.hasOlder && !historyPaging.loading && !historyPaging.failed })
+  val currentOnLoadOlderHistory by rememberUpdatedState(onLoadOlderHistory.takeIf { historyPaging.hasOlder && !historyPaging.loading && !(historyPaging.failed && historyPaging.part == ChatHistoryPart.Older) })
   val currentTimeline by rememberUpdatedState(timeline)
   val currentItemIndexOffset by rememberUpdatedState(itemIndexOffset)
   val readerStateSaver = remember(sessionKey) { createChatReaderStateSaver(sessionKey) }
@@ -263,9 +266,11 @@ internal fun rememberChatReaderScrollController(
       navigation.anchors.clearReading()
     }
   }
+  val cancelReturn by rememberUpdatedState(onArrived.takeIf { arriving != null })
   LaunchedEffect(navigation) {
     listState.interactionSource.interactions.collect { interaction ->
       if (interaction is DragInteraction.Start) {
+        cancelReturn?.invoke()
         navigation.pause()
         transcriptDrag = interaction
       } else if (interaction is DragInteraction.Cancel && interaction.start === transcriptDrag) {
@@ -318,6 +323,18 @@ internal fun rememberChatReaderScrollController(
         }.join()
     }
 
+  SideEffect {
+    if (restoring || readerState.followTarget != null || listState.isScrollInProgress) return@SideEffect
+    val key = readerState.readingItemKey?.takeIf { it.startsWith("question:") } ?: return@SideEffect
+    val first = listState.firstVisibleItemIndex
+    val visible = listState.layoutInfo.visibleItemsInfo
+    if (visible.none { it.index == first && it.key == key }) return@SideEffect
+    if (timeline.items.any { it is ChatTimelineItem.QuestionPrompt && chatTimelineItemKey(it) == key }) return@SideEffect
+    val next = visible.firstOrNull { it.index == first + 1 } ?: return@SideEffect
+    val index = timeline.items.indexOfFirst { chatTimelineItemKey(it) == next.key }
+    if (index >= 0) listState.requestScrollToItem(index + currentItemIndexOffset, -next.offset)
+  }
+
   // Explicit local admission resumes following; remote user turns never do.
   LaunchedEffect(sessionKey, localSendAdmission) {
     if (localSendAdmission != null) applyTransition(readerState.jumpToLatest(currentTimeline))
@@ -351,6 +368,22 @@ internal fun rememberChatReaderScrollController(
     LaunchedEffect(sessionKey, timeline, historyLoading && timeline.items.isEmpty()) {
       applyTransition(readerState.onTimelineChanged(timeline, historyLoading))
     }
+  }
+
+  LaunchedEffect(sessionKey, timeline, historyLoading, historyPaging, arriving) {
+    val point = arriving ?: return@LaunchedEffect
+    val entry = point.entryId ?: return@LaunchedEffect onArrived()
+    val index = timeline.items.indexOfFirst { it.sourceEntryId == entry }
+    if (index >= 0) {
+      navigation.launch(this) { listState.scrollToItem(index + currentItemIndexOffset, -point.offset) }.join()
+    } else {
+      if (historyLoading || historyPaging.loading) return@LaunchedEffect
+      if (historyPaging.hasOlder && !historyPaging.failed) {
+        onLoadOlderHistory()
+        return@LaunchedEffect
+      }
+    }
+    onArrived()
   }
 
   LaunchedEffect(sessionKey) {

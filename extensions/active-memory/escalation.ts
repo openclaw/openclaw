@@ -43,6 +43,33 @@ const ITALIAN_RECALL_INTENT_PATTERNS = {
   retrospective: new RegExp(String.raw`(?<![\p{L}\p{N}_])(?:${IT_PAST_RECALL})`, "iu"),
 };
 
+const FR_START = String.raw`(?<![\p{L}\p{N}_])`;
+const FR_END = String.raw`(?![\p{L}\p{N}_])`;
+const FR_SAID = String.raw`${FR_START}(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)${FR_END}`;
+const FR_WHEN = String.raw`${FR_START}(?:hier|avant-hier|la\s+derni[èe]re\s+fois|l['’]autre\s+(?:jour|fois|soir)|la\s+semaine\s+derni[èe]re|le\s+mois\s+dernier|il\s+y\s+a\s+(?:\d+|une?|deux|trois|quelques|plusieurs)\s+(?:jours?|semaines?|mois|ans|ann[ée]es?))${FR_END}`;
+const FR_WE_SAID = String.raw`(?:on|nous)\s+(?:a|avait|avons|avions)\s+(?:d[ée]j[àa]\s+)?${FR_SAID}`;
+const FR_PAST_QUESTIONS = [
+  String.raw`qu['’]est-ce\s+qu['’]${FR_WE_SAID}`,
+  String.raw`${FR_WE_SAID}(?:\s+de)?\s+quoi`,
+  String.raw`de\s+quoi\s+(?:on\s+(?:a|avait)|avons-nous|avions-nous)\s+(?:d[ée]j[àa]\s+)?(?:parl[ée]|discut[ée])`,
+  String.raw`qu['’](?:avons|avions)-nous\s+${FR_SAID}`,
+].join("|");
+const FR_REPORTED_SPEECH = [
+  String.raw`(?:on|nous)\s+en\s+(?:a|avait|avons|avions)\s+(?:d[ée]j[àa]\s+)?(?:parl[ée]|discut[ée])`,
+  String.raw`(?:on\s+a|nous\s+avons)\s+d[ée]j[àa]\s+(?:parl[ée]|discut[ée])`,
+  String.raw`comme\s+(?:on|nous)\s+(?:l['’]|en\s+)?(?:avait|avions)\s+${FR_SAID}`,
+  String.raw`je\s+(?:te\s+l['’]|t['’])(?:ai|avais)\s+(?:d[ée]j[àa]\s+)?(?:dit|parl[ée]|racont[ée]|mentionn[ée]|expliqu[ée])`,
+  String.raw`tu\s+(?:me\s+l['’]|m['’])(?:as|avais)\s+(?:d[ée]j[àa]\s+)?(?:dit|conseill[ée]|sugg[ée]r[ée]|recommand[ée]|propos[ée]|expliqu[ée]|racont[ée])`,
+  String.raw`la\s+derni[èe]re\s+fois\s+(?:qu['’]on|que\s+nous|que\s+tu\s+m['’]|que\s+je\s+t['’])`,
+].join("|");
+const FR_PAST_RECALL = [
+  `(?:${FR_PAST_QUESTIONS})`,
+  `(?:${FR_REPORTED_SPEECH})`,
+  `(?:${FR_WHEN}.{0,30}${FR_SAID}|${FR_SAID}.{0,30}${FR_WHEN})`,
+].join("|");
+const FR_REMINDER = String.raw`(?:(?:tu\s+te|vous\s+vous)\s+(?:souviens|souvenez|rappelles?|rappelez)|(?:te|vous)\s+(?:souviens|souvenez|rappelles?|rappelez)-(?:tu|vous)|tu\s+t['’]en\s+(?:souviens|rappelles?)|rappelle(?:z)?-(?:moi|nous)\s+(?:ce\s+qu|de\s+quoi|quand|o[ùu]|comment|pourquoi|quel(?:le)?s?|qui))`;
+const FR_REMINDER_WITH_PAST = String.raw`${FR_REMINDER}.{0,40}(?:on\s+a|nous\s+avons|on\s+avait|nous\s+avions|j['’]ai|tu\s+as|je\s+t['’]ai|tu\s+m['’]as)\s+(?:d[ée]j[àa]\s+)?${FR_SAID}`;
+
 const LOCALIZED_RECALL_INTENT_PATTERNS = [
   {
     intent:
@@ -84,12 +111,13 @@ const LOCALIZED_RECALL_INTENT_PATTERNS = [
       /(?<![\p{L}\p{N}_])(?:o\s+que\s+(?:convers|fal|combin)ámos|(?:ontem|anteontem|semana\s+passada|m[êe]s\s+passado|outro\s+dia|dia\s+desses|[úu]ltima\s+vez).{0,30}(?:discutimos|convers[áa]mos|decidimos|fal[áa]mos|combin[áa]mos|investig[áa]mos|discutiu|decidiu|conversou|falou|combinou)|(?:discutimos|convers[áa]mos|decidimos|fal[áa]mos|combin[áa]mos|investig[áa]mos).{0,30}(?:ontem|semana\s+passada|m[êe]s\s+passado|outro\s+dia|[úu]ltima\s+vez)|(?:lembra|recorda)(?:-se)?\s+(?:o\s+que|do\s+que|quando|onde|por\s+que|como|quem)\b.{0,30}(?:decidimos|discutimos|convers[áa]mos|fal[áa]mos|combin[áa]mos|investig[áa]mos))(?![\p{L}\p{N}_])/iu,
   },
   {
-    intent:
-      /(?<![\p{L}\p{N}_])(?:(?:(?:tu\s+te|vous\s+vous)\s+(?:souviens|souvenez|rappelles?|rappelez)|(?:te|vous)\s+(?:souviens|souvenez|rappelles?|rappelez)-(?:tu|vous)|tu\s+t['’]en\s+(?:souviens|rappelles?)|rappelle(?:z)?-(?:moi|nous)\s+(?:ce\s+qu|de\s+quoi|quand|o[ùu]|comment|pourquoi|quel(?:le)?s?|qui))|(?:qu['’]est-ce\s+qu['’](?:on|nous)\s+(?:a|avait|avons|avions)\s+(?:d[ée]j[àa]\s+)?(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_])|(?:on|nous)\s+(?:a|avait|avons|avions)\s+(?:d[ée]j[àa]\s+)?(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_])(?:\s+de)?\s+quoi|de\s+quoi\s+(?:on\s+(?:a|avait)|avons-nous|avions-nous)\s+(?:d[ée]j[àa]\s+)?(?:parl[ée]|discut[ée])|qu['’](?:avons|avions)-nous\s+(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_]))|(?:(?:on|nous)\s+en\s+(?:a|avait|avons|avions)\s+(?:d[ée]j[àa]\s+)?(?:parl[ée]|discut[ée])|(?:on\s+a|nous\s+avons)\s+d[ée]j[àa]\s+(?:parl[ée]|discut[ée])|comme\s+(?:on|nous)\s+(?:l['’]|en\s+)?(?:avait|avions)\s+(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_])|je\s+(?:te\s+l['’]|t['’])(?:ai|avais)\s+(?:d[ée]j[àa]\s+)?(?:dit|parl[ée]|racont[ée]|mentionn[ée]|expliqu[ée])|tu\s+(?:me\s+l['’]|m['’])(?:as|avais)\s+(?:d[ée]j[àa]\s+)?(?:dit|conseill[ée]|sugg[ée]r[ée]|recommand[ée]|propos[ée]|expliqu[ée]|racont[ée])|la\s+derni[èe]re\s+fois\s+(?:qu['’]on|que\s+nous|que\s+tu\s+m['’]|que\s+je\s+t['’]))|(?:(?<![\p{L}\p{N}_])(?:hier|avant-hier|la\s+derni[èe]re\s+fois|l['’]autre\s+(?:jour|fois|soir)|la\s+semaine\s+derni[èe]re|le\s+mois\s+dernier|il\s+y\s+a\s+(?:\d+|une?|deux|trois|quelques|plusieurs)\s+(?:jours?|semaines?|mois|ans|ann[ée]es?))(?![\p{L}\p{N}_]).{0,30}(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_]).{0,30}(?<![\p{L}\p{N}_])(?:hier|avant-hier|la\s+derni[èe]re\s+fois|l['’]autre\s+(?:jour|fois|soir)|la\s+semaine\s+derni[èe]re|le\s+mois\s+dernier|il\s+y\s+a\s+(?:\d+|une?|deux|trois|quelques|plusieurs)\s+(?:jours?|semaines?|mois|ans|ann[ée]es?))(?![\p{L}\p{N}_])))(?![\p{L}\p{N}_])/iu,
+    intent: new RegExp(`${FR_START}(?:${FR_REMINDER}|${FR_PAST_RECALL})${FR_END}`, "iu"),
     future:
       /(?<![\p{L}\p{N}_])(?:(?:demain|apr[èe]s-demain|ce\s+soir|plus\s+tard|bient[ôo]t|la\s+semaine\s+prochaine|le\s+mois\s+prochain|l['’]an(?:n[ée]e)?\s+prochaine?|dans\s+(?:\d+|une?|deux|trois|quelques)\s+(?:minutes?|heures?|jours?|semaines?|mois|ans)|[àa]\s+l['’]avenir))(?![\p{L}\p{N}_])/iu,
-    retrospective:
-      /(?<![\p{L}\p{N}_])(?:(?:qu['’]est-ce\s+qu['’](?:on|nous)\s+(?:a|avait|avons|avions)\s+(?:d[ée]j[àa]\s+)?(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_])|(?:on|nous)\s+(?:a|avait|avons|avions)\s+(?:d[ée]j[àa]\s+)?(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_])(?:\s+de)?\s+quoi|de\s+quoi\s+(?:on\s+(?:a|avait)|avons-nous|avions-nous)\s+(?:d[ée]j[àa]\s+)?(?:parl[ée]|discut[ée])|qu['’](?:avons|avions)-nous\s+(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_]))|(?:(?:on|nous)\s+en\s+(?:a|avait|avons|avions)\s+(?:d[ée]j[àa]\s+)?(?:parl[ée]|discut[ée])|(?:on\s+a|nous\s+avons)\s+d[ée]j[àa]\s+(?:parl[ée]|discut[ée])|comme\s+(?:on|nous)\s+(?:l['’]|en\s+)?(?:avait|avions)\s+(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_])|je\s+(?:te\s+l['’]|t['’])(?:ai|avais)\s+(?:d[ée]j[àa]\s+)?(?:dit|parl[ée]|racont[ée]|mentionn[ée]|expliqu[ée])|tu\s+(?:me\s+l['’]|m['’])(?:as|avais)\s+(?:d[ée]j[àa]\s+)?(?:dit|conseill[ée]|sugg[ée]r[ée]|recommand[ée]|propos[ée]|expliqu[ée]|racont[ée])|la\s+derni[èe]re\s+fois\s+(?:qu['’]on|que\s+nous|que\s+tu\s+m['’]|que\s+je\s+t['’]))|(?:(?<![\p{L}\p{N}_])(?:hier|avant-hier|la\s+derni[èe]re\s+fois|l['’]autre\s+(?:jour|fois|soir)|la\s+semaine\s+derni[èe]re|le\s+mois\s+dernier|il\s+y\s+a\s+(?:\d+|une?|deux|trois|quelques|plusieurs)\s+(?:jours?|semaines?|mois|ans|ann[ée]es?))(?![\p{L}\p{N}_]).{0,30}(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_]).{0,30}(?<![\p{L}\p{N}_])(?:hier|avant-hier|la\s+derni[èe]re\s+fois|l['’]autre\s+(?:jour|fois|soir)|la\s+semaine\s+derni[èe]re|le\s+mois\s+dernier|il\s+y\s+a\s+(?:\d+|une?|deux|trois|quelques|plusieurs)\s+(?:jours?|semaines?|mois|ans|ann[ée]es?))(?![\p{L}\p{N}_]))|(?:(?:tu\s+te|vous\s+vous)\s+(?:souviens|souvenez|rappelles?|rappelez)|(?:te|vous)\s+(?:souviens|souvenez|rappelles?|rappelez)-(?:tu|vous)|tu\s+t['’]en\s+(?:souviens|rappelles?)|rappelle(?:z)?-(?:moi|nous)\s+(?:ce\s+qu|de\s+quoi|quand|o[ùu]|comment|pourquoi|quel(?:le)?s?|qui)).{0,40}(?:on\s+a|nous\s+avons|on\s+avait|nous\s+avions|j['’]ai|tu\s+as|je\s+t['’]ai|tu\s+m['’]as)\s+(?:d[ée]j[àa]\s+)?(?<![\p{L}\p{N}_])(?:parl[ée]|discut[ée]|d[ée]cid[ée]|dit|convenu|choisi)(?![\p{L}\p{N}_]))(?![\p{L}\p{N}_])/iu,
+    retrospective: new RegExp(
+      `${FR_START}(?:${FR_PAST_RECALL}|${FR_REMINDER_WITH_PAST})${FR_END}`,
+      "iu",
+    ),
   },
   {
     intent:

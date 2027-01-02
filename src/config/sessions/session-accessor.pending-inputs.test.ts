@@ -243,6 +243,18 @@ it("keeps accepted input outside the active transcript and applies its hook once
   expect(await readForeign()).toEqual(new Map());
 });
 
+it("shields a running turn's input but not a saved one whose resend only awaits the reply", async () => {
+  const running = await stage("resent");
+  await promote(running);
+  const resend = await stage("resent", { awaitsCommittedReply: true });
+  const readForeign = await prepareForeignLiveSessionPendingInputEntries(scope());
+  expect(await readForeign()).toEqual(new Map([[running.inputId, "resent:user"]]));
+  running.finish("interrupted", "failed");
+  await running.settled?.();
+  expect(await resend.validateCommittedReplay?.()).toBe(running.inputId);
+  expect(await readForeign()).toEqual(new Map());
+});
+
 it("keeps requester facts with exact accepted custody through projection edits", async () => {
   const requesterOrigin = {
     sessionKey: "agent:research:telegram:group:requesters",

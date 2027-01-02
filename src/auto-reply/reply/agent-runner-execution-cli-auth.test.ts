@@ -198,12 +198,16 @@ describe("executeAgentTurn: CLI credential selection", () => {
     });
   });
 
-  it.each([
-    { runtime: "claude-cli", provider: "anthropic" },
-    { runtime: "google-gemini-cli", provider: "google" },
-  ])(
-    "keeps $runtime native after resume binding and fails closed with API credentials available",
-    async ({ runtime, provider }) => {
+  it.each(
+    [
+      { runtime: "claude-cli", provider: "anthropic" },
+      { runtime: "google-gemini-cli", provider: "google" },
+    ].flatMap(({ runtime, provider }) =>
+      [false, true].map((completion) => ({ runtime, provider, completion })),
+    ),
+  )(
+    "keeps $runtime native after resume binding and fails closed with API credentials available (completion=$completion)",
+    async ({ runtime, provider, completion }) => {
       await useProductionEmbeddedRunExecutionParamsForTest();
       const { resolveModelFallbackOptions } =
         await vi.importActual<typeof agentRunnerUtils>("./agent-runner-utils.js");
@@ -229,6 +233,14 @@ describe("executeAgentTurn: CLI credential selection", () => {
         fallbackOptions.mockRestore();
       });
       const followupRun = createFollowupRun();
+      if (completion) {
+        followupRun.run.inputProvenance = { kind: "internal_system", sourceTool: "exec" };
+        followupRun.run.internalEventExecution = {
+          onStarted: vi.fn(),
+          onTerminal: vi.fn(),
+          execCompletion: true,
+        };
+      }
       onTestFinished(() => {
         closeOpenClawAgentDatabaseByPath(
           path.join(followupRun.run.agentDir, "openclaw-agent.sqlite"),
@@ -377,6 +389,30 @@ describe("executeAgentTurn: CLI credential selection", () => {
       });
       expect(state.runCliAgentMock).toHaveBeenCalledTimes(3);
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+      if (completion) {
+        applyModelOverrideToSessionEntry({ entry, selection: { provider: runtime, model } });
+        for (const origin of ["mcp", "scheduled"]) {
+          followupRun.run.inputProvenance = {
+            kind: "internal_system",
+            sourceTool: "exec",
+            mcpTask: origin === "mcp" ? true : undefined,
+          };
+          followupRun.run.internalEventExecution = {
+            onStarted: vi.fn(),
+            onTerminal: vi.fn(),
+            execCompletion: true,
+            scheduledOrigin: origin === "scheduled" ? true : undefined,
+          };
+          expect(await runTurn()).toMatchObject({
+            kind: "success",
+            runResult: { payloads: [{ text: "native reply" }] },
+          });
+          expect(
+            state.runEmbeddedAgentEntryMock.mock.lastCall?.[0].modelResolve?.modelSelectionLocked,
+            origin,
+          ).not.toBe(true);
+        }
+      }
     },
   );
 });

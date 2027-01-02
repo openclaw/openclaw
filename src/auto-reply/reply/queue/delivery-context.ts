@@ -476,6 +476,7 @@ export function getFollowupOriginRouting(source: InternalFollowupRun) {
     originatingChannel: source.originatingChannel,
     originatingTo: source.originatingTo,
     originatingDeliveryTo: source.originatingDeliveryTo,
+    recoveryRoute: source.recoveryRoute,
     originatingAccountId: source.originatingAccountId,
     originatingThreadId: source.originatingThreadId,
     originatingChatId: source.originatingChatId,

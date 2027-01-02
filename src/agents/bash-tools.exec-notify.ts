@@ -10,6 +10,7 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import {
   readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetProducingRunModel,
   readSessionEventTargetRuntimePolicySessionKey,
   readSessionEventTargetTurnSender,
   renewSessionEventTargetForHost,
@@ -17,6 +18,7 @@ import {
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
+import { browserChannelGuard } from "../gateway/openclaw-id/tunnel-principal.js";
 import { captureOrdinaryOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
 import {
   restoreGatewayQueuedOperatorRecovery,
@@ -101,6 +103,7 @@ import {
   renderExecExitLabel,
   renderExecOutputFile,
 } from "./bash-tools.exec-output.js";
+import { captureOperatorModelPolicySnapshot } from "./operator-model-policy.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 export { hasExecYieldWake, listChatRunningSessions, listYieldAwaitableExecs };
@@ -442,6 +445,49 @@ export function captureExecSource(target: SessionEventTarget | undefined) {
 
 type Requester = ReturnType<typeof readSessionEventTargetOperatorAuthority>;
 
+function equalRightsKey(
+  admitted: SessionEventTarget,
+  startedWith: NonNullable<Requester>,
+  sourcePolicy: unknown,
+) {
+  const authority = readSessionEventTargetOperatorAuthority(admitted);
+  const source = captureOrdinaryOperatorRecoverySource(authority);
+  const models = captureOperatorModelPolicySnapshot(authority?.modelPolicy);
+  if (
+    !authority ||
+    !source ||
+    source.kind === "unavailable" ||
+    (authority.modelPolicy && !models) ||
+    (authority.openclawIdPrincipal && browserChannelGuard(authority.openclawIdPrincipal)) ||
+    authority.participationCeiling ||
+    authority.signal ||
+    authority.ingress ||
+    authority.originStartGrant
+  ) {
+    return undefined;
+  }
+  return JSON.stringify([
+    source,
+    authority.profileId,
+    authority.canonicalIdentity,
+    models,
+    startedWith.grant,
+    authority.grant,
+    authority.scopes,
+    authority.gatewayAccessGrant,
+    authority.rolePolicy,
+    authority.roleOnly,
+    authority.device,
+    authority.deviceScopeCeiling,
+    authority.authPolicy,
+    authority.sharedGeneration,
+    authority.openclawIdPrincipal,
+    authority.openclawIdDeviceId,
+    authority.clientId,
+    sourcePolicy,
+  ]);
+}
+
 /** Returns nothing once the permission has ended. */
 function holdRequester(requester: Requester) {
   try {
@@ -708,16 +754,21 @@ async function notifyOnExit(
             diagnosticTrace: session.diagnosticTrace,
             sessionId: target.sessionId,
             requester: JSON.stringify(operatorSource),
+            model: readSessionEventTargetProducingRunModel(target),
             admit: savedSource
               ? () => admitRequester(savedSource, () => target.assertCurrent?.())
               : async (share) => {
                   if (!authority || neverHadSource) {
                     return { target };
                   }
-                  const requester = await share(authority, () =>
+                  const own = await share(authority, () =>
                     admitRequester(operatorSource, undefined, authority),
                   );
-                  return { target: renewSessionEventTargetForHost(target, requester.target) };
+                  const rights = equalRightsKey(own.target, authority, session.sourcePolicy);
+                  const first = rights
+                    ? await share(rights, async () => ({ target: own.target }))
+                    : own;
+                  return { target: renewSessionEventTargetForHost(target, first.target) };
                 },
             options: eventOptions,
             onStartFailed: () => releaseExitWait(session),

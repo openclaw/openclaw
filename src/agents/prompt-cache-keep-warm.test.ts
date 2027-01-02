@@ -292,6 +292,61 @@ it("defers keep-warm session recovery until host memory returns", async () => {
   }
 });
 
+it("forgets the unused summary of a removed chat", async () => {
+  await withSessionState("keep-warm-removed", async ({ scope, state }) => {
+    const { held } = promptCacheKeepWarmState;
+    const { agentId, sessionKey, storePath } = scope;
+    const key = `${agentId}\u0000${sessionKey}`;
+    const target = captureSessionTranscriptTargetBinding(scope);
+    const remove = (removedFrom: string) =>
+      notePromptCacheKeepWarmChange(
+        { agentId, sessionKey, storePath: removedFrom, facts: { kind: "removed" } },
+        1,
+      );
+    const idle: PromptCacheIdleCompaction = {
+      source: {
+        ...target,
+        generation: "1",
+        entryId: "reply",
+        rawSeq: 1,
+        effectiveParentId: null,
+        activeMessagePosition: 0,
+      },
+      route,
+      expiresAt: 1,
+      endedAt: 1,
+      result: { summary: "Unused", firstKeptEntryId: "reply", tokensBefore: 1 },
+    };
+    held.clear();
+    try {
+      {
+        using preparation = held.prepare(key, target);
+        preparation.hold(idle);
+      }
+      remove(path.join(path.dirname(storePath), "other.sqlite"));
+      expect(held.get(key, target)).toBe(idle);
+
+      const manager = await SessionManager.openAsync(scope);
+      held.beginAppend(idle, {
+        itemId: "checkpoint",
+        before: captureSessionModelContextView(manager),
+      });
+      remove(storePath);
+      held.settleAppend(idle);
+      expect(held.get(key, target)).toBe(idle);
+
+      const alias = state.statePath("store-alias");
+      await symlink(path.dirname(storePath), alias, "junction");
+      const aliasPath = path.join(alias, path.basename(storePath));
+      await SessionManager.openAsync({ ...scope, storePath: aliasPath });
+      remove(aliasPath);
+      expect(held.get(key, target)).toBeUndefined();
+    } finally {
+      held.clear();
+    }
+  });
+});
+
 describe("keep-warm eligibility", () => {
   const report = {
     tail: "handoff",

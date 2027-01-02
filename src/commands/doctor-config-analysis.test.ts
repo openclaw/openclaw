@@ -628,13 +628,16 @@ describe("origin warnings", () => {
     [{ "*": ["M9"] }, "qqbot", true],
     [{ "*": ["M9"], qqbot: [] }, "none", true],
     [{ "*": ["M9"] }, "openclaw-qqbot", false],
-  ])("says when Doctor removes added people: %j with %s", async (allowFrom, plugin, removes) => {
-    installed.records = { [plugin]: { version: "2.0.5" } };
-    const qqbot = { appId: "app-1", allowFrom: ["openclaw:approval-disabled"] };
-    const [text] = await collectWarnings({ commands: { allowFrom }, channels: { qqbot } });
-    expect(text).toContain("channels.qqbot.allowFrom names no one");
-    expect(text?.includes("Doctor removes them again if commands.allowFrom")).toBe(removes);
-  });
+  ])(
+    "says when Doctor keeps added people from approving: %j with %s",
+    async (allowFrom, plugin, moves) => {
+      installed.records = { [plugin]: { version: "2.0.5" } };
+      const qqbot = { appId: "app-1", allowFrom: ["openclaw:approval-disabled"] };
+      const [text] = await collectWarnings({ commands: { allowFrom }, channels: { qqbot } });
+      expect(text).toContain("channels.qqbot.allowFrom names no one");
+      expect(text?.includes("so they can't approve requests")).toBe(moves);
+    },
+  );
 
   it.each([
     [undefined, "openclaw-qqbot", undefined],

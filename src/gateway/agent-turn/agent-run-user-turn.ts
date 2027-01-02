@@ -50,6 +50,7 @@ import { captureOrdinaryOperatorRecoverySource } from "../operator-run-recovery-
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
+import { isDirectGatewayUserClient } from "../server-methods/cron-creator-authority-admission.js";
 import { gatewayClientSenderFields } from "../server-methods/gateway-client-identity.js";
 import { isAttendedSessionCreator } from "../server-methods/gateway-personal-caller.js";
 import { resolveGatewayInputParticipant } from "../session-input-participant.js";
@@ -60,6 +61,21 @@ import {
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { formatForLog } from "../ws-log.js";
 import type { AgentTurnContext, AgentTurnIo, AgentTurnPrincipal } from "./types.js";
+
+export function isDirectAgentUserRequest(
+  params: Pick<
+    Parameters<typeof prepareAgentRunUserTurn>[0],
+    "client" | "inputProvenance" | "suppressVisibleSessionEffects" | "request"
+  >,
+): boolean {
+  return (
+    isDirectGatewayUserClient(params.client) &&
+    !params.client?.internal?.agentToolCaller &&
+    !params.inputProvenance &&
+    !params.suppressVisibleSessionEffects &&
+    !params.request.swarmCollector
+  );
+}
 
 function captureQueuedAgentSource(params: Parameters<typeof prepareAgentRunUserTurn>[0]) {
   if (
@@ -362,6 +378,7 @@ export async function prepareAgentRunUserTurn(params: {
       };
       recorder = createUserTurnTranscriptRecorder({
         trackInputCompletion: peerDelivery !== undefined,
+        awaitsCommittedReply: isDirectAgentUserRequest(params),
         input,
         target: resolveTarget,
         errorContext: "gateway agent user turn transcript",

@@ -642,6 +642,7 @@ export function createUserTurnTranscriptRecorder(
             requestFingerprint: params.pendingInputRequestFingerprint,
             reclaimCancelledSourceTurn: params.reclaimCancelledSourceTurn,
             trackCompletion: params.trackInputCompletion,
+            awaitsCommittedReply: params.awaitsCommittedReply,
             retryCancelled: options.retryCancelled,
             message: projectUserTurnRequesterOrigin(candidate, requesterOrigin),
             onCommitted: adopt,

@@ -169,7 +169,7 @@ async function checkRequester(
 ) {
   if (originFacts?.operatorSource) {
     const held =
-      helper && originFacts.operatorSource.kind === "unavailable"
+      helper && asOptionalRecord(originFacts.operatorSource)?.kind === "unavailable"
         ? subagentRuns.getRequesterAuthority(helper)
         : undefined;
     return captureOwedRequesterTarget(to, originFacts, resolveGateway?.(), () => {}, held);

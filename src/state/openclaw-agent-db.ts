@@ -348,10 +348,17 @@ function* openOpenClawAgentDatabaseSteps(
             },
           );
         }
-        selected = openAgentEngineStore(db, agentId, pathname, false, (connection, error) => {
-          selected = openedDb = connection;
-          throw error;
-        });
+        selected = openAgentEngineStore(
+          db,
+          agentId,
+          pathname,
+          false,
+          (connection, error) => {
+            selected = openedDb = connection;
+            throw error;
+          },
+          Boolean(preparedLease && !isMainThread),
+        );
         openedDb = selected;
         prepareTranscriptV2Storage(selected);
         walMaintenance = {
@@ -360,7 +367,16 @@ function* openOpenClawAgentDatabaseSteps(
           reclaimFreePages: createSqliteWalReclamationResult,
           close: () => true,
         };
-        setOpenClawAgentDatabaseValidation({ db: selected, path: pathname, agentId });
+        const postgresDatabase = { db: selected, path: pathname, agentId };
+        if (
+          !preparedLease?.validation ||
+          preparedLease.integrityRevoked ||
+          getOpenClawAgentDatabaseValidation(postgresDatabase)?.receiptId !==
+            preparedLease.validation.receiptId ||
+          !adoptOpenClawAgentDatabaseSchema(postgresDatabase)
+        ) {
+          setOpenClawAgentDatabaseValidation(postgresDatabase);
+        }
         isValidatedReopen = true;
         reusedSchema = true;
       } else {

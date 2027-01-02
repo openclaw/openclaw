@@ -190,6 +190,7 @@ export type ReplyTurnParticipants = {
 export type ReplyBackendQueueMessageResult = {
   transcriptCommit: "unconfirmed";
   errorMessage: string;
+  cause?: unknown;
 };
 
 export type ReplyBackendMessageInjection = {

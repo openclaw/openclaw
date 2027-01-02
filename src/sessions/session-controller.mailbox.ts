@@ -187,6 +187,18 @@ export function reorderSessionControllerInputs(target: SessionTarget, order: rea
   }
 }
 
+export function replaceSessionControllerInput(
+  previous: SessionControllerInput,
+  next: SessionControllerInput,
+) {
+  const { entries } = next.mailbox;
+  const slot = entries.indexOf(previous);
+  entries[entries.indexOf(next)] = previous;
+  entries[slot] = next;
+  [previous.sequence, next.sequence] = [next.sequence, previous.sequence];
+  next.paused = previous.paused;
+}
+
 export function hasQueuedSessionControllerTurn(key: string, target: SessionTarget): boolean {
   const mailbox = getExistingSessionControllerMailbox(key, target);
   return (
