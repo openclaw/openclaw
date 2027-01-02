@@ -89,7 +89,8 @@ final class IOSChatViewModelOwner {
             sessionID: visit.model.sessionId ?? row?.sessionId,
             lifecycleRevision: row?.lifecycleRevision,
             accessRevision: visit.model.sessionAccessRevision,
-            borrowed: row?.sharingRole == .viewer || row?.sharingRole == .member || row?.invitedAccess != nil,
+            allowsSavedThumbnails: row?.invitedAccess == nil &&
+                (row?.sharingRole == .owner || row?.sharingRole == .admin),
             profileID: profileID,
             gatewayID: visit.catalogGatewayID)
         if let existing = self.infoCatalogs.first(where: { $0.scope == scope }) { return existing }

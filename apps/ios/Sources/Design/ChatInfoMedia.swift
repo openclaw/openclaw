@@ -157,11 +157,10 @@ struct ChatInfoMedia: View {
             case .loaded:
                 let store = await ChatInfoThumbnailStore.open(for: self.visit, scope: self.catalog.scope, in: self.app)
                 guard !Task.isCancelled, authority == self.app.operatorAuthorityGeneration,
-                      generation == self.app.chatPresentation.mediaGeneration,
                       self.catalog.scope.accessRevision == self.visit.model.sessionAccessRevision,
                       self.catalog.scope.lifecycleRevision == self.visit.model.activeSessionEntry()?.lifecycleRevision
                 else { return }
-                self.catalog.thumbnails = store
+                self.catalog.thumbnails = generation == self.app.chatPresentation.mediaGeneration ? store : nil
                 self.catalog.media = media
             case .failed: self.failed = true
             case .loading: break
@@ -275,7 +274,7 @@ struct ChatInfoMediaButton: View {
                 name: self.item.type == "image" ? nil : self.item.title,
                 isImage: supported && available && self.item.type == "image",
                 stripVisible: self.stripVisible,
-                cached: available && !self.catalog.scope.borrowed ? ChatInfoThumbnails.image(for: key) : nil)
+                cached: available ? ChatInfoThumbnails.image(for: key) : nil)
             {
                 guard current() else { throw CancellationError() }
                 let store = self.catalog.thumbnails

@@ -12,7 +12,7 @@ final class ChatInfoCatalog {
         let sessionID: String?
         let lifecycleRevision: String?
         let accessRevision: UInt64
-        let borrowed: Bool
+        let allowsSavedThumbnails: Bool
         let profileID: String?
         let gatewayID: String?
     }
@@ -67,7 +67,7 @@ struct ChatInfoThumbnailStore {
     let authority: UInt64
 
     static func open(for visit: ChatInfoVisit, scope: ChatInfoCatalog.Scope, in app: NodeAppModel) async -> Self? {
-        guard !scope.borrowed, !app.isLocalChatFixtureEnabled,
+        guard scope.allowsSavedThumbnails, !app.isLocalChatFixtureEnabled,
               visit.model.activeSessionEntry()?.isIncognitoSession == false,
               let gatewayID = scope.gatewayID, let profileID = scope.profileID, let sessionID = scope.sessionID,
               let databases = await app.prepareClientDatabases(), let cache = databases.mediaCache,
