@@ -105,7 +105,15 @@ Bots can send files in DMs using the built-in FileConsentCard flow. **Sending fi
    - `ChatMember.Read.All` (Application) - least-privileged tenant-wide permission for group-chat file sends. `Chat.Read.All` also works and already covers this when group-chat history is enabled. As a per-chat alternative, use the `ChatMember.Read.Chat` [resource-specific consent permission](https://learn.microsoft.com/en-us/microsoftteams/platform/graph-api/rsc/resource-specific-consent).
 2. **Grant admin consent** for the tenant.
 
-3. **Get your SharePoint site ID.** Standard channels do not need one, because OpenClaw finds the team's site itself. Group chats and private or shared channels do. Choose a site that the recipients can access; it is then used for all file sends.
+3. **Channels: leave `sharePointSiteId` unset.** Channels need no site setting. OpenClaw finds the site itself: the team's site for standard channels, and the channel's own site for private and shared channels. In a private or shared channel, OpenClaw creates no sharing link. See [Access to private and shared channel files](#access-to-private-and-shared-channel-files). OpenClaw looks up the channel through the team that the conversation comes from. For a shared channel, use the channel from its hosting team. From a team that the channel is shared into, the lookup can fail, and then the file send fails with a Graph error. If you must send from that team, see step 4. If the bot sends files only in channels, do not set `sharePointSiteId`. This setting replaces discovery: OpenClaw uploads the file to that site and creates an organization-wide link.
+
+4. **Group chats or an override: set a SharePoint site.** Do this step only in one of these cases:
+   - The bot sends files in group chats. Group chats need a site ID.
+   - You must replace discovery. For example, you must send from a team that a shared channel is shared into.
+
+   OpenClaw uses this site for all file sends, also in channels. In a channel, OpenClaw then creates an organization-wide link. Choose a site that the recipients can access.
+
+   Get the site ID:
 
    ```bash
    # Via Graph Explorer or curl with a valid token:
@@ -119,7 +127,7 @@ Bots can send files in DMs using the built-in FileConsentCard flow. **Sending fi
    # Response includes: "id": "contoso.sharepoint.com,guid1,guid2"
    ```
 
-4. **Configure OpenClaw:**
+   Configure OpenClaw:
 
    ```json5
    {
@@ -134,19 +142,28 @@ Bots can send files in DMs using the built-in FileConsentCard flow. **Sending fi
 
 ### Sharing behavior
 
-| Context and permission                                                  | Sharing behavior                                          |
-| ----------------------------------------------------------------------- | --------------------------------------------------------- |
-| Channel + `Sites.ReadWrite.All`                                         | Organization-wide sharing link (anyone in org can access) |
-| Group chat + `Sites.ReadWrite.All` + a supported chat-member read grant | Per-user sharing link (only chat members can access)      |
-| Group chat without a supported chat-member read grant                   | Send is blocked                                           |
+| Context and permission                                                               | Sharing behavior                                          |
+| ------------------------------------------------------------------------------------ | --------------------------------------------------------- |
+| Standard channel or channel with explicit `sharePointSiteId` + `Sites.ReadWrite.All` | Organization-wide sharing link (anyone in org can access) |
+| Private/shared channel, auto-discovered site + `Sites.ReadWrite.All`                 | No sharing link; file inherits the folder's permissions   |
+| Group chat + `Sites.ReadWrite.All` + a supported chat-member read grant              | Per-user sharing link (only chat members can access)      |
+| Group chat without a supported chat-member read grant                                | Send is blocked                                           |
 
 If OpenClaw cannot look up the group chat's members, the send fails. It never falls back to an organization-wide link.
+
+### Access to private and shared channel files
+
+In a private or shared channel, OpenClaw uploads the file to the channel's own SharePoint library and creates no sharing link. The new file inherits the permissions of the `/OpenClawShared/` folder in that library:
+
+- Teams keeps the library permissions in sync with channel membership, so normally only channel members can open the file.
+- People can also share a folder in the library with people outside the channel through SharePoint. If someone shared `/OpenClawShared/` this way, new files inherit that access too. Teams membership changes do not remove these grants. To keep files to channel members, remove the extra grants in SharePoint. See file access in [private channels](https://learn.microsoft.com/en-us/microsoftteams/private-channels#considerations-around-file-access-in-private-channels) and [shared channels](https://learn.microsoft.com/en-us/microsoftteams/shared-channels#considerations-around-file-access-in-shared-channels).
+- An explicit `sharePointSiteId` replaces discovery. OpenClaw then uploads to that site and creates an organization-wide link, so anyone in the organization can open the file.
 
 <a id="fallback-behavior" />
 
 ### Files stored location
 
-Files are stored in the `/OpenClawShared/` folder of the SharePoint site's default document library.
+Files are stored in the `/OpenClawShared/` folder at the root of the default document library: the configured or team site's library, or the private or shared channel's own library.
 
 ## Formatting
 

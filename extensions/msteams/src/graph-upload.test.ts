@@ -122,9 +122,13 @@ function hangingGraphRoute(includes: string): GraphRoute {
   };
 }
 
+type UploadOverrides = Partial<
+  Omit<Parameters<typeof uploadAndShareSharePoint>[0], "siteId" | "driveId">
+>;
+
 function runGraphUpload(
   fetchFn: ReturnType<typeof vi.fn>,
-  overrides: Partial<Parameters<typeof uploadAndShareSharePoint>[0]> = {},
+  overrides: UploadOverrides = {},
 ): ReturnType<typeof uploadAndShareSharePoint> {
   vi.stubGlobal("fetch", withFetchPreconnect(fetchFn));
   return uploadAndShareSharePoint({
@@ -545,7 +549,7 @@ describe("graph upload send authority", () => {
   function runPreparation(
     step: string,
     fetchFn: ReturnType<typeof vi.fn>,
-    overrides: Partial<Parameters<typeof uploadAndShareSharePoint>[0]>,
+    overrides: UploadOverrides,
   ) {
     vi.stubGlobal("fetch", withFetchPreconnect(fetchFn));
     return step === "properties"
