@@ -56,6 +56,17 @@ describe("DevicesPage gateway lifecycle", () => {
     expect(page.container.textContent).toContain(t("devices.binding.execNodeBinding"));
   });
 
+  it("keeps the initial loading state when the route arrives before the connection", async () => {
+    const snapshot = gatewaySnapshot(clientFor().client);
+    const fixture = gatewayFixture({ ...snapshot, phase: "connecting", hello: null });
+    const page = mountPage(fixture);
+    expect(page.container.textContent).not.toContain(t("devices.binding.execNodeBinding"));
+    fixture.emitSnapshot(snapshot);
+    await waitForSolid(() =>
+      expect(page.container.textContent).toContain(t("devices.binding.execNodeBinding")),
+    );
+  });
+
   it("keeps inventory usable and retires a held approval read on Gateway replacement", async () => {
     const policyMethod = "exec.approvals.get";
     const pending = createDeferred<unknown>();

@@ -633,11 +633,18 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     const devices = pageData.read();
     const { state: config, canPatch } = configRead();
     const gatewaySnapshot = gatewayBinding.snapshot ?? context.gateway.snapshot;
+    const waitingForInventory =
+      !devices.devicesList &&
+      devices.nodes.length === 0 &&
+      !devices.devicesLoadError &&
+      !devices.nodesLoadError &&
+      (devices.devicesLoading ||
+        (gatewaySnapshot.phase === "connecting" && !gatewaySnapshot.offlineStable));
     return {
       configRead: policyReads.config,
       execApprovalsRead: policyReads.approvals,
       loading: devices.nodesLoading,
-      initialInventoryReady: routeDataInitialized,
+      initialInventoryReady: routeDataInitialized && !waitingForInventory,
       inventoryRead,
       inventoryScope: devices,
       onEditSsh: (machine) => setEditing(machine),
