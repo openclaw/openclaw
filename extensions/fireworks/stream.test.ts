@@ -165,12 +165,65 @@ it.each([
       {
         apiKey: "synthetic-unused-key",
         onPayload(payload) {
+          assert(payload !== null && typeof payload === "object");
           expect(Object.hasOwn(payload, "stream_options")).toBe(enabled);
+          if (enabled) {
+            expect(payload).toHaveProperty("stream_options.include_usage", true);
+          }
           throw new Error("captured before request");
         },
       },
     );
     expect((await stream.result()).errorMessage).toBe("captured before request");
+  },
+);
+
+it.each(["https://api.fireworks.ai:443/inference/v1", "https://api.fireworks.ai/inference/v1"])(
+  "preserves merged inline opt-outs on %s",
+  async (baseUrl) => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const catalog = buildFireworksProvider();
+    const template = catalog.models.find((row) => row.id === glmId);
+    assert(template);
+    const saved = {
+      ...template,
+      compat: { supportsUsageInStreaming: false, supportsPromptCacheKey: false },
+    };
+    const config = {
+      models: {
+        providers: {
+          fireworks: { ...catalog, baseUrl, models: [] },
+          Fireworks: { ...catalog, baseUrl, models: [template] },
+          " Fireworks ": { ...catalog, baseUrl, models: [saved] },
+        },
+      },
+    };
+    const model = provider.normalizeResolvedModel?.({
+      config,
+      provider: "fireworks",
+      modelId: glmId,
+      model: createModel({ id: glmId, baseUrl }),
+    });
+    assert(model);
+    expect(model.compat).toMatchObject(saved.compat);
+    let serialized = "";
+    const stream = streamSimple(
+      model,
+      { messages: [{ role: "user", content: "Hi", timestamp: 1 }] },
+      {
+        apiKey: "synthetic-unused-key",
+        sessionId: "synthetic-session",
+        onPayload(payload) {
+          serialized = JSON.stringify(payload);
+          throw new Error("captured before request");
+        },
+      },
+    );
+    expect((await stream.result()).errorMessage).toBe("captured before request");
+    const payload: unknown = JSON.parse(serialized);
+    expect(payload).toHaveProperty("stream", true);
+    expect(payload).not.toHaveProperty("stream_options");
+    expect(payload).not.toHaveProperty("prompt_cache_key");
   },
 );
 
