@@ -70,7 +70,9 @@ it("keeps an intermediate list in the native stream ahead of the final answer", 
   });
 
   expect(deliverRepliesMock).not.toHaveBeenCalled();
-  const streamed = collectNativeStreamTimeline().map(({ params }) => String(params.text ?? ""));
+  const streamed = collectNativeStreamTimeline().map(({ params }) =>
+    typeof params.text === "string" ? params.text : "",
+  );
   const listIndex = streamed.findIndex((value) => value.includes(text));
   expect(listIndex).toBeGreaterThanOrEqual(0);
   expect(streamed.findIndex((value) => value.includes(FINAL_REPLY_TEXT))).toBeGreaterThan(

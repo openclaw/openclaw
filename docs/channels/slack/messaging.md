@@ -1,5 +1,5 @@
 ---
-summary: "Slack acknowledgements, streaming previews, slash commands, threads and sessions, media, native lists, charts and tables, approvals, and events"
+summary: "Slack acknowledgements, streaming previews, slash commands, threads and sessions, media, native charts and tables, approvals, and events"
 read_when:
   - Changing how OpenClaw acknowledges an inbound Slack message
   - Configuring live progress cards or draft previews
@@ -7,7 +7,7 @@ read_when:
   - Working out which OpenClaw session a Slack message lands on
   - Configuring reply threading, reply tags, or Agent View DMs
   - Sending voice clips or files to OpenClaw in Slack, or debugging a skipped attachment
-  - Rendering lists, charts or tables natively in Slack, or approving exec and plugin requests from Slack
+  - Rendering charts or tables natively in Slack, or approving exec and plugin requests from Slack
   - Working out which Slack events become system events, or enabling presence wakes
 title: "Slack message behavior"
 sidebarTitle: "Message behavior"
@@ -298,10 +298,6 @@ Up to eight files per message are downloaded, in Slack's order. Files beyond tha
 
 <a id="related-documentation" />See also [Media understanding](/nodes/media-understanding), [Audio and voice notes](/nodes/audio), and the [PDF tool](/tools/pdf).
 
-## Native lists
-
-Simple Markdown lists render as [Slack rich text lists](https://docs.slack.dev/reference/block-kit/blocks/rich-text-block/). Others, such as nested numbered lists or items with several lines, stay as formatted text. Final text up to 4,000 bytes ends inside an open native task card; longer text, media, custom blocks, and errors arrive separately.
-
 ## Native charts
 
 A portable `presentation` `chart` block renders as Slack's [`data_visualization` block](https://docs.slack.dev/reference/block-kit/blocks/data-visualization-block/). Charts and tables need only `chat:write`.
@@ -331,7 +327,7 @@ Limits:
 
 ## Native tables
 
-A `presentation` `table` block renders as Slack's [`data_table` block](https://docs.slack.dev/reference/block-kit/blocks/data-table-block/). Markdown pipe tables stay as text.
+A `presentation` `table` block renders as Slack's [`data_table` block](https://docs.slack.dev/reference/block-kit/blocks/data-table-block/). Markdown pipe tables stay as text. Simple Markdown lists render natively.
 
 ```json
 {
