@@ -5,10 +5,12 @@ import JSZip from "jszip";
 import { onTestFinished, afterEach, beforeEach, assert, expect, it, vi } from "vitest";
 import { buildEmbeddedRunPayloads } from "../../agents/embedded-agent-runner/run/payloads.js";
 import { consumePendingToolMediaIntoReply } from "../../agents/embedded-agent-subscribe.handlers.messages.replies.js";
+import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import { createReplyMediaPathNormalizer } from "../../auto-reply/reply/reply-media-paths.js";
 import { captureInboundOwnerOrigin } from "../../auto-reply/reply/reply-tool-authority-inbound.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { getAgentScopedMediaLocalRoots } from "../../media/local-roots.js";
@@ -543,6 +545,13 @@ it("preserves per-item trust in a pending batch", async () => {
 
 it.each([
   { who: "the owner", scopes: ["operator.admin"], tools: {}, shown: true },
+  {
+    who: "the owner in one of its helper chats",
+    scopes: ["operator.admin"],
+    tools: {},
+    helper: true,
+    shown: true,
+  },
   { who: "another person", scopes: ["operator.write"], tools: {}, shown: false },
   {
     who: "the owner when the agent itself may not read files",
@@ -550,11 +559,19 @@ it.each([
     tools: { deny: ["read"] },
     shown: false,
   },
-])("in a group that blocks read, shows a reply's image: $who", async ({ scopes, tools, shown }) => {
+])("in a group that blocks read, shows a reply's image: $who", async (row) => {
+  const { scopes, tools, shown } = row;
   const { cfg, workspaceDir } = createMediaTestContext();
   cfg.tools = { ...cfg.tools, ...tools };
   cfg.channels = { telegram: { groups: { "-100123": { tools: { deny: ["read"] } } } } };
-  const sessionKey = "agent:main:telegram:group:-100123";
+  const group = "agent:main:telegram:group:-100123";
+  const sessionKey = row.helper ? "agent:main:subagent:helper" : group;
+  if (row.helper) {
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey },
+      { sessionId: "helper", updatedAt: 1, spawnedBy: group },
+    );
+  }
   const ctx = {
     SessionKey: sessionKey,
     Provider: "webchat",
@@ -571,10 +588,12 @@ it.each([
     requesterContext: { ...ctx, ownerOrigin: captureInboundOwnerOrigin(ctx, sessionKey) },
   });
   onTestFinished(scope.release);
-  expect(getWebchatReplyMediaLocalRoots(scope).includes(workspaceDir)).toBe(shown);
-  const [payload] = await normalizeWebchatReplyMediaPathsForDisplay({
-    ...scope,
-    payloads: [{ mediaUrls: [image] }],
+  const [payload] = await withPreparedSessionCapabilityRead(() => {
+    expect(getWebchatReplyMediaLocalRoots(scope).includes(workspaceDir)).toBe(shown);
+    return normalizeWebchatReplyMediaPathsForDisplay({
+      ...scope,
+      payloads: [{ mediaUrls: [image] }],
+    });
   });
   expect(payload?.mediaUrls ?? []).toHaveLength(shown ? 1 : 0);
 });
