@@ -7,11 +7,10 @@ read_when:
 title: "Moonshot AI"
 ---
 
-Moonshot provides the Kimi API with OpenAI-compatible endpoints. Kimi Coding is a
-separate service.
+Moonshot's OpenAI-compatible API and Kimi Coding use separate plugins, endpoints, and keys.
 
 <Warning>
-Moonshot and Kimi Coding are **separate providers** with separate plugins. Keys are not interchangeable, and endpoints and model refs differ (`moonshot/...` vs `kimi/...`).
+With Kimi Coding, `KIMI_API_KEY` alone won't trigger a Moonshot install. Select Moonshot or set `MOONSHOT_API_KEY` for Doctor to suggest it.
 </Warning>
 
 ## Built-in model catalog
@@ -250,14 +249,13 @@ Install the plugin for your provider before onboarding.
 
 ## Kimi web search
 
-The Moonshot plugin also provides **Kimi** as a `web_search` provider. Run setup
-and choose **Kimi**, then the API region:
+Search checks `KIMI_API_KEY` before `MOONSHOT_API_KEY`. With Kimi Coding, set
+`plugins.entries.moonshot.config.webSearch.apiKey` to a separate Moonshot key.
+Choose **Kimi** and the Moonshot API region:
 
 ```bash
 openclaw configure --section web
 ```
-
-Or configure it yourself:
 
 ```json5
 {
@@ -266,7 +264,7 @@ Or configure it yourself:
       moonshot: {
         config: {
           webSearch: {
-            apiKey: "sk-...", // or use KIMI_API_KEY / MOONSHOT_API_KEY
+            apiKey: "sk-...",
             baseUrl: "https://api.moonshot.ai/v1",
           },
         },

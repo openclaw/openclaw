@@ -169,6 +169,55 @@ describe("configured plugin install release step", () => {
       pluginIds: [],
     },
     {
+      source: "explicit Kimi ownership of the shared key during release backfill",
+      cfg: { plugins: { entries: { kimi: { enabled: true } } } },
+      env: { KIMI_API_KEY: "test-kimi-code-key" },
+      pluginIds: ["kimi"],
+    },
+    {
+      source: "an empty Kimi entry leaves shared-key release backfill ambiguous",
+      cfg: { plugins: { entries: { kimi: {} } } },
+      env: { KIMI_API_KEY: "test-shared-key" },
+      pluginIds: ["kimi", "moonshot"],
+    },
+    {
+      source: "enabled self-hosted K3 alongside Moonshot during release backfill",
+      cfg: {
+        plugins: { entries: { kimi: { enabled: true } } },
+        models: {
+          providers: {
+            kimi: {
+              baseUrl: "https://models.example.test/v1",
+              api: "openai-completions",
+              models: [],
+            },
+          },
+        },
+        agents: { defaults: { model: "kimi/kimi-k3" } },
+      },
+      env: { KIMI_API_KEY: "test-shared-key" },
+      pluginIds: ["kimi", "moonshot"],
+    },
+    {
+      source: "hosted kimi-code alias during release backfill",
+      cfg: {
+        models: {
+          providers: { "kimi-code": { baseUrl: "https://api.kimi.com/coding/", models: [] } },
+        },
+      },
+      env: { KIMI_API_KEY: "test-shared-key" },
+      pluginIds: ["kimi"],
+    },
+    {
+      source: "explicit Moonshot search alongside Kimi during release backfill",
+      cfg: {
+        plugins: { entries: { kimi: { enabled: true } } },
+        tools: { web: { search: { provider: "kimi" } } },
+      },
+      env: { KIMI_API_KEY: "test-shared-key" },
+      pluginIds: ["kimi", "moonshot"],
+    },
+    {
       source: "environment-only external providers before model discovery",
       cfg: {},
       env: { GROQ_API_KEY: "groq-key", MODELSTUDIO_API_KEY: "qwen-key" },
