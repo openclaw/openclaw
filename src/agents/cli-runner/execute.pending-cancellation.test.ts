@@ -30,7 +30,10 @@ import {
   joinJsonlFrames,
 } from "../cli-output.test-helpers.js";
 import { runPreparedCliAgent } from "../cli-runner.js";
-import { resolveClaudeCliProjectDirForWorkspace } from "../command/claude-cli-project-dir.js";
+import {
+  resolveClaudeCliProjectDirForWorkspace,
+  resolveClaudeCliProjectsDir,
+} from "../command/claude-cli-project-dir.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import * as failoverErrors from "../failover-error.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
@@ -612,6 +615,60 @@ describe("CLI execution cancellation", () => {
     expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["More", "Working."]);
     expect(rows.at(-1)).toMatchObject({ stopReason: "aborted" });
     expect(rows.at(-1)).not.toHaveProperty("__openclaw.externalId");
+  });
+  const asked = { type: "user", uuid: "asked", message: { role: "user", content: "hello" } };
+  const late = native("late", { type: "text", text: "Working. Done." }, "second");
+  const same = native("same", { type: "text", text: "Working. Done." });
+  const pending = [note, readTool, ...tail];
+  const lateFile = [asked, note, readTool, late];
+  const nextTool = native(
+    "next",
+    { type: "tool_use", id: "next", name: "Read", input: {} },
+    "second",
+  );
+  const both = ["Checking", "Working."];
+  it.each([
+    ["skips a tail Claude recorded late", "plugin", pending, lateFile, true, ["Checking"]],
+    ["skips it on the process path", "process", pending, lateFile, true, ["Checking"]],
+    [
+      "skips it when a tool call follows",
+      "plugin",
+      pending,
+      [...lateFile, nextTool],
+      true,
+      ["Checking"],
+    ],
+    ["keeps a tail Claude did not record", "plugin", pending, [asked, note, readTool], true, both],
+    [
+      "keeps it after a record the stream delivered",
+      "plugin",
+      [same, readTool, ...tail],
+      [asked, same],
+      true,
+      ["Working. Done.", "Working."],
+    ],
+    [
+      "keeps it when the record is from an earlier turn",
+      "plugin",
+      pending,
+      [late, asked],
+      true,
+      both,
+    ],
+    ["keeps it when the session is not bound yet", "plugin", pending, lateFile, false, both],
+  ] as const)("restart %s", async (_name, via, frames, file, bound, texts) => {
+    const project = path.join(resolveClaudeCliProjectsDir(), "restart-tail");
+    await fs.mkdir(project, { recursive: true });
+    await fs.writeFile(path.join(project, "session.jsonl"), joinJsonlFrames(...file, ""));
+    if (bound) {
+      context.reusableCliSession = { mode: "reuse", sessionId: "session" };
+    }
+    try {
+      const rows = await interrupt(frames, via);
+      expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(texts);
+    } finally {
+      await fs.rm(project, { recursive: true });
+    }
   });
   it("retains both records when restart follows a clean plugin result", async () => {
     const rows = await interrupt([note, finalResult], "settled");

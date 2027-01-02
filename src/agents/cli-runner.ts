@@ -1,4 +1,5 @@
 import { acquireCronRootTranscriptLease } from "../config/sessions/transcript-lease.js";
+import { readClaudeCliFallbackSeed } from "../gateway/cli-session-history.claude.js";
 import { isAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../infra/agent-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -12,6 +13,7 @@ import {
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { isHostGeneratedInputProvenance } from "../sessions/input-provenance.js";
+import { extractAssistantTranscriptSourceText } from "../shared/chat-message-content.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { sanitizeAssistantVisibleTextWithProfile } from "../shared/text/assistant-visible-text.js";
 import { sleep } from "../utils/sleep.js";
@@ -596,14 +598,22 @@ async function runPreparedCliAgentOwned(
         savedReplies: nativeReplies.turn.savedByReplyKey,
         sourceReplyWasDelivered: reply.sourceReplyMirror.delivered,
       });
-      const unfinished = out.terminalInterruption !== undefined;
+      const tail = restart && out.terminalInterruption && !rows.nativeIdentity ? rows.text : "";
       const safe = (s: string) =>
         sanitizeAssistantVisibleTextWithProfile(s, "history") === s && !hasCliRawToolProtocol(s);
+      const bound = forkCliSessionOnResume ? forkSuccessor : cliSessionIdToUse;
+      const own = tail && bound ? await readClaudeCliFallbackSeed({ cliSessionId: bound }) : null;
+      const turns = own?.recentTurns ?? [];
+      const recorded = turns.slice(turns.findLastIndex((m) => m.role === "user") + 1).some((m) => {
+        const meta = m["__openclaw"] as { externalId?: string } | undefined; // SAFETY: parseClaudeCliHistoryEntry sets externalId only from a normalized string UUID.
+        const seen = nativeReplies.replies.has(meta?.externalId ?? "");
+        return !seen && extractAssistantTranscriptSourceText(m)?.startsWith(tail);
+      });
       return persistCliAssistantTranscript({
         runParams: params,
         turn: nativeReplies.turn,
         ...rows,
-        text: restart && unfinished && !rows.nativeIdentity && !safe(rows.text) ? "" : rows.text,
+        text: tail && (recorded || !safe(tail)) ? "" : rows.text,
         modelId: context.modelId,
         usage,
         stopReason: resolveCliAssistantStopReason(out),
