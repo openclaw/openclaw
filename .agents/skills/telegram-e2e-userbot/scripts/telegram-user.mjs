@@ -88,7 +88,7 @@ export function localTelegramLibrary(env, config) {
   ) {
     return;
   }
-  if (env.TELEGRAM_USER_DRIVER_TDLIB_PATH !== undefined) {
+  if (env.TELEGRAM_USER_DRIVER_TDLIB_PATH) {
     return readableLibrary(env.TELEGRAM_USER_DRIVER_TDLIB_PATH, env);
   }
   const readHome = env.TELEGRAM_USER_DRIVER_TDLIB_READ_HOME;

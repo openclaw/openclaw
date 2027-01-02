@@ -153,10 +153,10 @@ export function restoreTelegramTestCredential(
   payloadValue,
   stateRoot,
   hostEnv = process.env,
-  library,
+  prepared,
 ) {
   return restorePreparedTelegramTestCredential(payloadValue, stateRoot, (root) =>
-    createTelegramRuntimeEnvironment(root, hostEnv, library),
+    createTelegramRuntimeEnvironment(root, hostEnv, prepared),
   );
 }
 
@@ -233,7 +233,7 @@ async function cleanupTemporaryCredential(leaseDir, upstreamRelease) {
   fs.rmSync(leaseDir, { recursive: true, force: true });
 }
 
-async function restoreTemporaryCredential(payload, lease, hostEnv, publishedUpgrade, library) {
+async function restoreTemporaryCredential(payload, lease, hostEnv, publishedUpgrade, prepared) {
   const upstreamRelease = lease.release;
   let leaseDir;
   try {
@@ -254,7 +254,7 @@ async function restoreTemporaryCredential(payload, lease, hostEnv, publishedUpgr
         mode: 0o600,
       },
     );
-    const credential = restoreTelegramTestCredential(payload, stateRoot, hostEnv, library);
+    const credential = restoreTelegramTestCredential(payload, stateRoot, hostEnv, prepared);
     let releasing;
     return {
       ...credential,
@@ -284,7 +284,7 @@ export async function acquireTelegramTestCredential({
   prepareRuntime = prepareTelegramRuntime,
   publishedUpgrade = false,
 } = {}) {
-  const library = await prepareRuntime(signal, hostEnv);
+  const prepared = await prepareRuntime(signal, hostEnv);
   signal?.throwIfAborted();
   const lease = await acquireQaLease({ kind: TELEGRAM_TEST_CREDENTIAL_KIND, env, signal });
   const credential = await restoreTemporaryCredential(
@@ -292,7 +292,7 @@ export async function acquireTelegramTestCredential({
     lease,
     hostEnv,
     publishedUpgrade,
-    library,
+    prepared,
   );
   return {
     ...credential,

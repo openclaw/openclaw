@@ -276,7 +276,7 @@ test("removes restored Convex state before releasing the lease", async (context)
   const credential = await acquireTelegramTestCredential({
     prepareRuntime: async (_, host) => {
       assert.equal(host, hostEnv);
-      return process.execPath;
+      return { TELEGRAM_USER_DRIVER_TDLIB_PATH: process.execPath };
     },
     hostEnv,
     env: brokerEnv,

@@ -11,31 +11,46 @@ const scripts = process.env.TELEGRAM_E2E_SKILL_DIR
 export const USER_DRIVER_PATH = path.join(scripts, "user-driver.mjs");
 const execute = promisify(execFile);
 
+function libraryEnvironment(hostEnv) {
+  const library = localTelegramLibrary(hostEnv);
+  if (!library) {
+    return {};
+  }
+  const env = { TELEGRAM_USER_DRIVER_TDLIB_PATH: library };
+  const key = process.platform === "darwin" ? "DYLD_LIBRARY_PATH" : "LD_LIBRARY_PATH";
+  if ((process.platform === "darwin" || process.platform === "linux") && hostEnv[key]) {
+    env[key] = hostEnv[key];
+  }
+  return env;
+}
+
 // Verify the same detached runtime the worker will load. Never pass broker
 // credentials to a native import or spend lease time installing dependencies.
 export async function prepareTelegramRuntime(signal, hostEnv = process.env) {
   signal?.throwIfAborted();
-  const { PATH, HOME, SystemRoot, TMPDIR, TEMP, TMP } = process.env;
-  let library;
+  const { PATH, SystemRoot, TMPDIR, TEMP, TMP } = process.env;
+  let prepared;
   const options = {
     signal,
     timeout: 30_000,
     killSignal: "SIGKILL",
     maxBuffer: 65536,
-    env: { PATH, HOME, SystemRoot, TMPDIR, TEMP, TMP },
+    env: { PATH, SystemRoot, TMPDIR, TEMP, TMP },
   };
   try {
-    const selected = localTelegramLibrary(hostEnv);
+    const overrides = libraryEnvironment(hostEnv);
+    const selected = overrides.TELEGRAM_USER_DRIVER_TDLIB_PATH;
     const probe = await execute(
       process.execPath,
       [path.join(scripts, "telegram-tdlib.mjs"), "--json"],
-      { ...options, env: { ...options.env, TELEGRAM_USER_DRIVER_TDLIB_PATH: selected ?? "" } },
+      { ...options, env: { ...options.env, ...overrides } },
     );
     const result = JSON.parse(probe.stdout);
-    library = result.path;
+    const library = result.path;
     if (!path.isAbsolute(library) || (selected && selected !== library) || !result.version) {
       throw new Error("No TDLib library");
     }
+    prepared = { ...overrides, TELEGRAM_USER_DRIVER_TDLIB_PATH: library };
   } catch {
     signal?.throwIfAborted();
     throw new Error(
@@ -50,7 +65,7 @@ export async function prepareTelegramRuntime(signal, hostEnv = process.env) {
     throw new Error("Install tar to restore the leased Telegram session.");
   }
   signal?.throwIfAborted();
-  return library;
+  return prepared;
 }
 
 // Fixture failures have a structured recovery result even when the CLI exits
@@ -99,12 +114,9 @@ export function createIsolatedTelegramEnvironment(stateRoot) {
 export function createTelegramRuntimeEnvironment(
   stateRoot,
   hostEnv = process.env,
-  library = localTelegramLibrary(hostEnv),
+  prepared = libraryEnvironment(hostEnv),
 ) {
-  const env = createIsolatedTelegramEnvironment(stateRoot);
-  if (library) {
-    env.TELEGRAM_USER_DRIVER_TDLIB_PATH = library;
-  }
+  const env = { ...createIsolatedTelegramEnvironment(stateRoot), ...prepared };
   // Playwright looks for its browsers under HOME, which is private to this run.
   const browsers = path.join(
     process.platform === "darwin"

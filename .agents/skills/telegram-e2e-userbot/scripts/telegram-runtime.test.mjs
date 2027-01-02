@@ -42,6 +42,10 @@ test("the offline probe and detached worker share a directory and receive no bro
  import assert from "node:assert/strict";
  assert.equal(process.env.OPENCLAW_QA_CONVEX_SECRET_CI,undefined);
  assert.deepEqual(process.argv.slice(2),["--json"]);
+ if (["linux","darwin"].includes(process.platform)) {
+   const key=process.platform==="darwin"?"DYLD_LIBRARY_PATH":"LD_LIBRARY_PATH";
+   assert.equal(process.env[key],process.env.TELEGRAM_USER_DRIVER_TDLIB_PATH ? "/synthetic/libs" : undefined);
+ }
  console.log(JSON.stringify({path:process.env.TELEGRAM_USER_DRIVER_TDLIB_PATH || process.execPath,version:"1.8.71"}));`,
   );
   const run = (extra = {}) =>
@@ -52,12 +56,14 @@ test("the offline probe and detached worker share a directory and receive no bro
         "-e",
         `
  import { prepareTelegramRuntime, USER_DRIVER_PATH } from ${JSON.stringify(new URL("./telegram-runtime.mjs", import.meta.url))};
- const library=await prepareTelegramRuntime(); console.log(USER_DRIVER_PATH,library);`,
+ const env=await prepareTelegramRuntime(); console.log(USER_DRIVER_PATH,env.TELEGRAM_USER_DRIVER_TDLIB_PATH);`,
       ],
       {
         env: {
           ...process.env,
           HOME: root,
+          LD_LIBRARY_PATH: "/synthetic/libs",
+          DYLD_LIBRARY_PATH: "/synthetic/libs",
           TELEGRAM_E2E_SKILL_DIR: root,
           OPENCLAW_QA_CONVEX_SECRET_CI: "synthetic",
           ...extra,
@@ -115,10 +121,34 @@ test("preflight selects a local TDLib path without importing restored credential
     JSON.stringify({ tdlibPath: "~/saved.so" }),
   );
   assert.equal(resolve(), saved);
-  const choice = { TELEGRAM_USER_DRIVER_TDLIB_PATH: "~/explicit.so" };
+  assert.equal(resolve({ TELEGRAM_USER_DRIVER_TDLIB_PATH: "" }), saved);
+  const choice = {
+    TELEGRAM_USER_DRIVER_TDLIB_PATH: "~/explicit.so",
+    LD_LIBRARY_PATH: "/local/linux",
+    DYLD_LIBRARY_PATH: "/local/mac",
+  };
+  const worker = createTelegramRuntimeEnvironment(path.join(root, "restored"), {
+    ...env,
+    ...choice,
+  });
+  assert.equal(
+    worker.LD_LIBRARY_PATH,
+    process.platform === "linux" ? choice.LD_LIBRARY_PATH : undefined,
+  );
+  assert.equal(
+    worker.DYLD_LIBRARY_PATH,
+    process.platform === "darwin" ? choice.DYLD_LIBRARY_PATH : undefined,
+  );
   assert.equal(resolve(choice), explicit);
   for (const key of ["TELEGRAM_PROOF_PARENT_PID", "TELEGRAM_PROOF_AUTHORITY_FILE"]) {
-    assert.equal(resolve({ ...choice, [key]: "proof" }), undefined);
+    const pinned = createTelegramRuntimeEnvironment(path.join(root, "restored"), {
+      ...env,
+      ...choice,
+      [key]: "proof",
+    });
+    assert.equal(pinned.TELEGRAM_USER_DRIVER_TDLIB_PATH, undefined);
+    assert.equal(pinned.LD_LIBRARY_PATH, undefined);
+    assert.equal(pinned.DYLD_LIBRARY_PATH, undefined);
   }
   assert.throws(() => resolve({ TELEGRAM_USER_DRIVER_TDLIB_PATH: home }), /regular TDLib/u);
   if (["darwin", "linux"].includes(process.platform) && ["arm64", "x64"].includes(process.arch)) {

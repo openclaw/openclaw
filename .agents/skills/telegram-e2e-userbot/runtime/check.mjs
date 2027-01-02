@@ -64,7 +64,7 @@ test("the local probe and bare client load one relocated build while trusted pro
     import assert from "node:assert/strict";
     import {prepareTelegramRuntime} from ${JSON.stringify(new URL("../scripts/telegram-runtime.mjs", import.meta.url))};
     import {openTelegramClient,probeTelegramRuntime} from ${JSON.stringify(new URL("../scripts/telegram-client.mjs", import.meta.url))};
-    const library=await prepareTelegramRuntime();
+    const {TELEGRAM_USER_DRIVER_TDLIB_PATH:library}=await prepareTelegramRuntime();
     assert.equal(library,process.argv[1]);
     const client=openTelegramClient({library});
     try {
