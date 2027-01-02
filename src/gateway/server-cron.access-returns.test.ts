@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDefaultDeps } from "../cli/deps.js";
@@ -139,7 +140,12 @@ afterEach(() => {
 
 const kinds = ["command", "watched command", "stream", "sandbox stream"] as const;
 const watched = ["watched command", "stream", "sandbox stream"] as const;
-const causes = ["role-denies", "requester-access-ended", "agent-not-in-role"] as const;
+const causes = [
+  "role-denies",
+  "requester-access-ended",
+  "agent-not-in-role",
+  "sign-in-ended",
+] as const;
 type Kind = (typeof kinds)[number];
 type Access = "allowed" | (typeof causes)[number];
 
@@ -184,7 +190,8 @@ async function withAutomations(
     marker: string;
     allow: (access: Access) => void;
     add: (
-      job: Pick<CronJobCreate, "schedule" | "payload" | "delivery" | "failureAlert">,
+      job: Pick<CronJobCreate, "schedule" | "payload" | "delivery" | "failureAlert"> &
+        Partial<Pick<CronJobCreate, "sessionTarget">>,
     ) => Promise<string>;
     pause: (id: string) => Promise<unknown>;
     resume: (id: string, state?: CronStoredJob["state"]) => Promise<unknown>;
@@ -205,6 +212,14 @@ async function withAutomations(
       const owner = ensureProfileForEmail("alice@example.test");
       let cfg: OpenClawConfig = {};
       const allow = (access: Access) => {
+        if (access === "sign-in-ended") {
+          runOpenClawStateWriteTransaction(({ db }) => {
+            db.prepare(
+              "INSERT OR IGNORE INTO user_profile_identities (provider, subject, profile_id, created_at) VALUES ('openclaw.id', 'acct', ?, 1)",
+            ).run(owner.id);
+            publishUserProfilesChange(db, owner.id);
+          });
+        }
         cfg = {
           agents: {
             defaults: {
@@ -229,7 +244,9 @@ async function withAutomations(
               trustedProxy: {
                 userHeader: "x-forwarded-user",
                 allowUsers: [
-                  access === "requester-access-ended" ? "bob@example.test" : "alice@example.test",
+                  access === "requester-access-ended" || access === "sign-in-ended"
+                    ? "bob@example.test"
+                    : "alice@example.test",
                 ],
               },
             },
@@ -971,13 +988,33 @@ it.each(causes)(
   },
 );
 
-it.each(["command", "agent task"] as const)(
-  "a one-time %s waits when it is refused at its time and runs once afterwards",
+it.each([
+  { kind: "command", cause: "role-denies" },
+  { kind: "command", cause: "sign-in-ended" },
+  { kind: "agent task", cause: "role-denies" },
+  { kind: "agent task", cause: "sign-in-ended" },
+  { kind: "agent task in a worktree chat", cause: "role-denies" },
+] as const)(
+  "a one-time $kind waits during $cause and runs once afterwards",
   { timeout: 120_000 },
-  async (kind) => {
+  async ({ kind, cause }) => {
     await withAutomations(async ({ marker, allow, add, read, now, pass, until }) => {
-      allow("role-denies");
+      allow(cause);
+      const worktreeChat = "agent:main:worktree-chat";
+      if (kind === "agent task in a worktree chat") {
+        replaceSessionEntrySync(
+          { agentId: "main", sessionKey: worktreeChat },
+          {
+            sessionId: "worktree-chat",
+            updatedAt: 1,
+            worktree: { id: "workspace-1", branch: "garden", repoRoot: path.dirname(marker) },
+          },
+        );
+      }
       const id = await add({
+        ...(kind === "agent task in a worktree chat"
+          ? { sessionTarget: `session:${worktreeChat}` as const }
+          : {}),
         schedule: { kind: "at", at: new Date(now() + 60_000).toISOString() },
         payload: kind === "command" ? shell(`echo ran >> ${JSON.stringify(marker)}`) : agentTurn,
       });
@@ -985,7 +1022,7 @@ it.each(["command", "agent task"] as const)(
       const waiting = await read(id);
       expect(waiting).toMatchObject({ enabled: true, state: { lastStatus: "error" } });
       expect(waiting.state.nextRunAtMs).toBeGreaterThan(now());
-      expect(waitingCause(waiting)).toBe("role-denies");
+      expect(waitingCause(waiting)).toBe(cause);
       expect(observed.alerts).toHaveLength(1);
       expect(existsSync(marker)).toBe(false);
 
