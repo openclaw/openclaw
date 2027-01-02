@@ -355,6 +355,17 @@ it.each([false, true])(
   },
 );
 
+it("keeps unrelated no-op disables working before Workshop migration", async () => {
+  mockCurrentConfig(pluginConfig(disabled("skill-workshop", "diffs")));
+  mockPluginRegistry(["diffs"]);
+
+  await runPluginCli("disable", "diffs");
+
+  expectNoCalls(configWriteMock);
+  expectRefreshes("diffs");
+  expect(runtimeErrors).toEqual([]);
+});
+
 it("toggles mixed-case manifest ids using their canonical policy key", async () => {
   const entry = { config: { label: "keep" } };
   mockCurrentConfig(pluginConfig({ "MiXeD-demo": { ...entry, enabled: true } }));
