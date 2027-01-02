@@ -6,6 +6,9 @@ export const loadGetReplyFromConfigRuntime = createLazyPromise(
 );
 export const loadAbortRuntime = createLazyPromise(() => import("./abort.runtime.js"));
 export const loadFastApproveRuntime = createLazyPromise(() => import("./fast-approve.runtime.js"));
+export const loadChannelLinkCodeRuntime = createLazyPromise(
+  () => import("./channel-link-code.runtime.js"),
+);
 export const loadReplyMediaPathsRuntime = createLazyPromise(() => import("./reply-media-paths.js"));
 export const loadRuntimePlugins = createLazyPromise(
   () => import("../../agents/runtime-plugins.js"),

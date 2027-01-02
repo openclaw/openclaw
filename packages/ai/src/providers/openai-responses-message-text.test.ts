@@ -28,7 +28,7 @@ it("renders safe clickable sources once across message parts while preserving pr
       null,
     ]).text,
   ).toBe(
-    "Answer. More. Declined.\n\n[\\[Source\\]\\\\ next](https://example.test/a%28b%29) [other\\.test](https://other.test/source)",
+    "Answer. More. Declined.\n\n[&#91;Source\\]\\\\ next](https://example.test/a%28b%29) [other\\.test](https://other.test/source)",
   );
 });
 

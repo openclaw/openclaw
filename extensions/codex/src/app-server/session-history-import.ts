@@ -10,7 +10,6 @@ type CreatedCodexImportedSession = Awaited<
   ReturnType<PluginRuntime["agent"]["session"]["createSessionEntry"]>
 >;
 
-/** Creates a session whose transcript is derived from one verified Codex thread snapshot. */
 export async function createImportedCodexSession(params: {
   runtime: PluginRuntime;
   bindingStore: CodexAppServerBindingStore;
@@ -18,7 +17,6 @@ export async function createImportedCodexSession(params: {
   config: OpenClawConfig;
   key: string;
   agentId: string;
-  // Adoption explicitly snapshots a title; native forks must not inherit one.
   displayName?: string;
   thread: CodexThread;
   throughTurnId: string | null;
@@ -61,8 +59,6 @@ export async function createImportedCodexSession(params: {
         }),
         prepareCleanup: params.prepareCleanup,
       });
-      // Post-flip the mirror targets SQLite rows; resolve the agent's store
-      // path instead of trusting the legacy sessionFile locator marker.
       const storePath = resolveStorePath(params.config.session?.store, {
         agentId: entry.agentId,
       });

@@ -9,7 +9,6 @@ export function usesManagedCollaboration(
   return !options.preserveNativeCollaboration && params.trigger !== "cron";
 }
 
-/** Managed turns select Default; native-supervised turns retain Codex's mode policy. */
 export function buildCodexDefaultCollaborationPolicy(
   config: JsonObject,
   nativeConfig: CodexConfigReadResponse | undefined,
@@ -19,8 +18,6 @@ export function buildCodexDefaultCollaborationPolicy(
     (nativeConfig &&
       (readCodexAuthoredConfigValue(nativeConfig, key) ??
         readCodexConfigValue(nativeConfig.config, key)));
-  // Codex 0.164.0 registers this tool by default, but Default-mode use is a
-  // separate opt-in (core/src/tools/{spec_plan.rs,handlers/request_user_input.rs}).
   const nativeQuestions =
     value("tools.experimental_request_user_input.enabled") !== false &&
     value("features.default_mode_request_user_input") === true;

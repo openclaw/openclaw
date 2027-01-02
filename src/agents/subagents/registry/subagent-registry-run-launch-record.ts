@@ -27,6 +27,8 @@ export function createFailedQueuedRun(
 
 export type RegisterSubagentRunParams = {
   runId: string;
+  startedByPluginId?: string;
+  toolsAllow?: string[];
   requesterTurnRunId?: string;
   nativePluginOwner?: SubagentRunRecord["nativePluginOwner"];
   requiresCompletionAuthority?: SubagentRunRecord["requiresCompletionAuthority"];
@@ -39,6 +41,9 @@ export type RegisterSubagentRunParams = {
   requesterOrigin?: SubagentRunRecord["requesterOrigin"];
   progressOrigin?: SubagentRunRecord["progressOrigin"];
   requesterDisplayKey: string;
+  permissionCeiling?: NonNullable<
+    SubagentRunRecord["requesterOperatorSource"]
+  >["permissionCeiling"];
   task: string;
   taskName?: string;
   requesterAgentId?: string;
@@ -79,6 +84,7 @@ export function createSubagentRegistrationRecord(
   },
 ): SubagentRunRecord {
   const { now, generation, requesterOrigin } = prepared;
+  const { startedByPluginId } = registerParams;
   const runId = registerParams.runId.trim();
   const requesterSessionKey = registerParams.requesterSessionKey.trim();
   const requesterTurnRunId = registerParams.requesterTurnRunId?.trim();
@@ -107,6 +113,7 @@ export function createSubagentRegistrationRecord(
     requesterSessionKey,
     requesterOrigin,
     progressOrigin: registerParams.progressOrigin,
+    toolsAllow: registerParams.toolsAllow,
     requesterDisplayKey: registerParams.requesterDisplayKey,
     requesterAgentId: prepared.requesterAgentId,
     task: registerParams.task,
@@ -137,6 +144,7 @@ export function createSubagentRegistrationRecord(
     createdAt: now,
     execution: {
       status: queued ? "queued" : "running",
+      ...(startedByPluginId ? { startedByPluginId } : {}),
       startedAt: queued ? undefined : now,
       lifecycleGeneration: prepared.lifecycleGeneration,
     },

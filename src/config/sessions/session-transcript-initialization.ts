@@ -7,14 +7,16 @@ import {
   type SessionTranscriptInitializationPublication,
 } from "./session-accessor.sqlite-entry-cache.js";
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
+import { transcriptWriteKeys } from "./session-actor-command.js";
 import { prepareSessionSourceEffect } from "./session-source-authority.js";
 import { parseSessionTranscriptAuthorityReceipts } from "./session-transcript-authority.js";
+import type { TranscriptInitialization } from "./session-transcript-initialization.types.js";
 import { throwSessionWorkerOutcomeUnknown } from "./session-worker-receipt.js";
 
 export async function initializeSessionTranscriptInWorker(
   options: OpenClawAgentDatabaseOptions & { path: string },
   databaseIdentity: string,
-  input: { sessionKey: string; sessionId: string; cwd?: string },
+  input: TranscriptInitialization,
   assertCurrent: () => void,
 ): Promise<void> {
   const authority = await prepareSessionSourceEffect(assertCurrent);
@@ -38,7 +40,6 @@ export async function initializeSessionTranscriptInWorker(
         );
         let unknown = outcome.ok;
         if (admitted) {
-          // Join delivery, then drain the native port before reading native completion.
           await admitted.retained.settled;
           const facts = admitted.admission.committed?.facts;
           const placeholder =
@@ -115,5 +116,6 @@ export async function initializeSessionTranscriptInWorker(
     undefined,
     authority.workspaceEvidence,
     authority.readCustody,
+    transcriptWriteKeys(input.sessionKey, input.sessionId),
   );
 }

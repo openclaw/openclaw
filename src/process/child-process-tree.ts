@@ -11,16 +11,8 @@ export function shouldDetachChildForProcessTree(): boolean {
   return process.platform !== "win32";
 }
 
-// Linux PID_MAX_LIMIT: the kernel always answers ESRCH for a group this large.
 const LINUX_PID_MAX_LIMIT = 4_194_304;
 
-/**
- * Linux hosts can deny negative-PID kill(2) (OpenShell's seccomp rule) with EPERM. A kernel EPERM
- * (a member owned by another UID) proves the group has members, so the denial is only believed
- * when a group that cannot exist is refused with EPERM too, for the same signal as the failing
- * call (a filter can allow signal 0 and deny real signals). The kernel answers that group with
- * ESRCH, so nothing is delivered. Not cached: the answer is per host call.
- */
 export function isDeniedProcessGroupProbe(error: unknown, signal: NodeJS.Signals | 0 = 0): boolean {
   if (process.platform !== "linux" || !hasErrnoCode(error, "EPERM")) {
     return false;
@@ -33,7 +25,6 @@ export function isDeniedProcessGroupProbe(error: unknown, signal: NodeJS.Signals
   }
 }
 
-/** Decides group extinction for `isChildProcessTreeAlive` and spawn-broker cleanup; other probes keep their own EPERM policies. */
 function probeProcessGroup(pgid: number): "gone" | "alive" | "denied" {
   try {
     process.kill(-pgid, 0);
@@ -46,7 +37,6 @@ function probeProcessGroup(pgid: number): "gone" | "alive" | "denied" {
   }
 }
 
-/** A synchronous absence guard immediately before an already-authorized effect. */
 export function isProcessGroupGoneByKernel(pgid: number): boolean {
   return probeProcessGroup(pgid) === "gone";
 }
@@ -83,7 +73,6 @@ export function isChildProcessTreeAlive(child: Pick<ChildProcess, "pid">): boole
     process.kill(child.pid, 0);
     return true;
   } catch (error) {
-    // Only ESRCH proves absence. Permission or probe failures must retain cleanup.
     return !hasErrnoCode(error, "ESRCH");
   }
 }
@@ -99,10 +88,6 @@ export function signalChildProcessTree(
       detached: usedProcessGroup,
       onComplete,
     });
-    // Tree kills can leave already-exited descendants reparented to us as
-    // untracked zombies (#97616). Reap after the Node-tracked root exits so
-    // libuv keeps ownership of its wait status — never waitpid the root, and
-    // never waitpid(-1).
     scheduleAdoptedChildZombieReapAfterExit(child, usedProcessGroup);
     return;
   }

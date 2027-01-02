@@ -122,7 +122,6 @@ function mockUploadDestination(client: UploadTestClient, uploadUrl: string) {
 }
 
 async function useRealUploadGuard(networkFetch: typeof fetch, lookupAddress?: string) {
-  // DNS fixtures own direct routing; an ambient trusted proxy delegates DNS remotely.
   for (const key of [
     "HTTP_PROXY",
     "HTTPS_PROXY",
@@ -378,7 +377,6 @@ describe("sendMessageSlack file upload with user IDs", () => {
       }
       const networkFetch = vi.fn(async () => new Response("ok"));
       if (failure === "private") {
-        // Reproduce a proxy-bearing runner even when the host has no proxy configured.
         vi.stubEnv("https_proxy", "http://proxy.example:8080");
         vi.stubEnv("no_proxy", "");
       }
@@ -429,7 +427,6 @@ describe("sendMessageSlack file upload with user IDs", () => {
         req.resume();
         expect(req).toMatchObject({ method: "POST", url: "/upload" });
         res.once("close", closedResponse.resolve);
-        // Trigger cancellation only after the request arrives, independent of CI load.
         uploadTimeout.controller.abort(
           Object.assign(new Error("request timed out"), { name: "TimeoutError" }),
         );

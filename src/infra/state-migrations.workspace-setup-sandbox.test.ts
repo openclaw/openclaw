@@ -156,7 +156,6 @@ it.each(["discovered workspace", "read failure"] as const)(
       await withTestTimeout(entered.promise, 5_000, "Session-key discovery was not reached");
       expect(settled).not.toHaveBeenCalled();
       await register(sessionKey);
-      // Genuine legacy copies also have a state-dir attestation.
       const attestation = resolveLegacyWorkspaceSourcePaths(path.dirname(legacyPath), {
         env: context.env,
       }).stateDirAttestationPaths[0]!;

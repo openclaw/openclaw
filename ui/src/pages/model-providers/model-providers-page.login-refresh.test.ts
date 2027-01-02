@@ -1,8 +1,9 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ModelAuthStatusResult } from "../../api/types.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   loginHarness,
@@ -21,10 +22,7 @@ import {
   unmountPage,
 } from "./model-providers-page.test-support.tsx";
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 it("keeps the credential step disabled until its configuration refresh settles", async () => {
   const { context, request } = createHarness("writer");
@@ -83,7 +81,6 @@ it("keeps the credential step disabled until its configuration refresh settles",
   });
   const page = appendPage(context);
   try {
-    // The provider's only way in starts straight from its catalog row.
     await openPicker(page);
     await selectProvider(page, "example");
     await waitForSolid(() => {
@@ -186,6 +183,7 @@ it("refreshes the connected provider without reloading usage or replacing other 
 });
 
 it("keeps rows and offers retry when refreshing saved sign-in status fails", async () => {
+  const warning = "Couldn’t refresh provider status. Select Retry to check again.";
   const { context, request, answer } = loginHarness();
   const originalRequest = request.getMockImplementation()!;
   let failStatus = false;
@@ -201,11 +199,7 @@ it("keeps rows and offers retry when refreshing saved sign-in status fails", asy
   const existingRows = page.querySelectorAll("[data-provider-id]");
   failStatus = true;
   answer.resolve({ done: true, status: "done" });
-  await waitForSolid(() =>
-    expect(page.renderRoot.textContent).toContain(
-      "Sign-in saved, but refreshing status failed. Retry",
-    ),
-  );
+  await waitForSolid(() => expect(page.renderRoot.textContent).toContain(warning));
   expect(page.querySelectorAll("[data-provider-id]")).toEqual(existingRows);
   expect(page.querySelector(".settings-loading-skeleton")).toBeNull();
   failStatus = false;
@@ -220,7 +214,7 @@ it("keeps rows and offers retry when refreshing saved sign-in status fails", asy
   await waitForSolid(() =>
     expect(page.querySelector('[data-provider-id="example"]')).not.toBeNull(),
   );
-  expect(page.renderRoot.textContent).not.toContain("refreshing status failed");
+  expect(page.renderRoot.textContent).not.toContain(warning);
   expect(
     request.mock.calls.filter(([method]) => ["usage.status", "sessions.usage"].includes(method)),
   ).toHaveLength(supplementalCalls);
@@ -284,7 +278,7 @@ it.each(["close", "cancel", "complete"] as const)(
   },
 );
 
-it("retains search and Retry controls through admitted core error feedback", async () => {
+it("retains Add provider and Retry controls through admitted core error feedback", async () => {
   const { context, request } = createHarness("main");
   const initialRequest = request.getMockImplementation()!;
   request.mockImplementation(async (method, ...args) =>
@@ -303,10 +297,8 @@ it("retains search and Retry controls through admitted core error feedback", asy
   const row = page.querySelector('[data-provider-id="openai"]');
   const primary = modelPicker(page, "primary");
   const refresh = page.querySelector<HTMLButtonElement>(".model-providers__refresh-button")!;
-  const search = page.querySelector<HTMLInputElement>(".model-providers__search input")!;
-  search.value = "openai";
-  search.dispatchEvent(new Event("input", { bubbles: true }));
-  search.focus();
+  const add = page.querySelector<HTMLButtonElement>("[data-models-add-provider]")!;
+  add.focus();
   const first = createDeferred<unknown>();
   const retry = createDeferred<unknown>();
   let reads = 0;
@@ -322,14 +314,13 @@ it("retains search and Retry controls through admitted core error feedback", asy
   await waitForSolid(() => expect(refresh.disabled).toBe(true));
   expect(page.querySelector('[data-provider-id="openai"]')).toBe(row);
   expect(modelPicker(page, "primary")).toBe(primary);
-  expect(page.querySelector(".model-providers__search input")).toBe(search);
-  expect(document.activeElement).toBe(search);
+  expect(page.querySelector("[data-models-add-provider]")).toBe(add);
+  expect(document.activeElement).toBe(add);
   first.reject(new Error("Core status unavailable"));
   await waitForSolid(() =>
     expect(page.renderRoot.textContent).toContain("Core status unavailable"),
   );
   expect(refresh.disabled).toBe(false);
-  search.dispatchEvent(new Event("input", { bubbles: true }));
   await page.updateComplete;
   expect(
     page
@@ -346,8 +337,7 @@ it("retains search and Retry controls through admitted core error feedback", asy
   expect(button.isConnected).toBe(true);
   expect(document.activeElement).toBe(button);
   expect(page.renderRoot.textContent).toContain("Core status unavailable");
-  expect(page.querySelector(".model-providers__search input")).toBe(search);
-  expect(search.value).toBe("openai");
+  expect(page.querySelector("[data-models-add-provider]")).toBe(add);
   retry.resolve(createAuthStatus());
   await waitForSolid(() =>
     expect(page.renderRoot.textContent).not.toContain("Core status unavailable"),
@@ -355,5 +345,5 @@ it("retains search and Retry controls through admitted core error feedback", asy
   expect(refresh.disabled).toBe(false);
   expect(modelPicker(page, "primary")).toBe(primary);
   expect(page.querySelector('[data-provider-id="openai"]')).not.toBeNull();
-  expect(page.querySelector(".model-providers__search input")).toBe(search);
+  expect(page.querySelector("[data-models-add-provider]")).toBe(add);
 });

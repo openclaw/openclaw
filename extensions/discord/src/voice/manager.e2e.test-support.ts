@@ -56,7 +56,6 @@ export function createRealtimeBridgeTestHelpers(
     return { bridgeParams: bridgeParamsAt(index), session: result.value };
   };
   const lastRealtimeBridge = () => realtimeBridgeAt(createBridge.mock.calls.length - 1);
-  // Factory callbacks can fire before their mock result is available.
   const lastRealtimeBridgeParams = () => bridgeParamsAt(createBridge.mock.calls.length - 1);
   const sentUserMessages = (session?: typeof voiceTestMocks.realtimeSessionMock) => {
     const sessions = session
@@ -93,7 +92,15 @@ export function createDiscordVoiceTestHelpers(updateVoiceStateMock: ReturnType<t
       fetchChannel: vi.fn(async (channelId: string): Promise<VoiceChannelInfo | null> =>
         createVoiceChannelInfo(channelId),
       ),
-      fetchGuild: vi.fn(async (guildId: string) => ({ id: guildId, name: "Guild One" })),
+      fetchGuild: vi.fn(async (guildId: string) => ({
+        id: guildId,
+        name: "Guild One",
+        rawData: {
+          id: guildId,
+          owner_id: "u-server-owner",
+          roles: [{ id: guildId, permissions: "66560" }],
+        },
+      })),
       getPlugin: vi.fn((id?: string): unknown =>
         id === "gateway"
           ? {
@@ -104,8 +111,11 @@ export function createDiscordVoiceTestHelpers(updateVoiceStateMock: ReturnType<t
             ? voicePlugin()
             : undefined,
       ),
-      fetchMember: vi.fn() as Mock,
-      fetchUser: vi.fn() as Mock,
+      fetchMember: vi.fn(async (_guildId: string, userId: string) => ({
+        user: { id: userId, username: userId },
+        roles: [],
+      })) as Mock,
+      fetchUser: vi.fn(async (userId: string) => ({ id: userId, username: userId })) as Mock,
     };
   };
 

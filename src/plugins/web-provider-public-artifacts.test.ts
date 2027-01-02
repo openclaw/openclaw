@@ -1,4 +1,3 @@
-// Covers web provider public artifact extraction from plugin metadata.
 import { describe, expect, it } from "vitest";
 import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
 import {

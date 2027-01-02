@@ -1,9 +1,9 @@
-import CoreText
+import OpenClawKit
 import SwiftUI
 import UIKit
 
 enum OpenClawType {
-    // MARK: - Display — Red Hat Display
+    // MARK: - Display — the theme heading face (Red Hat Display natively)
 
     static var title1: Font {
         scaledVariable(.display, weight: Display.heavyTitle, size: 34, relativeTo: .largeTitle)
@@ -29,7 +29,7 @@ enum OpenClawType {
         scaledVariable(.display, weight: Display.opticalBold, size: 17, relativeTo: .headline)
     }
 
-    // MARK: - Body — Inter
+    // MARK: - Body — the theme text face (Inter natively)
 
     static var body: Font {
         scaledVariable(.body, weight: Body.regular, size: 17, relativeTo: .body)
@@ -48,7 +48,22 @@ enum OpenClawType {
     }
 
     static var subheadSemiBold: Font {
-        scaledVariable(.display, weight: Display.opticalSemiBold, size: 15, relativeTo: .subheadline)
+        scaledVariable(.display, weight: Display.opticalSemiBold, size: subheadSize, relativeTo: .subheadline)
+    }
+
+    /// `subheadSemiBold` for names that get hard to read at the smallest text sizes. Below the default
+    /// text size the name grows by `points`, but never past its size at the default; from the default
+    /// up, including the accessibility sizes, it matches `subheadSemiBold`.
+    static func subheadSemiBold(growingBelowDefaultBy points: CGFloat) -> Font {
+        Font(self.subheadSemiBoldUIFont(growingBelowDefaultBy: points))
+    }
+
+    static func subheadSemiBoldUIFont(growingBelowDefaultBy points: CGFloat) -> UIFont {
+        let font = self.scaledVariableUIFont(
+            .display, weight: Display.opticalSemiBold, size: Self.subheadSize, relativeTo: .subheadline)
+        // UIFontMetrics returns the base size at the default category, so the cap is that size.
+        guard font.pointSize < Self.subheadSize else { return font }
+        return font.withSize(min(font.pointSize + points, Self.subheadSize))
     }
 
     static var subheadBold: Font {
@@ -87,12 +102,26 @@ enum OpenClawType {
         self.scaledVariable(.body, weight: Body.bold, size: size, relativeTo: .caption1)
     }
 
+    /// A theme's name in that theme's own face, whichever theme the app is using.
+    static func themeName(in face: OpenClawFontFace, size: CGFloat) -> Font {
+        Font(face.uiFont(weight: Body.semiBold, size: size))
+    }
+
     static var caption2: Font {
         scaledVariable(.body, weight: Body.regular, size: 11, relativeTo: .caption2)
     }
 
     static var caption2Medium: Font {
-        scaledVariable(.body, weight: Body.medium, size: 11, relativeTo: .caption2)
+        self.caption2Medium(compatibleWith: .current)
+    }
+
+    static func caption2Medium(compatibleWith traits: UITraitCollection) -> Font {
+        Font(self.scaledVariableUIFont(
+            .body,
+            weight: Body.medium,
+            size: 11,
+            relativeTo: .caption2,
+            compatibleWith: traits))
     }
 
     static var caption2SemiBold: Font {
@@ -316,6 +345,8 @@ enum OpenClawType {
         let textInputFont: UIFont
     }
 
+    private static let subheadSize: CGFloat = 15
+
     private enum Display {
         static let postScriptName = "RedHatDisplay-Regular"
         static let opticalSemiBold: CGFloat = 650
@@ -338,9 +369,6 @@ enum OpenClawType {
         static let semiBold = "JetBrainsMono-SemiBold"
     }
 
-    private static let fontWeightAxis = NSNumber(value: 2_003_265_652) // "wght"
-    private static let opticalSizeAxis = NSNumber(value: 1_869_640_570) // "opsz"
-
     private static func scaledVariable(
         _ family: VariableFont,
         weight: CGFloat,
@@ -357,14 +385,22 @@ enum OpenClawType {
         weight: CGFloat,
         size: CGFloat,
         relativeTo textStyle: UIFont.TextStyle,
-        maximumPointSize: CGFloat? = nil) -> UIFont
+        maximumPointSize: CGFloat? = nil,
+        compatibleWith traits: UITraitCollection = .current) -> UIFont
     {
-        // The scale follows Dynamic Type; weight and family include every variable-font axis below.
-        let category = UITraitCollection.current.preferredContentSizeCategory.rawValue
-        let key = "\(family)|\(weight)|\(size)|\(textStyle.rawValue)|\(maximumPointSize ?? 0)|\(category)" as NSString
+        // The scale follows Dynamic Type; the theme face, weight and size cover every variable-font axis below.
+        let face = self.face(family)
+        let category = traits.preferredContentSizeCategory.rawValue
+        let name = face.postScriptName ?? "system"
+        let key = "\(name)|\(weight)|\(size)|\(textStyle.rawValue)|\(maximumPointSize ?? 0)|\(category)" as NSString
         if let font = self.scaledFontCache.object(forKey: key) { return font }
         let font = self.makeScaledVariableUIFont(
-            family, weight: weight, size: size, relativeTo: textStyle, maximumPointSize: maximumPointSize)
+            face,
+            weight: weight,
+            size: size,
+            relativeTo: textStyle,
+            maximumPointSize: maximumPointSize,
+            compatibleWith: traits)
         self.scaledFontCache.setObject(font, forKey: key)
         return font
     }
@@ -376,29 +412,26 @@ enum OpenClawType {
         return cache
     }()
 
+    /// The Control UI theme's face for headings or for text; the native pairing is Red Hat Display and Inter.
+    private static func face(_ family: VariableFont) -> OpenClawFontFace {
+        let typography = OpenClawAppearanceStore.shared.typography
+        return family == .display ? typography.uiDisplay : typography.uiBody
+    }
+
     private static func makeScaledVariableUIFont(
-        _ family: VariableFont,
+        _ face: OpenClawFontFace,
         weight: CGFloat,
         size: CGFloat,
         relativeTo textStyle: UIFont.TextStyle,
-        maximumPointSize: CGFloat?) -> UIFont
+        maximumPointSize: CGFloat?,
+        compatibleWith traits: UITraitCollection) -> UIFont
     {
-        let name = family == .display ? Display.postScriptName : Body.postScriptName
-        var variations = [self.fontWeightAxis: weight]
-        if family == .body {
-            variations[self.opticalSizeAxis] = min(max(size, 14), 32)
-        }
-        guard UIFont(name: name, size: size) != nil else {
-            let fallback = UIFont.systemFont(ofSize: size)
-            return self.scaledUIFont(fallback, relativeTo: textStyle, maximumPointSize: maximumPointSize)
-        }
-
-        let descriptor = UIFontDescriptor(fontAttributes: [
-            .name: name,
-            kCTFontVariationAttribute as UIFontDescriptor.AttributeName: variations,
-        ])
-        let base = UIFont(descriptor: descriptor, size: size)
-        return self.scaledUIFont(base, relativeTo: textStyle, maximumPointSize: maximumPointSize)
+        let base = face.uiFont(weight: weight, size: size)
+        return self.scaledUIFont(
+            base,
+            relativeTo: textStyle,
+            maximumPointSize: maximumPointSize,
+            compatibleWith: traits)
     }
 
     private static func scaledFont(
@@ -414,13 +447,14 @@ enum OpenClawType {
     private static func scaledUIFont(
         _ base: UIFont,
         relativeTo textStyle: UIFont.TextStyle,
-        maximumPointSize: CGFloat?) -> UIFont
+        maximumPointSize: CGFloat?,
+        compatibleWith traits: UITraitCollection) -> UIFont
     {
         let metrics = UIFontMetrics(forTextStyle: textStyle)
         if let maximumPointSize {
             return metrics.scaledFont(
-                for: base, maximumPointSize: maximumPointSize, compatibleWith: UITraitCollection.current)
+                for: base, maximumPointSize: maximumPointSize, compatibleWith: traits)
         }
-        return metrics.scaledFont(for: base, compatibleWith: UITraitCollection.current)
+        return metrics.scaledFont(for: base, compatibleWith: traits)
     }
 }

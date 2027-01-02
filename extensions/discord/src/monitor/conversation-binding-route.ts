@@ -32,7 +32,6 @@ function prepareDiscordBindingRoute(params: DiscordConversationBindingRouteParam
       baseRoute = params.resolveRoute(selection);
       return baseRoute;
     },
-    // Processing owns the awaited activity write after preflight completes.
     touchBinding: false,
     conversation: {
       channel: "discord",

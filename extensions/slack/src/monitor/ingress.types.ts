@@ -2,9 +2,15 @@ import type { ChannelIngressMonitorLifecycle } from "openclaw/plugin-sdk/channel
 
 export type SlackIngressTurnLifecycle = Omit<
   ChannelIngressMonitorLifecycle,
-  "onAdoptionFinalizing"
+  "onAdoptionFinalizing" | "abortSignal"
 > & {
-  onSessionRouted?: (sessionKey: string) => Promise<void>;
-  /** A logical duplicate awaits its existing owner before session routing. */
+  abortSignal?: AbortSignal;
+  onSessionRouted?: (
+    sessionKey: string,
+    onWaiting?: () => void,
+    abortSignal?: AbortSignal,
+  ) => Promise<void>;
+  onDebounceBuffered?: () => { laneKey: string; lifecycle: ChannelIngressMonitorLifecycle };
+  debouncePredecessor?: Promise<boolean>;
   onDispatchWaiting?: () => void;
 };

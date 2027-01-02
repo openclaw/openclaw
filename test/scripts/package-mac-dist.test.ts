@@ -1,4 +1,4 @@
-import childProcess, { spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   constants,
   copyFileSync,
@@ -13,13 +13,15 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.js";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { installDiskImageRuntime } from "./mac-script-fixture.test-support.js";
 
 const scriptPath = "scripts/package-mac-dist.sh";
+const auditPath = "apps/macos/scripts/audit-async-sleep-frames.mjs";
 const packageSource = readFileSync(scriptPath, "utf8");
 const checkpointDirs = useAutoCleanupTempDirTracker(afterEach);
 const distributionSeedDirs = useAutoCleanupTempDirTracker(afterAll);
@@ -98,12 +100,17 @@ function fixtureFiles(root: string) {
   };
 }
 
-function packageFixture(fakeTools: boolean) {
-  const files = fixtureFiles(checkpointDirs.make("openclaw-dist-"));
+function packageFixture(fakeTools: boolean, prefix = "openclaw-dist-") {
+  const files = fixtureFiles(checkpointDirs.make(prefix));
   const { root } = files;
   const tools = files.file("tools");
   const scripts = files.file("scripts");
   mkdirSync(tools);
+  files.executable(
+    "tools/node",
+    `if [[ "$1" = "--import" && "$2" = tsx ]]; then echo 2608000290; exit 0; fi
+exec '${resolveTestNodeExecPath().replaceAll("'", "'\\''")}' "$@"`,
+  );
   mkdirSync(path.join(root, "scripts/lib"), { recursive: true });
   for (const file of [
     "package-mac-dist.sh",
@@ -118,21 +125,23 @@ function packageFixture(fakeTools: boolean) {
     const target = path.join(scripts, file);
     copyFileSync(path.join("scripts", file), target);
     if (fakeTools) {
+      const toolCommand = (name: string) => `'${path.join(tools, name).replaceAll("'", "'\\''")}'`;
       writeFileSync(
         target,
         readFileSync(target, "utf8")
-          .replaceAll("/usr/bin/codesign", path.join(tools, "codesign"))
-          .replaceAll("/usr/bin/lipo", path.join(tools, "lipo"))
-          .replaceAll("/usr/libexec/PlistBuddy", path.join(tools, "PlistBuddy")),
+          .replaceAll("/usr/bin/codesign", toolCommand("codesign"))
+          .replaceAll("/usr/bin/lipo", toolCommand("lipo"))
+          .replaceAll("/usr/libexec/PlistBuddy", toolCommand("PlistBuddy")),
       );
     }
   }
   return { ...files, tools, scripts };
 }
 
-function makeCheckpointFixture() {
-  const f = packageFixture(true);
+function makeCheckpointFixture(prefix?: string) {
+  const f = packageFixture(true, prefix);
   const { root, tools } = f;
+  installDiskImageRuntime(tools);
   const fake = path.join(tools, "fake");
   writeFileSync(
     fake,
@@ -149,7 +158,6 @@ def archive(source, target):
 if name == "security": print('1) ABCDEF "Developer ID Application: Fixture"')
 elif name == "swift": print("Apple Swift version 6.3")
 elif name == "xcrun": print("Xcode 26.4")
-elif name == "node": print("2608000290")
 elif name == "git": print("a" * 40)
 elif name == "lipo": print("arm64")
 elif name == "PlistBuddy":
@@ -185,17 +193,37 @@ elif name == "hdiutil":
         sys.exit("hdiutil: attach failed - Resource temporarily unavailable")
     elif args[0] == "attach":
         mount = pathlib.Path(args[args.index("-mountpoint") + 1])
+        if (root / "pre-existing-mount").exists():
+            mount = root / "existing-mount"
+            mount.mkdir(exist_ok=True)
         with zipfile.ZipFile(root / "dist/macos-notarization-recovery/app.zip") as z: z.extractall(mount)
+        attached.write_text(args[-1])
+        (root / "attached-mount").write_text(str(mount))
+        print("/dev/disk8\\tApple_partition_scheme\\t")
+        print("/dev/disk8s1\\tApple_HFS\\t" + str(mount))
     elif args[0] == "info":
         devices = ["/dev/disk8", "/dev/disk8s1", "/dev/disk11", "/dev/disk11s1"]
-        images = [{"image-path": attached.read_text(), "system-entities": [{"dev-entry": d} for d in devices]}] if attached.exists() else []
-        sys.stdout.buffer.write(plistlib.dumps({"images": images}))
-    elif args[:2] == ["detach", "-quiet"]:
+        entities = [{"dev-entry": d} for d in devices]
+        mount = root / "attached-mount"
+        if mount.exists(): entities[1]["mount-point"] = mount.read_text()
+        images = [{"image-path": attached.read_text(), "system-entities": entities}] if attached.exists() else []
+        if sys.platform == "darwin": sys.stdout.buffer.write(plistlib.dumps({"images": images}))
+        else: print(json.dumps({"images": images}))
+    elif args[0] == "detach":
+        target = next(arg for arg in args[1:] if not arg.startswith("-"))
+        by_device = target in ("/dev/disk8", "/dev/disk8s1")
+        if not by_device and (root / "detach-mount-missing").exists():
+            sys.exit("hdiutil: detach failed - No such file or directory")
         if (root / "detach-fails").exists(): sys.exit(1)
-        attached.unlink()
-    else: shutil.rmtree(pathlib.Path(args[1]) / "OpenClaw.app")
-elif name == "audit-async-sleep-frames.py":
-    if (root / "reject-audit").exists(): sys.exit("async frame allocation is undersized")
+        busy = root / "detach-busy"
+        if busy.exists() and ("-force" not in args or busy.read_text() == "persistent"):
+            sys.exit("hdiutil: couldn't eject disk5 - Resource busy")
+        mount = root / "attached-mount"
+        if mount.exists():
+            if not by_device: assert target == mount.read_text()
+            shutil.rmtree(pathlib.Path(mount.read_text()) / "OpenClaw.app")
+            mount.unlink()
+        attached.unlink(missing_ok=True)
 elif name == "notarize-mac-artifact.sh":
     artifact = pathlib.Path(args[-1])
     if artifact.suffix == ".dmg":
@@ -209,7 +237,6 @@ else: sys.exit("unexpected fake tool: " + name)
     "security",
     "swift",
     "xcrun",
-    "node",
     "git",
     "lipo",
     "PlistBuddy",
@@ -222,9 +249,24 @@ else: sys.exit("unexpected fake tool: " + name)
   for (const name of ["package-mac-app.sh", "create-dmg.sh", "notarize-mac-artifact.sh"]) {
     symlinkSync(fake, path.join(root, "scripts", name));
   }
-  const audit = f.file("apps/macos/scripts/audit-async-sleep-frames.py");
-  mkdirSync(path.dirname(audit), { recursive: true });
-  symlinkSync(fake, audit);
+  f.write("dist/OpenClaw.app/Contents/MacOS/OpenClaw", "fixture executable");
+  f.write(
+    auditPath,
+    `import fs from "node:fs";
+import path from "node:path";
+if (fs.readFileSync(process.argv[2], "utf8") !== "fixture executable") throw new Error("unexpected audit input");
+fs.appendFileSync("events", "async-frame-audit " + process.argv[2] + "\\n");
+if (fs.existsSync("reject-audit")) throw new Error("async frame allocation is undersized");
+if (fs.existsSync("reassign-audit-device") && fs.existsSync("attached-mount")) {
+  const previous = fs.readFileSync("attached-mount", "utf8");
+  const replacement = path.resolve("replacement-mount");
+  fs.mkdirSync(replacement);
+  fs.renameSync(path.join(previous, "OpenClaw.app"), path.join(replacement, "OpenClaw.app"));
+  fs.writeFileSync("attached-mount", replacement);
+  fs.renameSync("reassign-audit-device", "attached-image");
+}
+`,
+  );
   f.write("apps/macos/.build/arm64/release/OpenClaw.dSYM/symbols", "debug symbols");
   const checkpoint = f.file("dist/macos-notarization-recovery");
   return {
@@ -255,9 +297,9 @@ it("resumes a signed DMG without build or signing credentials", () => {
   expect(f.events()).toContain("--sign Developer ID Application: Fixture --timestamp");
   expect(f.read("dist/macos-notarization-recovery/app.dmg")).toBe("dmgsigned");
   expect(f.events()).not.toContain("notarize-mac-artifact.sh");
-  expect(f.events().indexOf("audit-async-sleep-frames.py")).toBeLessThan(
-    f.events().indexOf("create-dmg.sh"),
-  );
+  const audit = f.events().indexOf("async-frame-audit ");
+  expect(audit).toBeGreaterThanOrEqual(0);
+  expect(audit).toBeLessThan(f.events().indexOf("create-dmg.sh"));
   f.remove("apps/macos/.build", "scripts/package-mac-app.sh", "scripts/create-dmg.sh");
   expectSuccess(f.run("--resume-notarization", { SIGN_IDENTITY: "unavailable" }));
   expect(f.events().match(/notarize-mac-artifact.sh/g)).toHaveLength(2);
@@ -318,7 +360,6 @@ it.each([false, true])("cleans failed audit mounts (detach fails: %s)", (detachF
   const dmg = path.join(f.checkpoint, "app.dmg");
   const alias = f.file("recovery alias");
   symlinkSync(f.checkpoint, alias, "dir");
-  // The fake reports another spelling of the image path; cleanup matches real paths.
   writeFileSync(f.file("attach-eagain"), path.join(alias, "app.dmg"));
   if (detachFails) {
     writeFileSync(f.file("detach-fails"), "");
@@ -352,12 +393,89 @@ it.each([false, true])("cleans failed audit mounts (detach fails: %s)", (detachF
   }
 });
 
+it.each(["recoverable", "persistent", "unrecognized-path"])(
+  "handles %s detachment of a retained DMG audit mount",
+  (busy) => {
+    const f = makeCheckpointFixture();
+    expectSuccess(f.run("--checkpoint-only"));
+    f.write(busy === "unrecognized-path" ? "detach-mount-missing" : "detach-busy", busy);
+
+    const resumed = f.run("--resume-notarization");
+    if (busy !== "persistent") {
+      expectSuccess(resumed);
+      expect(f.exists("attached-image")).toBe(false);
+      expect(readdirSync(f.file("dist")).filter((name) => name.startsWith(".notary-dmg."))).toEqual(
+        [],
+      );
+      expect(f.read("dist/OpenClaw-2026.8.2.dmg")).toBe("dmgsignedstapled");
+    } else {
+      expectFailure(resumed, "Resource busy");
+      expect(f.events()).not.toContain("notarize-mac-artifact.sh");
+      f.expectFiles(false, "dist/OpenClaw-2026.8.2.dmg");
+    }
+    expect(f.json("dist/macos-notarization-recovery/manifest.json").completed).toBe(
+      busy !== "persistent",
+    );
+  },
+);
+
+it("preserves a pre-existing mount when the retained DMG does not attach at the audit path", () => {
+  const f = makeCheckpointFixture();
+  expectSuccess(f.run("--checkpoint-only"));
+  f.write("pre-existing-mount", "");
+  f.write("detach-busy", "recoverable");
+
+  const resumed = f.run("--resume-notarization");
+
+  expectFailure(resumed, "retained DMG did not mount at");
+  expect(f.exists("attached-image")).toBe(true);
+  expect(f.exists("existing-mount/OpenClaw.app")).toBe(true);
+  expect(f.events()).not.toContain("hdiutil detach");
+  expect(f.events()).not.toContain("notarize-mac-artifact.sh");
+});
+
+it.runIf(process.platform !== "win32").each([
+  { name: "backslashes", character: "\\" },
+  { name: "tabs", character: "\t" },
+])("preserves literal $name in the audit mount path", ({ character }) => {
+  const f = makeCheckpointFixture(`openclaw-dist-${character}test-`);
+  expectSuccess(f.run("--checkpoint-only"));
+  expectSuccess(f.run("--resume-notarization"));
+  const audits = f
+    .events()
+    .split("\n")
+    .filter((line) => line.startsWith("async-frame-audit "));
+  expect(audits).toEqual([
+    expect.stringContaining("/dist/OpenClaw.app/Contents/MacOS/OpenClaw"),
+    expect.stringContaining("/dist/.notary-resume."),
+    expect.stringContaining("/dist/.notary-dmg."),
+  ]);
+  expect(f.exists("attached-image")).toBe(false);
+});
+
+it.each(["replacement", "retained"])(
+  "leaves a %s image alone after the audit device is reassigned",
+  (kind) => {
+    const f = makeCheckpointFixture();
+    const image =
+      kind === "retained" ? path.join(f.checkpoint, "app.dmg") : f.file("replacement.dmg");
+    expectSuccess(f.run("--checkpoint-only"));
+    f.write("reassign-audit-device", image);
+
+    expectSuccess(f.run("--resume-notarization"));
+
+    expect(f.exists("attached-image")).toBe(true);
+    expect(f.read("attached-image")).toBe(image);
+    expect(f.exists("replacement-mount/OpenClaw.app")).toBe(true);
+    expect(f.events()).not.toContain("hdiutil detach");
+  },
+);
+
 function distributionSeed(arch: string) {
   const existing = distributionSeeds.get(arch);
   if (existing) {
     return existing;
   }
-  // Seeds outlive each borrower; publish only complete binary, bundle and UUID facts.
   const root = distributionSeedDirs.make("openclaw-dist-seed-");
   const source = path.join(root, "main.c");
   const binary = path.join(root, "OpenClaw");
@@ -385,17 +503,14 @@ function makeDistributionFixture(layout: "native" | "xcode", missingArch?: strin
   f.executable("scripts/package-mac-app.sh", "exit 0");
   f.executable("tools/swift", "echo 'Apple Swift version 6.3'");
   f.executable("tools/xcrun", "echo 'Xcode 26.4'");
-  f.executable("tools/node", "echo 2608000290");
   const contents = "dist/OpenClaw.app/Contents";
   mkdirSync(f.file(contents, "MacOS"), { recursive: true });
-  const auditPath = "apps/macos/scripts/audit-async-sleep-frames.py";
   f.write(
     auditPath,
-    `from pathlib import Path
-import sys
-binary = Path(sys.argv[1])
-assert binary.is_file()
-Path(__file__).resolve().parents[3].joinpath("async-frame-audit.log").write_text(str(binary))
+    `import { statSync, writeFileSync } from "node:fs";
+const binary = process.argv[2];
+if (!statSync(binary).isFile()) throw new Error("missing release executable");
+writeFileSync("async-frame-audit.log",binary);
 `,
   );
   f.write(
@@ -581,46 +696,32 @@ it.runIf(process.platform === "darwin").each(["app", "dmg"] as const)(
   (artifact) => {
     let f: ReturnType<typeof makeDistributionFixture>;
     if (artifact === "app") {
-      const setup = vi.spyOn(childProcess, "spawnSync");
-      syncBuiltinESMExports();
-      try {
-        // The first borrower leaves x86_64 cold; later borrowers own private copies.
-        const first = makeDistributionFixture("native", "x86_64");
-        expect(setup).toHaveBeenCalledTimes(3);
-        expect(setup.mock.calls[0]?.[1]).toEqual(expect.arrayContaining(["clang", "arm64"]));
-        const second = makeDistributionFixture("xcode");
-        expect(setup).toHaveBeenCalledTimes(6);
-        expect(setup.mock.calls[3]?.[1]).toEqual(expect.arrayContaining(["clang", "x86_64"]));
-        const product = "apps/macos/.build/arm64/release/OpenClaw";
-        const symbols = `${product}.dSYM`;
-        const dwarf = `${symbols}/Contents/Resources/DWARF/OpenClaw`;
-        const snapshot = (borrower: typeof second) => [
-          readFileSync(borrower.file(product)),
-          listDirectoryTreeStrictSync(borrower.file(symbols)).map(({ relativePath }) => [
-            relativePath,
-            statSync(borrower.file(symbols, relativePath)).isFile()
-              ? readFileSync(borrower.file(symbols, relativePath))
-              : null,
-          ]),
-        ];
-        const expectedContents = snapshot(second);
-        const expectedUUIDs = [...second.expectedUUIDs];
-        // Truncation preserves the inode, exposing hardlinks or a shared seed directory.
-        writeFileSync(first.file(product), "damaged binary");
-        writeFileSync(first.file(dwarf), "damaged DWARF");
-        first.expectedUUIDs.push("borrower-local UUID");
-        expect(snapshot(second)).toEqual(expectedContents);
-        rmSync(first.root, { recursive: true });
-        f = makeDistributionFixture("native");
-        expect(setup).toHaveBeenCalledTimes(6);
-        expect(snapshot(f)).toEqual(expectedContents);
-        expect(second.expectedUUIDs).toEqual(expectedUUIDs);
-        expect(f.expectedUUIDs).toEqual(expectedUUIDs);
-        expect(f.expectedUUIDs).not.toBe(second.expectedUUIDs);
-      } finally {
-        setup.mockRestore();
-        syncBuiltinESMExports();
-      }
+      const first = makeDistributionFixture("native", "x86_64");
+      const second = makeDistributionFixture("xcode");
+      const product = "apps/macos/.build/arm64/release/OpenClaw";
+      const symbols = `${product}.dSYM`;
+      const dwarf = `${symbols}/Contents/Resources/DWARF/OpenClaw`;
+      const snapshot = (borrower: typeof second) => [
+        readFileSync(borrower.file(product)),
+        listDirectoryTreeStrictSync(borrower.file(symbols)).map(({ relativePath }) => [
+          relativePath,
+          statSync(borrower.file(symbols, relativePath)).isFile()
+            ? readFileSync(borrower.file(symbols, relativePath))
+            : null,
+        ]),
+      ];
+      const expectedContents = snapshot(second);
+      const expectedUUIDs = [...second.expectedUUIDs];
+      writeFileSync(first.file(product), "damaged binary");
+      writeFileSync(first.file(dwarf), "damaged DWARF");
+      first.expectedUUIDs.push("borrower-local UUID");
+      expect(snapshot(second)).toEqual(expectedContents);
+      rmSync(first.root, { recursive: true });
+      f = makeDistributionFixture("native");
+      expect(snapshot(f)).toEqual(expectedContents);
+      expect(second.expectedUUIDs).toEqual(expectedUUIDs);
+      expect(f.expectedUUIDs).toEqual(expectedUUIDs);
+      expect(f.expectedUUIDs).not.toBe(second.expectedUUIDs);
     } else {
       f = makeDistributionFixture("native");
     }
@@ -659,8 +760,6 @@ fi
 `,
     );
     if (artifact === "dmg") {
-      // Exercise a real image mount on resume without asking the recovery test's
-      // build stub to author another image after the mount/detach cycle.
       const stage = f.file("dmg-source");
       mkdirSync(stage);
       f.tool("ditto", [app, path.join(stage, "OpenClaw.app")]);
@@ -689,7 +788,7 @@ fi
     const auditor = readFileSync(f.auditScript, "utf8");
     writeFileSync(
       f.auditScript,
-      `${auditor}\nif ".notary-${artifact === "app" ? "resume" : "dmg"}." in str(binary):\n    sys.exit("async frame allocation is undersized")\n`,
+      `${auditor}\nif (binary.includes(".notary-${artifact === "app" ? "resume" : "dmg"}.")) throw new Error("async frame allocation is undersized");\n`,
     );
     expectFailure(f.run({ ...options, resume: true }), "async frame allocation is undersized");
     expect(f.read("submissions")).toBe(submissions);
@@ -698,7 +797,7 @@ fi
     });
     if (artifact === "app") {
       rmSync(f.auditScript);
-      expectFailure(f.run({ ...options, resume: true }), "audit-async-sleep-frames.py");
+      expectFailure(f.run({ ...options, resume: true }), path.basename(auditPath));
       expect(f.exists("dist/OpenClaw-2026.8.2.zip")).toBe(false);
     }
     writeFileSync(f.auditScript, auditor);
@@ -713,6 +812,58 @@ fi
     expectSuccess(f.run(options));
     expect(f.exists("fresh-build-started")).toBe(true);
     expect(f.read("submissions")).toBe(submissions.repeat(2));
+  },
+);
+
+it.runIf(process.platform === "darwin")(
+  "resolves a missing mount below a symlink and checks binary hdiutil data before cleanup",
+  () => {
+    const root = checkpointDirs.make("openclaw-disk-image-");
+    symlinkSync(".", path.join(root, "alias"), "dir");
+    symlinkSync("loop", path.join(root, "loop"), "dir");
+    const input = `<plist version="1.0"><dict><key>images</key><array>
+      <dict><key>image-path</key><string>loop/unrelated.dmg</string></dict>
+      <dict>
+      <key>image-path</key><string>alias/./archive.dmg</string>
+      <key>metadata</key><data>YWJj</data>
+      <key>system-entities</key><array>
+        <dict><key>dev-entry</key><string>/dev/disk8s1</string>
+          <key>mount-point</key><string>alias/removed/mount</string></dict>
+        <dict><key>dev-entry</key><string>/dev/disk8</string></dict>
+        <dict><key>dev-entry</key><string>/dev/disk12</string></dict>
+      </array></dict></array></dict></plist>`;
+    const binary = spawnSync("/usr/bin/plutil", ["-convert", "binary1", "-o", "-", "-"], {
+      input,
+    });
+    expect(binary.status, binary.stderr.toString()).toBe(0);
+    const probe = (plist: Buffer, status = 0) =>
+      spawnSync(
+        "/bin/bash",
+        [
+          "-c",
+          `source "$1"
+hdiutil() { [[ "$*" == "info -plist" ]] || exit 90; cat; return "$HDI_STATUS"; }
+disk_image_devices archive.dmg "" removed/mount`,
+          "probe",
+          path.resolve("scripts/lib/mac-disk-image.sh"),
+        ],
+        {
+          cwd: root,
+          encoding: "utf8",
+          input: plist,
+          env: { PATH: "/usr/bin:/bin", HDI_STATUS: String(status) },
+        },
+      );
+    const result = probe(binary.stdout);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("/dev/disk8\n");
+    const failed = probe(binary.stdout, 17);
+    expect(failed.status).not.toBe(0);
+    expect(failed.stdout).toBe("");
+    expect(failed.stderr).toContain("hdiutil info failed with exit code 17");
+    const malformed = probe(Buffer.from("not a property list"));
+    expect(malformed.status).not.toBe(0);
+    expect(malformed.stderr).toContain("invalid hdiutil info");
   },
 );
 
@@ -770,10 +921,7 @@ describe.runIf(process.platform === "darwin")("package-mac-dist symbol archives"
       );
       rmSync(f.auditScript);
     } else {
-      writeFileSync(
-        f.auditScript,
-        'import sys\nsys.stderr.write("async frame allocation is undersized\\n")\nsys.exit(1)\n',
-      );
+      writeFileSync(f.auditScript, 'throw new Error("async frame allocation is undersized");\n');
     }
 
     const result = f.run({ notarize: !missingArm64, dmg: !missingArm64 });

@@ -1,7 +1,7 @@
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { ComputerToolTransport } from "../../agents/tools/computer-tool.js";
 import { onAgentEvent, type AgentEventPayload } from "../../infra/agent-events.js";
 import {
@@ -51,6 +51,21 @@ function request(
           ? { executionId, action: "__close_execution", reason: "completion" }
           : { executionId, action: "type", text: "session desktop only" },
   };
+}
+
+async function prepareRpcService(h: Harness) {
+  const service = createWorkerComputerService(h.options);
+  const prepared = await service.prepare(h.claim);
+  if (!prepared) {
+    throw new Error("Expected a prepared session desktop");
+  }
+  prepared.bind(h.run, h.workerSource);
+  return { service, prepared };
+}
+
+function rpcFrame(action: "snapshot" | "type" | "close") {
+  const input = request(action);
+  return { command: input.command, paramsJson: JSON.stringify(input.commandParams) };
 }
 
 const revocations: Array<{ name: string; revoke(harness: Harness): void }> = [
@@ -269,26 +284,15 @@ describe("session computer transport", () => {
 
   it("preserves bounded native close causes in the worker RPC error", async () => {
     const h = createHarness();
-    const service = createWorkerComputerService(h.options);
-    const prepared = await service.prepare(h.claim);
-    if (!prepared) {
-      throw new Error("Expected a prepared session desktop");
-    }
-    prepared.bind(h.run, h.workerSource);
+    const { service } = await prepareRpcService(h);
     const rpc = createWorkerComputerRpc({
       execute: service.execute,
       validate: () => ({ ok: true }),
     });
     const connection = new AbortController();
-    const invoke = (action: "snapshot" | "close") => {
-      const input = request(action);
-      return rpc(
-        connectionIdentity(h),
-        { command: input.command, paramsJson: JSON.stringify(input.commandParams) },
-        connection.signal,
-      );
-    };
-    await expect(invoke("snapshot")).resolves.toMatchObject({ ok: true });
+    await expect(
+      rpc(connectionIdentity(h), rpcFrame("snapshot"), connection.signal),
+    ).resolves.toMatchObject({ ok: true });
     const secret = "sk-abcdefghijklmnopqrstuv";
     h.state.afterDispatch = async () => {
       throw new AggregateError(
@@ -297,7 +301,7 @@ describe("session computer transport", () => {
       );
     };
     try {
-      const result = await invoke("close");
+      const result = await rpc(connectionIdentity(h), rpcFrame("close"), connection.signal);
       expect(result).toMatchObject({
         ok: false,
         reason: "gateway-unavailable",
@@ -509,12 +513,7 @@ describe("session computer transport", () => {
     "withholds native input when only the RPC grant closes during $boundary (shared host: $sharedHost)",
     async ({ sharedHost, boundary }) => {
       const h = createHarness(sharedHost);
-      const service = createWorkerComputerService(h.options);
-      const prepared = await service.prepare(h.claim);
-      if (!prepared) {
-        throw new Error("Expected a prepared session desktop");
-      }
-      prepared.bind(h.run, h.workerSource);
+      const { service } = await prepareRpcService(h);
       const identity = connectionIdentity(h);
       let granted = true;
       const rpc = createWorkerComputerRpc({
@@ -522,33 +521,18 @@ describe("session computer transport", () => {
         validate: () => (granted ? { ok: true } : { ok: false, closeReason: "method-not-allowed" }),
       });
       const connection = new AbortController();
-      const invoke = (action: "snapshot" | "type") => {
-        const input = request(action);
-        return rpc(
-          identity,
-          { command: input.command, paramsJson: JSON.stringify(input.commandParams) },
-          connection.signal,
-        );
-      };
-      await expect(invoke("snapshot")).resolves.toMatchObject({ ok: true });
+      await expect(rpc(identity, rpcFrame("snapshot"), connection.signal)).resolves.toMatchObject({
+        ok: true,
+      });
       const physicalId = h.nativeExecutionIds[0];
-      const entered = createDeferred();
-      const resume = createDeferred();
-      const pause = async () => {
-        entered.resolve();
-        await resume.promise;
-      };
-      if (boundary === "policy") {
-        h.state.beforePolicy = pause;
-      } else {
-        h.state.beforeDispatch = pause;
-      }
-      const operation = invoke("type");
-      await entered.promise;
+      const gate = createEnteredGate();
+      h.state[boundary === "policy" ? "beforePolicy" : "beforeDispatch"] = gate.wait;
+      const operation = rpc(identity, rpcFrame("type"), connection.signal);
+      await gate.entered;
       granted = false;
       expect(h.options.placements.validateTurnClaim(h.claim)).toBe(true);
       expect(validateAgentRunDelegatedAuthority(h.authority)).toBe(true);
-      resume.resolve();
+      gate.release();
       await expect(operation).resolves.toEqual({
         ok: false,
         closeReason: "method-not-allowed",
@@ -558,12 +542,10 @@ describe("session computer transport", () => {
       h.state.beforeDispatch = undefined;
       await service.close();
       expect(h.nativeExecutionIds).toEqual([physicalId, physicalId]);
-      const calls = sharedHost ? h.publicInvoke.mock.calls : h.privateInvoke.mock.calls;
-      expect(calls.at(-1)?.[0].params).toMatchObject(
-        sharedHost
-          ? { action: "__close_execution", executionId: physicalId }
-          : { operation: "close", executionId: physicalId },
-      );
+      expect(h.publicInvoke.mock.calls.at(-1)?.[0].params).toMatchObject({
+        action: "__close_execution",
+        executionId: physicalId,
+      });
     },
   );
 
@@ -574,12 +556,7 @@ describe("session computer transport", () => {
     "cancels worker input during $boundary and joins cleanup (close fails: $closeFails)",
     async ({ boundary, closeFails }) => {
       const h = createHarness();
-      const service = createWorkerComputerService(h.options);
-      const prepared = await service.prepare(h.claim);
-      if (!prepared) {
-        throw new Error("Expected a prepared session desktop");
-      }
-      prepared.bind(h.run, h.workerSource);
+      const { service, prepared } = await prepareRpcService(h);
       const rpc = createWorkerComputerRpc({
         execute: service.execute,
         validate: () => ({ ok: true }),
@@ -606,17 +583,8 @@ describe("session computer transport", () => {
               };
         },
       });
-      const entered = createDeferred();
-      const resume = createDeferred();
-      const pause = async () => {
-        entered.resolve();
-        await resume.promise;
-      };
-      if (boundary === "policy") {
-        h.state.beforePolicy = pause;
-      } else {
-        h.state.beforeDispatch = pause;
-      }
+      const gate = createEnteredGate();
+      h.state[boundary === "policy" ? "beforePolicy" : "beforeDispatch"] = gate.wait;
       if (closeFails) {
         h.state.afterDispatch = async () => {
           throw new Error("native close failed");
@@ -629,12 +597,12 @@ describe("session computer transport", () => {
         controller.signal,
       );
       const rejected = expect(operation).rejects.toThrow();
-      await entered.promise;
+      await gate.entered;
       controller.abort(new Error("tool cancelled"));
       await setImmediate();
       expect(h.options.placements.validateTurnClaim(h.claim)).toBe(true);
       expect(validateAgentRunDelegatedAuthority(h.authority)).toBe(true);
-      resume.resolve();
+      gate.release();
       await rejected;
       h.state.beforePolicy = undefined;
       h.state.beforeDispatch = undefined;
@@ -663,18 +631,14 @@ describe("session computer transport", () => {
     async (revocation) => {
       const h = createHarness();
       const { transport, prepared } = await h.prepare();
-      const entered = createDeferredCore();
-      const policy = createDeferredCore();
-      h.state.beforePolicy = async () => {
-        entered.resolve();
-        await policy.promise;
-      };
+      const gate = createEnteredGate();
+      h.state.beforePolicy = gate.wait;
       h.privateInvoke.mockClear();
       const invoked = transport.invoke(request("type"));
       const rejected = expect(invoked).rejects.toThrow();
-      await entered.promise;
+      await gate.entered;
       revocation.revoke(h);
-      policy.resolve();
+      gate.release();
       await rejected;
       expect(h.privateInvoke).not.toHaveBeenCalled();
       expect(h.publicInvoke).not.toHaveBeenCalled();
@@ -687,18 +651,14 @@ describe("session computer transport", () => {
   )("withholds an awaited result after $name revocation", async (revocation) => {
     const h = createHarness();
     const { transport, prepared } = await h.prepare();
-    const entered = createDeferredCore();
-    const result = createDeferredCore();
-    h.state.afterDispatch = async () => {
-      entered.resolve();
-      await result.promise;
-    };
+    const gate = createEnteredGate();
+    h.state.afterDispatch = gate.wait;
     h.privateInvoke.mockClear();
     const invoked = transport.invoke(request("type"));
     const rejected = expect(invoked).rejects.toThrow();
-    await entered.promise;
+    await gate.entered;
     revocation.revoke(h);
-    result.resolve();
+    gate.release();
     await rejected;
     expect(h.privateInvoke).toHaveBeenCalledOnce();
     expect(h.publicInvoke).not.toHaveBeenCalled();
@@ -841,19 +801,15 @@ describe("session computer transport", () => {
       const transport = prepared.bind(h.run, h.workerSource);
       await transport.invoke(request("snapshot"));
       h.privateInvoke.mockClear();
-      const entered = createDeferredCore();
-      const released = createDeferredCore();
-      h.state.afterDispatch = async () => {
-        entered.resolve();
-        await released.promise;
-      };
+      const gate = createEnteredGate();
+      h.state.afterDispatch = gate.wait;
       const completed: string[] = [];
       if (boundary === "claim") {
         h.releaseClaim();
-        await entered.promise;
+        await gate.entered;
       }
       const firstStop = service.close().then(() => completed.push("first"));
-      await entered.promise;
+      await gate.entered;
       const secondStop = service.close().then(() => completed.push("second"));
       try {
         await setImmediate();
@@ -861,7 +817,7 @@ describe("session computer transport", () => {
         await expect(transport.invoke(request("type"))).rejects.toThrow(/closed|replaced/);
         await expect(service.prepare(h.claim)).rejects.toThrow(/closed/);
       } finally {
-        released.resolve();
+        gate.release();
         await Promise.all([firstStop, secondStop]);
       }
       expect(completed).toHaveLength(2);
@@ -935,7 +891,7 @@ describe("session computer transport", () => {
 
   it.each(["same claim"])(
     "keeps computer ownership on one connection and permits a fresh %s after cleanup",
-    async (renewal) => {
+    async () => {
       const h = createHarness();
       const service = createWorkerComputerService(h.options);
       const first = await service.prepare(h.claim);
@@ -950,8 +906,7 @@ describe("session computer transport", () => {
       const identity = connectionIdentity(h);
       const original = new AbortController();
       const replacement = new AbortController();
-      const input = request("type");
-      const frame = { command: input.command, paramsJson: JSON.stringify(input.commandParams) };
+      const frame = rpcFrame("type");
       try {
         await expect(rpc(identity, frame)).resolves.toMatchObject({
           ok: false,
@@ -968,8 +923,7 @@ describe("session computer transport", () => {
         await first.close("completion");
         expect(h.nativeExecutionIds).toEqual([physicalId, physicalId]);
 
-        const nextClaim =
-          renewal === "new claim" ? { ...h.claim, claimId: "claim-2", runId: "run-2" } : h.claim;
+        const nextClaim = h.claim;
         if (h.state.placement.state !== "active") {
           throw new Error("Expected active placement");
         }

@@ -7,7 +7,7 @@ import { createAgentCapability } from "./index.ts";
 
 async function fixture() {
   const roster = { defaultId: "main", agents: [{ id: "main", name: "Existing agent" }] };
-  const request = vi.fn<(method: string, params?: unknown) => Promise<unknown>>();
+  const request = vi.fn<(method: string, params?: unknown) => Promise<unknown>>(async () => ({}));
   request.mockResolvedValueOnce(roster);
   // SAFETY: Only the request and immutable Gateway target are consumed by this capability.
   const client = { request, gatewayUrl: "ws://original.test" } as unknown as GatewayBrowserClient;
@@ -43,7 +43,7 @@ function savedAgent(agentId: string) {
 const absentAgent = { exists: true, valid: true, sourceConfig: {} };
 
 describe("agent creation outcome recovery", () => {
-  it("does not retain an unsent attempt after disconnecting before dispatch", async () => {
+  it("keeps the ID when the connection drops before the request is sent", async () => {
     const { agents, request, harness, roster } = await fixture();
     const original = agents.create("New agent");
     const unsentId = agents.state.pendingAgent!.id;
@@ -53,9 +53,29 @@ describe("agent creation outcome recovery", () => {
 
     request.mockResolvedValueOnce(roster);
     harness.publish(true);
+    request.mockResolvedValueOnce(absentAgent);
     request.mockImplementationOnce(createResponse);
     const result = await agents.create("New agent");
-    expect(result!.agentId).not.toBe(unsentId);
+    expect(result!.agentId).toBe(unsentId);
+  });
+
+  it("waits for the next connection when the check is cut off", async () => {
+    const { create, request, harness, roster } = await fixture();
+    const check = createDeferred<unknown>();
+    request.mockRejectedValueOnce(new Error("Request lost"));
+    request.mockResolvedValueOnce(absentAgent);
+    await expect(create()).rejects.toThrow("Request lost");
+    request.mockReturnValueOnce(check.promise);
+    const recovery = create();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(4));
+    harness.publish(false);
+    check.reject(new Error("Connection closed"));
+    await expect(recovery).resolves.toBeNull();
+    request.mockResolvedValueOnce(roster);
+    harness.publish(true);
+    request.mockResolvedValueOnce(absentAgent);
+    request.mockImplementationOnce(createResponse);
+    await expect(create()).resolves.toHaveProperty("name", "New agent");
   });
 
   it("does not let an old receipt finish a newer recovery of the same agent", async () => {
@@ -102,39 +122,56 @@ describe("agent creation outcome recovery", () => {
     ]);
   });
 
-  it("retains an uncertain attempt across reconnect and checks it on retry instead of creating a duplicate", async () => {
+  it.each([
+    ["completed", [{ role: "assistant" }]],
+    ["error", []],
+  ] as const)("finds the saved agent after a reconnect: %s", async (status, messages) => {
     const { create, request, harness, started } = await fixture();
     request.mockRejectedValueOnce(new Error("Response lost"));
-    request.mockResolvedValueOnce(absentAgent);
-    await expect(create()).rejects.toThrow("hasn’t confirmed");
+    request.mockRejectedValueOnce(new Error("Read unavailable"));
+    await expect(create()).rejects.toThrow("Response lost");
     const attemptedId = started.mock.calls[0]![0];
+    request.mockRejectedValueOnce(new Error("Still unreadable"));
+    await expect(create()).rejects.toThrow("Still unreadable");
     harness.publish(false);
     request.mockResolvedValueOnce({ defaultId: "main", agents: [] });
     harness.publish(true);
-    request.mockRejectedValueOnce(new Error("Read unavailable"));
-    await expect(create()).rejects.toThrow("hasn’t confirmed");
     request.mockResolvedValueOnce(savedAgent(attemptedId));
-    await expect(create()).resolves.toHaveProperty("agentId", attemptedId);
+    request.mockResolvedValueOnce({ messages });
+    await expect(create()).resolves.toMatchObject({
+      agentId: attemptedId,
+      onboarding: { status },
+    });
     expect(started.mock.calls).toEqual([[attemptedId], [attemptedId], [attemptedId]]);
     expect(request.mock.calls.filter(([method]) => method === "agents.create")).toHaveLength(1);
   });
 
-  it("permits a fresh identity after a correlated rejection and authoritative absence", async () => {
-    const { create, request, started } = await fixture();
-    request.mockRejectedValueOnce(agentCreationRejection("Inference unavailable"));
+  it.each([
+    ["Another agent", undefined],
+    ["New agent", "data:image/webp;base64,Ym90"],
+  ])("repeats a missing creation with the same ID, but not for %s, %s", async (name, avatar) => {
+    const { agents, create, request, started } = await fixture();
+    request.mockRejectedValueOnce(new Error("Request lost"));
     request.mockResolvedValueOnce(absentAgent);
-    await expect(create()).rejects.toThrow("Inference unavailable");
+    await expect(create()).rejects.toThrow("Request lost");
+    const attemptedId = started.mock.calls[0]![0];
     request.mockImplementationOnce(createResponse);
-    await create();
-    expect(started.mock.calls[1]![0]).not.toBe(started.mock.calls[0]![0]);
-    expect(request.mock.calls.filter(([method]) => method === "agents.create")).toHaveLength(2);
+    const other = await agents.create(name, undefined, { avatar });
+    expect(other!.agentId).not.toBe(attemptedId);
+    request.mockRejectedValueOnce(new Error("Request lost"));
+    request.mockResolvedValueOnce(absentAgent);
+    await expect(create()).rejects.toThrow("Request lost");
+    const repeatedId = started.mock.calls[1]![0];
+    request.mockResolvedValueOnce(absentAgent);
+    request.mockImplementationOnce(createResponse);
+    await expect(create()).resolves.toHaveProperty("agentId", repeatedId);
   });
 
   it("never reconciles an original Gateway's uncertain write against a different Gateway", async () => {
     const { create, request, harness, started } = await fixture();
     request.mockRejectedValueOnce(new Error("Response lost"));
     request.mockResolvedValueOnce(absentAgent);
-    await expect(create()).rejects.toThrow("hasn’t confirmed");
+    await expect(create()).rejects.toThrow("Response lost");
     const originalId = started.mock.calls[0]![0];
     const otherRequest = vi
       .fn<(method: string, params?: unknown) => Promise<unknown>>()
@@ -147,7 +184,7 @@ describe("agent creation outcome recovery", () => {
       gatewayUrl: "ws://other.test",
     } as unknown as GatewayBrowserClient;
     harness.publish(true, otherClient);
-    await expect(create()).rejects.toThrow("hasn’t confirmed");
+    await expect(create()).rejects.toThrow("Other response lost");
     expect(started.mock.calls[1]![0]).not.toBe(originalId);
     expect(otherRequest).not.toHaveBeenCalledWith(
       "agents.create",

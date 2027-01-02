@@ -1,14 +1,18 @@
 import { randomUUID } from "node:crypto";
 import type { Command } from "commander";
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import type { ModelsAuthSetApiKeyResult } from "../../packages/gateway-protocol/src/schema/models-auth.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { ModelsAccountsOptions } from "../commands/models/accounts.js";
+import type { ModelsAuthOrderUpdateResult } from "../commands/models/auth-order.js";
 import { inheritOptionFromParent } from "./command-options.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp } from "./help-format.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
 import { isModelsStatusJsonOutput } from "./models-output-mode.js";
 import { setCommandJsonMode } from "./program/json-mode.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
 type ModelsCliRuntime = typeof import("./models-cli.runtime.js");
 type ModelsAuthCommands = typeof import("../commands/models/auth.js");
@@ -37,11 +41,15 @@ async function withModelsRuntime(
   return runtime.runModelsCommand(() => action(runtime));
 }
 
-// Ownership is selected before loading any mutation-capable auth runtime.
 export function runAuthModelCommand<T extends object>(
   command: Command,
   options: (agent: string | undefined) => T,
-  load: () => Promise<(opts: T, runtime: ModelsCliRuntime["defaultRuntime"]) => Promise<void>>,
+  load: () => Promise<
+    (
+      opts: T,
+      runtime: ModelsCliRuntime["defaultRuntime"],
+    ) => Promise<ModelsAuthOrderUpdateResult | void>
+  >,
 ): Promise<void> {
   return withModelsRuntime(async ({ defaultRuntime, resolveModelAgentOption }) => {
     const agent = resolveModelAgentOption(command);
@@ -60,7 +68,6 @@ export function runAuthModelCommand<T extends object>(
       await runWithLocalStateOwner({
         method: "models.authLogin",
         params: async (signal) => {
-          // Load the plugin registry only after choosing the Gateway owner, not during CLI help.
           const { readGatewayLoginParams } =
             await import("../commands/models/auth-login-gateway.js");
           return readGatewayLoginParams(
@@ -80,6 +87,10 @@ export function runAuthModelCommand<T extends object>(
         target: "system/agent provider sign-in",
         requireLocalBackendSharedAuth: true,
         requiredCapabilities: [GATEWAY_SERVER_CAPS.MODELS_AUTH_LOGIN_OWNER],
+        clientCaps:
+          process.stdin.isTTY && process.stderr.isTTY
+            ? [GATEWAY_CLIENT_CAPS.OPTIONAL_AUTH_ACCOUNT_NAME]
+            : undefined,
         timeoutMs: 25 * 60_000,
         onForeignOwner: unsupported.length
           ? async () => {
@@ -89,7 +100,6 @@ export function runAuthModelCommand<T extends object>(
             }
           : undefined,
         onGatewayResponse: async (request, signal) => {
-          // Terminal auth runtime belongs to the accepted Gateway wizard, not CLI registration.
           const { runGatewayLoginWizard } =
             await import("../commands/models/auth-login-gateway.js");
           await runGatewayLoginWizard(request, sessionId, signal, defaultRuntime);
@@ -111,41 +121,87 @@ export function runAuthModelCommand<T extends object>(
       return;
     }
     const pasteApiKey = command.name() === "paste-api-key";
-    const { provider, profileId } = command.opts<{ provider?: string; profileId?: string }>();
-    const result = await runWithLocalStateOwner<ModelsAuthSetApiKeyResult | void>({
-      method: pasteApiKey ? "models.authSetApiKey" : "models.auth",
+    const listProfiles = command.name() === "list";
+    const orderGet = command.name() === "get" && command.parent?.name() === "order";
+    const json = "json" in opts && opts.json === true;
+    const { provider, profileId } = command.opts<{
+      provider?: string;
+      profileId?: string;
+    }>();
+    const requestedProfileId = profileId?.trim() || undefined;
+    const result = await runWithLocalStateOwner<
+      ModelsAuthSetApiKeyResult | ModelsAuthOrderUpdateResult | void
+    >({
+      method: pasteApiKey
+        ? "models.authSetApiKey"
+        : listProfiles || orderGet
+          ? "models.authStatus"
+          : "models.auth",
       params: pasteApiKey
         ? async (signal) => {
-            // Read-only input collection stays behind Gateway owner selection.
             const { readGatewayApiKeyParams } = await import("../commands/models/auth-gateway.js");
-            return readGatewayApiKeyParams({ provider, agent }, signal);
+            return readGatewayApiKeyParams(
+              { provider, agent, profileId: requestedProfileId },
+              signal,
+            );
           }
         : {},
       target:
         command.name() === "paste-token"
           ? "token credentials (models.authSetApiKey cannot store token types or --expires-in)"
           : "system/agent credentials",
-      requireLocalBackendSharedAuth: pasteApiKey,
+      requireLocalBackendSharedAuth: pasteApiKey || listProfiles || orderGet,
       requiredCapabilities: pasteApiKey
-        ? [GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_OWNER]
+        ? [
+            GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_OWNER,
+            ...(requestedProfileId
+              ? [GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_PROFILE_ID]
+              : agent && agent !== "main"
+                ? [GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_AGENT]
+                : []),
+          ]
         : undefined,
-      onForeignOwner: !pasteApiKey
-        ? "refuse"
-        : profileId?.trim()
-          ? async () => {
-              throw new Error(
-                "--profile-id is not supported by models.authSetApiKey. Omit --profile-id to use the Gateway's API-key profile, or stop the Gateway through its service owner and rerun this command.",
+      onForeignOwner: listProfiles
+        ? async ({ requestOwner }) => {
+            const status = await requestOwner<
+              import("../gateway/server-methods/models-auth-status.types.js").ModelAuthStatusResult
+            >("models.authStatus", agent ? { agentId: agent } : {});
+            const { renderGatewayModelsAuthList } = await import("../commands/models/auth-list.js");
+            renderGatewayModelsAuthList(status, { provider, agent, json }, defaultRuntime);
+          }
+        : orderGet
+          ? async ({ requestOwner }) => {
+              const status = await requestOwner<
+                import("../gateway/server-methods/models-auth-status.types.js").ModelAuthStatusResult
+              >("models.authStatus", agent ? { agentId: agent } : {});
+              const { renderGatewayModelsAuthOrderGet } =
+                await import("../commands/models/auth-order.js");
+              renderGatewayModelsAuthOrderGet(
+                status,
+                { provider: provider ?? "", agent, json },
+                defaultRuntime,
               );
             }
-          : undefined,
+          : !pasteApiKey
+            ? "refuse"
+            : undefined,
       runLocal: async () => {
         const run = await load();
-        await run(opts, defaultRuntime);
+        return run(opts, defaultRuntime);
       },
     });
+    if (result && "order" in result) {
+      defaultRuntime.writeJson(result);
+      return;
+    }
     if (result) {
       if (result.warning) {
         defaultRuntime.error(sanitizeTerminalText(result.warning));
+      }
+      for (const line of Array.isArray(result.billingRouteWarnings)
+        ? result.billingRouteWarnings
+        : []) {
+        defaultRuntime.error(sanitizeTerminalText(line));
       }
       defaultRuntime.log(
         `Auth profile: ${sanitizeTerminalText(result.profileId)} (${sanitizeTerminalText(result.provider)}/api_key)`,
@@ -154,7 +210,6 @@ export function runAuthModelCommand<T extends object>(
   });
 }
 
-/** Run a command that edits global defaults, rejecting the inherited `models --agent`. */
 async function withGlobalModelsRuntime(
   command: Command,
   commandName: Parameters<ModelsCliRuntime["rejectAgentScopedModelCommand"]>[1],
@@ -345,15 +400,17 @@ export function registerModelsCli(program: Command) {
       .command(name)
       .description(description)
       .argument("<model>", "Model id or alias")
-      .action(async (model: string, _opts: unknown, command: Command) => {
+      .option("--json", "Output JSON", false)
+      .action(async (model: string, opts: { json?: boolean }, command: Command) => {
         await withGlobalModelsRuntime(command, name, async ({ defaultRuntime }) => {
           const { modelsSetCommand } = await import("../commands/models/set.js");
-          await modelsSetCommand(model, defaultRuntime, field);
+          await modelsSetCommand(model, defaultRuntime, field, { json: hasJsonOutput(opts) });
         });
       });
   }
 
   const aliases = models.command("aliases").description("Manage model aliases");
+  applyParentDefaultHelpAction(aliases.helpCommand(true));
 
   aliases
     .command("list")
@@ -372,10 +429,13 @@ export function registerModelsCli(program: Command) {
     .description("Add or update a model alias")
     .argument("<alias>", "Alias name")
     .argument("<model>", "Model id or alias")
-    .action(async (alias: string, model: string, _opts: unknown, command: Command) => {
+    .option("--json", "Output JSON", false)
+    .action(async (alias: string, model: string, opts: { json?: boolean }, command: Command) => {
       await withGlobalModelsRuntime(command, "aliases add", async ({ defaultRuntime }) => {
         const { modelsAliasesAddCommand } = await import("../commands/models/aliases.js");
-        await modelsAliasesAddCommand(alias, model, defaultRuntime);
+        await modelsAliasesAddCommand(alias, model, defaultRuntime, {
+          json: hasJsonOutput(opts),
+        });
       });
     });
 
@@ -383,10 +443,11 @@ export function registerModelsCli(program: Command) {
     .command("remove")
     .description("Remove a model alias")
     .argument("<alias>", "Alias name")
-    .action(async (alias: string, _opts: unknown, command: Command) => {
+    .option("--json", "Output JSON", false)
+    .action(async (alias: string, opts: { json?: boolean }, command: Command) => {
       await withGlobalModelsRuntime(command, "aliases remove", async ({ defaultRuntime }) => {
         const { modelsAliasesRemoveCommand } = await import("../commands/models/aliases.js");
-        await modelsAliasesRemoveCommand(alias, defaultRuntime);
+        await modelsAliasesRemoveCommand(alias, defaultRuntime, { json: hasJsonOutput(opts) });
       });
     });
 
@@ -416,6 +477,12 @@ export function registerModelsCli(program: Command) {
   for (const params of fallbackGroups) {
     const { name, modelType, noun, article } = params;
     const group = models.command(name).description(`Manage ${modelType} fallback list`);
+    applyParentDefaultHelpAction(group.helpCommand(true));
+    group.hook("preAction", async (_thisCommand, actionCommand) => {
+      if (actionCommand === group) {
+        await withGlobalModelsRuntime(actionCommand, name, async () => {});
+      }
+    });
 
     group
       .command("list")
@@ -438,14 +505,17 @@ export function registerModelsCli(program: Command) {
         .command(action)
         .description(`${action === "add" ? "Add" : "Remove"} ${article} ${noun} model`)
         .argument("<model>", "Model id or alias")
-        .action(async (model: string, _opts: unknown, command: Command) => {
+        .option("--json", "Output JSON", false)
+        .action(async (model: string, opts: { json?: boolean }, command: Command) => {
           await withGlobalModelsRuntime(
             command,
             `${name} ${action}`,
             async ({ defaultRuntime }) => {
               const { changeFallbacksCommand } =
                 await import("../commands/models/fallbacks-shared.js");
-              await changeFallbacksCommand({ ...params, action }, model, defaultRuntime);
+              await changeFallbacksCommand({ ...params, action }, model, defaultRuntime, {
+                json: hasJsonOutput(opts),
+              });
             },
           );
         });
@@ -454,10 +524,11 @@ export function registerModelsCli(program: Command) {
     group
       .command("clear")
       .description(`Clear all ${noun} models`)
-      .action(async (_opts: unknown, command: Command) => {
+      .option("--json", "Output JSON", false)
+      .action(async (opts: { json?: boolean }, command: Command) => {
         await withGlobalModelsRuntime(command, `${name} clear`, async ({ defaultRuntime }) => {
           const { clearFallbacksCommand } = await import("../commands/models/fallbacks-shared.js");
-          await clearFallbacksCommand(params, defaultRuntime);
+          await clearFallbacksCommand(params, defaultRuntime, { json: hasJsonOutput(opts) });
         });
       });
   }
@@ -585,7 +656,7 @@ export function registerModelsCli(program: Command) {
     )
     .action(async ({ deviceCode, ...opts }: ModelsAuthLoginOptions, command) => {
       if (deviceCode && typeof opts.method === "string" && opts.method !== "device-code") {
-        throw new Error(
+        throwExpectedCliError(
           "--device-code cannot be combined with --method unless method is device-code.",
         );
       }
@@ -621,7 +692,12 @@ export function registerModelsCli(program: Command) {
       )
       .option("--agent <id>", mutationAgentHelp)
       .requiredOption("--provider <name>", `Provider id (e.g. ${exampleProvider})`)
-      .option("--profile-id <id>", "Auth profile id (default: <provider>:manual)");
+      .option("--profile-id <id>", "Auth profile id (default: <provider>:manual)", (value) => {
+        if (!value.trim()) {
+          throwExpectedCliError("--profile-id must not be blank");
+        }
+        return value;
+      });
     if (name === "paste-token") {
       paste.option(
         "--expires-in <duration>",
@@ -651,6 +727,7 @@ export function registerModelsCli(program: Command) {
     );
 
   const order = auth.command("order").description("Manage per-agent auth profile order overrides");
+  applyParentDefaultHelpAction(order.helpCommand(true));
 
   order
     .command("get")
@@ -671,11 +748,12 @@ export function registerModelsCli(program: Command) {
     .description("Set per-agent auth profile order override")
     .requiredOption("--provider <name>", "Provider id (e.g. anthropic)")
     .option("--agent <id>", mutationAgentHelp)
+    .option("--json", "Output JSON", false)
     .argument("<profileIds...>", "Auth profile ids (e.g. anthropic:default)")
     .action((profileIds: string[], opts: ModelsAuthOrderOptions, command) =>
       runAuthModelCommand(
         command,
-        (agent) => ({ ...opts, agent, order: profileIds }),
+        (agent) => ({ ...opts, agent, order: profileIds, json: hasJsonOutput(opts) }),
         async () => (await import("../commands/models/auth-order.js")).modelsAuthOrderUpdateCommand,
       ),
     );
@@ -685,10 +763,11 @@ export function registerModelsCli(program: Command) {
     .description("Clear per-agent auth profile order override")
     .requiredOption("--provider <name>", "Provider id (e.g. anthropic)")
     .option("--agent <id>", mutationAgentHelp)
+    .option("--json", "Output JSON", false)
     .action((opts: ModelsAuthOrderOptions, command) =>
       runAuthModelCommand(
         command,
-        (agent) => ({ ...opts, agent, order: null }),
+        (agent) => ({ ...opts, agent, order: null, json: hasJsonOutput(opts) }),
         async () => (await import("../commands/models/auth-order.js")).modelsAuthOrderUpdateCommand,
       ),
     );

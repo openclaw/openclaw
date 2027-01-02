@@ -41,6 +41,8 @@ struct ChatToolActivityItem: Identifiable, Equatable {
     var isLive = false
     /// A result shown at its own position in a split envelope, apart from its call's row.
     var isResultFragment = false
+    var isCatalogTruncated = false
+    var liveReviews: [ChatToolReview] = []
 
     var isVisible: Bool {
         self.activity?.isVisible ?? !self.activityPrepared
@@ -106,7 +108,8 @@ extension ChatToolActivityItem {
             recordedExitCode: result?["exitCode"]?.intValue,
             outcomeDetails: result?["details"],
             outcomeText: output,
-            isLive: true)
+            isLive: true,
+            liveReviews: call.approvalReviews)
     }
 }
 
@@ -212,6 +215,11 @@ extension ChatToolActivityItem {
         "sessions_yield", "github_publish", "image_generate", "video_generate", "music_generate",
     ]
 
+    private var callName: String {
+        ToolDisplayRegistry.operationName(name: self.name, args: self.arguments)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+    }
+
     private var call: (name: String, args: [String: AnyCodable]?) {
         let call = ToolDisplayRegistry.operationCall(name: self.name, args: self.arguments)
         return (
@@ -239,6 +247,12 @@ extension ChatToolActivityItem {
     func trailingStatus(attempts: Int) -> String? {
         if attempts > 1 { return String(format: String(localized: "%lld failed"), Int64(attempts)) }
         #if os(iOS)
+        if self.isError, let code = self.exitCode, code != 0 {
+            return String(format: String(localized: "Exit %lld"), Int64(code))
+        }
+        if self.receiptDetails?.dictionaryValue?["status"]?.stringValue == "timeout" {
+            return String(localized: "Timed out")
+        }
         if self.sessionLaunch?.phase == .failed || self
             .namesChatInTitle && (self.displayState == .finished || self.isPending)
         {
@@ -257,8 +271,8 @@ extension ChatToolActivityItem {
     /// iPhone every call reads in the Control UI's words (`ChatToolOperationCopy`); a message to another
     /// chat names that chat, never its key.
     func rowTitle(chatName: String?) -> String {
-        if self.commandPreview != nil { return self.commandLabel(includesObject: false) }
-        if Self.commandToolNames.contains(self.call.name), self.arguments == nil {
+        if self.commandText != nil { return self.commandLabel(includesObject: false) }
+        if self.arguments == nil, Self.commandToolNames.contains(self.callName) {
             return self.commandLabel(includesObject: true)
         }
         #if os(iOS)
@@ -272,7 +286,7 @@ extension ChatToolActivityItem {
         if let launch = self.sessionLaunch {
             return String(ChatSessionLaunch.title([launch], linksChildren: false).characters)
         }
-        if Self.commandToolNames.contains(self.call.name) {
+        if Self.commandToolNames.contains(self.callName) {
             return self.commandPurpose ?? self.commandLabel(includesObject: true)
         }
         let call = ToolDisplayRegistry.displayCall(name: self.name, args: self.arguments)
@@ -283,6 +297,14 @@ extension ChatToolActivityItem {
     /// One title for the active group headline, timeline step and step detail. Shell previews remain
     /// separate from the raw command and its purpose in inspection, just as on the web.
     func stepTitle(chatName: String? = nil) -> String {
+        #if os(iOS)
+        // The call has not run while its reviewer is still deciding.
+        if self.isPending, self.reviewStatus == .reviewing {
+            let subject = self.commandPreview ?? ToolDisplayRegistry.operationSummary(
+                name: self.name, args: self.arguments).title
+            return "\(String(localized: ChatToolReview.Status.reviewing.title)) \(subject)"
+        }
+        #endif
         let call = self.operationCall(addressedName: chatName)
         if let launch = self.sessionLaunch, let label = ChatToolOperationCopy.launchLabel(launch, call: call) {
             return label
@@ -293,23 +315,39 @@ extension ChatToolActivityItem {
         return [identity, chatName ?? display.detail].compactMap(\.self).joined(separator: " ")
     }
 
-    private func operationCall(addressedName: String?) -> ChatToolOperationCopy.Call {
-        func plain(_ value: AnyCodable?) -> Any? {
-            guard let value, let data = try? JSONEncoder().encode(value) else { return nil }
-            return try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
-        }
-        let call = ToolDisplayRegistry.operationCall(name: self.name, args: self.arguments)
-        let outcome: ChatToolOperationCopy.Outcome = switch self.displayState {
+    private var operationOutcome: ChatToolOperationCopy.Outcome {
+        switch self.displayState {
         case .running: .running
         case .finished: .succeeded
         case .failed: .failed
+        case .unavailable: .unknown
         default: .other
         }
+    }
+
+    private static func plain(_ value: AnyCodable?) -> Any? {
+        guard let value else { return nil }
+        return Self.plainValue(value.value)
+    }
+
+    private static func plainValue(_ raw: Any) -> Any {
+        switch raw {
+        case let codable as AnyCodable: Self.plainValue(codable.value)
+        case let dict as [String: AnyCodable]: dict.mapValues { Self.plainValue($0.value) }
+        case let dict as [String: Any]: dict.mapValues(Self.plainValue)
+        case let array as [AnyCodable]: array.map { Self.plainValue($0.value) }
+        case let array as [Any]: array.map(Self.plainValue)
+        default: raw
+        }
+    }
+
+    private func operationCall(addressedName: String?) -> ChatToolOperationCopy.Call {
+        let call = ToolDisplayRegistry.operationCall(name: self.name, args: self.arguments)
         return .init(
             name: call.name ?? "",
-            args: plain(call.args) as? [String: Any] ?? [:],
-            outcome: outcome,
-            details: plain(self.receiptDetails) as? [String: Any],
+            args: Self.plain(call.args) as? [String: Any] ?? [:],
+            outcome: self.operationOutcome,
+            details: Self.plain(self.receiptDetails) as? [String: Any],
             resultText: self.receiptText,
             addressedName: addressedName,
             exitCode: self.exitCode)
@@ -317,8 +355,46 @@ extension ChatToolActivityItem {
 
     /// A message to another chat carries that chat in its title, so its row has no detail line.
     var namesChatInTitle: Bool {
-        self.call.name == "sessions_send"
+        self.callName == "sessions_send"
     }
+
+    #if os(iOS)
+    private var sendReceipt: (action: String, receipt: [String: Any])? {
+        guard self.namesChatInTitle, !self.isLive else { return nil }
+        let receipt = ChatToolOperationCopy.sessionSendReceipt(
+            details: Self.plain(self.receiptDetails) as? [String: Any], text: self.receiptText)
+        let action = ChatToolOperationCopy.sessionSendAction(outcome: self.operationOutcome, receipt: receipt)
+        guard action != "send", action != "sending",
+              ChatPayloadDecoding.trimmedNonEmptyString(receipt["status"] as? String) != nil else { return nil }
+        return (action, receipt)
+    }
+
+    var sentMessage: ChatSentMessage? {
+        guard let (action, receipt) = self.sendReceipt, let args = self.call.args,
+              let text = args["message"]?.stringValue, ChatPayloadDecoding.trimmedNonEmptyString(text) != nil
+        else { return nil }
+        let requestedKey = ChatPayloadDecoding.trimmedNonEmptyString(args["sessionKey"]?.stringValue)
+        guard let key = ChatPayloadDecoding.trimmedNonEmptyString(receipt["sessionKey"] as? String) ?? requestedKey
+        else { return nil }
+        let error = action == "failed" || receipt["sentBeforeError"] as? Bool == true
+            ? (receipt["error"] as? String)?.components(separatedBy: "\n\n").first : nil
+        return ChatSentMessage(
+            text: text,
+            action: action,
+            sessionKey: key,
+            label: requestedKey == nil ? self.callLabel : nil,
+            hasReply: ChatPayloadDecoding.trimmedNonEmptyString(receipt["reply"] as? String) != nil,
+            error: ChatPayloadDecoding.trimmedNonEmptyString(error),
+            runID: ChatPayloadDecoding.trimmedNonEmptyString(receipt["runId"] as? String))
+    }
+
+    private var isShownAsMessage: Bool {
+        guard self.isResultFragment else { return self.sentMessage?.hasReply == false }
+        return self.sendReceipt.map {
+            ChatPayloadDecoding.trimmedNonEmptyString($0.receipt["reply"] as? String) == nil
+        } ?? false
+    }
+    #endif
 
     /// The chat a call addresses by key (web readAddressedSessionKey, chat-spawned-subagent.ts:190-210).
     var addressedSessionKey: String? {
@@ -346,13 +422,14 @@ extension ChatToolActivityItem {
             ChatPayloadDecoding.trimmedNonEmptyString(self.receiptText)
     }
 
-    /// The shell command, whitespace collapsed and capped at 200 UTF-16 units
-    /// (web chat-tool-row-presentation.ts:61-63).
-    var commandPreview: String? {
+    var commandText: String? {
         let call = self.call
-        guard Self.commandToolNames.contains(call.name),
-              let command = call.args?["command"]?.stringValue else { return nil }
-        return ChatToolOperationCopy.shellPreview(command)
+        guard Self.commandToolNames.contains(call.name) else { return nil }
+        return ChatPayloadDecoding.trimmedNonEmptyString(call.args?["command"]?.stringValue)
+    }
+
+    var commandPreview: String? {
+        self.commandText.map(ChatToolOperationCopy.shellPreview)
     }
 
     /// The agent's stated purpose for a command; inspection shows it, the row shows what ran
@@ -405,9 +482,14 @@ extension ChatToolActivityItem {
             childKey: childKey)
     }
 
+    /// The permission a paired device refused the call for (web chat-tool-cards.solid.tsx:202-203).
+    var permissionRequest: NodePermissionRequest? {
+        ChatToolActivity.permissionRequest(in: self.receiptDetails)
+    }
+
     /// A paired, accepted receipt proves the turn intentionally handed off (web chat-sessions-yield.ts:29-79).
     var isConfirmedHandoff: Bool {
-        let name = self.call.name
+        let name = self.callName
         guard Self.handoffToolNames.contains(name), self.arguments != nil, self.displayState == .finished,
               let receipt = ChatToolActivity.handoffReceipt(details: self.receiptDetails, text: self.receiptText)
         else { return false }
@@ -417,10 +499,29 @@ extension ChatToolActivityItem {
             receipt["taskId"]?.stringValue?.isEmpty == false
     }
 
+    /// A confirmed `sessions_yield`: the run handed its work off and waits to be picked up again.
+    var isConfirmedSessionsYield: Bool {
+        self.call.name == "sessions_yield" && self.isConfirmedHandoff
+    }
+
+    #if os(iOS)
+    static let transcriptHiddenToolNames: Set<String> = ["sessions_yield", "progress_card", "sessions_send"]
+    #else
+    static let transcriptHiddenToolNames: Set<String> = ["sessions_yield"]
+    #endif
+
+    var isHiddenFromTranscript: Bool {
+        #if os(iOS)
+        if ToolDisplayRegistry.isProgressUpdate(name: self.name, args: self.arguments) { return true }
+        if self.isShownAsMessage { return true }
+        #endif
+        return self.isYieldContext
+    }
+
     /// Yield context is never a tool detail: a running or result-less call and a confirmed receipt
     /// hide; any other yield result stays visible (web chat-sessions-yield.ts:276-300).
     var isYieldContext: Bool {
-        guard self.call.name == "sessions_yield" else { return false }
+        guard self.callName == "sessions_yield" else { return false }
         if self.isPending || self.isConfirmedHandoff {
             return true
         }
@@ -452,12 +553,34 @@ extension OpenClawChatMessage {
         return ChatToolActivity.recordedItems(message: self).contains(where: \.isConfirmedHandoff)
     }
 
-    /// Whether this row has a tool row to show: hidden yield context alone leaves nothing.
+    /// The row carries a confirmed `sessions_yield` receipt (web chat-sessions-yield.ts isConfirmedYield).
+    var hasConfirmedSessionsYield: Bool {
+        guard self.recordedToolNames.contains("sessions_yield") else { return false }
+        return ChatToolActivity.recordedItems(message: self).contains(where: \.isConfirmedSessionsYield)
+    }
+
+    #if os(iOS)
+    var recordsProgressUpdate: Bool {
+        self.recordedToolCalls.contains { ToolDisplayRegistry.isProgressUpdate(name: $0.name, args: $0.args) }
+    }
+
+    var recordsSessionSend: Bool {
+        self.recordedToolNames.contains("sessions_send")
+    }
+
+    var recordsOnlyHiddenCalls: Bool {
+        let names = self.recordedToolNames
+        guard !names.isEmpty, names.allSatisfy({ $0 == "progress_card" || $0 == "sessions_send" }) else { return false }
+        return !names.contains("sessions_send") || ChatToolActivity.items(message: self).isEmpty
+    }
+    #endif
+
+    /// Whether this row has a tool row to show: hidden calls alone leave nothing.
     var hasDisplayableToolActivity: Bool {
         let names = self.recordedToolNames
         guard !names.isEmpty else { return false }
-        // Only yield context can hide, so any other tool keeps the row without building items.
-        guard names.allSatisfy({ $0 == "sessions_yield" }) else { return true }
+        // Any other tool keeps the row without building items.
+        guard names.allSatisfy(ChatToolActivityItem.transcriptHiddenToolNames.contains) else { return true }
         return !ChatToolActivity.items(message: self).isEmpty
     }
 
@@ -469,25 +592,79 @@ extension OpenClawChatMessage {
             ChatToolActivity.items(message: self).contains { $0.isVisible && $0.sessionLaunch != nil }
     }
 
-    /// One lowercased display name per tool block, or the result row's tool. A result
-    /// named only by its call's ID takes that call's name.
+    #if os(iOS)
+    /// A refusal for a missing device permission stands on its own like a launch: what to grant, and where,
+    /// never folds into completed work or an activity group (web isStandaloneActivity).
+    var recordsPermissionRequest: Bool {
+        let carries = { (details: AnyCodable?) in ChatToolActivity.permissionRequest(in: details) != nil }
+        if carries(self.details) || self.content.contains(where: { carries($0.details) }) { return true }
+        // A call split from its result by narration reads the refusal from the envelope's results.
+        guard self.presentationRecordedToolResults.contains(where: { carries($0.details) }) else { return false }
+        return ChatToolActivity.items(message: self).contains { $0.permissionRequest != nil }
+    }
+
+    /// A call its automatic reviewer refused keeps its own row, so the refusal is never buried in a log.
+    /// Allowed calls, and calls still under review, group like any other.
+    var recordsRefusedReview: Bool {
+        if self.presentationHasLiveRefusedReview { return true }
+        let carries = { (details: AnyCodable?) in ChatToolReview.read(details).contains(where: \.status.isRefusal) }
+        if self.isToolResult { return carries(self.details) }
+        if self.content.contains(where: { $0.isToolResult && carries($0.details) }) { return true }
+        // A call split from its result by narration reads the review from the envelope's results.
+        let calls = Set(self.content.filter(\.isToolCall).compactMap(\.id))
+        return self.presentationRecordedToolResults.contains { result in
+            result.id.map(calls.contains) == true && carries(result.details)
+        }
+    }
+    #endif
+
+    var standsAlone: Bool {
+        #if os(iOS)
+        self.recordsSessionLaunch || self.recordsPermissionRequest || self.recordsRefusedReview
+        #else
+        self.recordsSessionLaunch
+        #endif
+    }
+
+    /// One lowercased operation name per tool block, or the result row's tool.
     private var recordedToolNames: [String] {
-        func displayName(_ name: String?, _ args: AnyCodable?) -> String {
-            ToolDisplayRegistry.displayCall(name: name, args: args).name?
+        self.recordedToolCalls.map { call in
+            if ToolDisplayRegistry.isProgressUpdate(name: call.name, args: call.args) { return "progress_card" }
+            return ToolDisplayRegistry.operationName(name: call.name, args: call.args)?
                 .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         }
-        if self.isToolResult { return [displayName(self.toolName, nil)] }
-        return self.content.compactMap { block -> String? in
-            if block.isToolCall { return displayName(block.name, block.arguments) }
+    }
+
+    /// The call behind each tool block, or the result row's tool. A result takes its call's name:
+    /// a dispatcher's own result names the dispatcher, not the tool it ran.
+    private var recordedToolCalls: [(name: String?, args: AnyCodable?)] {
+        if self.isToolResult { return [(self.toolName, nil)] }
+        return self.content.compactMap { block in
+            if block.isToolCall { return (block.name, block.arguments) }
             guard block.isToolResult else { return nil }
-            if let name = block.name { return displayName(name, nil) }
             let call = self.content.first { $0.isToolCall && $0.id != nil && $0.id == block.id }
-            return call.map { displayName($0.name, $0.arguments) } ?? ""
+            return (call?.name ?? block.name, call?.arguments)
         }
     }
 }
 
 enum ChatToolActivity {
+    /// web packages/gateway-protocol/src/node-permissions.ts readNodePermissionRequest
+    static func permissionRequest(in details: AnyCodable?) -> NodePermissionRequest? {
+        func filled(_ value: String) -> Bool {
+            !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard let value = details?.dictionaryValue?["permissionMissing"],
+              !(value.dictionaryValue?["nodeName"]?.value is NSNull),
+              let data = try? JSONEncoder().encode(value),
+              let request = try? JSONDecoder().decode(NodePermissionRequest.self, from: data),
+              filled(request.nodeId), filled(request.command), request.nodeName.map(filled) != false,
+              !request.capabilities.isEmpty, request.capabilities.allSatisfy(filled),
+              Set(request.capabilities).count == request.capabilities.count
+        else { return nil }
+        return request
+    }
+
     /// Tool search dispatchers carry another tool's call; they are never the work itself
     /// (src/agents/tool-display-call.ts isToolCallDispatcherName).
     static func isDispatcher(_ name: String?) -> Bool {
@@ -500,7 +677,13 @@ enum ChatToolActivity {
         message: OpenClawChatMessage,
         liveTools: [OpenClawChatPendingToolCall] = []) -> [ChatToolActivityItem]
     {
-        self.recordedItems(message: message, liveTools: liveTools).filter { !$0.isYieldContext }
+        var items = self.recordedItems(message: message, liveTools: liveTools).filter { !$0.isHiddenFromTranscript }
+        if message.isCatalogTruncated {
+            for index in items.indices where items[index].resultText != nil || items[index].outcomeText != nil {
+                items[index].isCatalogTruncated = true
+            }
+        }
+        return items
     }
 
     /// A yield receipt's details when they carry its status, else the leading JSON object of its
@@ -624,7 +807,8 @@ enum ChatToolActivity {
                 // Receipts whose result sits in another part of a split message.
                 outcomeDetails: result == nil ? outcome?.details ?? live?.outcomeDetails : nil,
                 outcomeText: result == nil ? outcome?.text ?? live?.outcomeText : nil,
-                isLive: live != nil)
+                isLive: live != nil,
+                liveReviews: live?.liveReviews ?? [])
         }
 
         items.append(contentsOf: remainingResults.map { index, result in
@@ -666,7 +850,7 @@ struct ChatToolActivityRowContent: View {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openClawOpenChatSession) private var openChatSession
-    @Environment(\.openClawToolRowContext) private var toolContext
+    @Environment(OpenClawChatViewModel.self) private var chatModel: OpenClawChatViewModel?
     let item: ChatToolActivityItem
     let attempts: [ChatToolActivityItem]
     #if os(iOS)
@@ -686,7 +870,7 @@ struct ChatToolActivityRowContent: View {
 
     /// A command's stated purpose belongs to inspection; the row shows what ran.
     private var inspectedPurpose: String? {
-        self.item.commandPreview == nil ? nil : self.item.commandPurpose
+        self.item.commandText == nil ? nil : self.item.commandPurpose
     }
 
     private var isRepeated: Bool {
@@ -695,7 +879,7 @@ struct ChatToolActivityRowContent: View {
 
     private var chatName: String? {
         #if os(iOS)
-        self.item.addressedSessionKey.flatMap(self.toolContext.names.name(for:))
+        self.item.addressedSessionKey.flatMap { self.chatModel?.addressedChatName(for: $0) }
         #else
         nil
         #endif
@@ -768,7 +952,12 @@ struct ChatToolActivityRowContent: View {
     }
 
     private var accessibilityValue: String {
+        #if os(iOS)
+        let edit = self.displayedDiffStat.map { "+\($0.added) −\($0.removed)" }
+        return [self.statusText, self.detailLine, edit].compactMap(\.self).joined(separator: ", ")
+        #else
         [self.statusText, self.detailLine].compactMap(\.self).joined(separator: ", ")
+        #endif
     }
 
     private var expandedLineCount: Int {
@@ -793,20 +982,31 @@ struct ChatToolActivityRowContent: View {
         ]
     }
 
-    private var displayedDiffStat: ChatToolDiffStat? {
-        self.item.isPending ? self.item.liveDiffStat ?? self.resolvedDiff?.stat : self.resolvedDiff?.stat
-    }
+    private let displayedDiffStat: ChatToolDiffStat?
 
     init(item: ChatToolActivityItem, attempts: [ChatToolActivityItem]) {
         self.item = item
         self.attempts = attempts
         let displayCall = ToolDisplayRegistry.displayCall(name: item.name, args: item.arguments)
         self.displayCall = displayCall
-        self.resolvedDiff = ChatToolDiff.resolveDiff(
+        let liveStat = item.isPending ? item.liveDiffStat : nil
+        #if os(iOS)
+        self.resolvedDiff = nil
+        self.displayedDiffStat = liveStat ?? ChatToolDiff.resolveDiff(
+            name: displayCall.name,
+            arguments: displayCall.args,
+            details: item.details,
+            isError: item.isError,
+            includeEditLines: false)?.stat
+        #else
+        let resolved = ChatToolDiff.resolveDiff(
             name: displayCall.name,
             arguments: displayCall.args,
             details: item.details,
             isError: item.isError)
+        self.resolvedDiff = resolved
+        self.displayedDiffStat = liveStat ?? resolved?.stat
+        #endif
     }
 
     var body: some View {
@@ -814,13 +1014,20 @@ struct ChatToolActivityRowContent: View {
         Button {
             self.openToolSheet?(self.isRepeated ? self.attempts : [self.item])
         } label: {
-            self.collapsedRow.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            Group {
+                if let status = self.item.reviewStatus {
+                    ChatToolReviewLabel(item: self.item, status: status, attempts: self.attempts.count)
+                } else {
+                    self.collapsedRow
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(self.title)
+                        .accessibilityValue(self.accessibilityValue)
+                }
+            }
+            .chatActionRow()
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(self.title)
-        .accessibilityValue(self.accessibilityValue)
         .accessibilityIdentifier("chat-tool-activity-\(self.item.id)")
         #else
         VStack(alignment: .leading, spacing: 4) {
@@ -977,13 +1184,13 @@ struct ChatToolActivityRowContent: View {
     }
 
     private var collapsedRow: some View {
-        HStack(alignment: self.collapsedAlignment, spacing: 7) {
+        HStack(alignment: self.collapsedAlignment, spacing: Self.collapsedSpacing) {
             #if os(iOS)
             ChatToolRowLabel(asset: ChatToolIcon.asset(
                 for: self.display.name, icon: self.display.icon, args: self.displayCall.args))
             {
                 Text(verbatim: self.title)
-                    .lineLimit(self.item.namesChatInTitle ? 1 : nil)
+                    .lineLimit(self.dynamicTypeSize.isAccessibilitySize ? 3 : 1)
                     .truncationMode(.tail)
             }
             self.toolDetail
@@ -1004,7 +1211,7 @@ struct ChatToolActivityRowContent: View {
             }
             .frame(width: Self.disclosureWidth, height: 12)
 
-            ChatToolIcon.glyph(for: self.display.name, icon: self.display.icon, args: self.displayCall.args)
+            Image(systemName: ChatToolIcon.symbol(for: self.display.name, icon: self.display.icon))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(self.item.isError ? self.failureTint : Color.secondary)
 
@@ -1023,11 +1230,13 @@ struct ChatToolActivityRowContent: View {
                 ChatDiffStatChips(stat: stat)
             }
 
+            #if !os(iOS)
             Spacer(minLength: 0)
+            #endif
 
             // Preserve the native collapsed cues when a local title replaces the Gateway warning;
             // a failure always says how it ended (web chat-tool-outcome-summary.solid.tsx:19-25).
-            if self.isDesktopLayout || self.item.displayState == .unavailable || self.item.isError,
+            if self.showsCollapsedOutcome,
                let statusText = self.statusText
             {
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
@@ -1035,13 +1244,35 @@ struct ChatToolActivityRowContent: View {
                     if self.item.isError { self.failureMark }
                     #endif
                     Text(verbatim: statusText)
-                        .font(OpenClawChatTypography.caption)
+                        #if os(iOS)
+                            .font(OpenClawChatTypography.footnote)
+                        #else
+                            .font(OpenClawChatTypography.caption)
+                        #endif
                         .foregroundStyle(self.item.isError ? self.failureTint : .secondary)
                 }
                 .fixedSize()
             }
         }
         .padding(.vertical, 3)
+    }
+
+    #if os(iOS)
+    private static let collapsedSpacing: CGFloat = 8
+    private static let detailMonoSize: CGFloat = 13
+    private static let detailTruncation = Text.TruncationMode.tail
+    #else
+    private static let collapsedSpacing: CGFloat = 7
+    private static let detailMonoSize: CGFloat = 12
+    private static let detailTruncation = Text.TruncationMode.middle
+    #endif
+
+    private var showsCollapsedOutcome: Bool {
+        #if os(iOS)
+        [.failed, .unavailable, .skipped, .blocked].contains(self.item.displayState)
+        #else
+        self.isDesktopLayout || self.item.displayState == .unavailable || self.item.isError
+        #endif
     }
 
     private var collapsedAlignment: VerticalAlignment {
@@ -1065,10 +1296,10 @@ struct ChatToolActivityRowContent: View {
     private var toolDetail: some View {
         if let detailLine = self.detailLine {
             Text(detailLine)
-                .font(OpenClawChatTypography.mono(size: 12, relativeTo: .footnote))
+                .font(OpenClawChatTypography.mono(size: Self.detailMonoSize, relativeTo: .footnote))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-                .truncationMode(.middle)
+                .truncationMode(Self.detailTruncation)
         }
     }
 
@@ -1211,27 +1442,38 @@ struct ChatToolActivityList: View {
     @Environment(\.openClawOpenToolSheet) private var openToolSheet
     #endif
     @Environment(\.openClawChatDesktopLayout) private var isDesktopLayout
-    @Environment(\.openClawToolRowContext) private var toolContext
+    @Environment(\.openClawToolRepeats) private var repeats
     let items: [ChatToolActivityItem]
 
     var body: some View {
         VStack(alignment: .leading, spacing: self.isDesktopLayout ? 6 : 2) {
             // A repeated failure is drawn in its first attempt's row.
-            let shown = self.items.filter { !self.toolContext.repeats.absorbed.contains($0.id) }
+            let shown = self.items.filter { !self.repeats.absorbed.contains($0.id) }
             ForEach(Self.visibleRuns(shown), id: \.first) { run in
                 if run.count > 1 {
                     #if os(iOS)
                     let items = run.map { shown[$0] }
-                    self.groupButton(items, asset: "bot", title: String(ChatSessionLaunch.title(
-                        items.compactMap(\.sessionLaunch), linksChildren: false).characters))
+                    self.groupButton(items)
                     #else
                     ChatSessionLaunchGroupRow(launches: run.compactMap { shown[$0].sessionLaunch })
                     #endif
                 } else {
+                    #if os(iOS)
+                    let item = shown[run[0]]
+                    // A failed call is the refusal itself; an action that landed keeps its receipt above it.
+                    if item.permissionRequest == nil || !item.isError {
+                        ChatToolActivityRow(item: item, attempts: self.repeats.attempts[item.id] ?? [])
+                            .equatable()
+                    }
+                    if let request = item.permissionRequest {
+                        ChatPermissionNotice(request: request)
+                    }
+                    #else
                     ChatToolActivityRow(
                         item: shown[run[0]],
-                        attempts: self.toolContext.repeats.attempts[shown[run[0]].id] ?? [])
+                        attempts: self.repeats.attempts[shown[run[0]].id] ?? [])
                         .equatable()
+                    #endif
                 }
             }
             #if os(iOS)
@@ -1239,7 +1481,7 @@ struct ChatToolActivityList: View {
             if quiet.count == 1, let item = quiet.first {
                 ChatToolActivityRow(item: item).equatable()
             } else if !quiet.isEmpty {
-                self.groupButton(quiet, asset: "wrench", title: ChatCompletedWorkSummary.headline(quiet))
+                self.groupButton(quiet)
             }
             #else
             let quiet = self.items.indices.filter { !self.items[$0].isVisible }
@@ -1261,11 +1503,13 @@ struct ChatToolActivityList: View {
     }
 
     #if os(iOS)
-    private func groupButton(_ items: [ChatToolActivityItem], asset: String, title: String) -> some View {
+    private func groupButton(_ items: [ChatToolActivityItem]) -> some View {
         Button { self.openToolSheet?(items) } label: {
-            ChatToolRowLabel(asset: asset, disclosure: .zero) { Text(verbatim: title) }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
+            ChatToolRowLabel(symbol: "rectangle.stack", disclosure: .zero) {
+                Text(verbatim: ChatCompletedWorkSummary.headline(items))
+            }
+            .chatActionRow()
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("chat-tool-group")
@@ -1361,7 +1605,7 @@ private struct ChatSessionLaunchGroupRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 7) {
             Color.clear
                 .frame(width: 12, height: 12)
-            ChatToolIcon.glyph(for: "sessions_spawn", icon: "bot")
+            Image(systemName: ChatToolIcon.symbol(for: "sessions_spawn", icon: "bot"))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Color.secondary)
             self.title(linksChildren: linksChildren)

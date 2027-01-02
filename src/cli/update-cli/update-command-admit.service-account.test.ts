@@ -12,16 +12,16 @@ import {
   isUpdateAdmissionAuthorityEnvKey,
   type UpdateAdmissionContext,
 } from "../../infra/update-admission-contract.js";
+import * as globalUpdate from "../../infra/update-global.js";
 import {
   parseUpdateAdmissionVerdict,
   type UpdateAdmissionVerdict,
 } from "../../infra/update-run-schema.js";
 import { writeFixtureJsonSync } from "../cli-fixtures.test-support.js";
+import { unwritablePackageAdvice } from "./update-command-admit-service-account.js";
 import { updateAdmitCommand } from "./update-command-admit.js";
 import { snapshotUpdateFixtureFiles } from "./update-command-filesystem-snapshot.test-support.js";
 
-// Unit selection and the bus read have their own owner tests; these tests feed
-// their observed results to admission and check the verdict a driver receives.
 const systemd = vi.hoisted(() => ({
   findScope:
     vi.fn<
@@ -102,7 +102,6 @@ beforeEach(() => {
     name: "openclaw",
     version: "2026.11.10",
   });
-  // Invalid on purpose: admission must refuse on the service account before reading this state.
   fs.writeFileSync(path.join(stateDir, "openclaw.json"), "{ not json");
   contextPath = path.join(home, "context.json");
   const context: UpdateAdmissionContext = {
@@ -159,17 +158,145 @@ describe("candidate admission for a system unit run by another account", () => {
     expect(verdict.verdict).toBe("refuse");
     expect(verdict.reasons[0]?.code).toBe("service-account-mismatch");
     expect(verdict.reasons[0]?.message).toContain(`this update runs as ${username}`);
+    expect(verdict.reasons[0]?.message).toContain(
+      `sudo systemctl stop openclaw-gateway.service && sudo npm i -g --allow-scripts=openclaw --prefix ${path.join(home, "prefix")} openclaw@latest --no-fund --no-audit --loglevel=error --min-release-age=0 && (sudo systemctl reset-failed openclaw-gateway.service || true) && sudo systemctl start openclaw-gateway.service`,
+    );
+    expect(verdict.reasons[0]?.message).toContain(
+      "https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account",
+    );
+    expect(verdict.reasons[0]?.nextAction).toBeTruthy();
+    expect(verdict.reasons[0]?.message).toContain(verdict.reasons[0]?.nextAction);
     expect(snapshotUpdateFixtureFiles(home)).toEqual(before);
   });
 
   it("identifies a custom unit skipped by discovery for its account", async () => {
+    vi.spyOn(process, "geteuid").mockReturnValue(0);
     systemd.findScope.mockImplementation(async (_env, options) => {
+      options?.onAccountMismatch?.(
+        mismatch({
+          unitName: "unrelated-gateway.service",
+          programArguments: ["/bin/bash", "/opt/other/start.sh"],
+        }).mismatch,
+      );
       options?.onAccountMismatch?.(mismatch({ unitName: "company-gateway.service" }).mismatch);
       return null;
     });
     const verdict = await admit();
-    expect(verdict.reasons[0]?.message).toContain("company-gateway.service");
+    expect(verdict.reasons[0]?.message).toContain(
+      `sudo systemctl stop company-gateway.service && sudo npm i -g --allow-scripts=openclaw --prefix ${path.join(home, "prefix")} openclaw@latest --no-fund --no-audit --loglevel=error --min-release-age=0 && (sudo systemctl reset-failed company-gateway.service || true) && sudo systemctl start company-gateway.service`,
+    );
     expect(verdict.verdict).toBe("refuse");
+  });
+
+  it.each([
+    {
+      name: "npm's conventional prefix",
+      manager: "npm",
+      packagePath: "usr/local/lib/node_modules/openclaw",
+      globalPath: "usr/local/lib/node_modules",
+      install: (base: string) =>
+        `sudo npm i -g --allow-scripts=openclaw --prefix ${base}/usr/local openclaw@2026.11.12 --no-fund --no-audit --loglevel=error --min-release-age=0`,
+    },
+    {
+      name: "a custom npm prefix",
+      manager: "npm",
+      packagePath: "custom prefix/lib/node_modules/openclaw",
+      globalPath: "custom prefix/lib/node_modules",
+      install: (base: string) =>
+        `sudo npm i -g --allow-scripts=openclaw --prefix '${base}/custom prefix' openclaw@2026.11.12 --no-fund --no-audit --loglevel=error --min-release-age=0`,
+    },
+    {
+      name: "pnpm's global project",
+      manager: "pnpm",
+      packagePath: "pnpm/global/5/node_modules/openclaw",
+      globalPath: "pnpm/global/5/node_modules",
+      install: undefined,
+    },
+    {
+      name: "Bun's global project",
+      manager: "bun",
+      packagePath: "bun/install/global/node_modules/openclaw",
+      globalPath: "bun/install/global/node_modules",
+      install: undefined,
+    },
+  ] as const)("prints safe manual steps for $name", async (row) => {
+    const nextRoot = path.join(home, row.packagePath);
+    fs.mkdirSync(path.dirname(nextRoot), { recursive: true });
+    fs.renameSync(root, nextRoot);
+    root = nextRoot;
+    const context: UpdateAdmissionContext = JSON.parse(fs.readFileSync(contextPath, "utf8"));
+    context.installation.root = root;
+    context.installation.canonicalRoot = fs.realpathSync(root);
+    context.installation.packageManager = row.manager;
+    context.installation.globalRoot = path.join(home, row.globalPath);
+    context.target.spec = "openclaw@2026.11.12";
+    fs.writeFileSync(contextPath, JSON.stringify(context));
+    systemd.readCommand.mockRejectedValue(mismatch());
+
+    const verdict = await admit();
+
+    expect(process.exitCode).toBe(3);
+    const message = verdict.reasons[0]?.message;
+    if (row.install) {
+      expect(message).toContain(
+        `sudo systemctl stop openclaw-gateway.service && ${row.install(home)} && (sudo systemctl reset-failed openclaw-gateway.service || true) && sudo systemctl start openclaw-gateway.service`,
+      );
+    } else {
+      expect(message).toContain("sudo systemctl stop openclaw-gateway.service");
+      expect(message).toContain(
+        "https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account",
+      );
+      expect(message).toContain("sudo systemctl start openclaw-gateway.service");
+      expect(message).not.toContain(`sudo ${row.manager}`);
+      expect(message).not.toContain("sudo env");
+    }
+  });
+
+  it("keeps the user-requested artifact path rather than the candidate staging path", async () => {
+    const requestedArchive = path.join(home, "requested candidate.tgz");
+    const context: UpdateAdmissionContext = JSON.parse(fs.readFileSync(contextPath, "utf8"));
+    context.target = { ...context.target, source: "artifact", spec: requestedArchive };
+    fs.writeFileSync(contextPath, JSON.stringify(context));
+
+    const verdict = await admit();
+
+    expect(verdict.reasons[0]?.message).toContain(
+      `sudo systemctl stop openclaw-gateway.service && sudo npm i -g '--allow-scripts=${requestedArchive}' --prefix ${path.join(home, "prefix")} '${requestedArchive}' --no-fund --no-audit --loglevel=error --min-release-age=0 && (sudo systemctl reset-failed openclaw-gateway.service || true) && sudo systemctl start openclaw-gateway.service`,
+    );
+  });
+
+  it.each([
+    {
+      name: "the global layout is unidentifiable",
+      setup: (context: UpdateAdmissionContext) => {
+        context.installation.globalRoot = path.join(home, "unknown-layout");
+      },
+    },
+    {
+      name: "the artifact lifecycle command is unrepresentable",
+      setup: (context: UpdateAdmissionContext) => {
+        context.target = {
+          ...context.target,
+          source: "artifact",
+          spec: path.join(home, "build,cache", "candidate.tgz"),
+        };
+      },
+    },
+  ])("links the install step when $name", async ({ setup }) => {
+    const context: UpdateAdmissionContext = JSON.parse(fs.readFileSync(contextPath, "utf8"));
+    setup(context);
+    fs.writeFileSync(contextPath, JSON.stringify(context));
+
+    const verdict = await admit();
+    const message = verdict.reasons[0]?.message;
+
+    expect(process.exitCode).toBe(3);
+    expect(message).toContain("sudo systemctl stop openclaw-gateway.service");
+    expect(message).toContain(
+      "https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account",
+    );
+    expect(message).toContain("sudo systemctl start openclaw-gateway.service");
+    expect(message).not.toContain("sudo npm");
   });
 
   it.each([
@@ -191,6 +318,18 @@ describe("candidate admission for a system unit run by another account", () => {
         }),
     },
     {
+      name: "a skipped custom wrapper has no installation identity",
+      setup: () => {
+        vi.spyOn(process, "geteuid").mockReturnValue(0);
+        systemd.findScope.mockImplementation(async (_env, options) => {
+          options?.onAccountMismatch?.(
+            mismatch({ programArguments: ["/bin/bash", "/opt/other/start.sh"] }).mismatch,
+          );
+          return null;
+        });
+      },
+    },
+    {
       name: "the unit could not be inspected",
       setup: () => systemd.readCommand.mockRejectedValue(new Error("bus unavailable")),
     },
@@ -207,9 +346,71 @@ describe("candidate admission for a system unit run by another account", () => {
     setup();
     const verdict = await admit();
 
-    // The broken fixture config is now inspected and judged on its own terms.
     const checks = verdict.facts.checks.map((check) => check.name);
     expect(checks).toContain("config");
     expect(checks).not.toContain("managed-service-account");
   });
+});
+
+describe("advice for an unwritable package", () => {
+  const spec = "openclaw@2026.12.23";
+  const systemService = () =>
+    `System service openclaw-gateway.service runs the package at ${root}. Update that package to 2026.12.23 as root and restart the service.`;
+  const npm = () =>
+    `run npm install -g --prefix ${path.join(home, "prefix")} ${spec} --allow-scripts=openclaw`;
+  const command = (entry: string) => ({ programArguments: ["/usr/bin/node", entry, "gateway"] });
+
+  beforeEach(() => {
+    vi.spyOn(os, "userInfo").mockReturnValue(account("admin", 1000));
+    vi.spyOn(globalUpdate, "detectGlobalInstallManagerForRoot").mockResolvedValue("npm");
+  });
+
+  it.each([
+    ["the same account", () => command(path.join(root, "dist", "index.js")), systemService],
+    ["another account", () => Promise.reject(mismatch()), systemService],
+    ["another installation", () => command(otherInstall[1]!), npm],
+    [
+      "another account and installation",
+      () => Promise.reject(mismatch({ programArguments: otherInstall })),
+      npm,
+    ],
+  ])("matches a system service of %s to this package", async (_label, read, expected) => {
+    systemd.readCommand.mockImplementation(async () => await read());
+    const advice = await unwritablePackageAdvice(process.env, root, spec);
+    expect(advice).toContain(expected());
+    expect(advice.includes("System service")).toBe(expected === systemService);
+    expect(advice).not.toContain("sudo openclaw");
+  });
+
+  it("does not ask for a restart that the update was told to skip", async () => {
+    systemd.readCommand.mockRejectedValue(mismatch());
+    const advice = await unwritablePackageAdvice(process.env, root, spec, false);
+    expect(advice).toContain("Update that package to 2026.12.23 as root. Steps: ");
+  });
+
+  it.each([
+    ["npm" as const, undefined],
+    ["pnpm" as const, `install ${spec} with pnpm from the account that installed it`],
+    ["bun" as const, `install ${spec} with bun from the account that installed it`],
+    [null, `install ${spec} with the package manager that owns the package`],
+  ])("names a command only when it can target this package: %s", async (manager, expected) => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    systemd.findScope.mockResolvedValue(null);
+    vi.mocked(globalUpdate.detectGlobalInstallManagerForRoot).mockResolvedValue(manager);
+    const advice = await unwritablePackageAdvice(process.env, root, spec);
+    expect(advice).toContain(`Stop the Gateway and ${expected ?? npm()}`);
+    expect(advice).toContain("run openclaw --profile work doctor --fix");
+    expect(advice).toContain(
+      "start the Gateway again the way you usually do. If OpenClaw installed its service, use openclaw --profile work gateway install --force.",
+    );
+  });
+
+  it.each([undefined, "/builds/openclaw.tgz", "github:openclaw/openclaw"])(
+    "never replaces a target outside the registry with a release: %s",
+    async (target) => {
+      expect(await unwritablePackageAdvice(process.env, root, target)).toBe(
+        "Get write access to it for this account, then retry the same update.",
+      );
+    },
+  );
 });

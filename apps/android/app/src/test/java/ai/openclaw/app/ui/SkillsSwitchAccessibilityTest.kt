@@ -1,17 +1,12 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
+import ai.openclaw.app.NodeRuntimeGatewayTestFixture
 import ai.openclaw.app.NodeRuntimeMode
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
-import ai.openclaw.app.closeNodeRuntimeTestFixture
-import ai.openclaw.app.findTestField
-import ai.openclaw.app.gateway.GatewayEndpoint
-import ai.openclaw.app.gateway.GatewayRegistryEntry
-import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.content.Context
 import android.os.Looper
@@ -23,17 +18,16 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
-import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.serialization.json.Json
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.boolean
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -48,6 +42,7 @@ import org.robolectric.annotation.Config
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "en-rUS-w1000dp-h1000dp-mdpi")
@@ -59,11 +54,13 @@ class SkillsSwitchAccessibilityTest {
   private val viewModels = ViewModelStore()
   private val alphaEnabled = AtomicBoolean(true)
   private val betaEnabled = AtomicBoolean(false)
+  private val staleList = AtomicReference<String?>()
   private val updates = CopyOnWriteArrayList<Pair<String, Boolean>>()
   private lateinit var app: NodeApp
   private lateinit var runtime: NodeRuntime
   private lateinit var viewModel: MainViewModel
-  private lateinit var scopes: MutableStateFlow<List<String>>
+  private lateinit var gateway: NodeRuntimeGatewayTestFixture
+  private val methods = setOf("agents.list", "skills.status", "skills.update")
   private var originalRuntime: NodeRuntime? = null
 
   @Before
@@ -72,18 +69,6 @@ class SkillsSwitchAccessibilityTest {
     originalRuntime = app.peekRuntime()
     val preferences = app.getSharedPreferences("skill-switches-${UUID.randomUUID()}", Context.MODE_PRIVATE)
     val prefs = SecurePrefs(app, preferences)
-    val gateway = GatewayEndpoint.manual("127.0.0.1", 18789)
-    prefs.gatewayRegistry.upsert(
-      GatewayRegistryEntry(
-        stableId = gateway.stableId,
-        kind = GatewayRegistryEntryKind.MANUAL,
-        name = gateway.name,
-        host = gateway.host,
-        port = gateway.port,
-        tls = false,
-      ),
-    )
-    prefs.gatewayRegistry.setActive(gateway.stableId)
     runtime =
       NodeRuntime(
         app,
@@ -93,35 +78,19 @@ class SkillsSwitchAccessibilityTest {
         initialReconnectSuppressed = true,
       )
     bindNodeRuntimeTestFixture(app, runtime)
-    findTestField(runtime, "connectedEndpoint").set(runtime, gateway)
-    findTestField(runtime, "operatorConnected").set(runtime, true)
-
-    @Suppress("UNCHECKED_CAST")
-    val connected = findTestField(runtime, "_gatewayConnectionDisplay").get(runtime) as MutableStateFlow<GatewayConnectionDisplay>
-    connected.value = connected.value.copy(isConnected = true)
-
-    @Suppress("UNCHECKED_CAST")
-    val operatorScopes = findTestField(runtime, "_operatorScopes").get(runtime) as MutableStateFlow<List<String>>
-    scopes = operatorScopes
-    scopes.value = listOf("operator.admin")
-    runtime.gatewayDataRequestOverrideForTests = { gatewayId, method, params ->
-      assertEquals(gateway.stableId, gatewayId)
-      when (method) {
+    gateway = NodeRuntimeGatewayTestFixture(runtime)
+    gateway.respond = { request ->
+      when (request.method) {
+        // Like the real Gateway, the first list after a change can still be the old one.
         "skills.status" -> {
-          """
-          {"skills":[
-            {"skillKey":"alpha","name":"Alpha skill","source":"openclaw-managed",
-             "disabled":${!alphaEnabled.get()},"eligible":true},
-            {"skillKey":"beta","name":"Beta skill","source":"openclaw-managed",
-             "disabled":${!betaEnabled.get()},"eligible":true}
-          ]}
-          """.trimIndent()
+          staleList.getAndSet(null) ?: skillList()
         }
 
         "skills.update" -> {
-          val payload = Json.parseToJsonElement(requireNotNull(params)).jsonObject
+          val payload = request.params
           val key = payload.getValue("skillKey").jsonPrimitive.content
           val enabled = payload.getValue("enabled").jsonPrimitive.boolean
+          staleList.set(skillList())
           when (key) {
             "alpha" -> alphaEnabled.set(enabled)
             "beta" -> betaEnabled.set(enabled)
@@ -132,10 +101,11 @@ class SkillsSwitchAccessibilityTest {
         }
 
         else -> {
-          error("Unexpected request: $method")
+          null
         }
       }
     }
+    runBlocking { gateway.connect(methods = methods) }
     viewModel = MainViewModel(app, prefs, SavedStateHandle())
     viewModels.put("skills", viewModel)
     viewModel.refreshSkills()
@@ -155,7 +125,7 @@ class SkillsSwitchAccessibilityTest {
       viewModels.clear()
     } finally {
       try {
-        closeNodeRuntimeTestFixture(runtime)
+        runBlocking { gateway.close() }
       } finally {
         bindNodeRuntimeTestFixture(app, originalRuntime)
       }
@@ -163,29 +133,23 @@ class SkillsSwitchAccessibilityTest {
   }
 
   @Test
-  fun installedSwitchesNameTheirTargetsAndOnlyToggleTheChosenSkill() {
-    val alpha = skillSwitch("Alpha skill")
-    alpha.assertExists()
-    alpha.performScrollTo()
-    alpha.assertIsOn()
-    alpha.assertIsEnabled()
-    skillSwitch("Beta skill").assertIsOff()
-    alpha.performClick()
-    composeRule.waitForIdle()
+  fun switchLivesInTheDetailAndTheListKeepsItsFilterOnReturn() {
+    gatewaySwitch().assertDoesNotExist()
+    composeRule.onNodeWithText("Ready 1").performClick()
+    composeRule.onNodeWithText("Beta skill").assertDoesNotExist()
+    composeRule.onNodeWithText("Alpha skill").performScrollTo().performClick()
+
+    gatewaySwitch().assertIsOn()
+    gatewaySwitch().performClick()
     awaitSkills(alpha = false, beta = false)
-    alpha.assertIsOff()
-    skillSwitch("Beta skill").assertIsOff()
-    composeRule.onNodeWithText("Inspect and manage installed skill state.").assertDoesNotExist()
+    gatewaySwitch().assertIsOff()
     assertEquals(listOf("alpha" to false), updates.toList())
 
-    val beta = skillSwitch("Beta skill")
-    beta.performScrollTo()
-    beta.performClick()
-    composeRule.waitForIdle()
-    awaitSkills(alpha = false, beta = true)
-    beta.assertIsOn()
-    alpha.assertIsOff()
-    assertEquals(listOf("alpha" to false, "beta" to true), updates.toList())
+    composeRule.onNodeWithContentDescription("Back").performClick()
+    composeRule.onNodeWithText("No skills in this filter").assertExists()
+    composeRule.onNodeWithText("Show all").performClick()
+    composeRule.onNodeWithText("Alpha skill").assertExists()
+    composeRule.onNodeWithText("Beta skill").assertExists()
   }
 
   @Test
@@ -194,7 +158,7 @@ class SkillsSwitchAccessibilityTest {
     row.performScrollTo()
     row.performClick()
     composeRule.waitForIdle()
-    val beta = skillSwitch("Beta skill")
+    val beta = gatewaySwitch()
     beta.assertExists()
     beta.performScrollTo()
     beta.assertIsOff()
@@ -205,14 +169,20 @@ class SkillsSwitchAccessibilityTest {
     beta.assertIsOn()
     assertEquals(listOf("beta" to true), updates.toList())
 
-    composeRule.runOnIdle { scopes.value = emptyList() }
+    runBlocking { gateway.connect(methods = methods, scopes = emptyList()) }
+    viewModel.refreshSkills()
+    awaitSkills(alpha = true, beta = true)
     awaitAdmin(false)
+    composeRule.onNodeWithText("Only admins can change skills", substring = true).assertExists()
     beta.assertIsOn()
     beta.assertIsNotEnabled()
     assertEquals(listOf("beta" to true), updates.toList())
 
-    composeRule.runOnIdle { scopes.value = listOf("operator.admin") }
+    runBlocking { gateway.connect(methods = methods, scopes = listOf("operator.admin")) }
+    viewModel.refreshSkills()
+    awaitSkills(alpha = true, beta = true)
     awaitAdmin(true)
+    composeRule.onNodeWithText("Only admins can change skills", substring = true).assertDoesNotExist()
     beta.assertIsEnabled()
     beta.performClick()
     composeRule.waitForIdle()
@@ -221,9 +191,19 @@ class SkillsSwitchAccessibilityTest {
     assertEquals(listOf("beta" to true, "beta" to false), updates.toList())
   }
 
-  private fun skillSwitch(name: String) =
+  private fun skillList() =
+    """
+    {"skills":[
+      {"skillKey":"alpha","name":"Alpha skill","source":"openclaw-managed",
+       "disabled":${!alphaEnabled.get()},"eligible":true},
+      {"skillKey":"beta","name":"Beta skill","source":"openclaw-managed",
+       "disabled":${!betaEnabled.get()},"eligible":true}
+    ]}
+    """.trimIndent()
+
+  private fun gatewaySwitch() =
     composeRule.onNode(
-      hasContentDescription(name) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch),
+      hasText("Enable on", substring = true) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch),
     )
 
   private fun awaitSkills(

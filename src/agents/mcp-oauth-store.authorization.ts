@@ -1,3 +1,5 @@
+import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
+import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import type { OpenClawStateDatabaseReadAdmission } from "../state/openclaw-state-db-async-lifecycle.js";
 import { registerOpenClawStateDatabaseLifecycleListener } from "../state/openclaw-state-db-cache.js";
 import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
@@ -6,17 +8,35 @@ import { McpOAuthDiagnosticError, type McpOAuthIdentity } from "./mcp-oauth-iden
 import { recordMcpStartupAuthorizationRequired } from "./mcp-startup-backoff.js";
 
 type AuthorizationState = {
+  retirement?: AbortController;
   revision: object;
   fact: McpOAuthAuthorizationFact;
   pending: number;
+  settlement?: Deferred<McpOAuthAuthorizationFact>;
   uncertain: boolean;
   references: number;
 };
 
-// This is the credential writer's live publication, not a second credential store.
-// It contains no tokens and never supplies canonical reads or refresh decisions.
 const databases = new Map<string, Map<string, AuthorizationState>>();
 let observingLifecycle = false;
+
+function retireAuthorization(state: AuthorizationState) {
+  const controller = state.retirement;
+  delete state.retirement;
+  controller?.abort();
+}
+
+export function retireUnresolvedMcpOAuthRefresh(
+  admission: OpenClawStateDatabaseReadAdmission,
+  storeKey: string,
+  authorizationId: string,
+) {
+  const owner = databases.get(admission.identity.key)?.get(storeKey);
+  if (owner?.fact.authorizationId === authorizationId) {
+    owner.revision = {};
+    retireAuthorization(owner);
+  }
+}
 
 export function retainMcpOAuthAuthorizationState(
   admission: OpenClawStateDatabaseReadAdmission,
@@ -26,7 +46,11 @@ export function retainMcpOAuthAuthorizationState(
     observingLifecycle = true;
     registerOpenClawStateDatabaseLifecycleListener((event) => {
       if (event.kind !== "opened" && event.identity) {
+        const retiring = databases.get(event.identity.key);
         databases.delete(event.identity.key);
+        for (const state of retiring?.values() ?? []) {
+          retireAuthorization(state);
+        }
       }
     });
   }
@@ -49,6 +73,22 @@ export function retainMcpOAuthAuthorizationState(
     stores.set(storeKey, state);
   }
   const owner = state;
+  const publishFact = (fact: McpOAuthAuthorizationFact) => {
+    const changed = owner.fact.authorizationId !== fact.authorizationId;
+    owner.fact = fact;
+    if (changed) {
+      retireAuthorization(owner);
+    }
+  };
+  const publishObservation = (fact: McpOAuthAuthorizationFact) => {
+    if (
+      owner.fact.authorizationId !== fact.authorizationId ||
+      owner.fact.expiresAt !== fact.expiresAt
+    ) {
+      owner.revision = {};
+      publishFact(fact);
+    }
+  };
   owner.references++;
   let released = false;
   const assertCurrent = () => {
@@ -67,8 +107,59 @@ export function retainMcpOAuthAuthorizationState(
       throw new McpConnectionAuthorityError("unavailable");
     }
   };
+  const assertFact = (fact: McpOAuthAuthorizationFact, authorizationId: string) => {
+    if (
+      fact.authorizationId !== authorizationId ||
+      (fact.expiresAt !== undefined && fact.expiresAt <= Date.now())
+    ) {
+      throw new McpConnectionAuthorityError("retired");
+    }
+  };
   return {
     assertSettled,
+    async waitForSettledRead(signal: AbortSignal) {
+      assertCurrent();
+      if (owner.settlement) {
+        await racePromiseWithAbortSignal(owner.settlement.promise, signal, () => signal.reason);
+      }
+      signal.throwIfAborted();
+      assertSettled();
+    },
+    prepareStreamRead(authorizationId: string, signal: AbortSignal) {
+      const assertActive = () => {
+        assertCurrent();
+        if (owner.uncertain || signal.aborted) {
+          throw new McpConnectionAuthorityError(owner.uncertain ? "unavailable" : "retired");
+        }
+      };
+      assertActive();
+      const revision = owner.revision;
+      return async (fact: McpOAuthAuthorizationFact) => {
+        assertActive();
+        try {
+          assertFact(fact, authorizationId);
+        } catch (error) {
+          retireAuthorization(owner);
+          throw error;
+        }
+        if (!owner.pending && owner.revision === revision) {
+          publishObservation(fact);
+        }
+        const settled = owner.settlement
+          ? await racePromiseWithAbortSignal(
+              owner.settlement.promise,
+              signal,
+              () => new McpConnectionAuthorityError(owner.uncertain ? "unavailable" : "retired"),
+            )
+          : owner.fact;
+        assertActive();
+        assertFact(settled, authorizationId);
+      };
+    },
+    retirementSignal() {
+      assertSettled();
+      return (owner.retirement ??= new AbortController()).signal;
+    },
     captureRevision() {
       const revision = owner.revision;
       return () => {
@@ -82,12 +173,7 @@ export function retainMcpOAuthAuthorizationState(
     },
     assertAuthorization(authorizationId: string) {
       assertSettled();
-      if (
-        owner.fact.authorizationId !== authorizationId ||
-        (owner.fact.expiresAt !== undefined && owner.fact.expiresAt <= Date.now())
-      ) {
-        throw new McpConnectionAuthorityError("retired");
-      }
+      assertFact(owner.fact, authorizationId);
     },
     prepareRead() {
       assertSettled();
@@ -97,35 +183,32 @@ export function retainMcpOAuthAuthorizationState(
         if (owner.revision !== revision) {
           throw new McpConnectionAuthorityError("unavailable");
         }
-        if (
-          owner.fact.authorizationId !== fact.authorizationId ||
-          owner.fact.expiresAt !== fact.expiresAt
-        ) {
-          owner.revision = {};
-          owner.fact = fact;
-        }
+        publishObservation(fact);
       };
     },
-    /** Called synchronously before the native lease owner can grant COMMIT. */
     fence() {
       assertCurrent();
       owner.revision = {};
       owner.pending++;
+      owner.settlement ??= createDeferredCore<McpOAuthAuthorizationFact>();
       let settled = false;
       return (known: boolean, fact?: McpOAuthAuthorizationFact) => {
         if (settled) {
           return;
         }
         settled = true;
-        // Settlement must survive caller revocation and database close. It can never
-        // publish into a replacement owner, and an unknown outcome never reopens this one.
         if (!known) {
           owner.uncertain = true;
+          retireAuthorization(owner);
         } else if (fact) {
-          owner.fact = fact;
+          publishFact(fact);
         }
         owner.revision = {};
         owner.pending--;
+        if (!owner.pending) {
+          owner.settlement?.resolve(owner.fact);
+          delete owner.settlement;
+        }
       };
     },
     release(this: void) {
@@ -149,15 +232,18 @@ export function retainMcpOAuthAuthorizationState(
   };
 }
 
+const signInReasons = {
+  required: "requires OAuth authorization.",
+  additional: "requires additional OAuth authorization.",
+  uncertainRefresh: "requires sign-in because its previous OAuth refresh outcome is uncertain.",
+} as const;
+
 export function mcpOAuthAuthorizationRequiredError(
   identity: McpOAuthIdentity,
   admission: OpenClawStateDatabaseReadAdmission,
-  additional = false,
+  reason: keyof typeof signInReasons = "required",
 ): Error {
-  const error = new McpOAuthDiagnosticError(
-    identity,
-    `requires ${additional ? "additional " : ""}OAuth authorization.`,
-  );
+  const error = new McpOAuthDiagnosticError(identity, signInReasons[reason]);
   recordMcpStartupAuthorizationRequired(error, () => {
     const owner = retainMcpOAuthAuthorizationState(admission, identity.storeKey);
     return { isCurrent: owner.captureRevision(), dispose: owner.release };

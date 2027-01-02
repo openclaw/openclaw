@@ -1,14 +1,15 @@
 import path from "node:path";
-import { isValidAgentId, normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { timestampMsToIsoFileStamp } from "@openclaw/normalization-core/number-coercion";
-import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
+import {
+  resolveConfiguredAgentId,
+  resolveConfiguredAgentIdSelector,
+} from "../../agents/agent-scope-config.js";
 import { loadConfig } from "../../config/config.js";
 import { resolveStateDir } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MigrationProviderContext } from "../../plugins/types.js";
 import type { RuntimeEnv } from "../../runtime.js";
 
-/** Builds a migration logger that keeps JSON stdout machine-readable. */
 export function createMigrationLogger(runtime: RuntimeEnv, opts: { json?: boolean } = {}) {
   const info = opts.json ? runtime.error : runtime.log;
   return {
@@ -32,7 +33,6 @@ export function buildMigrationReportDir(
   return path.join(stateDir, "migration", providerId, stamp);
 }
 
-/** Resolves an explicit migration owner without allowing typo-created agent stores. */
 function resolveMigrationTargetAgentId(
   config: OpenClawConfig,
   rawAgentId: string | undefined,
@@ -44,10 +44,10 @@ function resolveMigrationTargetAgentId(
   if (!raw) {
     return undefined;
   }
-  if (!isValidAgentId(raw)) {
+  const agentId = resolveConfiguredAgentIdSelector(config, raw);
+  if (!agentId) {
     throw new Error(`Invalid agent id "${raw}".`);
   }
-  const agentId = normalizeAgentId(raw);
   return resolveConfiguredAgentId(config, agentId);
 }
 

@@ -33,6 +33,8 @@ import { logVoiceVerbose } from "./session.js";
 const logger = createSubsystemLogger("discord/voice");
 const DISCORD_REALTIME_TALKBACK_DEBOUNCE_MS = 350;
 const DISCORD_REALTIME_FALLBACK_TEXT = "I hit an error while checking that. Please try again.";
+const DISCORD_REALTIME_EMPTY_CONSULT_TEXT =
+  "The agent finished without a reply, so nothing is confirmed. Tell the user you cannot confirm it was done and offer to check.";
 const DISCORD_REALTIME_FORCED_CONSULT_FALLBACK_DELAY_MS = 200;
 
 const CANCELLED_CONSULT_RESULT = {
@@ -67,7 +69,6 @@ type AgentProxyConsultHandle = RealtimeVoiceForcedConsultHandle<AgentProxyConsul
 export class DiscordRealtimeConsults {
   private talkback: RealtimeVoiceAgentTalkbackQueue;
   private detachedProviderEpoch: number | undefined;
-  // Pending deliveries outlive the coordinator's recent-result dedupe window.
   private readonly providerDeliveries = new Map<
     AgentProxyConsultState,
     Set<AgentProxyProviderDelivery>
@@ -139,6 +140,9 @@ export class DiscordRealtimeConsults {
     request.signal?.throwIfAborted();
     if (this.params.stopped() && this.detachedProviderEpoch === undefined) {
       throw new Error("Discord realtime speaker session is closed");
+    }
+    if (!text.trim() && this.detachedProviderEpoch === undefined) {
+      return { text: DISCORD_REALTIME_EMPTY_CONSULT_TEXT };
     }
     return { text };
   }
@@ -278,8 +282,6 @@ export class DiscordRealtimeConsults {
   ): Promise<void> {
     const usesRealtimeAgentHandoff = this.params.usesRealtimeAgentHandoff();
     const usesFallbackTalkback = this.params.isAgentProxy() && !usesRealtimeAgentHandoff;
-    // Claim fallback talkback context before active-run control awaits. Concurrent
-    // final transcripts can otherwise resume out of order and swap owner flags.
     const fallbackSpeakerContext = usesFallbackTalkback
       ? (forcedSpeakerContext ?? this.params.turns.consumePendingSpeakerContext())
       : undefined;
@@ -307,6 +309,9 @@ export class DiscordRealtimeConsults {
       logger.warn(
         `discord voice: realtime active-run control failed; falling back to normal transcript handling: ${formatErrorMessage(error)}`,
       );
+      if (pendingForcedConsult === null) {
+        this.params.playback.speakControlResult(DISCORD_REALTIME_FALLBACK_TEXT);
+      }
     }
     if (this.params.stopped() || providerEpoch !== this.params.providerEpoch()) {
       return;
@@ -373,6 +378,7 @@ export class DiscordRealtimeConsults {
       entry: this.params.entry,
       accountId: this.params.accountId,
       context,
+      userId: context.userId,
       toolsAllow: this.params.consultToolsAllow(),
       resolveContext: () => this.params.resolveSpeakerContext(context.userId),
       isCurrent: () => !this.params.stopped() && providerEpoch === this.params.providerEpoch(),
@@ -408,7 +414,7 @@ export class DiscordRealtimeConsults {
   private prepareForcedAgentProxyConsult(
     transcript: string,
     speakerContext?: DiscordRealtimeSpeakerContext,
-  ): AgentProxyConsultHandle | undefined {
+  ): AgentProxyConsultHandle | null | undefined {
     if (this.params.consultPolicy() !== "always" && this.params.wakeNamePolicy() === "never") {
       return undefined;
     }
@@ -422,7 +428,7 @@ export class DiscordRealtimeConsults {
       logger.info(
         `discord voice: realtime forced agent consult skipped reason=${skipReason} chars=${question.length}`,
       );
-      return undefined;
+      return null;
     }
     const context = speakerContext ?? this.params.turns.consumePendingSpeakerContext();
     if (!context) {
@@ -503,7 +509,6 @@ export class DiscordRealtimeConsults {
           this.deliverDetachedResult(state);
         }
         if (recent && state && state.providerEpoch === this.params.providerEpoch()) {
-          // Cancellation must reach the coordinator before delivery closes that transition.
           if ("status" in result) {
             this.params.harness.forcedConsults.markCancelled(recent);
           } else {
@@ -612,7 +617,6 @@ export class DiscordRealtimeConsults {
               message: "OpenClaw already delivered this answer to Discord voice. Do not repeat it.",
             }
           : result;
-    // Unsupported suppression still needs a terminal payload that prevents replay.
     if (terminal && session.bridge.supportsToolResultSuppression !== false) {
       await session.submitToolResult(callId, payload, { suppressResponse: true });
     } else {
@@ -647,7 +651,6 @@ export class DiscordRealtimeConsults {
           preservePendingSpeech &&
           Array.from(submissions ?? []).some((delivery) => delivery.submissionStarted)
         ) {
-          // A submission may already have reached the old provider; replay could duplicate speech.
           state.delivery = "provider";
           continue;
         }

@@ -1,6 +1,7 @@
 package ai.openclaw.app.chat
 
 import ai.openclaw.app.gateway.GatewayCanvasHostRoute
+import ai.openclaw.app.gateway.GatewayTlsParams
 import ai.openclaw.app.ui.chat.completedToolDisplayName
 import ai.openclaw.app.ui.chat.readBoundedWidgetDocument
 import kotlinx.coroutines.test.runTest
@@ -13,6 +14,44 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ChatMessageContentParsingTest {
+  @Test
+  fun pluginRecommendationsKeepTheirPlaceAndRequireACatalogIdentity() {
+    val message =
+      Json
+        .parseToJsonElement(
+          """
+          {"role":"assistant","content":[
+            {"type":"text","text":"GitHub shows what merged."},
+            {"type":"clawhub","kind":"plugin","id":"ch_github","name":" GitHub ","official":true,"installed":false},
+            {"type":"clawhub","kind":"plugin","id":"github","name":"No catalog identity","official":true,"installed":false},
+            {"type":"clawhub","kind":"skill","id":"@studio/notes","name":"Notes","official":true,"installed":false},
+            {"type":"text","text":"Diffs compares files."},
+            {"type":"clawhub","kind":"plugin","id":"ch_diffs","name":"Diffs","official":true,"installed":true,"pluginId":"diffs"}
+          ]}
+          """.trimIndent(),
+        ).jsonObject
+
+    val content = parseChatMessageContents(message)
+    assertEquals(listOf("text", "clawhub", "text", "clawhub"), content.map { it.type })
+    assertEquals(
+      listOf(ChatPluginRecommendation("ch_github", "GitHub", official = true), ChatPluginRecommendation("ch_diffs", "Diffs", official = true, pluginId = "diffs")),
+      content.mapNotNull { it.pluginRecommendation },
+    )
+  }
+
+  @Test
+  fun pluginResultsMustBelongToTheirOwnCall() {
+    fun result(viewCall: String) =
+      parseChatMessageContent(
+        Json.parseToJsonElement(
+          """{"type":"toolResult","toolCallId":"call-1","toolName":"events","content":"raw","details":{"pluginView":{"type":"plugin_view","pluginId":"calendar","viewId":"day","version":1,"summary":" Two events ","payload":{},"toolCallId":"$viewCall","toolName":"events"}}}""",
+        ),
+      )?.toolActivity?.pluginResult
+
+    assertEquals(ChatPluginResult("calendar", "Two events"), result("call-1"))
+    assertNull(result("call-2"))
+  }
+
   @Test
   fun dispatcherCallsDisplayTheCalledToolWithoutChangingCallIdentity() {
     val cases =
@@ -295,7 +334,7 @@ class ChatMessageContentParsingTest {
     val surfaces =
       ChatWidgetSurfaceUrls(
         node = null,
-        operator = GatewayCanvasHostRoute(url = fallbackSurface, tlsFingerprintSha256 = null),
+        operator = GatewayCanvasHostRoute(url = fallbackSurface, tls = null),
       )
 
     val resolved = ChatWidgetUrlResolver.resolvePreferred(surfaces, target, excluding = null)
@@ -312,10 +351,10 @@ class ChatMessageContentParsingTest {
       val oldPin = "aa".repeat(32)
       val newPin = "bb".repeat(32)
       val failedUrl = ChatWidgetUrlResolver.resolve(oldSurface, target)
-      val failedResource = ChatWidgetResource(url = requireNotNull(failedUrl), tlsFingerprintSha256 = oldPin, surfaceRole = ChatWidgetSurfaceRole.NODE)
+      val failedResource = ChatWidgetResource(url = requireNotNull(failedUrl), tls = GatewayTlsParams(oldPin), surfaceRole = ChatWidgetSurfaceRole.NODE)
       var current =
         ChatWidgetSurfaceUrls(
-          node = GatewayCanvasHostRoute(url = oldSurface, tlsFingerprintSha256 = oldPin),
+          node = GatewayCanvasHostRoute(url = oldSurface, tls = GatewayTlsParams(oldPin)),
           operator = null,
         )
 
@@ -327,7 +366,7 @@ class ChatMessageContentParsingTest {
           refreshNodeSurface = {
             current =
               ChatWidgetSurfaceUrls(
-                node = GatewayCanvasHostRoute(url = newSurface, tlsFingerprintSha256 = newPin),
+                node = GatewayCanvasHostRoute(url = newSurface, tls = GatewayTlsParams(newPin)),
                 operator = null,
               )
             null
@@ -336,7 +375,7 @@ class ChatMessageContentParsingTest {
         )
 
       assertEquals(ChatWidgetUrlResolver.resolve(newSurface, target), resolved?.url)
-      assertEquals(newPin, resolved?.tlsFingerprintSha256)
+      assertEquals(GatewayTlsParams(newPin), resolved?.tls)
     }
 
   @Test
@@ -347,10 +386,10 @@ class ChatMessageContentParsingTest {
       val oldPin = "aa".repeat(32)
       val newPin = "bb".repeat(32)
       val url = requireNotNull(ChatWidgetUrlResolver.resolve(surface, target))
-      val failedResource = ChatWidgetResource(url = url, tlsFingerprintSha256 = oldPin, surfaceRole = ChatWidgetSurfaceRole.NODE)
+      val failedResource = ChatWidgetResource(url = url, tls = GatewayTlsParams(oldPin), surfaceRole = ChatWidgetSurfaceRole.NODE)
       var current =
         ChatWidgetSurfaceUrls(
-          node = GatewayCanvasHostRoute(url = surface, tlsFingerprintSha256 = oldPin),
+          node = GatewayCanvasHostRoute(url = surface, tls = GatewayTlsParams(oldPin)),
           operator = null,
         )
 
@@ -362,7 +401,7 @@ class ChatMessageContentParsingTest {
           refreshNodeSurface = {
             current =
               ChatWidgetSurfaceUrls(
-                node = GatewayCanvasHostRoute(url = surface, tlsFingerprintSha256 = newPin),
+                node = GatewayCanvasHostRoute(url = surface, tls = GatewayTlsParams(newPin)),
                 operator = null,
               )
             null
@@ -371,7 +410,7 @@ class ChatMessageContentParsingTest {
         )
 
       assertEquals(url, resolved?.url)
-      assertEquals(newPin, resolved?.tlsFingerprintSha256)
+      assertEquals(GatewayTlsParams(newPin), resolved?.tls)
     }
 
   @Test
@@ -384,8 +423,8 @@ class ChatMessageContentParsingTest {
       var refreshCount = 0
       var current =
         ChatWidgetSurfaceUrls(
-          node = GatewayCanvasHostRoute(url = oldSurface, tlsFingerprintSha256 = null),
-          operator = GatewayCanvasHostRoute(url = fallbackSurface, tlsFingerprintSha256 = null),
+          node = GatewayCanvasHostRoute(url = oldSurface, tls = null),
+          operator = GatewayCanvasHostRoute(url = fallbackSurface, tls = null),
         )
       val initialNode = ChatWidgetUrlResolver.resolvePreferred(current, target, excluding = null)
 
@@ -396,7 +435,7 @@ class ChatMessageContentParsingTest {
           currentSurfaceUrls = { current },
           refreshNodeSurface = {
             refreshCount += 1
-            current = current.copy(node = GatewayCanvasHostRoute(url = newSurface, tlsFingerprintSha256 = null))
+            current = current.copy(node = GatewayCanvasHostRoute(url = newSurface, tls = null))
             null
           },
           refreshOperatorSurface = { null },
@@ -429,14 +468,14 @@ class ChatMessageContentParsingTest {
       val failedResource =
         ChatWidgetResource(
           url = requireNotNull(ChatWidgetUrlResolver.resolve(oldSurface, target)),
-          tlsFingerprintSha256 = null,
+          tls = null,
           surfaceRole = ChatWidgetSurfaceRole.OPERATOR,
         )
       var operatorRefreshCount = 0
       var current =
         ChatWidgetSurfaceUrls(
           node = null,
-          operator = GatewayCanvasHostRoute(url = oldSurface, tlsFingerprintSha256 = null),
+          operator = GatewayCanvasHostRoute(url = oldSurface, tls = null),
         )
 
       val resolved =
@@ -447,7 +486,7 @@ class ChatMessageContentParsingTest {
           refreshNodeSurface = { null },
           refreshOperatorSurface = {
             operatorRefreshCount += 1
-            GatewayCanvasHostRoute(url = newSurface, tlsFingerprintSha256 = null).also {
+            GatewayCanvasHostRoute(url = newSurface, tls = null).also {
               current = current.copy(operator = it)
             }
           },
@@ -711,7 +750,7 @@ class ChatMessageContentParsingTest {
 
   @Test
   fun legacyAndCanonicalVoiceFactsDoNotDuplicateTheVoiceRow() {
-    // Fails on 797dc1f: the legacy row won the overlap and dropped the canonical duration and size.
+    // The legacy row won the overlap and dropped the canonical duration and size.
     val message =
       Json
         .parseToJsonElement(
@@ -778,7 +817,7 @@ class ChatMessageContentParsingTest {
 
   @Test
   fun canonicalAudioKindWithoutAMimeTypeKeepsTheVoiceRow() {
-    // Fails on 797dc1f: a bare `kind: "audio"` fact was discarded because contentType was absent.
+    // A bare `kind: "audio"` fact was discarded because contentType was absent.
     val message =
       Json
         .parseToJsonElement(
@@ -799,7 +838,7 @@ class ChatMessageContentParsingTest {
 
   @Test
   fun bareCanonicalAudioFactIsNotDedupedAgainstTheTextPart() {
-    // Fails on 9a45be72: the text part's null MIME/filename matched the bare audio fact and dropped it.
+    // The text part's null MIME/filename matched the bare audio fact and dropped it.
     val message =
       Json
         .parseToJsonElement(

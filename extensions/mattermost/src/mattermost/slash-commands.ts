@@ -4,8 +4,6 @@ import type { MattermostAccountConfig } from "../types.js";
 import { normalizeCallbackPath, resolveCallbackHost } from "./callback-host.js";
 import type { MattermostClient } from "./client.js";
 
-// Mattermost rejects command descriptions above 128 UTF-8 bytes. Keep portable
-// descriptions intact until this API boundary so other channels retain their text.
 export const MATTERMOST_SLASH_POST_METHOD = "P";
 const MATTERMOST_COMMAND_DESCRIPTION_MAX_BYTES = 128;
 
@@ -18,7 +16,6 @@ export type MattermostCommandSpec = {
   description: string;
   autoComplete: boolean;
   autoCompleteHint?: string;
-  /** Original command name (for skill commands that start with oc_) */
   originalName?: string;
 };
 
@@ -28,14 +25,9 @@ export type MattermostRegisteredCommand = {
   teamId: string;
   token: string;
   url: string;
-  /** True when this process created the command and should delete it on shutdown. */
   managed: boolean;
 };
 
-/**
- * Payload sent by Mattermost when a slash command is invoked.
- * Can arrive as application/x-www-form-urlencoded or application/json.
- */
 export type MattermostSlashCommandPayload = {
   token: string;
   team_id: string;
@@ -44,11 +36,11 @@ export type MattermostSlashCommandPayload = {
   channel_name?: string;
   user_id: string;
   user_name?: string;
-  command: string; // e.g. "/status"
-  text: string; // args after the trigger word
+  command: string;
+  text: string;
   trigger_id?: string;
   response_url?: string;
-  root_id?: string; // set when the command is typed inside a thread
+  root_id?: string;
 };
 
 type MattermostCommandCreate = {
@@ -80,10 +72,6 @@ export type MattermostCommandResponse = {
   delete_at?: number;
 };
 
-/**
- * Built-in OpenClaw commands to register as native slash commands.
- * These mirror the text-based commands already handled by the gateway.
- */
 export const DEFAULT_COMMAND_SPECS: MattermostCommandSpec[] = [
   {
     originalName: "status",
@@ -153,14 +141,12 @@ export async function getMattermostCommand(
 }
 
 async function deleteMattermostCommand(client: MattermostClient, commandId: string): Promise<void> {
-  // Mattermost answers with 200 {"status":"OK"}; registration recreates the command after this.
   await client.request<void>(`/commands/${encodeURIComponent(commandId)}`, {
     method: "DELETE",
     discardResponse: true,
   });
 }
 
-/** Reconcile owned commands without modifying another integration's trigger. */
 export async function registerSlashCommands(params: {
   client: MattermostClient;
   teamId: string;
@@ -180,9 +166,6 @@ export async function registerSlashCommands(params: {
     existing = await listMattermostCommands(client, teamId);
   } catch (err) {
     log?.(`mattermost: failed to list existing commands: ${String(err)}`);
-    // Fail closed: if we can't list existing commands, we should not attempt to
-    // create/update anything because we may create duplicates and end up with an
-    // empty/partial token set (causing callbacks to be rejected until restart).
     throw err;
   }
 
@@ -246,8 +229,6 @@ export async function registerSlashCommands(params: {
       continue;
     }
 
-    // Exists but has drifted critical callback fields: attempt to reconcile by
-    // updating (useful during callback URL migrations or method drift).
     if (existingCmd) {
       log?.(
         `mattermost: command /${spec.trigger} exists with different callback settings; updating (id=${existingCmd.id})`,
@@ -266,7 +247,6 @@ export async function registerSlashCommands(params: {
         log?.(
           `mattermost: failed to update command /${spec.trigger} (id=${existingCmd.id}): ${String(err)}`,
         );
-        // Fallback: try delete+recreate for commands owned by this bot user.
         try {
           await deleteMattermostCommand(client, existingCmd.id);
           log?.(`mattermost: deleted stale command /${spec.trigger} (id=${existingCmd.id})`);
@@ -358,10 +338,6 @@ export function parseSlashCommandPayload(
   }
 }
 
-/**
- * Map the trigger word back to the original OpenClaw command name.
- * e.g. "oc_status" -> "/status", "oc_model" -> "/model"
- */
 export function resolveCommandText(
   trigger: string,
   text: string,
@@ -389,7 +365,6 @@ export function resolveSlashCommandConfig(
 }
 
 export function isSlashCommandsEnabled(config: MattermostSlashCommandConfig): boolean {
-  // "auto" defaults to false for mattermost (opt-in)
   return config.native === true;
 }
 

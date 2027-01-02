@@ -292,7 +292,7 @@ private struct ChatSidebarRow: View {
     }
 
     private var unreadDot: some View {
-        Circle().fill(.tint).frame(width: 7, height: 7)
+        Circle().fill(OpenClawChatTheme.unreadMark).frame(width: 7, height: 7)
             .accessibilityLabel(String(localized: "Unread"))
     }
 
@@ -440,7 +440,7 @@ struct ChatSidebarSessionBadges: View {
             (self.node.session.unread == true && !self.isCurrentSession)
         {
             Circle()
-                .fill(.tint)
+                .fill(OpenClawChatTheme.unreadMark)
                 .frame(width: 7, height: 7)
                 .accessibilityLabel(String(localized: "Unread"))
         }

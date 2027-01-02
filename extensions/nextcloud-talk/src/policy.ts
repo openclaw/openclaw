@@ -10,6 +10,10 @@ import {
   normalizeChannelSlug,
   resolveChannelEntryMatchWithFallback,
 } from "openclaw/plugin-sdk/channel-targets";
+import {
+  mergeNextcloudTalkAccountConfig,
+  resolveDefaultNextcloudTalkAccountId,
+} from "../configured-state.js";
 import type { AllowlistMatch, ChannelGroupContext, GroupToolPolicyConfig } from "../runtime-api.js";
 import { resolveNextcloudTalkAccount } from "./accounts.js";
 import type { CoreConfig, NextcloudTalkRoomConfig } from "./types.js";
@@ -20,7 +24,6 @@ export function normalizeNextcloudTalkAllowEntry(raw: string): string {
     .replace(/^(nextcloud-talk|nc-talk|nc):/i, "")
     .trim()
     .toLowerCase();
-  // Keep typed actors (including users/*) intact; only bare IDs acquire the user kind.
   return normalized && normalized !== "*" && !normalized.includes("/")
     ? `users/${normalized}`
     : normalized;
@@ -28,7 +31,6 @@ export function normalizeNextcloudTalkAllowEntry(raw: string): string {
 
 export const nextcloudTalkIngressIdentity = {
   key: "nextcloud-talk-user-id",
-  // Bot webhooks are HMAC-checked with the bot secret before the actor id is read.
   authentication: "verified",
   normalize: (value: string) => normalizeNextcloudTalkAllowEntry(value) || null,
   sensitivity: "pii",
@@ -92,14 +94,30 @@ export function resolveNextcloudTalkGroupToolPolicy(
   return resolveScopeToolsPolicy({ tree, path: toolsPath });
 }
 
+export function resolveNextcloudTalkGroupSystemPrompt(
+  params: ChannelGroupContext & { chatType: string },
+): string | undefined {
+  const { accountId, cfg, chatType, groupChannel, groupId } = params;
+  if (chatType !== "group" || !groupId) {
+    return undefined;
+  }
+  const { rooms } = mergeNextcloudTalkAccountConfig(
+    cfg,
+    accountId ?? resolveDefaultNextcloudTalkAccountId(cfg),
+  );
+  const { "*": _wildcard, ...namedRooms } = rooms ?? {};
+  return resolveNextcloudTalkRoomMatch({
+    rooms: groupChannel ? rooms : namedRooms,
+    roomToken: groupId,
+  }).roomConfig?.systemPrompt;
+}
+
 function buildNextcloudTalkRoomScope(
   rooms: Record<string, NextcloudTalkRoomConfig> | undefined,
   roomToken: string,
 ) {
   const { "*": defaults, ...scopes } = rooms ?? {};
   const tree: ScopeTree = { defaults, scopes };
-  // Mentions use exact room tokens; tools retain legacy slug matching.
-  // Separate paths prevent one question from widening the other.
   const exactPath = Object.hasOwn(scopes, roomToken) ? [roomToken] : [];
   const toolsMatch = resolveChannelEntryMatchWithFallback({
     entries: scopes,

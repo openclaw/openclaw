@@ -1,7 +1,11 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
+import {
+  subagentStoppedWithGateway,
+  subagentWorkerOutcomeStatus,
+} from "./subagent-lifecycle-events.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
+import { isSameSubagentTask } from "./subagent-run-generation.js";
 
 type SubagentSessionStartRecord = Pick<SubagentRunRecord, "sessionStartedAt"> & {
   execution: Pick<SubagentRunRecord["execution"], "startedAt">;
@@ -9,12 +13,15 @@ type SubagentSessionStartRecord = Pick<SubagentRunRecord, "sessionStartedAt"> & 
 type SubagentSessionRuntimeRecord = Pick<SubagentRunRecord, "accumulatedRuntimeMs"> & {
   execution: Pick<SubagentRunRecord["execution"], "startedAt" | "endedAt">;
 };
-type SubagentSessionStatusRecord = Pick<SubagentRunRecord, "endedReason" | "pauseReason"> & {
+type SubagentSessionStatusRecord = Pick<
+  SubagentRunRecord,
+  "endedReason" | "pauseReason" | "taskRunId" | "swarmRunId"
+> & {
+  collectorCompletion?: Pick<NonNullable<SubagentRunRecord["collectorCompletion"]>, "status">;
   delivery?: Pick<NonNullable<SubagentRunRecord["delivery"]>, "status" | "disposition">;
   execution: Pick<SubagentRunRecord["execution"], "status" | "endedAt" | "outcome">;
 };
 
-/** Returns a recorded execution start, never the earlier admission time. */
 export function getSubagentSessionStartedAt(
   entry: SubagentSessionStartRecord | null | undefined,
 ): number | undefined {
@@ -33,7 +40,6 @@ export function getSubagentSessionRuntimeMs(
 
   const startedAt = asFiniteNumber(entry.execution.startedAt);
   if (startedAt === undefined) {
-    // Archived/recovered rows may only have an accumulated duration.
     return accumulatedRuntimeMs > 0 ? accumulatedRuntimeMs : undefined;
   }
 
@@ -53,41 +59,57 @@ export function resolveSubagentSessionStatus(
     }
     return entry.execution.status === "queued" ? "queued" : "running";
   }
-  if (entry.endedReason === SUBAGENT_ENDED_REASON_KILLED) {
-    return "killed";
-  }
-  const status = entry.execution.outcome?.status;
-  if (status === "error") {
-    return "failed";
-  }
-  if (status === "timeout") {
-    return "timeout";
-  }
-  return "done";
+  const ended = subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome);
+  return ended === "killed" || ended === "interrupted" || ended === "timeout"
+    ? ended
+    : ended === "error"
+      ? "failed"
+      : "done";
 }
 
-/** A yielded run waiting for a continuation: a message or its children's results. */
+export function resolveSubagentVisibleStatus(
+  entry: SubagentSessionStatusRecord | null | undefined,
+) {
+  const status = resolveSubagentSessionStatus(entry);
+  return status === "failed" && subagentStoppedWithGateway(entry?.execution.outcome)
+    ? "interrupted"
+    : status;
+}
+
 export function isSubagentRunPausedForContinuation(entry: SubagentSessionStatusRecord): boolean {
   if (!isSubagentPausedByYield(entry)) {
     return false;
   }
   const status = resolveSubagentSessionStatus(entry);
-  return status !== "killed" && status !== "failed" && status !== "timeout";
+  return (
+    status !== "killed" && status !== "failed" && status !== "timeout" && status !== "interrupted"
+  );
 }
 
-/** Formats the authoritative run status while preserving unfinished descendants. */
+export function resolveSubagentCollectorCompletion(
+  entry: Pick<SubagentRunRecord, "taskRunId" | "swarmRunId" | "collectorCompletion">,
+) {
+  return entry.taskRunId &&
+    entry.swarmRunId &&
+    !isSameSubagentTask({ runId: entry.taskRunId }, { runId: entry.swarmRunId })
+    ? undefined
+    : entry.collectorCompletion;
+}
+
 export function resolveSubagentDisplayStatus(
   entry: SubagentSessionStatusRecord,
   pendingDescendants = 0,
 ): string {
-  const status = resolveSubagentSessionStatus(entry) ?? "done";
+  const status =
+    (entry.execution.endedAt ? resolveSubagentCollectorCompletion(entry)?.status : undefined) ??
+    resolveSubagentVisibleStatus(entry) ??
+    "done";
   const pending = Math.max(0, pendingDescendants);
   const waiting = `waiting on ${pending} ${pending === 1 ? "child" : "children"}`;
   if (isSubagentRunPausedForContinuation(entry)) {
     return pending > 0 ? waiting : "waiting for external continuation";
   }
   if (pending > 0) {
-    // Pending descendants keep the row active without hiding a terminal failure.
     return status === "running" || status === "done"
       ? `active (${waiting})`
       : `${status} (${waiting})`;

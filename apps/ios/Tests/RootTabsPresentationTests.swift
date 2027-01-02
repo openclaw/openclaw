@@ -1,53 +1,73 @@
-import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
 import Testing
 import UIKit
 @testable import OpenClaw
+@testable import OpenClawChatUI
 
 @MainActor
 struct RootTabsPresentationTests {
-    @Test func `notification guidance opens delivery setup before system permissions`() {
-        #expect(RootTabs
-            .notificationSettingsPath(servingEnabled: false, disclosureAccepted: false) == "/settings/device")
-        #expect(RootTabs
-            .notificationSettingsPath(servingEnabled: false, disclosureAccepted: true) == "/settings/device")
-        #expect(RootTabs
-            .notificationSettingsPath(servingEnabled: true, disclosureAccepted: false) == "/settings/device")
-        #expect(RootTabs
-            .notificationSettingsPath(servingEnabled: true, disclosureAccepted: true) == "/settings/device/permissions")
+    @Test func `notification switch is on only when iOS allows alerts and this iPhone is set up`() {
+        #expect(NotificationDeliveryChoice.isOn(
+            authorization: .authorized, servingEnabled: true, usesHostedRelay: true, disclosureAccepted: true))
+        #expect(NotificationDeliveryChoice.isOn(
+            authorization: .provisional, servingEnabled: true, usesHostedRelay: false, disclosureAccepted: false))
+        #expect(!NotificationDeliveryChoice.isOn(
+            authorization: .authorized, servingEnabled: false, usesHostedRelay: false, disclosureAccepted: true))
+        #expect(!NotificationDeliveryChoice.isOn(
+            authorization: .authorized, servingEnabled: true, usesHostedRelay: true, disclosureAccepted: false))
+        #expect(!NotificationDeliveryChoice.isOn(
+            authorization: .denied, servingEnabled: true, usesHostedRelay: false, disclosureAccepted: true))
+        #expect(!NotificationDeliveryChoice.isOn(
+            authorization: .notDetermined, servingEnabled: true, usesHostedRelay: false, disclosureAccepted: true))
     }
 
-    @Test func `every sidebar destination resolves to a native screen or a valid Dashboard route`() {
+    @Test func `failed notification registration stays on and recovers after a retry`() {
+        let failed = NotificationDeliveryInputs(
+            gatewayConnected: true, hasDeviceToken: true, registrationSubmitted: false)
+        #expect(NotificationDeliveryState.resolve(choiceOn: true, inputs: failed) == .notReady)
+        var retried = failed
+        retried.registrationSubmitted = true
+        #expect(NotificationDeliveryState.resolve(choiceOn: true, inputs: retried) == .ready)
+        retried.appleFailure = AppleRegistrationFailure(NSError(domain: NSCocoaErrorDomain, code: 3000))
+        let unavailable = NotificationDeliveryState.resolve(choiceOn: true, inputs: retried)
+        #expect(unavailable == .unavailable)
+        #expect(!unavailable.switchOn)
+        retried.appleFailure = AppleRegistrationFailure(NSError(domain: NSURLErrorDomain, code: 3000))
+        #expect(NotificationDeliveryState.resolve(choiceOn: true, inputs: retried) == .notReady)
+        #expect(NotificationDeliveryState.notReady.switchOn)
+        #expect(NotificationDeliveryState.resolve(choiceOn: false, inputs: failed) == .off)
+        #expect(NotificationDeliveryState.resolve(
+            choiceOn: true,
+            inputs: .init(gatewayConnected: false, hasDeviceToken: true, registrationSubmitted: false))
+            == .waitingForGateway)
+        #expect(NotificationDeliveryState.resolve(
+            choiceOn: true,
+            inputs: .init(gatewayConnected: true, hasDeviceToken: false, registrationSubmitted: false))
+            == .waitingForApple)
+    }
+
+    @Test func `sidebar destinations resolve to native screens or dashboard routes`() {
         let expected: [RootTabs.SidebarDestination: RootTabs.SidebarScreen] = [
             .chat: .chat, .sessions: .sessions,
             .files: .files, .desktop: .desktop, .terminal: .terminal,
-            .settings: .settings, .gateway: .gateway,
+            .settings: .chat, .gateway: .chat,
             .activity: .dashboard("/activity"), .workboard: .dashboard("/workboard"),
             .systems: .dashboard("/systems"),
             .skillWorkshop: .dashboard("/skills/workshop"), .instances: .dashboard("/settings/devices"),
-            .dreaming: .dashboard("/settings/memory/dreams"), .usage: .dashboard("/usage"),
-            .cron: .dashboard("/automations"),
+            .usage: .usage,
+            .cron: .automations,
         ]
         #expect(Set(expected.keys) == Set(RootTabs.SidebarDestination.allCases))
+        let sheetPaths: [RootTabs.SidebarDestination: [SettingsRoute]] = [.settings: [], .gateway: [.gateway]]
         for destination in RootTabs.SidebarDestination.allCases {
-            #expect(expected[destination] == destination.screen)
-            if case let .dashboard(path) = destination.screen {
+            #expect(destination.settingsSheetPath == sheetPaths[destination])
+            #expect(expected[destination] == destination.rootScreen)
+            if case let .dashboard(path) = destination.rootScreen {
                 #expect(DashboardRouteMap.isValidSameAppPath(path))
             }
         }
-    }
-
-    @Test func `session activity clamps current and future timestamps to just now`() {
-        let now = Date(timeIntervalSince1970: 1_750_000_000)
-
-        #expect(SessionPresentation.relativeTimeText(
-            forMilliseconds: now.timeIntervalSince1970 * 1000,
-            relativeTo: now) == "just now")
-        #expect(SessionPresentation.relativeTimeText(
-            forMilliseconds: now.addingTimeInterval(30).timeIntervalSince1970 * 1000,
-            relativeTo: now) == "just now")
     }
 
     @Test func `dashboard deep link requests root navigation`() async throws {
@@ -81,29 +101,21 @@ struct RootTabsPresentationTests {
         #expect(appModel.consumeNewChatRequest(appModel.newChatRequestID))
     }
 
-    @Test func `roster token usage sums known totals and marks stale or missing rows partial`() {
-        let summary = RootSidebarModel.tokenUsageSummary(for: [
-            Self.sessionEntry(key: "fresh", totalTokens: 1200, totalTokensFresh: true, contextTokens: 200_000),
-            Self.sessionEntry(key: "stale", totalTokens: 300, totalTokensFresh: false, contextTokens: 200_000),
-            Self.sessionEntry(key: "missing", contextTokens: 200_000),
-        ])
-        let complete = RootSidebarModel.tokenUsageSummary(for: [
-            Self.sessionEntry(key: "one", totalTokens: 20, totalTokensFresh: true),
-            Self.sessionEntry(key: "two", totalTokens: 80),
-        ])
-        let unknown = RootSidebarModel.tokenUsageSummary(for: [Self.sessionEntry(key: "unknown")])
-        let incompleteRoster = RootSidebarModel.tokenUsageSummary(
-            for: [Self.sessionEntry(key: "known", totalTokens: 45, totalTokensFresh: true)],
-            rosterIsComplete: false)
+    @Test func `archiving keeps the chat on screen while its composer holds an attachment`() async throws {
+        let registryIsolation = await GatewayRegistryTestIsolation()
+        defer { registryIsolation.restore() }
+        let appModel = NodeAppModel()
+        appModel.chatPresentation.sync(appModel: appModel)
+        let chat = try #require(appModel.chatPresentation.viewModel)
+        defer { chat.detachTransport() }
 
-        #expect(summary.total == 1500)
-        #expect(summary.isPartial)
-        #expect(complete.total == 100)
-        #expect(!complete.isPartial)
-        #expect(unknown.total == nil)
-        #expect(unknown.isPartial)
-        #expect(incompleteRoster.total == 45)
-        #expect(incompleteRoster.isPartial)
+        chat.attachmentStagingCount = 1
+        chat.onCurrentSessionArchived?()
+        #expect(appModel.archivedOpenChatCount == 0)
+
+        chat.attachmentStagingCount = 0
+        chat.onCurrentSessionArchived?()
+        #expect(appModel.archivedOpenChatCount == 1)
     }
 
     @Test func `session roster loads every gateway page beyond the former thousand-row ceiling`() async throws {
@@ -236,28 +248,6 @@ struct RootTabsPresentationTests {
         }
     }
 
-    @Test func `iOS usage requests device calendar days`() throws {
-        let cases: [(timeZoneID: String, timestamp: TimeInterval, expectedOffset: String)] = [
-            ("America/Los_Angeles", 1_769_000_000, "UTC-8"),
-            ("America/Los_Angeles", 1_785_000_000, "UTC-7"),
-            ("Asia/Kathmandu", 1_785_000_000, "UTC+5:45"),
-        ]
-
-        for testCase in cases {
-            let timeZone = try #require(TimeZone(identifier: testCase.timeZoneID))
-            let paramsJSON = CostUsageRequest.monthParamsJSON(
-                timeZone: timeZone,
-                date: Date(timeIntervalSince1970: testCase.timestamp))
-            let data = try #require(paramsJSON.data(using: .utf8))
-            let params = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-
-            #expect(params["days"] as? Int == 31)
-            #expect(params["mode"] as? String == "specific")
-            #expect(params["timeZone"] as? String == testCase.timeZoneID)
-            #expect(params["utcOffset"] as? String == testCase.expectedOffset)
-        }
-    }
-
     @Test func `failed cron attention ignores disabled jobs`() {
         #expect(RootSidebarModel.isFailedCronJob(Self.cronJob(enabled: true, status: "error")))
         #expect(!RootSidebarModel.isFailedCronJob(Self.cronJob(enabled: false, status: "error")))
@@ -360,7 +350,6 @@ struct RootTabsPresentationTests {
             .skillWorkshop,
             .instances,
             .files,
-            .dreaming,
             .desktop,
             .terminal,
         ])
@@ -373,7 +362,6 @@ struct RootTabsPresentationTests {
             "instances",
             "sessions",
             "files",
-            "dreaming",
             "usage",
             "cron",
             "desktop",
@@ -452,21 +440,6 @@ struct RootTabsPresentationTests {
         #expect(!SettingsProTab.localizedFormat(
             "qr loaded. connecting to %1$@:%2$@...",
             matches: "qr loaded. connecting to gateway.local..."))
-    }
-
-    @Test func `settings sidebar route follows navigation top then direct base`() {
-        #expect(RootTabs.visibleSettingsRoute(
-            navigationPath: [.approvals],
-            baseRoute: nil) == .approvals)
-        #expect(RootTabs.visibleSettingsRoute(
-            navigationPath: [.approvals, .licenses],
-            baseRoute: .gateway) == .licenses)
-        #expect(RootTabs.visibleSettingsRoute(
-            navigationPath: [],
-            baseRoute: .approvals) == .approvals)
-        #expect(RootTabs.visibleSettingsRoute(
-            navigationPath: [],
-            baseRoute: nil) == nil)
     }
 
     @Test func `wide i pad portrait uses persistent sidebar`() {
@@ -602,6 +575,35 @@ struct RootTabsPresentationTests {
 
     @Test func `phone drawer uses the wider cap when space allows`() {
         #expect(RootTabs.sidebarWidth(containerWidth: 402, isDrawerLayout: true) == 340)
+    }
+
+    @Test func `drawer beside the vertical bar fills the closed duo`() {
+        #expect(RootTabs.sidebarWidth(containerWidth: 466, isDrawerLayout: true, fillsWindow: true) == 466)
+    }
+
+    @Test(arguments: [
+        (CGFloat(951), false, CGFloat(476)),
+        (951, true, nil),
+        (1366, false, 683),
+        (1366, true, 523),
+    ] as [(CGFloat, Bool, CGFloat?)])
+    func `artifact opens beside the chat when both stay readable`(
+        window: CGFloat,
+        isSidebarPresented: Bool,
+        pane: CGFloat?)
+    {
+        let layout = RootArtifactLayout(
+            containerWidth: window,
+            sidebarWidth: RootTabs.sidebarWidth(containerWidth: window, isDrawerLayout: false),
+            layoutMode: .split)
+        let showsPane = layout.showsPane(isArtifactPresented: true, isSidebarPresented: isSidebarPresented)
+        #expect((showsPane ? layout.paneWidth(isSidebarPresented: isSidebarPresented) : nil) == pane)
+        #expect(!layout.showsPane(isArtifactPresented: false, isSidebarPresented: isSidebarPresented))
+    }
+
+    @Test func `artifact covers a window that shows one screen at a time`() {
+        let layout = RootArtifactLayout(containerWidth: 669, sidebarWidth: 340, layoutMode: .drawer)
+        #expect(!layout.showsPane(isArtifactPresented: true, isSidebarPresented: false))
     }
 
     @Test func `sidebar session accessibility names pin and unread state`() {
@@ -878,7 +880,7 @@ struct RootTabsPresentationTests {
         #expect(RootTabs.pinnedSidebarPagesStorage([]) == "none")
 
         // Storage order is the user's pin order (web parity).
-        let parsed = RootTabs.pinnedSidebarPages(from: "usage,overview,docs,agents")
+        let parsed = RootTabs.pinnedSidebarPages(from: "usage,dreaming,overview,docs,agents")
         #expect(parsed == [.usage])
 
         let storage = RootTabs.pinnedSidebarPagesStorage([.sessions, .activity, .usage])
@@ -893,49 +895,32 @@ struct RootTabsPresentationTests {
         #expect(!RootTabs.pinnableSidebarPages.contains(.chat))
     }
 
-    @Test func `drawer content follows reveal and dismiss drag`() {
-        #expect(RootTabs.sidebarContentOffset(
-            sidebarWidth: 340,
-            isVisible: false,
-            dragOffset: 0,
-            reduceMotion: false) == 0)
-        #expect(RootTabs.sidebarContentOffset(
-            sidebarWidth: 340,
-            isVisible: true,
-            dragOffset: 0,
-            reduceMotion: false) == 340)
-        #expect(RootTabs.sidebarContentOffset(
-            sidebarWidth: 340,
-            isVisible: true,
-            dragOffset: -120,
-            reduceMotion: false) == 220)
-        #expect(RootTabs.sidebarContentOffset(
-            sidebarWidth: 340,
-            isVisible: true,
-            dragOffset: -400,
-            reduceMotion: false) == 0)
-        #expect(RootTabs.sidebarContentOffset(
-            sidebarWidth: 340,
-            isVisible: true,
-            dragOffset: 40,
-            reduceMotion: true) == 0)
+    @Test func `side rail shows only the pages that fit below the bar's buttons`() {
+        func rail(
+            menuButtonTop: CGFloat?,
+            contentBottom: CGFloat = 644,
+            offersShare: Bool) -> (slots: Int, pages: [RootTabs.SidebarDestination], foldsActions: Bool)
+        {
+            let room = RootSideRail.room(
+                menuButtonTop: menuButtonTop,
+                contentBottom: contentBottom,
+                offersShare: offersShare)
+            let pages = RootSideRail.pages(pinned: [.sessions, .cron, .usage], slots: room.slots)
+            return (room.slots, pages, room.foldsActions)
+        }
 
-        // Closed + positive drag = interactive edge-open follow, clamped to width.
-        #expect(RootTabs.sidebarContentOffset(
-            sidebarWidth: 340,
-            isVisible: false,
-            dragOffset: 120,
-            reduceMotion: false) == 120)
-        #expect(RootTabs.sidebarContentOffset(
-            sidebarWidth: 340,
-            isVisible: false,
-            dragOffset: 500,
-            reduceMotion: false) == 340)
-        #expect(RootTabs.sidebarContentOffset(
-            sidebarWidth: 340,
-            isVisible: false,
-            dragOffset: 120,
-            reduceMotion: true) == 0)
+        // Search takes the slot after the last page.
+        #expect(rail(menuButtonTop: 179, offersShare: false) == (4, [.chat, .sessions, .cron], false))
+        #expect(rail(menuButtonTop: 179, offersShare: true) == (3, [.chat, .sessions], false))
+        // A Live Activity pushes the menu button down; pages leave and the chat keeps its buttons.
+        #expect(rail(menuButtonTop: 269, offersShare: false) == (2, [.chat], false))
+        #expect(rail(menuButtonTop: 269, offersShare: true) == (2, [.chat], false))
+        #expect(rail(menuButtonTop: 280, offersShare: true) == (2, [.chat], true))
+        // A single slot belongs to Search.
+        #expect(rail(menuButtonTop: 300, offersShare: true) == (1, [], true))
+        // The keyboard leaves room only for the menu button, New Chat and the chat menu.
+        #expect(rail(menuButtonTop: 179, contentBottom: 368, offersShare: true) == (0, [], true))
+        #expect(rail(menuButtonTop: nil, offersShare: true) == (0, [], false))
     }
 
     @Test func `narrow landscape keeps drawer sidebar`() {

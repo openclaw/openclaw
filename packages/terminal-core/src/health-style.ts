@@ -1,8 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { theme } from "./theme.js";
 
-// Styles the status word in health output lines.
-
 const HEALTH_STATUS_COLORS = [
   ["failed", "error"],
   ["degraded", "warn"],
@@ -14,7 +12,6 @@ const HEALTH_STATUS_COLORS = [
   ["unknown", "warn"],
 ] as const;
 
-/** Highlight known health status prefixes in a "label: detail" line. */
 export function styleHealthChannelLine(line: string, rich: boolean): string {
   if (!rich) {
     return line;
@@ -26,7 +23,6 @@ export function styleHealthChannelLine(line: string, rich: boolean): string {
   }
 
   const detail = line.slice(colon + 1).trimStart();
-  // Only the longest recognized status prefix needs case normalization.
   const normalized = normalizeLowercaseStringOrEmpty(detail.slice(0, "not configured".length));
 
   for (const [prefix, color] of HEALTH_STATUS_COLORS) {

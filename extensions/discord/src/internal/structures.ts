@@ -57,6 +57,9 @@ export class Role<IsPartial extends boolean = false> extends PartialEntity<APIRo
 }
 
 export class Guild<IsPartial extends boolean = false> extends PartialEntity<APIGuild, IsPartial> {
+  get rawData() {
+    return this.rawDataValue;
+  }
   get name() {
     return this.rawDataValue?.name ?? "";
   }
@@ -189,7 +192,7 @@ export type DiscordChannel = APIChannel & {
   rawData?: APIChannel;
   guildId?: string;
   guild?: Guild;
-  name?: string;
+  name?: string | null;
   parentId?: string | null;
   ownerId?: string | null;
 };

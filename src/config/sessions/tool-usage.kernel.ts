@@ -4,11 +4,12 @@ import {
   TOOL_USAGE_RETENTION_MS,
   type ToolUsageRow,
 } from "../../agents/tool-usage.js";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
-import type { EngineConnection } from "../../infra/sql-connection.js";
+import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { withSqliteDatabaseWriteScope } from "../../infra/sqlite-database-admission.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { AgentToolUsageState, AgentToolUsageStatus } from "./tool-usage.types.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 const scope = "agent-tool-usage";
 const key = "import-state-v1";
@@ -19,13 +20,17 @@ export function emptyAgentToolUsageState(): AgentToolUsageState {
   return { generation: 0, liveSince: null, importedWindows: [], lastImportAt: null };
 }
 
-function readAgentToolUsageStateInDatabase(db: EngineConnection): AgentToolUsageState {
-  const query = getNodeSqliteKysely<DB>(db)
+function readAgentToolUsageStateInDatabase(db: EngineConnection) {
+  const query = getTranscriptKysely<DB>(db)
     .selectFrom("cache_entries")
     .select("value_json")
     .where("scope", "=", scope)
     .where("key", "=", key);
-  const stored = executeSqliteQuerySync(db, query).rows[0]?.value_json;
+  const stored = executeSqliteQuerySync(db, query).rows[0]?.value_json ?? null;
+  return { stored, state: parseState(stored) };
+}
+
+function parseState(stored: string | null): AgentToolUsageState {
   if (!stored) {
     return emptyAgentToolUsageState();
   }
@@ -79,9 +84,15 @@ function readAgentToolUsageStateInDatabase(db: EngineConnection): AgentToolUsage
   };
 }
 
-function writeEntry(db: EngineConnection, entryKey: string, value: unknown, now: number): void {
+function writeEntry(
+  db: EngineConnection,
+  entryKey: string,
+  value: unknown,
+  now: number,
+  previous?: string | null,
+): boolean {
   const valueJson = JSON.stringify(value);
-  const query = getNodeSqliteKysely<DB>(db)
+  const query = getTranscriptKysely<DB>(db)
     .insertInto("cache_entries")
     .values({
       scope,
@@ -91,24 +102,42 @@ function writeEntry(db: EngineConnection, entryKey: string, value: unknown, now:
       expires_at: null,
       updated_at: now,
     })
-    .onConflict((conflict) =>
-      conflict.columns(["scope", "key"]).doUpdateSet({
+    .onConflict((conflict) => {
+      const update = conflict.columns(["scope", "key"]).doUpdateSet({
         value_json: valueJson,
         updated_at: now,
-      }),
-    );
-  executeSqliteQuerySync(db, query);
+      });
+      return previous === undefined
+        ? update
+        : update.where("cache_entries.value_json", previous === null ? "is" : "=", previous);
+    });
+  return executeSqliteQuerySync(db, query).numAffectedRows !== 0n;
+}
+
+function commitLiveStart(
+  db: EngineConnection,
+  snapshot: ReturnType<typeof readAgentToolUsageStateInDatabase>,
+  now: number,
+  startedAt: number,
+) {
+  const { stored, state } = snapshot;
+  if (state.liveSince !== null) {
+    return state;
+  }
+  state.liveSince = startedAt;
+  return writeEntry(db, key, state, now, stored)
+    ? state
+    : readAgentToolUsageStateInDatabase(db).state;
 }
 
 function writeState(db: EngineConnection, state: AgentToolUsageState, now: number): void {
   writeEntry(db, key, state, now);
 }
 
-/** Undefined means first-seen tracking has not started for this agent. */
 function readAgentToolFirstSeenInDatabase(
   db: EngineConnection,
 ): Record<string, number> | undefined {
-  const query = getNodeSqliteKysely<DB>(db)
+  const query = getTranscriptKysely<DB>(db)
     .selectFrom("cache_entries")
     .select("value_json")
     .where("scope", "=", scope)
@@ -133,11 +162,6 @@ function readAgentToolFirstSeenInDatabase(
   return firstSeen;
 }
 
-/**
- * Records when this agent first offered each tool, keeping earlier records.
- * Tools present when tracking starts get 0, so only later arrivals count as new.
- * Reset keeps these times.
- */
 export function recordAgentToolFirstSeenInDatabase(
   db: EngineConnection,
   input: { sightings: Readonly<Record<string, number>>; now: number },
@@ -166,7 +190,7 @@ export function readAgentToolUsageLiveRunsInDatabase(
   return new Set(
     executeSqliteQuerySync(
       db,
-      getNodeSqliteKysely<DB>(db)
+      getTranscriptKysely<DB>(db)
         .selectFrom("cache_entries")
         .select("key")
         .where("scope", "=", liveScope)
@@ -181,7 +205,7 @@ function retainLiveRun(db: EngineConnection, runId: string | undefined, now: num
   }
   executeSqliteQuerySync(
     db,
-    getNodeSqliteKysely<DB>(db)
+    getTranscriptKysely<DB>(db)
       .insertInto("cache_entries")
       .values({
         scope: liveScope,
@@ -200,20 +224,47 @@ function retainLiveRun(db: EngineConnection, runId: string | undefined, now: num
   );
 }
 
-export function pruneAgentToolUsageInDatabase(db: EngineConnection, now: number): void {
+export function pruneAgentToolUsageInDatabase(
+  db: EngineConnection,
+  now: number,
+  mode: "maintenance" | "live" = "maintenance",
+): void {
   return withSqliteDatabaseWriteScope(db, [], () => {
+    const sql = getTranscriptKysely<DB>(db);
+    const skipLocked = mode === "live" && isPostgresSqlConnection(db);
+    const runs = sql.deleteFrom("cache_entries").where("scope", "=", liveScope);
+    const scores = sql.deleteFrom("agent_tool_usage");
+    const cutoff = now - TOOL_USAGE_RETENTION_MS;
     executeSqliteQuerySync(
       db,
-      getNodeSqliteKysely<DB>(db)
-        .deleteFrom("cache_entries")
-        .where("scope", "=", liveScope)
-        .where("expires_at", "<", now),
+      skipLocked
+        ? runs.where(
+            "key",
+            "in",
+            sql
+              .selectFrom("cache_entries")
+              .select("key")
+              .where("scope", "=", liveScope)
+              .where("expires_at", "<", now)
+              .forUpdate()
+              .skipLocked(),
+          )
+        : runs.where("expires_at", "<", now),
     );
     executeSqliteQuerySync(
       db,
-      getNodeSqliteKysely<DB>(db)
-        .deleteFrom("agent_tool_usage")
-        .where("updated_at", "<", now - TOOL_USAGE_RETENTION_MS),
+      skipLocked
+        ? scores.where(
+            "tool_id",
+            "in",
+            sql
+              .selectFrom("agent_tool_usage")
+              .select("tool_id")
+              .where("updated_at", "<", cutoff)
+              .forUpdate()
+              .skipLocked(),
+          )
+        : scores.where("updated_at", "<", cutoff),
     );
   });
 }
@@ -224,14 +275,14 @@ export function readAgentToolUsageInDatabase(
 ): AgentToolUsageStatus {
   const rows = executeSqliteQuerySync(
     db,
-    getNodeSqliteKysely<DB>(db)
+    getTranscriptKysely<DB>(db)
       .selectFrom("agent_tool_usage")
       .select(["tool_id as toolId", "score", "updated_at as updatedAt"])
       .where("updated_at", ">=", now - TOOL_USAGE_RETENTION_MS)
       .orderBy("tool_id"),
   ).rows;
   return {
-    ...readAgentToolUsageStateInDatabase(db),
+    ...readAgentToolUsageStateInDatabase(db).state,
     rows,
     firstSeen: readAgentToolFirstSeenInDatabase(db) ?? {},
   };
@@ -243,20 +294,17 @@ export function beginAgentToolUsageInDatabase(
   runId?: string,
 ): AgentToolUsageState {
   return withSqliteDatabaseWriteScope(db, [], () => {
-    const state = readAgentToolUsageStateInDatabase(db);
+    const snapshot = readAgentToolUsageStateInDatabase(db);
     retainLiveRun(db, runId, now);
-    if (state.liveSince === null) {
-      state.liveSince = now;
-      writeState(db, state, now);
-    }
-    pruneAgentToolUsageInDatabase(db, now);
-    return state;
+    pruneAgentToolUsageInDatabase(db, now, "live");
+    return commitLiveStart(db, snapshot, now, now);
   });
 }
 
 function mergeRows(db: EngineConnection, rows: readonly ToolUsageRow[], now: number): void {
-  const sql = getNodeSqliteKysely<DB>(db);
-  const retained = rows.filter((row) => row.updatedAt >= now - TOOL_USAGE_RETENTION_MS);
+  const sql = getTranscriptKysely<DB>(db);
+  const cutoff = now - TOOL_USAGE_RETENTION_MS;
+  const retained = rows.filter((row) => row.updatedAt >= cutoff);
   if (!retained.length) {
     return;
   }
@@ -266,6 +314,7 @@ function mergeRows(db: EngineConnection, rows: readonly ToolUsageRow[], now: num
       sql
         .selectFrom("agent_tool_usage")
         .select(["tool_id as toolId", "score", "updated_at as updatedAt"])
+        .$if(isPostgresSqlConnection(db), (query) => query.where("updated_at", ">=", cutoff))
         .where(
           "tool_id",
           "in",
@@ -277,7 +326,6 @@ function mergeRows(db: EngineConnection, rows: readonly ToolUsageRow[], now: num
     const old = current.get(row.toolId);
     current.set(row.toolId, old ? mergeToolUsage(old, row) : row);
   }
-  // Keep parameter count bounded on both engines; each turn ordinarily fits one statement.
   const values = [...current.values()].map((row) => ({
     tool_id: row.toolId,
     score: row.score,
@@ -310,20 +358,19 @@ export function flushAgentToolUsageInDatabase(
   },
 ): boolean {
   return withSqliteDatabaseWriteScope(db, [], () => {
-    const state = readAgentToolUsageStateInDatabase(db);
-    if (state.generation !== input.generation) {
+    const snapshot = readAgentToolUsageStateInDatabase(db);
+    if (
+      snapshot.state.generation !== input.generation ||
+      (snapshot.state.liveSince === null && input.startedAt === undefined)
+    ) {
       return false;
-    }
-    if (state.liveSince === null) {
-      if (input.startedAt === undefined) {
-        return false;
-      }
-      state.liveSince = input.startedAt;
-      writeState(db, state, input.now);
     }
     retainLiveRun(db, input.runId, input.now);
     mergeRows(db, input.rows, input.now);
-    pruneAgentToolUsageInDatabase(db, input.now);
+    pruneAgentToolUsageInDatabase(db, input.now, "live");
+    if (input.startedAt !== undefined) {
+      commitLiveStart(db, snapshot, input.now, input.startedAt);
+    }
     return true;
   });
 }
@@ -333,16 +380,16 @@ export function resetAgentToolUsageInDatabase(
   now: number,
 ): AgentToolUsageState {
   return withSqliteDatabaseWriteScope(db, [], () => {
-    const state = readAgentToolUsageStateInDatabase(db);
+    const { state } = readAgentToolUsageStateInDatabase(db);
     const next = {
       ...emptyAgentToolUsageState(),
       generation: state.generation + 1,
       liveSince: now,
     };
-    executeSqliteQuerySync(db, getNodeSqliteKysely<DB>(db).deleteFrom("agent_tool_usage"));
+    executeSqliteQuerySync(db, getTranscriptKysely<DB>(db).deleteFrom("agent_tool_usage"));
     executeSqliteQuerySync(
       db,
-      getNodeSqliteKysely<DB>(db).deleteFrom("cache_entries").where("scope", "=", liveScope),
+      getTranscriptKysely<DB>(db).deleteFrom("cache_entries").where("scope", "=", liveScope),
     );
     writeState(db, next, now);
     return next;
@@ -359,7 +406,7 @@ export function commitAgentToolUsageImportInDatabase(
   },
 ): boolean {
   return withSqliteDatabaseWriteScope(db, [], () => {
-    const state = readAgentToolUsageStateInDatabase(db);
+    const { state } = readAgentToolUsageStateInDatabase(db);
     if (
       state.generation !== input.expected.generation ||
       state.liveSince !== input.expected.liveSince ||
@@ -389,10 +436,9 @@ export function commitAgentToolUsageImportInDatabase(
   });
 }
 
-/** Agent retirement has already closed pending database admissions. */
 export function deleteAgentToolUsageInDatabase(db: EngineConnection): void {
   return withSqliteDatabaseWriteScope(db, [], () => {
-    const sql = getNodeSqliteKysely<DB>(db);
+    const sql = getTranscriptKysely<DB>(db);
     executeSqliteQuerySync(db, sql.deleteFrom("agent_tool_usage"));
     executeSqliteQuerySync(
       db,

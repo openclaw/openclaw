@@ -1,4 +1,7 @@
-import { shouldIncludeAgentHarnessRuntimeContext } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import {
+  buildModelProfileReport,
+  shouldIncludeAgentHarnessRuntimeContext,
+} from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   compactCatalogForSkillRead,
   embeddedAgentLog,
@@ -7,7 +10,6 @@ import {
   type AnyAgentTool,
   type ContextEngineProjection,
   type EmbeddedContextFile,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { classifyAgentToolSource } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { MESSAGE_TOOL_DELIVERY_HINTS } from "openclaw/plugin-sdk/message-tool-delivery-hints";
@@ -17,6 +19,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   readNonBlankString as readNonEmptyString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { EmbeddedRunAttemptResult } from "./attempt-terminal.js";
 import {
   CODEX_MEMORY_CONTEXT_BASENAME,
@@ -27,15 +30,21 @@ import {
   normalizeCodexContextFilePath,
   type CodexWorkspaceBootstrapContext,
 } from "./attempt-workspace-context.js";
+import type { CodexEphemeralThreadPolicy } from "./client-thread-owner.js";
 import type { CodexAgentsMdSnapshot, CodexNativeModelContext } from "./client-workspace-state.js";
 import { resolveGatewayOnlySkillDirs } from "./dynamic-tool-content.js";
 import type { CodexDynamicToolFunctionSpec, CodexDynamicToolSpec, JsonValue } from "./protocol.js";
 import { flattenCodexDynamicToolFunctions, isJsonObject } from "./protocol.js";
+import {
+  instructionPathKey,
+  mapCodexAppServerRemoteWorkspacePath,
+} from "./remote-workspace-path.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
 import {
   readCodexMirroredSessionHistoryMessages,
   type CodexMirroredSessionHistoryTarget,
 } from "./session-history.js";
+import type { PreparedCodexThreadPrompt } from "./thread-configuration-options.js";
 import {
   buildContextEngineBinding,
   isContextEngineBindingCompatible,
@@ -45,12 +54,11 @@ import {
   stabilizeJsonValue,
   areCodexDynamicToolFingerprintsCompatible,
 } from "./thread-fingerprints.js";
+import type { CodexAppServerThreadLifecycleBinding } from "./thread-lifecycle-types.js";
 
 export type CodexSystemPromptReport = NonNullable<EmbeddedRunAttemptResult["systemPromptReport"]>;
 type CodexToolReportEntry = CodexSystemPromptReport["tools"]["entries"][number];
 
-// Projected schema identities survive report refreshes; do not reserialize the
-// entire deferred catalog when workspace references or local egress change.
 const deferredSchemaChars = new WeakMap<object, number | null>();
 
 function measureDeferredSchemaChars(
@@ -80,7 +88,12 @@ export async function readMirroredSessionHistoryMessages(
   },
 ): Promise<AgentMessage[] | undefined> {
   const { admission, signal, ...target } = params;
-  const messages = await readCodexMirroredSessionHistoryMessages(target, admission, signal);
+  const messages = await readCodexMirroredSessionHistoryMessages(
+    target,
+    admission,
+    signal,
+    "prompt",
+  );
   if (!messages) {
     embeddedAgentLog.warn("failed to read mirrored session history for codex harness hooks", {
       sessionFile: params.sessionFile,
@@ -143,8 +156,33 @@ export function resolveContextEngineBootstrapProjectionDecision(params: {
   return { project: false, reason: "matching-thread-bootstrap-binding" };
 }
 
+export function buildCodexThreadModelReport(
+  binding: Pick<
+    CodexAppServerThreadLifecycleBinding,
+    "model" | "modelProvider" | "admittedModelIdentity"
+  >,
+  profile: PreparedCodexThreadPrompt["modelProfile"],
+): Pick<CodexSystemPromptReport, "provider" | "model" | "modelProfile"> {
+  const { model, modelProvider } = binding.admittedModelIdentity ?? binding;
+  const context = profile?.resolved.context;
+  return {
+    provider: modelProvider,
+    model,
+    modelProfile:
+      profile &&
+      context?.runtime === "codex" &&
+      context.task === "chat" &&
+      modelProvider &&
+      modelProvider === context.providerId &&
+      model &&
+      model === context.canonicalModelId
+        ? buildModelProfileReport(profile)
+        : { status: "native-deferred" },
+  };
+}
+
 export function buildCodexSystemPromptReport(params: {
-  attempt: EmbeddedRunAttemptParams;
+  attempt: CodexRunAttemptParams;
   sessionKey: string;
   workspaceDir: string;
   developerInstructions: string;
@@ -154,8 +192,10 @@ export function buildCodexSystemPromptReport(params: {
   skillsPrompt: string;
   tools: CodexDynamicToolSpec[];
   sourceTools?: readonly AnyAgentTool[];
-  /** What Codex recorded after the turn; absent before the first turn or off-host. */
   nativeModelContext?: CodexNativeModelContext;
+  threadModel?: ReturnType<typeof buildCodexThreadModelReport>;
+  instructionSources?: CodexEphemeralThreadPolicy["instructionSources"];
+  remoteWorkspace?: { localWorkspaceRoot: string; remoteWorkspaceRoot: string };
 }): CodexSystemPromptReport {
   const tools = flattenCodexDynamicToolFunctions(params.tools);
   const sources = new Map((params.sourceTools ?? []).map((tool) => [tool.name, tool]));
@@ -178,8 +218,6 @@ export function buildCodexSystemPromptReport(params: {
   const skillsPrompt = params.skillsPrompt.trim();
   const bootstrapMaxChars = params.attempt.config?.agents?.defaults?.bootstrapMaxChars;
   const bootstrapTotalMaxChars = params.attempt.config?.agents?.defaults?.bootstrapTotalMaxChars;
-  // Codex sends its base instructions and native AGENTS.md fragment beside OpenClaw's
-  // developer instructions, so the reported system prompt covers all three.
   const baseInstructionsChars = params.nativeModelContext?.baseInstructions?.length ?? 0;
   const agentsMdChars = renderedCodexAgentsMdChars(params.nativeModelContext?.agentsMd);
   const nonProjectContextChars = params.developerInstructions.length + baseInstructionsChars;
@@ -188,8 +226,9 @@ export function buildCodexSystemPromptReport(params: {
     generatedAt: Date.now(),
     sessionId: params.attempt.sessionId,
     sessionKey: params.sessionKey,
-    provider: params.attempt.provider,
-    model: params.attempt.modelId,
+    provider: params.threadModel ? params.threadModel.provider : params.attempt.provider,
+    model: params.threadModel ? params.threadModel.model : params.attempt.modelId,
+    modelProfile: params.threadModel?.modelProfile ?? { status: "native-deferred" },
     workspaceDir: params.workspaceDir,
     ...(bootstrapMaxChars ? { bootstrapMaxChars } : {}),
     ...(bootstrapTotalMaxChars ? { bootstrapTotalMaxChars } : {}),
@@ -220,7 +259,6 @@ export function buildCodexSystemPromptReport(params: {
   };
 }
 
-/** Codex renders AGENTS.md as one user fragment (codex-rs/core/src/context/user_instructions.rs). */
 function renderedCodexAgentsMdChars(agentsMd: CodexAgentsMdSnapshot | undefined): number {
   if (agentsMd?.text == null) {
     return 0;
@@ -242,8 +280,6 @@ function buildCodexSkillReportEntries(
   }));
 }
 
-// Each Codex definition retains only its latest JSON schema revision. The JSON
-// already needed for schemaChars detects nested edits without a freezing contract.
 const toolReportSchemaHashes = new WeakMap<
   CodexDynamicToolFunctionSpec,
   { json: string; hash: string }
@@ -258,9 +294,7 @@ function buildCodexToolReportEntry(
   let schemaJson: string | undefined;
   try {
     schemaJson = JSON.stringify(schema);
-  } catch {
-    // Preserve reporting for schemas whose raw JSON serialization fails.
-  }
+  } catch {}
   const cached = toolReportSchemaHashes.get(tool);
   const schemaHash =
     schemaJson !== undefined && cached?.json === schemaJson ? cached.hash : stableJsonHash(schema);
@@ -285,6 +319,88 @@ function buildCodexToolReportEntry(
 
 function stableJsonHash(value: JsonValue): string {
   return sha256Text(JSON.stringify(stabilizeJsonValue(value)) ?? "null");
+}
+
+export function retainCodexInstructionSources(
+  sources: CodexEphemeralThreadPolicy["instructionSources"],
+  context: CodexWorkspaceBootstrapContext,
+): CodexEphemeralThreadPolicy["instructionSources"] {
+  if (!sources || ("observedPaths" in sources && sources.workspaceHashes)) {
+    return sources;
+  }
+  const workspaceHashes = new Map<string, string>();
+  for (const file of context.bootstrapFiles) {
+    if (
+      !file.missing &&
+      CODEX_NATIVE_PROJECT_DOC_BASENAMES.has(getCodexContextFileBasename(file.path))
+    ) {
+      workspaceHashes.set(instructionPathKey(file.path), sha256Text(file.content ?? ""));
+    }
+  }
+  return {
+    observedPaths: "observedPaths" in sources ? sources.observedPaths : sources,
+    workspaceHashes,
+  };
+}
+
+function matchInstructionSource(
+  params: Parameters<typeof buildCodexSystemPromptReport>[0],
+  filePath: string,
+  content: string,
+) {
+  const { instructionSources } = params;
+  if (!instructionSources) {
+    return "unlisted";
+  }
+  let target = filePath;
+  if (params.remoteWorkspace) {
+    try {
+      target = mapCodexAppServerRemoteWorkspacePath({ ...params.remoteWorkspace, value: filePath });
+    } catch {
+      return "unlisted";
+    }
+  }
+  const observed = "observedPaths" in instructionSources;
+  const sources = (observed ? instructionSources.observedPaths : instructionSources).map(
+    instructionPathKey,
+  );
+  const index = sources.lastIndexOf(instructionPathKey(target));
+  if (index >= 0) {
+    if (
+      observed &&
+      instructionSources.workspaceHashes &&
+      params.nativeModelContext?.agentsMd?.text &&
+      instructionSources.workspaceHashes.get(instructionPathKey(filePath)) !== sha256Text(content)
+    ) {
+      return "unlisted";
+    }
+    if (index !== sources.length - 1) {
+      return "earlier";
+    }
+    return observed ? "observed" : index === 0 ? "only" : "last";
+  }
+  const override = target.replace(/AGENTS\.md$/iu, "AGENTS.override.md");
+  return sources.includes(instructionPathKey(override)) ? "overridden" : "unlisted";
+}
+
+function matchesFinalInstruction(
+  source: ReturnType<typeof matchInstructionSource>,
+  recorded: string,
+  content: string,
+) {
+  if (recorded === content) {
+    if (source === "only" || source === "last") {
+      return source === "only";
+    }
+  } else if (!recorded.endsWith(`\n\n${content}`)) {
+    return false;
+  }
+  for (let i = content.indexOf("\n\n"); i >= 0; i = content.indexOf("\n\n", i + 1)) {
+    if (content.startsWith(content.slice(i + 2))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function buildCodexBootstrapInjectionStats(
@@ -313,28 +429,43 @@ function buildCodexBootstrapInjectionStats(
       baseName === CODEX_MEMORY_CONTEXT_BASENAME &&
       context.memoryToolRouted === true &&
       memoryToolRoutedPaths.has(normalizeCodexContextFilePath(pathValue));
+    const projectedPath = context.projectPath?.(pathValue) ?? pathValue;
     const injected = memoryToolRoutedFile
       ? undefined
-      : (readInjected(pathValue, fileName) ?? readDeveloperInstruction(pathValue, fileName));
+      : (readInjected(projectedPath, fileName) ??
+        readDeveloperInstruction(projectedPath, fileName));
     if (
       !file.missing &&
       injected === undefined &&
+      !file.sharedAgents &&
       CODEX_NATIVE_PROJECT_DOC_BASENAMES.has(baseName)
     ) {
-      // Codex's recorded AGENTS.md state confirms native injection; anything else
-      // (changed, truncated, or not yet recorded content) stays unverified.
+      const source = matchInstructionSource(params, pathValue, file.content ?? "");
+      const overridden = source === "overridden";
       const nativeText = params.nativeModelContext?.agentsMd?.text;
-      if (nativeText === null || (nativeText && content && nativeText.includes(content))) {
-        const injectedChars = nativeText ? rawChars : 0;
-        return {
+      const recorded = nativeText?.trimEnd();
+      const complete = source === "earlier" ? `${file.content ?? ""}\n\n` : content;
+      const confirmed =
+        source !== "unlisted" &&
+        recorded &&
+        content &&
+        (source === "earlier"
+          ? recorded.startsWith(complete) || recorded.includes(`\n\n${complete}`)
+          : matchesFinalInstruction(source, recorded, content));
+      if (overridden || nativeText === null || confirmed) {
+        const entry: CodexSystemPromptReport["injectedWorkspaceFiles"][number] = {
           name: displayName,
           path: pathValue,
           origin: file.origin,
           missing: false,
           rawChars,
-          injectedChars,
+          injectedChars: overridden || !nativeText ? 0 : rawChars,
           truncated: false,
         };
+        if (overridden) {
+          entry.injectionStatus = "overridden";
+        }
+        return entry;
       }
       return {
         name: displayName,
@@ -350,7 +481,7 @@ function buildCodexBootstrapInjectionStats(
     const omitted =
       (!params.parentLocalEgress && file.personalUser === true) ||
       memoryToolRoutedFile ||
-      (params.omitWorkspaceReferences && readInjected(pathValue, fileName) !== undefined);
+      (params.omitWorkspaceReferences && readInjected(projectedPath, fileName) !== undefined);
     const injectedChars = omitted ? 0 : (injected?.length ?? 0);
     const truncated = omitted ? false : !file.missing && injectedChars < rawChars;
     return {
@@ -383,6 +514,9 @@ function indexCodexContextFileContent(files: EmbeddedContextFile[]) {
   }
   return (pathValue: string, fileName: string | undefined): string | undefined => {
     const baseName = getCodexContextFileBasename(fileName ?? pathValue);
+    if (CODEX_NATIVE_PROJECT_DOC_BASENAMES.has(baseName)) {
+      return byPath.get(pathValue);
+    }
     return (
       byPath.get(pathValue) ??
       (fileName ? byPath.get(fileName) : undefined) ??
@@ -392,7 +526,7 @@ function indexCodexContextFileContent(files: EmbeddedContextFile[]) {
 }
 
 export function buildCodexOpenClawPromptContext(params: {
-  params: EmbeddedRunAttemptParams;
+  params: CodexRunAttemptParams;
   workspacePromptContext?: string;
   watchedSessionsContext?: string;
 }): string | undefined {
@@ -416,14 +550,8 @@ export function buildCodexOpenClawPromptContext(params: {
   ].join("\n");
 }
 
-/**
- * Renders the watched-sessions block for the Codex per-turn runtime context.
- * Codex builds its own instruction layers, so the embedded prompt's Watched
- * Sessions section must be re-surfaced here or Codex-backed main sessions
- * keep refusing cross-session questions (openclaw#114797).
- */
 export async function prepareCodexWatchedSessionsContext(params: {
-  attempt: EmbeddedRunAttemptParams;
+  attempt: CodexRunAttemptParams;
   dynamicTools: readonly CodexDynamicToolSpec[];
   sessionKey?: string;
   sandboxed?: boolean;
@@ -443,7 +571,6 @@ export async function prepareCodexWatchedSessionsContext(params: {
   });
 }
 
-/** The catalog arrives rendered (with compacted paths), so entries are matched by name. */
 function withoutGatewayOnlySkillLocations(
   prompt: string,
   skills: readonly { name: string; source: string; filePath: string }[],
@@ -475,7 +602,7 @@ function withoutGatewayOnlySkillLocations(
 }
 
 export function renderCodexSkillsInstructions(params: {
-  attempt: EmbeddedRunAttemptParams;
+  attempt: CodexRunAttemptParams;
   skillsPrompt?: string;
   dynamicTools?: readonly CodexDynamicToolSpec[];
   remoteWorkspaceRoot?: string;
@@ -491,8 +618,6 @@ export function renderCodexSkillsInstructions(params: {
   const search = names.has("skills_search");
   const read = names.has("skills_read");
   const trimmed = params.skillsPrompt?.trim();
-  // skills_read resolves by name, so locations go and Gateway-only paths need no note;
-  // skills_search matches descriptions on demand, so they go too.
   const prompt = !trimmed
     ? trimmed
     : read
@@ -519,10 +644,6 @@ export function renderCodexSkillsInstructions(params: {
   ].join("\n");
 }
 
-/**
- * Prepends OpenClaw context while preserving leading delivery metadata as
- * routing guidance instead of user request text.
- */
 export function prependCodexOpenClawPromptContext(
   prompt: string,
   context: string | undefined,
@@ -547,10 +668,6 @@ export function prependCodexOpenClawPromptContext(
   return [context?.trim(), deliverySection, promptSection].filter(Boolean).join("\n\n");
 }
 
-/**
- * Maps the surviving user-request portion of an input range after delivery
- * metadata has been relocated before the request.
- */
 export function resolveCodexDeliveryHintPreservedInputRange(params: {
   prompt: string;
   promptInputRange: { start: number; end: number } | undefined;
@@ -574,8 +691,6 @@ export function resolveCodexDeliveryHintPreservedInputRange(params: {
   const decoratedPromptSuffixStart = decoratedPrompt.length - promptWithoutDeliveryHint.length;
   const requestHeader = "Current user request:\n";
   const requestHeaderStart = decoratedPromptSuffixStart - requestHeader.length;
-  // Delivery metadata moves outside the request, so retain the remaining input
-  // span rather than treating the original, now non-contiguous range as valid.
   return {
     start:
       inputStart === promptWithoutDeliveryHintStart &&
@@ -595,8 +710,6 @@ function splitLeadingCodexDeliveryHint(prompt: string): {
   if (!matchedHint) {
     return { prompt };
   }
-  // Delivery hints are runtime routing metadata; split them before wrapping the
-  // user prompt so Codex does not treat delivery policy as the request itself.
   const remainder = trimmedStart
     .slice(matchedHint.length)
     .replace(/^\s*\n/, "")

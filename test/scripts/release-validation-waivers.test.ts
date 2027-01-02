@@ -102,6 +102,25 @@ it("does not promote frozen outcome- or aggregate-specific approvals to broad gr
   ).toEqual([plain]);
 });
 
+it("honors a frozen cancelled-step grant only for that exact cancelled step", () => {
+  const steps = [
+    { name: "Checkout", conclusion: "success" },
+    { name: "Run workload", conclusion: "cancelled" },
+  ];
+  const cancelled = { ...leaf, steps };
+  const frozen = [{ ...grant, jobName: leaf.name, aggregates: [], cancelledStep: "Run workload" }];
+  const run = { ...child, jobs: [cancelled] };
+  expect(terminalPolicyPass(run, targetVersion, targetSha, frozen)).toBe(true);
+  for (const job of [
+    { ...cancelled, steps: [{ name: "Checkout", conclusion: "cancelled" }] },
+    { ...cancelled, conclusion: "failure" },
+  ]) {
+    expect(terminalPolicyPass({ ...run, jobs: [job] }, targetVersion, targetSha, frozen)).toBe(
+      false,
+    );
+  }
+});
+
 it("checks staged waiver additions without rejecting unchanged frozen selectors", () => {
   const cwd = mkdtempSync(join(tmpdir(), "release-waivers-"));
   const git = (...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" });

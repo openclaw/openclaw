@@ -18,6 +18,7 @@ public struct ChatModelPickerSections: Sendable, Equatable {
 /// order, so a pinned or recent model still appears under its provider.
 public struct ChatModelPickerCatalog: Sendable, Equatable {
     public static let maxRecents = 5
+    fileprivate let nameChoices: [OpenClawChatModelChoice]
 
     public let favorites: [OpenClawChatModelChoice]
     public let recents: [OpenClawChatModelChoice]
@@ -33,6 +34,9 @@ public struct ChatModelPickerCatalog: Sendable, Equatable {
     public func search(_ query: String) -> [OpenClawChatModelChoice] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
+        let choices = Dictionary(grouping: self.nameChoices) {
+            ChatModelDisplayName.bareID($0.modelID)
+        }
         return self.providers.flatMap { provider in
             let providerMatches = provider.displayName.localizedStandardContains(query) ||
                 provider.id.localizedStandardContains(query)
@@ -41,7 +45,9 @@ public struct ChatModelPickerCatalog: Sendable, Equatable {
                     OpenClawChatViewModel.shortModelLabel(
                         name: model.name,
                         provider: model.provider,
-                        modelID: model.modelID).localizedStandardContains(query)
+                        modelID: model.modelID,
+                        choices: choices[ChatModelDisplayName.bareID(model.modelID)] ?? [])
+                    .localizedStandardContains(query)
             }
         }
     }
@@ -78,6 +84,13 @@ public final class ChatModelPickerStore {
         self.defaults.set(self.favorites, forKey: Self.favoritesKey)
     }
 
+    func removeFavorite(_ selectionID: String) {
+        self.favorites = self.defaults.stringArray(forKey: Self.favoritesKey) ?? []
+        guard self.isFavorite(selectionID) else { return }
+        self.favorites.removeAll { $0 == selectionID }
+        self.defaults.set(self.favorites, forKey: Self.favoritesKey)
+    }
+
     public func recordRecent(_ selectionID: String) {
         guard !selectionID.isEmpty, selectionID != OpenClawChatViewModel.defaultModelSelectionID else { return }
         self.recents = self.defaults.stringArray(forKey: Self.recentsKey) ?? []
@@ -94,12 +107,27 @@ public final class ChatModelPickerStore {
         defaultProvider: String? = nil) -> ChatModelPickerSections
     {
         let choices = choices.filter { $0.manualSelectionAllowed != false }
-        var choicesByID: [String: OpenClawChatModelChoice] = [:]
-        for choice in choices where choicesByID[choice.selectionID] == nil {
-            choicesByID[choice.selectionID] = choice
-        }
-
         var included = Set<String>()
+        let (pinned, recent) = self.pinnedAndRecent(
+            choices: choices, favorites: favorites, recents: recents, included: &included)
+        let remaining = choices.filter { included.insert($0.selectionID).inserted }
+        return ChatModelPickerSections(
+            pinned: pinned,
+            recent: recent,
+            providers: self.providerSections(remaining, defaultProvider: defaultProvider))
+    }
+
+    static func choicesByID(_ choices: [OpenClawChatModelChoice]) -> [String: OpenClawChatModelChoice] {
+        Dictionary(choices.lazy.map { ($0.selectionID, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private static func pinnedAndRecent(
+        choices: [OpenClawChatModelChoice],
+        favorites: [String],
+        recents: [String],
+        included: inout Set<String>) -> (pinned: [OpenClawChatModelChoice], recent: [OpenClawChatModelChoice])
+    {
+        let choicesByID = self.choicesByID(choices)
         let pinned = favorites.compactMap { selectionID -> OpenClawChatModelChoice? in
             guard included.insert(selectionID).inserted else { return nil }
             return choicesByID[selectionID]
@@ -108,11 +136,7 @@ public final class ChatModelPickerStore {
             guard included.insert(selectionID).inserted else { return nil }
             return choicesByID[selectionID]
         }
-        let remaining = choices.filter { included.insert($0.selectionID).inserted }
-        return ChatModelPickerSections(
-            pinned: pinned,
-            recent: recent,
-            providers: self.providerSections(remaining, defaultProvider: defaultProvider))
+        return (pinned, recent)
     }
 
     /// Models used lately, most recent first: each chat's model as the chat list reports it, from any device,
@@ -143,22 +167,21 @@ public final class ChatModelPickerStore {
         current: String? = nil,
         defaultProvider: String? = nil) -> ChatModelPickerCatalog
     {
-        let providers = self.providerSections(
-            choices.filter { $0.manualSelectionAllowed != false },
-            defaultProvider: defaultProvider)
+        let nameChoices = choices
+        let choices = choices.filter { $0.manualSelectionAllowed != false }
+        let providers = self.providerSections(choices, defaultProvider: defaultProvider, groupRoutes: true)
         let recents: [String] = if let current {
             providers.count > 1 ? [current] + recents.filter { $0 != current } : recents.filter { $0 != current }
         } else {
             recents
         }
-        let sections = self.sections(
-            choices: choices,
-            favorites: favorites,
-            recents: recents,
-            defaultProvider: defaultProvider)
+        var included = Set<String>()
+        let (pinned, recent) = self.pinnedAndRecent(
+            choices: choices, favorites: favorites, recents: recents, included: &included)
         return ChatModelPickerCatalog(
-            favorites: sections.pinned,
-            recents: Array(sections.recent
+            nameChoices: nameChoices,
+            favorites: pinned,
+            recents: Array(recent
                 .filter { $0.selectionID == current || $0.available != false }
                 .prefix(ChatModelPickerCatalog.maxRecents)),
             providers: providers)
@@ -167,21 +190,25 @@ public final class ChatModelPickerStore {
     /// Models grouped by provider in catalog order; the default provider first, then by name.
     private static func providerSections(
         _ models: [OpenClawChatModelChoice],
-        defaultProvider: String?) -> [ChatModelProviderSection]
+        defaultProvider: String?,
+        groupRoutes: Bool = false) -> [ChatModelProviderSection]
     {
-        let normalizedDefaultProvider = self.normalizedProviderIfPresent(defaultProvider)
+        let normalized = self.normalizedProviderIfPresent(defaultProvider)
+        let primary = groupRoutes && normalized == "claude-cli" ? "anthropic" : normalized
         var seen = Set<String>()
         let grouped = Dictionary(grouping: models.filter { seen.insert($0.selectionID).inserted }) {
-            self.effectiveProvider($0)
+            groupRoutes ? self.pickerProvider($0) : self.effectiveProvider($0)
         }
         return grouped.map { provider, models in
-            ChatModelProviderSection(
+            let split = groupRoutes && provider == "anthropic"
+            let names = split ? models.filter { !self.runsOnClaudeCLI($0) } : models
+            let ordered = split ? models.filter { self.runsOnClaudeCLI($0) } + names : models
+            return ChatModelProviderSection(
                 id: provider,
-                // A name the operator configured for the provider wins over the built-in one.
-                displayName: models.lazy.compactMap { $0.providerName?.trimmedNonEmpty }.first
+                displayName: names.lazy.compactMap { $0.providerName?.trimmedNonEmpty }.first
                     ?? self.providerDisplayName(provider),
-                models: models,
-                isDefaultProvider: normalizedDefaultProvider.map { provider == $0 } ?? false)
+                models: ordered,
+                isDefaultProvider: provider == primary)
         }.sorted { lhs, rhs in
             if lhs.isDefaultProvider != rhs.isDefaultProvider {
                 return lhs.isDefaultProvider
@@ -223,7 +250,17 @@ public final class ChatModelPickerStore {
         provider?.trimmedNonEmpty?.lowercased()
     }
 
-    private static func effectiveProvider(_ choice: OpenClawChatModelChoice) -> String {
+    static func pickerProvider(_ choice: OpenClawChatModelChoice) -> String {
+        let provider = self.effectiveProvider(choice)
+        return provider == "claude-cli" ? "anthropic" : provider
+    }
+
+    static func runsOnClaudeCLI(_ choice: OpenClawChatModelChoice) -> Bool {
+        let provider = self.effectiveProvider(choice)
+        return provider == "claude-cli" || (provider == "anthropic" && choice.agentRuntime?.id == "claude-cli")
+    }
+
+    static func effectiveProvider(_ choice: OpenClawChatModelChoice) -> String {
         let metadataProvider = self.normalizedProvider(choice.provider)
         if metadataProvider != "other" {
             return metadataProvider
@@ -257,6 +294,9 @@ public final class ChatModelPickerStore {
         case "google", "google-gemini-cli": "Google"
         case "minimax", "minimax-portal": "MiniMax"
         case "openai": "OpenAI"
+        #if os(iOS)
+        case "vercel-ai-gateway": "Vercel AI Gateway"
+        #endif
         case "xai": "xAI"
         case "other": String(localized: "Other")
         default:

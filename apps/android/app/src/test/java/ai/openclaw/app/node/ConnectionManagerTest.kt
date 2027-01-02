@@ -169,12 +169,17 @@ class ConnectionManagerTest {
     )
     assertEquals(
       listOf(
+        "ui-desktop-commands",
         ConnectionManager.AGENT_KIND_CLIENT_CAPABILITY,
         ConnectionManager.INLINE_WIDGETS_CLIENT_CAPABILITY,
         ConnectionManager.USAGE_REFRESHING_CLIENT_CAPABILITY,
         ConnectionManager.MODEL_SELECTION_POLICY_CLIENT_CAPABILITY,
         "presence-deltas",
+        "session-scoped-stream-deltas",
+        "session-row-deltas",
         "health-summary",
+        "question-form-message",
+        "session-event-field-refs",
         "personal-session-pins",
       ),
       options.caps,
@@ -187,11 +192,16 @@ class ConnectionManagerTest {
 
     assertEquals(
       listOf(
+        "ui-desktop-commands",
         ConnectionManager.AGENT_KIND_CLIENT_CAPABILITY,
         ConnectionManager.USAGE_REFRESHING_CLIENT_CAPABILITY,
         ConnectionManager.MODEL_SELECTION_POLICY_CLIENT_CAPABILITY,
         "presence-deltas",
+        "session-scoped-stream-deltas",
+        "session-row-deltas",
         "health-summary",
+        "question-form-message",
+        "session-event-field-refs",
         "personal-session-pins",
       ),
       options.caps,

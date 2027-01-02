@@ -18,12 +18,17 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it.each(["store", "runtime", "header"] as const)(
-  "authenticates native preload and inference with %s credentials",
-  async (kind) => {
+it.each([
+  ["store", "wrapStreamFn"],
+  ["runtime", "wrapStreamFn"],
+  ["header", "wrapStreamFn"],
+  ["runtime", "wrapSimpleCompletionStreamFn"],
+] as const)(
+  "authenticates native preload and inference with %s credentials through %s",
+  async (kind, hook) => {
     vi.stubEnv("NO_PROXY", "127.0.0.1");
     vi.stubEnv("no_proxy", "127.0.0.1");
-    await withTempHome(async () => {
+    await withTempHome(async (agentDir) => {
       const requests: Array<[string | undefined, string | undefined, unknown]> = [];
       const expectedKey = kind === "runtime" ? "synthetic-runtime-key" : "synthetic-store-key";
       const authorization = `Bearer ${expectedKey}`;
@@ -90,23 +95,18 @@ it.each(["store", "runtime", "header"] as const)(
             apiKey = resolved.apiKey;
           }
           const provider = capturePluginRegistration(plugin).providers[0];
-          assert(provider?.wrapStreamFn, "LM Studio stream wrapper was not registered");
+          assert(provider, "LM Studio provider was not registered");
           const model = streamModel(`${origin}/v1`, { headers });
-          const wrapped = provider.wrapStreamFn({
-            provider: "lmstudio",
-            modelId: model.id,
-            config,
-            streamFn:
-              provider.createStreamFn?.({
-                provider: "lmstudio",
-                modelId: model.id,
-                model,
-                config,
-              }) ?? streamSimple,
-          });
-          assert(wrapped, "LM Studio stream wrapper was not created");
+          const context = { provider: "lmstudio", modelId: model.id, config };
+          const streamFn = provider.createStreamFn?.({ ...context, model }) ?? streamSimple;
+          const wrap = provider[hook];
+          const direct = hook === "wrapSimpleCompletionStreamFn";
+          if (direct) {
+            expect(wrap?.({ ...context, streamFn })).toBeUndefined();
+          }
+          const wrapped = wrap?.({ ...context, agentDir: direct ? agentDir : undefined, streamFn });
           const events = [];
-          for await (const event of await wrapped(
+          for await (const event of await (wrapped ?? streamFn)(
             model,
             { messages: [{ role: "user", content: "Hello", timestamp: 1 }] },
             { apiKey },
@@ -128,7 +128,7 @@ it.each(["store", "runtime", "header"] as const)(
           ]);
           expect(events.at(-1)).toMatchObject({
             type: "done",
-            message: { content: [{ type: "text", text: "Authenticated." }] },
+            message: { model: model.id, content: [{ type: "text", text: "Authenticated." }] },
           });
         },
       );

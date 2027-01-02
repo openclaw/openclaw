@@ -1,3 +1,4 @@
+import { runWithMessageTraceScope } from "../infra/diagnostic-events.js";
 import {
   isSessionRunActive,
   isSessionRunActiveForKey,
@@ -36,7 +37,6 @@ export function createDiagnosticMessageLifecycle(
     )
       ? "processing"
       : inactive;
-  // Processed events still matter without a session ref; queue-depth/state events do not.
   const canTrackSessionState = (ref: MessageLifecycleRef): boolean =>
     params.enabled && params.trackSessionState && Boolean(ref.sessionId || ref.sessionKey);
 
@@ -46,12 +46,14 @@ export function createDiagnosticMessageLifecycle(
       if (!canTrackSessionState(ref)) {
         return;
       }
-      logMessageQueued({
-        sessionId: ref.sessionId,
-        sessionKey: ref.sessionKey,
-        channel: params.channel,
-        source: params.source,
-      });
+      runWithMessageTraceScope({ processingStartedAtMs: startedAtMs }, () =>
+        logMessageQueued({
+          sessionId: ref.sessionId,
+          sessionKey: ref.sessionKey,
+          channel: params.channel,
+          source: params.source,
+        }),
+      );
       logSessionStateChange({
         sessionId: ref.sessionId,
         sessionKey: ref.sessionKey,

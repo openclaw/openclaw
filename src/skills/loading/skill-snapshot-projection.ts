@@ -23,7 +23,6 @@ export type SkillSnapshotProjectionInput = {
   snapshotVersion?: number;
 };
 
-/** Render already selected entries without repeating discovery or eligibility checks. */
 export function buildSkillSnapshotProjection(input: SkillSnapshotProjectionInput): SkillSnapshot {
   const { eligible, skillFilter } = input;
   const promptEntries = eligible.filter(isSkillPromptVisible);

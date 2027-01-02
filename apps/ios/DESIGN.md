@@ -5,10 +5,10 @@ OpenClaw requires iOS/iPadOS 26.2 or newer and follows the native iOS 26 design 
 ## Principles
 
 - Prefer `NavigationStack`, `List`, `Form`, toolbars, sheets, and system controls. They adopt the current platform appearance automatically.
-- Root navigation uses one black sidebar on every idiom: persistent in wide landscape and a push-reveal layer behind the content on phones, portrait, and narrow layouts.
+- Root navigation uses one sidebar on every idiom: persistent in wide landscape and a push-reveal layer behind the content on phones, portrait, and narrow layouts.
 - Reserve Liquid Glass for navigation and interactive controls. Do not apply glass to every card, row, or status surface.
 - Keep content hierarchy clear with typography, spacing, and grouping before adding backgrounds.
-- Use semantic colors. Red means destructive or stopped; orange means attention; green means healthy. Neutral actions use the app accent.
+- Use semantic colors. Red means destructive or stopped; orange means attention; green means healthy. Ordinary sheet controls, picker values, and selection marks use primary ink.
 - Preserve Dynamic Type, VoiceOver labels, Reduce Motion, increased contrast, and 44-point touch targets.
 - Use continuous corners and concentric geometry. Nested controls should visually follow their container shape.
 
@@ -35,19 +35,26 @@ Feature-local layout enums may define row heights and grid dimensions, but shoul
 - `OpenClawNoticeBanner`: shared connection and runtime notices
 - `OpenClawAdaptiveHeaderRow`: responsive destination heading
 - `OpenClawGlassControlGroup`: performance and morphing boundary for nearby glass controls
-- `OpenClawSidebarPalette`: fixed black-sidebar colors that remain dark in every app appearance
+- `OpenClawSidebarPalette`: sidebar colors, which follow the app appearance and the Control UI theme
 - `OpenClawSidebarControlButton`, `OpenClawSidebarToolbarItem`: shared leading toolbar affordance
 - `openClawGlassButton(prominent:tint:)`: system Liquid Glass button
 - `OpenClawPrimaryActionButtonStyle`, `OpenClawSecondaryActionButtonStyle`, `OpenClawCloseButtonStyle`: capsule buttons built on `openClawButtonSurface` with system Liquid Glass
-- `openClawProminentButton()`: system prominent button filled with `OpenClawBrand.accentFill`
+- `openClawProminentButton()`: system prominent button filled with `OpenClawBrand.prominentFill` (ink)
 
 ## Accent roles
 
-The iOS brand accent is `#CD3535` in both appearances. Use `OpenClawBrand.accent` for existing tint and glyphs, and `OpenClawBrand.accentFill` for backgrounds with white content. White on the red meets 4.5:1. Red text does not meet 4.5:1 on dark surfaces or on a 10% red tint over white; use semantic text colors for new labels. Custom button surfaces use no gradients, sheens, or shadows; they read as a muddy halo on dark backgrounds.
+The accent follows the person: the accent they chose in the Control UI, then the Gateway's, then the theme's. Claw without a chosen accent keeps the app's own look, with `#CD3535` in both appearances. Never write a brand color into a view; read these tokens so it changes with the theme:
+
+- `OpenClawBrand.accent`: tint, glyphs and unread dots.
+- `OpenClawBrand.accentFill`: filled backgrounds, with `accentFillForeground` for text on them. In chat, `OpenClawChatTheme.composerAction` is the Talk and Send disc and `composerActionInk` is its icon. Both inks turn light or dark to stay readable, so do not hardcode white.
+- `OpenClawIOSBrand.stopGlyph`: the composer's Stop square, on a 14% wash of itself. Stop is not destructive, so it follows the accent.
+- `OpenClawBrand.switchOn` in the app or `OpenClawChatTheme.switchOn` in chat: a switch in its on state. Leave the native off state to the system.
+
+Error, warning, success and destructive colors keep their meaning in every theme: use `danger`, `warn` and `ok`, never the accent. The mascot and app icon keep their own colors. Use semantic text colors for new labels; an accent does not guarantee 4.5:1 as text. In sheets, use primary ink for Close, ordinary actions, menu values, and checkmarks. Custom button surfaces use no gradients, sheens, or shadows; they read as a muddy halo on dark backgrounds.
 
 ## Liquid Glass rules
 
-Use `openClawGlassButton` for primary actions and navigation-adjacent controls. Use the prominent style for one primary action per region. Wrap nearby controls in `OpenClawGlassControlGroup`. In the chat header, the sidebar button and Chat actions use matching circles of interactive glass. On other screens, the sidebar button keeps its hit target without a background.
+Use `openClawGlassButton` for primary actions and navigation-adjacent controls. Use the prominent style for one primary action per region. Wrap nearby controls in `OpenClawGlassControlGroup`. The sidebar button is a circle of interactive glass on every screen that shows it, matching the Chat actions and the other bar buttons.
 
 Do not place Liquid Glass behind reading content, forms, metrics, or every card in a scroll view. Excess glass weakens hierarchy, increases rendering cost, and competes with the sidebar and navigation chrome.
 

@@ -4,6 +4,8 @@ import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSessionPatch
 import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.GatewayRegistryEntry
+import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.node.ConnectionManager
@@ -14,10 +16,7 @@ import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -35,12 +34,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.Response
 import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okhttp3.mockwebserver.Dispatcher
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -52,7 +46,6 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
 import java.lang.reflect.InvocationTargetException
-import java.net.InetAddress
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -96,6 +89,7 @@ class AppearancePreferenceRuntimeTest {
         assertEquals(PersonalSessionPinAccess.ReadOnly, runtime.personalSessionPinAccess.value)
         connect(profileId = "display-only", methods = methods, capabilities = caps)
         withTimeout(APPEARANCE_CONNECTION_TIMEOUT_MS) { runtime.chat.reactionViewerId.first { it == "display-only" } }
+        assertEquals("display-only", prefs.loadGatewayProfileId(endpoint.stableId))
         assertEquals(PersonalSessionPinAccess.ReadOnly, runtime.personalSessionPinAccess.value)
         connect(methods = methods - "sessions.patch", capabilities = caps)
         assertEquals(PersonalSessionPinAccess.ReadOnly, runtime.personalSessionPinAccess.value)
@@ -261,8 +255,30 @@ class AppearancePreferenceRuntimeTest {
         assertEquals(AppearanceThemeFamily.Dash, prefs.appearanceThemeFamily.value)
         assertEquals(AppearanceThemeMode.Light, prefs.appearanceThemeMode.value)
         assertEquals(null, prefs.appearanceAccentArgb.value)
-        assertEquals(0xFF14B8A6L, runtime.gatewayAccentArgb.value)
+        assertEquals(0xFF14B8A6L, prefs.gatewayAccentArgb.value)
         assertEquals(null, runtime.appearancePreferenceScopeForEdit())
+
+        disconnect()
+        recreateOffline()
+        assertEquals("Reopening offline keeps the Gateway accent", 0xFF14B8A6L, prefs.gatewayAccentArgb.value)
+        config = """{"ui":{"prefs":{"accent":"#5A9BEF"}}}"""
+        connect(profileId = null)
+        assertEquals("Reconnecting picks up an accent changed while away", 0xFF5A9BEFL, prefs.gatewayAccentArgb.value)
+        runtime.prepareForGatewaySetup()
+        assertEquals("Opening setup keeps the selected Gateway's accent", 0xFF5A9BEFL, prefs.gatewayAccentArgb.value)
+        val other = GatewayRegistryEntry("manual|127.0.0.1|1", GatewayRegistryEntryKind.MANUAL, "Other", host = "127.0.0.1", port = 1, tls = false)
+        prefs.gatewayRegistry.upsert(other)
+        runtime.switchToGateway(other.stableId)
+        assertEquals(other.stableId, prefs.gatewayRegistry.activeStableId.value)
+        assertEquals("Another Gateway must not inherit the accent", null, prefs.gatewayAccentArgb.value)
+        recreateOffline()
+        assertEquals("The pending Gateway still has no accent after restart", null, prefs.gatewayAccentArgb.value)
+        prefs.gatewayRegistry.setActive(endpoint.stableId)
+        assertEquals("Failed setup keeps the original Gateway's accent", 0xFF5A9BEFL, prefs.gatewayAccentArgb.value)
+        assertTrue(prefs.gatewayRegistry.remove(endpoint.stableId))
+        assertEquals(null, prefs.gatewayAccentArgb.value)
+        recreateOffline()
+        assertEquals("Forgetting a Gateway removes its saved accent", null, prefs.gatewayAccentArgb.value)
       }
     }
 
@@ -305,7 +321,7 @@ class AppearancePreferenceRuntimeTest {
           assertEquals(AppearanceThemeFamily.Tide, prefs.appearanceThemeFamily.value)
           assertEquals(AppearanceThemeMode.Dark, prefs.appearanceThemeMode.value)
           assertEquals(0xFF5A9BEFL, prefs.appearanceAccentArgb.value)
-          assertEquals(0xFF14B8A6L, runtime.gatewayAccentArgb.value)
+          assertEquals(0xFF14B8A6L, prefs.gatewayAccentArgb.value)
         }
 
         setProfilePreferences("profile-b", """{"ui.theme":"rose","ui.themeMode":"light","ui.accent":"#E96CB7"}""")
@@ -320,7 +336,7 @@ class AppearancePreferenceRuntimeTest {
         assertEquals(AppearanceThemeFamily.Tide, prefs.appearanceThemeFamily.value)
         assertEquals(AppearanceThemeMode.Dark, prefs.appearanceThemeMode.value)
         assertEquals(0xFF5A9BEFL, prefs.appearanceAccentArgb.value)
-        assertEquals(0xFF14B8A6L, runtime.gatewayAccentArgb.value)
+        assertEquals(0xFF14B8A6L, prefs.gatewayAccentArgb.value)
         assertEquals(null, runtime.appearancePreferenceScopeForEdit())
       }
     }
@@ -408,7 +424,7 @@ class AppearancePreferenceRuntimeTest {
 
           assertEquals(AppearanceThemeFamily.Dash, prefs.appearanceThemeFamily.value)
           assertEquals(AppearanceThemeMode.Light, prefs.appearanceThemeMode.value)
-          assertEquals(0xFF14B8A6L, runtime.gatewayAccentArgb.value)
+          assertEquals(0xFF14B8A6L, prefs.gatewayAccentArgb.value)
           assertEquals(if (catalogOmitsMethod) 0 else 1, requests.count { it.method == "users.prefs.get" })
 
           for (readOnly in listOf(false, true)) {
@@ -434,7 +450,7 @@ class AppearancePreferenceRuntimeTest {
             setProfilePreferences("profile-a", """{"ui.accent":"#14B8A6"}""")
           }
           connect(scopes = listOf("operator.read"))
-          assertEquals(initialAccent, prefs.appearanceAccentArgb.value ?: runtime.gatewayAccentArgb.value)
+          assertEquals(initialAccent, prefs.appearanceAccentArgb.value ?: prefs.gatewayAccentArgb.value)
           val connection = requests.single { it.method == "config.get" }.connection
 
           config = """{"ui":{"prefs":{"accent":"#5A9BEF"}}}"""
@@ -447,12 +463,12 @@ class AppearancePreferenceRuntimeTest {
           assertEquals(
             if (profileOverride) 0xFFE96CB7L else 0xFF5A9BEFL,
             withTimeout(2_000) {
-              combine(prefs.appearanceAccentArgb, runtime.gatewayAccentArgb) { appearance, gateway ->
+              combine(prefs.appearanceAccentArgb, prefs.gatewayAccentArgb) { appearance, gateway ->
                 appearance ?: gateway
               }.first { it != initialAccent }
             },
           )
-          assertEquals(0xFF5A9BEFL, runtime.gatewayAccentArgb.value)
+          assertEquals(0xFF5A9BEFL, prefs.gatewayAccentArgb.value)
           assertEquals(listOf(connection, connection), requests.filter { it.method == "config.get" }.map { it.connection })
           assertTrue(writes.isEmpty())
         }
@@ -474,7 +490,7 @@ class AppearancePreferenceRuntimeTest {
           setProfilePreferences("profile-a", """{"ui.accent":"#E96CB7"}""")
           connect(scopes = listOf("operator.read"))
           val viewModel = viewModel()
-          assertEquals(0xFFE96CB7L, prefs.appearanceAccentArgb.value ?: runtime.gatewayAccentArgb.value)
+          assertEquals(0xFFE96CB7L, prefs.appearanceAccentArgb.value ?: prefs.gatewayAccentArgb.value)
 
           viewModel.setAppearanceAccentArgb(null)
 
@@ -482,14 +498,14 @@ class AppearancePreferenceRuntimeTest {
           assertEquals(
             "Default must reach the theme before any branding refresh",
             expectedAccent,
-            prefs.appearanceAccentArgb.value ?: runtime.gatewayAccentArgb.value,
+            prefs.appearanceAccentArgb.value ?: prefs.gatewayAccentArgb.value,
           )
           assertTrue(prefs.isAppearancePreferenceLocalOnly("ui.accent"))
           refresh()
           assertEquals(
             "A refresh must not restore the cleared profile accent",
             expectedAccent,
-            prefs.appearanceAccentArgb.value ?: runtime.gatewayAccentArgb.value,
+            prefs.appearanceAccentArgb.value ?: prefs.gatewayAccentArgb.value,
           )
           assertTrue(writes.isEmpty())
         }
@@ -780,7 +796,7 @@ class AppearancePreferenceRuntimeTest {
         connect()
 
         assertEquals(null, prefs.appearanceAccentArgb.value)
-        assertEquals(0xFF14B8A6L, runtime.gatewayAccentArgb.value)
+        assertEquals(0xFF14B8A6L, prefs.gatewayAccentArgb.value)
       }
     }
 
@@ -827,7 +843,7 @@ class AppearancePreferenceRuntimeTest {
 
           assertEquals(AppearanceThemeFamily.Dash, prefs.appearanceThemeFamily.value)
           assertEquals(AppearanceThemeMode.Dark, prefs.appearanceThemeMode.value)
-          assertEquals(0xFF5CCFA5L, runtime.gatewayAccentArgb.value)
+          assertEquals(0xFF5CCFA5L, prefs.gatewayAccentArgb.value)
         } finally {
           releaseFirstConfig.complete(Unit)
         }
@@ -961,9 +977,7 @@ private class AppearanceGatewayFixture(
   private val json = Json { ignoreUnknownKeys = true }
   private val app = RuntimeEnvironment.getApplication() as NodeApp
   private val securePreferences = app.getSharedPreferences("appearance-runtime-" + UUID.randomUUID(), Context.MODE_PRIVATE)
-  private val server = MockWebServer()
-  private val workers = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-  private val sequence = AtomicInteger()
+  private val wire: GatewayWireTestServer
   private val brandingFinished = MutableStateFlow(0)
   private val profiles = ConcurrentHashMap<String, JsonObject>()
   private val connections = ConcurrentHashMap<Int, Connection>()
@@ -1007,18 +1021,12 @@ private class AppearanceGatewayFixture(
     prefs = SecurePrefs(app, securePreferences)
     runtime = NodeRuntime(app, prefs)
     session = ReflectionHelpers.getField(runtime, "operatorSession")
-    server.dispatcher =
-      object : Dispatcher() {
-        override fun dispatch(request: RecordedRequest): MockResponse {
-          if (!request.getHeader("Upgrade").equals("websocket", ignoreCase = true)) return MockResponse().setResponseCode(404)
-          val number = sequence.incrementAndGet()
-          val identity = nextConnection
-          connections[number] = identity
-          return MockResponse().withWebSocketUpgrade(listener(number, identity))
-        }
-      }
-    server.start(InetAddress.getByName("127.0.0.1"), 0)
-    endpoint = GatewayEndpoint.manual("127.0.0.1", server.port)
+    wire =
+      GatewayWireTestServer(
+        onConnection = { number -> connections[number] = nextConnection },
+        prepareResponse = ::prepareWireResponse,
+      )
+    endpoint = wire.endpoint
   }
 
   suspend fun connect(
@@ -1110,7 +1118,7 @@ private class AppearanceGatewayFixture(
   }
 
   fun changeCurrentProfile(profileId: String?) {
-    connections.getValue(sequence.get()).profileId = profileId
+    connections.getValue(wire.lastConnection).profileId = profileId
   }
 
   fun viewModel(attachRuntime: Boolean = true): MainViewModel =
@@ -1132,56 +1140,25 @@ private class AppearanceGatewayFixture(
     }
   }
 
-  private fun listener(
-    number: Int,
-    identity: Connection,
-  ) = object : WebSocketListener() {
-    override fun onOpen(
-      webSocket: WebSocket,
-      response: Response,
-    ) {
-      webSocket.send("""{"type":"event","event":"connect.challenge","payload":{"nonce":"appearance-proof","ts":1700000000123}}""")
-    }
-
-    override fun onMessage(
-      webSocket: WebSocket,
-      text: String,
-    ) {
-      val frame = json.parseToJsonElement(text).jsonObject
-      if (frame["type"]?.jsonPrimitive?.content != "req") return
-      val id = checkNotNull(frame["id"])
-      val request =
-        AppearanceRpcRequest(
-          connection = number,
-          profileId = identity.profileId,
-          method = checkNotNull(frame["method"]).jsonPrimitive.content,
-          params = frame["params"] as? JsonObject ?: JsonObject(emptyMap()),
-        )
-      requests += request
-      // The connected callback requests voicewake only after branding returns.
-      // This observes completion without replacing the appearance publication owner.
-      if (request.method == "voicewake.get") brandingFinished.value = number
-      workers.launch {
-        try {
-          val payload = respond(request) ?: response(request, identity)
-          val sent = webSocket.send("""{"type":"res","id":$id,"ok":true,"payload":$payload}""")
-          if (sent && request.method == "connect" && request.params["role"]?.jsonPrimitive?.content == "operator") {
-            identity.operatorHello.complete(number to webSocket)
-          }
-        } catch (error: GatewayRequestRejected) {
-          val code = JsonPrimitive(error.gatewayError.code)
-          val message = JsonPrimitive(error.gatewayError.message)
-          webSocket.send("""{"type":"res","id":$id,"ok":false,"error":{"code":$code,"message":$message}}""")
-        }
+  private fun prepareWireResponse(wireRequest: GatewayWireRequest): suspend () -> Unit {
+    val identity = connections.getValue(wireRequest.connection)
+    val request =
+      AppearanceRpcRequest(
+        connection = wireRequest.connection,
+        profileId = identity.profileId,
+        method = wireRequest.method,
+        params = wireRequest.params,
+      )
+    requests += request
+    // The connected callback requests voicewake only after branding returns.
+    // This observes completion without replacing the appearance publication owner.
+    if (request.method == "voicewake.get") brandingFinished.value = request.connection
+    return {
+      val payload = respond(request) ?: response(request, identity)
+      val sent = wireRequest.reply(payload)
+      if (sent && request.method == "connect" && request.params["role"]?.jsonPrimitive?.content == "operator") {
+        identity.operatorHello.complete(request.connection to wireRequest.socket)
       }
-    }
-
-    override fun onClosing(
-      webSocket: WebSocket,
-      code: Int,
-      reason: String,
-    ) {
-      webSocket.close(code, reason)
     }
   }
 
@@ -1267,8 +1244,7 @@ private class AppearanceGatewayFixture(
       try {
         closeNodeRuntimeTestFixture(runtime)
       } finally {
-        workers.coroutineContext.job.cancelAndJoin()
-        server.shutdown()
+        wire.close()
       }
     }
   }

@@ -19,7 +19,6 @@ export function createManagedHandoffTempDirTracker() {
   const roots = [path.resolve(os.tmpdir()), realpathSync(os.tmpdir())];
   const dirs = new Set<string>();
 
-  // Bun prepends runtime args to the helper argv; a positional dirname once resolved to "." and removed the checkout.
   function assertSafe(dir: string): void {
     const resolved = path.resolve(dir);
     const cwd = process.cwd();

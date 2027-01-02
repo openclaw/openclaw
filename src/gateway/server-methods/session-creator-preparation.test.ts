@@ -274,7 +274,6 @@ describe("creator preparation at synchronous fan-out boundaries", () => {
         broadcast("session.suggestion", {
           suggestion: { sessionKey, agentId: "main", author: { id: "someone-else" } },
         });
-      // Adversarial synchronous callback reentry, not ordinary network completion.
       recipients[0]!.socket.send.mockImplementationOnce(() => {
         cfg = alternateConfig;
         emit();
@@ -319,7 +318,6 @@ describe("creator preparation at synchronous fan-out boundaries", () => {
           payload: suggestion,
         });
       expect(await receive()).toBe(true);
-      // Disposal writes the shared registry; drain it before moving/recreating the root.
       await disposeOpenClawAgentDatabaseByPath(
         path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite"),
       );
@@ -328,7 +326,6 @@ describe("creator preparation at synchronous fan-out boundaries", () => {
       fs.renameSync(stateDir, legacyRoot);
       expect(await receive()).toBe(false);
       fs.mkdirSync(stateDir);
-      // Keep the visibility snapshot warm: suggestion roles must still select the new store.
       expect(await receive()).toBe(false);
       await writeSession(sessionKey, creatorId, { sessionId: "current-root" });
       expect(await receive()).toBe(true);
@@ -371,7 +368,6 @@ describe("creator preparation at synchronous fan-out boundaries", () => {
         .spyOn(projection, "prepareSelection")
         .mockImplementationOnce(async (...args) => {
           const result = await original(...args);
-          // Identity changes while the request awaits readiness, before selection and presentation.
           linkEmail("creator@preparation.test", callerId);
           return result;
         });
@@ -395,7 +391,6 @@ describe("creator preparation at synchronous fan-out boundaries", () => {
       });
       await initializeSessionReadContext(context);
       const projection = getSessionRowProjection(context)!;
-      // Start from requested rows so the test isolates the between-key alias change.
       for (const key of keys.slice(0, 2)) {
         expect(projection.describe({ agentId: "main", key })).toBeDefined();
       }
@@ -405,7 +400,6 @@ describe("creator preparation at synchronous fan-out boundaries", () => {
         context,
         respond,
       } as never);
-      // The first key was denied synchronously; the second has not resumed from setImmediate.
       linkEmail("creator@preparation.test", callerId);
       await pending;
       expect(respond).toHaveBeenCalledWith(

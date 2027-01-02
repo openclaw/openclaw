@@ -124,20 +124,61 @@ describe("VisitorAccessService", () => {
     },
   );
 
-  it.each<[string, GatewayRoles?, boolean?]>([
-    ["profile lookup fails", undefined, true],
-    ["roles are disabled"],
-    ["default is absent", { definitions: { guest: guestRole } }],
-    ["default is unknown", { ...guestRoles(), default: "missing" }],
-    ["policy is absent", guestRoles({ accessPolicyPlugin: undefined })],
-    ["policy is unrelated", guestRoles({ accessPolicyPlugin: "unrelated-policy" })],
-    ["sandbox is inherited", guestRoles({ sandbox: "inherit" })],
-    ["models are unrestricted", guestRoles({ modelPolicy: undefined })],
-    ["shared sessions are writable", guestRoles({ sessions: { others: "write" } })],
-    ["no agent is allowed", guestRoles({ agents: [] })],
-    ["admin scope is allowed", guestRoles({ scopes: [...guestRole.scopes, "operator.admin"] })],
-    ["own-session work is unavailable", guestRoles({ scopes: [] })],
-  ])("refuses invitations when %s", async (_reason, roles, lookupFails) => {
+  it.each<[string, RegExp, GatewayRoles?, boolean?]>([
+    ["profile lookup fails", /Profile directory unavailable/, undefined, true],
+    [
+      "roles are disabled",
+      /Define staff and guest roles in gateway\.roles\.definitions.*Assign staff roles.*Set gateway\.roles\.default/,
+    ],
+    ["default is absent", /Set gateway\.roles\.default/, { definitions: { guest: guestRole } }],
+    [
+      "default is unknown",
+      /not defined in gateway\.roles\.definitions/,
+      { ...guestRoles(), default: "missing" },
+    ],
+    [
+      "policy is absent",
+      /Set accessPolicyPlugin to "visitor-access"/,
+      guestRoles({ accessPolicyPlugin: undefined }),
+    ],
+    [
+      "policy is unrelated",
+      /Set accessPolicyPlugin to "visitor-access"/,
+      guestRoles({ accessPolicyPlugin: "unrelated-policy" }),
+    ],
+    [
+      "sandbox is inherited",
+      /^Correct the existing guest role in place\. Missing guest role requirements: Set sandbox to "required"\.$/,
+      guestRoles({ sandbox: "inherit" }),
+    ],
+    [
+      "staff is the default",
+      /Keep staff roles unchanged.*separate guest role in gateway\.roles\.definitions.*Assign staff roles before changing gateway\.roles\.default/,
+      { default: "staff", definitions: { staff: staffRole } },
+    ],
+    ["models are unrestricted", /Set modelPolicy/, guestRoles({ modelPolicy: undefined })],
+    [
+      "shared sessions are writable",
+      /Set sessions\.others to "invited" or "view"/,
+      guestRoles({ sessions: { others: "write" } }),
+    ],
+    ["no agent is allowed", /Allow at least one agent/, guestRoles({ agents: [] })],
+    [
+      "admin scope is allowed",
+      /Remove scopes/,
+      guestRoles({ scopes: [...guestRole.scopes, "operator.admin"] }),
+    ],
+    [
+      "own-session work is unavailable",
+      /Add operator\.sessions\.write/,
+      guestRoles({ scopes: [] }),
+    ],
+    [
+      "several settings need repair",
+      /Set sandbox to "required"\. Set modelPolicy/,
+      guestRoles({ sandbox: "inherit", modelPolicy: undefined }),
+    ],
+  ])("refuses invitations when %s", async (_reason, expected, roles, lookupFails) => {
     const fixture = visitorFixture(
       lookupFails ? {} : { gatewayConfig: roles ? { gateway: { roles } } : {} },
     );
@@ -145,9 +186,7 @@ describe("VisitorAccessService", () => {
       fixture.gatewayRequest.mockRejectedValueOnce(new Error("Profile directory unavailable"));
     }
 
-    await expect(fixture.invite({ email: EMAIL })).rejects.toThrow(
-      lookupFails ? "Profile directory unavailable" : /requires gateway\.roles\.default/,
-    );
+    await expect(fixture.invite({ email: EMAIL })).rejects.toThrow(expected);
 
     expect(fixture.grants.size).toBe(0);
     expect(fixture.mutations()).toEqual([]);
@@ -620,6 +659,39 @@ describe("VisitorAccessService", () => {
     },
   );
 
+  it("joins definitive grant termination without ending renewals, other grants, or service retirement", async () => {
+    const grant = visitorGrant(EMAIL);
+    const other = visitorGrant("unrelated@example.com", { expiresAt: null });
+    const fixture = visitorFixture({ grants: [grant, other], emails: [grant.email, other.email] });
+    await fixture.service.initialize();
+    await fixture.invite({ email: EMAIL, days: 30 });
+    expect(fixture.terminateGrant).not.toHaveBeenCalled();
+    const gate = visitorGate();
+    fixture.terminateGrant.mockImplementationOnce(async () => {
+      await gate.wait();
+      return { status: "stopped" };
+    });
+    let settled = false;
+    const revoke = fixture.revoke({ email: EMAIL }).then(() => {
+      settled = true;
+    });
+    await Promise.race([gate.entered, revoke]);
+    expect(fixture.terminateGrant).toHaveBeenCalledWith(grant.grantId);
+    expect(fixture.authorize([EMAIL])).toBeUndefined();
+    expect(fixture.authorize([other.email])?.grantId).toBe(other.grantId);
+    expect(settled).toBe(false);
+    gate.release();
+    await revoke;
+    expect(settled).toBe(true);
+    await fixture.invite({ email: EMAIL, days: 1 });
+    const replacement = fixture.authorize([EMAIL])?.grantId;
+    expect(replacement).not.toBe(grant.grantId);
+    await vi.advanceTimersByTimeAsync(DAY_MS);
+    expect(fixture.terminateGrant).toHaveBeenCalledWith(replacement);
+    fixture.service.close();
+    expect(fixture.terminateGrant).not.toHaveBeenCalledWith(other.grantId);
+  });
+
   it("preserves an account grant UUID through login changes, renewal and restart, but never resumes its expired authority", async () => {
     const grant = visitorGrant(42, { githubLogin: "original-login" });
     const other = visitorGrant("other@example.com", { expiresAt: null });
@@ -725,7 +797,6 @@ describe("VisitorAccessService", () => {
       await fixture.service.initialize();
       const original = fixture.authorize([grant.email]);
       assert(original, "Expected an active visitor grant");
-      // Dashboard drift makes this renewal require a provider write.
       fixture.cloudflare.policy = undefined;
       fixture.cloudflare.failWrites = outcome === "rejected";
       fixture.cloudflare.loseWriteResponse = outcome === "committed but response lost";

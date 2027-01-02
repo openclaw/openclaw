@@ -7,8 +7,6 @@ import { resolveLocalPathToCwd, resolveToCwd } from "./path-utils.js";
 
 vi.mock("node:path", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:path")>();
-  // Node exports this same implementation on native Windows; platform alone
-  // would leave the POSIX resolver active on non-Windows test hosts.
   return { ...original, ...original.win32, default: original.win32 };
 });
 
@@ -31,7 +29,6 @@ describe("native Windows file-tool paths", () => {
       expect(resolveLocalPathToCwd(`@${input}`, cwd)).toBe(target);
       expect(await normalizeFileToolPathParam(input, cwd)).toBe(target);
       expect(await normalizeFileToolPathParam(`@${input}`, cwd)).toBe(`@${target}`);
-      // Injected backends retain their own namespace and resolver.
       expect(resolveToCwd(input, cwd)).toBe(input);
       expect(await normalizeFileToolPathParam(input, cwd, bridge)).toBe(input);
     },

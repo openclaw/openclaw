@@ -18,6 +18,7 @@ import { runStartupSessionMaintenanceForTest } from "../gateway/server-startup-s
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { createSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker.js";
 import { resolveBundledDirFromPackageRoot } from "../plugins/bundled-dir.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   OPENCLAW_AGENT_SCHEMA_VERSION,
@@ -165,8 +166,6 @@ export function createStateStartupCorpusFixture() {
         try {
           await scope.run(async () => {
             const { configPath, fixture, env } = prepareState(home, release, configName);
-            // Vitest may start teardown before this timed-out body settles. The fixture
-            // owns these values until database and worker cleanup have both joined.
             for (const [key, value] of Object.entries(env)) {
               if (!originalEnv.has(key)) {
                 originalEnv.set(key, process.env[key]);
@@ -184,6 +183,11 @@ export function createStateStartupCorpusFixture() {
             phase("config-migration");
             const migrated = applyLegacyCompatibilityStep({
               snapshot,
+              contracts: await readPluginDoctorContracts({
+                config: snapshot.sourceConfig,
+                env: process.env,
+                surface: "configRepair",
+              }),
               state: {
                 cfg: snapshot.sourceConfig,
                 candidate: snapshot.sourceConfig,
@@ -197,7 +201,6 @@ export function createStateStartupCorpusFixture() {
               sourceRaw: snapshot.parsed,
             });
             fs.writeFileSync(configPath, JSON.stringify(normalized.config));
-            // Repeat the real repair path: a second run must preserve the same records.
             let config = normalized.config;
             for (let pass = 0; pass < 2; pass += 1) {
               setRuntimeConfigSnapshot(config);
@@ -278,7 +281,9 @@ export function createStateStartupCorpusFixture() {
                 try {
                   signal.throwIfAborted();
                   if (configName === "generic-github-token.json") {
-                    expect(lease.snapshot.modelCatalog.entries).toEqual([]);
+                    expect(lease.snapshot.modelCatalog.entries).toEqual([
+                      expect.objectContaining({ provider: "openai", id: "gpt-6-astra" }),
+                    ]);
                   } else {
                     expect(lease.snapshot.modelCatalog.entries.length).toBeGreaterThan(0);
                   }
@@ -321,8 +326,6 @@ export function createStateStartupCorpusFixture() {
       });
     },
     cleanup(): Promise<void> {
-      // A rejected drain abandons its local handles, not its ownership evidence.
-      // Retain that receipt so another hook or case cannot certify the lost join.
       return (cleanupReceipt ??= lifetime.cleanup().then(() => {
         clearRuntimeConfigSnapshot();
         for (const [key, value] of originalEnv) {
@@ -362,9 +365,7 @@ export function defineStateStartupCorpusTests(fileUrl: string) {
       });
     }
 
-    // These released snapshots retain POSIX cron partition keys, not Windows-native paths.
     for (const [release, configName] of cases) {
-      // 2026.9.2 Doctor repair/startup exceeded 120s hosted and took 170s on one loaded core.
       it.skipIf(process.platform === "win32")(
         `${release} × ${configName} preserves state through Doctor and Gateway startup`,
         { timeout: release === "2026.9.2" ? 240_000 : 120_000 },

@@ -120,8 +120,6 @@ const selectedTasks = releaseTasks.filter(
 );
 const shouldCheckMacosVersions = parsedArgs.scopes.has("all") || parsedArgs.scopes.has("version");
 
-// Release-evidence reuse validates version-stamp targets without running any
-// package-manager commands; keep this mode dependency-free file reads only.
 if (parsedArgs.macosVersionsOnly) {
   const errors = collectMacosVersionErrors();
   if (errors.length !== 0) {
@@ -205,8 +203,6 @@ function collectMacosVersionErrors(rootDir = resolve(".")): string[] {
   }
 
   const errors: string[] = [];
-  // The source plist tracks native base metadata. Packaging stamps the exact
-  // prerelease version and canonical Sparkle build into the copied app bundle.
   const expectedShortVersion = releaseVersion.baseVersion;
   const expectedBuildVersion = [
     String(releaseVersion.year),
@@ -314,7 +310,6 @@ async function runTaskGraph({
       throw new Error(`release preflight task graph is blocked: ${[...pending.keys()].join(", ")}`);
     }
 
-    // Refill each freed worker and release dependents without waiting for an unrelated batch.
     const { task, status } = await Promise.race(running.values());
     running.delete(task.id);
     if (status === 0) {

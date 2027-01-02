@@ -64,6 +64,7 @@ const geminiApiKey = capability("google", {
   apiKeySupported: true,
   quickApiKeySetup: true,
   quickApiKeyGroupLabel: "Gemini API key",
+  quickApiKeyLabel: "Gemini API key",
   groupId: "google",
 });
 const geminiOAuth = capability("gemini", {
@@ -90,6 +91,7 @@ it("shows providers sharing a manifest group as one card that keeps each auth ow
       label: "Google",
       authProviders: ["gemini", "google"],
       apiKeyProviders: ["google"],
+      apiKeyLabel: "Gemini API key",
       choices: [
         expect.objectContaining({ id: "gemini-oauth/gemini-oauth", authProvider: "gemini" }),
       ],
@@ -99,7 +101,9 @@ it("shows providers sharing a manifest group as one card that keeps each auth ow
 });
 
 it("keeps a lone group member's own name", () => {
-  expect(build([geminiApiKey])).toMatchObject([{ id: "google", label: "Gemini API key" }]);
+  expect(build([geminiApiKey])).toMatchObject([
+    { id: "google", label: "Gemini API key", apiKeyLabel: "Gemini API key" },
+  ]);
 });
 
 it("keeps a key form for every key owner a combined card holds", () => {

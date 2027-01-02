@@ -43,7 +43,6 @@ function renderConfirmation(props: () => ConfirmationProps) {
         host: formatGatewayHost(props().pendingGatewayUrl ?? ""),
       }),
       props().linkCarriesToken ? t("connection.switchGateway.noteToken") : null,
-      // Tokens are origin-scoped: a different origin never receives the saved one.
       props().currentGatewayUrl.trim() &&
       gatewayOriginScope(props().currentGatewayUrl) !==
         gatewayOriginScope(props().pendingGatewayUrl ?? "")

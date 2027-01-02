@@ -1,4 +1,3 @@
-/** Worker entrypoint for transcript parsing and active-branch resolution only. */
 import { MessagePort } from "node:worker_threads";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
 import { serveWorkerTasks } from "../../infra/worker-task-server.js";
@@ -12,6 +11,7 @@ import {
   runWithSqliteMutationWorkerCoordination,
   type SqliteMutationWorkerCoordination,
 } from "./session-accessor.sqlite-worker-coordination.js";
+import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
 import type { TranscriptIndexEntry } from "./session-transcript-projection-append.js";
 import {
   prepareSessionTranscriptProjection,
@@ -32,6 +32,7 @@ type ReconcileWorkerPlanInput = ReconcileWorkerOwner & {
   agentId: string;
   path: string;
   sessionIds: string[];
+  skipCurrent?: boolean;
 };
 
 export type SessionTranscriptReconcileWorkerInput =
@@ -185,7 +186,6 @@ async function streamPreparedProjection(
     }
     rows.push(row);
     bytes += rowBytes;
-    // An oversized row stays whole, but never shares its transport batch.
     if (
       (rows.length >= FTS_ROWS_PER_CHUNK || bytes >= FTS_TEXT_BYTES_PER_CHUNK) &&
       !(await flush())
@@ -216,7 +216,7 @@ async function run(
     }
   };
   if (input.mode === "release") {
-    releaseLease(input, port);
+    releaseLease(input, port, true);
     return;
   }
   const reconcileInput = input;
@@ -239,7 +239,6 @@ async function run(
           coordination.reconciliation.identity,
         );
       }
-      // The parent knows this identity before admission, even if native exit prevents a reply.
       claimOpenClawAgentDatabaseLease(options, reconcileInput.leaseId);
       const opened = openOpenClawAgentDatabaseReadOnly(options);
       if (!opened.found) {
@@ -251,6 +250,12 @@ async function run(
     const sessionIds = reconcileInput.sessionIds;
     let yielded = false;
     for (const [index, sessionId] of sessionIds.entries()) {
+      if (
+        reconcileInput.skipCurrent &&
+        !sessionTranscriptIndexNeedsReconcile(database.db, sessionId)
+      ) {
+        continue;
+      }
       const plan = prepareSessionTranscriptProjection(database.db, sessionId);
       if (plan) {
         if (await streamPreparedProjection(plan, port)) {
@@ -263,14 +268,17 @@ async function run(
   } catch (error) {
     terminalMessage = {
       type: "failed",
-      error: error instanceof Error ? error.message : String(error),
+      error:
+        error instanceof SyntaxError
+          ? "Saved transcript contains invalid JSON"
+          : error instanceof Error
+            ? error.message
+            : String(error),
     };
   }
 
   port.postMessage(terminalMessage);
-  // The final parent write must finish before this independent deletion fence is released.
   await waitForMessage(port);
-  // Cleanup uses the handles and lease opened by this task, even after retirement.
   closeDatabase?.();
   releaseLease(reconcileInput, port, closeDatabase !== undefined);
 }

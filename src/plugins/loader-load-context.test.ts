@@ -4,9 +4,10 @@ import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import { setGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import { clearCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
 import * as installedPluginIndexInstallRecords from "./installed-plugin-index-install-records.js";
-import * as installedPluginIndexRecords from "./installed-plugin-index-records.js";
+import * as installedPluginIndexRecords from "./installed-plugin-index-record-reader.js";
 import { resolvePluginLoadCacheContext } from "./loader-load-context.js";
 import * as registrationConfig from "./loader-registration-config.js";
+import { acquirePluginRegistryForInspection } from "./loader.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { restorePluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
@@ -14,10 +15,53 @@ import {
   readPreparedSyntheticAuthFact,
   restorePreparedSyntheticAuthFacts,
 } from "./provider-synthetic-auth.js";
+import { isPluginRegistryRetired } from "./registry-lifecycle.js";
+import { getPluginRuntimeLoadContext } from "./runtime/load-context.js";
 
 afterEach(() => {
   clearCurrentPluginMetadataSnapshot();
   vi.restoreAllMocks();
+});
+
+it("binds and retires an empty inspection without walking the manifest for a cache key", async () => {
+  const snapshot = restorePluginMetadataSnapshot(
+    createPluginMetadataSnapshotFixture({ plugins: [{ id: "alpha", origin: "global" }] }),
+  );
+  const plugins = [...snapshot.manifestRegistry.plugins];
+  const manifestRegistry = { ...snapshot.manifestRegistry, plugins };
+  const metadataSnapshot = { ...snapshot, manifestRegistry };
+  const project = vi.spyOn(plugins, "map");
+  const inspection = await acquirePluginRegistryForInspection({
+    metadataSnapshot,
+    onlyPluginIds: [],
+  });
+  try {
+    expect(inspection.registry.plugins).toEqual([]);
+    expect(getPluginRuntimeLoadContext(inspection.registry)?.metadataSnapshot).toBe(
+      metadataSnapshot,
+    );
+    expect(project).not.toHaveBeenCalled();
+  } finally {
+    await inspection.release();
+  }
+  expect(isPluginRegistryRetired(inspection.registry)).toBe(true);
+});
+
+it("captures the nonempty request key before a supplied manifest changes", () => {
+  const metadataSnapshot = restorePluginMetadataSnapshot(
+    createPluginMetadataSnapshotFixture({ plugins: [{ id: "alpha", origin: "global" }] }),
+  );
+  const record = { ...metadataSnapshot.manifestRegistry.plugins[0]! };
+  const manifestRegistry = { ...metadataSnapshot.manifestRegistry, plugins: [record] };
+  const context = resolvePluginLoadCacheContext({
+    metadataSnapshot,
+    manifestRegistry,
+    onlyPluginIds: ["alpha"],
+  });
+  const before = context.resolveManifestCacheKey(manifestRegistry);
+  record.source += ".replacement";
+  expect(context.cacheKey).toBe(before);
+  expect(context.resolveManifestCacheKey(manifestRegistry)).not.toBe(before);
 });
 
 it("reuses registration facts per captured runtime/source pair and replaces them on reload", async () => {

@@ -1,82 +1,80 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   GatewayErrorDetailCodes,
   type GitHubPublicationSelectionRejectedErrorDetails,
 } from "../../packages/gateway-protocol/src/gateway-error-details.js";
-import type { SessionGitHubPublicationResult } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
+import type { SessionGitHubPublicationFailed } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
+import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { extractErrorCode } from "../infra/errors.js";
-import { createSubsystemLogger } from "../logging/subsystem.js";
+import { redactToolPayloadText } from "../logging/redact.js";
 import { createCommandError } from "../process/command-error.js";
 import type { BufferedCommandResult } from "../process/exec.js";
-import {
-  NodeWorkerWorkspaceTransferError,
-  NODE_WORKSPACE_PUBLICATION_CONFLICT_CODE,
-} from "../worker/node-workspace-transfer-protocol.js";
+import { NODE_WORKSPACE_PUBLICATION_CONFLICT_CODE } from "../worker/node-workspace-transfer-protocol.js";
 import { operatorRefusalText } from "./operator-refusal.js";
 import { WORKSPACE_RESULT_LIMIT_ERROR_CODE } from "./worker-environments/workspace-inventory-limits.js";
 
-type PublicationFailure = Pick<
-  Extract<SessionGitHubPublicationResult, { status: "failed" }>,
-  "code" | "nextAction"
->;
+export type GitHubPublicationFailureCode = SessionGitHubPublicationFailed["code"];
+type PublicationFailure = Pick<SessionGitHubPublicationFailed, "code" | "nextAction">;
 
 export type GitHubPublicationPreparation = {
   idempotencyKey: string;
   hasRequest: () => boolean;
 };
-const identityNextAction =
-  "Reconnect My GitHub, the shared agent account, or the agent’s own account in Settings → Profile → GitHub accounts, then request publication again.";
 
-/** An owner observed a definitive outcome; an unavailable probe is not this failure. */
+const RETRY_HINT = "Retry the publication.";
+
+function gitHubPublicationNextAction(message: string): string {
+  const line = redactToolPayloadText(
+    sanitizeForLog(message.split(/\r?\n/u, 1)[0]!.trim()).replace(
+      /\b[a-z][a-z\d+.-]*:\/\/\S+/giu,
+      "[redacted URL]",
+    ),
+  ).slice(0, 500);
+  return `${/[.!?]$/u.test(line) ? line : `${line}.`} ${RETRY_HINT}`;
+}
+
 export class GitHubPublicationKnownFailure extends Error {
+  readonly failure: PublicationFailure;
   constructor(
     message: string,
-    readonly failure: PublicationFailure,
+    failure: { code: GitHubPublicationFailureCode; nextAction?: string },
     readonly rejection?: GitHubPublicationSelectionRejectedErrorDetails,
   ) {
     super(message);
+    this.failure = {
+      code: failure.code,
+      nextAction: failure.nextAction ?? gitHubPublicationNextAction(message),
+    };
   }
 }
 
-/** Only transport outcome facts cross into a public receipt, never command output. */
+export class GitHubPublicationRecoveryPendingError extends Error {}
+
+export class GitHubPublicationUnconfirmedError extends GitHubPublicationRecoveryPendingError {}
+
+export function isGitHubPublicationRejection(stderr: string, reading = true) {
+  const status = /\(HTTP (4\d{2})\)/u.exec(stderr)?.[1];
+  if (
+    reading &&
+    (status === "429" || (status === "403" && /rate limit|abuse detection/iu.test(stderr)))
+  ) {
+    return false;
+  }
+  return Boolean(status && status !== "408" && status !== "499");
+}
+
 export class GitHubPublicationApiError extends Error {
+  readonly rejected: boolean;
+
   constructor(result: BufferedCommandResult, timeoutMs: number) {
     const reason = createCommandError(
       "GitHub API command",
-      {
-        ...result,
-        stdout: Buffer.alloc(0),
-        stderr: Buffer.alloc(0),
-        error: undefined,
-      },
+      { ...result, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), error: undefined },
       { timeoutMs },
     ).message;
     const status = /\(HTTP ([1-5]\d{2})\)/u.exec(result.stderr.toString("utf8"))?.[1];
     super(`${reason}${status ? `; HTTP ${status}` : ""}.`);
+    this.rejected = isGitHubPublicationRejection(result.stderr.toString("utf8"));
   }
-}
-
-/** Shared Git reads and personal publication can have different repository permissions. */
-export function gitHubPublicationWorkerReadFailure(error: unknown): unknown {
-  // GitHub also uses 403 for throttling; status alone cannot prove access was lost.
-  if (error instanceof GitHubPublicationApiError && /HTTP 403/u.test(error.message)) {
-    return new GitHubPublicationKnownFailure("Worker repository read is unavailable (HTTP 403).", {
-      code: "unavailable",
-      nextAction:
-        "GitHub may be rate-limiting this read. Wait before retrying; if the refusal persists, verify the normal worker execution account's repository access. The personal publisher connection is separate.",
-    });
-  }
-  if (error instanceof GitHubPublicationApiError && /HTTP 404/u.test(error.message)) {
-    return new GitHubPublicationKnownFailure(
-      "Worker execution identity cannot read the publication repositories.",
-      {
-        code: "identity_unavailable",
-        nextAction:
-          "The normal worker GitHub execution account could not read the source or target repository. Review its existing access, then explicitly request publication again. This failed request and checkpoint remain saved; the personal publisher connection is separate.",
-      },
-    );
-  }
-  return error;
 }
 
 export function rejectGitHubPublicationSelection(
@@ -85,86 +83,39 @@ export function rejectGitHubPublicationSelection(
 ): never {
   let rejection: GitHubPublicationSelectionRejectedErrorDetails | undefined;
   try {
-    // Check at rejection, not before awaited preparation. Another invocation may have admitted.
     if (preparation && !preparation.hasRequest()) {
       rejection = {
         code: GatewayErrorDetailCodes.GITHUB_PUBLICATION_SELECTION_REJECTED,
         idempotencyKey: preparation.idempotencyKey,
       };
     }
-  } catch {
-    // An unreadable receipt cannot establish that publication was not admitted.
-  }
-  throw new GitHubPublicationKnownFailure(
-    message,
-    { code: "identity_changed", nextAction: identityNextAction },
-    rejection,
-  );
+  } catch {}
+  throw new GitHubPublicationKnownFailure(message, { code: "identity_changed" }, rejection);
 }
 
 export class GitHubPublicationWorkspaceChangedError extends GitHubPublicationKnownFailure {
   constructor(message: string) {
-    super(message, {
-      code: "workspace_changed",
-      nextAction:
-        "Inspect the reconciled workspace and any recorded GitHub effects, then request a new publication after reviewing the changes.",
-    });
+    super(message, { code: "workspace_changed" });
   }
 }
 
-/** The session worktree has a branch checked out other than the branch this session publishes. */
-export class GitHubPublicationSessionBranchMismatchError extends GitHubPublicationKnownFailure {
-  constructor(branches: { session: string; checkedOut: string }) {
-    const { session, checkedOut } = branches;
-    super(
-      `The session worktree has branch ${checkedOut} checked out, but this session publishes branch ${session}.`,
-      {
-        code: "workspace_changed",
-        nextAction: `In the session worktree, rename the branch back with \`git branch -m ${checkedOut} ${session}\`, or switch to it with \`git switch ${session}\` if it still exists, then request publication again. Publication only pushes the session branch.`,
-      },
-    );
+export class GitHubPublicationBranchCheckError extends GitHubPublicationKnownFailure {
+  constructor(pullRequestUrl: string, outcome: "not_included" | "inconclusive") {
+    const cause =
+      outcome === "not_included"
+        ? "This session doesn’t include the pull request’s current commit."
+        : "OpenClaw couldn’t check whether this session includes the pull request’s current commit.";
+    const action =
+      outcome === "not_included"
+        ? `Review the pull request at ${pullRequestUrl} and bring its changes into this session before publishing.`
+        : `Ask the agent to check the pull request at ${pullRequestUrl} against this session.`;
+    super(cause, { code: "push_rejected", nextAction: `${cause} ${action}` });
   }
-}
-
-export class GitHubPublicationBranchChangedError extends GitHubPublicationKnownFailure {
-  constructor(options: { originalPullRequest?: boolean } = {}) {
-    super("GitHub publication cannot safely extend the published branch.", {
-      code: "push_rejected",
-      nextAction: options.originalPullRequest
-        ? "The PR head changed after this workspace last integrated it. Your local work is saved: call prepare_pr with this PR's URL to merge its newer head into that work, resolve any returned conflicts, then publish again. Do not create a replacement PR or redirect publication to another branch."
-        : "Preserve your local work and inspect the published head. If this conversation published the PR from its managed workspace, call prepare_pr with its URL to merge the newer head into the saved work, then publish again; otherwise publish from a new session branch and open a replacement PR. Repository-only checkpoints cannot adopt external branch changes; use a new session branch for those. Do not merge old history merely to make a rebased branch pushable. The broker never rewrites published history.",
-    });
-  }
-}
-
-/**
- * Classify a push whose head did not land. Git exiting on its own with a failure while the
- * remote still holds its pre-push head is a definitive rejection. Anything else (exit 0, a
- * killed or signalled push, or a moved remote) stays unconfirmed for recovery to settle.
- */
-export function gitHubPublicationPushFailure(
-  pushed: { code: number | null; signal: unknown; killed: boolean },
-  remoteUnchanged: boolean,
-  { login, pushRepository }: { login: string; pushRepository: string },
-): Error {
-  if (!remoteUnchanged || pushed.code === 0 || pushed.signal !== null || pushed.killed) {
-    return new Error(
-      pushed.code === 0 ? "GitHub push verification failed." : "GitHub push was rejected.",
-    );
-  }
-  return new GitHubPublicationKnownFailure(`GitHub rejected the push to ${pushRepository}.`, {
-    code: "push_rejected",
-    nextAction: `Nothing was pushed as @${login}. Give @${login} write access (or point the worktree's origin at a fork it owns) and check the repository's branch rules, then request publication again.`,
-  });
 }
 
 export class GitHubPublicationSessionChangedError extends GitHubPublicationKnownFailure {
   constructor() {
-    super("GitHub publication session lifecycle changed.", {
-      code: "session_changed",
-      nextAction:
-        "Review any recorded GitHub effects, then request publication from the current session.",
-    });
+    super("GitHub publication session lifecycle changed.", { code: "session_changed" });
   }
 }
 
@@ -172,19 +123,13 @@ export class GitHubPublicationRequesterUnavailableError extends GitHubPublicatio
   constructor() {
     super("This requester is not authorized to publish from this conversation.", {
       code: "identity_changed",
-      nextAction:
-        "Publish from a conversation you started and can write to, or ask a Gateway admin to do it. Review any recorded or unconfirmed GitHub effects first; saved work and existing pull requests are retained.",
     });
   }
 }
 
 export class GitHubPublicationCreditChangedError extends GitHubPublicationKnownFailure {
   constructor() {
-    super("GitHub publication contributor credit changed.", {
-      code: "identity_changed",
-      nextAction:
-        "Review contributor credit and any recorded GitHub effects, reconcile unpushed prepared commits, then request a new publication. Already published commits and pull requests are retained.",
-    });
+    super("Contributor credit changed during publication", { code: "identity_changed" });
   }
 }
 
@@ -192,131 +137,19 @@ export class GitHubPublicationWorkflowChangesError extends GitHubPublicationKnow
   constructor() {
     super(operatorRefusalText("role-denies", "publish these GitHub workflow changes"), {
       code: "github_rejected",
-      nextAction:
-        "This is not a GitHub token scope failure, and your saved changes are intact. You can also remove only unintended workflow edits after reviewing the accepted diff.",
     });
   }
 }
 
-/** Diagnostic bookkeeping must not replace the original outcome or record tool output. */
-export function recordGitHubPublicationFailure(
-  error: unknown,
-  row: { request_id: string; session_id: string },
-): PublicationFailure {
-  const failure = resolveGitHubPublicationFailure(error);
-  if (!(error instanceof GitHubPublicationKnownFailure)) {
-    try {
-      createSubsystemLogger("gateway/github-publication").warn("Repository publication failed", {
-        requestId: row.request_id,
-        sessionId: row.session_id,
-        failureCode: failure.code,
-        errorCode: extractErrorCode(error),
-      });
-    } catch {
-      // A diagnostic sink cannot change publication settlement.
-    }
-  }
-  return failure;
-}
-
-/**
- * Resolve the persisted failure code and guidance. A known failure's message is code-authored,
- * so it leads the guidance as the specific reason; other errors may carry raw command output
- * and only select generic guidance.
- */
 export function resolveGitHubPublicationFailure(error: unknown): PublicationFailure {
-  if (extractErrorCode(error) === NODE_WORKSPACE_PUBLICATION_CONFLICT_CODE) {
-    return {
-      code: "workspace_changed",
-      nextAction:
-        "The accepted checkpoint conflicts with the current publication base. Your saved work is retained; resolve the conflicts before requesting a new publication.",
-    };
-  }
-  if (error instanceof NodeWorkerWorkspaceTransferError) {
-    const reason =
-      /Publication integration [a-z-]{1,48} failed \((?:exit|error|timeout|signal|no-output-timeout|output-limit); exit (?:null|-?\d+)\)\./u.exec(
-        error.message,
-      )?.[0] ??
-      /\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|HTTP [1-5]\d{2}|gateway returned [1-5]\d{2})\b/u.exec(
-        error.message,
-      )?.[0];
-    return {
-      code: "unavailable",
-      nextAction: `${reason ? `${reason} ` : ""}Worker publication transfer failed. Restore worker and repository connectivity, then retry the same request.`,
-    };
-  }
-  if (error instanceof GitHubPublicationApiError) {
-    return {
-      code: "unavailable",
-      nextAction: `${error.message} Retry after the Gateway and GitHub are available.`,
-    };
-  }
   if (error instanceof GitHubPublicationKnownFailure) {
-    const reason = /[.!?]$/u.test(error.message) ? error.message : `${error.message}.`;
-    return { code: error.failure.code, nextAction: `${reason} ${error.failure.nextAction}` };
+    return error.failure;
   }
-  const message = error instanceof Error ? error.message : "";
-  if (message && asOptionalRecord(error)?.code === WORKSPACE_RESULT_LIMIT_ERROR_CODE) {
-    return { code: "workspace_changed", nextAction: message };
-  }
-  if (message.includes("publication workspace base")) {
-    return {
-      code: "unavailable",
-      nextAction:
-        "The pull request base or its Git history could not be verified. Check repository read access, connectivity, and local Git objects before retrying publication.",
-    };
-  }
-  if (message.includes("publication remote branch could not be verified")) {
-    return {
-      code: "unavailable",
-      nextAction:
-        "Restore repository read access or connectivity, then verify the published branch before retrying. An unavailable observation does not prove the branch is absent or safe to overwrite.",
-    };
-  }
-  if (message.includes("identity")) {
-    return {
-      code: message.includes("changed") ? "identity_changed" : "identity_unavailable",
-      nextAction: identityNextAction,
-    };
-  }
-  if (message.includes("session") || message.includes("worktree owner")) {
-    return {
-      code: "session_changed",
-      nextAction: "Open the current session worktree and request publication again.",
-    };
-  }
-  if (message.includes("transport configuration") || message.includes("replacement metadata")) {
-    return {
-      code: "workspace_changed",
-      nextAction:
-        "Remove the unsupported Git transport or replacement configuration from the session worktree, then retry.",
-    };
-  }
-  if (message.includes("workspace") || message.includes("branch changed")) {
-    return {
-      code: "workspace_changed",
-      nextAction:
-        "Inspect the reconciled workspace and any recorded GitHub effects, then request a new publication after reviewing the changes.",
-    };
-  }
-  if (message.includes("not a git")) {
-    return { code: "not_git", nextAction: "Use a session-owned Git worktree to publish." };
-  }
-  if (message.includes("GitHub remote")) {
-    return { code: "not_github", nextAction: "Use a GitHub repository remote to publish." };
-  }
-  if (message.includes("push")) {
-    return {
-      code: "push_rejected",
-      nextAction:
-        "Check repository write access and branch drift, then retry without force-pushing.",
-    };
-  }
-  if (message.includes("pull request") || message.includes("GitHub")) {
-    return {
-      code: "github_rejected",
-      nextAction: "Check pull-request permission for the effective account, then retry.",
-    };
-  }
-  return { code: "unavailable", nextAction: "Retry after the Gateway and GitHub are available." };
+  const message = error instanceof Error ? error.message : String(error);
+  const code: GitHubPublicationFailureCode =
+    extractErrorCode(error) === NODE_WORKSPACE_PUBLICATION_CONFLICT_CODE ||
+    extractErrorCode(error) === WORKSPACE_RESULT_LIMIT_ERROR_CODE
+      ? "workspace_changed"
+      : "unavailable";
+  return { code, nextAction: gitHubPublicationNextAction(message || "GitHub publication failed") };
 }

@@ -263,8 +263,8 @@ describe("owned backend silence allowances", () => {
     const clock = createGatewaySchedulerClock(Date.parse("2026-09-24T00:00:00Z"));
     const scheduler = createTestGatewayScheduler(clock.clock);
     vi.spyOn(Date, "now").mockImplementation(clock.clock.now);
+    vi.spyOn(performance, "now").mockImplementation(clock.clock.now);
     const advanceHeartbeats = async (durationMs: number) => {
-      // Recovery discounts scheduler lateness, so advance ordinary heartbeat windows.
       for (let elapsed = 0; elapsed < durationMs; elapsed += 30_000) {
         await clock.advanceBy(30_000);
       }

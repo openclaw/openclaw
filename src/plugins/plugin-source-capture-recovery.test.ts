@@ -180,7 +180,6 @@ it.each(["failed removal", "identity-change return"] as const)(
           return token;
         }
         original = token;
-        // A second link invalidates destructive custody without opening or closing the held inode.
         if (mode === "identity-change return") {
           fs.linkSync(tokenPath, extraLink);
         }
@@ -199,7 +198,6 @@ it.each(["failed removal", "identity-change return"] as const)(
       }
       await remove(target, options);
     });
-    // The physical reclaim owner is shared with the child; inject close faults here.
     const collectWarnings = () =>
       duringMaintenance(async (scope) => {
         const result = await captureDirectory.prunePluginNativeCaptureDirectories(
@@ -253,7 +251,12 @@ it("preserves the preparation cause when synchronous token cleanup also fails", 
   });
   const mkdtemp = fs.mkdtempSync.bind(fs);
   vi.spyOn(fs, "mkdtempSync").mockImplementation((...args) => {
-    if (ownedRoot && args[0].startsWith(path.join(ownedRoot, "captures") + path.sep)) {
+    if (
+      ownedRoot &&
+      path
+        .toNamespacedPath(args[0])
+        .startsWith(path.toNamespacedPath(path.join(ownedRoot, "captures") + path.sep))
+    ) {
       throw primary;
     }
     return mkdtemp(...args);
@@ -348,7 +351,6 @@ it.each(["sync", "async"])("preserves custody after partial %s disposal", async 
   const remove = fsPromises.rm.bind(fsPromises);
   const interruptRemoval = (target: fs.PathLike) => {
     if (target === root) {
-      // Recursive rm can unlink the token before encountering a locked payload.
       removeSync(path.join(root, "owner.sqlite"), { force: true });
       throw locked;
     }
@@ -399,18 +401,30 @@ it.each([
     await sweepPluginSourceCapturesForTest(stateDir);
     const managed = path.join(stateDir, "tmp", "plugin-captures");
     const failure = Object.assign(new Error("Fixture capture allocation refused"), { code });
-    const managedPath = (file: fs.PathLike) => String(file).startsWith(managed + path.sep);
+    const managedPath = (file: fs.PathLike) =>
+      path.toNamespacedPath(String(file)).startsWith(path.toNamespacedPath(managed) + path.sep);
     const acquire = stagingToken.acquireSqliteStagingToken;
     const realpath = fs.realpathSync.native;
     const mkdir = fs.mkdirSync.bind(fs);
     const mkdtemp = fs.mkdtempSync.bind(fs);
+    let failedCanonicalParent: string | undefined;
     if (stage === "lease") {
       vi.spyOn(stagingToken, "acquireSqliteStagingToken").mockImplementation(
         refusePath(acquire, managedPath, failure),
       );
     } else if (stage === "canonical path") {
       vi.spyOn(fs.realpathSync, "native").mockImplementation(
-        refusePath(realpath, managedPath, failure),
+        refusePath(
+          realpath,
+          (file) => {
+            if (!managedPath(file)) {
+              return false;
+            }
+            failedCanonicalParent = path.dirname(realpath(file));
+            return true;
+          },
+          failure,
+        ),
       );
     } else if (stage === "captures") {
       vi.spyOn(fs, "mkdirSync").mockImplementation(
@@ -430,6 +444,11 @@ it.each([
       () => instance.releaseAsync(),
     ]);
     artifact = stateArtifact(source);
+    if (stage === "canonical path") {
+      expect(failedCanonicalParent && path.toNamespacedPath(failedCanonicalParent)).toBe(
+        path.toNamespacedPath(managed),
+      );
+    }
     const directory = artifact.boundaryRoot;
     expectBytes(artifact.resolve(path.join(source, "index.cjs")), sourceBytes);
     expect(directory.startsWith(stateDir + path.sep)).toBe(false);
@@ -459,7 +478,6 @@ it("reclaims aged tokenless roots and retries locked roots", async () => {
   fs.symlinkSync(unrelated, link, "junction");
   advanceAge();
   const fresh = create(tmpdir(), "openclaw-plugin-build-fresh");
-  // Filesystem timestamps use the real clock even when Date is faked.
   fs.utimesSync(fresh, new Date(), new Date());
   const probe = interceptPluginCaptureReclamation(`
     import promises from 'node:fs/promises';

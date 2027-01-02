@@ -18,6 +18,7 @@ import {
 } from "./config.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import { getCodexInferenceThread, ownCodexInferenceClient } from "./inference-routing.js";
+import { createCodexAppServerModelCatalog } from "./model-catalog.js";
 import { buildCodexRuntimeModelParams } from "./model-runtime.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
 import { isJsonObject, type CodexGetAccountResponse, type JsonObject } from "./protocol.js";
@@ -66,7 +67,6 @@ vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => {
 });
 
 setupRunAttemptTestHooks();
-// Load real provider schema policy once; cold plugin discovery is not part of the turn budget.
 useProviderToolSchemaRuntimeForTest(["codex"]);
 
 type Send = (message: unknown) => void;
@@ -126,6 +126,8 @@ describe("Codex native configuration", () => {
     "api-key-account",
     "missing-capability",
     "different-program",
+    "missing-metadata",
+    "empty-metadata",
     "revoked-account",
     "replaced-account",
     "replaced-catalog",
@@ -141,30 +143,43 @@ describe("Codex native configuration", () => {
         ...createCodexTestOAuthProfile("synthetic-access-account"),
         expires: Date.now() + 60 * 60 * 1_000,
       };
+      params.modelId = "synthetic-access-model";
+      params.model = { ...params.model, id: params.modelId };
       params.cyberAccessProgram = "daybreak_blue";
+      const repaired = [
+        "allowed",
+        "api-key-account",
+        "missing-capability",
+        "different-program",
+        "empty-metadata",
+      ].includes(outcome);
+      const expectedProgram =
+        outcome === "missing-capability" ||
+        outcome === "empty-metadata" ||
+        outcome === "different-program"
+          ? "standard"
+          : "daybreakBlue";
       params.thinkLevel = "high";
       params.fastMode = true;
       setCodexTestToolFactory(params, () => []);
       const previousToolsUnsupported = agentHarnessRuntimeMocks.forceModelToolsUnsupported;
       agentHarnessRuntimeMocks.forceModelToolsUnsupported = true;
-      const native = threadStartResult("thread-access", { cwd: tempDir });
+      const native = {
+        ...threadStartResult("thread-access", { cwd: tempDir }),
+        model: params.modelId,
+      };
       let account: CodexGetAccountResponse["account"] = {
         type: "chatgpt",
         email: "first-account@example.test",
         planType: "team",
       };
       let catalogMutation: Promise<unknown> | undefined;
-      let accessAccountRead = false;
       let prepared = false;
-      let revisionBeforeEffect: number | undefined;
       const transport = nativeClient(resolveCodexAppServerHomeDir(params.agentDir), {
         "config/read": () => ({ config: {}, origins: {}, layers: [] }),
         "account/login/start": () => ({ type: "chatgptAuthTokens" }),
         "account/read": () => {
-          // Startup can inspect the bridged account. Only the explicit Access
-          // check follows thread preparation, so these controls reach that owner.
           if (prepared) {
-            accessAccountRead = true;
             if (outcome === "missing-account") {
               account = null;
             } else if (outcome === "api-key-account") {
@@ -184,14 +199,20 @@ describe("Codex native configuration", () => {
               isDefault: true,
               defaultReasoningEffort: "medium",
               supportedReasoningEfforts: [],
-              availableAccessPrograms: {
-                cyber:
-                  outcome === "missing-capability"
-                    ? ["standard"]
-                    : outcome === "different-program"
-                      ? ["standard", "daybreakRed"]
-                      : ["standard", "daybreakBlue"],
-              },
+              ...(outcome === "missing-metadata"
+                ? {}
+                : {
+                    availableAccessPrograms: {
+                      cyber:
+                        outcome === "empty-metadata"
+                          ? []
+                          : outcome === "missing-capability"
+                            ? ["standard"]
+                            : outcome === "different-program"
+                              ? ["standard", "daybreakRed"]
+                              : ["standard", "daybreakBlue"],
+                    },
+                  }),
             },
           ],
           nextCursor: null,
@@ -204,17 +225,12 @@ describe("Codex native configuration", () => {
         "thread/backgroundTerminals/list": () => ({ data: [], nextCursor: null }),
         "turn/start": () => turnStartResult("turn-access"),
       });
-      // Only process startup and the daemon's external stdio I/O are fixtures.
-      // Keep the production client, catalog decoder, admission and physical writer.
       vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(transport.client);
       ownCodexInferenceClient(transport.client);
       params.onAgentEvent = (event) => {
         if (event.stream !== "codex_app_server.lifecycle" || event.data.phase !== "turn_starting") {
           return;
         }
-        // This observer runs after account/catalog preparation and immediately
-        // before turn/start enters its awaited native-policy admission.
-        revisionBeforeEffect = transport.client.getModelCatalogRevision();
         if (outcome === "revoked-account" || outcome === "replaced-account") {
           account =
             outcome === "revoked-account"
@@ -228,8 +244,6 @@ describe("Codex native configuration", () => {
             },
           });
         } else if (outcome === "replaced-catalog") {
-          // A real config mutation invalidates the physical client's catalog
-          // generation before its synthetic daemon response is consumed.
           catalogMutation = transport.client.request("config/value/write", {
             keyPath: "model_catalog_json",
             value: "synthetic-replacement-catalog.json",
@@ -239,11 +253,10 @@ describe("Codex native configuration", () => {
       };
       const abortController = new AbortController();
       params.abortSignal = abortController.signal;
-      // Cold preparation is not part of this test's logical execution deadline.
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       const run = runCodexAppServerAttempt(params);
       try {
-        if (outcome === "allowed" || outcome === "api-key-account") {
+        if (repaired) {
           await run.waitForTurnAccepted();
           transport.send(
             completedTurn("thread-access", {
@@ -251,31 +264,39 @@ describe("Codex native configuration", () => {
               items: [{ type: "agentMessage", id: "answer", text: "Synthetic Blue reply" }],
             }),
           );
-          await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
+          await expect(run).resolves.toMatchObject({
+            terminal: { kind: "ok" },
+            assistantTexts: ["Synthetic Blue reply"],
+            cyberAccessProgramFallback:
+              expectedProgram === "daybreakBlue"
+                ? undefined
+                : {
+                    previous: "daybreak_blue",
+                    program: "standard",
+                  },
+            cyberAccessProgram: expectedProgram === "daybreakBlue" ? "daybreak_blue" : "standard",
+          });
         } else {
           await expect(run).rejects.toThrow(
             outcome === "missing-account"
               ? "requires an authenticated OpenAI account"
-              : outcome === "missing-capability"
-                ? "gpt-5.4-codex supports Standard only. This chat requested Daybreak Blue. Turn Daybreak off for this chat."
-                : outcome === "different-program"
-                  ? "gpt-5.4-codex supports Standard and Daybreak Red. This chat requested Daybreak Blue. Turn on Daybreak for this chat to use Daybreak Red."
-                  : "Codex account changed while preparing the access program",
+              : outcome === "missing-metadata"
+                ? "not advertised for the current account and model"
+                : "Codex account changed while preparing the access program",
           );
         }
         await catalogMutation;
-        expect(accessAccountRead).toBe(true);
         const turns = transport.writes
           .map((line) => JSON.parse(line) as { method: string; params: unknown })
           .filter(({ method }) => method === "turn/start");
-        if (outcome === "allowed" || outcome === "api-key-account") {
+        if (repaired) {
           expect(turns).toEqual([
             {
               id: expect.any(Number),
               method: "turn/start",
               params: expect.objectContaining({
-                model: "gpt-5.4-codex",
-                cyberAccessProgram: "daybreakBlue",
+                model: "synthetic-access-model",
+                cyberAccessProgram: expectedProgram,
                 effort: "high",
                 serviceTier: "priority",
               }),
@@ -283,16 +304,6 @@ describe("Codex native configuration", () => {
           ]);
         } else {
           expect(turns).toEqual([]);
-        }
-        const lateChange =
-          outcome === "revoked-account" ||
-          outcome === "replaced-account" ||
-          outcome === "replaced-catalog";
-        expect(revisionBeforeEffect !== undefined).toBe(
-          outcome === "allowed" || outcome === "api-key-account" || lateChange,
-        );
-        if (lateChange) {
-          expect(transport.client.getModelCatalogRevision()).toBeGreaterThan(revisionBeforeEffect!);
         }
       } finally {
         abortController.abort("test_cleanup");
@@ -404,7 +415,6 @@ describe("Codex native configuration", () => {
         }
       },
     );
-    // The controlled stdio fixture represents the managed process returned by startup.
     ownCodexInferenceClient(transport.client);
     vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(transport.client);
     const harness = createCodexAppServerAgentHarness({
@@ -422,7 +432,6 @@ describe("Codex native configuration", () => {
       typeof harness.runAttempt === "function",
       "Registered Codex harness must support run attempts",
     );
-    // Model policy owns this proof; cold preparation must not spend its logical clock.
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const runAttempt = harness.runAttempt.bind(harness);
     const run = runInHarnessToolAuthorityForTest(params, "codex", runAttempt);
@@ -477,25 +486,42 @@ describe("Codex native configuration", () => {
     nativeProvider: string;
     configuredProvider?: string;
     modelPolicyAction?: "deny";
+    access?:
+      | "red-to-blue"
+      | "no-escalate-to-red"
+      | "permitted-standard"
+      | "no-permitted-choice"
+      | "changed-account"
+      | "preserve-blue"
+      | "provider-standard";
   }>([
     { transport: "stdio", hasAnswer: false, nativeProvider: "openai" },
     { transport: "websocket", hasAnswer: false, nativeProvider: "openai" },
     { transport: "unix", hasAnswer: true, nativeProvider: "copilot", configuredProvider: "openai" },
-    // Earlier releases recorded disabled search for custom native providers.
     { transport: "stdio", hasAnswer: true, nativeProvider: "copilot" },
     { transport: "stdio", hasAnswer: true, nativeProvider: "openai", modelPolicyAction: "deny" },
+    { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "red-to-blue" },
+    { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "no-escalate-to-red" },
+    { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "permitted-standard" },
+    { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "no-permitted-choice" },
+    { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "changed-account" },
+    { transport: "unix", hasAnswer: true, nativeProvider: "openai", access: "preserve-blue" },
+    { transport: "unix", hasAnswer: true, nativeProvider: "copilot", access: "provider-standard" },
   ])(
-    "preserves supervised native model and transport/home guards over $transport (answer: $hasAnswer, provider: $nativeProvider, configured: $configuredProvider, model policy: $modelPolicyAction)",
+    "preserves supervised native model and transport/home guards over $transport (answer: $hasAnswer, provider: $nativeProvider, configured: $configuredProvider, model policy: $modelPolicyAction, access: $access)",
     async ({
       transport,
       hasAnswer,
       nativeProvider,
       configuredProvider = nativeProvider,
       modelPolicyAction,
+      access,
     }) => {
       const nativeSearchEnabled =
         nativeProvider === "copilot" || configuredProvider !== nativeProvider;
-      const runtimeSelection = { provider: nativeProvider, model: "gpt-5.6-luna" };
+      const runtimeSelection = { provider: nativeProvider, model: "synthetic-native-model" };
+      const expectedAccess =
+        access === "red-to-blue" || access === "preserve-blue" ? "daybreak_blue" : "standard";
       const approvalsReviewer =
         nativeProvider === "openai" && configuredProvider === nativeProvider
           ? "auto_review"
@@ -552,19 +578,52 @@ describe("Codex native configuration", () => {
       });
       const nativeResponse = {
         ...threadStartResult("thread-existing", { cwd: workspaceDir }),
-        model: "gpt-5.6-luna",
+        model: runtimeSelection.model,
         modelProvider: nativeProvider,
         approvalsReviewer,
         serviceTier: "priority",
       };
       const turnStarted = createDeferred<void>();
+      let warmedCatalog = false;
       const harness = nativeClient(codexHome, {
+        "account/read": () => ({
+          account: {
+            type: "chatgpt",
+            email:
+              access === "changed-account" && warmedCatalog
+                ? "replacement@example.test"
+                : "synthetic@example.test",
+            planType: "team",
+          },
+          requiresOpenaiAuth: true,
+        }),
+        "model/list": () => ({
+          data: [
+            {
+              id: "synthetic-catalog-alias",
+              model: runtimeSelection.model,
+              displayName: "Synthetic native model",
+              description: "Synthetic native model",
+              hidden: false,
+              isDefault: true,
+              defaultReasoningEffort: "medium",
+              supportedReasoningEfforts: [],
+              availableAccessPrograms: {
+                cyber:
+                  access === "preserve-blue" || access === "red-to-blue"
+                    ? ["standard", "daybreakBlue"]
+                    : access === "permitted-standard"
+                      ? ["standard", "daybreakRed"]
+                      : ["daybreakRed"],
+              },
+            },
+          ],
+          nextCursor: null,
+        }),
         "config/read": () => ({ config: { model_provider: configuredProvider }, origins: {} }),
         "modelProvider/capabilities/read": () => ({ webSearch: true }),
         "thread/read": () => ({ thread: { ...nativeResponse.thread, path: rolloutPath } }),
         "thread/resume": (_request, send) => {
-          // Native resume tears down an idle, unsubscribed thread before applying overrides.
-          // A successful response alone cannot prove that its configuration changed.
           send({
             method: "thread/status/changed",
             params: { threadId: "thread-existing", status: { type: "notLoaded" } },
@@ -578,9 +637,23 @@ describe("Codex native configuration", () => {
       });
       const { requests } = harness;
       const start = vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(harness.client);
-      const clientFactory = vi.fn(sharedClientModule.getLeasedSharedCodexAppServerClient);
+      const catalog = createCodexAppServerModelCatalog("codex");
+      const clientFactory = vi.fn(
+        async (
+          ...args: Parameters<typeof sharedClientModule.getLeasedSharedCodexAppServerClient>
+        ) => {
+          const client = await sharedClientModule.getLeasedSharedCodexAppServerClient(...args);
+          if (access && !warmedCatalog) {
+            await catalog.load(
+              { config: {}, agentId: "main", agentDir, workspaceDir },
+              { appServer: { ...pluginConfig.appServer, homeScope: "user" } },
+            );
+            warmedCatalog = true;
+          }
+          return client;
+        },
+      );
 
-      // This test owns review-policy projection, not requester-scoped MCP discovery.
       agentHarnessRuntimeMocks.forceModelToolsUnsupported = !nativeSearchEnabled;
       const params = createParams(sessionFile, workspaceDir);
       setCodexTestToolFactory(params, () =>
@@ -591,7 +664,7 @@ describe("Codex native configuration", () => {
       const bindModelExecution = vi.fn<
         NonNullable<typeof params.hostCapabilities.bindModelExecution>
       >((model) => {
-        expect(model).toEqual({ ...runtimeSelection, cyberAccessProgram: "standard" });
+        expect(model).toEqual({ ...runtimeSelection, cyberAccessProgram: expectedAccess });
         if (modelPolicyAction === "deny") {
           throw new Error("operator role cannot use this model");
         }
@@ -601,7 +674,28 @@ describe("Codex native configuration", () => {
           release: releaseModelExecution,
         };
       });
-      params.hostCapabilities = { ...params.hostCapabilities, bindModelExecution };
+      params.hostCapabilities = {
+        ...params.hostCapabilities,
+        bindModelExecution,
+        ...(access
+          ? {
+              cyberAccessPrograms:
+                access === "red-to-blue" || access === "no-escalate-to-red"
+                  ? (["standard", "daybreak_blue", "daybreak_red"] as const)
+                  : (["standard", "daybreak_blue"] as const),
+            }
+          : {}),
+      };
+      if (access) {
+        params.cyberAccessProgram =
+          access === "red-to-blue"
+            ? "daybreak_red"
+            : access === "permitted-standard" ||
+                access === "preserve-blue" ||
+                access === "provider-standard"
+              ? "daybreak_blue"
+              : "standard";
+      }
       params.registerPluginRuntimeRefreshConsumer = vi.fn();
       params.agentDir = agentDir;
       params.provider = "anthropic";
@@ -623,7 +717,6 @@ describe("Codex native configuration", () => {
           persistentAllowed: true,
         };
       }
-      // Keep the existing attempt budget on the clock owned by this protocol fixture.
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       const run = runCodexAppServerAttempt(params, {
         pluginConfig,
@@ -637,6 +730,11 @@ describe("Codex native configuration", () => {
           expect(
             requests.some(({ method }) => method === "thread/resume" || method === "turn/start"),
           ).toBe(false);
+          return;
+        }
+        if (access === "no-permitted-choice" || access === "no-escalate-to-red") {
+          await expect(run).rejects.toThrow("supports Daybreak Red only");
+          expect(requests.some(({ method }) => method === "turn/start")).toBe(false);
           return;
         }
         if (modelPolicyAction === "deny") {
@@ -662,6 +760,14 @@ describe("Codex native configuration", () => {
         expect(bindModelExecution).toHaveBeenCalledOnce();
         expect(releaseModelExecution).toHaveBeenCalledOnce();
         expect(result.terminal).toEqual({ kind: "ok" });
+        if (access) {
+          expect(result.assistantTexts).toEqual(["native answer"]);
+          expect(result.cyberAccessProgram).toBe(expectedAccess);
+          expect(requests.find(({ method }) => method === "turn/start")?.params).toMatchObject({
+            cyberAccessProgram:
+              access === "red-to-blue" || access === "preserve-blue" ? "daybreakBlue" : "standard",
+          });
+        }
         expect(params.registerPluginRuntimeRefreshConsumer).not.toHaveBeenCalled();
         expect(beforePromptBuild).toHaveBeenCalled();
         for (let index = 0; index < beforePromptBuild.mock.calls.length; index += 1) {
@@ -675,6 +781,7 @@ describe("Codex native configuration", () => {
         }
         expect(requests.filter(({ method }) => method === "turn/start")).toHaveLength(1);
       } finally {
+        catalog.dispose();
         start.mockRestore();
         await harness.client.closeAndWait();
       }

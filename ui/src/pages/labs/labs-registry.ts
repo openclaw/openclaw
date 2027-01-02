@@ -20,6 +20,11 @@ export const LAB_FEATURES = (
     },
     {
       ...BOOLEAN_GATE,
+      id: "skillWorkshopDecay",
+      configPath: ["agents", "defaults", "experimental", "skillWorkshopDecay"],
+    },
+    {
+      ...BOOLEAN_GATE,
       id: "composerPredictions",
       configPath: ["gateway", "controlUi", "experimental", "composerPredictions", "enabled"],
     },
@@ -27,6 +32,11 @@ export const LAB_FEATURES = (
       ...BOOLEAN_GATE,
       id: "chatBubbles",
       configPath: ["gateway", "controlUi", "experimental", "chatBubbles"],
+    },
+    {
+      ...BOOLEAN_GATE,
+      id: "audioRecordings",
+      configPath: ["gateway", "controlUi", "experimental", "audioRecordings"],
     },
     {
       ...BOOLEAN_GATE,
@@ -38,7 +48,6 @@ export const LAB_FEATURES = (
       ...BOOLEAN_GATE,
       id: "openclawId",
       configPath: ["gateway", "openclawId", "enabled"],
-      // Off writes false and keeps the service URLs an operator configured.
       resetScope: null,
     },
     {

@@ -1,12 +1,19 @@
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
+import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
+import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
-import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { excludeUnsentRecording } from "../../sessions/user-turn-transcript-updates.js";
+import {
+  bindDeferredUserTurnAdmission,
+  createUserTurnTranscriptRecorder,
+} from "../../sessions/user-turn-transcript.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -21,6 +28,7 @@ import {
   appendTranscriptMessage as appendMessage,
   appendTranscriptMessageSync as appendMessageSync,
   deleteSessionEntryLifecycle,
+  loadExactSessionEntry,
   loadTranscriptEvents,
   readActiveTranscriptEntryAnchor as readActiveAnchor,
   readSessionSubmittedInput,
@@ -48,6 +56,7 @@ import {
   replaceTranscriptEvents,
 } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
+import { captureSessionQueuedInputsForRestart } from "./session-pending-input-history.js";
 import { readSessionPendingInputReceiptsInWorker as listSessionPendingInputReceipts } from "./session-pending-input-receipts.js";
 import { dismissRetiredSessionPendingInputs } from "./session-pending-input-withdrawal.js";
 import {
@@ -74,6 +83,7 @@ const custodyFault = useSqliteWorkerFault([
     name: "reject_pending_finish",
     match: /^update session_pending_inputs\b/u,
     sql: `CREATE TEMP TRIGGER reject_pending_finish BEFORE UPDATE OF state ON main.session_pending_inputs
+      WHEN OLD.run_id = 'failed-settlement'
       BEGIN SELECT RAISE(ABORT, 'finish failed'); END`,
   },
 ]);
@@ -152,9 +162,16 @@ const createRelocation = (receipt: SessionPendingInputReceipt) => {
   return { copy, move: (source: string, id: string) => receipt.run(() => copy(source, id)) };
 };
 
+function markSessionIndependent() {
+  database()
+    .db.prepare(
+      "UPDATE session_nodes SET entry_json = json_set(entry_json, '$.createdIndependently', json('true')) WHERE session_key = ?",
+    )
+    .run(scope().sessionKey);
+}
+
 beforeEach(async () => {
   setRuntimeConfigSnapshot({ session: { store: fixture.storePath() } });
-  // Raw custody/savepoint fixtures need their native handle before worker writes start.
   database();
   await upsertSessionEntryCore(scope(), { sessionId, updatedAt: 1 });
 });
@@ -167,6 +184,59 @@ afterEach(async () => {
   await closeOpenClawAgentDatabasesAsync();
   closeOpenClawAgentDatabasesForTest();
   clearRuntimeConfigSnapshot();
+});
+
+it.each(["branch", "note"])("rejects a recording after a different assistant %s", async (kind) => {
+  await append(message("initial"), { eventId: "original" });
+  const reply =
+    kind === "branch" ? { __openclaw: { runId: "turn" } } : { model: "gateway-injected" };
+  await appendMessage(scope(), {
+    parentId: kind === "branch" ? null : "original",
+    message: { role: "assistant", content: "Other", timestamp: 101, ...reply },
+  });
+  const target = { recordingLeaf: { leaf: "original", runId: "turn" } };
+  await expect(stage("clip", target)).rejects.toThrow("active-leaf-changed");
+});
+
+it("checks the original recording leaf on both fresh writes but not an accepted replay", async () => {
+  await append(message("initial"), { eventId: "original" });
+  const target = { recordingLeaf: { leaf: "original", runId: "turn" } };
+  await appendMessage(scope(), {
+    eventId: "answer",
+    message: { role: "assistant", content: "Reply", timestamp: 101, __openclaw: { runId: "turn" } },
+  });
+  await expect(stage("reconnect", { recordingLeaf: "original" })).rejects.toThrow(
+    "active-leaf-changed",
+  );
+  await expect(
+    append(message("other"), { recordingLeaf: { leaf: "original", runId: "other" } }),
+  ).rejects.toThrow("active-leaf-changed");
+  const duringReply = await stage("during-reply", target);
+  expect(
+    appendTranscriptEventSync(scope(), {
+      type: "custom",
+      customType: "openclaw:bootstrap-context:full",
+      id: "complete",
+      parentId: "answer",
+      data: { timestamp: 102 },
+    }),
+  ).toMatchObject({ ok: true, value: true });
+  await expect(
+    stage("different", { recordingLeaf: { leaf: "answer", runId: "other" } }),
+  ).rejects.toThrow("active-leaf-changed");
+  const afterReply = await stage("after-reply", {
+    recordingLeaf: { leaf: "answer", runId: "turn" },
+  });
+  const first = await append(message("clip"), target);
+  expect(first.appended).toBe(true);
+  await expect(append(message("clip"), { recordingLeaf: "original" })).resolves.toMatchObject({
+    appended: false,
+  });
+  await expect(append(message("stale"), target)).rejects.toThrow("active-leaf-changed");
+  await expect(stage("queued", target)).rejects.toThrow("active-leaf-changed");
+  await expect(stage("empty", { recordingLeaf: null })).rejects.toThrow("active-leaf-changed");
+  const valid = await stage("queued", { recordingLeaf: first.messageId });
+  expect(await pendingInputs()).toMatchObject(pendingPage([duringReply, afterReply, valid]));
 });
 
 it("keeps accepted input outside the active transcript and applies its hook once across replay and promotion", async () => {
@@ -210,6 +280,18 @@ it("keeps accepted input outside the active transcript and applies its hook once
   expect(await readForeign()).toEqual(new Map([[receipt.inputId, receipt.message.idempotencyKey]]));
   committedReplay.finish("interrupted", "failed");
   await committedReplay.settled?.();
+  expect(await readForeign()).toEqual(new Map());
+});
+
+it("shields a running turn's input but not a saved one whose resend only awaits the reply", async () => {
+  const running = await stage("resent");
+  await promote(running);
+  const resend = await stage("resent", { awaitsCommittedReply: true });
+  const readForeign = await prepareForeignLiveSessionPendingInputEntries(scope());
+  expect(await readForeign()).toEqual(new Map([[running.inputId, "resent:user"]]));
+  running.finish("interrupted", "failed");
+  await running.settled?.();
+  expect(await resend.validateCommittedReplay?.()).toBe(running.inputId);
   expect(await readForeign()).toEqual(new Map());
 });
 
@@ -300,7 +382,6 @@ it.each([
     const transcript = await readTranscript();
     const prepare = vi.fn((input: PersistedUserTurnMessage) => input);
     const execute = vi.fn();
-    // v2026.9.2 compares the unprefixed hash before consumed-receipt handling.
     await expect(stage(runId, { prepareMessageAfterIdempotencyCheck: prepare })).rejects.toThrow(
       "idempotency key conflicts",
     );
@@ -350,6 +431,189 @@ it("rolls transcript promotion and custody consumption back together", async () 
   expect(await readPending(receipt.inputId)).toBeUndefined();
 });
 
+async function stageDeferredChat(recordingRevision?: string, idempotencyKey?: string) {
+  const runId = "deferred-chat";
+  await upsertSessionEntryCore(scope(), { sessionId, updatedAt: 1, activeWriterRunId: runId });
+  const recoverySource = {
+    kind: "gateway",
+    snapshot: operatorRecoverySnapshotFixture("guest", "current"),
+  } as const;
+  const recorder = createUserTurnTranscriptRecorder({
+    target: { ...scope(), config: {}, sessionEntry: undefined },
+    message: {
+      ...message(runId, "Original"),
+      ...(idempotencyKey && { idempotencyKey }),
+      ...(recordingRevision ? { __openclaw: { chatSendRuntime: { recordingRevision } } } : {}),
+    },
+    beforeMessageWrite: ({ message: input }) => ({ ...input, content: "Approved" }),
+  });
+  expect(
+    await recorder.stageApproved?.({
+      runId,
+      ...(!idempotencyKey && { recoverySource }),
+      assertCurrent: () => {},
+    }),
+  ).toBe(true);
+  const resumeAfterRestart = {
+    sourceRunId: runId,
+    admittedSource: recoverySource,
+    sourcePolicy: { toolsAllow: ["read"], sender: { senderId: "guest" } },
+  };
+  bindDeferredUserTurnAdmission(recorder, { sessionLifecyclePatch: { resumeAfterRestart } });
+  expect(loadExactSessionEntry(scope())?.entry.resumeAfterRestart).toBeUndefined();
+  return { recorder, runId, resumeAfterRestart };
+}
+
+it.each([undefined, "clip"])("recovers approved chat (recording: %s)", async (revision) => {
+  const { recorder, runId, resumeAfterRestart } = await stageDeferredChat(revision);
+  const approved = recorder.getPendingInputMessage?.();
+  assert.isDefined(approved);
+  await recorder.withPendingInput?.(() => append(approved));
+  await closeOpenClawAgentDatabasesAsync();
+  expect(await submitted(`${runId}:user`)).toMatchObject({ content: "Approved" });
+  expect(loadExactSessionEntry(scope())?.entry.resumeAfterRestart).toEqual(resumeAfterRestart);
+});
+
+it.each([false, true])(
+  "commits channel chat recovery with the transcript (blocked: %s)",
+  async (blocked) => {
+    const key = "channel-user:v1:telegram:1001:10";
+    const { recorder, resumeAfterRestart } = await stageDeferredChat(undefined, key);
+    const approved = recorder.getPendingInputMessage?.();
+    assert.isDefined(approved);
+    if (blocked) {
+      recorder.markBlocked();
+    }
+    custodyFault.enable();
+    await expect(recorder.withPendingInput?.(() => append(approved))).rejects.toThrow(
+      "consume failed",
+    );
+    expect(loadExactSessionEntry(scope())?.entry.resumeAfterRestart).toBeUndefined();
+    custodyFault.disable();
+    await recorder.withPendingInput?.(() => append(approved));
+    await closeOpenClawAgentDatabasesAsync();
+    expect(loadExactSessionEntry(scope())?.entry.resumeAfterRestart).toEqual(
+      blocked ? undefined : resumeAfterRestart,
+    );
+  },
+);
+
+it("keeps an unsent recording excluded without scheduling chat recovery", async () => {
+  const { recorder, runId } = await stageDeferredChat("clip");
+  await excludeUnsentRecording(recorder, "clip", () => {});
+  await closeOpenClawAgentDatabasesAsync();
+  expect(await submitted(`${runId}:user`)).toMatchObject({
+    content: "Approved",
+    excludeFromContext: true,
+  });
+  expect(loadExactSessionEntry(scope())?.entry.resumeAfterRestart).toBeUndefined();
+});
+
+it.each([
+  ["announce:requester-settle:child-result", "subagent_settle", "writer"],
+  ["follow-up", "sessions_send", "writer"],
+  ["cli-follow-up", "sessions_send", "lifecycle"],
+  ["opening", "sessions_create", "writer"],
+] as const)("commits %s recovery with the transcript", async (runId, sourceTool, owner) => {
+  const recoverySource = {
+    kind: "channel-owner",
+    sender: { channelId: "telegram", accountId: "test", senderId: "1001" },
+  } as const;
+  if (sourceTool === "sessions_send") {
+    markSessionIndependent();
+  }
+  await upsertSessionEntryCore(scope(), {
+    sessionId,
+    updatedAt: 1,
+    ...(owner === "writer"
+      ? { activeWriterRunId: runId }
+      : { activeWriterRunId: "finished-run", lifecycleRunId: runId }),
+  });
+  const receipt = await stage(runId, {
+    message: {
+      ...message(runId, "Helper result"),
+      provenance: { kind: "inter_session", sourceTool },
+      __openclaw: {
+        requesterOrigin: {
+          sessionKey: "agent:main:sender",
+          messageProvider: "telegram",
+          senderId: "1001",
+          senderUsername: "guest",
+        },
+      },
+    },
+    recoverySource,
+    trackCompletion: true,
+  });
+  const readEntry = () => loadExactSessionEntry(scope())?.entry;
+  const before = readEntry();
+  expect(before?.resumeAfterRestart).toBeUndefined();
+
+  custodyFault.enable();
+  await expect(promote(receipt)).rejects.toThrow("consume failed");
+  expect(readEntry()).toEqual(before);
+  expect((await readPending(receipt.inputId))?.state).toBe("queued");
+
+  custodyFault.disable();
+  expect(await promote(receipt)).toMatchObject(appendResult(receipt.inputId));
+  await closeOpenClawAgentDatabasesAsync();
+  expect(readEntry()).toMatchObject({
+    lifecycleRunId: runId,
+    resumeAfterRestart: {
+      sourceRunId: runId,
+      admittedSource: recoverySource,
+      sourcePolicy: { sender: { senderId: "1001", senderUsername: "guest" } },
+    },
+  });
+  expect(await submitted(`${runId}:user`)).toEqual(receipt.message);
+});
+
+it("does not mark a person's chat for restart when it starts another session's message", async () => {
+  const runId = "follow-up";
+  await upsertSessionEntryCore(scope(), { sessionId, updatedAt: 1, activeWriterRunId: runId });
+  const receipt = await stage(runId, {
+    message: {
+      ...message(runId, "Do the work"),
+      provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+    },
+    recoverySource: {
+      kind: "channel-owner",
+      sender: { channelId: "telegram", accountId: "test", senderId: "1001" },
+    },
+  });
+  expect(await promote(receipt)).toMatchObject(appendResult(receipt.inputId));
+  expect(loadExactSessionEntry(scope())?.entry.resumeAfterRestart).toBeUndefined();
+});
+
+it("replaces a late commit of the previous run with the newer writer's own recovery", async () => {
+  markSessionIndependent();
+  await upsertSessionEntryCore(scope(), {
+    sessionId,
+    updatedAt: 1,
+    lifecycleRunId: "previous",
+    activeWriterRunId: "newer",
+  });
+  const sourceFor = (senderId: string) =>
+    ({
+      kind: "channel-owner",
+      sender: { channelId: "telegram", accountId: "test", senderId },
+    }) as const;
+  for (const runId of ["previous", "newer"]) {
+    const receipt = await stage(runId, {
+      message: {
+        ...message(runId, "Do the work"),
+        provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+      },
+      recoverySource: sourceFor(runId),
+    });
+    await promote(receipt);
+  }
+  expect(loadExactSessionEntry(scope())?.entry).toMatchObject({
+    lifecycleRunId: "newer",
+    resumeAfterRestart: { sourceRunId: "newer", admittedSource: sourceFor("newer") },
+  });
+});
+
 it("lets a channel redelivery reopen its own cancelled attempt under a fresh run", async () => {
   const acceptedMessage: PersistedUserTurnMessage = {
     role: "user",
@@ -389,6 +653,52 @@ it("lets a channel redelivery reopen its own cancelled attempt under a fresh run
   await promote(renewed);
   expect(await readPending(first.inputId)).toBeUndefined();
 });
+
+it.each<{ name: string; limits?: { toolsAllow: string[] }; stored?: object; saved: boolean }>([
+  { name: "no tool limit", saved: true },
+  { name: "a limited tool list", limits: { toolsAllow: ["read"] }, saved: false },
+  { name: "an empty tool list", limits: { toolsAllow: [] }, saved: false },
+  { name: "a null tool list", stored: { toolsAllow: null }, saved: false },
+  { name: "delivery to a chat", stored: { deliver: true }, saved: false },
+])(
+  "saves a direct agent command with $name for restart: $saved",
+  async ({ limits, stored, saved }) => {
+    const runId = "agent-command";
+    const source = {
+      kind: "gateway",
+      snapshot: operatorRecoverySnapshotFixture("guest", "current"),
+    } as const;
+    await upsertSessionEntryCore(scope(), {
+      sessionId,
+      updatedAt: 1,
+      lifecycleRunId: runId,
+      permissionMode: "guarded",
+    });
+    const agentRequest = { idempotencyKey: runId, deliver: false as const, ...limits };
+    const receipt = await stage(runId, { recoverySource: { ...source, agentRequest } });
+    if (stored) {
+      database()
+        .db.prepare("UPDATE session_pending_inputs SET origin_source_json = ? WHERE input_id = ?")
+        .run(
+          JSON.stringify({ ...source, agentRequest: { ...agentRequest, ...stored } }),
+          receipt.inputId,
+        );
+    }
+    await promote(receipt);
+    await closeOpenClawAgentDatabasesAsync();
+    const marker = loadExactSessionEntry(scope())?.entry.resumeAfterRestart;
+    if (saved) {
+      expect(marker).toMatchObject({
+        sourceRunId: runId,
+        sourcePolicy: { settings: { permissionMode: "guarded" } },
+        route: { channel: "webchat" },
+      });
+      expect(marker?.admittedSource).toEqual(source);
+    } else {
+      expect(marker).toBeUndefined();
+    }
+  },
+);
 
 it.each(["stopped", "dismissed"] as const)(
   "never reopens a source turn the user %s",
@@ -438,6 +748,53 @@ it.each(["stopped", "dismissed"] as const)(
         .db.prepare("SELECT run_id, state FROM session_pending_inputs WHERE input_id = ?")
         .get(first.inputId),
     ).toEqual({ run_id: `${retirement}-attempt-1`, state: "cancelled" });
+  },
+);
+
+it.each([
+  { stopReason: "restart", currentSession: sessionId, recovers: true },
+  { stopReason: "rpc", currentSession: sessionId, recovers: false },
+  { stopReason: "restart", currentSession: "replacement-session", recovers: false },
+])(
+  "recovers a waiting input after a $stopReason stop in $currentSession: $recovers",
+  async (testCase) => {
+    const runId = `waiting-${testCase.stopReason}`;
+    const waiting = await stage(runId, { trackCompletion: true });
+    const row = database()
+      .db.prepare(
+        "SELECT input_id, request_hash, message_json FROM session_pending_inputs WHERE input_id = ?",
+      )
+      .get(waiting.inputId) as { input_id: string; request_hash: string; message_json: string };
+    await waiting.completeAsync!(
+      buildAgentRunTerminalOutcome({ status: "error", stopReason: testCase.stopReason }),
+    );
+    waiting.relinquish();
+    rotateAgentEventLifecycleGeneration();
+
+    await upsertSessionEntryCore(scope(), { sessionId: testCase.currentSession, updatedAt: 2 });
+    const recovered = await stageSessionPendingInput(
+      { ...scope(), sessionId: testCase.currentSession },
+      {
+        runId,
+        message: message(runId),
+        assertCurrent: () => {},
+        trackCompletion: true,
+        recoverQueuedInput: row,
+      },
+    );
+    if (recovered) {
+      receipts.push(recovered);
+    }
+
+    expect(recovered?.inputId).toBe(testCase.recovers ? waiting.inputId : undefined);
+    if (recovered) {
+      await promote(recovered);
+      expect(await readTranscript()).toContainEqual(
+        expect.objectContaining({
+          message: expect.objectContaining({ content: "Continue the task" }),
+        }),
+      );
+    }
   },
 );
 
@@ -504,51 +861,65 @@ it("publishes committed relocation before fallible post-commit observers", async
   expect(promoteSync(receipt)).toMatchObject({ ok: true, value: { appended: false } });
 });
 
-it("stages repeated relocation through savepoints and restores it on rollback", async () => {
-  const receipt = await stage("relocation-savepoints");
-  await promote(receipt);
-  const options = databaseOptions();
-  await waitForSessionTranscriptIndexReconcile(options);
-  const { copy: appendCopy, move } = createRelocation(receipt);
+it.each([false, true])(
+  "stages repeated relocation through savepoints and restores it on rollback (collected: %s)",
+  async (collected) => {
+    const first = await stage("relocation-savepoints");
+    const receipt = collected
+      ? bind([first, await stage("relocation-second")], "relocation-aggregate")
+      : first;
+    await promote(receipt);
+    const options = databaseOptions();
+    await waitForSessionTranscriptIndexReconcile(options);
+    const { copy: appendCopy, move } = createRelocation(receipt);
 
-  await runExclusiveSqliteSessionWrite(
-    resolveSqliteScope(scope()),
-    async () => {
-      expect(() =>
+    await runExclusiveSqliteSessionWrite(
+      resolveSqliteScope(scope()),
+      async () => {
+        expect(() =>
+          writeTransaction(() => {
+            move(receipt.inputId, "rolled-back-outer");
+            throw new Error("outer rollback");
+          }, options),
+        ).toThrow("outer rollback");
+
         writeTransaction(() => {
-          move(receipt.inputId, "rolled-back-outer");
-          throw new Error("outer rollback");
-        }, options),
-      ).toThrow("outer rollback");
+          receipt.run(() => {
+            expect(appendCopy(receipt.inputId, "first-savepoint-copy")).toMatchObject(
+              nativeResult("first-savepoint-copy"),
+            );
+            expect(() =>
+              writeTransaction(() => {
+                appendCopy("first-savepoint-copy", "rolled-back-savepoint");
+                throw new Error("savepoint rollback");
+              }, options),
+            ).toThrow("savepoint rollback");
+            expect(appendCopy("first-savepoint-copy", "final-savepoint-copy")).toMatchObject(
+              nativeResult("final-savepoint-copy"),
+            );
+          });
+        }, options);
+      },
+      "session.pending-input.stage",
+    );
 
-      writeTransaction(() => {
-        receipt.run(() => {
-          expect(appendCopy(receipt.inputId, "first-savepoint-copy")).toMatchObject(
-            nativeResult("first-savepoint-copy"),
-          );
-          expect(() =>
-            writeTransaction(() => {
-              appendCopy("first-savepoint-copy", "rolled-back-savepoint");
-              throw new Error("savepoint rollback");
-            }, options),
-          ).toThrow("savepoint rollback");
-          expect(appendCopy("first-savepoint-copy", "final-savepoint-copy")).toMatchObject(
-            nativeResult("final-savepoint-copy"),
-          );
-        });
-      }, options);
-    },
-    "session.pending-input.stage",
-  );
-
-  for (const eventId of ["rolled-back-outer", "rolled-back-savepoint"]) {
-    expect(await readTranscript()).not.toContainEqual(expect.objectContaining({ id: eventId }));
-  }
-  await withWriteAdmission(options, () => {
-    expect(() => move("first-savepoint-copy", "stale-savepoint-source")).toThrow("does not match");
-    expect(promoteSync(receipt)).toMatchObject({ ok: true, value: { appended: false } });
-  });
-});
+    if (collected) {
+      expect(storedInputs().map((row) => row.consumed_event_id)).toEqual([
+        "final-savepoint-copy",
+        "final-savepoint-copy",
+      ]);
+    }
+    for (const eventId of ["rolled-back-outer", "rolled-back-savepoint"]) {
+      expect(await readTranscript()).not.toContainEqual(expect.objectContaining({ id: eventId }));
+    }
+    await withWriteAdmission(options, () => {
+      expect(() => move("first-savepoint-copy", "stale-savepoint-source")).toThrow(
+        "does not match",
+      );
+      expect(promoteSync(receipt)).toMatchObject({ ok: true, value: { appended: false } });
+    });
+  },
+);
 
 it("rejects a split-cursor replay before and after projection reconciliation", async () => {
   const visible = await append(message("visible", "Visible history"));
@@ -712,6 +1083,23 @@ it("binds lazy recorder collection to approved sources and reports consumed sour
   }
 });
 
+it.each(["reset", "failed"] as const)(
+  "settles a preserved shutdown input after %s",
+  async (cause) => {
+    const receipt = await stage("preserved-input");
+    const captured = await captureSessionQueuedInputsForRestart(scope(), [scope()]);
+    expect(captured.queuedInputIds).toEqual([receipt.inputId]);
+    captured.preserve();
+    receipt.finish(cause === "reset" ? "cancelled" : "interrupted", cause);
+    await receipt.settled?.();
+    await closeOpenClawAgentDatabasesAsync();
+    closeOpenClawAgentDatabasesForTest();
+    expect(await readPending(receipt.inputId)).toMatchObject(
+      cause === "reset" ? { state: "cancelled", endCause: "reset" } : { state: "queued" },
+    );
+  },
+);
+
 it.each(["cancelled", "interrupted"] as const)(
   "preserves %s input without permitting the old run to execute",
   async (disposition) => {
@@ -730,6 +1118,35 @@ it.each(["cancelled", "interrupted"] as const)(
     expect(await promote(await stage("new-authorized-run"))).toMatchObject({ appended: true });
   },
 );
+
+it("preserves a failed cancellation write after Stop rejects stage publication", async () => {
+  const source = new AbortController();
+  const stop = createAgentRunDirectAbortError("user-stop");
+  let committed: SessionPendingInputReceipt | undefined;
+  await expect(
+    stage("failed-settlement", {
+      assertCurrent: () => source.signal.throwIfAborted(),
+      onCommitted(receipt) {
+        committed = receipt;
+        receipts.push(receipt);
+        source.abort(stop);
+      },
+    }),
+  ).rejects.toBe(stop);
+  assert(committed);
+  await expect(committed.settled?.()).rejects.toBe(stop);
+
+  custodyFault.enable(2);
+  committed.finish("cancelled", "user-stop");
+  const failure = await committed.settled?.().catch((error: unknown) => error);
+  assert(failure instanceof AggregateError);
+  expect(failure.errors).toHaveLength(2);
+  expect(failure.errors[0]).toBe(stop);
+  expect(failure.errors[1]).toMatchObject({ message: expect.stringContaining("finish failed") });
+  expect(storedInputs()).toMatchObject([
+    { input_id: committed.inputId, state: "queued", end_cause: null },
+  ]);
+});
 
 it("does not let a fresh send reattach queued input after terminal settlement failed", async () => {
   const receipt = await stage("failed-settlement");
@@ -768,6 +1185,19 @@ it("fences authority loss after an await without overriding the owner's terminal
   expect(database().db.prepare("SELECT state FROM session_pending_inputs").get()).toEqual({
     state: "cancelled",
   });
+});
+
+it("keeps a restart-preserved input queued when its live owner retires", async () => {
+  const receipt = await stage("restart-preserved");
+  const captured = await captureSessionQueuedInputsForRestart(scope(), [scope()]);
+  expect(captured.queuedInputIds).toEqual([receipt.inputId]);
+  captured.preserve();
+  rotateAgentEventLifecycleGeneration();
+  await receipt.settled?.();
+  await closeOpenClawAgentDatabasesAsync();
+  closeOpenClawAgentDatabasesForTest();
+  expect(() => receipt.run(() => {})).toThrow(SessionPendingInputCustodyError);
+  expect(await readPending(receipt.inputId)).toMatchObject({ state: "queued" });
 });
 
 it.each(["receipt-entry", "persistence-only"] as const)(

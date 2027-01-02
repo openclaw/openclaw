@@ -2,6 +2,7 @@ import type {
   SessionContext as CoreSessionContext,
   SessionTreeEntry,
 } from "../../../packages/agent-core/src/harness/types.js";
+import type { SessionIdleSummary } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 
 export interface SessionHeader {
@@ -11,7 +12,6 @@ export interface SessionHeader {
   timestamp: string;
   cwd: string;
   parentSession?: string;
-  /** Copied events whose paths are already counted by the source transcript or its sources. */
   inheritedThrough?: string[];
 }
 
@@ -25,7 +25,6 @@ export interface SessionEntryBase {
   id: string;
   parentId: string | null;
   timestamp: string;
-  /** This row consumes the raw side cursor instead of the visible leaf. */
   appendMode?: "side";
 }
 
@@ -35,7 +34,6 @@ type CoreSessionEntry<Type extends SessionTreeEntry["type"]> = Extract<
 >;
 
 export interface SessionMessageEntry extends CoreSessionEntry<"message"> {
-  /** Entry id this copy replaced when a branch rewrite re-appended it. */
   supersedesEntryId?: string;
 }
 
@@ -47,10 +45,9 @@ export interface CompactionEntry<T = unknown> extends Omit<
   CoreSessionEntry<"compaction">,
   "details"
 > {
-  __openclaw?: { runId?: string; itemId?: string };
-  /** Context estimate after compaction, retained with its ordinary transcript marker. */
+  /** `idle`: a summary prepared while the session was idle, applied on return. */
+  __openclaw?: { runId?: string; itemId?: string; idle?: true };
   tokensAfter?: number;
-  /** Extension-specific data, such as artifact indexes or version markers. */
   details?: T;
 }
 
@@ -62,11 +59,9 @@ export interface BranchSummaryEntry<T = unknown> extends Omit<
   CoreSessionEntry<"branch_summary">,
   "details"
 > {
-  /** Extension-specific data that is not sent to the model. */
   details?: T;
 }
 
-/** Extension state that is persisted but excluded from model context. */
 export interface CustomEntry<T = unknown> extends Omit<CoreSessionEntry<"custom">, "data"> {
   data?: T;
 }
@@ -75,7 +70,6 @@ export interface LabelEntry extends CoreSessionEntry<"label"> {}
 
 export interface SessionInfoEntry extends CoreSessionEntry<"session_info"> {}
 
-/** Extension message that participates in model context. */
 export interface CustomMessageEntry<T = unknown> extends Omit<
   CoreSessionEntry<"custom_message">,
   "details"
@@ -99,11 +93,11 @@ export type FileEntry = SessionHeader | SessionEntry;
 
 export type AppendPersistenceOptions = {
   appendIntent?: "active-branch";
-  /** Synchronous fresh SQLite message assertion; never serialized into an entry. */
   beforeFreshMessageCommit?: () => void;
   config?: OpenClawConfig;
   idempotencyLookup?: "scan" | "scan-assistant" | "caller-checked";
   invalidateSerializedPrefixCache?: boolean;
+  idleSummary?: SessionIdleSummary;
 };
 
 export interface SessionTreeNode {

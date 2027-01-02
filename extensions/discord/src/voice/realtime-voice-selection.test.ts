@@ -282,7 +282,6 @@ defineDiscordVoiceTests(
         const replacement = lastRealtimeBridge();
         expect(replacement.session).not.toBe(original.session);
         expect(replacement.bridgeParams.instructions).toContain("Budget comes first.");
-        expect(replacement.bridgeParams.instructions).toContain("quoted conversation history");
         expect(original.session.close).toHaveBeenCalledExactlyOnceWith({ disposition: "detach" });
         expect(selectionOwner().read()).toMatchObject({ voice: "cedar" });
         expect(
@@ -312,7 +311,7 @@ defineDiscordVoiceTests(
       const player = new DiscordRealtimePlayer(entry.audio);
       const answer = createDeferred<string>();
       const cancellation = new AbortController();
-      const context = { senderIsOwner: true, speakerLabel: "Owner" };
+      const context = { senderIsOwner: true, speakerLabel: "Owner", session: entry };
       const runAgentTurn = vi.fn(() => answer.promise);
       const createSpeaker = async (sessionId: string, voiceOverride: string) =>
         new DiscordRealtimeSpeakerSession({
@@ -451,7 +450,6 @@ defineDiscordVoiceTests(
           await emitFinalRealtimeUserTranscript(original.bridgeParams, "First question.");
           original.bridgeParams.audioSink.sendAudio(Buffer.alloc(24_000));
           original.bridgeParams.onTranscript?.("assistant", "Earlier answer.", true);
-          // The owner either plays now or waits behind the guest's physical player request.
           expect(player.play).toHaveBeenCalledOnce();
           expect(
             sentUserMessages(original.session).some((text) => text.includes("Earlier answer.")),

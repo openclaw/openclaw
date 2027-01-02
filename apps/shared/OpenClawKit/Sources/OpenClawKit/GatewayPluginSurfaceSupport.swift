@@ -1,7 +1,6 @@
 import Foundation
 
 public enum GatewayPluginSurfaceURL {
-    /// Callers validate their relative target namespace before attaching its encoded path.
     public static func appendingTarget(_ target: URLComponents, toCapabilitySurface rawSurfaceURL: String?) -> URL? {
         guard let raw = rawSurfaceURL?.trimmedNonEmpty,
               var surface = URLComponents(string: raw),
@@ -51,8 +50,6 @@ public enum GatewayPluginSurfaceURL {
                   !reference.path.isEmpty,
                   !reference.path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
             else { return nil }
-            // Setup endpoints name a Gateway mount; arbitrary WebSocket paths do not.
-            // Explicit callers keep encoded namespace bytes and never deduplicate prefixes.
             gateway.scheme = scheme == "wss" ? "https" : "http"
             gateway.percentEncodedPath += (gateway.percentEncodedPath.hasSuffix("/") ? "" : "/") +
                 reference.percentEncodedPath.drop(while: { $0 == "/" })

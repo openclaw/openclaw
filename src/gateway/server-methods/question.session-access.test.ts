@@ -1,12 +1,23 @@
 import fs from "node:fs";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
+import { gatewayOperatorAccessError } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import * as sessionEntryReads from "../../config/sessions/session-entry-read-runtime.js";
+import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
 import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
-import { releaseAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
+import {
+  registerAgentRunContext,
+  releaseAgentRunDelegatedAuthority,
+} from "../../infra/agent-run-registry.js";
+import { GatewayOperatorAccessDeniedError } from "../../infra/operator-authority-error.js";
+import {
+  beginReplyMessageInjectionTarget,
+  captureReplyMessageInjectionTarget,
+} from "../../sessions/session-controller.message-injection.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -15,12 +26,19 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.js";
 import {
+  ensureCanonicalUserProfileForEmail,
+  linkCanonicalUserProfileEmail,
+} from "../../state/user-profile-writes.js";
+import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { prepareGatewayRecipientProfile } from "../expected-profile.js";
+import { resolveGatewayOperatorAccessAuthority } from "../operator-access-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
 import { GatewayClientRegistry } from "../server/client-registry.js";
+import { bindGatewayConnectOperatorAccess } from "../server/ws-connection/connect-operator-access.js";
 import type { GatewayWsClient } from "../server/ws-types.js";
 import { createSessionRowProjection } from "../session-row-projection.js";
 import {
@@ -38,6 +56,7 @@ import {
   requestParams,
   secretRequestParams,
 } from "./question.test-support.js";
+import { registerActiveRpcSourceForTest } from "./rpc-source-fixtures.test-support.js";
 import type { GatewayClient } from "./types.js";
 
 installQuestionTestHooks();
@@ -61,7 +80,7 @@ afterEach(() => {
 
 function questionPeer(client: GatewayClient, connId: string) {
   const send = vi.fn();
-  const socket = { readyState: 1, bufferedAmount: 0, send, close: vi.fn() };
+  const socket = { readyState: 1, bufferedAmount: 0, send, close: vi.fn(), once: vi.fn() };
   const ws: GatewayWsClient = {
     ...client,
     authenticatedUserProfile: client.authenticatedUserProfile
@@ -184,6 +203,214 @@ function withQuestionFixture(
   });
 }
 
+it.each([
+  { source: "peer assignment", sessionKey: "global", handedOver: false },
+  { source: "handover", sessionKey: "agent:main:supervisor", handedOver: true },
+])("keeps pending $source questions but routes new ones to the joined chat", (route) =>
+  withQuestionFixture(async (f) => {
+    const requester = { agentId: "main", sessionKey: route.sessionKey };
+    if (route.handedOver) {
+      await f.write({ $sidebarParentKey: route.sessionKey, $reportsToParent: route.sessionKey });
+    }
+    const requesterMember = roleClient("view", "requester-member");
+    requesterMember.connect.scopes = ["operator.write", "operator.questions"];
+    await upsertSessionEntryCore(requester, { ...f.entry, sessionId: "requesting-chat" });
+    addSessionMember(requester, {
+      identityId: requesterMember.authenticatedUserProfile!.profileId,
+      addedBy: f.owner.authenticatedUserProfile!.profileId,
+      expectedSessionId: "requesting-chat",
+    });
+    const sender = { agentId: "main", sessionKey: "agent:main:sender" };
+    const senderMember = roleClient("view", "sender-member");
+    senderMember.connect.scopes = ["operator.write", "operator.questions"];
+    await upsertSessionEntryCore(sender, { ...f.entry, sessionId: "sending-chat" });
+    for (const [chat, expectedSessionId] of [
+      [sender, "sending-chat"],
+      [{ agentId: "main", sessionKey: requestParams.sessionKey }, f.entry.sessionId],
+    ] as const) {
+      addSessionMember(chat, {
+        identityId: senderMember.authenticatedUserProfile!.profileId,
+        addedBy: f.owner.authenticatedUserProfile!.profileId,
+        expectedSessionId,
+      });
+    }
+    const projection = await createSessionRowProjection({ cfg: f.cfg });
+    sourceReleases.add(() => projection.dispose());
+    await projection.ensureMaterialized();
+    const source = await registerActiveRpcSourceForTest(
+      requestParams.runId,
+      {
+        operationalRunInstance: requesterAuthority.operationalRunInstance,
+        questionRequester: route.handedOver ? sender : requester,
+      },
+      { sessionKey: requestParams.sessionKey, sessionId: f.entry.sessionId, agentId: "main" },
+    );
+    registerAgentRunContext(requestParams.runId, {
+      replyOwnedByPeerSession: true,
+      peerRunJoinable: true,
+    });
+    const operation = source.input.claim?.operation;
+    assert(operation);
+    operation.attachBackend({
+      kind: "embedded",
+      runId: requestParams.runId,
+      terminalReplyExpectation: "optional",
+      supportsUserReplyPromotion: true,
+      toolAuthorityFingerprint: "same-owner",
+      cancel: vi.fn(),
+      messageInjectionV2: {
+        version: 2,
+        isAvailable: () => true,
+        queueMessage: vi
+          .fn(async (_text: string, _options?: { onQueueAccepted?: (ok: boolean) => void }) => {})
+          .mockRejectedValueOnce(new Error("Input not accepted"))
+          .mockImplementationOnce(async (_text, options) => {
+            options?.onQueueAccepted?.(true);
+            throw new Error("Input withdrawn");
+          }),
+        claimPendingUserInputAnswer: async () => true,
+      },
+    });
+    operation.setPhase("running");
+    const target = captureReplyMessageInjectionTarget(operation);
+    assert(target);
+    const steer = async (message: string, mayJoinPeerRun?: true) => {
+      const attempt = await beginReplyMessageInjectionTarget(target, message, {
+        isInboundUserMessage: true,
+        fromChatWindow: true,
+        mayJoinPeerRun,
+        terminalReplyExpectation: "required",
+        toolAuthorityFingerprint: "same-owner",
+      });
+      return attempt.outcome;
+    };
+    await expect(steer("Please use the first draft.", true)).resolves.toMatchObject({
+      status: "rejected",
+      reason: "runtime_rejected",
+    });
+    const peer = (client: GatewayClient, name: string, modern = true) =>
+      questionPeer(
+        {
+          ...client,
+          connect: {
+            ...client.connect,
+            caps: [
+              GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE,
+              ...(modern ? [GATEWAY_CLIENT_CAPS.QUESTION_REQUESTER_SESSION] : []),
+            ],
+          },
+        },
+        name,
+      );
+    const peers = [
+      [peer(f.owner, "both"), route.handedOver ? route.sessionKey : "agent:main:global"],
+      [peer(broadQuestionClient(f.owner), "answer-but-no-chat-send"), null],
+      [peer(requesterMember, "chat-send-but-no-worker-answer"), null],
+      [peer(f.owner, "old-client", false), undefined],
+      [peer(senderMember, "sender-but-no-supervisor"), route.handedOver ? sender.sessionKey : null],
+    ] as const;
+    useBroadcaster(peers.map(([p]) => p));
+    const call = (method: string, params: Record<string, unknown>, client: GatewayClient) =>
+      callQuestionRpc(method, params, { client, cfg: f.cfg, registered: true, projection });
+    const id = "peer-question";
+    expect((await call("question.request", { ...requestParams, id }, f.producer))[0]).toBe(true);
+    const original = manager.get(id)!;
+    expect(original).not.toHaveProperty("requesterSessionKey");
+    for (const [p, key] of peers) {
+      const expected = key === undefined ? original : { ...original, requesterSessionKey: key };
+      expectEvents(p, ["question.requested"]);
+      expect(JSON.parse(p.send.mock.calls[0]![0]).payload).toEqual(expected);
+      expect(await call("question.get", { id }, p.ws)).toEqual([
+        true,
+        { question: expected },
+        undefined,
+      ]);
+      expect(await call("question.list", {}, p.ws)).toEqual([
+        true,
+        { questions: [expected] },
+        undefined,
+      ]);
+    }
+    await expect(steer("Never mind.", true)).resolves.not.toMatchObject({ status: "accepted" });
+    await expect(steer("The first one.")).resolves.toMatchObject({ status: "accepted" });
+    const answeredId = "question-after-an-answer";
+    await call("question.request", { ...requestParams, id: answeredId }, f.producer);
+    expect(await call("question.get", { id: answeredId }, peers[0][0].ws)).toMatchObject([
+      true,
+      { question: { requesterSessionKey: peers[0][1] } },
+      undefined,
+    ]);
+    await expect(steer("Please use the revised draft.", true)).resolves.toMatchObject({
+      status: "accepted",
+    });
+    const nextId = "joined-chat-question";
+    expect(
+      await call("question.request", { ...requestParams, id: nextId }, f.producer),
+    ).toMatchObject([true, { id: nextId }, undefined]);
+    const [[joinedChat, peerKey]] = peers;
+    const next = expect.objectContaining({
+      id: nextId,
+      sessionKey: requestParams.sessionKey,
+      requesterSessionKey: null,
+    });
+    expectEvents(joinedChat, ["question.requested", "question.requested", "question.requested"]);
+    expect(JSON.parse(joinedChat.send.mock.calls[2]![0]).payload).toEqual(next);
+    expect(await call("question.get", { id: nextId }, joinedChat.ws)).toEqual([
+      true,
+      { question: next },
+      undefined,
+    ]);
+    expect(await call("question.list", {}, joinedChat.ws)).toEqual([
+      true,
+      { questions: expect.arrayContaining([{ ...original, requesterSessionKey: peerKey }, next]) },
+      undefined,
+    ]);
+  }),
+);
+
+it.each([
+  { placement: "still under its supervisor", parent: "agent:main:supervisor", routed: true },
+  { placement: "moved without the handover", parent: "agent:main:other", routed: false },
+])("routes questions of a handed-over chat $placement", ({ parent, routed }) =>
+  withQuestionFixture(async (f) => {
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: parent },
+      { ...f.entry, sessionId: "parent-chat" },
+    );
+    await f.write({ $sidebarParentKey: parent, $reportsToParent: "agent:main:supervisor" });
+    const projection = await createSessionRowProjection({ cfg: f.cfg });
+    sourceReleases.add(() => projection.dispose());
+    await projection.ensureMaterialized();
+    await registerActiveRpcSourceForTest(
+      requestParams.runId,
+      { operationalRunInstance: requesterAuthority.operationalRunInstance },
+      { sessionKey: requestParams.sessionKey, sessionId: f.entry.sessionId, agentId: "main" },
+    );
+    const viewer = questionPeer(
+      {
+        ...f.owner,
+        connect: {
+          ...f.owner.connect,
+          caps: [GATEWAY_CLIENT_CAPS.QUESTION_REQUESTER_SESSION],
+        },
+      },
+      "handover-viewer",
+    );
+    prepareGatewayRecipientProfile(viewer.ws);
+    useBroadcaster([viewer]);
+    const call = (method: string, params: Record<string, unknown>, client: GatewayClient) =>
+      callQuestionRpc(method, params, { client, cfg: f.cfg, registered: true, projection });
+    const id = "placement-question";
+    expect((await call("question.request", { ...requestParams, id }, f.producer))[0]).toBe(true);
+    const original = manager.get(id)!;
+    expect(await call("question.get", { id }, viewer.ws)).toEqual([
+      true,
+      { question: routed ? { ...original, requesterSessionKey: parent } : original },
+      undefined,
+    ]);
+  }),
+);
+
 it("keeps a trusted narrow question on worker-backed RPCs and fanout through label changes and completion", () =>
   withQuestionFixture(async (f) => {
     const owner = questionPeer(f.owner, "sql-owner");
@@ -232,7 +459,6 @@ it("keeps a trusted narrow question on worker-backed RPCs and fanout through lab
         { status: "answered", answers },
         undefined,
       ]);
-      // Completion retires requester liveness, not the ordinary question's retained read facts.
       releaseAgentRunDelegatedAuthority(requesterAuthority);
       expect(await waiting).toEqual([true, { status: "answered", answers }, undefined]);
       expect(await f.call("question.get", { id: "trusted-route" })).toMatchObject([
@@ -256,6 +482,71 @@ it("keeps a trusted narrow question on worker-backed RPCs and fanout through lab
       await manager.drain();
     }
   }));
+
+it.each(["narrow", "broad"] as const)(
+  "resolves a started %s answer whose access policy fails only its live assertion",
+  (path) =>
+    withQuestionFixture(async (f) => {
+      expect((await f.request())[0]).toBe(true);
+      const answerer = path === "narrow" ? f.owner : broadQuestionClient(f.owner);
+      const client: GatewayClient = {
+        ...answerer,
+        internal: {
+          ...answerer.internal,
+          operatorAccessAuthority: {
+            signal: new AbortController().signal,
+            assertCurrent: () => {
+              throw new GatewayOperatorAccessDeniedError("grant-revoked");
+            },
+          },
+        },
+      };
+      const answers = { answers: { destination: ["Home"] } };
+      expect(
+        await f.call("question.resolve", { id: "ordinary-question", answers }, client),
+      ).toEqual([true, { status: "answered", answers }, undefined]);
+    }),
+);
+
+it.each(["narrow", "broad"] as const)(
+  "refuses a %s answer from a connection the profile writer closed with 4001",
+  (path) =>
+    withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async (state) => {
+      const f = await fixture(state);
+      expect((await f.request())[0]).toBe(true);
+      const answerer = path === "narrow" ? f.owner : broadQuestionClient(f.owner);
+      const profileId = answerer.authenticatedUserProfile!.profileId;
+      const authority = resolveGatewayOperatorAccessAuthority(profileId, f.cfg, {
+        requireLivePolicySet: true,
+      });
+      assert(authority);
+      const { ws: client } = questionPeer(
+        { ...answerer, internal: { ...answerer.internal, operatorAccessAuthority: authority } },
+        `revoked-${path}`,
+      );
+      const close = vi.fn();
+      const handler = { close, setCloseCause: vi.fn() };
+      expect(bindGatewayConnectOperatorAccess({ handler } as never, client)).toBe(true);
+
+      const other = await ensureCanonicalUserProfileForEmail("question-successor@example.test");
+      await linkCanonicalUserProfileEmail("question-owner@example.test", other.id);
+
+      expect(client.invalidated).toBe(true);
+      expect(close).toHaveBeenCalledExactlyOnceWith(
+        4001,
+        gatewayOperatorAccessError("profile-invalidated").message,
+      );
+      const answers = { answers: { destination: ["Home"] } };
+      expect(
+        await f.call("question.resolve", { id: "ordinary-question", answers }, client),
+      ).toMatchObject([
+        false,
+        undefined,
+        { code: "FORBIDDEN", message: "This connection lost access. Reconnect and try again." },
+      ]);
+      expect(manager.get("ordinary-question")?.status).toBe("pending");
+    }),
+);
 
 it("fans out requester-only questions after draft visibility changes with no global event grant", () =>
   withQuestionFixture(async (f) => {
@@ -297,7 +588,6 @@ it("fans out requester-only questions after draft visibility changes with no glo
     broad.send.mockClear();
     broadcaster.broadcast(resolved[0], resolved[1], resolved[2]);
     expect(owner.send).not.toHaveBeenCalled();
-    // Prepared sharing is scoped to the original synchronous fanout, including broad clients.
     expect(broad.send).not.toHaveBeenCalled();
     for (const event of [
       "question.requested",
@@ -700,6 +990,8 @@ it.each(["source", "generation"] as const)(
     withQuestionFixture(async (f) => {
       const source = f.sourceController;
       const narrow = questionPeer(f.owner, "retired-narrow");
+      const handler = { close: vi.fn(), setCloseCause: vi.fn() };
+      bindGatewayConnectOperatorAccess({ handler } as never, narrow.ws);
       const broad = questionPeer(broadQuestionClient(f.viewer), "retired-broad");
       const admin = questionPeer(adminRequestClient, "retired-admin");
       useBroadcaster([narrow, broad, admin]);

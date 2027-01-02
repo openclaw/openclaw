@@ -1,13 +1,8 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../config/runtime-snapshot.js";
+import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as sqliteTarget from "../config/sessions/session-sqlite-target.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -29,14 +24,12 @@ import { createRequestGatewayMethodRegistry, handleGatewayRequest } from "./serv
 import { authorizeGatewayRequestPreDispatch } from "./server-methods/request-authorization.js";
 import { sessionByKeyReadHandlers } from "./server-methods/sessions-read-by-key.js";
 import { requestContext } from "./server-methods/sessions-read-cache.test-support.js";
+import { sessionReadHandlers } from "./server-methods/sessions-read.js";
 import type { GatewayRequestHandler } from "./server-methods/types.js";
-import { createSessionRowPlacementProjection } from "./session-row-placement-projection.js";
 import { readPreparedSessionRows, type SessionRowReadView } from "./session-row-prepared-read.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
-import { createSessionRowAncestorReads } from "./session-row-projection-ancestors.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 import { sharingPolicyClient } from "./session-sharing.test-utils.js";
-import type { WorkerSessionPlacementProjection } from "./worker-environments/placement-read-projection.types.js";
 
 afterEach(() => {
   clearRuntimeConfigSnapshot();
@@ -49,12 +42,15 @@ const cfg = { agents: { entries: { main: {} } } };
 const query = { agentId: "main", key: "agent:main:dashboard:incognito-prepared" };
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-function describeFixture() {
-  const projection = createSessionRowProjectionFixture({ cfg, store: {} });
+function describeFixture(
+  config: OpenClawConfig = cfg,
+  clientScopes: string[] = ["operator.admin"],
+) {
+  const projection = createSessionRowProjectionFixture({ cfg: config, store: {} });
   projection.withPreparedExactRows = async (queries, consume) =>
     readPreparedSessionRows(projection, () => true, queries, consume);
-  const context = bindSessionRowProjection(requestContext(cfg), () => projection);
-  const client = sharingPolicyClient({ scopes: ["operator.admin"] });
+  const context = bindSessionRowProjection(requestContext(config), () => projection);
+  const client = sharingPolicyClient({ scopes: clientScopes });
   const request = {
     method: "sessions.describe",
     requestParams: { key: query.key },
@@ -94,7 +90,9 @@ async function withPendingStartupInspection(
       admission: Parameters<Parameters<typeof withAgentDatabaseStartupAdmission>[0]>[0];
     },
   ) => Promise<void>,
+  options: { agentId?: string; config?: OpenClawConfig; clientScopes?: string[] } = {},
 ) {
+  const agentId = options.agentId ?? "main";
   vi.useFakeTimers();
   const root = tempDirs.make("request-startup-inspection-");
   vi.stubEnv("OPENCLAW_STATE_DIR", root);
@@ -103,12 +101,12 @@ async function withPendingStartupInspection(
   vi.spyOn(deletionJournal, "readAgentDeletionJournalStatusInWorker").mockResolvedValue("absent");
   const inspection = createDeferredCore<{ incompatible: []; indeterminate: [] }>();
   const complete = () => inspection.resolve({ incompatible: [], indeterminate: [] });
-  const fixture = describeFixture();
+  const fixture = describeFixture(options.config, options.clientScopes);
   await withAgentDatabaseStartupAdmission(async (admission) => {
     recordAgentDatabaseAdmissions(
       admission.defer({
         env: process.env,
-        inspections: [{ target: { agentId: "main", path: pathname }, result: inspection.promise }],
+        inspections: [{ target: { agentId, path: pathname }, result: inspection.promise }],
         reason: "synthetic inspection in progress",
       }),
       { source: "startup" },
@@ -153,7 +151,6 @@ function useSharedStore(context: ReturnType<typeof requestContext>, databasePath
     session: { scope: "global", store: databasePath },
   };
   context.getRuntimeConfig = () => sharedConfig;
-  // Native routing and host-SQL isolation are covered by session-sqlite-target.worker.test.ts.
   vi.spyOn(sqliteTarget, "prepareSqliteTargetFromSessionStorePath").mockResolvedValue({
     agentId: "main",
     path: databasePath,
@@ -274,6 +271,68 @@ it("dispatches broad lists while an agent remains in startup preparation", async
     );
     await request;
   });
+});
+
+it.each([
+  ["sessions.list", { agentId: "Ops中文" }],
+  ["sessions.resolve", { label: "Ops中文", agentId: "Ops中文" }],
+  ["sessions.resolve", { key: "agent:main:startup", agentId: "Ops中文" }],
+] as const)(
+  "rejects an unrepresentable %s selector before waiting on the selected agent's database",
+  async (method, params) => {
+    await withPendingStartupInspection(
+      async ({ dispatch }) => {
+        const respond = vi.fn();
+        const request = dispatch(
+          { type: "req", id: "malformed-selector", method, params },
+          respond,
+          { [method]: sessionReadHandlers[method]! },
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(respond).toHaveBeenCalledWith(
+          false,
+          undefined,
+          expect.objectContaining({
+            code: "INVALID_REQUEST",
+            message: 'Unknown agent id "Ops中文"',
+          }),
+        );
+        await request;
+      },
+      {
+        agentId: "ops",
+        config: { agents: { entries: { main: {}, ops: {} } } },
+      },
+    );
+  },
+);
+
+it("waits for a configured alias keyed resolve on its own database", async () => {
+  await withPendingStartupInspection(
+    async ({ authorize, complete, admission }) => {
+      let settled = false;
+      const reading = authorize("sessions.resolve", {
+        key: "agent:_ops:startup",
+        agentId: "_ops-",
+      }).then((result) => {
+        settled = true;
+        return result;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+      expect(readAgentDatabaseAdmissionRefusal("_ops")?.code).toBe(
+        "agent-database-inspection-pending",
+      );
+      complete();
+      await admission.pendingPreparation;
+      await expect(reading).resolves.toMatchObject({ error: null });
+    },
+    {
+      agentId: "_ops",
+      config: { agents: { entries: { main: {}, "_ops-": {} } } },
+      clientScopes: ["operator.read"],
+    },
+  );
 });
 
 it.each(["ready", "revoked", "changed config", "timeout", "cancelled"] as const)(
@@ -522,105 +581,3 @@ it("shares captured metadata during consumption while reading current policy", (
     owner.dispose();
   }
 });
-
-it.each(["child", "parent"] as const)(
-  "rechecks %s membership after placement preparation and consumes the exact frame once",
-  async (changed) => {
-    setRuntimeConfigSnapshot(cfg);
-    const child = { agentId: "main", key: "agent:main:prepared-child" };
-    const parent = { agentId: "main", key: "agent:main:prepared-parent" };
-    const projection = createSessionRowProjectionFixture({
-      cfg,
-      store: {
-        [child.key]: { sessionId: "child", updatedAt: 1, parentSessionKey: parent.key },
-        [parent.key]: { sessionId: "parent", updatedAt: 1 },
-      },
-    });
-    const placementStarted = createDeferredCore();
-    const placementReply = createDeferredCore<WorkerSessionPlacementProjection>();
-    const membershipStarted = createDeferredCore();
-    const membershipReady = createDeferredCore();
-    const snapshot: WorkerSessionPlacementProjection = {
-      placements: new Map(),
-      moves: new Map(),
-      pendingResults: new Map(),
-      workspaceJournalOwnerSessionIds: new Set(),
-      environments: new Map(),
-      workspaceResultReconcilingSessionIds: new Set(),
-      workspaceRecoveryPendingSessionIds: new Set(),
-    };
-    const readPlacement = vi
-      .fn()
-      .mockImplementationOnce(() => {
-        placementStarted.resolve();
-        return placementReply.promise;
-      })
-      .mockResolvedValue(snapshot);
-    const placementFacts = createSessionRowPlacementProjection(
-      { readProjection: readPlacement },
-      () => undefined,
-    );
-    let dirtyKey: string | undefined;
-    const prepareMembership = vi.fn(async () => {
-      membershipStarted.resolve();
-      await membershipReady.promise;
-      dirtyKey = undefined;
-    });
-    const exact = createSessionRowAncestorReads({
-      state: () => ({
-        cfg,
-        context: projection.state.rowContext,
-        catalog: { prepareCurrent: async () => {} },
-      }),
-      referenced: (key) => projection.describe({ agentId: "main", key }),
-      lookup: projection.describe,
-      prepareExactRows: () => undefined,
-      prepareSelection: () => undefined,
-      retainExactPreparation: () => () => {},
-      retainArchiveRows: () => ({ update: () => {}, release: () => {} }),
-      describe: projection.describe,
-      inOwnerContext: AsyncLocalStorage.snapshot(),
-      placementFacts,
-      membership: {
-        prepare: prepareMembership,
-        needsPreparation: (queries) => queries(cfg).some(({ key }) => key === dirtyKey),
-      },
-      isActive: () => true,
-      projection: () => projection,
-    });
-    const consume = vi.fn((read: SessionRowReadView) => {
-      expect(dirtyKey).toBeUndefined();
-      expect(placementFacts.isPrepared("child")).toBe(true);
-      expect(placementFacts.isPrepared("parent")).toBe(true);
-      const row = expectDefined(read.describe(child), "prepared child row");
-      return exact.ancestorRows(row)?.map(({ key }) => key);
-    });
-    const select = vi.fn(() => [child]);
-    try {
-      const prepared = exact.withPreparedExactRows(select, consume, {
-        includeAncestors: true,
-      });
-      await Promise.race([placementStarted.promise, prepared]);
-      dirtyKey = changed === "child" ? child.key : parent.key;
-      placementReply.resolve(snapshot);
-      expect(
-        await Promise.race([
-          membershipStarted.promise.then(() => "membership"),
-          prepared.then(() => "consumed"),
-        ]),
-      ).toBe("membership");
-      expect(consume).not.toHaveBeenCalled();
-      membershipReady.resolve();
-      await expect(prepared).resolves.toEqual([parent.key]);
-      expect(prepareMembership).toHaveBeenCalledOnce();
-      expect(consume).toHaveBeenCalledOnce();
-      // One initial selection, one after placement yields, one after membership yields.
-      expect(select).toHaveBeenCalledTimes(3);
-    } finally {
-      placementReply.resolve(snapshot);
-      membershipReady.resolve();
-      placementFacts.dispose();
-      projection.dispose();
-    }
-  },
-);

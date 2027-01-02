@@ -13,7 +13,7 @@ import { CronService } from "../../cron/service.js";
 import { createCronStoreHarness, createNoopLogger } from "../../cron/service.test-harness.js";
 import type { CronJob } from "../../cron/types.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
-import { projectCronListJobs } from "../../gateway/server-methods/cron-list-projection.js";
+import { projectCronListPage } from "../../gateway/server-methods/cron-list-projection.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { applyCodeModeCatalog } from "../code-mode.js";
@@ -218,8 +218,17 @@ describe("automations output contract", () => {
     const blocked: CronJob = {
       ...job,
       enabled: false,
+      lifetime: "temporary",
       schedule: { kind: "at", at: new Date(1000).toISOString() },
-      state: { oneShotEnded: true },
+      state: {
+        retiredAtMs: 1100,
+        oneShotEnded: true,
+        review: {
+          reviewedAtMs: 1000,
+          configRevision: "reviewed",
+          offer: { kind: "prompt", message: "Check once.", reason: "Fewer reads." },
+        },
+      },
       id: "dm-capped-watcher",
       sessionTarget: "isolated",
       payload: { kind: "agentTurn", message: "Check the queue", toolsAllow: ["read"] },
@@ -231,11 +240,14 @@ describe("automations output contract", () => {
       jobs: [freezeJsonSnapshot(structuredClone(blocked))],
       snapshotRevision: "blocked-inventory",
     };
-    const compactList = { ...source, jobs: projectCronListJobs(cron, source, true) };
+    const compactList = projectCronListPage(cron, source, true);
     const details = cronJobReadView(blocked);
     expect(compactList.jobs[0]).toMatchObject({
+      lifetime: "temporary",
+      retiredAtMs: 1100,
       oneShotEnded: true,
       reauthorizationRequired: true,
+      review: blocked.state.review,
     });
     expect(details).toMatchObject({ reauthorizationRequired: true });
     const gatewayCall = vi
@@ -243,7 +255,7 @@ describe("automations output contract", () => {
       .mockResolvedValueOnce(await cron.status())
       .mockResolvedValueOnce(details)
       .mockResolvedValueOnce(compactList)
-      .mockResolvedValueOnce({ ...source, jobs: projectCronListJobs(cron, source, false) });
+      .mockResolvedValueOnce(projectCronListPage(cron, source, false));
     const gatewaySpy = vi.spyOn(gatewayModule, "callGatewayTool").mockImplementation(gatewayCall);
     onTestFinished(() => gatewaySpy.mockRestore());
     const tool = createCronTool();
@@ -258,6 +270,24 @@ describe("automations output contract", () => {
       expect(Value.Errors(outputSchema, result.details), args.action).toEqual([]);
     }
     expect(gatewayCall).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps due as the default and explains how to run a future job manually", async () => {
+    const gatewayCall = vi.fn().mockResolvedValue({ ok: true, ran: false, reason: "not-due" });
+    mockGateway(gatewayCall);
+    const tool = createCronTool();
+    const result = await tool.execute("not-due", { action: "run", jobId: "job" });
+    expect(gatewayCall.mock.calls[0]?.[2]).toEqual({
+      id: "job",
+      mode: "due",
+      waitTimeoutMs: 60_000,
+    });
+    expect(result.details).toMatchObject({
+      ran: false,
+      reason: "not-due",
+      note: expect.stringContaining('runMode: "force"'),
+    });
+    expectOutput(tool, result.details);
   });
 
   it("still runs on a shipped Gateway that rejects the run wait", async () => {
@@ -283,6 +313,128 @@ describe("automations output contract", () => {
     ]);
     expect(result.details).toMatchObject({ runId: "manual:job:1", note: expect.any(String) });
     expectOutput(tool, result.details);
+  });
+
+  const runArgs = { action: "run", jobId: "job", runMode: "force" };
+  it.each([
+    ["omitted", runArgs, 60_000],
+    ["minimum", { ...runArgs, timeoutMs: 1 }, 1],
+    ["explicit", { ...runArgs, timeoutMs: 10_000 }, 10_000],
+    ["below cap", { ...runArgs, timeoutMs: 599_999 }, 599_999],
+    ["at cap", { ...runArgs, timeoutMs: 600_000 }, 600_000],
+    ["above cap", { ...runArgs, timeoutMs: 600_001 }, 600_000],
+    ["large", { ...runArgs, timeoutMs: 3_600_000 }, 600_000],
+    ["largest safe integer", { ...runArgs, timeoutMs: Number.MAX_SAFE_INTEGER }, 600_000],
+    ["null", { ...runArgs, timeoutMs: null }, 60_000],
+    ["empty", { ...runArgs, timeoutMs: "" }, 60_000],
+    ["blank", { ...runArgs, timeoutMs: "   " }, 60_000],
+    ["numeric string", { ...runArgs, timeoutMs: "10000" }, 10_000],
+    ["alias", { ...runArgs, timeout_ms: 10_000 }, 10_000],
+    ["trimmed action", { ...runArgs, action: " run ", timeoutMs: 10_000 }, 10_000],
+    ["null prototype", { __proto__: null, ...runArgs, timeoutMs: 10_000 }, 10_000],
+  ] as const)("matches the cron.run transport deadline: %s", async (_, args, waitTimeoutMs) => {
+    const gatewayCall = vi
+      .fn()
+      .mockResolvedValue({ ok: true, enqueued: true, runId: "manual:job:1" });
+    mockGateway(gatewayCall);
+    const tool = createCronTool();
+    await tool.execute("run-budget", args);
+    expect(gatewayCall).toHaveBeenCalledOnce();
+    const [method, options, params] = gatewayCall.mock.calls[0] ?? [];
+    expect(method).toBe("cron.run");
+    expect(params).toMatchObject({ id: "job", mode: "force", waitTimeoutMs });
+    expect(options).toMatchObject({ timeoutMs: waitTimeoutMs + 60_000 });
+    expect(tool.getExecutionTimeoutMs?.(args)).toBe(waitTimeoutMs + 60_000);
+  });
+
+  it("returns undefined without throwing for non-run, malformed, or hostile timeout budget inputs", async () => {
+    const gatewayCall = vi.fn().mockResolvedValue({ ok: true });
+    mockGateway(gatewayCall);
+    const tool = createCronTool();
+    expect(tool.getExecutionTimeoutMs).toBeTypeOf("function");
+
+    const throwingAction = Object.defineProperty({}, "action", {
+      enumerable: true,
+      get() {
+        throw new Error("action getter threw");
+      },
+    });
+    const throwingTimeout = Object.defineProperty({ action: "run" }, "timeoutMs", {
+      enumerable: true,
+      get() {
+        throw new Error("timeoutMs getter threw");
+      },
+    });
+    const inheritedRun = Object.create({ action: "run", timeoutMs: 10_000 });
+    const { proxy: revokedProxy, revoke } = Proxy.revocable(
+      { action: "run", timeoutMs: 10_000 },
+      {},
+    );
+    revoke();
+
+    const ignoredInputs: unknown[] = [
+      undefined,
+      null,
+      "run",
+      42,
+      true,
+      ["run"],
+      inheritedRun,
+      revokedProxy,
+      throwingAction,
+      throwingTimeout,
+      {},
+      { timeoutMs: 10_000 },
+      { action: "" },
+      { action: "   " },
+      { action: 123, timeoutMs: 10_000 },
+      { action: "RUN", timeoutMs: 10_000 },
+      { action: "list", timeoutMs: 10_000 },
+      { action: "status", timeoutMs: 10_000 },
+      { action: "get", jobId: "job", timeoutMs: 10_000 },
+      { action: "add", timeoutMs: 10_000 },
+      { action: "update", jobId: "job", timeoutMs: 10_000 },
+      { action: "remove", jobId: "job", timeoutMs: 10_000 },
+      { action: "runs", jobId: "job", timeoutMs: 10_000 },
+      { action: "wake", text: "hi", timeoutMs: 10_000 },
+      { action: "bind", jobId: "job", timeoutMs: 10_000 },
+      { action: "plan", names: ["a"], timeoutMs: 10_000 },
+    ];
+
+    for (const input of ignoredInputs) {
+      expect(() => tool.getExecutionTimeoutMs?.(input)).not.toThrow();
+      expect(tool.getExecutionTimeoutMs?.(input)).toBeUndefined();
+    }
+
+    const invalidTimeouts: unknown[] = [
+      0,
+      -1,
+      10.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      Number.MAX_SAFE_INTEGER + 1,
+      "abc",
+      "0",
+      "-5",
+      true,
+      {},
+      [],
+    ];
+
+    for (const timeoutMs of invalidTimeouts) {
+      const args = { action: "run", jobId: "job", timeoutMs };
+      expect(() => tool.getExecutionTimeoutMs?.(args)).not.toThrow();
+      expect(tool.getExecutionTimeoutMs?.(args)).toBeUndefined();
+    }
+
+    const rejectedTimeouts: unknown[] = [0, -1, 10.5, Number.NaN, "abc"];
+    for (const timeoutMs of rejectedTimeouts) {
+      await expect(
+        tool.execute("invalid-timeout", { action: "run", jobId: "job", timeoutMs }),
+      ).rejects.toThrow(/timeoutMs must be a positive integer/);
+    }
+    expect(gatewayCall).not.toHaveBeenCalled();
   });
 
   it("preserves terminal approval outcomes through direct tools, Tool Search, and Code Mode", async () => {
@@ -323,7 +475,6 @@ describe("automations output contract", () => {
         });
       }
     }
-    // Similar error text cannot turn a validation failure into a native decision.
     gatewayCall.mockRejectedValueOnce(
       new GatewayClientRequestError({
         code: "INVALID_REQUEST",
@@ -342,7 +493,7 @@ describe("automations output contract", () => {
       jobs: [freezeJsonSnapshot(structuredClone(compactSourceJob))],
       snapshotRevision: "inventory-revision",
     };
-    const list = { ...source, jobs: projectCronListJobs(cron, source, true) };
+    const list = projectCronListPage(cron, source, true);
     const replies: Record<string, unknown> = {
       "cron.list": list,
       "cron.status": { enabled: true, jobs: 1 },
@@ -388,8 +539,6 @@ describe("automations output contract", () => {
       update: { ...streamJob, streamExecutionApproval: receipt },
     };
     const execute = tool.execute;
-    // Approval integration owns receipt production. These accepted result samples
-    // exercise the strict model-facing schema and both result projections.
     tool.execute = async (...args) => {
       const input = args[1];
       if (isRecord(input) && input.action === "add") {
@@ -438,6 +587,8 @@ async function checkContracts(action: "list" | "runs", input: Parameters<typeof 
   const { includeDisabled, inventoryHint }: { includeDisabled: boolean; inventoryHint: string } = listed;
   await automations({action:"plan",names:["Invoice check", "Follow-up"]});
   await automations({action:"add",position:2,job:${JSON.stringify(createJob)}});
+  const scratch = await automations({action:"scratch_get"});
+  const checklist: string | undefined = scratch.scratch?.content;
   const planned = await automations({action:"plan",slots:[{slotId:"invoice", name:"Invoice check"}]});
   const bound = await automations({action:"add",planId:planned.planId,slotId:planned.slots[0].slotId,job:${JSON.stringify(createJob)}});
   if (bound.automationCreation?.status === "created") {

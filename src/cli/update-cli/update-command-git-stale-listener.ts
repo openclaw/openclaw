@@ -9,7 +9,6 @@ import {
 } from "../daemon-cli/restart-health.js";
 import type { UpdateServiceRestartParams } from "./update-command-service-context-types.js";
 
-/** No owner row names the old listener. Bind it to this profile before stale-PID recovery. */
 export async function recoverStaleGitListener(
   params: UpdateServiceRestartParams & { unverifiedGitHandoff?: { incumbentPid?: number } },
   health: GatewayRestartSnapshot,
@@ -19,7 +18,6 @@ export async function recoverStaleGitListener(
   const stalePid = (snapshot: GatewayRestartSnapshot) => {
     const { runtime, portUsage } = snapshot;
     const [pid] = snapshot.staleGatewayPids;
-    // stale-pids already excludes a healthy listener, an observed owner and a protected hold.
     return !snapshot.healthy &&
       snapshot.waitOutcome === "stale-pids" &&
       snapshot.staleGatewayPids.length === 1 &&
@@ -66,8 +64,6 @@ export async function recoverStaleGitListener(
   if (stalePid(current) !== pid) {
     return current;
   }
-  // The PID may recycle during the cleanup owner's first asynchronous lease read.
-  // Bind its first signal to the lock; its own start checks guard later group members.
   let firstSignal = true;
   const terminated = await terminateStaleGatewayPids([pid], {
     env,
@@ -85,8 +81,6 @@ export async function recoverStaleGitListener(
   if (!terminated.includes(pid)) {
     return current;
   }
-  // The verifier may compare a replacement to this lock-bound predecessor. Removal
-  // does not itself establish the identity, build or readiness of the new listener.
   if (params.unverifiedGitHandoff) {
     params.unverifiedGitHandoff.incumbentPid = pid;
   }

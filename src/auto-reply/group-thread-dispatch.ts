@@ -1,13 +1,15 @@
 import { normalizeChatType } from "../channels/chat-type.js";
 import {
+  combineAgentRunTerminalOutcomes,
   readAgentRunTerminalOutcome,
   recordAgentRunTerminalOutcome,
+  type AgentRunTerminalOutcome,
 } from "../channels/turn/agent-run-terminal-outcome.js";
 import { buildAgentSessionKey } from "../routing/resolve-route.js";
 import {
-  DEFAULT_ACCOUNT_ID,
   isAcpSessionKey,
   normalizeAccountId,
+  resolveGroupAccountIsolationThreadId,
   resolveThreadSessionKeys,
   toAgentRequestSessionKey,
   toAgentStoreSessionKey,
@@ -23,6 +25,7 @@ import {
   recordGroupThreadReply,
 } from "./group-thread-context.js";
 import { runGroupThread } from "./group-thread.js";
+import { resolveInboundMediaTitleObserver } from "./inbound-media-title.js";
 import { isReplyPayloadTerminalContent } from "./reply-payload.js";
 import { resolveBoundAcpDispatchSessionKey } from "./reply/dispatch-from-config.context.js";
 import type {
@@ -100,7 +103,6 @@ function participantDispatcher(parent: ReplyDispatcher): ReplyDispatcher {
     getCancelledCounts: () => mapReplyDispatchCounts(counts, (value) => value.cancelled),
     getFailedCounts: () =>
       mapReplyDispatchCounts(counts, (value) => value.failedBeforeSend + value.failedAfterSend),
-    // The physical channel dispatcher belongs to the root, not an individual participant.
     markComplete: () => {},
   };
 }
@@ -108,6 +110,7 @@ function participantDispatcher(parent: ReplyDispatcher): ReplyDispatcher {
 function prepareParticipant(
   params: DispatchFromConfigParams,
   sessionKey: string,
+  observeInboundMedia?: (source: string) => void,
 ): DispatchFromConfigParams {
   const turn = getGroupThreadTurn();
   if (!turn) {
@@ -143,7 +146,6 @@ function prepareParticipant(
           CommandInterpretationSuppressed: true,
           MessageSid: turn.messageId,
           MessageSidFull: params.ctx.MessageSidFull ?? params.ctx.MessageSid,
-          // Keep transport reply references anchored to the physical inbound message.
           ReplyToId: params.ctx.ReplyToId ?? params.ctx.MessageSid,
           ReplyToIdFull: params.ctx.ReplyToIdFull ?? params.ctx.MessageSidFull,
         }
@@ -160,7 +162,10 @@ function prepareParticipant(
       }),
     );
   }
-  const runState = bindGroupThreadDispatchContext(ctx);
+  const runState = bindGroupThreadDispatchContext(
+    ctx,
+    turn.round === 1 ? observeInboundMedia : undefined,
+  );
   return {
     ...params,
     ctx,
@@ -189,12 +194,15 @@ function prepareParticipant(
         }),
         promptCacheKey: undefined,
         onSessionPrepared: undefined,
+        onMediaTitleSource: undefined,
         replyOperation: undefined,
         [REPLY_OPERATION_RUN_STATE]: undefined,
         onQueuedFollowupReplyBatch: undefined,
         onQueuedFollowupAdmitted: undefined,
         onQueuedFollowupSettled: undefined,
         queuedDeliveryCorrelations: undefined,
+        prepareQueuedOriginReply: undefined,
+        queuedOriginReply: undefined,
       }),
       { sessionKey },
     ),
@@ -214,7 +222,6 @@ function resolvePeer(ctx: FinalizedMsgContext, channel: string): string | undefi
   return unprefixed.replace(/^(?:group|channel):/, "");
 }
 
-/** Returns undefined for ordinary single-agent turns, including exclusively bound ACP rooms. */
 export async function dispatchGroupThread(
   params: DispatchFromConfigParams,
   dispatch: DispatchReplyFromConfig,
@@ -250,6 +257,16 @@ export async function dispatchGroupThread(
     params.replyOptions?.abortSignal,
     params.replyOptions?.turnAdoptionLifecycle?.abortSignal,
   ].filter((signal): signal is AbortSignal => signal !== undefined);
+  const abortSignal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
+  let publish = resolveInboundMediaTitleObserver(ctx) ?? params.replyOptions?.onMediaTitleSource;
+  const observeInboundMedia = (source: string) => {
+    if (!publish || abortSignal?.aborted) {
+      return;
+    }
+    const notify = publish;
+    publish = undefined;
+    notify(source);
+  };
   const run = await runGroupThread<DispatchFromConfigResult>({
     cfg,
     group,
@@ -260,11 +277,10 @@ export async function dispatchGroupThread(
     messageId: ctx.MessageSid,
     text: ctx.rawText ?? ctx.RawBody ?? ctx.Body ?? "",
     mentionedAgentIds: ctx.GroupThread?.mentionedAgentIds,
-    abortSignal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
+    abortSignal,
     formatReply: params.replyOptions?.groupThreadReplyFormatter,
     runTurn: async (turn) => {
       await adoptGroupThreadRoot(params.replyOptions?.turnAdoptionLifecycle);
-      // Direct-message routing may already isolate accounts and chat-qualified topics.
       const resolvedDirectKey = kind === "direct" ? ctx.SessionKey : undefined;
       let sessionKey = resolvedDirectKey
         ? toAgentStoreSessionKey({
@@ -279,10 +295,10 @@ export async function dispatchGroupThread(
             dmScope: ctx.DmScope ?? cfg.session?.dmScope,
             identityLinks: cfg.session?.identityLinks,
           });
-      if (kind !== "direct" && accountId !== DEFAULT_ACCOUNT_ID) {
+      if (kind !== "direct") {
         sessionKey = resolveThreadSessionKeys({
           baseSessionKey: sessionKey,
-          threadId: `${channel}-account-${accountId}`,
+          threadId: resolveGroupAccountIsolationThreadId({ channel, accountId }),
         }).sessionKey;
       }
       if (!resolvedDirectKey) {
@@ -291,7 +307,7 @@ export async function dispatchGroupThread(
           threadId: ctx.MessageThreadId?.toString(),
         }).sessionKey;
       }
-      const child = prepareParticipant(params, sessionKey);
+      const child = prepareParticipant(params, sessionKey, observeInboundMedia);
       return withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) });
     },
   });
@@ -323,13 +339,15 @@ export async function dispatchGroupThread(
       : {}),
     ...(metadata.length > 0 ? { sessionMetadataChanges: metadata } : {}),
   };
-  if (
-    run.failedTurns > 0 ||
-    run.results.some((value) => readAgentRunTerminalOutcome(value) === "failed")
-  ) {
-    recordAgentRunTerminalOutcome(result, "failed");
-  } else if (run.results.some((value) => readAgentRunTerminalOutcome(value) === "completed")) {
-    recordAgentRunTerminalOutcome(result, "completed");
+  let outcome: AgentRunTerminalOutcome | undefined = run.failedTurns > 0 ? "failed" : undefined;
+  for (const value of run.results) {
+    const recorded = readAgentRunTerminalOutcome(value);
+    if (recorded) {
+      outcome = combineAgentRunTerminalOutcomes(outcome, recorded);
+    }
+  }
+  if (outcome) {
+    recordAgentRunTerminalOutcome(result, outcome);
   }
   return result;
 }

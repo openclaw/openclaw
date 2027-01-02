@@ -23,6 +23,11 @@ struct ChatRunStartupTests {
         #expect(ChatRunStartup.state(phase: "something_new", retry: nil) == nil)
     }
 
+    @Test func `worktree base preparation shows workspace progress before the model starts`() {
+        #expect(ChatRunStartup.state(phase: "preparing_worktree_base", retry: nil)
+            == .status("Preparing workspace…", retrying: false))
+    }
+
     @Test func `a replayed older status does not come back after the run moved on`() {
         let waiting = self.status("Waiting for a response…", seq: 3)
         // Newer status replaces older; an older or unsequenced one is ignored.
@@ -52,34 +57,10 @@ struct ChatRunStartupTests {
     }
 }
 
-private struct StartupStatusTransport: OpenClawChatTransport {
-    func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
-        .init(sessionKey: sessionKey, sessionId: nil, messages: [], thinkingLevel: nil)
-    }
-
-    func sendMessage(
-        sessionKey _: String,
-        message _: String,
-        thinking _: String,
-        idempotencyKey: String,
-        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        .init(runId: idempotencyKey, status: "started")
-    }
-
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        true
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
-    }
-}
-
 @MainActor
 struct ChatRunStartupTransportTests {
     private func model() -> OpenClawChatViewModel {
-        let model = OpenClawChatViewModel(sessionKey: "main", transport: StartupStatusTransport())
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         model.pendingRuns.insert("r")
         return model
     }
@@ -306,8 +287,24 @@ struct ChatRunStartupTransportTests {
             thinkingLevel: nil,
             inFlightRun: .init(runId: "r", text: text, events: events))
         #expect(model.applyHistoryPayload(
-            payload, for: model.beginHistoryRequest(), preservingOptimisticLocalMessages: true,
+            payload,
+            for: model.beginHistoryRequest(),
+            preservingOptimisticLocalMessages: true,
             decodedMessages: []))
+    }
+
+    @Test func `opening a chat mid-reply keeps what woke it`() throws {
+        let model = self.model()
+        defer { model.clearPendingRuns() }
+        let events = #"""
+        [{"runId":"r","seq":1,"ts":1000,"stream":"lifecycle",
+          "data":{"phase":"start","continuation":{"source":"exec"}}}]
+        """#
+        try self.replay(events, model: model)
+        let wake = try #require(model.liveWake)
+        #expect(wake.runID == "r" && wake.source == "exec" && wake.at == 1000)
+        try self.replay(events, model: model)
+        #expect(model.liveWake == wake)
     }
 
     @Test func `history restores startup and orders replayed output before retry`() throws {
@@ -461,7 +458,7 @@ struct ChatRunStartupTransportTests {
     }
 
     @Test func `a run another client started is taken up at its first status`() throws {
-        let model = OpenClawChatViewModel(sessionKey: "main", transport: StartupStatusTransport())
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         defer { model.clearPendingRuns() }
         model.activeSessionRunIDs = ["r"]
         try self.chat(
@@ -479,7 +476,7 @@ struct ChatRunStartupTransportTests {
     }
 
     @Test func `a status for another session takes up nothing`() throws {
-        let model = OpenClawChatViewModel(sessionKey: "main", transport: StartupStatusTransport())
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         defer { model.clearPendingRuns() }
         try self.chat(
             #"{"runId":"r","sessionKey":"elsewhere","state":"status","phase":"starting_model","seq":3}"#,

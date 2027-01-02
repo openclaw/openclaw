@@ -7,7 +7,6 @@ const live = process.env.OPENCLAW_DEEPSEEK_UI_LIVE === "1" && Boolean(process.en
 if (!live) {
   it.skip("DeepSeek real-Gateway browser proof requires OPENCLAW_DEEPSEEK_UI_LIVE=1 and DEEPSEEK_API_KEY", () => {});
 } else {
-  // No Gateway/browser fixture graph is needed when this live proof is skipped.
   const [
     { createOpenClawTestInstance },
     { runQaGatewayFixture },

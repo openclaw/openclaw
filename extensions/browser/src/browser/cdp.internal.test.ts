@@ -3,6 +3,7 @@ import "../test-support/browser-security.mock.js";
 import * as cdpHelpers from "./cdp.helpers.js";
 import {
   captureScreenshot,
+  countAriaSnapshotNodes,
   createTargetViaCdp,
   snapshotAria,
   snapshotRoleViaCdp,
@@ -14,6 +15,7 @@ import {
   pageReplies,
   type CdpReply as Reply,
 } from "./cdp.test-support.js";
+import { createSnapshotRefAssigner } from "./snapshot-refs.js";
 
 const cdpError = (message: string): Reply => ({ error: { message } });
 const runtimeValueResult = (value: unknown) => cdpResult({ result: { value } });
@@ -44,24 +46,32 @@ it.each<[CaptureOptions, Record<string, unknown>, boolean]>([
   const { wsUrl, messages } = await startMockWsServer({
     "Page.bringToFront": cdpError("unsupported"),
     "Page.captureScreenshot": cdpResult({ data: Buffer.from("image").toString("base64") }),
+    "Runtime.evaluate": runtimeValueResult([1920, 1080]),
   });
-  expect(await captureScreenshot({ wsUrl, ...options, timeoutMs: 12_345 })).toEqual(
-    Buffer.from("image"),
-  );
+  expect(await captureScreenshot({ wsUrl, ...options, timeoutMs: 12_345 })).toEqual({
+    buffer: Buffer.from("image"),
+    ...(options.fullPage ? {} : { viewport: { width: 1920, height: 1080 } }),
+  });
   expect(socket).toHaveBeenCalledWith(wsUrl, expect.any(Function), {
     commandTimeoutMs: 12_345,
     lookup: undefined,
+    signal: undefined,
+    abortScope: "operation",
   });
   expect(messages.map(({ method }) => method)).toEqual([
     "Page.enable",
     ...(activates ? ["Page.bringToFront"] : []),
+    ...(options.fullPage ? [] : ["Runtime.evaluate"]),
     "Page.captureScreenshot",
   ]);
   expect(messages.at(-1)?.params).toEqual(params);
 });
 
 it("rejects a capture with no image data", async () => {
-  const server = await startMockWsServer({ "Page.captureScreenshot": cdpResult() });
+  const server = await startMockWsServer({
+    "Page.captureScreenshot": cdpResult(),
+    "Runtime.evaluate": runtimeValueResult(null),
+  });
   await expect(captureScreenshot({ wsUrl: server.wsUrl })).rejects.toThrow(
     "Screenshot failed: missing data",
   );
@@ -69,13 +79,14 @@ it("rejects a capture with no image data", async () => {
 it("rejects a target creation reply without an id", async () => {
   const server = await startMockWsServer({ "Target.createTarget": cdpResult() });
   await expect(
-    createTargetViaCdp({ cdpUrl: server.wsUrl, url: "https://example.com" }),
+    createTargetViaCdp({ cdpUrl: server.wsUrl, url: "https://example.com", cdpPolicy: {} }),
   ).rejects.toThrow("Target.createTarget returned no targetId");
 });
 
 it("formats bounded AX trees from the wire, dropping missing children and coercing values", async () => {
   const server = await startMockWsServer({
     "Accessibility.enable": cdpError("denied"),
+    "DOM.describeNode": cdpResult({ node: { nodeName: "BUTTON", backendNodeId: 42 } }),
     "Accessibility.getFullAXTree": cdpResult({
       nodes: [
         {
@@ -109,6 +120,16 @@ it("formats bounded AX trees from the wire, dropping missing children and coerci
   ]);
 });
 
+it("counts snapshot nodes without inspecting live controls", async () => {
+  const server = await startMockWsServer({
+    "Accessibility.getFullAXTree": axTreeResult([
+      ax("field", "textbox", "Password", { backendDOMNodeId: 42, value: { value: "••••" } }),
+    ]),
+  });
+  expect(await countAriaSnapshotNodes({ wsUrl: server.wsUrl })).toBe(1);
+  expect(server.messages.map(({ method }) => method)).not.toContain("DOM.describeNode");
+});
+
 it("returns an empty snapshot when the server omits nodes", async () => {
   const server = await startMockWsServer({ "Accessibility.getFullAXTree": cdpResult() });
   expect(await snapshotAria({ wsUrl: server.wsUrl, limit: Number.NaN })).toEqual({ nodes: [] });
@@ -117,9 +138,12 @@ it("builds role refs, promotes cursor-interactive nodes, and appends link urls",
   const server = await startMockWsServer({
     "DOM.getDocument": cdpResult({ root: { nodeId: 1 } }),
     "DOM.querySelectorAll": cdpResult({ nodeIds: [44] }),
-    "DOM.describeNode": cdpResult({
-      node: { backendNodeId: 44, attributes: ["data-openclaw-cdp-ci", "0"] },
-    }),
+    "DOM.describeNode": (msg) =>
+      msg.params?.backendNodeId === 22
+        ? cdpResult({ node: { nodeName: "BUTTON", backendNodeId: 22 } })
+        : cdpResult({
+            node: { nodeName: "DIV", backendNodeId: 44, attributes: ["data-openclaw-cdp-ci", "0"] },
+          }),
     "DOM.resolveNode": cdpResult({ object: { objectId: "link1" } }),
     "Runtime.callFunctionOn": runtimeValueResult("https://docs.openclaw.ai/"),
     "Accessibility.getFullAXTree": axTreeResult([
@@ -246,6 +270,36 @@ it("expands frames in capture order after their first rendered occurrence", asyn
   expect(mainFrameOnly.snapshot).not.toContain("child");
   expect(mainFrameOnly.refs.e6).toBeUndefined();
 });
+it("never gives a ref to a different element", async () => {
+  const field = (id: number, name: string) =>
+    ax(String(id), "textbox", name, { backendDOMNodeId: id });
+  let fields = [field(44, "Search notes"), field(45, "Title")];
+  const server = await startMockWsServer({
+    "Accessibility.getFullAXTree": () =>
+      axTreeResult([
+        ax("root", "RootWebArea", "", { childIds: fields.map((node) => node.nodeId!) }),
+        ...fields,
+      ]),
+    "Runtime.evaluate": runtimeValueResult([]),
+  });
+  const capture = async (documentIdentity: string) => {
+    const { refs } = await snapshotRoleViaCdp({
+      wsUrl: server.wsUrl,
+      assignRef: createSnapshotRefAssigner(documentIdentity),
+    });
+    return Object.fromEntries(Object.entries(refs).map(([ref, { name }]) => [name, ref]));
+  };
+
+  const before = await capture("first");
+  fields = [field(46, "Message"), field(44, "Search notes"), field(45, "Subject")];
+  const after = await capture("first");
+  const otherDocument = await capture("second");
+
+  expect(after["Search notes"]).toBe(before["Search notes"]);
+  const refs = [before["Search notes"], before.Title, after.Message, after.Subject];
+  expect(new Set([...refs, ...Object.values(otherDocument)]).size).toBe(7);
+});
+
 it("hard-bounds CDP role rendering above a requested depth", async () => {
   const nodes = Array.from({ length: 1_000 }, (_, index) =>
     ax(String(index), index === 0 ? "RootWebArea" : "generic", `n${index}`, {
@@ -286,6 +340,51 @@ it("does not count ignored nodes or unnamed generic wrappers toward page depth",
   const full = await snapshotRoleViaCdp({ wsUrl: server.wsUrl, options: { maxDepth: 1 } });
   expect(full.snapshot.split("\n")).toHaveLength(11);
   expect(full.snapshot.split("\n").at(-2)).toBe(`${"  ".repeat(9)}- generic`);
+});
+
+it("refuses the capture before reading any frame when a child frame is denied", async () => {
+  const frameRequests: unknown[] = [];
+  const server = await startMockWsServer({
+    "Page.getFrameTree": cdpResult({
+      frameTree: {
+        frame: { id: "MAIN", url: "http://localhost/" },
+        childFrames: [
+          { frame: { id: "A", url: "about:blank" } },
+          {
+            frame: { id: "B", url: "http://localhost/ad" },
+            childFrames: [{ frame: { id: "C", url: "http://127.0.0.1:9/secret" } }],
+          },
+        ],
+      },
+    }),
+    "Accessibility.getFullAXTree": (msg) => {
+      frameRequests.push(msg.params?.frameId);
+      return axTreeResult([ax("root", "RootWebArea", "", { childIds: [] })]);
+    },
+  });
+  const seen: string[][] = [];
+  const denied = new Error("denied frame");
+  await expect(
+    snapshotRoleViaCdp({
+      wsUrl: server.wsUrl,
+      assertFramesAllowed: async (urls) => {
+        seen.push(urls.toSorted());
+        throw denied;
+      },
+    }),
+  ).rejects.toBe(denied);
+  expect(seen).toEqual([["about:blank", "http://127.0.0.1:9/secret", "http://localhost/ad"]]);
+  expect(frameRequests).toEqual([]);
+
+  await expect(
+    snapshotRoleViaCdp({
+      wsUrl: server.wsUrl,
+      recurseIframes: false,
+      assertFramesAllowed: async () => {
+        throw denied;
+      },
+    }),
+  ).resolves.toMatchObject({ snapshot: "- RootWebArea" });
 });
 
 it("places child frame content after the real iframe ref, not ref-looking page text", async () => {

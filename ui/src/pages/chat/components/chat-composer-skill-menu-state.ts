@@ -5,19 +5,23 @@ import {
   getSkillCommandCompletions,
   getSkillDisplayName,
   getSlashCommandDescription,
+  resolveSkillReference,
   type SlashCommandDef,
 } from "../../../lib/chat/commands.ts";
 import {
+  hasSkillOutsideWebAddresses,
+  isEscapedReference,
+} from "../../../lib/chat/skill-reference-token.ts";
+import {
+  captureComposerPick,
+  composerInputHasFocus,
   focusComposerInput,
   readComposerEditor,
   selectComposerInput,
 } from "../../../lib/composer-input.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
 
-// Display titles may use any script (including NFD combining marks);
-// command tokens stay ASCII after selection.
 const SKILL_MENTION_CHAR = /[\p{L}\p{M}\p{N}_:-]/u;
-// Documented shell variables ($HOME/$PATH/$EDITOR) stay ordinary text.
 const UPPERCASE_SHELL_VARIABLE = /^[A-Z_][A-Z0-9_]*$/;
 
 type SkillMentionTarget = {
@@ -40,15 +44,8 @@ export type SkillMenuHost = {
   commitDraft: (next: string) => void;
   getTextarea: () => HTMLTextAreaElement | null;
   refreshCommands?: () => void | Promise<void>;
+  getSkillCommands?: () => readonly SlashCommandDef[];
 };
-
-function isEscapedReference(value: string, dollar: number): boolean {
-  let backslashes = 0;
-  for (let cursor = dollar - 1; cursor >= 0 && value[cursor] === "\\"; cursor -= 1) {
-    backslashes += 1;
-  }
-  return backslashes % 2 === 1;
-}
 
 function findSkillMentionTarget(value: string, caret: number): SkillMentionTarget | null {
   const safeCaret = Math.max(0, Math.min(caret, value.length));
@@ -70,11 +67,9 @@ function findSkillMentionTarget(value: string, caret: number): SkillMentionTarge
   }
   const query = value.slice(start, referenceEnd);
   if (query.length > 0) {
-    // Preserve literal uppercase ASCII shell variables (skills docs: $HOME, $PATH, $EDITOR).
     if (UPPERCASE_SHELL_VARIABLE.test(query)) {
       return null;
     }
-    // Require a letter so bare "$123"/"$:" do not open the menu on every dollar.
     if (!/\p{L}/u.test(query)) {
       return null;
     }
@@ -85,7 +80,9 @@ function findSkillMentionTarget(value: string, caret: number): SkillMentionTarge
   ) {
     return null;
   }
-  return { start: dollar, end: referenceEnd, query };
+  return hasSkillOutsideWebAddresses(value, [{ start: dollar }])
+    ? { start: dollar, end: referenceEnd, query }
+    : null;
 }
 
 export function skillOptionId(paneId: string, command: SlashCommandDef): string {
@@ -117,7 +114,9 @@ export function getActiveSkillMenuOptionLabel(state: SkillMenuState): string {
 
 export function createSkillMenu() {
   let generation = 0;
+  let loadingMenuGeneration: number | undefined;
   let refreshTargetStart: number | null = null;
+  let pendingEnter: { value: string; start: number; end: number; choice: string } | undefined;
   const [presentation, setState] = createStore<SkillMenuState>({
     skillMenuOpen: false,
     skillMenuItems: [],
@@ -128,6 +127,7 @@ export function createSkillMenu() {
 
   function resetSkillMenuState(state: SkillMenuState): void {
     generation += 1;
+    pendingEnter = undefined;
     state.skillCommandRefreshPending = false;
     refreshTargetStart = null;
     state.skillMenuOpen = false;
@@ -146,6 +146,11 @@ export function createSkillMenu() {
     }
     const requestGeneration = ++generation;
     state.skillCommandRefreshPending = true;
+    queueMicrotask(() => {
+      if (requestGeneration === generation) {
+        loadingMenuGeneration = requestGeneration;
+      }
+    });
     void refresh
       .catch(() => undefined)
       .finally(() => {
@@ -155,8 +160,17 @@ export function createSkillMenu() {
         setState((draft) => {
           draft.skillCommandRefreshPending = false;
           const value = host.getDraft();
-          const caret = host.getTextarea()?.selectionStart ?? value.length;
+          const textarea = host.getTextarea();
+          const caret = textarea?.selectionStart ?? value.length;
           updateSkillMenu(value, caret, draft, host, { skipRefresh: true });
+          const choice = pendingEnter?.choice;
+          pendingEnter = undefined;
+          if (choice && composerInputHasFocus(textarea)) {
+            const command = resolveSkillReference(choice, draft.skillMenuItems);
+            if (command) {
+              selectSkillMention(command, draft, host);
+            }
+          }
         });
       });
   }
@@ -168,9 +182,16 @@ export function createSkillMenu() {
     host: SkillMenuHost,
     opts: { skipRefresh?: boolean } = {},
   ): void {
+    if (
+      pendingEnter &&
+      (pendingEnter.value !== value ||
+        pendingEnter.start !== caret ||
+        pendingEnter.end !== host.getTextarea()?.selectionEnd)
+    ) {
+      pendingEnter = undefined;
+    }
     let target = value.trimStart().startsWith("/") ? null : findSkillMentionTarget(value, caret);
-    // Navigating a selected chip is not editing another $query.
-    if (target) {
+    if (target && !pendingEnter) {
       const textarea = host.getTextarea();
       if (textarea && readComposerEditor(textarea)?.isAtomicRange(target.start, target.end)) {
         target = null;
@@ -186,7 +207,7 @@ export function createSkillMenu() {
       refreshTargetStart = target.start;
       requestSkillCommandRefresh(state, host);
     }
-    const items = getSkillCommandCompletions(target.query);
+    const items = getSkillCommandCompletions(target.query, host.getSkillCommands?.());
     state.skillMenuTarget = target;
     state.skillMenuItems = items;
     state.skillMenuIndex = Math.min(state.skillMenuIndex, Math.max(0, items.length - 1));
@@ -215,6 +236,7 @@ export function createSkillMenu() {
     const retainedBeforeCaret = Math.max(0, currentCaret - target.end);
     const nextCaret = target.start + replacement.length + retainedBeforeCaret;
     resetSkillMenuState(state);
+    captureComposerPick(textarea, next);
     host.commitDraft(next);
     queueMicrotask(() => {
       const currentTextarea = host.getTextarea();
@@ -237,10 +259,17 @@ export function createSkillMenu() {
       return open;
     },
     reset: () => setState(resetSkillMenuState),
+    handleBlur(input: HTMLTextAreaElement) {
+      const activatingEditor = input.hidden && !readComposerEditor(input);
+      if (!activatingEditor) {
+        pendingEnter = undefined;
+      }
+    },
     dispose: () => {
       generation += 1;
+      pendingEnter = undefined;
     },
-    handleKeydown(event: KeyboardEvent, host: SkillMenuHost) {
+    handleKeydown(event: KeyboardEvent, host: SkillMenuHost, submitShortcut: boolean) {
       let handled = false;
       setState((draft) => {
         if (!draft.skillMenuOpen) {
@@ -250,7 +279,11 @@ export function createSkillMenu() {
         handled = handleComposerMenuKeydown(event, {
           count: items.length,
           index: draft.skillMenuIndex,
-          consumeEmpty: true,
+          consumeEmpty:
+            event.key !== "Enter" ||
+            submitShortcut ||
+            draft.skillMenuItems.length > 0 ||
+            loadingMenuGeneration === generation,
           close: () => {
             resetSkillMenuState(draft);
           },
@@ -265,6 +298,21 @@ export function createSkillMenu() {
             }
           },
         });
+        if (handled && event.key === "Enter" && draft.skillCommandRefreshPending) {
+          const textarea = host.getTextarea();
+          const choice =
+            loadingMenuGeneration === generation
+              ? draft.skillMenuTarget?.query
+              : (draft.skillMenuItems[draft.skillMenuIndex]?.name ?? draft.skillMenuTarget?.query);
+          if (textarea && choice) {
+            pendingEnter = {
+              value: textarea.value,
+              start: textarea.selectionStart,
+              end: textarea.selectionEnd,
+              choice,
+            };
+          }
+        }
       });
       return handled;
     },

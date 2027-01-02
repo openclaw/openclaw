@@ -16,13 +16,20 @@ import {
 import type { SubagentAnnounceDeliveryResult } from "../announce/subagent-announce-dispatch.js";
 import type { SubagentRunOutcome } from "../subagent-run-outcome.types.js";
 import { resolveSubagentChildSessionOwner } from "./subagent-child-session-owner.js";
-import { ensureDeliveryState, recordRequesterHandoff } from "./subagent-delivery-state.js";
+import {
+  ensureDeliveryState,
+  recordPrivateConsumption,
+  recordRequesterHandoff,
+} from "./subagent-delivery-state.js";
 import { capFrozenResultText } from "./subagent-registry-helpers.js";
 import type {
   SubagentLifecycleCommonContext,
   SubagentLifecycleOptions,
 } from "./subagent-registry-lifecycle-context.js";
-import { getCurrentSubagentRunOwner } from "./subagent-registry-memory.js";
+import {
+  getCurrentSubagentRunOwner,
+  getSubagentRequesterRunCandidates,
+} from "./subagent-registry-memory.js";
 import { resolveYieldedRunContinuation } from "./subagent-registry-run-pause.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield, hasRequesterTurn } from "./subagent-requester-turn-custody.js";
@@ -36,7 +43,9 @@ export const formatAnnounceDeliveryError = (delivery: SubagentAnnounceDeliveryRe
     delivery.error,
     delivery.reason,
     ...(delivery.phases ?? []).map((phase) =>
-      phase.error ? `${phase.phase}: ${phase.error}` : undefined,
+      phase.error && phase.error.trim() !== delivery.error?.trim()
+        ? `${phase.phase}: ${phase.error}`
+        : undefined,
     ),
   ]
     .map((value) => value?.trim())
@@ -62,15 +71,17 @@ export const recordAnnounceDeliveryResult = (
     deliveryState.deliveredAt =
       typeof delivery.deliveredAt === "number" ? delivery.deliveredAt : Date.now();
     deliveryState.lastDropReason = undefined;
+    recordPrivateConsumption(entry, delivery.requesterVisibleFinalDelivered);
     const requesterTurnRunId = entry.requesterTurnRunId?.trim();
     if (
       delivery.path === "direct" &&
       delivery.requesterVisibleFinalDelivered &&
       requesterTurnRunId
     ) {
-      const siblings = [...runs.values()].filter(
+      const siblings = [
+        ...getSubagentRequesterRunCandidates(runs, entry.requesterSessionKey),
+      ].filter(
         (sibling) =>
-          sibling.requesterSessionKey === entry.requesterSessionKey &&
           hasRequesterTurn(sibling, requesterTurnRunId) &&
           sibling.expectsCompletionMessage === true,
       );
@@ -83,7 +94,6 @@ export const recordAnnounceDeliveryResult = (
             (isSameSubagentRunOwner(sibling, entry) || sibling.delivery?.status === "delivered"),
         )
       ) {
-        // Bind final evidence before yielding; direct delivery is fenced once a yield is frozen.
         deliveryState.requesterVisibleFinal = {
           requesterTurnRunId,
           batchRunIds: siblings.map((sibling) => sibling.runId).toSorted(),
@@ -197,7 +207,6 @@ export const captureSubagentRunResult = async (
   }
   const isOwnerCurrent = () => {
     const current = getCurrentSubagentRunOwner(params.runs, entry);
-    // A yield pauses capture only while a continuation could still extend the transcript.
     return (
       current !== undefined &&
       (!isSubagentPausedByYield(current) ||
@@ -242,7 +251,6 @@ export const captureSubagentRunResult = async (
             waitForReply: entry.expectsCompletionMessage === true,
             outcome,
             ...(sessionTarget ? { sessionTarget } : {}),
-            // Only unreachable yielded collectors need a historical execution window.
             ...(entry.collect === true && isSubagentPausedByYield(entry)
               ? {
                   completedCollectorTurn: {

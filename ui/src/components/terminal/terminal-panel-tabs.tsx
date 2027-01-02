@@ -11,11 +11,13 @@ export type TerminalPanelTab = {
   shellName: string | null;
   agentId: string | null;
   cwd: string | null;
+  folderName?: string;
+  unread?: boolean;
+  inputUncertain?: boolean;
   status: "connecting" | "live" | "exited";
   exitReason?: string;
   exitCode?: number | null;
   exitSignal?: number | null;
-  /** Set for PTYs an agent opened; surfaces an "agent" pill on the tab. */
   agentOwned?: boolean;
 };
 
@@ -27,7 +29,7 @@ export function terminalPanelTabIcon() {
   );
 }
 
-function terminalTabStatusLabel(tab: TerminalPanelTab): string | null {
+export function terminalTabStatusLabel(tab: TerminalPanelTab): string | null {
   if (tab.status === "connecting") {
     return t("terminal.connecting");
   }

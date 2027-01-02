@@ -1,10 +1,17 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { resetAgentRunRegistryForTest } from "../../infra/agent-run-registry.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import * as pluginTools from "../openclaw-plugin-tools.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
+import { createPluginOnlyToolConstructionPlan } from "../test-helpers/tool-construction-plan.js";
 import { getGatewayToolCallerIdentity } from "../tools/gateway-caller-context.js";
 import { createAdmittedHostCapabilityTestFixture } from "./host-capability.test-support.js";
+import { resolveAgentHarnessBeforePromptBuildResult } from "./prompt-compaction-hook-helpers.js";
 
 const KEY = "agent:main:main";
 const hosts: Array<Awaited<ReturnType<typeof createAdmittedHostCapabilityTestFixture>>> = [];
@@ -15,11 +22,16 @@ afterEach(() => {
     host.closeAdmission();
   }
   vi.restoreAllMocks();
+  resetGlobalHookRunner();
   resetAgentRunRegistryForTest();
   clearRuntimeConfigSnapshot();
 });
 
-async function observeScoped(hostScope: "conversation" | "turn" | undefined) {
+async function observeHostTool(
+  hostScope: "conversation" | "turn" | undefined,
+  steerEligible?: boolean,
+  promptHook?: { toolsAllow?: string[] },
+) {
   setRuntimeConfigSnapshot({});
   let identity: ReturnType<typeof getGatewayToolCallerIdentity>;
   vi.spyOn(pluginTools, "resolveOpenClawPluginToolsForOptions").mockReturnValue([
@@ -39,9 +51,11 @@ async function observeScoped(hostScope: "conversation" | "turn" | undefined) {
     workspaceDir: "/workspace",
   });
   hosts.push(host);
-  host.setToolPolicyScope(hostScope);
-  // A plugin cannot claim conversation lifetime itself; only host preparation sets it.
-  const pluginOptions = { toolPolicyScope: "conversation" } as Record<string, unknown>;
+  host.setToolPolicyScope(hostScope, steerEligible);
+  const pluginOptions = {
+    toolPolicyScope: "conversation",
+    sessionEventSteerEligible: true,
+  } as Record<string, unknown>;
   const tools =
     host.hostCapabilities.createToolSurface?.({
       ...pluginOptions,
@@ -49,17 +63,24 @@ async function observeScoped(hostScope: "conversation" | "turn" | undefined) {
       runSessionKey: KEY,
       runtimeToolAllowlist: ["file_fetch"],
       includeCoreTools: false,
-      toolConstructionPlan: {
-        includeBaseCodingTools: false,
-        includeShellTools: false,
-        includeChannelTools: false,
-        includeOpenClawTools: false,
-        includePluginTools: true,
-      },
+      toolConstructionPlan: createPluginOnlyToolConstructionPlan(),
     }) ?? [];
+  if (promptHook) {
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "before_prompt_build", handler: () => promptHook }]),
+    );
+    await host.runWithScope(() =>
+      resolveAgentHarnessBeforePromptBuildResult({
+        prompt: "hello",
+        developerInstructions: { build: () => "base" },
+        messages: [],
+        ctx: { runId: `run-${hostScope ?? "unset"}`, sessionKey: KEY },
+      }),
+    );
+  }
   await tools.find((tool) => tool.name === "file_fetch")?.execute("tool-call", {});
   expect(identity?.sessionEventToolsAllow).toEqual(expect.arrayContaining(["file_fetch"]));
-  return identity?.sessionEventToolsAllowSessionScoped;
+  return identity;
 }
 
 it.for([
@@ -67,5 +88,68 @@ it.for([
   { hostScope: "turn", scoped: undefined },
   { hostScope: undefined, scoped: undefined },
 ] as const)("uses the host-prepared $hostScope policy scope", async ({ hostScope, scoped }) => {
-  expect(await observeScoped(hostScope)).toBe(scoped);
+  expect((await observeHostTool(hostScope))?.sessionEventToolsAllowSessionScoped).toBe(scoped);
 });
+
+it.for([
+  { hostScope: "conversation", steerEligible: true, eligible: true },
+  { hostScope: "conversation", steerEligible: false, eligible: undefined },
+  { hostScope: "conversation", steerEligible: undefined, eligible: undefined },
+  { hostScope: "turn", steerEligible: true, eligible: undefined },
+  { hostScope: undefined, steerEligible: true, eligible: undefined },
+] as const)(
+  "uses only the host-prepared steering fact ($hostScope, $steerEligible)",
+  async ({ hostScope, steerEligible, eligible }) => {
+    const identity = await observeHostTool(hostScope, steerEligible);
+    expect(identity?.sessionEventSteerEligible).toBe(eligible);
+  },
+);
+
+it.for([
+  { name: "no hook allowlist", toolsAllow: undefined, eligible: true },
+  { name: "a wildcard hook allowlist", toolsAllow: ["*"], eligible: true },
+  { name: "a narrowing hook allowlist", toolsAllow: ["file_fetch"], eligible: undefined },
+  { name: "an empty hook allowlist", toolsAllow: [], eligible: undefined },
+] as const)(
+  "settles host-created tool steering after before_prompt_build with $name",
+  async ({ toolsAllow, eligible }) => {
+    const identity = await observeHostTool(
+      "conversation",
+      true,
+      toolsAllow ? { toolsAllow: [...toolsAllow] } : {},
+    );
+    expect(identity?.sessionEventSteerEligible).toBe(eligible);
+  },
+);
+
+it.for([
+  { name: "no hook allowlist", steerEligible: false, toolsAllow: undefined, narrowed: undefined },
+  {
+    name: "a wildcard hook allowlist",
+    steerEligible: false,
+    toolsAllow: ["*"],
+    narrowed: undefined,
+  },
+  {
+    name: "a narrowing hook allowlist",
+    steerEligible: false,
+    toolsAllow: ["file_fetch"],
+    narrowed: true,
+  },
+  {
+    name: "a narrowing hook allowlist on an eligible turn",
+    steerEligible: true,
+    toolsAllow: ["file_fetch"],
+    narrowed: true,
+  },
+] as const)(
+  "reports prompt narrowing to chained wakes with $name",
+  async ({ steerEligible, toolsAllow, narrowed }) => {
+    const identity = await observeHostTool(
+      "conversation",
+      steerEligible,
+      toolsAllow ? { toolsAllow: [...toolsAllow] } : {},
+    );
+    expect(identity?.sessionEventSteerNarrowed).toBe(narrowed);
+  },
+);

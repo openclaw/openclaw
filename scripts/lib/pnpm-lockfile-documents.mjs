@@ -1,5 +1,3 @@
-// Match pnpm's lockfile/src/yaml_documents.rs framing without requiring an
-// install: security hooks and release bootstrap must read locks before YAML is available.
 /** @param {string} source */
 export function pnpmLockfileDocuments(source) {
   const text = source.replace(/^\uFEFF/u, "").replaceAll("\r\n", "\n");
@@ -179,8 +177,6 @@ function parseYamlMappingLine(line) {
   };
 }
 
-// pnpm writes block mappings for these sections. Preserve leaf bytes as well as
-// graph edges: integrity, platform and patch metadata can change without a version bump.
 function mappingBlocks(source, indent = 0) {
   const lines = source.split(/\r?\n/u).filter((line) => !isIgnorableYamlLine(line.trim()));
   const result = new Map();
@@ -220,7 +216,6 @@ function children(block, indent) {
 }
 
 export function parsePnpmLockfileSections(lockfileText) {
-  // Security hooks and CI preflight both read this before dependency installation.
   const sections = mappingBlocks(lockfileText);
   const importerRoots = new Map();
   const importerMetadata = new Map();

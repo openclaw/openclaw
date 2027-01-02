@@ -1,4 +1,3 @@
-// One generated source inventory shared by catalog queries and conservative repair checks.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import channelCatalog from "../../scripts/lib/official-external-channel-catalog.json" with { type: "json" };
 import pluginCatalog from "../../scripts/lib/official-external-plugin-catalog.json" with { type: "json" };

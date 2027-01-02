@@ -9,8 +9,8 @@ public struct ChatSettingsChangeFailure {
 
 struct OptimisticSettingsLane {
     var latestFastModeRequestID: UInt64?
-    /// The model the server had when a run of picks began: a failed pick falls back to it.
-    var modelBaselineSelectionID: String?
+    var latestModelRequestID: UInt64?
+    var hasUnappliedModelPatch = false
 }
 
 extension OpenClawChatViewModel {
@@ -33,14 +33,6 @@ extension OpenClawChatViewModel {
             id: (self.settingsChangeFailure?.id ?? 0) + 1,
             text: text,
             retry: retry)
-    }
-
-    /// The model the server had when a run of picks began; a failed pick falls back to it.
-    func modelLaneBaseline(for target: ModelPatchTarget, current: String) -> String {
-        if self.inFlightSettingsPatchCountsByTarget[target] == nil {
-            self.optimisticSettingsLanes[target, default: .init()].modelBaselineSelectionID = current
-        }
-        return self.optimisticSettingsLanes[target]?.modelBaselineSelectionID ?? current
     }
 
     func clearOptimisticSettingsLane(for target: ModelPatchTarget) {

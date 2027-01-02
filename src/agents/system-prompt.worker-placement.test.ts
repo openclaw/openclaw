@@ -3,7 +3,7 @@ import { buildAgentSystemPrompt } from "./system-prompt.js";
 
 type PromptParams = Parameters<typeof buildAgentSystemPrompt>[0];
 
-function renderPrompt(params: Partial<PromptParams> = {}) {
+function renderPrompt(params: Partial<PromptParams>) {
   return buildAgentSystemPrompt({ workspaceDir: "/tmp/openclaw", ...params });
 }
 
@@ -21,12 +21,9 @@ describe("buildAgentSystemPrompt with worker-placed session tools", () => {
       subagentDelegationMode: "prefer",
     });
     expect(local).toContain("`visible=true`");
-    expect(local).toContain("brief each child with objective, output, write scope, verification");
     expect(worker).toContain("## Delegation");
-    expect(worker).toContain("every child is a visible session in the user's sidebar");
-    expect(worker).toContain("(objective, output, write scope, verification) goes in `task`");
+    expect(worker).toContain("`task`");
     expect(worker).not.toContain("visible=true");
-    expect(worker).not.toContain("Use subagents for internal QA");
   });
 
   it("does not promise hidden children in worker session routing", () => {
@@ -34,6 +31,9 @@ describe("buildAgentSystemPrompt with worker-placed session tools", () => {
       toolNames: ["sessions_spawn", "sessions_create"],
     });
     expect(local).toContain("hidden `sessions_spawn` children");
+    expect(local).toContain("independent session or task");
+    expect(local).toContain("Sidebar if allowed: `sessions_spawn` visible, no group.");
+    expect(worker).not.toContain("Sidebar if allowed:");
     expect(worker).toContain("## Session routing");
     expect(worker).toContain("visible `sessions_spawn` children");
     expect(worker).not.toContain("hidden `sessions_spawn` children");

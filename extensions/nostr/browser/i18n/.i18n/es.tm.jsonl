@@ -1,2 +1,12 @@
-{"cache_key":"5a33284b22bc49e479af211a8d12a591fd9cf821a80b720bc1096fe6f7be527b","segment_id":"channels.nostr.setupProfile","source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","text":"Set up Nostr to add or edit a profile.","text_hash":"2ad4257d0f7e42fb3bc080b515d8fb5b32d259764508a62104d49b9397c8b434","tgt_lang":"es","translated":"Configura Nostr para añadir o editar un perfil.","updated_at":"2026-11-15T22:10:42.147Z"}
-{"cache_key":"75ffb2cd72009c7712c6859379d1d62803f8e4ad97dfe953667bfe119f86c093","segment_id":"channels.nostr.readOnlyProfile","source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","text":"You need administrator access to edit this profile.","text_hash":"11979d8ec9bfda11739f7a82380309ebef3dc5b5865a8d17403e759f2494ba19","tgt_lang":"es","translated":"Necesitas acceso de administrador para editar este perfil.","updated_at":"2026-11-15T22:10:42.147Z"}
+{"source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"es"}
+["channels.nostr.hideAdvanced","Hide advanced","Ocultar opciones avanzadas","2026-11-29T03:01:08.508Z"]
+["channels.nostr.importFromRelays","Import from relays","Importar desde servidores de retransmisión","2026-11-29T03:01:08.508Z"]
+["channels.nostr.nip05","NIP-05","NIP-05","2026-11-29T03:01:08.508Z"]
+["channels.nostr.notices.importTimedOut","Couldn’t confirm whether OpenClaw imported the profile.","No se pudo confirmar si OpenClaw importó el perfil.","2026-11-29T03:01:08.508Z"]
+["channels.nostr.notices.rateLimited","Too many profile updates. Wait a minute before you try again.","Demasiadas actualizaciones del perfil. Espera un minuto antes de volver a intentarlo.","2026-11-29T03:01:08.508Z"]
+["channels.nostr.notices.saveTimedOut","Couldn’t confirm whether OpenClaw saved the profile.","No se pudo confirmar si OpenClaw guardó el perfil.","2026-11-29T03:01:08.508Z"]
+["channels.nostr.notices.validationFailed","Couldn’t save the profile. Check the profile fields.","No se pudo guardar el perfil. Revisa los campos del perfil.","2026-11-29T03:01:08.508Z"]
+["channels.nostr.publicKey","Public key","Clave pública","2026-11-29T03:01:08.508Z"]
+["channels.nostr.saveAndPublish","Save and publish","Guardar y publicar","2026-11-29T03:01:08.508Z"]
+["channels.nostr.setupProfile","Set up Nostr to add or edit a profile.","Configura Nostr para añadir o editar un perfil.","2026-11-15T22:10:42.147Z"]
+["channels.nostr.showAdvanced","Show advanced","Mostrar opciones avanzadas","2026-11-29T03:01:08.508Z"]

@@ -1,6 +1,5 @@
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
+import { resolveAgentWorkspaceDir } from "../../agents/agent-scope-config.js";
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { resolveCompactionTimeoutMs } from "../../agents/embedded-agent-runner/compaction-safety-timeout.js";
 import type { PreparedCompactionSession } from "../../agents/embedded-agent-runner/run/compaction-accounting-bridge.js";
@@ -8,6 +7,7 @@ import { compactEmbeddedAgentSession } from "../../agents/embedded-agent.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import { resolveManualCompactionCliTarget } from "../../agents/session-runtime-compat.js";
 import { preflightManualSessionCompaction } from "../../agents/sessions/manual-compaction-preflight.js";
+import { resolveManualCompactionRunTarget } from "../../agents/sessions/manual-compaction-run-target.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
 import { normalizeReasoningLevel, normalizeThinkLevel } from "../../auto-reply/thinking.js";
@@ -34,7 +34,6 @@ type GatewaySessionCompactionParams = {
   storePath: string;
 };
 
-/** Prepare eligibility and owner metadata without materializing a host transcript. */
 export async function prepareGatewaySessionCompaction(
   params: GatewaySessionCompactionParams,
 ): Promise<{
@@ -109,9 +108,7 @@ export async function prepareGatewaySessionCompaction(
         if (!preflight.compactable) {
           reason = preflight.reason;
         }
-      } catch {
-        // Malformed preparation reaches the normal execution error owner.
-      }
+      } catch {}
     }
     return { entry, preparedSession, reason };
   }
@@ -133,7 +130,6 @@ export async function prepareGatewaySessionCompaction(
         sessionTarget: prepared.sessionTarget,
         entry: runtimeEntry,
         primaryConversation,
-        source: prepared.source,
       }
     : undefined;
   return {
@@ -148,7 +144,6 @@ export async function runGatewaySessionCompaction(
   params: GatewaySessionCompactionParams,
   host: Parameters<typeof compactEmbeddedAgentSession>[1],
 ): Promise<Awaited<ReturnType<typeof compactEmbeddedAgentSession>>> {
-  // The lifecycle owner already selected and revalidated this exact current window.
   const transcriptTarget = {
     agentId: params.agentId,
     sessionId: params.sessionId,
@@ -159,7 +154,6 @@ export async function runGatewaySessionCompaction(
   if (!resolvedModel) {
     return { ok: false, compacted: false, reason: NO_MODEL_CONFIGURED_MESSAGE };
   }
-  // Capture the foreground window before a separate compaction.model is selected.
   const configuredWindow = floorPositiveFiniteNumber(
     resolveContextTokensForModel({
       cfg: params.cfg,
@@ -179,10 +173,9 @@ export async function runGatewaySessionCompaction(
       workspaceDir: params.entry.spawnedWorkspaceDir,
       cwd: params.entry.spawnedCwd,
     }) ?? resolveAgentWorkspaceDir(params.cfg, params.agentId);
-  const compactionCliTarget = resolveManualCompactionCliTarget({
+  const runTarget = resolveManualCompactionRunTarget({
+    ...params,
     provider: resolvedModel.provider,
-    entry: params.entry,
-    cfg: params.cfg,
   });
   const primaryConversation = host?.preparedSession
     ? host.preparedSession.primaryConversation
@@ -200,10 +193,7 @@ export async function runGatewaySessionCompaction(
       allowGatewaySubagentBinding: true,
       sessionFile: transcriptTarget.sessionKey,
       workspaceDir,
-      cwd: normalizeOptionalString(params.entry.spawnedCwd),
       config: params.cfg,
-      // Current delivery owns the account; origin can retain historical identity.
-      // Group session keys do not carry an account themselves.
       agentAccountId:
         params.entry.delivery?.kind === "external"
           ? params.entry.delivery.context?.accountId
@@ -216,12 +206,9 @@ export async function runGatewaySessionCompaction(
       provider: resolvedModel.provider,
       model: resolvedModel.model,
       contextTokenBudget,
-      authProfileId:
-        compactionCliTarget.cliSessionBinding?.authProfileId ?? params.entry.authProfileOverride,
+      authProfileId: params.entry.authProfileOverride,
       authProfileIdSource: resolveCollapsedSessionAuthPinSource(params.entry),
-      agentHarnessId: compactionCliTarget.agentHarnessId,
-      cliSessionId: compactionCliTarget.cliSessionId,
-      cliSessionBinding: compactionCliTarget.cliSessionBinding,
+      ...runTarget,
       sessionEntry: params.entry,
       modelSelectionLocked: params.entry.modelSelectionLocked === true,
       thinkLevel: normalizeThinkLevel(params.entry.thinkingLevel),

@@ -30,7 +30,6 @@ it.each(["body", "body-fallback", "path", "vector-scan", "vector-knn"] as const)
         id,
       );
     }
-    // Large exclusion sets must not consume one SQL parameter per path.
     const excludedPaths = [
       excludedPath,
       ...Array.from({ length: 33_000 }, (_, i) => `unused/${i}`),

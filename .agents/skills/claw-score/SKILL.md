@@ -5,14 +5,10 @@ description: Audit or refresh OpenClaw maturity scorecard docs from root taxonom
 
 # claw-score
 
-Use this skill when working on the OpenClaw maturity scorecard in this repo.
-This is the openclaw-local version of the maintainer `claw-score` workflow:
-it keeps the taxonomy and scorecard concepts, but excludes discrawl and the old
-committed `inventory/` report tree.
-
 ## Authority
 
-This skill owns the operational workflow for:
+Use the taxonomy and QA evidence. Never commit an `inventory/` report tree.
+This workflow covers:
 
 - `taxonomy.yaml`
 - `qa/maturity-scores.yaml`
@@ -108,6 +104,26 @@ For subjective score changes, make the smallest defensible edit and leave the
 evidence path in the PR or task summary. Keep manual prose in current docs and
 keep score data in `qa/maturity-scores.yaml`.
 
+## Review timing and scope
+
+Weekly QA refreshes update generated evidence, not review judgments. Review
+materially changed workflows monthly and the whole taxonomy quarterly. When a
+major workflow ships or retires, review its taxonomy and support scope in the
+same change. Preserve coverage IDs for surviving behavior.
+
+- Use `ranking: unscored` and null scores for a new surface awaiting review.
+  A new category may have null Quality and Completeness on a ranked surface.
+  Directory, preview and external entries remain visible outside the averages.
+- Record the actual review date, reviewer, kind (`agent` or `human`), rationale
+  and evidence references on assessed categories. A proposal by an agent is not
+  human signoff. Retain existing decisions and explicit support overrides.
+- Compare the prior and current populations separately from surfaces whose
+  coverage IDs match. Keep the baseline tied to the reviewed source revision.
+  Check that moving a category neither loses nor expands supported workflows.
+- Use job-level platform and release results only for the workflows exercised.
+  A blocked prerequisite is not a product failure. Never relabel historical
+  evidence as a current run or count a scenario as multiple independent proofs.
+
 ## Default Completeness Process
 
 Before assigning or changing Completeness, read the
@@ -138,10 +154,10 @@ and non-gating mismatch behavior.
 Bands:
 
 - `Clawesome`: 95-100
-- `Stable`: 80-95
-- `Beta`: 70-80
-- `Alpha`: 50-70
-- `Experimental`: 0-50
+- `Stable`: 80 to below 95
+- `Beta`: 70 to below 80
+- `Alpha`: 50 to below 70
+- `Experimental`: 0 to below 50
 
 ## Artifacts
 

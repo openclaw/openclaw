@@ -17,8 +17,10 @@ import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import {
   adoptSubagentRunForRequesterTurnInRuns,
+  listAwaitedSubagentSpawningRunIds,
   listUnsettledRequesterChildrenInRuns,
   markRequesterTurnYieldedInRuns,
+  readAbandonedRequesterYield,
   settleRequesterTurnAfterSessionSpawns,
 } from "./subagent-registry-requester-yield.js";
 import { createRequesterInitialTransferFixture } from "./subagent-registry-requester-yield.test-support.js";
@@ -388,6 +390,52 @@ describe("adoptSubagentRunForRequesterTurnInRuns", () => {
 });
 
 describe("settleRequesterTurnAfterSessionSpawns", () => {
+  it("includes a child that registered after the yield mark while an earlier child is wake-armed", async () => {
+    const earlier = runningRun("earlier-child", {
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
+    });
+    const late = {
+      ...makeRun("late-child", false),
+      execution: { status: "running" as const, startedAt: 1_000 },
+      delivery: { status: "pending" as const },
+    };
+    const runs = runMap(earlier);
+    expect(await markYielded(runs)).toBe(0);
+    runs.set(late.runId, late);
+    const schedule = vi.fn();
+
+    expect(await settleRuns([late], { runs, schedule })).toBe(true);
+    expect(runs.get(late.runId)).toMatchObject({
+      requesterTurnRunId: undefined,
+      requesterTurnYielded: undefined,
+      requesterSettleWake: {
+        status: "pending",
+        requesterYieldBatch: true,
+        requesterRunId: REQUESTER_TURN,
+        batchRunIds: [late.runId],
+      },
+    });
+    expect(runs.get(earlier.runId)).toEqual(earlier);
+    expect(schedule).not.toHaveBeenCalled();
+  });
+
+  it("schedules a yielded-parent wake when a late registered child is already complete", async () => {
+    const late = makeRun("late-complete-child", false);
+    const runs = runMap();
+    expect(await markYielded(runs)).toBe(0);
+    runs.set(late.runId, late);
+    const schedule = vi.fn();
+
+    expect(await settleRuns([late], { runs, schedule })).toBe(true);
+    expect(runs.get(late.runId)?.requesterSettleWake).toMatchObject({
+      requesterYieldBatch: true,
+      requesterRunId: REQUESTER_TURN,
+      batchRunIds: [late.runId],
+      afterRequesterYield: true,
+    });
+    expect(schedule).toHaveBeenCalledExactlyOnceWith(late.runId, runs.get(late.runId), "settle");
+  });
+
   it.each(["discarded", "delivered"] as const)(
     "transfers a reused-session cohort after committed %s children are cleaned",
     async (status) => {
@@ -468,6 +516,47 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
     },
   );
 
+  it.each(["before selection", "during transfer", "all during transfer", "during prepared retry"])(
+    "settles only surviving children after discard %s",
+    async (when) => {
+      const child = makeRun("discarded");
+      const sibling = makeRun("sibling");
+      const all = when === "all during transfer";
+      const entries = all ? [child] : [child, sibling];
+      const runs = runMap(...entries);
+      const scheduled: string[] = [];
+      const prepared = when === "during prepared retry";
+      if (prepared) {
+        sibling.requesterSettleWake = {
+          status: "pending",
+          attemptCount: 0,
+          requesterYieldBatch: true,
+          rearmGeneration: 2,
+          batchRunIds: [child.runId, sibling.runId],
+        };
+      }
+      const discarded = { status: "discarded", discardReason: "expired" } as const;
+      if (when === "before selection") {
+        child.delivery = discarded;
+      }
+      const commit = createRequesterInitialTransferFixture(runs);
+      const settled = await settleRuns(entries, {
+        runs,
+        schedule: (id, _, kind) => scheduled.push(kind + ":" + id),
+        transfer: (params) => {
+          child.delivery = discarded;
+          return commit(params);
+        },
+      });
+      expect(settled).toBe(true);
+      expect(runs.get(child.runId)?.requesterSettleWake).toBeUndefined();
+      expect(scheduled).toEqual(all ? [] : ["settle:sibling"]);
+      const wake = runs.get(sibling.runId)?.requesterSettleWake;
+      expect(wake?.batchRunIds).toEqual(all ? undefined : [sibling.runId]);
+      expect(wake?.rearmGeneration).toBe(all ? undefined : prepared ? 2 : 1);
+    },
+  );
+
   it("accounts for a superseded retired receipt without transferring its obligation", async () => {
     const retired = {
       ...makeRun("run-retired"),
@@ -494,6 +583,71 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
       runs.get(current.runId),
       "settle",
     );
+  });
+
+  it("recovers an abandoned yield beside a superseded retired child", async () => {
+    const retired = {
+      ...makeRun("run-retired"),
+      killReconciliation: { killedAt: 2_000, supersededAt: 2_100 },
+    };
+    const current = makeRun("run-current");
+    current.delivery = { status: "pending" };
+    const runs = runMap(retired, current);
+    const abandoned = readAbandonedRequesterYield(runs, current);
+
+    expect(await settleRuns([], { ...abandoned, abandoned: true, runs })).toBe(true);
+    expect(runs.get(current.runId)?.requesterSettleWake?.batchRunIds).toEqual([current.runId]);
+    expect(runs.get(retired.runId)).toEqual(retired);
+  });
+
+  it("keeps a stopped child's result retired when its abandoned yield is recovered", async () => {
+    const stopped = makeRun("run-stopped");
+    stopped.delivery = { status: "not_required" };
+    const current = makeRun("run-current");
+    current.delivery = { status: "pending" };
+    const runs = runMap(stopped, current);
+    expect(readAbandonedRequesterYield(runs, stopped)).toBeUndefined();
+
+    const abandoned = readAbandonedRequesterYield(runs, current);
+    expect(await settleRuns([], { ...abandoned, abandoned: true, runs })).toBe(true);
+    expect(runs.get(current.runId)?.requesterSettleWake?.batchRunIds).toEqual([current.runId]);
+    expect(runs.get(stopped.runId)?.requesterSettleWake).toBeUndefined();
+  });
+
+  it("keeps a child retired when Stop lands while its abandoned yield is recovered", async () => {
+    const stopped = makeRun("run-stopped");
+    stopped.delivery = { status: "pending" };
+    const current = makeRun("run-current");
+    current.delivery = { status: "pending" };
+    const runs = runMap(stopped, current);
+    const schedule = vi.fn();
+    const transfer = createRequesterInitialTransferFixture(runs);
+
+    expect(
+      await settleRuns([], {
+        ...readAbandonedRequesterYield(runs, current),
+        abandoned: true,
+        runs,
+        schedule,
+        transfer: async (params) => {
+          stopped.delivery = { status: "not_required" };
+          stopped.suppressCompletionDelivery = true;
+          await transfer(params);
+        },
+      }),
+    ).toBe(true);
+    expect(runs.get(current.runId)?.requesterSettleWake?.batchRunIds).toEqual([current.runId]);
+    expect(runs.get(stopped.runId)).toMatchObject({ delivery: { status: "not_required" } });
+    expect(runs.get(stopped.runId)?.requesterSettleWake).toBeUndefined();
+    expect(schedule.mock.calls.map(([runId]) => runId)).toEqual([current.runId]);
+  });
+
+  it("leaves a discarded child of an abandoned yield to its ordinary wake", () => {
+    const child = makeRun("run-discarded");
+    child.delivery = { status: "pending" };
+    expect(readAbandonedRequesterYield(runMap(child), child)).toBeDefined();
+    child.delivery = { status: "discarded", discardReason: "expired" };
+    expect(readAbandonedRequesterYield(runMap(child), child)).toBeUndefined();
   });
 
   it.each(["yield intent", "cohort release"] as const)(
@@ -780,6 +934,74 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
     },
   );
 
+  it("keeps the spawning run of a yielded batch's awaited children after settling", async () => {
+    subagentRuns.clear();
+    try {
+      const reported = makeRun("run-reported");
+      const running = makeRun("run-running");
+      running.execution = { status: "running", startedAt: 1_000 };
+      running.delivery = { status: "pending" };
+      for (const entry of [reported, running]) {
+        subagentRuns.set(entry.runId, entry);
+      }
+      expect(
+        listAwaitedSubagentSpawningRunIds({
+          requesterSessionKey: REQUESTER,
+          requesterAgentId: "main",
+        }),
+      ).toEqual(new Set([REQUESTER_TURN]));
+      expect(await settleRuns([reported, running], { runs: subagentRuns })).toBe(true);
+      expect(subagentRuns.get(running.runId)?.requesterTurnRunId).toBeUndefined();
+      expect(
+        listAwaitedSubagentSpawningRunIds({
+          requesterSessionKey: REQUESTER,
+          requesterAgentId: "main",
+        }),
+      ).toEqual(new Set([REQUESTER_TURN]));
+      subagentRuns.set(running.runId, {
+        ...subagentRuns.get(running.runId)!,
+        requesterSettleWake: { status: "pending", attemptCount: 0 },
+      });
+      expect(
+        listAwaitedSubagentSpawningRunIds({
+          requesterSessionKey: REQUESTER,
+          requesterAgentId: "main",
+        }),
+      ).toBeUndefined();
+    } finally {
+      subagentRuns.clear();
+    }
+  });
+
+  it("awaits no spawning run for a child paused for a message once its running peer is cancelled", () => {
+    subagentRuns.clear();
+    try {
+      const running = makeRun("run-running");
+      running.execution = { status: "running", startedAt: 1_000 };
+      const paused = makeRun("run-paused");
+      paused.execution = { status: "terminal", startedAt: 1_000, endedAt: 2_000 };
+      paused.pauseReason = "sessions_yield";
+      paused.waitForMessage = true;
+      paused.delivery = { status: "pending" };
+      for (const entry of [running, paused]) {
+        subagentRuns.set(entry.runId, entry);
+      }
+      const awaited = () =>
+        listAwaitedSubagentSpawningRunIds({
+          requesterSessionKey: REQUESTER,
+          requesterAgentId: "main",
+        });
+      expect(awaited()).toEqual(new Set([REQUESTER_TURN]));
+      subagentRuns.set(running.runId, {
+        ...running,
+        killIntent: { requestedAt: 3_000, reason: "stop" },
+      });
+      expect(awaited()).toEqual(new Set());
+    } finally {
+      subagentRuns.clear();
+    }
+  });
+
   it.each(["delivered", "in_progress", "running", "delete"] as const)(
     "durably freezes a %s yielded batch before scheduling",
     async (kind) => {
@@ -891,9 +1113,12 @@ describe("listUnsettledRequesterChildrenInRuns", () => {
   it("lists the ordered current roster while excluding unowned, settled, and superseded children", () => {
     const yielded = rosterRun("run-yielded", {
       label: "Work session",
+      execution: { status: "terminal", startedAt: NOW - 1_000, endedAt: NOW - 100 },
+      pauseReason: "sessions_yield",
       requesterSettleWake: { status: "pending", attemptCount: 0, requesterYieldBatch: true },
     });
     const earlierTurn = rosterRun("run-earlier", { requesterTurnRunId: "run-turn-0" });
+    const discarded = { status: "discarded", discardReason: "task-missing" } as const;
     const completing = rosterRun("run-completing", {
       execution: { status: "terminal", startedAt: NOW - 3_000, endedAt: NOW - 100 },
       delivery: { status: "in_progress" },
@@ -901,12 +1126,21 @@ describe("listUnsettledRequesterChildrenInRuns", () => {
     const paused = rosterRun("run-paused", {
       execution: { status: "terminal", startedAt: NOW - 2_000, endedAt: NOW - 500 },
       pauseReason: "sessions_yield",
+      waitForMessage: true,
       delivery: { status: "pending" },
       requesterSettleWake: { status: "pending", attemptCount: 0, requesterYieldBatch: true },
     });
     const excluded: Partial<SubagentRunRecord>[] = [
       { requesterTurnRunId: "run-turn-2" },
       { execution: { status: "terminal", endedAt: NOW - 1 }, delivery: { status: "delivered" } },
+      { execution: yielded.execution, pauseReason: "sessions_yield", delivery: discarded },
+      {
+        ...paused,
+        delivery: discarded,
+        runId: "discarded-wait",
+        childSessionKey: "agent:main:subagent:discarded-wait",
+      },
+      { execution: { status: "terminal" }, delivery: discarded },
       { collect: true },
       { expectsCompletionMessage: false },
       { killIntent: { requestedAt: NOW, reason: "stop" } },

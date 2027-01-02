@@ -418,7 +418,6 @@ describe("registerPluginHttpRoute", () => {
         setActivePluginRegistry(currentRegistry);
       }
       try {
-        // Weak references keep targets alive until the creating job ends.
         await setImmediate();
         expect(queryObjects(RetainedService)).toBe(0);
         for (const { resource, handler } of captures) {

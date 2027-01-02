@@ -1,6 +1,5 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
-// Discord tests cover agent control plugin behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { maybeControlDiscordVoiceAgentRun } from "./agent-control.js";
 
@@ -24,14 +23,26 @@ vi.mock("../runtime.js", () => ({
 
 function createEntry() {
   return {
-    route: { sessionKey: "discord:g1:c1" },
+    ...session,
     sessionLifecycle: { status: "active" },
   } as Parameters<typeof maybeControlDiscordVoiceAgentRun>[0]["entry"];
 }
 
+const session = {
+  route: { sessionKey: "discord:g1:c1" },
+  agentSessionContext: { groupId: "c1", groupSpace: "g1", groupChannel: "#target" },
+} as Parameters<typeof maybeControlDiscordVoiceAgentRun>[0]["context"]["session"];
+
 const authority = {
   accountId: "default",
-  context: { senderIsOwner: true, speakerLabel: "Speaker" },
+  userId: "speaker",
+  context: {
+    senderIsOwner: true,
+    speakerLabel: "Speaker",
+    senderName: "Display",
+    senderUsername: "speaker-user",
+    session,
+  },
   isCurrent: () => true,
 };
 
@@ -84,6 +95,16 @@ describe("maybeControlDiscordVoiceAgentRun", () => {
       handled: true,
       result,
       speakText: "Cancelled the active OpenClaw run.",
+    });
+    const overlay =
+      await mocks.controlRealtimeVoiceAgentRun.mock.calls[0]![0].getToolAuthorityOverlayAsync();
+    expect(overlay).toMatchObject({
+      groupId: "c1",
+      groupSpace: "g1",
+      groupChannel: "#target",
+      senderId: "speaker",
+      senderName: "Display",
+      senderUsername: "speaker-user",
     });
   });
 

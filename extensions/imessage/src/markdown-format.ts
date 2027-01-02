@@ -60,7 +60,6 @@ export function extractMarkdownFormatRuns(input: string): {
     { styleMap: IMESSAGE_STYLE_MAP },
     IMESSAGE_FORMAT_PROFILE,
   );
-  // Fallback projection can shift inline-code spans, but never creates them.
   const codeRanges = ir.styles.some((span) => span.style === "code")
     ? renderMarkdownWithAttributedRanges(ir, { styleMap: { code: "code" } }, IMESSAGE_CODE_PROFILE)
         .ranges

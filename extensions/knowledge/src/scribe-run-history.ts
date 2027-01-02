@@ -1,7 +1,9 @@
 import { t } from "./i18n/index.js";
 import { button, chip, clock, el } from "./page-dom.js";
 import {
-  statusFromText,
+  expectsReport,
+  runFailed,
+  schedulerFailed,
   type ScribeRun,
   type ScribeSnapshot,
   type ScribeStatus,
@@ -10,6 +12,9 @@ import {
 const STATUS_TONE: Record<ScribeStatus, string> = {
   available: "",
   starting: "",
+  importing: "scribe-chip-on",
+  waiting: "scribe-chip-warn",
+  stopped: "",
   on: "scribe-chip-on",
   attention: "scribe-chip-warn",
   paused: "",
@@ -25,19 +30,15 @@ export const statusChip = (status: ScribeStatus) => {
   }
   return node;
 };
-/** "Oct 26, 3:52 AM" in the viewer's locale. */
 export const when = (ms: number) => {
   const at = new Date(ms);
   return `${at.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${clock(at.toISOString())}`;
 };
-// Count copy with one and other forms under `key`.
 export const plural = (key: string, n: number) =>
   t(`${key}.${n === 1 ? "one" : "other"}`, { count: n.toLocaleString() });
 
-/** A run that errored, or was skipped because it could not complete. */
-const runFailed = (run: ScribeRun) => run.status === "error" || run.completionStatus === "failed";
+const unconfirmed = (run: ScribeRun) => !run.report && expectsReport(run) && !schedulerFailed(run);
 
-// "3 recent runs, all succeeded" / "1 of 3 recent runs failed" from run history.
 export function runsSummary(runs: ScribeRun[]) {
   if (!runs.length) {
     return "";
@@ -50,6 +51,9 @@ export function runsSummary(runs: ScribeRun[]) {
       { count: String(failed), total: runs.length.toLocaleString() },
     );
   }
+  if (runs.some(unconfirmed)) {
+    return "";
+  }
   return skipped
     ? t(
         runs.length === 1 ? "knowledge.scribes.runs.skippedOne" : "knowledge.scribes.runs.skipped",
@@ -58,14 +62,28 @@ export function runsSummary(runs: ScribeRun[]) {
     : plural("knowledge.scribes.runs.succeeded", runs.length);
 }
 
-// Keep diagnostic failure details in the run’s own view.
+export function resultSummary(snapshot: ScribeSnapshot) {
+  const { result, savedRecords } = snapshot;
+  if (result?.state !== "done" && result?.state !== "on") {
+    return result?.summary ?? "";
+  }
+  if (!savedRecords) {
+    return t("knowledge.scribes.savesUnknown");
+  }
+  if (!savedRecords.count) {
+    return t("knowledge.scribes.noSaves");
+  }
+  const key = savedRecords.morePossible ? "atLeastSaved" : "saved";
+  return plural(`knowledge.scribes.${key}.${savedRecords.kind}`, savedRecords.count);
+}
+
 function runText(run: ScribeRun) {
   if (run.status === "skipped") {
     return t("knowledge.scribes.runs.skippedRun");
   }
-  // A scribe run's summary is its final reply; its status line holds the one-sentence summary.
-  return run.summary
-    ? statusFromText(run.summary)?.summary || run.summary
+  const summary = run.report?.summary ?? run.summary;
+  return summary
+    ? t("knowledge.scribes.reported", { summary })
     : t("knowledge.scribes.runs.finished");
 }
 
@@ -92,10 +110,10 @@ export function renderScribeRunHistory(
     const failed = runFailed(run);
     if (failed) {
       end.append(statusChip("failing"));
+    } else if (unconfirmed(run)) {
+      end.append(chip(t("knowledge.common.unavailable")));
     }
-    // A run in its own session keeps its chat history there, not in the scribe’s parent session;
-    // the Automations page shows it, also after that session is cleaned up.
-    let summary: string | HTMLElement = failed ? "" : runText(run);
+    let summary: string | HTMLElement = schedulerFailed(run) ? "" : runText(run);
     if (job && run.runId && run.sessionKey && run.sessionKey !== session?.key) {
       const params = new URLSearchParams({ job: job.id, run: run.runId });
       const href = `${basePath}/automations?${params}`;
@@ -106,7 +124,7 @@ export function renderScribeRunHistory(
           "knowledge-quiet knowledge-small",
         ),
       );
-    } else if (failed) {
+    } else if (schedulerFailed(run)) {
       const diagnostic = run.error ? redact(run.error).trim() : "";
       if (diagnostic) {
         const disclosure = el("details");
@@ -140,11 +158,20 @@ export function renderScribeRunHistory(
     rows.append(failure);
   } else if (!runs.length && snapshot.result) {
     const line = el("div", undefined, "scribe-run");
-    line.append(
-      el("time", t("knowledge.scribes.latest")),
-      el("span", snapshot.result.summary),
-      el("span"),
-    );
+    const summary = el("div", resultSummary(snapshot));
+    if (
+      (snapshot.result.state === "done" || snapshot.result.state === "on") &&
+      snapshot.result.summary
+    ) {
+      summary.append(
+        el(
+          "div",
+          t("knowledge.scribes.reported", { summary: snapshot.result.summary }),
+          "knowledge-muted",
+        ),
+      );
+    }
+    line.append(el("time", t("knowledge.scribes.latest")), summary, el("span"));
     rows.append(line);
   }
   if (!rows.children.length) {

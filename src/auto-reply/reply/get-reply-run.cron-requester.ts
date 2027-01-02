@@ -1,18 +1,38 @@
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import { createCronCreatorAuthorityCapability } from "../../agents/cron-creator-authority-context.js";
+import { sessionCreatorProfileId } from "../../config/sessions/session-entry-provenance.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
+import { resolvePersonalCronProfileId } from "../../cron/personal-management.js";
 import { normalizeCronAuthenticatedChannelRequester } from "../../cron/tools-allow-provenance.js";
+import type { CronAuthorityReadmission } from "../../gateway/cron-creator-authority-grant.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
+import { getRequesterProfile } from "../requester-profile.js";
+import type { MsgContext } from "../templating.js";
 
 const log = createSubsystemLogger("cron");
 
-/** Map fresh native ingress identity, not message text or stored delivery, to a requester. */
+export function resolveReplyPersonalCronProfileId(
+  context: MsgContext,
+  authority?: AdmittedRunOperatorAuthority,
+) {
+  const id = resolvePersonalCronProfileId(authority);
+  return id &&
+    getRequesterProfile(context)?.id === id &&
+    !context.SenderIsBot &&
+    !context.InternalTurnSource
+    ? id
+    : undefined;
+}
+
 export function resolveReplyCronChannelRequester(
   context: object,
   params: {
     channel?: string;
     senderId?: string;
     accountId?: string;
+    chatType?: string;
   },
 ) {
   const owner = getCommandOwnerAuthority(context);
@@ -31,22 +51,48 @@ export function resolveReplyCronChannelRequester(
     channel: principal.channelId,
     accountId: principal.accountId,
     senderId: principal.senderId,
+    chatType: params.chatType,
   });
 }
 
-/** Capture the original source once; a queued start checks its admitted owner once more. */
+export function bindLinkedSenderReadmission(
+  params: Parameters<typeof createReplyCronAuthorityFactory>[1],
+): CronAuthorityReadmission {
+  return (runId, authority, creationSession) =>
+    params.personalProfileId && resolvePersonalCronProfileId(authority) === params.personalProfileId
+      ? createReplyCronAuthorityFactory({}, { ...params, creationSession })?.(runId)
+      : undefined;
+}
+
 export function createReplyCronAuthorityFactory(
   context: object,
   params: Parameters<typeof resolveReplyCronChannelRequester>[1] & {
     channel: string;
+    personalProfileId?: string;
+    creationSession?: Pick<SessionEntry, "owner" | "createdActor">;
   },
 ) {
   const authority = getCommandOwnerAuthority(context);
   const requester = resolveReplyCronChannelRequester(context, params);
-  // A linked owner manages by its profile's grant; an asserted owner has no grant (owner list).
   const grant = authority?.operatorAuthority?.grant;
   if (!authority || !requester || (grant && grant.automations !== "manage")) {
-    return undefined;
+    const personalProfileId = params.personalProfileId;
+    const owner = params.creationSession?.owner?.actor;
+    const canCreate =
+      (owner?.type === "human" && owner.id === personalProfileId) ||
+      sessionCreatorProfileId(params.creationSession?.createdActor) === personalProfileId;
+    return personalProfileId
+      ? (runId: string) =>
+          createCronCreatorAuthorityCapability(
+            runId,
+            { kind: "external", channel: params.channel },
+            undefined,
+            undefined,
+            undefined,
+            canCreate ? true : undefined,
+            { personalProfileId, personalEditsOnly: canCreate ? undefined : true },
+          )
+      : undefined;
   }
   return (runId: string, isCurrentOwner = () => authority.isCurrent()) =>
     isCurrentOwner()
@@ -56,14 +102,12 @@ export function createReplyCronAuthorityFactory(
           { source: "channel-owner" },
           undefined,
           requester,
+          undefined,
+          { personalProfileId: params.personalProfileId },
         )
       : undefined;
 }
 
-/**
- * A configured owner whose ingress identity the host did not bind keeps caller-scoped
- * automations. Record why: the tool itself only reports "cron job not found".
- */
 export function logReplyCronOwnerWithoutAuthority(
   context: object,
   params: { channel?: string; accountId?: string },

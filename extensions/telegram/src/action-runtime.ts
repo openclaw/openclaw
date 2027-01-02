@@ -16,13 +16,20 @@ import {
   sendDurableMessageBatch,
 } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-runtime";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   normalizeMessagePresentation,
   renderMessagePresentationFallbackText,
 } from "openclaw/plugin-sdk/interactive-runtime";
 import type { MessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
-import { createTelegramActionGate, resolveTelegramPollActionGateState } from "./accounts.js";
+import { isCronRunSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
+import {
+  createTelegramActionGate,
+  resolveDefaultTelegramAccountId,
+  resolveTelegramPollActionGateState,
+} from "./accounts.js";
 import { TELEGRAM_MESSAGE_ACTION_MAP } from "./action-names.js";
 import {
   normalizeTelegramDeliveryPin,
@@ -71,9 +78,9 @@ import {
 } from "./send.js";
 import { TELEGRAM_SUPPORTED_REACTION_EMOJI_LIST } from "./status-reaction-variants.js";
 import { getCacheStats, searchStickers } from "./sticker-cache.js";
-import { normalizeTelegramOutboundTarget, parseTelegramTarget } from "./targets.js";
+import { normalizeTelegramOutboundTarget } from "./targets.js";
 import { resolveTelegramToken } from "./token.js";
-import { buildTelegramConversationId, resolveTelegramTargetThread } from "./topic-conversation.js";
+import { formatTelegramDeliveryTarget } from "./topic-conversation.js";
 import { resolveTelegramTopicNameCacheScope, updateTopicName } from "./topic-name-cache.js";
 
 const TELEGRAM_EMOJI_LIST_LIMIT = 100;
@@ -106,17 +113,6 @@ function normalizeTelegramActionName(action: string): TelegramActionName {
   return normalized;
 }
 
-function formatTelegramDeliveryTarget(to: string, messageThreadId?: number | null): string {
-  const parsed = parseTelegramTarget(to);
-  const thread = resolveTelegramTargetThread({
-    ...parsed,
-    messageThreadId: messageThreadId ?? parsed.messageThreadId,
-  });
-  return thread.scope === "none"
-    ? to
-    : buildTelegramConversationId({ chatId: parsed.chatId, thread });
-}
-
 export async function handleTelegramAction(
   params: Record<string, unknown>,
   cfg: OpenClawConfig,
@@ -126,11 +122,13 @@ export async function handleTelegramAction(
     mediaReadFile?: (filePath: string) => Promise<Buffer>;
     agentId?: string;
     sessionKey?: string | null;
+    senderIsOwner?: boolean;
     inboundEventKind?: string;
     gatewayClientScopes?: readonly string[];
     deliveryRetryOwner?: ChannelMessageActionContext["deliveryRetryOwner"];
     onPlatformSendDispatch?: ChannelMessageActionContext["onPlatformSendDispatch"];
     assertDirectAdapterHandoff?: ChannelMessageActionContext["assertDirectAdapterHandoff"];
+    signal?: AbortSignal;
     skipQueue?: boolean;
     conversationReadOrigin?: ConversationReadInvocationOrigin;
     requesterAccountId?: string | null;
@@ -229,9 +227,6 @@ export async function handleTelegramAction(
   }
 
   if (action === "react") {
-    // All react failures return soft results (jsonResult with ok:false) instead
-    // of throwing, because hard tool errors can trigger model re-generation
-    // loops and duplicate content.
     const rejectReaction = (reason: string, hint: string) =>
       jsonResult({ ok: false, reason, hint });
     const missingMessageId = () =>
@@ -285,7 +280,6 @@ export async function handleTelegramAction(
         return "";
       }
       const allowed = reactions ?? TELEGRAM_DEFAULT_REACTIONS;
-      // Preserve portable alternatives when Telegram returns custom reactions first.
       const emojis = allowed
         .filter((reaction) => reaction.type === "emoji")
         .slice(0, TELEGRAM_REACTION_HINT_LIMIT)
@@ -435,6 +429,8 @@ export async function handleTelegramAction(
       text: content,
       ...(mediaUrls.length > 0 ? { mediaUrls } : {}),
       ...(asVoice === true ? { audioAsVoice: true } : {}),
+      // Only marks speech; the text stays out so history and hooks do not save it.
+      ...(readStringParam(params, "spokenText") ? { spokenText: "" } : {}),
       ...(asVideoNote ? { videoAsNote: true } : {}),
       ...(location ? { location } : {}),
       ...(pin ? { delivery: { pin } } : {}),
@@ -471,6 +467,7 @@ export async function handleTelegramAction(
       deliveryRetryOwner: options?.deliveryRetryOwner,
       onPlatformSendDispatch: options?.onPlatformSendDispatch,
       assertDirectAdapterHandoff: options?.assertDirectAdapterHandoff,
+      signal: options?.signal,
       skipQueue: options?.skipQueue,
       ...(mediaAccess ? { mediaAccess } : {}),
       ...(outboundSession ? { session: outboundSession } : {}),
@@ -489,7 +486,6 @@ export async function handleTelegramAction(
       if (mayHaveReachedRecipient) {
         throw new Error("Telegram sendMessage was suppressed before delivery.");
       }
-      // Hook diagnostics remain private; only the durable owner's bounded reason crosses here.
       return jsonResult({ status: "suppressed", reason: durableResult.reason });
     }
     const result = durableResult.results.at(-1);
@@ -501,6 +497,8 @@ export async function handleTelegramAction(
         result?.messageId ?? receipt.primaryPlatformMessageId ?? receipt.platformMessageIds.at(-1),
       chatId: result?.target?.kind === "chat" ? result.target.id : undefined,
       receipt: { threadId: receipt.threadId, replyToId: receipt.replyToId },
+      mediaDelivered: receipt.parts.filter(({ kind }) => kind === "media" || kind === "voice")
+        .length,
       ...buildTelegramControlDegradation(droppedControls, Boolean(content.trim())),
     });
   }
@@ -595,7 +593,6 @@ export async function handleTelegramAction(
     let content =
       readStringParam(params, "content", { allowEmpty: false }) ??
       readStringParam(params, "message", { allowEmpty: false });
-    // Telegram treats an explicit empty caption as a request to remove it.
     let caption = readStringParam(params, "caption", { allowEmpty: true });
     let progressPreview: TelegramDraftPreview | undefined;
     if (options?.progressSnapshot) {
@@ -605,8 +602,6 @@ export async function handleTelegramAction(
       });
       content = progressPreview.text;
     }
-    // A keyboard of only unsupported disabled controls becomes an empty keyboard, so
-    // the edit still retires the previous buttons instead of failing.
     const buttons =
       resolveButtons(chatId ?? "") ??
       (droppedControls.length > 0 &&
@@ -641,7 +636,6 @@ export async function handleTelegramAction(
       : await editMessageTelegram(
           authorizedChatId,
           messageId,
-          // Draft previews use <br>; the edit sanitizer requires Bot API newlines.
           progressPreview?.parseMode === "HTML"
             ? progressPreview.text.replaceAll("<br>", "\n")
             : (progressPreview?.text ?? caption ?? content ?? ""),
@@ -726,6 +720,30 @@ export async function handleTelegramAction(
     }
     const chatId = readTelegramChatId(params);
     if (action === "createForumTopic") {
+      const continueSession = readBooleanParam(params, "continueSession") === true;
+      const sourceSessionKey = options?.sessionKey?.trim();
+      const bindingAccountId = accountId ?? resolveDefaultTelegramAccountId(cfg);
+      const bindingService = continueSession ? getSessionBindingService() : undefined;
+      if (bindingService) {
+        if (options?.senderIsOwner !== true || !sourceSessionKey) {
+          throw new Error(
+            "Continuing a session in a Telegram topic requires its owner's active conversation.",
+          );
+        }
+        if (isCronRunSessionKey(sourceSessionKey)) {
+          throw new Error("An isolated cron run cannot continue as a Telegram conversation.");
+        }
+        const capabilities = bindingService.getCapabilities({
+          channel: "telegram",
+          accountId: bindingAccountId,
+        });
+        if (!capabilities.bindSupported || !capabilities.placements.includes("current")) {
+          throw new Error(
+            "Telegram session continuation is unavailable; enable thread bindings before creating the topic.",
+          );
+        }
+        options.assertDirectAdapterHandoff?.();
+      }
       const name =
         readStringParam(params, "name") ??
         readStringParam(params, "threadName", { required: true, label: "name" });
@@ -738,11 +756,44 @@ export async function handleTelegramAction(
         iconColor,
         iconCustomEmojiId,
       });
+      if (bindingService && sourceSessionKey) {
+        try {
+          await bindingService.bind({
+            targetSessionKey: sourceSessionKey,
+            targetKind: "session",
+            conversation: {
+              channel: "telegram",
+              accountId: bindingAccountId,
+              conversationId: `${result.chatId}:topic:${result.topicId}`,
+              parentConversationId: result.chatId,
+            },
+            placement: "current",
+            assertCurrent: options?.assertDirectAdapterHandoff,
+            metadata: {
+              agentId: options?.agentId,
+              boundBy: options?.requesterSenderId,
+              idleTimeoutMs: 0,
+              maxAgeMs: 0,
+            },
+          });
+        } catch (error) {
+          return jsonResult({
+            ok: false,
+            topicCreated: true,
+            ...result,
+            continuation: { status: "failed", error: formatErrorMessage(error) },
+            hint: "The topic already exists. Do not retry topic-create.",
+          });
+        }
+      }
       return jsonResult({
         ok: true,
         topicId: result.topicId,
         name: result.name,
         chatId: result.chatId,
+        ...(bindingService
+          ? { continuation: { status: "bound", sessionKey: sourceSessionKey } }
+          : {}),
       });
     }
     const messageThreadId = readTelegramThreadId(params);
@@ -781,4 +832,3 @@ export async function handleTelegramAction(
 
   throw new Error(`Unsupported Telegram action: ${String(action)}`);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,0 +1,18 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: qwen-token-plan-thinking-only
+extends: openclaw/base
+appliesTo:
+  providers: [qwen-token-plan]
+  classes: ["openclaw:qwen-token-plan-thinking-only"]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: low

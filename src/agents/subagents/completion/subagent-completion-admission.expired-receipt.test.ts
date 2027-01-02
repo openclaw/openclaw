@@ -47,7 +47,6 @@ it("retains an admitted cleanup lock while publishing the requester receipt", as
   expect(currentCompletionRun(input).requesterSettleWake).toBeUndefined();
   expect(currentCompletionRun(input).delivery?.status).toBe("delivered");
   db.value = await reopenCompletionFixtureOwners();
-  // Process-local custody cannot survive a restart without durable completion.
   expect(currentCompletionRun(input).cleanupHandled).toBe(false);
   expect(currentCompletionRun(input).delivery?.status).toBe("delivered");
 });

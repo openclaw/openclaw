@@ -1,6 +1,6 @@
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 
-/** Requester facts a harness host forwards to tool hooks, frozen from the admitted attempt. */
 export function buildHarnessHostRequester(
   attempt: Pick<
     Partial<EmbeddedRunAttemptParams>,
@@ -23,5 +23,35 @@ export function buildHarnessHostRequester(
       ? { roleIds: Object.freeze([...attempt.memberRoleIds]) }
       : {}),
     ...(attempt.approvalReviewerDeviceId ? { deviceId: attempt.approvalReviewerDeviceId } : {}),
+  };
+}
+
+export function readCurrentUserInputProvenance(
+  turn: Pick<Partial<EmbeddedRunAttemptParams>, "trigger" | "userTurnTranscriptRecorder">,
+  internalPrompt: boolean | undefined,
+) {
+  return turn.trigger === "user" && !internalPrompt && turn.userTurnTranscriptRecorder
+    ? getUserTurnTranscriptAdmissionOwner(turn.userTurnTranscriptRecorder)?.inputProvenance
+    : undefined;
+}
+
+export function captureHarnessToolConstructionFacts(attempt: Partial<EmbeddedRunAttemptParams>) {
+  const scheduledRun =
+    attempt.bootstrapContextRunKind === "cron" ||
+    attempt.admittedRunContext?.admissionSource !== undefined ||
+    attempt.scheduledRuntimeAuthority !== undefined ||
+    attempt.scheduledToolPolicy !== undefined
+      ? true
+      : undefined;
+  return {
+    modelFallbacksOverride: attempt.modelFallbacksOverride,
+    skipPreparedUserTurnMessage: attempt.skipPreparedUserTurnMessage,
+    githubPublicationAvailable: attempt.githubPublicationAvailable,
+    sessionProjectMoveEligible: attempt.sessionProjectMoveEligible,
+    runTrigger: attempt.trigger,
+    scheduledRun,
+    recordedInputProvenance: attempt.inputProvenance
+      ? undefined
+      : readCurrentUserInputProvenance(attempt, attempt.skipPreparedUserTurnMessage),
   };
 }

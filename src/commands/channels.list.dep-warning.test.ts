@@ -9,6 +9,7 @@ import {
 } from "../plugins/loader.test-fixtures.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { defaultRuntime } from "../runtime.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { agentsListCommand } from "./agents.commands.list.js";
 import { channelsListCommand } from "./channels/list.js";
 
@@ -28,10 +29,11 @@ afterEach(() => {
   resetPluginRuntimeStateForTest();
 });
 
-afterAll(cleanupPluginLoaderFixturesForTest);
+afterAll(async () => {
+  await closeOpenClawStateDatabaseAsync();
+  cleanupPluginLoaderFixturesForTest();
+});
 
-// Mirrors Matrix (#190243): the legacy sync auth probe goes through a deprecated
-// SDK path and emits DEP_PLUGIN_SDK; the async probe does not.
 describe("list command deprecation warnings", () => {
   it.each(["channels", "agents"] as const)(
     "%s list emits no DEP_PLUGIN_SDK warning for saved auth",
@@ -67,9 +69,9 @@ describe("list command deprecation warnings", () => {
         }),
       );
       vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
-      const warnings: { code?: string; message: string }[] = [];
+      const warnings: { code?: string }[] = [];
       const onWarning = (warning: Error & { code?: string }) =>
-        warnings.push({ code: warning.code, message: warning.message });
+        warnings.push({ code: warning.code });
       const emitWarning = vi.spyOn(process, "emitWarning");
       process.on("warning", onWarning);
       const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };

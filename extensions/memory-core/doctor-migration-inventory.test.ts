@@ -77,7 +77,6 @@ it("reports sidecar discovery errors and inventories retry paths without changin
         path: expect.stringMatching(/main\.retry-[a-f0-9]{12}\.sqlite$/u),
         kind: "file",
       }),
-      // Retry copies carry every legacy companion, including rollback journals.
       expect.objectContaining({
         path: expect.stringMatching(/main\.retry-[a-f0-9]{12}\.sqlite-journal$/u),
         kind: "file",

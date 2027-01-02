@@ -16,6 +16,7 @@ const logger = createSubsystemLogger("discord/voice");
 type DiscordVoiceAgentControlParams = {
   entry: VoiceSessionEntry;
   accountId: string;
+  userId: string;
   text: string;
   mode?: unknown;
   toolsAllow?: string[];
@@ -41,16 +42,20 @@ async function controlDiscordVoiceAgentRun(params: DiscordVoiceAgentControlParam
     }
   };
   assertCurrent();
+  if (context?.session !== params.context.session) {
+    throw new Error("Discord voice speaker moved to another chat before run control");
+  }
+  const { route, agentSessionContext } = params.context.session;
   return controlRealtimeVoiceAgentRun({
-    sessionKey: params.entry.route.sessionKey,
+    sessionKey: route.sessionKey,
     text: params.text,
     ...(params.mode !== undefined ? { mode: params.mode } : {}),
     assertCurrent,
     getToolAuthorityOverlayAsync: async () => {
       assertCurrent();
       const session = await getDiscordRuntime().agent.session.getSessionEntryAsync({
-        agentId: params.entry.route.agentId,
-        sessionKey: params.entry.route.sessionKey,
+        agentId: route.agentId,
+        sessionKey: route.sessionKey,
         readConsistency: "latest",
       });
       assertCurrent();
@@ -58,6 +63,10 @@ async function controlDiscordVoiceAgentRun(params: DiscordVoiceAgentControlParam
         originatingChannel: "discord",
         messageProvider: "discord-voice",
         agentAccountId: params.accountId,
+        ...agentSessionContext,
+        senderId: params.userId,
+        senderName: context?.senderName,
+        senderUsername: context?.senderUsername,
         senderIsOwner: params.context.senderIsOwner,
         disableTools: false,
         traceAuthorized: false,

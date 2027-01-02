@@ -1,4 +1,4 @@
-// Channel-aware cron delivery validation for gateway-owned mutations.
+import { isDeepStrictEqual } from "node:util";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { listConfiguredMessageChannels } from "../infra/outbound/channel-selection.js";
 import {
@@ -8,9 +8,16 @@ import {
 import { normalizeAccountId } from "../routing/account-id.js";
 import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
 import { isDeliverableMessageChannel, normalizeMessageChannel } from "../utils/message-channel.js";
-import { resolveFailureAlert } from "./service/failure-alerts.js";
+import { resolveCronDeliveryDefaultsScope } from "./delivery-defaults.js";
+import {
+  hasCronFailureAlertRoute,
+  isFailureAlertEnabled,
+  resolveFailureAlertRoute,
+} from "./service/failure-alerts.js";
+import { resolveCronFailureAlertSessionRoute } from "./service/notification-intents.js";
 import { assertCanonicalCronDeliveryMode } from "./store/delivery-codec.js";
 import type { CronDelivery, CronFailureAlert, CronJobCreate, CronStoredJob } from "./types.js";
+import { normalizeHttpWebhookUrl } from "./webhook-url.js";
 
 function hasExplicitChannelConfigEntry(cfg: OpenClawConfig): boolean {
   const channels = cfg.channels;
@@ -29,6 +36,7 @@ function hasExplicitChannelConfigEntry(cfg: OpenClawConfig): boolean {
 
 async function assertConfiguredAnnounceChannel(params: {
   cfg: OpenClawConfig;
+  configuredChannels?: readonly string[];
   channel?: string;
   field: "delivery.channel" | "delivery.failureDestination.channel" | "failureAlert.channel";
 }) {
@@ -37,11 +45,11 @@ async function assertConfiguredAnnounceChannel(params: {
   }
   const normalizedChannel = normalizeMessageChannel(params.channel);
   if (!normalizedChannel && params.field === "delivery.channel") {
-    // Primary implicit routing is service-owned because session-backed and
-    // best-effort jobs must remain valid even on multi-channel hosts.
     return;
   }
-  const configuredChannels = (await listConfiguredMessageChannels(params.cfg)).toSorted();
+  const configuredChannels = (
+    params.configuredChannels ?? (await listConfiguredMessageChannels(params.cfg))
+  ).toSorted();
   if (!normalizedChannel) {
     if (configuredChannels.length <= 1) {
       return;
@@ -64,19 +72,6 @@ async function assertConfiguredAnnounceChannel(params: {
   }
 }
 
-/**
- * Rejects an announce account the operator has turned off in config, so a job is
- * not scheduled against a route its owner already disabled - the same late failure
- * this file prevents for `channel` (see `assertValidCronFailureAlert`).
- *
- * Scoped to a matching `accounts.<id>.enabled: false` entry, and nothing else.
- * Cron delivery ids are not always operator-typed (`delivery-context.ts` copies
- * the current context account into inferred jobs); channel `isEnabled` adapters
- * report unlisted or credential-suppressed accounts as not enabled; and a
- * top-level `channels.<id>.enabled: false` is not uniformly channel-wide - twitch
- * resolves named accounts from `accounts` alone. Only the account entry itself is
- * an unambiguous statement about this route.
- */
 function assertEnabledAnnounceAccount(params: {
   cfg: OpenClawConfig;
   channel?: string;
@@ -86,16 +81,12 @@ function assertEnabledAnnounceAccount(params: {
   if (!params.accountId || !params.channel || params.channel === "last") {
     return;
   }
-  // Aliases are valid delivery channels (`urbit` -> `tlon`) but config lives under
-  // the canonical id, so normalize before reading it.
   const channel = normalizeMessageChannel(params.channel) ?? params.channel;
   const channelConfig = (params.cfg.channels as Record<string, unknown> | undefined)?.[channel];
   if (!channelConfig || typeof channelConfig !== "object" || Array.isArray(channelConfig)) {
     return;
   }
   const accounts = (channelConfig as { accounts?: Record<string, { enabled?: unknown }> }).accounts;
-  // Channels resolve account keys canonically (matrix `"Team Ops"` answers to
-  // `team-ops`), so match the same way or a disabled entry is missed.
   if (
     resolveChannelAccountEntry(accounts, params.accountId, channel, normalizeAccountId)?.enabled !==
     false
@@ -130,10 +121,44 @@ function assertCompatibleAnnounceTarget(params: {
   }
 }
 
-export async function assertValidCronAnnounceDelivery(params: {
+type CronDeliveryValidation = {
   cfg: OpenClawConfig;
+  replayedFailureChannel?: string;
+  configuredChannels?: readonly string[];
   delivery?: CronDelivery;
-}) {
+  failureAlert?: CronFailureAlert | false;
+  owner?: Pick<CronJobCreate, "agentId" | "sessionKey" | "sessionTarget"> &
+    Partial<
+      Pick<CronStoredJob, "createdActor" | "sourceConversation" | "owner" | "payload" | "schedule">
+    >;
+  defaultAgentId?: string;
+};
+
+export function resolveCronFailureValidationRoute(params: CronDeliveryValidation) {
+  const route = resolveFailureAlertRoute(
+    { deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId } },
+    { ...params.owner, delivery: params.delivery, failureAlert: params.failureAlert },
+  );
+  if (route?.mode !== "announce" || route.channel !== undefined) {
+    return route;
+  }
+  const agentId = resolveCronDeliveryDefaultsScope(
+    params.cfg.cron,
+    params.owner ?? {},
+    params.defaultAgentId,
+  ).agentId;
+  const saved =
+    params.owner && agentId
+      ? resolveCronFailureAlertSessionRoute(params.owner, agentId, { ...route, channel: "last" })
+      : undefined;
+  return { ...route, channel: route.target === "owner" || saved?.sessionKey ? "last" : undefined };
+}
+
+export async function assertValidCronAnnounceDelivery(
+  params: CronDeliveryValidation & {
+    failureDestinationUnchanged?: boolean;
+  },
+) {
   assertCanonicalCronDeliveryMode(params.delivery);
   if (params.delivery?.mode === "announce") {
     assertCompatibleAnnounceTarget({
@@ -143,6 +168,7 @@ export async function assertValidCronAnnounceDelivery(params: {
     });
     await assertConfiguredAnnounceChannel({
       cfg: params.cfg,
+      configuredChannels: params.configuredChannels,
       channel: resolveAnnounceValidationChannel(params.delivery),
       field: "delivery.channel",
     });
@@ -154,6 +180,9 @@ export async function assertValidCronAnnounceDelivery(params: {
     });
   }
 
+  if (params.failureDestinationUnchanged) {
+    return;
+  }
   const failureDestination = params.delivery?.failureDestination;
   if (failureDestination && (failureDestination.mode ?? "announce") === "announce") {
     if (
@@ -169,44 +198,54 @@ export async function assertValidCronAnnounceDelivery(params: {
       to: failureDestination.to,
       field: "delivery.failureDestination.channel",
     });
+    if (
+      params.replayedFailureChannel &&
+      params.replayedFailureChannel === failureDestination.channel
+    ) {
+      return;
+    }
+    let channel = resolveAnnounceValidationChannel(failureDestination);
+    if (
+      !channel &&
+      !failureDestination.to &&
+      (failureDestination.mode === "announce" || Object.hasOwn(failureDestination, "threadId"))
+    ) {
+      const inherited = resolveCronFailureValidationRoute(params);
+      if (
+        inherited &&
+        (inherited.mode === "webhook" || (!inherited.alternateRoute && !inherited.channel))
+      ) {
+        return;
+      }
+      channel = inherited?.channel;
+    }
     await assertConfiguredAnnounceChannel({
       cfg: params.cfg,
-      channel: resolveAnnounceValidationChannel(failureDestination),
+      configuredChannels: params.configuredChannels,
+      channel,
       field: "delivery.failureDestination.channel",
     });
   }
 }
 
-/**
- * Validates the per-job `failureAlert` channel the same way announce delivery is
- * validated. `failureAlert` is a distinct field from `delivery.failureDestination`
- * (its own store columns and delivery path), so it needs its own check - otherwise
- * an explicit unknown channel (e.g. a Slack `C0...` id passed to
- * `--failure-alert-channel`) is stored and only fails later as `channel_not_found`.
- */
-export async function assertValidCronFailureAlert(params: {
-  cfg: OpenClawConfig;
-  failureAlert?: CronFailureAlert | false;
-  delivery?: CronDelivery;
-  /** Job owner and creator fields that select scoped default routes. */
-  owner?: Pick<CronJobCreate, "agentId" | "sessionKey" | "sessionTarget"> &
-    Partial<Pick<CronStoredJob, "createdActor">>;
-  defaultAgentId?: string;
-}) {
-  // Validate the scheduler-owned route so prefix, global, and inheritance
-  // decisions cannot diverge between mutations and actual alert delivery.
-  const failureAlert = resolveFailureAlert(
-    { deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId } },
-    {
-      agentId: params.owner?.agentId,
-      sessionKey: params.owner?.sessionKey,
-      sessionTarget: params.owner?.sessionTarget,
-      createdActor: params.owner?.createdActor,
-      delivery: params.delivery,
-      failureAlert: params.failureAlert,
-    },
-  );
-  if (!failureAlert || failureAlert.mode === "webhook") {
+export async function assertValidCronFailureAlert(
+  params: CronDeliveryValidation & {
+    previousWebhookTo?: string;
+    retainedFrom?: CronStoredJob;
+  },
+) {
+  if (!isFailureAlertEnabled(params.cfg.cron, params.failureAlert)) {
+    return;
+  }
+  const failureAlert = resolveCronFailureValidationRoute(params);
+  if (!failureAlert || (!failureAlert.alternateRoute && !failureAlert.channel)) {
+    return;
+  }
+  if (failureAlert.mode === "webhook") {
+    const to = params.failureAlert ? params.failureAlert.to : undefined;
+    if (to !== undefined && to !== params.previousWebhookTo && !normalizeHttpWebhookUrl(to)) {
+      throw new TypeError("failureAlert.to must be a valid HTTP or HTTPS URL for webhook alerts");
+    }
     return;
   }
   assertCompatibleAnnounceTarget({
@@ -214,8 +253,30 @@ export async function assertValidCronFailureAlert(params: {
     to: failureAlert.to,
     field: "failureAlert.channel",
   });
+  const previous = params.retainedFrom;
+  if (
+    previous &&
+    ((previous.failureAlert &&
+      (resolveAnnounceValidationChannel(previous.failureAlert) ||
+        (previous.failureAlert.to && failureAlert.channel === undefined))) ||
+      (params.replayedFailureChannel && params.replayedFailureChannel === failureAlert.channel)) &&
+    isDeepStrictEqual(previous.failureAlert, params.failureAlert) &&
+    isDeepStrictEqual(
+      failureAlert,
+      resolveCronFailureValidationRoute({
+        cfg: params.cfg,
+        defaultAgentId: params.defaultAgentId,
+        owner: previous,
+        delivery: previous.delivery,
+        failureAlert: previous.failureAlert,
+      }),
+    )
+  ) {
+    return;
+  }
   await assertConfiguredAnnounceChannel({
     cfg: params.cfg,
+    configuredChannels: params.configuredChannels,
     channel: failureAlert.channel,
     field: "failureAlert.channel",
   });
@@ -223,15 +284,35 @@ export async function assertValidCronFailureAlert(params: {
 
 export async function assertValidCronCreateDelivery(
   cfg: OpenClawConfig,
-  job: CronJobCreate & Partial<Pick<CronStoredJob, "createdActor">>,
+  job: CronJobCreate & Partial<Pick<CronStoredJob, "createdActor" | "sourceConversation">>,
   defaultAgentId?: string,
+  configuredChannels?: readonly string[],
+  declaration?: {
+    retainedFrom?: CronStoredJob;
+    replayedFailureChannel?: string;
+    requestedFailureAlert?: CronJobCreate["failureAlert"];
+  },
 ) {
-  await assertValidCronAnnounceDelivery({ cfg, delivery: job.delivery });
-  await assertValidCronFailureAlert({
+  const { retainedFrom, replayedFailureChannel, requestedFailureAlert } = declaration ?? {};
+  const validation = {
     cfg,
-    failureAlert: job.failureAlert,
+    configuredChannels,
     delivery: job.delivery,
+    failureAlert: job.failureAlert,
     owner: job,
     defaultAgentId,
+  };
+  await assertValidCronAnnounceDelivery({ ...validation, replayedFailureChannel });
+  const saved = retainedFrom?.failureAlert;
+  const retainedBareAlert =
+    saved && saved.to && !resolveAnnounceValidationChannel(saved) ? saved : undefined;
+  const requestsRoute = hasCronFailureAlertRoute(requestedFailureAlert, retainedBareAlert);
+  if (requestsRoute && !isDeepStrictEqual(requestedFailureAlert, job.failureAlert)) {
+    await assertValidCronFailureAlert({ ...validation, failureAlert: requestedFailureAlert });
+  }
+  await assertValidCronFailureAlert({
+    ...validation,
+    replayedFailureChannel,
+    retainedFrom: requestsRoute ? undefined : retainedFrom,
   });
 }

@@ -15,6 +15,7 @@ import {
   scanJsonObjectFields,
 } from "../../state/json-predicate-fields.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { assertRecordingTarget } from "./recording-leaf.js";
 import type {
   TranscriptEvent,
   TranscriptEventAppendOptions,
@@ -34,6 +35,7 @@ import {
   preparedAssistantMessagesPreserveTurn,
   resolveTranscriptAppendParent,
 } from "./transcript-append-parent.js";
+import type { RecordingLeaf } from "./transcript-entry-anchor.js";
 import { transcriptEventNavigationSql } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
 import {
@@ -44,7 +46,6 @@ import {
   selectSessionTranscriptTreePathNodes,
 } from "./transcript-tree.js";
 
-/** Validates a prepared assistant from bounded indexed message metadata. */
 export function canRebasePreparedAssistantInTransaction(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
@@ -87,7 +88,9 @@ export function canRebasePreparedAssistantInTransaction(
   const actor = readSessionActorTransactionState(database, { sessionId });
   const admittedIsNewer = admitted !== undefined && admitted.seq > (preparedParent?.seq ?? -1);
   if (
-    actor?.transcript.complete &&
+    actor &&
+    (actor.transcript.complete ||
+      (preparedParentId !== null && actor.transcript.identities.has(preparedParentId))) &&
     ![...actor.transcript.identities.values()].some(
       (identity) => identity.event_type === "message" && identity.seq > (preparedParent?.seq ?? -1),
     )
@@ -173,7 +176,6 @@ export function canRebasePreparedAssistantInTransaction(
   );
   const newerFacts = newerRoles.map((row) => {
     const event = scanJsonObjectFields(row.message_json, ["message"]);
-    // SQLite's depth limit does not make a valid navigation envelope corrupt.
     assertTranscriptNavigationValid(event.valid ? 1 : 0);
     const message = event.first.get("message");
     const fields = scanJsonObjectFields(message?.kind === "object" ? message.text : "{}", [
@@ -274,16 +276,22 @@ export type TranscriptAppendParentPreparation = {
     | null;
 };
 
-/** Checks the durable tree directly when the materialized active-path projection is dirty. */
 export function isTranscriptEntryOnActivePathInTransaction(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
   entryId: string,
 ): boolean {
-  const tree = scanSessionTranscriptTree(readTranscriptNavigationEvents(database, sessionId));
-  return selectSessionTranscriptTreePathNodes(tree, tree.leafId).some(
+  return readActiveTranscriptPathInTransaction(database, sessionId).some(
     (node) => node.id === entryId,
   );
+}
+
+export function readActiveTranscriptPathInTransaction(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  sessionId: string,
+) {
+  const tree = scanSessionTranscriptTree(readTranscriptNavigationEvents(database, sessionId));
+  return selectSessionTranscriptTreePathNodes(tree, tree.leafId);
 }
 
 function transcriptEntryIsAncestor(
@@ -309,8 +317,6 @@ function transcriptEntryIsAncestor(
     }
   }
   const db = getSessionKysely(database.db);
-  // Bound ancestry work even for malformed cycles or very deep metadata chains.
-  // Keep dangling and null parents in the walk: they can be the requested ancestor.
   const ancestor = executeSqliteQueryTakeFirstSync(
     database.db,
     db
@@ -345,7 +351,6 @@ function transcriptEntryIsAncestor(
   return ancestor?.parent_id === candidateId;
 }
 
-/** Selects visible identity inside the append transaction, independently of the raw side cursor. */
 export function readTranscriptVisibleTailEntryIdInTransaction(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
@@ -402,8 +407,6 @@ export function readTranscriptVisibleTailEntryIdInTransaction(
   );
   for (const row of navigation) {
     const event: unknown = JSON.parse(row.event_json);
-    // Controls can reference an earlier branch or cross a reset. Their complete
-    // prefix belongs to the canonical tree resolver, not a second control policy.
     if (isSessionTranscriptLeafControl(event)) {
       needsPrefix = true;
       break;
@@ -419,6 +422,43 @@ export function readTranscriptVisibleTailEntryIdInTransaction(
     }
   }
   return needsPrefix || first ? resolveFromNavigation() : leafId;
+}
+
+export function assertRecordingLeaf(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  sessionId: string,
+  target: RecordingLeaf,
+) {
+  const leaf = typeof target === "string" ? target : target?.leaf;
+  const tail = readTranscriptVisibleTailEntryIdInTransaction(database, sessionId, leaf ?? "");
+  assertRecordingTarget(target, tail, function* (id) {
+    const anchor = readTranscriptIdentityInTransaction(database, sessionId, id);
+    if (!anchor) {
+      return;
+    }
+    const rows = iterateSqliteQuerySync(
+      database.db,
+      getSessionKysely(database.db)
+        .selectFrom("transcript_events")
+        .select(
+          jsonObjectFieldsForScan(database.db, transcriptEventNavigationSql(database.db), {
+            id: true,
+            parentId: true,
+            type: true,
+            customType: true,
+            message: { role: true, __openclaw: { runId: true } },
+          }).as("facts"),
+        )
+        .where("session_id", "=", sessionId)
+        .where("seq", ">=", anchor.seq)
+        .orderBy("seq", "asc")
+        .limit(PREPARED_ASSISTANT_MAX_NEWER_MESSAGES + 2),
+    );
+    for (const row of rows) {
+      const facts: unknown = JSON.parse(row.facts);
+      yield facts;
+    }
+  });
 }
 
 function readActiveTranscriptAppendParentId(
@@ -446,8 +486,6 @@ function readActiveTranscriptAppendParentId(
   const resolveFromNavigation = () =>
     scanSessionTranscriptTree(readTranscriptNavigationEvents(database, sessionId)).appendParentId;
   if (!retainedNavigation && !latest) {
-    // Exact imports captured the append cursor while rebuilding their projection,
-    // even though they did not transfer identity or idempotency ownership.
     const current = executeSqliteQueryTakeFirstSync(
       database.db,
       db
@@ -495,7 +533,6 @@ function readActiveTranscriptAppendParentId(
       return treeEntry.appendParentId;
     }
     if (actor) {
-      // A retained leaf can target older history that a reset normalized away.
       return resolveFromNavigation();
     }
     const leafReferencesKnown =
@@ -505,9 +542,7 @@ function readActiveTranscriptAppendParentId(
     if (isSessionTranscriptLeafControl(event) && leafReferencesKnown) {
       return treeEntry.appendParentId;
     }
-  } catch {
-    // Fall through to the tolerant full-tree resolver.
-  }
+  } catch {}
   return resolveFromNavigation();
 }
 

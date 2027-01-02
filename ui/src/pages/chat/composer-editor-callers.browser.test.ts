@@ -17,10 +17,10 @@ import {
   mention,
   resetMentionComposerFixture,
 } from "./chat-composer-mentions.test-support.ts";
+import "./components/composer-editor-references.ts";
 
 const historyModifier = isApplePlatform() ? "Meta" : "Control";
 
-// Count the validator's label scan without replacing a shared module export.
 function countRecipientReads(text: string, action: () => void) {
   const scan = vi.spyOn(String.prototype, "charCodeAt");
   const stringify = vi.spyOn(Text.prototype, "toString");
@@ -90,7 +90,6 @@ it.each(["positional edit", "controlled rewrite"] as const)(
     await expect
       .poll(() => readComposerEditor(input)?.isAtomicRange(tokenStart, tokenStart + "$home".length))
       .toBe(true);
-    // The rewrite leaves the caret at the end of a long draft. Reveal the already-admitted token before checking its rendered label.
     selectComposerInput(input, tokenStart, tokenStart);
     await expect.poll(() => f.query(".chat-composer-skill")?.textContent).toBe("Home skill");
   },
@@ -99,6 +98,387 @@ it.each(["positional edit", "controlled rewrite"] as const)(
 describe.each(["chat", "new-session"] as const)(
   "%s rich composer controller integration",
   (kind) => {
+    function withSkill(initial: string, shortcut?: "enter" | "modifier-enter") {
+      const f = composerFixture(kind, initial, [], undefined, false, false, shortcut);
+      const skill = {
+        name: "clawhub",
+        description: "Find skills",
+        source: "skill" as const,
+        skillReferenceable: true,
+      };
+      f.setCommands([{ ...skill, acceptsArgs: true, scope: "both", textAliases: ["/clawhub"] }]);
+      replaceSlashCommands([{ ...skill, key: skill.name }]);
+      onTestFinished(() => replaceSlashCommands(buildFallbackSlashCommands()));
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      return { f, input };
+    }
+
+    const separateSkillPrefixes = [
+      "(https://example.org)",
+      "'https://example.org'",
+      "https://example.org/path｜",
+      "Use https:///",
+      "https://example.org:65536/",
+      "Use https://example.org/path(",
+      "Use prefixhttps://example.org/",
+      "https://example.org/\u00a0",
+      "Review <https://example.org/guide ",
+      "[docs](https://example.org/guide)",
+      "https://example.org/ use (",
+      "https://example.org/ use ",
+      "[docs](<https://example.org/a b>) ",
+      "[a](https://example.org)[b](<https://example.net/a b>) ",
+      "https://github.com/openclaw/openclaw/issues/123，",
+      "See docs](https://github.com/openclaw/openclaw/issues/123，",
+      "[notes]\n\nSee docs](https://github.com/openclaw/openclaw/issues/123，",
+      "See `[` docs](https://github.com/openclaw/openclaw/issues/123，",
+      '"https://example.org/"',
+    ];
+    it.each(separateSkillPrefixes)(
+      "completes a separate skill after %j on plain Enter before the matcher loads in modifier mode",
+      async (prefix) => {
+        const { f, input } = withSkill("", "modifier-enter");
+        focusComposerInput(input);
+        f.edit(`${prefix}$cla`);
+        expect(f.key("Enter").defaultPrevented).toBe(true);
+        await vi.dynamicImportSettled();
+        await expect.poll(() => f.value().draft).toBe(`${prefix}$clawhub `);
+        expect(f.send).not.toHaveBeenCalled();
+      },
+    );
+
+    it("completes a skill inside a relative destination alongside a web link", async () => {
+      const { f, input } = withSkill("", "modifier-enter");
+      focusComposerInput(input);
+      const draft = "[docs](guide-$cla) https://example.org";
+      f.edit(draft, { caret: draft.indexOf(")") });
+      expect(f.key("Enter").defaultPrevented).toBe(true);
+      await expect.poll(() => f.value().draft).toBe(draft.replace("$cla", "$clawhub"));
+      expect(f.send).not.toHaveBeenCalled();
+    });
+
+    it("leaves plain Enter native without a matching separate skill in modifier mode", async () => {
+      const { f, input } = withSkill("", "modifier-enter");
+      focusComposerInput(input);
+      f.edit("https://example.org/ $nomatch");
+      expect(f.key("Enter").defaultPrevented).toBe(false);
+      await vi.dynamicImportSettled();
+      expect(f.send).not.toHaveBeenCalled();
+    });
+
+    function withPendingProject(reordered = false, names?: string[]) {
+      const { f, input } = withSkill("", "modifier-enter");
+      const refresh = Promise.withResolvers<void>();
+      const command = (name: string, skillDisplayName?: string) => ({
+        name,
+        key: name,
+        description: "Project",
+        source: "skill" as const,
+        skillReferenceable: true,
+        skillDisplayName,
+        acceptsArgs: true,
+        scope: "both" as const,
+        textAliases: [`/${name}`],
+      });
+      const commands = names
+        ? names.map((name) => command(name))
+        : reordered
+          ? [command("project", "Project"), command("project-audit", "Audit Project")]
+          : [command("project")];
+      if (kind === "chat") {
+        f.onSlashIntent.mockReturnValue(refresh.promise);
+      } else {
+        f.setCommands(commands, refresh.promise);
+      }
+      function publish() {
+        if (kind === "chat") {
+          replaceSlashCommands(commands);
+        }
+        refresh.resolve();
+      }
+      return { f, input, publish };
+    }
+
+    it.each([
+      { names: ["release_notes"], requested: "release-notes", expected: "release_notes" },
+      {
+        names: ["release-notes", "release_notes"],
+        requested: "release_notes",
+        expected: "release_notes",
+      },
+      { names: ["release_notes"], requested: "Release_Notes", expected: "release_notes" },
+    ])(
+      "resolves refreshed $requested with exact names first",
+      async ({ names, requested, expected }) => {
+        const { f, input, publish } = withPendingProject(false, names);
+        focusComposerInput(input);
+        f.edit(`Use $${requested}`);
+        await expect.poll(() => f.query('[id$="skill-menu-listbox"]')).not.toBeNull();
+        expect(f.key("Enter").defaultPrevented).toBe(true);
+        publish();
+        await expect.poll(() => f.value().draft).toBe(`Use $${expected} `);
+        expect(f.send).not.toHaveBeenCalled();
+      },
+    );
+
+    it("resolves deferred Enter by name even when the exact skill sorts second", async () => {
+      const { f, input, publish } = withPendingProject(true);
+      focusComposerInput(input);
+      f.edit("Use $project");
+      await expect.poll(() => f.query('[id$="skill-menu-listbox"]')).not.toBeNull();
+      expect(f.key("Enter").defaultPrevented).toBe(true);
+      publish();
+      await expect.poll(() => f.value().draft).toBe("Use $project ");
+      expect(f.send).not.toHaveBeenCalled();
+    });
+
+    it("cancels deferred Enter when only the selection end changes", async () => {
+      const { f, input, publish } = withPendingProject();
+      const value = "Use $project";
+      const caret = value.length - 1;
+      focusComposerInput(input);
+      f.edit(value, { caret });
+      await expect.poll(() => f.query('[id$="skill-menu-listbox"]')).not.toBeNull();
+      expect(f.key("Enter").defaultPrevented).toBe(true);
+      await userEvent.keyboard("{Shift>}{ArrowRight}{/Shift}");
+      expect([input.selectionStart, input.selectionEnd]).toEqual([caret, value.length]);
+      publish();
+      await vi.dynamicImportSettled();
+      f.expectValue(value);
+      expect([input.selectionStart, input.selectionEnd]).toEqual([caret, value.length]);
+      expect(f.send).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])(
+      "honors deferred Enter across skill publication (already mounted=%s)",
+      async (mounted) => {
+        const { f, input, publish } = withPendingProject();
+        const prefix = "[Review](/chat?session=agent%3Amain%3Areview) ";
+        const draft = `${prefix}Use $project`;
+        focusComposerInput(input);
+        if (mounted) {
+          f.edit(prefix, { inputType: "insertFromPaste", data: prefix });
+          await vi.dynamicImportSettled();
+          expect(readComposerEditor(input)).toBeDefined();
+          await userEvent.keyboard("Use $project");
+        } else {
+          f.edit(draft, { inputType: "insertFromPaste", data: draft });
+          await Promise.resolve();
+          expect(readComposerEditor(input)).toBeUndefined();
+        }
+        f.expectValue(draft);
+        expect(f.key("Enter").defaultPrevented).toBe(true);
+        await vi.dynamicImportSettled();
+        expect(readComposerEditor(input)?.focusElement).toBe(document.activeElement);
+        publish();
+        await expect.poll(() => f.value().draft).toBe(`${draft} `);
+        expect(f.send).not.toHaveBeenCalled();
+      },
+    );
+
+    it("cancels deferred Enter on leaving the activated editor before publication", async () => {
+      const { f, input, publish } = withPendingProject();
+      const draft = "[Review](/chat?session=agent%3Amain%3Areview) Use $project";
+      const previous = document.createElement("button");
+      input.before(previous);
+      focusComposerInput(input);
+      f.edit(draft, { inputType: "insertFromPaste", data: draft });
+      await Promise.resolve();
+      expect(f.key("Enter").defaultPrevented).toBe(true);
+      await vi.dynamicImportSettled();
+      const editor = expectDefined(readComposerEditor(input), "activated editor");
+      expect(document.activeElement).toBe(editor.focusElement);
+      previous.focus();
+      expect(document.activeElement).toBe(previous);
+      editor.focus();
+      expect(document.activeElement).toBe(editor.focusElement);
+      publish();
+      await vi.dynamicImportSettled();
+      f.expectValue(draft);
+      expect(f.send).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])(
+      "cancels deferred Enter when Shift+Tab leaves the composer (return=%s)",
+      async (back) => {
+        const { f, input, publish } = withPendingProject();
+        const previous = document.createElement("button");
+        input.before(previous);
+        focusComposerInput(input);
+        f.edit("Use $project");
+        await expect.poll(() => f.query('[id$="skill-menu-listbox"]')).not.toBeNull();
+        expect(f.key("Enter").defaultPrevented).toBe(true);
+        await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+        expect(document.activeElement).toBe(previous);
+        if (back) {
+          await userEvent.keyboard("{Tab}");
+          expect(document.activeElement).toBe(input);
+          expect(input.selectionStart).toBe("Use $project".length);
+        }
+        publish();
+        await vi.dynamicImportSettled();
+        f.expectValue("Use $project");
+        expect(document.activeElement).toBe(back ? input : previous);
+        if (back) {
+          expect(f.key("Enter").defaultPrevented).toBe(true);
+          f.expectValue("Use $project ");
+        }
+        expect(f.send).not.toHaveBeenCalled();
+      },
+    );
+
+    if (kind === "chat") {
+      it.each(["enter", "modifier-enter"] as const)(
+        "queues a literal URL offline without waiting for classification on %s",
+        async (shortcut) => {
+          const { f, input } = withSkill("", shortcut);
+          f.disconnect();
+          focusComposerInput(input);
+          const draft = "https://example.org/?q=$cla";
+          f.edit(draft, { inputType: "insertFromPaste", data: draft });
+          expect(f.key("Enter", { ctrlKey: shortcut === "modifier-enter" }).defaultPrevented).toBe(
+            true,
+          );
+          expect(f.send).toHaveBeenCalledExactlyOnceWith({ draft, mentions: [] });
+          await vi.dynamicImportSettled();
+          expect(f.send).toHaveBeenCalledOnce();
+        },
+      );
+
+      it.each([false, true])(
+        "offers refreshed skill choices without selecting an unseen result (cached=%s)",
+        async (cached) => {
+          const { f, input } = withSkill("", "modifier-enter");
+          const refresh = Promise.withResolvers<void>();
+          f.onSlashIntent.mockReturnValue(refresh.promise);
+          const commands = ["project-deploy", "project-status"].map((name) => ({
+            key: name,
+            name,
+            description: name,
+            source: "skill" as const,
+            skillReferenceable: true,
+          }));
+          if (cached) {
+            replaceSlashCommands(commands.slice(0, 1));
+          }
+          focusComposerInput(input);
+          f.edit("Use $pro");
+          await expect.poll(() => f.query('[id$="skill-menu-listbox"]')).not.toBeNull();
+          expect(f.options()).toHaveLength(0);
+          expect(f.key("Enter").defaultPrevented).toBe(true);
+          replaceSlashCommands(commands);
+          refresh.resolve();
+          await vi.dynamicImportSettled();
+          f.expectValue("Use $pro");
+          await expect
+            .poll(
+              () =>
+                f.query('[id$="skill-menu-listbox"]')?.querySelectorAll('[role="option"]').length,
+            )
+            .toBe(2);
+          expect(f.key("Enter").defaultPrevented).toBe(true);
+          f.expectValue("Use $project-deploy ");
+          expect(f.send).not.toHaveBeenCalled();
+        },
+      );
+
+      it("holds Enter for a matching skill missing from the refreshing catalog", async () => {
+        const { f, input } = withSkill("", "modifier-enter");
+        const refresh = Promise.withResolvers<void>();
+        f.onSlashIntent.mockReturnValue(refresh.promise);
+        focusComposerInput(input);
+        f.edit("Use $project");
+        await expect.poll(() => f.query('[id$="skill-menu-listbox"]')).not.toBeNull();
+        expect(f.key("Enter").defaultPrevented).toBe(true);
+        f.expectValue("Use $project");
+        replaceSlashCommands([
+          {
+            key: "project",
+            name: "project",
+            description: "Project",
+            source: "skill",
+            skillReferenceable: true,
+          },
+        ]);
+        refresh.resolve();
+        await expect.poll(() => f.value().draft).toBe("Use $project ");
+        expect(f.send).not.toHaveBeenCalled();
+      });
+
+      it("sends a literal URL on the first click before classification", async () => {
+        const { f, input } = withSkill("");
+        focusComposerInput(input);
+        const draft = "https://example.org/?q=$cla";
+        f.edit(draft, { inputType: "insertFromPaste", data: draft });
+        await Promise.resolve();
+        const send = f.query<HTMLButtonElement>(".chat-send-btn--send");
+        expect(send).not.toBeNull();
+        send?.click();
+        await vi.dynamicImportSettled();
+        expect(f.send).toHaveBeenCalledExactlyOnceWith({ draft, mentions: [] });
+      });
+
+      it("guards Send while resolving a separate skill after a URL", async () => {
+        const { f, input } = withSkill("");
+        const refresh = Promise.withResolvers<void>();
+        f.onSlashIntent.mockReturnValue(refresh.promise);
+        focusComposerInput(input);
+        f.edit("https://example.org/ use $cla");
+        await Promise.resolve();
+        const send = f.query<HTMLButtonElement>(".chat-send-btn--send");
+        expect(send).not.toBeNull();
+        send?.click();
+        refresh.resolve();
+        expect(f.send).not.toHaveBeenCalled();
+        await vi.dynamicImportSettled();
+      });
+    }
+
+    it("leaves plain Enter native while waiting to classify a modifier-submit draft", async () => {
+      const { f, input } = withSkill("", "modifier-enter");
+      focusComposerInput(input);
+      const url = "https://example.org/?q=$cla";
+      f.edit(url, { inputType: "insertFromPaste", data: url });
+      expect(f.key("Enter").defaultPrevented).toBe(false);
+      await vi.dynamicImportSettled();
+      expect(f.send).not.toHaveBeenCalled();
+    });
+
+    it("submits a literal URL with modifier Enter after classification", async () => {
+      const { f, input } = withSkill("", "modifier-enter");
+      focusComposerInput(input);
+      const draft = "https://example.org/?q=$cla";
+      f.edit(draft, { inputType: "insertFromPaste", data: draft });
+      expect(f.key("Enter", { ctrlKey: true }).defaultPrevented).toBe(true);
+      await vi.dynamicImportSettled();
+      expect(f.send).toHaveBeenCalledExactlyOnceWith({ draft, mentions: [] });
+    });
+
+    it("sends a literal skill name inside a Markdown destination", async () => {
+      const before = "[Review](/chat?session=agent:main:review) [docs](https://example.org/?q=";
+      const { f, input } = withSkill(`${before})`);
+      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      focusComposerInput(input);
+      selectComposerInput(input, before.length, before.length);
+      await userEvent.keyboard("$cla");
+      await vi.dynamicImportSettled();
+      expect(f.options()).toHaveLength(0);
+      await userEvent.keyboard("{Enter}");
+      expect(f.send).toHaveBeenCalledWith({ draft: `${before}$cla)`, mentions: [] });
+    });
+
+    it("cancels pending skill Enter when the draft changes before classification", async () => {
+      const { f, input } = withSkill("");
+      focusComposerInput(input);
+      f.edit("https://example.org/ use ($cla");
+      f.key("Enter");
+      f.edit("replacement");
+      await vi.dynamicImportSettled();
+      f.expectValue("replacement");
+      expect(f.send).not.toHaveBeenCalled();
+    });
+
     it("keeps real rich scrolling without synthetic native scroll or unused fades", async () => {
       const f = composerFixture(kind, "@Alex\n" + "A long draft line.\n".repeat(40), [
         mention("alex-one", 0, 5),
@@ -137,15 +517,28 @@ describe.each(["chat", "new-session"] as const)(
       expect(fadeWrites).toEqual([]);
       expect(dispatch.mock.calls.filter(([event]) => event.type === "scroll")).toEqual([]);
       focusComposerInput(input);
-      selectComposerInput(input, input.value.length, input.value.length);
+      const tokenStart = input.value.length;
+      selectComposerInput(input, tokenStart, tokenStart);
       await userEvent.keyboard(":smi");
       f.refresh();
       await expect
         .poll(() => document.querySelector('[aria-label="Emoji suggestions"]'))
         .not.toBeNull();
       await expect.poll(() => input.hasAttribute("aria-activedescendant")).toBe(true);
+      await expect
+        .poll(
+          () => {
+            const token = editor.coordsAtPos(tokenStart);
+            const bounds = port.getBoundingClientRect();
+            return token !== null && token.bottom > bounds.top && token.top < bounds.bottom;
+          },
+          { message: "The editor has revealed the emoji token before scrolling away" },
+        )
+        .toBe(true);
       expect(port.scrollTop).toBeGreaterThan(0);
+      scroll.mockClear();
       port.scrollTop = 0;
+      await expect.poll(() => scroll.mock.calls.some(([event]) => event.isTrusted)).toBe(true);
       await expect.poll(() => input.hasAttribute("aria-activedescendant")).toBe(false);
       port.removeEventListener("scroll", scroll);
     });
@@ -287,7 +680,6 @@ describe.each(["chat", "new-session"] as const)(
         await expect
           .poll(() => f.value().mentions.some((person) => person.profileId === "bob"))
           .toBe(true);
-        // Project the committed owner before checking the retained editor.
         f.refresh();
         await expect
           .poll(() =>
@@ -320,6 +712,168 @@ describe.each(["chat", "new-session"] as const)(
       },
     );
 
+    it("undoes and redoes a skill picker edit that opens the editor", async () => {
+      const { f, input } = withSkill("");
+      focusComposerInput(input);
+      await userEvent.keyboard("Use $cla");
+      await expect.poll(() => f.query('[id$="skill-menu-listbox"]')).not.toBeNull();
+      expect(readComposerEditor(input)).toBeUndefined();
+      await userEvent.keyboard("{Enter}");
+      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      f.expectValue("Use $clawhub ");
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.expectValue("Use $cla");
+      await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
+      f.expectValue("Use $clawhub ");
+      expect(f.send).not.toHaveBeenCalled();
+    });
+
+    it("undoes the first typing group in a restored URL draft", async () => {
+      const initial = "Review https://example.org/notes Budget $20: ";
+      const { f, input } = withSkill(initial);
+      focusComposerInput(input);
+      selectComposerInput(input, initial.length, initial.length);
+      await vi.dynamicImportSettled();
+      await userEvent.keyboard("$clawhub ");
+      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.expectValue(initial);
+      await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
+      f.expectValue(`${initial}$clawhub `);
+    });
+
+    it.each(["typed", "pasted"])("keeps a URL paste and a %s skill undoable", async (mode) => {
+      const { f, input } = withSkill("");
+      const initial = "Budget $20: ";
+      focusComposerInput(input);
+      await userEvent.keyboard(initial);
+      await vi.dynamicImportSettled();
+      const url = "`https://example.org/notes` ";
+      const pasted = initial + url;
+      f.edit(pasted, { inputType: "insertFromPaste", data: url });
+      const skill = mode === "typed" ? "$clawhub " : "$clawhub";
+      if (mode === "typed") {
+        await userEvent.keyboard(skill);
+      } else {
+        f.edit(pasted + skill, { inputType: "insertFromPaste", data: skill });
+      }
+      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      for (const value of [pasted, initial]) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(value);
+      }
+      for (const value of [pasted, pasted + skill]) {
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
+        f.expectValue(value);
+      }
+    });
+
+    it("keeps paste and typing steps before a skill choice while activation is pending", async () => {
+      const { f, input } = withSkill("");
+      const pasted = "https://example.org/notes ";
+      const query = `${pasted}Use $cla`;
+      const picked = `${pasted}Use $clawhub `;
+      focusComposerInput(input);
+      f.edit(pasted, { inputType: "insertFromPaste", data: pasted });
+      f.edit(query, { data: "Use $cla" });
+      expect(f.key("Enter").defaultPrevented).toBe(true);
+      expect(readComposerEditor(input)).toBeUndefined();
+      await expect.poll(() => f.value().draft).toBe(picked);
+      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      f.expectValue(picked);
+      for (const value of [query, pasted, ""]) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(value);
+      }
+      for (const value of [pasted, query, picked]) {
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
+        f.expectValue(value);
+      }
+      expect(f.send).not.toHaveBeenCalled();
+    });
+
+    it("retains picked recipients when undoing later native typing", async () => {
+      const f = composerFixture(kind, "");
+      vi.useRealTimers();
+      f.request.mockResolvedValue({
+        users: [{ profileId: "bob", displayName: "Bob", online: true }],
+        truncated: false,
+      });
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const prefix = "https://example.org/notes ";
+      const parent = vi.spyOn(input, "parentElement", "get").mockImplementation(() => {
+        throw new Error("test mount unavailable");
+      });
+      const picked = {
+        draft: prefix + "@Bob ",
+        mentions: [mention("bob", prefix.length, prefix.length + 4)],
+      };
+      try {
+        f.edit(prefix, { inputType: "insertFromPaste", data: prefix });
+        await userEvent.keyboard("@Bo");
+        await expect
+          .poll(() => document.querySelector('[role="option"]')?.textContent)
+          .toContain("Bob");
+        await userEvent.keyboard("{Enter}");
+        f.refresh();
+        expect(f.value()).toEqual(picked);
+        expect(readComposerEditor(input)).toBeUndefined();
+      } finally {
+        parent.mockRestore();
+      }
+      f.edit(picked.draft + "tomorrow", { data: "tomorrow" });
+      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.refresh();
+      expect(f.value()).toEqual(picked);
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.refresh();
+      expect(f.value()).toEqual({ draft: prefix + "@Bo", mentions: [] });
+      await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
+      f.refresh();
+      expect(f.value()).toEqual(picked);
+    });
+
+    it("undoes and redoes a person picked after a native paste", async () => {
+      const f = composerFixture(kind, "");
+      vi.useRealTimers();
+      f.request.mockResolvedValue({
+        users: [{ profileId: "bob", displayName: "Bob", online: true }],
+        truncated: false,
+      });
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      f.edit("Ask ", { inputType: "insertFromPaste", data: "Ask " });
+      await userEvent.keyboard("@Bo");
+      f.refresh();
+      await expect
+        .poll(() => document.querySelector('[role="option"]')?.textContent)
+        .toContain("Bob");
+      expect(readComposerEditor(input)).toBeUndefined();
+      await userEvent.keyboard("{Enter}");
+      f.refresh();
+      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      const picked = { draft: "Ask @Bob ", mentions: [mention("bob", 4, 8)] };
+      expect(f.value()).toEqual(picked);
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.refresh();
+      expect(f.value()).toEqual({ draft: "Ask @Bo", mentions: [] });
+      for (const draft of ["Ask ", ""]) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.refresh();
+        expect(f.value()).toEqual({ draft, mentions: [] });
+      }
+      for (const draft of ["Ask ", "Ask @Bo"]) {
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
+        f.refresh();
+        expect(f.value()).toEqual({ draft, mentions: [] });
+      }
+      await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
+      f.refresh();
+      expect(f.value()).toEqual(picked);
+    });
+
     it("does not turn a restored selected draft into a new undoable insertion", async () => {
       const f = composerFixture(kind, "@Alex", [mention("alex-one", 0, 5)]);
       vi.useRealTimers();
@@ -348,13 +902,11 @@ describe.each(["chat", "new-session"] as const)(
             clipboardData: clipboard,
           }),
         );
-      // Fail before EditorView construction, not after allocating an orphan editor.
       const parent = vi.spyOn(input, "parentElement", "get").mockImplementation(() => {
         throw new Error("test mount unavailable");
       });
       try {
         paste();
-        // No editor can show a recipient, so the visible text binds nobody.
         await expect.poll(() => f.value()).toEqual({ draft: "@Alex", mentions: [] });
         expect(parent).toHaveBeenCalled();
         expect(input.hidden).toBe(false);
@@ -376,6 +928,38 @@ describe.each(["chat", "new-session"] as const)(
       await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
       f.refresh();
       expect(f.value()).toEqual({ draft: "@Alex", mentions: [] });
+    });
+
+    it("undoes a URL and a copied mention as separate pastes", async () => {
+      const f = composerFixture(kind, "", []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const url = "https://example.org/notes ";
+      f.edit(url, { inputType: "insertFromPaste", data: url });
+      await vi.dynamicImportSettled();
+      const clipboard = new DataTransfer();
+      clipboard.setData("text/plain", "@Alex");
+      clipboard.setData(
+        "application/x-openclaw-mentions",
+        JSON.stringify([mention("alex-one", 0, 5)]),
+      );
+      input.dispatchEvent(
+        new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clipboard }),
+      );
+      const pasted = {
+        draft: url + "@Alex",
+        mentions: [mention("alex-one", url.length, url.length + 5)],
+      };
+      await expect.poll(() => f.value()).toEqual(pasted);
+      for (const draft of [url, ""]) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(draft);
+      }
+      await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
+      f.expectValue(url);
+      await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
+      expect(f.value()).toEqual(pasted);
     });
 
     it("pastes recipients atomically before and after the editor loads", async () => {
@@ -454,7 +1038,6 @@ describe.each(["chat", "new-session"] as const)(
       await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
       f.refresh();
       expect(f.value().draft).toBe("  @Alex\n");
-      // A send/discard clear is not an edit the user can undo back into the draft.
       f.restoreDraft("", []);
       await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
       f.refresh();
@@ -475,7 +1058,6 @@ describe.each(["chat", "new-session"] as const)(
         new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clipboard }),
       );
       f.refresh();
-      // Twelve would exceed the protocol limit; existing bindings survive and the rest stay text.
       expect(f.value().mentions).toHaveLength(10);
       expect(f.value().mentions?.slice(0, 6)).toEqual(six);
     });

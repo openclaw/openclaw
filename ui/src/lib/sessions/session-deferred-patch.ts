@@ -25,7 +25,6 @@ export type SessionPatchPreview = {
   claims: Array<readonly [Pick<MetadataFieldOwner, "settle"> | ArchiveOwner, symbol | null]>;
 };
 
-/** Retiring an unsent intent is part of synchronous queue coalescing. */
 export function releaseSessionPatchPreview(preview: SessionPatchPreview) {
   for (const [owner, token] of preview.claims) {
     if (token) {
@@ -86,6 +85,7 @@ export function deferSessionPatch(
   if (!target) {
     return null;
   }
+  const placementBefore = host.publishedRow(key);
   const preview: SessionPatchPreview = { target, claims: [] };
   const archived = patchParams.archived;
   const archiveClaim = () => {
@@ -99,7 +99,6 @@ export function deferSessionPatch(
     return null;
   };
   const archiveToken = archiveClaim();
-  // Install newer tokens before coalescing releases their predecessors.
   for (const field of ["label", "icon", "color", "category"] as const) {
     if (patchParams[field] !== undefined) {
       const owner = metadataFields[field];
@@ -110,7 +109,11 @@ export function deferSessionPatch(
     }
   }
   const prepared = prepareSessionDeferredMutation(
-    (runtime) => runtime.runSessionDeferredPatch(host, patch, preview, patchParams, options),
+    (runtime) =>
+      runtime.runSessionDeferredPatch(host, patch, preview, patchParams, {
+        ...options,
+        placementBefore,
+      }),
     host.connection,
     () => {
       releaseSessionPatchPreview(preview);
@@ -133,7 +136,6 @@ export function deferSessionPatch(
     prepared.discard();
     return null;
   }
-  // A superseded delete exposes its retained row during admission.
   if (!archiveToken) {
     archiveClaim();
   }

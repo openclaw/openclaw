@@ -1,7 +1,10 @@
+import { acceptLaterSave } from "../config/sessions/storage-wait.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
 import { SESSION_CONTROLLER_DRAIN_TIMEOUT_MS } from "../sessions/session-controller.lifecycle.js";
 import { trackSessionControllerSourceWork } from "../sessions/session-controller.mailbox.js";
 import {
@@ -9,16 +12,17 @@ import {
   isRpcSourceRegistered,
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
+import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { settlesWithin } from "../shared/settle-within.js";
 
-/** Terminal outcome and physical persistence settle independently. */
+const log = createSubsystemLogger("gateway/chat-abort");
+
 export function markChatAbortTerminalOutcome(entry: RpcSourceRef | undefined): void {
   if (entry) {
     entry.adapter.terminalOutcomeObserved = true;
   }
 }
 
-/** Retired producers may publish until another exact source owns the protocol ID. */
 export function captureChatAbortRegistrationGuard(
   captured: readonly { runId: string; entry?: RpcSourceRef }[],
 ): () => boolean {
@@ -45,7 +49,25 @@ export type ChatAbortTerminalDispatch = {
 const terminalDispatchByEntry = new WeakMap<object, ChatAbortTerminalDispatch>();
 const removalWaitersByEntry = new WeakMap<object, Set<() => void>>();
 
-/** Retain the subscription owner's receipt on the exact captured registration. */
+type ChatAbortDrainTarget = { runId: string; entry: RpcSourceRef };
+
+function hasUnsettledTerminalPersistence(entry: RpcSourceRef): boolean {
+  return (
+    entry.adapter.projectSessionTerminalPending === true ||
+    entry.adapter.projectSessionTerminalPersistence !== undefined ||
+    terminalPersistenceErrorByEntry.has(entry)
+  );
+}
+
+export function findChatAbortDrainBlocker(targets: readonly ChatAbortDrainTarget[]) {
+  const saving = targets.find(({ entry }) => hasUnsettledTerminalPersistence(entry));
+  if (saving) {
+    return { runId: saving.runId, kind: "terminal-persistence" } as const;
+  }
+  const stopping = targets.find(({ entry }) => isRpcSourceRegistered(entry));
+  return stopping ? ({ runId: stopping.runId, kind: "run-cleanup" } as const) : undefined;
+}
+
 export function bindChatAbortTerminalDispatch(
   entries: readonly RpcSourceRef[] | undefined,
   settled: Promise<void>,
@@ -84,7 +106,6 @@ export function notifyChatAbortControllerRemoved(entry: object): void {
   }
 }
 
-/** A requester deadline never releases source, producer, or persistence custody. */
 export async function waitForChatAbortAcknowledgment<T>(settlement: Promise<T>): Promise<T> {
   if (!(await settlesWithin(settlement, SESSION_CONTROLLER_DRAIN_TIMEOUT_MS))) {
     throw new Error(
@@ -94,15 +115,12 @@ export async function waitForChatAbortAcknowledgment<T>(settlement: Promise<T>):
   return await settlement;
 }
 
-/** Cancellation joins accepted dispatch before reporting the captured terminal write outcome. */
 export async function waitForChatAbortTerminalPersistence(entry: RpcSourceRef): Promise<void> {
   const dispatch = terminalDispatchByEntry.get(entry);
   const preparedPersistence = entry.adapter.projectSessionTerminalPersistence;
   if (dispatch) {
     await dispatch.settled;
   }
-  // Dispatch can attach persistence lazily. Retain an already accepted write
-  // even if a later terminal event replaces it while this dispatch is pending.
   const persistence = preparedPersistence ?? entry.adapter.projectSessionTerminalPersistence;
   if (persistence) {
     await persistence;
@@ -118,18 +136,28 @@ export async function waitForChatAbortTerminalPersistence(entry: RpcSourceRef): 
   }
 }
 
-/** Waits for captured run registrations and their terminal persistence owner to leave. */
+export async function waitForUserStopPersistence(
+  target: RpcSourceRef | Promise<unknown>,
+): Promise<void> {
+  try {
+    await ("adapter" in target ? waitForChatAbortTerminalPersistence(target) : target);
+  } catch (error) {
+    const signal = getGatewayRestartDrainSignal();
+    const saved = runOutsideAsyncWorkScope(() => acceptLaterSave(error, signal));
+    if (!saved) {
+      throw error;
+    }
+    void saved.catch((failure: unknown) => log.warn("Delayed stop was not saved", { failure }));
+  }
+}
+
 export async function waitForChatAbortControllerRemoval(params: {
-  targets: ReadonlyArray<{ runId: string; entry: RpcSourceRef }>;
+  targets: readonly ChatAbortDrainTarget[];
   timeoutMs: number;
 }): Promise<boolean> {
-  const terminalOwnersSettled = () =>
-    params.targets.every(
-      ({ entry }) =>
-        entry.adapter.projectSessionTerminalPending !== true &&
-        entry.adapter.projectSessionTerminalPersistence === undefined &&
-        !terminalPersistenceErrorByEntry.has(entry),
-    );
+  if (params.targets.length === 0) {
+    return true;
+  }
   const registeredWaiters: Array<{ entry: RpcSourceRef; resolve: () => void }> = [];
   const removals = params.targets.flatMap(({ entry }) => {
     if (!isRpcSourceRegistered(entry)) {
@@ -144,14 +172,19 @@ export async function waitForChatAbortControllerRemoval(params: {
       }),
     ];
   });
-  if (removals.length === 0) {
-    return terminalOwnersSettled();
-  }
+  const saves = Promise.all(removals).then(() =>
+    Promise.allSettled(
+      params.targets
+        .map(({ entry }) => entry.adapter.projectSessionTerminalPersistence)
+        .filter((save) => save !== undefined),
+    ),
+  );
   try {
-    const removed = await settlesWithin(Promise.all(removals), Math.max(0, params.timeoutMs));
-    // Maintenance may retire a registration before its write settles. Registry
-    // removal alone must not let a lifecycle mutation bypass that terminal owner.
-    return removed && terminalOwnersSettled();
+    return (
+      (await settlesWithin(saves, Math.max(0, params.timeoutMs))) &&
+      (await saves).every((save) => save.status === "fulfilled") &&
+      params.targets.every(({ entry }) => !hasUnsettledTerminalPersistence(entry))
+    );
   } finally {
     for (const { entry, resolve } of registeredWaiters) {
       const waiters = removalWaitersByEntry.get(entry);

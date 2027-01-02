@@ -1,27 +1,50 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeChatType, type ChatType } from "../channels/chat-type.js";
 import { normalizeAccountId, normalizeOptionalAccountId } from "../routing/account-id.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 
-/** Host-captured requester facts, independent of execution authority and agent grants. */
 export type RequesterOrigin = Readonly<{
   sessionKey: string;
   operatorProfileId?: string;
-  /** Causal human retained across a selected-user delegation; null means no human origin. */
   delegatedCreatorProfileId?: string | null;
   messageProvider?: string | null;
   accountId?: string | null;
   chatType?: ChatType;
   conversationId?: string | null;
+  asker?: RequesterOrigin;
   messageThreadId?: string | number | null;
   groupId?: string | null;
+  groupParentId?: string | null;
   groupChannel?: string | null;
   groupSpace?: string | null;
   senderId?: string | null;
+  senderAliases?: readonly string[];
   senderName?: string | null;
   senderUsername?: string | null;
   senderE164?: string | null;
 }>;
+
+type RequesterSenderKey = Extract<keyof RequesterOrigin, `sender${string}`>;
+
+/**
+ * Spread to remove a requester's sender identity. It lists every sender fact, aliases included,
+ * so a sender-free requester cannot still match a sender-keyed tool policy.
+ */
+export const NO_REQUESTER_SENDER = {
+  senderId: undefined,
+  senderAliases: undefined,
+  senderName: undefined,
+  senderUsername: undefined,
+  senderE164: undefined,
+} as const satisfies { readonly [K in RequesterSenderKey]-?: undefined };
+
+export function hasRequesterSender(origin: RequesterOrigin | undefined): boolean {
+  return (
+    origin !== undefined &&
+    Object.keys(NO_REQUESTER_SENDER).some((key) => Reflect.get(origin, key) !== undefined)
+  );
+}
 
 type RequesterOriginCaptureInput = Omit<Partial<RequesterOrigin>, "accountId" | "chatType"> & {
   requesterOrigin?: RequesterOrigin;
@@ -29,6 +52,13 @@ type RequesterOriginCaptureInput = Omit<Partial<RequesterOrigin>, "accountId" | 
   messageChannel?: string | null;
   chatType?: string;
 };
+
+export const appMessageSender = (sender?: { id?: string | null; name?: string | null }) => ({
+  messageProvider: INTERNAL_MESSAGE_CHANNEL,
+  chatType: "direct" as const,
+  senderId: sender?.id,
+  senderName: sender?.name,
+});
 
 type RequesterPrincipalFacts = {
   requesterOrigin?: RequesterOrigin;
@@ -42,7 +72,6 @@ type RequesterPrincipalFacts = {
   senderE164?: string | null;
 };
 
-/** Names the authenticated human, never a display label or execution session. */
 export function resolveRequesterPrincipalKey(params: RequesterPrincipalFacts): string | undefined {
   const origin = params.requesterOrigin;
   const profileId = origin
@@ -70,7 +99,6 @@ export function resolveRequesterPrincipalKey(params: RequesterPrincipalFacts): s
   ]);
 }
 
-/** Capture once at preparation; inherited facts never fall back to the receiver's route. */
 export function captureRequesterOrigin(
   params: RequesterOriginCaptureInput,
 ): RequesterOrigin | undefined {
@@ -90,16 +118,18 @@ export function captureRequesterOrigin(
     accountId: normalizeOptionalAccountId(source ? source.accountId : params.agentAccountId),
     chatType: normalizeChatType(facts.chatType),
     conversationId: facts.conversationId?.trim() || undefined,
+    asker: source?.asker,
     messageThreadId: facts.messageThreadId,
     groupId: facts.groupId,
+    groupParentId: facts.groupParentId,
     groupChannel: facts.groupChannel,
     groupSpace: facts.groupSpace,
     senderId: facts.senderId,
+    senderAliases: facts.senderAliases?.length ? facts.senderAliases : undefined,
     senderName: facts.senderName,
     senderUsername: facts.senderUsername,
     senderE164: facts.senderE164,
   };
-  // JSON persistence drops undefined keys; replay must capture the same envelope.
   for (const [key, value] of Object.entries(origin)) {
     if (value === undefined) {
       Reflect.deleteProperty(origin, key);
@@ -108,14 +138,12 @@ export function captureRequesterOrigin(
   return Object.freeze(origin);
 }
 
-/** Attribution only: selecting another participant does not make that person the initiator. */
 export function requesterCreatorProfileId(origin: RequesterOrigin | undefined): string | undefined {
   return origin?.delegatedCreatorProfileId !== undefined
     ? (origin.delegatedCreatorProfileId ?? undefined)
     : origin?.operatorProfileId;
 }
 
-/** Compare authenticated requester identity; captured context and display facts are not identity. */
 export function hasSameRequesterOrigin(left: RequesterOrigin, right: RequesterOrigin): boolean {
   const principal = resolveRequesterPrincipalKey({ requesterOrigin: left });
   return (
@@ -124,7 +152,6 @@ export function hasSameRequesterOrigin(left: RequesterOrigin, right: RequesterOr
   );
 }
 
-/** Decode only protected host metadata; this validates shape, not authentication. */
 export function decodeRequesterOrigin(value: unknown): RequesterOrigin | undefined {
   if (!isRecord(value)) {
     return undefined;
@@ -140,6 +167,9 @@ export function decodeRequesterOrigin(value: unknown): RequesterOrigin | undefin
     return undefined;
   }
   facts.operatorProfileId = record.operatorProfileId;
+  if (record.asker !== undefined && !(facts.asker = decodeRequesterOrigin(record.asker))) {
+    return undefined;
+  }
   if (
     record.delegatedCreatorProfileId !== undefined &&
     record.delegatedCreatorProfileId !== null &&
@@ -163,6 +193,7 @@ export function decodeRequesterOrigin(value: unknown): RequesterOrigin | undefin
     "accountId",
     "conversationId",
     "groupId",
+    "groupParentId",
     "groupChannel",
     "groupSpace",
     "senderId",
@@ -186,5 +217,13 @@ export function decodeRequesterOrigin(value: unknown): RequesterOrigin | undefin
     return undefined;
   }
   facts.messageThreadId = thread;
+  const aliases = record.senderAliases;
+  if (
+    aliases !== undefined &&
+    !(Array.isArray(aliases) && aliases.every((alias) => typeof alias === "string"))
+  ) {
+    return undefined;
+  }
+  facts.senderAliases = aliases;
   return captureRequesterOrigin({ requesterOrigin: facts });
 }

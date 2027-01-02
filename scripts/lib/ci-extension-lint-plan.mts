@@ -3,7 +3,6 @@ import { isCiDocumentationPath } from "../ci-changed-scope.mjs";
 import { listAvailableExtensionIds } from "./changed-extensions.mts";
 import { selectAffectedBoundaryPackages } from "./extension-boundary-selection.mts";
 
-/** Share PR package ownership with boundary checks; transitive fan-out runs hourly. */
 export async function resolveCiExtensionLintSelection(
   changedFiles: readonly string[],
   cwd = process.cwd(),
@@ -30,7 +29,6 @@ export async function resolveCiExtensionLintSelection(
     ) {
       fullReasons.push(`direct shared extension source: ${file}`);
     }
-    // These inputs can change type discovery or rules without a source import edge.
     if (
       /(^|\/)tsconfig[^/]*\.json$/u.test(file) ||
       /(^|\/)\.oxlintrc(?:\.json)?$/u.test(file) ||
@@ -43,9 +41,7 @@ export async function resolveCiExtensionLintSelection(
       /^scripts\/(?:run-oxlint|oxlint|check-changed|ci-check-plan|changed-lanes)(?:[./-]|$)/u.test(
         file,
       ) ||
-      /^scripts\/lib\/(?:oxlint|ci-extension-lint|local-oxlint|extension-import|native-typescript)/u.test(
-        file,
-      ) ||
+      /^scripts\/lib\/(?:oxlint|ci-extension-lint|local-oxlint|native-typescript)/u.test(file) ||
       [
         "scripts/lib/local-check-runtime.mts",
         "scripts/generate-kysely-types.mts",
