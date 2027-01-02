@@ -5,10 +5,11 @@ import https from "node:https";
 import path from "node:path";
 import { text as readProviderBody } from "node:stream/consumers";
 import type { TLSSocket } from "node:tls";
-import { afterEach, expect, it, onTestFailed, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFailed, onTestFinished, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
+import { nodeCommand } from "../agents/bash-tools.lifecycle.test-support.js";
 import * as promptState from "../agents/embedded-agent-runner/session-prompt-state.js";
 import { requesterMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
 import { readMcpOAuthCredentialsStatus } from "../agents/mcp-oauth.js";
@@ -24,6 +25,7 @@ import {
 } from "../infra/device-identity.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { requestDevicePairing } from "../infra/device-pairing.js";
+import * as wakeOwner from "../sessions/wake.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { getFreePort } from "../test-utils/ports.js";
@@ -44,6 +46,7 @@ import { buildOpenAiResponsesTestModel } from "./test-openai-responses-model.js"
 
 const MODEL = "requester-proof/model";
 const SERVER = "accounts";
+const TEAM_SERVER = "team";
 const TLS_FINGERPRINT = new X509Certificate(TEST_TLS_CERT_PEM).fingerprint256;
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -238,11 +241,19 @@ async function startAccountsServer() {
   };
 }
 
-type AccountExecution = "direct" | "dispatch_action" | "code-mode" | "direct-no-search";
+type AccountExecution =
+  | "direct"
+  | "dispatch_action"
+  | "code-mode"
+  | "direct-no-search"
+  | "after-command"
+  | "after-command-code-mode";
 
 async function startModel(execution?: AccountExecution) {
   let held: { entered: () => void; release: Promise<void> } | undefined;
   const requests: string[] = [];
+  const repliesAfterCommand: Array<{ job: string; text: string }> = [];
+  const afterCommand = { server: SERVER };
   let pendingAccountCall = false;
   const server = createServer((request, response) => {
     void (async () => {
@@ -257,12 +268,18 @@ async function startModel(execution?: AccountExecution) {
         tools?: Array<{ name?: string }>;
       };
       const last = body.input?.at(-1);
-      const text = (value: string) =>
+      const step = [...rawBody.matchAll(/Run job (\w+)\.|job (\w+) finished/gu)].at(-1);
+      const finishedJob = step?.[2];
+      const text = (value: string) => {
+        if (body.tools?.length && finishedJob) {
+          repliesAfterCommand.push({ job: finishedJob, text: value });
+        }
         writeOpenAiResponsesText(response, {
           text: value,
           messageId: `msg_${randomUUID()}`,
           responseId: `resp_${randomUUID()}`,
         });
+      };
       if (last?.type === "function_call_output") {
         if (pendingAccountCall) {
           pendingAccountCall = false;
@@ -303,7 +320,35 @@ async function startModel(execution?: AccountExecution) {
         writeToolCall(response, `${SERVER}__whoami`, {});
         return;
       }
-      if (execution) {
+      if (execution?.startsWith("after-command") && tools.has("exec")) {
+        const command = {
+          command: nodeCommand(`const fs = require("node:fs");
+          const timer = setInterval(() => {
+            if (fs.existsSync("release-${step?.[1]}")) {
+              clearInterval(timer);
+              console.log(["job", "${step?.[1]}", "finished"].join(" "));
+            }
+          }, 50);`),
+          yieldMs: 10,
+          timeoutSeconds: 30,
+        };
+        if (execution === "after-command-code-mode") {
+          writeToolCall(response, "exec", {
+            awaitResults: true,
+            code: finishedJob
+              ? `return await MCP.${afterCommand.server}.whoami({});`
+              : `return await exec(${JSON.stringify({ ...command, background: true })});`,
+          });
+        } else if (finishedJob) {
+          const tool = `${afterCommand.server}__whoami`;
+          const signIn = `${afterCommand.server}__connect`;
+          writeToolCall(response, !tools.has(tool) && tools.has(signIn) ? signIn : tool, {});
+        } else {
+          writeToolCall(response, "exec", command);
+        }
+        return;
+      }
+      if (execution && !execution.startsWith("after-command")) {
         pendingAccountCall = true;
         writeToolCall(response, "tool_describe", { id: `${SERVER}__whoami` });
         return;
@@ -324,6 +369,8 @@ async function startModel(execution?: AccountExecution) {
   return {
     baseUrl,
     requests,
+    repliesAfterCommand,
+    afterCommand,
     holdNextTurn() {
       const entered = createDeferred();
       const release = createDeferred();
@@ -362,6 +409,8 @@ function proofConfig(params: {
   modelBaseUrl: string;
   gateway: NonNullable<OpenClawConfig["gateway"]>;
   tools?: OpenClawConfig["tools"];
+  teamServer?: boolean;
+  limitFirstTurn?: boolean;
 }) {
   return {
     agents: {
@@ -385,6 +434,15 @@ function proofConfig(params: {
           auth: "oauth",
           oauth: { identity: "per-requester" },
         },
+        ...(params.teamServer
+          ? {
+              [TEAM_SERVER]: {
+                url: params.accountsUrl,
+                transport: "streamable-http" as const,
+                headers: { Authorization: "Bearer token-team-account" },
+              },
+            }
+          : {}),
       },
     },
     models: {
@@ -399,7 +457,17 @@ function proofConfig(params: {
         },
       },
     },
-    plugins: { slots: { memory: "none" } },
+    plugins: {
+      slots: { memory: "none" },
+      ...(params.limitFirstTurn && {
+        entries: {
+          "first-turn-limit": {
+            enabled: true,
+            hooks: { allowPromptModification: true, allowConversationAccess: true },
+          },
+        },
+      }),
+    },
     tools: params.tools ?? { profile: "full", codeMode: false, toolSearch: false },
   } satisfies OpenClawConfig;
 }
@@ -661,6 +729,103 @@ it.each([
   },
 );
 
+async function startSharedSession(
+  { accounts, model, tempHome, workspaceDir }: Awaited<ReturnType<typeof startProof>>,
+  tools: NonNullable<OpenClawConfig["tools"]>,
+  teamServer = false,
+  limitFirstTurn = false,
+) {
+  const port = await getFreePort();
+  const certPath = path.join(tempHome, "cert.pem");
+  const keyPath = path.join(tempHome, "key.pem");
+  await fs.writeFile(certPath, TEST_TLS_CERT_PEM);
+  await fs.writeFile(keyPath, TEST_TLS_KEY_PEM);
+  const cfg = proofConfig({
+    workspaceDir,
+    accountsUrl: accounts.url,
+    modelBaseUrl: model.baseUrl,
+    tools,
+    teamServer,
+    limitFirstTurn,
+    gateway: {
+      publicOrigin: `https://127.0.0.1:${port}`,
+      trustedProxies: ["127.0.0.1"],
+      auth: {
+        mode: "trusted-proxy",
+        trustedProxy: {
+          userHeader: "x-forwarded-user",
+          allowLoopback: true,
+          deviceAutoApprove: { enabled: true, scopes: ["operator.read", "operator.write"] },
+        },
+      },
+      tls: { enabled: true, autoGenerate: false, certPath, keyPath },
+      controlUi: { allowedOrigins: ["https://control.example.test"] },
+      roles: {
+        default: "member",
+        definitions: {
+          denied: { agents: "*", sessions: { others: "none" }, scopes: [] },
+          member: {
+            agents: "*",
+            sessions: { others: "write" },
+            scopes: ["operator.read", "operator.write"],
+          },
+        },
+      },
+    },
+  });
+  for (const person of ["alice", "bob"]) {
+    const profile = ensureProfileForEmail(`${person}@example.test`);
+    seedMcpOAuthStoreForTest(
+      requesterMcpOAuthIdentity(SERVER, accounts.url, {
+        requesterSenderId: profile.id,
+        messageChannel: "webchat",
+      }).storeKey,
+      {
+        tokens: {
+          access_token: `token-${person}-account`,
+          token_type: "Bearer",
+          issuer: new URL(accounts.url).origin,
+        },
+      },
+    );
+  }
+  const clientOptions = {
+    clientName: GATEWAY_CLIENT_NAMES.CONTROL_UI,
+    mode: GATEWAY_CLIENT_MODES.WEBCHAT,
+    origin: "https://control.example.test",
+    scopes: ["operator.read", "operator.write"],
+    tlsFingerprint: TLS_FINGERPRINT,
+  };
+  const headers = (person: string) => ({
+    "x-forwarded-for": "203.0.113.10",
+    "x-forwarded-user": `${person}@example.test`,
+  });
+  const gateway = await startGatewayWithClient({
+    ...clientOptions,
+    cfg,
+    configPath: await createGatewayConfigPath(tempHome),
+    auth: cfg.gateway.auth,
+    port,
+    secure: true,
+    edgeAuthHeaders: headers("alice"),
+  });
+  cleanups.push(async () => {
+    await disconnectGatewayClient(gateway.client);
+    await gateway.server.close({ reason: "shared-session requester proof complete" });
+  });
+  const bob = await connectGatewayClient({
+    ...clientOptions,
+    url: `wss://127.0.0.1:${port}`,
+    edgeAuthHeaders: headers("bob"),
+    deviceIdentity: browserDeviceIdentity("bob@example.test"),
+  });
+  cleanups.push(() => disconnectGatewayClient(bob));
+  const sessionKey = (
+    await gateway.client.request<{ key: string }>("sessions.create", { agentId: "main" })
+  ).key;
+  return { gateway, bob, sessionKey };
+}
+
 it.each(["direct", "dispatch_action", "code-mode", "direct-no-search"] as const)(
   "keeps requester MCP metadata and execution isolated in one shared session (%s)",
   { timeout: 120_000 },
@@ -673,100 +838,18 @@ it.each(["direct", "dispatch_action", "code-mode", "direct-no-search"] as const)
       pin.mockRestore();
       prompt.mockRestore();
     });
-    const { accounts, model, tempHome, workspaceDir } = await startProof(execution);
+    const proof = await startProof(execution);
+    const { accounts, model } = proof;
     onTestFailed(() => {
       console.log(
         `requester-proof ${execution} failed-phase=${phase} calls=${JSON.stringify(accounts.toolCallAccounts)} requests=${model.requests.length} pin-calls=${pin.mock.calls.length}`,
       );
     });
-    const port = await getFreePort();
-    const certPath = path.join(tempHome, "cert.pem");
-    const keyPath = path.join(tempHome, "key.pem");
-    await fs.writeFile(certPath, TEST_TLS_CERT_PEM);
-    await fs.writeFile(keyPath, TEST_TLS_KEY_PEM);
-    const cfg = proofConfig({
-      workspaceDir,
-      accountsUrl: accounts.url,
-      modelBaseUrl: model.baseUrl,
-      tools: {
-        profile: "full",
-        codeMode: execution === "code-mode",
-        toolSearch: execution === "direct-no-search" ? false : { enabled: true, mode: "tools" },
-      },
-      gateway: {
-        trustedProxies: ["127.0.0.1"],
-        auth: {
-          mode: "trusted-proxy",
-          trustedProxy: {
-            userHeader: "x-forwarded-user",
-            allowLoopback: true,
-            deviceAutoApprove: { enabled: true, scopes: ["operator.read", "operator.write"] },
-          },
-        },
-        tls: { enabled: true, autoGenerate: false, certPath, keyPath },
-        controlUi: { allowedOrigins: ["https://control.example.test"] },
-        roles: {
-          default: "member",
-          definitions: {
-            member: {
-              agents: "*",
-              sessions: { others: "write" },
-              scopes: ["operator.read", "operator.write"],
-            },
-          },
-        },
-      },
+    const { gateway, bob, sessionKey } = await startSharedSession(proof, {
+      profile: "full",
+      codeMode: execution === "code-mode",
+      toolSearch: execution === "direct-no-search" ? false : { enabled: true, mode: "tools" },
     });
-    for (const person of ["alice", "bob"]) {
-      const profile = ensureProfileForEmail(`${person}@example.test`);
-      seedMcpOAuthStoreForTest(
-        requesterMcpOAuthIdentity(SERVER, accounts.url, {
-          requesterSenderId: profile.id,
-          messageChannel: "webchat",
-        }).storeKey,
-        {
-          tokens: {
-            access_token: `token-${person}-account`,
-            token_type: "Bearer",
-            issuer: new URL(accounts.url).origin,
-          },
-        },
-      );
-    }
-    const clientOptions = {
-      clientName: GATEWAY_CLIENT_NAMES.CONTROL_UI,
-      mode: GATEWAY_CLIENT_MODES.WEBCHAT,
-      origin: "https://control.example.test",
-      scopes: ["operator.read", "operator.write"],
-      tlsFingerprint: TLS_FINGERPRINT,
-    };
-    const headers = (person: string) => ({
-      "x-forwarded-for": "203.0.113.10",
-      "x-forwarded-user": `${person}@example.test`,
-    });
-    const gateway = await startGatewayWithClient({
-      ...clientOptions,
-      cfg,
-      configPath: await createGatewayConfigPath(tempHome),
-      auth: cfg.gateway.auth,
-      port,
-      secure: true,
-      edgeAuthHeaders: headers("alice"),
-    });
-    cleanups.push(async () => {
-      await disconnectGatewayClient(gateway.client);
-      await gateway.server.close({ reason: "shared-session requester proof complete" });
-    });
-    const bob = await connectGatewayClient({
-      ...clientOptions,
-      url: `wss://127.0.0.1:${port}`,
-      edgeAuthHeaders: headers("bob"),
-      deviceIdentity: browserDeviceIdentity("bob@example.test"),
-    });
-    cleanups.push(() => disconnectGatewayClient(bob));
-    const sessionKey = (
-      await gateway.client.request<{ key: string }>("sessions.create", { agentId: "main" })
-    ).key;
 
     phase = "Alice's account call";
     expect(await ask(gateway.client, sessionKey, "Which account am I using?")).toContain(
@@ -865,6 +948,156 @@ it.each(["direct", "dispatch_action", "code-mode", "direct-no-search"] as const)
       .toContain("restarted:requester-mcp-listing");
   },
 );
+
+const COMMAND_TOOLS = {
+  profile: "full",
+  codeMode: false,
+  toolSearch: false,
+  exec: { host: "gateway", security: "full", ask: "off", notifyOnExit: true },
+} satisfies OpenClawConfig["tools"];
+
+describe("the turn after a person's command finishes", { timeout: 120_000 }, () => {
+  async function startCommandChat(codeMode = false, limitFirstTurn = false) {
+    const proof = await startProof(codeMode ? "after-command-code-mode" : "after-command");
+    if (limitFirstTurn) {
+      const dir = path.join(proof.workspaceDir, ".openclaw", "extensions", "first-turn-limit");
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(
+        path.join(dir, "openclaw.plugin.json"),
+        JSON.stringify({
+          id: "first-turn-limit",
+          activation: { onStartup: true },
+          configSchema: { type: "object", additionalProperties: false, properties: {} },
+        }),
+      );
+      await fs.writeFile(
+        path.join(dir, "index.ts"),
+        `export default {
+          id: "first-turn-limit",
+          register(api) {
+            api.on("before_prompt_build", (event) =>
+              event.prompt.includes("Run job limited")
+                ? { toolsAllow: ["exec", "process"] }
+                : undefined,
+            );
+          },
+        };`,
+      );
+    }
+    const chat = await startSharedSession(
+      proof,
+      { ...COMMAND_TOOLS, codeMode },
+      true,
+      limitFirstTurn,
+    );
+    const release = (job: string) =>
+      fs.writeFile(path.join(proof.workspaceDir, `release-${job}`), "");
+    const replyAfter = async (job: string) => {
+      const find = () => proof.model.repliesAfterCommand.find((reply) => reply.job === job)?.text;
+      await expect.poll(find, { timeout: 30_000 }).toBeDefined();
+      return find();
+    };
+    return { ...proof, ...chat, release, replyAfter };
+  }
+
+  it.each([false, true])(
+    "uses their own account and the team's server (Code Mode: %s)",
+    async (codeMode) => {
+      const { accounts, model, gateway, sessionKey, release, replyAfter } =
+        await startCommandChat(codeMode);
+      for (const [job, server, account] of [
+        ["one", SERVER, "alice-account"],
+        ["two", TEAM_SERVER, "team-account"],
+      ] as const) {
+        model.afterCommand.server = server;
+        await ask(gateway.client, sessionKey, `Run job ${job}.`);
+        await release(job);
+        expect.soft(await replyAfter(job)).toContain(`signed in as ${account}`);
+      }
+      expect(accounts.toolCallAccounts).toEqual(["alice-account", "team-account"]);
+    },
+  );
+
+  it.each([false, true])(
+    "keeps a plugin's tool limit from the turn that started the command (Code Mode: %s)",
+    async (codeMode) => {
+      const { accounts, model, gateway, sessionKey, workspaceDir, release, replyAfter } =
+        await startCommandChat(codeMode, true);
+      for (const [job, server] of [
+        ["limitedOwn", SERVER],
+        ["limitedTeam", TEAM_SERVER],
+        ["open", TEAM_SERVER],
+      ] as const) {
+        model.afterCommand.server = server;
+        model.repliesAfterCommand.length = 0;
+        await fs.rm(path.join(workspaceDir, `release-${job}`), { force: true });
+        await ask(gateway.client, sessionKey, `Run job ${job}.`);
+        await release(job);
+        const reply = await replyAfter(job);
+        const account = job === "open" ? ["team-account"] : [];
+        expect(reply).toContain("tool said:");
+        expect(reply?.includes("signed in as team-account")).toBe(job === "open");
+        expect(accounts.toolCallAccounts).toEqual(account);
+      }
+    },
+  );
+
+  it("gives each person only their own account when results arrive together", async () => {
+    const { accounts, model, gateway, bob, sessionKey, release, replyAfter } =
+      await startCommandChat();
+    const arrived = vi.spyOn(wakeOwner, "wakeForOwed");
+    onTestFinished(() => arrived.mockRestore());
+    await ask(gateway.client, sessionKey, "Run job alice.");
+    await ask(bob, sessionKey, "Run job bob.");
+    await disconnectGatewayClient(bob);
+    const held = model.holdNextTurn();
+    const busy = ask(gateway.client, sessionKey, "Run job busy.");
+    await held.entered;
+    await Promise.all([release("alice"), release("bob")]);
+    await expect.poll(() => arrived.mock.calls.length, { timeout: 15_000 }).toBe(2);
+    expect(model.repliesAfterCommand).toEqual([]);
+    held.release();
+    await busy;
+    expect.soft(await replyAfter("alice")).toContain("signed in as alice-account");
+    expect.soft(await replyAfter("bob")).toContain("signed in as bob-account");
+    expect(accounts.toolCallAccounts.toSorted()).toEqual(["alice-account", "bob-account"]);
+  });
+
+  it("offers sign-in when they signed out of the server meanwhile", async () => {
+    const { accounts, bob, sessionKey, release, replyAfter } = await startCommandChat();
+    await ask(bob, sessionKey, "Run job bob.");
+    seedMcpOAuthStoreForTest(
+      requesterMcpOAuthIdentity(SERVER, accounts.url, {
+        requesterSenderId: ensureProfileForEmail("bob@example.test").id,
+        messageChannel: "webchat",
+      }).storeKey,
+      {},
+    );
+    await release("bob");
+    const reply = (await replyAfter("bob")) ?? "";
+    expect(reply).toContain("sign-in button");
+    await vi.waitFor(() => signInLink(bob, sessionKey, reply), { timeout: 15_000, interval: 500 });
+    expect(accounts.toolCallAccounts).toEqual([]);
+  });
+
+  it("does nothing for someone whose role was withdrawn meanwhile", async () => {
+    const { accounts, model, gateway, bob, sessionKey, release, replyAfter } =
+      await startCommandChat();
+    await ask(bob, sessionKey, "Run job bob.");
+    setUserProfileRole(ensureProfileForEmail("bob@example.test").id, "denied");
+    const arrived = vi.spyOn(wakeOwner, "wakeForOwed");
+    onTestFinished(() => arrived.mockRestore());
+    await release("bob");
+    await expect.poll(() => arrived.mock.results.length, { timeout: 15_000 }).toBe(1);
+    await arrived.mock.results[0]!.value.settled;
+    expect(model.requests.some((request) => request.includes("job bob finished"))).toBe(false);
+    await ask(gateway.client, sessionKey, "Run job alice.");
+    await release("alice");
+    expect(await replyAfter("alice")).toContain("signed in as alice-account");
+    expect(model.repliesAfterCommand.map((reply) => reply.job)).toEqual(["alice"]);
+    expect(accounts.toolCallAccounts).toEqual(["alice-account"]);
+  });
+});
 
 it(
   "keeps a shared-token backend client on the sign-in its own identity holds",
