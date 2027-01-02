@@ -172,8 +172,7 @@ internal fun OverviewScreen(
         NewChatButton(
           creating = creating,
           onClick = {
-            viewModel.startNewChat(worktree = false)
-            onOpenTab(Tab.Chat)
+            if (viewModel.startNewChat()) onOpenTab(Tab.Chat)
           },
           modifier = Modifier.floatingShadow(RoundedCornerShape(ClawTheme.radii.card)).background(ClawTheme.colors.canvas, RoundedCornerShape(ClawTheme.radii.card)),
           horizontalPadding = 18.dp,
@@ -242,15 +241,7 @@ private fun OverviewSessions(
   val sessions by viewModel.chatSessions.collectAsState()
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
   val rosterRead by viewModel.sessionRosterRead.collectAsState()
-  val questions by viewModel.chatQuestions.collectAsState()
-  val approvals by viewModel.execApprovalInbox.collectAsState()
-  val defaultAgentId by viewModel.gatewayDefaultAgentId.collectAsState()
-  val ownerAgentId by viewModel.chatSessionOwnerAgentId.collectAsState()
-  val gatewayId by viewModel.activeGatewayStableId.collectAsState()
-  val requests =
-    remember(questions, approvals, defaultAgentId, ownerAgentId, gatewayId) {
-      SessionRequests(sidebarAttentionRequests(questions, approvals.approvals, defaultAgentId), ownerAgentId ?: defaultAgentId, gatewayId)
-    }
+  val requests = rememberSessionRequests(viewModel)
   var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
   LaunchedEffect(sessions) { nowMs = System.currentTimeMillis() }
   val use24Hour = DateFormat.is24HourFormat(LocalContext.current)
@@ -436,6 +427,7 @@ internal fun overviewGatewayLinks(
 internal fun overviewRecentSessions(
   sessions: List<ChatSessionEntry>,
   nowMs: Long = System.currentTimeMillis(),
+  limit: Int = OVERVIEW_SESSION_LIMIT,
 ): List<ChatSessionEntry> {
   val visibleSessions = sessions.filter { isSessionVisibleInNavigation(it, currentSessionKey = "", nowMs) && !isHomeSession(it.key, it) }
   val parentByKey = navigationParentLinks(visibleSessions)
@@ -453,7 +445,7 @@ internal fun overviewRecentSessions(
         .thenByDescending { it.lastActivityAt ?: it.updatedAtMs ?: Long.MIN_VALUE }
         .thenBy { it.key },
     ).distinctBy(ChatSessionEntry::key)
-    .take(OVERVIEW_SESSION_LIMIT)
+    .take(limit)
 }
 
 internal fun localizedUppercase(

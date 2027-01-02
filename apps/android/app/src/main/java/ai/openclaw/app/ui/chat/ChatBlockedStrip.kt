@@ -1,7 +1,10 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.R
+import ai.openclaw.app.chat.ChatPlacementNotice
 import ai.openclaw.app.chat.ChatSessionEntry
+import ai.openclaw.app.chat.ChatWorkspaceStart
+import ai.openclaw.app.chat.chatPlacementNotice
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import androidx.compose.foundation.layout.Column
@@ -14,10 +17,13 @@ import androidx.compose.ui.unit.dp
 
 internal enum class ChatBlock { Archived, WorkspaceUnavailable }
 
-internal fun chatBlock(session: ChatSessionEntry?): ChatBlock? =
+internal fun chatBlock(
+  session: ChatSessionEntry?,
+  start: ChatWorkspaceStart? = null,
+): ChatBlock? =
   when {
     session?.archived == true -> ChatBlock.Archived
-    session?.worktreeState == "unavailable" -> ChatBlock.WorkspaceUnavailable
+    session?.worktreeState == "unavailable" || chatPlacementNotice(session?.placement, start) == ChatPlacementNotice.Unavailable -> ChatBlock.WorkspaceUnavailable
     else -> null
   }
 

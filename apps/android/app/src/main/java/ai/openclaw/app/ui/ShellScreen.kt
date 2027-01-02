@@ -205,8 +205,7 @@ fun ShellScreen(
               onClose = closeSidebar,
               onOpenSessionActions = sessionActions::openMenu,
               onNewSession = {
-                viewModel.startNewChat(worktree = false)
-                openChat()
+                if (viewModel.startNewChat()) openChat()
               },
               onOpenSearch = { commandOpen = true },
               onSelectAgent = { agentId ->
@@ -251,35 +250,36 @@ fun ShellScreen(
         SessionActionsHost(sessionActions, viewModel, onOpenChat = openChat)
 
         if (commandOpen) {
-          CommandPalette(
+          GlobalSearchScreen(
             viewModel = viewModel,
             onDismiss = { commandOpen = false },
-            onOpen = { action ->
-              when (action) {
-                CommandAction.Chat, CommandAction.Voice -> {
-                  nav.selectTab(Tab.Chat)
+            onOpenPage = { page ->
+              when (page) {
+                is SearchPage.Destination -> {
+                  nav.openDetailTab(checkNotNull(page.destination.tab))
+                  page.destination.sessionFilter?.let { nav.sessionFilter = it }
                 }
 
-                CommandAction.Sessions -> {
-                  nav.openDetailTab(Tab.Sessions)
-                }
-
-                is CommandAction.Settings -> {
+                is SearchPage.Settings -> {
                   when {
                     // Keep the provider command on its standalone screen; entering
                     // Settings detail would also start the Home summary refreshes.
-                    action.route == SettingsRoute.ProvidersModels -> nav.openDetailTab(Tab.ProvidersModels)
+                    page.route == SettingsRoute.ProvidersModels -> nav.openDetailTab(Tab.ProvidersModels)
 
-                    action.route != SettingsRoute.Home && nav.activeTab == Tab.Settings && nav.settingsRoute == SettingsRoute.Home -> nav.openNestedSettingsRoute(action.route)
+                    page.route != SettingsRoute.Home && nav.activeTab == Tab.Settings && nav.settingsRoute == SettingsRoute.Home -> nav.openNestedSettingsRoute(page.route)
 
-                    else -> nav.openSettingsRoute(action.route)
+                    else -> nav.openSettingsRoute(page.route)
                   }
                 }
               }
               commandOpen = false
             },
-            onOpenSession = { sessionKey, ownerAgentId ->
-              viewModel.switchChatSession(sessionKey, ownerAgentId)
+            onOpenSession = { session ->
+              openSession(session)
+              commandOpen = false
+            },
+            onOpenMessage = { hit ->
+              viewModel.openChatMessage(hit)
               nav.selectTab(Tab.Chat)
               commandOpen = false
             },

@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -39,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -231,18 +234,36 @@ internal fun ChatIncomingMessages(
   item: ChatTimelineItem.IncomingMessages,
   origins: ChatOriginNavigation,
   returnPoint: () -> ChatReturnPoint,
+  found: Boolean,
   message: @Composable (ChatTimelineItem.Message) -> Unit,
+  reveal: String?,
+  onRevealed: () -> Unit,
 ) {
   var expanded by rememberSaveable(item.key) { mutableStateOf(true) }
+  LaunchedEffect(found) { if (found) expanded = true }
+  val target = reveal?.takeIf { id -> item.messages.any { it.message.id == id } }
   val name = origins.name(item.origin) ?: nativeString("Forwarded messages")
   val count = nativeString("\$count messages", item.messages.size)
   Column {
     ChatActivityLine(label = listOf(name, count).joinToString(" · "), expanded = expanded, onClick = { expanded = !expanded }, icon = R.drawable.ic_symbol_forum, activity = false)
-    if (!expanded) return@Column
+    if (!expanded && target == null) return@Column
     val line = ClawTheme.colors.border
     item.messages.forEachIndexed { index, entry ->
+      val destination =
+        if (entry.message.id == target) {
+          val requester = remember { BringIntoViewRequester() }
+          LaunchedEffect(target) {
+            expanded = true
+            withFrameNanos { }
+            requester.bringIntoView()
+            onRevealed()
+          }
+          Modifier.bringIntoViewRequester(requester)
+        } else {
+          Modifier
+        }
       Column(
-        Modifier
+        destination
           .fillMaxWidth()
           .drawBehind {
             val width = 2.dp.toPx()

@@ -2,6 +2,7 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.TABULAR_TEXT_FEATURES
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.PaddingValues
@@ -95,7 +96,7 @@ internal fun ChatTableGrid(
   val columnCount = rows.maxOf { it.cells.size }.coerceAtLeast(1)
   val alignments = remember(rows) { List(columnCount) { column -> columnAlignment(rows, column) } }
   val line = ClawTheme.colors.border
-  val style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium, lineHeight = 19.6.sp, fontFeatureSettings = "tnum")
+  val style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium, lineHeight = 19.6.sp, fontFeatureSettings = TABULAR_TEXT_FEATURES)
   var rowEnds by remember { mutableStateOf(emptyList<Int>()) }
 
   Layout(

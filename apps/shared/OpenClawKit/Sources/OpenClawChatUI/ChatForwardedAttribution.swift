@@ -77,7 +77,6 @@ extension OpenClawChatViewModel {
 struct ChatForwardedAttributionLine: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openClawChatUserAccent) private var userAccent
-    @Environment(\.openClawAssistantRunContent) private var isRunContent
     @Environment(\.openClawForwardedSession) private var open
     @Environment(\.openClawForwardedSessionAccess) private var access
     @Environment(\.openClawChatSessionLinkAvailable) private var isAvailable
@@ -85,7 +84,6 @@ struct ChatForwardedAttributionLine: View {
     @State private var sharingRevision: UInt64 = 0
     let source: ChatForwardedSource
     let sharingChanges: PassthroughSubject<String?, Never>
-    let showsAssistantAvatar: Bool
 
     private struct AccessTarget: Equatable {
         let generation: UInt64
@@ -147,7 +145,6 @@ struct ChatForwardedAttributionLine: View {
                 }
             }
             .accessibilityIdentifier("chat-forwarded-attribution")
-            .padding(.leading, self.showsAssistantAvatar && !self.isRunContent ? 38 : 0)
         }
         .onReceive(self.sharingChanges) { key in
             guard self.source.needsAccessRefresh(for: key) else { return }

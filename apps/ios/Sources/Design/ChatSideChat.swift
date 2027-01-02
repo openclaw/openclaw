@@ -406,7 +406,6 @@ struct ChatSideChatSheet: View {
                 userAccent: self.userAccent,
                 displayOptions: self.options,
                 assistantName: self.assistantName,
-                showsAssistantAvatars: false,
                 composerChrome: .clean,
                 showsEmptyStateNotice: false,
                 showsTurnRecap: false,
