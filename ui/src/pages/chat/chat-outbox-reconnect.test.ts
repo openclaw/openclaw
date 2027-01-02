@@ -579,8 +579,9 @@ it.each([
     host.confirmConversationReset = async () => confirmed;
     await subscribeAndResume(host);
     await waitForFast(() => expect(host.chatQueue).toEqual([]));
-    expect(send.mock.lastCall?.[0]).toMatchObject({ message: "After" });
-    expect(send.mock.lastCall?.[0].expectedLeafEntryId === "anchor").toBe(!confirmed);
+    const sent = requireRecord(send.mock.lastCall?.[0], "message behind the command");
+    expect(sent.message).toBe("After");
+    expect(sent.expectedLeafEntryId === "anchor").toBe(!confirmed);
   },
 );
 
