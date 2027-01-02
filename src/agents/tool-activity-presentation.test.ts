@@ -66,4 +66,93 @@ describe("live activity nesting", () => {
     complete(owner, "leaf");
     expect(drain(owner)).toEqual(["tool:root"]);
   });
+
+  it("retires an already-completed outer wrapper when an already-visible subtree links late", () => {
+    const owner = new ToolActivityPresentation();
+    owner.start("leaf", "inner");
+    complete(owner, "leaf");
+    expect(drain(owner)).toEqual([]);
+
+    owner.start("outer");
+    complete(owner, "outer");
+    expect(drain(owner)).toEqual([]);
+
+    owner.start("inner", "outer");
+    expect(drain(owner)).toEqual(["tool:outer"]);
+    expect(drain(owner)).toEqual([]);
+  });
+
+  it("resolves replaced running dispatchers for visible children without draining running retractions", () => {
+    const owner = new ToolActivityPresentation();
+    const startItem = (id: string, hidden = false): AgentItemEventData => ({
+      itemId: `tool:${id}`,
+      toolCallId: id,
+      title: id,
+      phase: "start",
+      kind: "tool",
+      status: "running",
+      ...(hidden ? { hideFromChannelProgress: true } : {}),
+    });
+
+    owner.start("exec-parent", undefined, { activity: startItem("exec-parent") });
+    owner.start("exec-child", "exec-parent", { activity: startItem("exec-child") });
+    expect(owner.resolveReplacedRunningItemId("exec-child")).toBeUndefined();
+    expect([...owner.drain()]).toEqual([]);
+
+    owner.start("dispatch", undefined, {
+      activity: startItem("dispatch"),
+      hideWhileRunning: true,
+    });
+    owner.start("hidden-child", "dispatch", { activity: startItem("hidden-child", true) });
+    expect(owner.resolveReplacedRunningItemId("hidden-child")).toBeUndefined();
+
+    owner.start("visible-child", "dispatch", { activity: startItem("visible-child") });
+    expect(owner.resolveReplacedRunningItemId("visible-child")).toBe("tool:dispatch");
+    expect([...owner.drain()]).toEqual([]);
+
+    owner.start("second-visible-child", "dispatch", {
+      activity: startItem("second-visible-child"),
+    });
+    expect(owner.resolveReplacedRunningItemId("second-visible-child")).toBe("tool:dispatch");
+
+    complete(owner, "second-visible-child");
+    complete(owner, "visible-child");
+    expect([...owner.drain()]).toEqual([]);
+
+    const failedCall = {
+      toolCallId: "dispatch",
+      activity: {
+        itemId: "tool:dispatch",
+        title: "dispatch",
+        phase: "end",
+        kind: "tool",
+        status: "failed",
+      } satisfies AgentItemEventData,
+    };
+    owner.complete(failedCall);
+    expect([...owner.drain()]).toEqual([]);
+  });
+
+  it("resolves nearest running dispatcher across nested dispatchers and isolates concurrent wrappers", () => {
+    const owner = new ToolActivityPresentation();
+    const startItem = (id: string): AgentItemEventData => ({
+      itemId: `tool:${id}`,
+      toolCallId: id,
+      title: id,
+      phase: "start",
+      kind: "tool",
+      status: "running",
+    });
+
+    owner.start("outer-1", undefined, { activity: startItem("outer-1"), hideWhileRunning: true });
+    owner.start("inner-1", "outer-1", { activity: startItem("inner-1"), hideWhileRunning: true });
+    expect(owner.resolveReplacedRunningItemId("inner-1")).toBe("tool:outer-1");
+
+    owner.start("leaf-1", "inner-1", { activity: startItem("leaf-1") });
+    expect(owner.resolveReplacedRunningItemId("leaf-1")).toBe("tool:inner-1");
+
+    owner.start("outer-2", undefined, { activity: startItem("outer-2"), hideWhileRunning: true });
+    owner.start("leaf-2", "outer-2", { activity: startItem("leaf-2") });
+    expect(owner.resolveReplacedRunningItemId("leaf-2")).toBe("tool:outer-2");
+  });
 });

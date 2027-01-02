@@ -7,6 +7,10 @@ import {
   type AgentActivityItem,
 } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import type { GetReplyOptions } from "../auto-reply/get-reply-options.types.js";
+import { createAgentLifecycleTerminalBackstop } from "../auto-reply/reply/agent-lifecycle-terminal.js";
+import { createAgentRunEventHandler } from "../auto-reply/reply/agent-runner-event-handler.js";
+import type { AgentTurnParams } from "../auto-reply/reply/agent-runner-execution.types.js";
 import { projectAgentHistoryActivity } from "../infra/agent-activity-events.js";
 import { onAgentEvent as subscribeToAgentEvents } from "../infra/agent-events.js";
 import { summarizeAgentActivity } from "./agent-activity-presentation.js";
@@ -135,6 +139,304 @@ describe("tool result ordering", () => {
         activeCount: 0,
       });
     } finally {
+      stop();
+      h.dispose();
+    }
+  });
+
+  it("emits replacement hints for dispatched calls without collapsing identical sibling calls", async () => {
+    const onItemEvents: Array<Parameters<NonNullable<GetReplyOptions["onItemEvent"]>>[0]> = [];
+    let chain = Promise.resolve();
+    let handler: ReturnType<typeof createAgentRunEventHandler> | undefined;
+    const h = createSubscribedCodeModeHarness({
+      name: "pending-dispatch-progress",
+      onAgentEvent: (event) => {
+        if (!handler) {
+          return;
+        }
+        chain = chain.then(async () => {
+          await handler?.(event);
+        });
+      },
+    });
+    handler = createAgentRunEventHandler({
+      turn: {
+        opts: {
+          onItemEvent: (payload) => {
+            onItemEvents.push(payload);
+          },
+        } satisfies GetReplyOptions,
+        sessionCtx: {},
+        typingSignals: { signalToolStart: async () => {} },
+      } as unknown as AgentTurnParams,
+      lifecycleBackstop: createAgentLifecycleTerminalBackstop({
+        runId: h.runId,
+        getLifecycleGeneration: () => "generation",
+        resolveTerminationFields: () => ({}),
+      }),
+      prepareAgentRunStart: () => {},
+      notifyAgentRunStart: () => {},
+      sourceRepliesAreToolOnly: false,
+      provider: "mock",
+      model: "fixture",
+      notifyUserAboutCompaction: false,
+      onCompactionCompleted: () => 0,
+      messageToolDeliveryState: { toolCallIds: new Set(), completed: false },
+    });
+    const broadcastItems: AgentActivityItem[] = [];
+    const invalid: unknown[] = [];
+    const stop = subscribeToAgentEvents((event) => {
+      if (event.runId !== h.runId || event.stream !== "item") {
+        return;
+      }
+      if (!Value.Check(AgentActivityItemSchema, event.data)) {
+        invalid.push(event.data);
+        return;
+      }
+      broadcastItems.push(event.data);
+    });
+    const started = [createDeferred<void>(), createDeferred<void>()];
+    const release = [createDeferred<void>(), createDeferred<void>()];
+    let invocations = 0;
+    registerHeadlessToolSearchCatalog({
+      catalogRef: h.catalogRef,
+      tools: [
+        {
+          ...createStubTool("web_search"),
+          execute: async () => {
+            const index = invocations++;
+            started[index]?.resolve();
+            await release[index]?.promise;
+            return jsonResult({ hits: [] });
+          },
+        },
+      ],
+    });
+    const dispatcher = expectDefined(
+      createToolSearchTools(h).find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME),
+      "dispatcher",
+    );
+    const args = { id: "web_search", args: { query: "openclaw progress" } };
+    try {
+      const first = h.subscription.runToolLifecycle({
+        toolName: dispatcher.name,
+        toolCallId: "outer-search-1",
+        args,
+        execute: async (onStart) => {
+          onStart();
+          return dispatcher.execute("outer-search-1", args);
+        },
+      });
+      await started[0]!.promise;
+      await chain;
+
+      const second = h.subscription.runToolLifecycle({
+        toolName: dispatcher.name,
+        toolCallId: "outer-search-2",
+        args,
+        execute: async (onStart) => {
+          onStart();
+          return dispatcher.execute("outer-search-2", args);
+        },
+      });
+      await started[1]!.promise;
+      await chain;
+
+      const firstChild = onItemEvents.find(
+        (item) =>
+          item.name === "web_search" &&
+          item.phase === "start" &&
+          item.replacesItemId === "tool:outer-search-1",
+      );
+      const secondChild = onItemEvents.find(
+        (item) =>
+          item.name === "web_search" &&
+          item.phase === "start" &&
+          item.replacesItemId === "tool:outer-search-2",
+      );
+      expect(firstChild?.itemId).toBeDefined();
+      expect(secondChild?.itemId).toBeDefined();
+      expect(firstChild?.itemId).not.toBe(secondChild?.itemId);
+      expect(
+        broadcastItems.some(
+          (item) =>
+            (item.itemId === "tool:outer-search-1" || item.itemId === "tool:outer-search-2") &&
+            item.phase === "update" &&
+            item.hideFromChannelProgress === true,
+        ),
+      ).toBe(false);
+
+      release[0]!.resolve();
+      release[1]!.resolve();
+      await Promise.all([first, second]);
+      await chain;
+      expect(invalid).toEqual([]);
+      expect(onItemEvents).toContainEqual(
+        expect.objectContaining({
+          itemId: "tool:outer-search-1",
+          phase: "end",
+          hideFromChannelProgress: true,
+        }),
+      );
+      expect(onItemEvents).toContainEqual(
+        expect.objectContaining({
+          itemId: "tool:outer-search-2",
+          phase: "end",
+          hideFromChannelProgress: true,
+        }),
+      );
+      expect(h.subscription.getItemLifecycle()).toEqual({
+        startedCount: 4,
+        completedCount: 4,
+        activeCount: 0,
+      });
+    } finally {
+      release[0]!.resolve();
+      release[1]!.resolve();
+      stop();
+      h.dispose();
+    }
+  });
+
+  it("forwards public wrapper progress and replacement metadata through createAgentRunEventHandler", async () => {
+    const onItemEvents: Array<Parameters<NonNullable<GetReplyOptions["onItemEvent"]>>[0]> = [];
+    let chain = Promise.resolve();
+    let handler: ReturnType<typeof createAgentRunEventHandler> | undefined;
+    const h = createSubscribedCodeModeHarness({
+      name: "routed-web-fetch-progress",
+      onAgentEvent: (event) => {
+        if (!handler) {
+          return;
+        }
+        chain = chain.then(async () => {
+          await handler?.(event);
+        });
+      },
+    });
+    handler = createAgentRunEventHandler({
+      turn: {
+        opts: {
+          onItemEvent: (payload) => {
+            onItemEvents.push(payload);
+          },
+        } satisfies GetReplyOptions,
+        sessionCtx: {},
+        typingSignals: { signalToolStart: async () => {} },
+      } as unknown as AgentTurnParams,
+      lifecycleBackstop: createAgentLifecycleTerminalBackstop({
+        runId: h.runId,
+        getLifecycleGeneration: () => "generation",
+        resolveTerminationFields: () => ({}),
+      }),
+      prepareAgentRunStart: () => {},
+      notifyAgentRunStart: () => {},
+      sourceRepliesAreToolOnly: false,
+      provider: "mock",
+      model: "fixture",
+      notifyUserAboutCompaction: false,
+      onCompactionCompleted: () => 0,
+      messageToolDeliveryState: { toolCallIds: new Set(), completed: false },
+    });
+    const invalid: unknown[] = [];
+    const stop = subscribeToAgentEvents((event) => {
+      if (event.runId === h.runId && event.stream === "item") {
+        if (!Value.Check(AgentActivityItemSchema, event.data)) {
+          invalid.push(event.data);
+        }
+      }
+    });
+    const started = createDeferred<void>();
+    const release = createDeferred<void>();
+    registerHeadlessToolSearchCatalog({
+      catalogRef: h.catalogRef,
+      tools: [
+        {
+          ...createStubTool("web_fetch"),
+          execute: async (_id, _args, _signal, onUpdate) => {
+            started.resolve();
+            onUpdate?.({
+              content: [],
+              details: undefined,
+              progress: {
+                text: "Fetching page content...",
+                visibility: "channel",
+                privacy: "public",
+                id: "web_fetch:fetching",
+              },
+            });
+            await release.promise;
+            return jsonResult({ ok: true });
+          },
+        },
+      ],
+    });
+    const dispatcher = expectDefined(
+      createToolSearchTools(h).find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME),
+      "dispatcher",
+    );
+    const args = { id: "web_fetch", args: { url: "https://example.com" } };
+    try {
+      const pending = h.subscription.runToolLifecycle({
+        toolName: dispatcher.name,
+        toolCallId: "outer-fetch",
+        args,
+        execute: async (onStart) => {
+          onStart();
+          return dispatcher.execute("outer-fetch", args, undefined, (partialResult) =>
+            h.emit({
+              type: "tool_execution_update",
+              toolName: dispatcher.name,
+              toolCallId: "outer-fetch",
+              partialResult,
+            }),
+          );
+        },
+      });
+      await started.promise;
+      await chain;
+
+      h.emit({
+        type: "tool_execution_update",
+        toolName: dispatcher.name,
+        toolCallId: "outer-fetch",
+        partialResult: { content: [], details: { phase: "internal" } },
+      });
+      await chain;
+
+      const childStart = onItemEvents.find(
+        (item) =>
+          item.name === "web_fetch" &&
+          item.phase === "start" &&
+          item.replacesItemId === "tool:outer-fetch",
+      );
+      expect(childStart?.itemId).toBeDefined();
+      expect(childStart?.itemId).not.toBe("tool:outer-fetch");
+      expect(onItemEvents).toContainEqual(
+        expect.objectContaining({
+          itemId: "tool:outer-fetch",
+          phase: "update",
+          progressText: "Fetching page content...",
+        }),
+      );
+      const publicWrapperUpdate = onItemEvents.find(
+        (item) =>
+          item.itemId === "tool:outer-fetch" && item.phase === "update" && item.progressText,
+      );
+      expect(publicWrapperUpdate?.hideFromChannelProgress).toBeFalsy();
+
+      release.resolve();
+      await pending;
+      await chain;
+      expect(invalid).toEqual([]);
+      expect(onItemEvents).toContainEqual(
+        expect.objectContaining({
+          itemId: "tool:outer-fetch",
+          phase: "end",
+          hideFromChannelProgress: true,
+        }),
+      );
+    } finally {
+      release.resolve();
       stop();
       h.dispose();
     }

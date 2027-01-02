@@ -30,6 +30,7 @@ export function createSubscribedCodeModeHarness(params: {
   observeToolTerminal?: EmbeddedRunAttemptParams["observeToolTerminal"];
   trajectoryRecorder?: Parameters<typeof prepareEmbeddedAttemptStream>[0]["trajectoryRecorder"];
   onToolStreamBoundary?: EmbeddedRunAttemptParams["onToolStreamBoundary"];
+  onAgentEvent?: EmbeddedRunAttemptParams["onAgentEvent"];
 }) {
   const runId = `run-code-mode-${params.name}`;
   const sessionId = `session-code-mode-${params.name}`;
@@ -72,6 +73,7 @@ export function createSubscribedCodeModeHarness(params: {
       onToolResult: params.onToolResult,
       observeToolTerminal: params.observeToolTerminal,
       onToolStreamBoundary: params.onToolStreamBoundary,
+      onAgentEvent: params.onAgentEvent,
       onPartialReply: params.onPartialReply,
       sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
       blockReplyBreak: "message_end",

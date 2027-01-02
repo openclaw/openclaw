@@ -1,14 +1,23 @@
 import type { AgentItemEventData } from "../infra/agent-activity-events.js";
 
 type CompletedCall = { toolCallId?: string; activity?: AgentItemEventData };
+type StartOptions = { activity?: AgentItemEventData; hideWhileRunning?: boolean };
 type ActivityNode = {
   started: boolean;
   parent?: ActivityNode;
   children: Set<ActivityNode>;
   shownChildren: number;
   shown: boolean;
+  hideWhileRunning: boolean;
+  startActivity?: AgentItemEventData;
   call?: CompletedCall;
 };
+
+function isVisibleActivity(activity: AgentItemEventData | undefined): boolean {
+  return Boolean(
+    activity && !activity.hideFromChannelProgress && !activity.suppressChannelProgress,
+  );
+}
 
 export class ToolActivityPresentation {
   private readonly nodes = new Map<string, ActivityNode | null>();
@@ -21,12 +30,13 @@ export class ToolActivityPresentation {
         children: new Set(),
         shownChildren: 0,
         shown: false,
+        hideWhileRunning: false,
       });
     }
     return this.nodes.get(id)!;
   }
 
-  start(id: string, parentId?: string): void {
+  start(id: string, parentId?: string, options?: StartOptions): void {
     const node = this.node(id);
     if (!node) {
       return;
@@ -41,6 +51,8 @@ export class ToolActivityPresentation {
       return;
     }
     node.started = true;
+    node.startActivity = options?.activity;
+    node.hideWhileRunning = options?.hideWhileRunning === true;
     const parent = parentId && parentId !== id ? this.node(parentId) : undefined;
     if (!parent) {
       return;
@@ -84,9 +96,7 @@ export class ToolActivityPresentation {
       ) {
         this.changed.add(current);
       }
-      const shown =
-        current.shownChildren > 0 ||
-        Boolean(activity && !activity.hideFromChannelProgress && !activity.suppressChannelProgress);
+      const shown = current.shownChildren > 0 || isVisibleActivity(activity);
       if (shown === current.shown) {
         break;
       }
@@ -101,8 +111,27 @@ export class ToolActivityPresentation {
     const node = call.toolCallId ? this.nodes.get(call.toolCallId) : undefined;
     if (node) {
       node.call = call;
+      node.startActivity = undefined;
       this.refresh(node);
     }
+  }
+
+  resolveReplacedRunningItemId(childId: string): string | undefined {
+    const node = this.nodes.get(childId);
+    if (!node || node.call || !isVisibleActivity(node.startActivity)) {
+      return undefined;
+    }
+    for (let current = node.parent; current; current = current.parent) {
+      if (
+        !current.call &&
+        current.hideWhileRunning &&
+        current.startActivity &&
+        !current.startActivity.hideFromChannelProgress
+      ) {
+        return current.startActivity.itemId;
+      }
+    }
+    return undefined;
   }
 
   *drain(): Iterable<AgentItemEventData> {
