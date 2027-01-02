@@ -1,5 +1,6 @@
-import { createMemo, lazy, Show } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import "./chat-attribution.css";
+import { pathForRoute } from "../../../app-route-paths.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { SessionLink } from "../../../components/solid/session-link.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
@@ -11,8 +12,7 @@ import { isSubagentSessionKey, parseAgentSessionKey } from "../../../lib/session
 import { ForwardedAvatar, type ForwardedAvatarOptions } from "../chat-avatar-view.tsx";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { readAutomationRun } from "../chat-turn-boundary.ts";
-import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
-import { createSentState } from "./chat-sent-state.ts";
+import { createAttributionState } from "./chat-sent-state.ts";
 
 registerChatMessageMetadataEnglish();
 
@@ -63,6 +63,7 @@ function forwardedSource(group: ForwardedGroup, opts: ForwardedAttributionOption
     sourceParsed,
     cronJobId,
     cronRunSessionId,
+    triggerId: cronRunSessionId ? undefined : cronJobId,
     sourceIsOtherAgent,
     linkableSourceKey,
     sourceIsMainSession,
@@ -76,34 +77,38 @@ function forwardedSource(group: ForwardedGroup, opts: ForwardedAttributionOption
 
 type ForwardedSource = ReturnType<typeof forwardedSource>;
 
-const AutomationLink = lazy(() => import("./chat-forwarded-automation.tsx"), {
-  export: "ForwardedAutomationLink",
-});
-
-function ForwardedLink(props: { source: ForwardedSource; basePath?: string }) {
-  const label = () => props.source.sourceLabel ?? props.source.linkableSourceKey ?? "";
-  const session = () => (
-    <SessionLink
-      sessionKey={props.source.linkableSourceKey}
-      label={label()}
-      titled={Boolean(props.source.sourceLabel)}
-      agent={Boolean(props.source.sourceIsOtherAgent && props.source.sourceIsMainSession)}
-      display={props.source.display}
-    />
-  );
+function ForwardedLink(props: {
+  source: ForwardedSource;
+  basePath?: string;
+  automationName?: string;
+}) {
   return (
-    <Show when={props.source.cronJobId} keyed fallback={session()}>
-      {(id) => (
-        <ChatLazyBoundary hideError fallback={props.source.cronRunSessionId ? label() : session()}>
-          <AutomationLink
-            jobId={id}
-            runId={props.source.cronRunSessionId}
-            sessionKey={props.source.linkableSourceKey}
-            label={label()}
-            basePath={props.basePath}
-          />
-        </ChatLazyBoundary>
-      )}
+    <Show
+      when={props.source.cronRunSessionId}
+      fallback={
+        <SessionLink
+          sessionKey={props.source.linkableSourceKey}
+          label={
+            props.automationName ?? props.source.sourceLabel ?? props.source.linkableSourceKey ?? ""
+          }
+          titled={Boolean(props.source.sourceLabel)}
+          agent={Boolean(props.source.sourceIsOtherAgent && props.source.sourceIsMainSession)}
+          display={props.source.display}
+        />
+      }
+    >
+      <a
+        class="markdown-session-link markdown-session-link--titled markdown-session-link--automation"
+        role="link"
+        tabindex="0"
+        href={`${pathForRoute("cron", props.basePath)}?${new URLSearchParams({ job: props.source.cronJobId!, run: props.source.cronRunSessionId! })}`}
+        data-cron-run-link=""
+      >
+        <span class="session-link-icon" aria-hidden="true">
+          <Icon name="clock" />
+        </span>
+        <span class="session-label" textContent={props.source.sourceLabel} />
+      </a>
     </Show>
   );
 }
@@ -128,9 +133,15 @@ export function ForwardedAttribution(props: {
     );
   };
   const message = () => props.group.messages?.[0]?.message;
-  const link = () => <ForwardedLink source={source()} basePath={props.options.basePath} />;
   const sent = createMemo(() => readSentTo(message()));
-  const live = createSentState(sent, message);
+  const { live, automationName } = createAttributionState(sent, message, () => source().triggerId);
+  const link = () => (
+    <ForwardedLink
+      source={source()}
+      basePath={props.options.basePath}
+      automationName={automationName()}
+    />
+  );
   const from = () =>
     sent()
       ? t(`chat.toolCards.sessionSend.${live()?.state() ?? sent()!.state}`)
@@ -153,7 +164,7 @@ export function ForwardedAttribution(props: {
               ? "messageSquare"
               : props.group.recipientSession
                 ? "cornerUpLeft"
-                : source().cronJobId && !source().cronRunSessionId
+                : source().triggerId
                   ? "clock"
                   : "forward"
           }

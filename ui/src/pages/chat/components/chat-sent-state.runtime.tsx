@@ -7,6 +7,8 @@ import { t } from "../../../lib/reactive/i18n.ts";
 import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts";
 import { showToast } from "../../../lib/toast.ts";
 
+export { watchCronJobDefinition } from "../../../lib/cron/watch-job-definition.ts";
+
 type Settled = {
   runId: string;
   sessionId?: string;
