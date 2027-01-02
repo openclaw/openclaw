@@ -29,7 +29,7 @@ const realHoldMs = Number(process.env.OPENCLAW_TEST_REQUESTER_HOLD_MS ?? 0);
 
 afterEach(() => resetSubagentRegistryForTests({ persist: false }));
 
-it.each(["ends", "yields", "yields after cleanup"] as const)(
+it.each(["ends", "yields", "yields after cleanup", "fails after yielding"] as const)(
   "retains an expired child behind a live requester until it %s",
   { timeout: realHoldMs + 120_000 },
   async (ending) => {
@@ -37,6 +37,7 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
     const releaseChild = createDeferred();
     const held = createDeferred();
     const cleanedCohort = ending === "yields after cleanup";
+    const fails = ending === "fails after yielding";
     let spawned = 0;
     let completionCalls = 0;
     let completionPrompt = "";
@@ -71,7 +72,12 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
           } else {
             held.resolve();
             await release.promise;
-            if (ending !== "ends") {
+            if (fails) {
+              response.writeHead(400, { "content-type": "application/json" });
+              response.end(
+                JSON.stringify({ error: { message: "Bad input", type: "invalid_request_error" } }),
+              );
+            } else if (ending !== "ends") {
               writeToolCall(response, "sessions_yield", {});
             } else {
               reply("Requester work finished.");
@@ -208,12 +214,30 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
       await testing.sweepOnceForTests();
       expect(subagentRuns.get(runId)?.delivery?.status).toBe("pending");
       expect(completionCalls).toBe(0);
+      if (fails) {
+        await mutateSubagentRuns([runId], (rows) => ({
+          value: undefined,
+          postimages: new Map([[runId, { ...rows.get(runId)!, requesterTurnYielded: true }]]),
+        }));
+      }
       release.resolve();
       await vi.waitUntil(() => subagentRuns.get(runId)?.delivery?.status === "delivered", {
         timeout: 30_000,
       });
       await testing.sweepOnceForTests();
       await vi.waitUntil(() => completionCalls === 1, { timeout: 15_000 });
+      if (fails) {
+        const later = await gateway.client.request<{ runId: string }>("chat.send", {
+          sessionKey: "main",
+          message: "Anything else?",
+          idempotencyKey: randomUUID(),
+          deliver: false,
+        });
+        await gateway.client.request("agent.wait", { runId: later.runId, timeoutMs: 30_000 });
+        await testing.sweepOnceForTests();
+        expect(completionPrompt).toContain("Anything else?");
+        expect(completionPrompt.split("Internal task completion event")).toHaveLength(2);
+      }
       const history = await gateway.client.request<{
         messages: Array<{ subagentCompletions?: unknown[]; customType?: string }>;
       }>("chat.history", { sessionKey: "main", limit: 100 });
@@ -225,10 +249,10 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
         history.messages.some(
           (message) =>
             message.customType === "subagent-delivery-delayed" ||
-            message.customType === "run-failed-before-reply",
+            (!fails && message.customType === "run-failed-before-reply"),
         ),
       ).toBe(false);
-      expect(completionCalls).toBe(1);
+      expect(completionCalls).toBe(fails ? 2 : 1);
       console.log(JSON.stringify({ stage: "delivered-once", ending, runId, realHoldMs }));
     } finally {
       release.resolve();

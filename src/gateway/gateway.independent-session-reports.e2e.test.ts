@@ -245,6 +245,48 @@ it.for(["opening", "followup"])(
   },
 );
 
+it("shows the image a chat started by another chat sends after its helper finished", async ({
+  signal,
+}) => {
+  const marker = "PROVENANCE_SOURCE_helper_image";
+  const coordinator = "agent:research:dashboard:helper-image";
+  const dir = resolveAgentWorkspaceDir(gatewayContext.getRuntimeConfig(), "research");
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, "helper.png");
+  await writeFile(file, createSolidPngBuffer(1, 1, { r: 0, g: 64, b: 128 }));
+  await gateway.client.request("sessions.create", { key: coordinator, agentId: "research" });
+  let chat: unknown;
+  registerProofModelScript(marker, ({ prompt, tools, result }) => {
+    if (!tools.length) {
+      return { text: "Chart" };
+    }
+    if (prompt.includes("Internal task completion event")) {
+      return { text: prompt.includes("PAINTED") ? `MEDIA:${file}` : "Done" };
+    }
+    if (prompt.includes(`${marker}_PAINT`)) {
+      return { text: "PAINTED" };
+    }
+    if (result?.childSessionKey) {
+      chat ??= result.childSessionKey;
+      return { text: "Started" };
+    }
+    return {
+      tool: {
+        name: "sessions_spawn",
+        args: prompt.includes(`${marker}_CHAT`)
+          ? { task: `${marker}_PAINT` }
+          : { task: `${marker}_CHAT`, visible: true, expectsCompletionMessage: false },
+      },
+    };
+  });
+  await start(coordinator, `${marker}_START`, signal);
+  await expectProofIdle();
+  assert(typeof chat === "string");
+  const answers = await visibleAnswers(chat);
+  expect(answers.filter((answer) => answer.includes("/api/chat/media/outgoing/"))).toHaveLength(1);
+  expect(answers.join("\n")).not.toContain("MEDIA:");
+});
+
 const channelInput = (sessionKey: string, message: string, senderId?: string) => ({
   Body: message,
   BodyForAgent: message,
