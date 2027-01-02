@@ -315,7 +315,7 @@ export function createChannelCapability(gateway: {
       }
       invalidatePairingRefresh();
       await loadChannelPairing({ duringMutation: true });
-      return isCurrent() ? { result } : null;
+      return { result };
     } catch (error) {
       if (isCurrent()) {
         state.pairingError = formatUiError(error);

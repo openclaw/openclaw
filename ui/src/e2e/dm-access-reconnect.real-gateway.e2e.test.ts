@@ -9,10 +9,10 @@ import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
 } from "../../../test/helpers/openclaw-test-instance.ts";
-import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { createRequireRecord } from "../../../test/helpers/record.js";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
+import { startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
@@ -26,44 +26,38 @@ const suite = createControlUiE2eSuite({
   name: "DM access with a real built Gateway",
   startServerBeforeBrowser: true,
   async startServer() {
-    const owner = await createOpenClawTestInstance({
-      name: "dm-access-reconnect",
-      entrypoint: ["dist/index.js"],
-      env: {
-        OPENCLAW_BUNDLED_PLUGINS_DIR: undefined,
-        OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
-        OPENCLAW_SKIP_CHANNELS: undefined,
-        OPENCLAW_SKIP_PROVIDERS: undefined,
-        OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-        VITEST: undefined,
-      },
-      config: {
-        gateway: { controlUi: { enabled: true, root: path.resolve("dist/control-ui") } },
-        channels: {
-          telegram: {
-            enabled: true,
-            botToken: "123456:synthetic-token",
-            apiRoot: "http://127.0.0.1:9",
-            dmPolicy: "pairing",
+    const server = await startChatGatewayServer(
+      () =>
+        createOpenClawTestInstance({
+          name: "dm-access-reconnect",
+          entrypoint: ["dist/index.js"],
+          env: {
+            OPENCLAW_BUNDLED_PLUGINS_DIR: undefined,
+            OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+            OPENCLAW_SKIP_CHANNELS: undefined,
+            OPENCLAW_SKIP_PROVIDERS: undefined,
+            OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
+            VITEST: undefined,
           },
-        },
-        plugins: { entries: { telegram: { enabled: true } } },
-        cron: { enabled: false },
-        update: { checkOnStart: false },
-      },
-    });
-    instance = owner;
-    try {
-      await owner.startGateway();
-      return { baseUrl: `http://127.0.0.1:${owner.port}/`, close: () => owner.cleanup() };
-    } catch (error) {
-      return await runQaGatewayFixture(
-        async (): Promise<never> => {
-          throw error;
-        },
-        () => owner.cleanup(),
-      );
-    }
+          config: {
+            gateway: { controlUi: { enabled: true, root: path.resolve("dist/control-ui") } },
+            channels: {
+              telegram: {
+                enabled: true,
+                botToken: "123456:synthetic-token",
+                apiRoot: "http://127.0.0.1:9",
+                dmPolicy: "pairing",
+              },
+            },
+            plugins: { entries: { telegram: { enabled: true } } },
+            cron: { enabled: false },
+            update: { checkOnStart: false },
+          },
+        }),
+      [],
+    );
+    instance = server.instance;
+    return server;
   },
 });
 
@@ -139,26 +133,10 @@ suite.define(() => {
             path: path.join(suite.artifactDir, `dm-${action}-${lost}-${step}.png`),
             animations: "disabled",
           });
-        const look = async (step: string) => {
-          const requests = await listChannelPairingRequests(channel, owner.env);
-          const allowed = await readChannelAllowFromStore(channel, owner.env, accountId);
-          await shot(step);
-          console.log(
-            "DM",
-            JSON.stringify({
-              action,
-              lost,
-              step,
-              sends,
-              waiting: requests.some((request) => request.id === sender),
-              allowed: allowed.includes(sender),
-              rows: await row.count(),
-              dialog: (await dialog.count()) ? await dialog.first().innerText() : null,
-              toasts: await toasts.allInnerTexts(),
-              notice: await page.locator(".channels-pairing-feedback").allInnerTexts(),
-            }),
+        const waiting = async () =>
+          (await listChannelPairingRequests(channel, owner.env)).some(
+            (request) => request.id === sender,
           );
-        };
         await row.waitFor({ timeout: 60_000 });
         await row.getByRole("button", { name: new RegExp(`^${action}`) }).click();
         const confirm = dialog
@@ -172,12 +150,19 @@ suite.define(() => {
         await waitForControlUiGatewayReady(page);
         if (lost === "request") {
           await toasts.filter({ hasText: "Couldn’t confirm" }).waitFor();
-          await look("unconfirmed");
+          expect(await waiting()).toBe(true);
+          expect(await row.isVisible()).toBe(true);
+          await shot("unconfirmed");
           await confirm.click();
         }
         await dialog.waitFor({ state: "hidden" });
         await row.waitFor({ state: "hidden" });
-        await look("settled");
+        await page
+          .locator("#channels-pairing-requests")
+          .getByText("No DM access requests")
+          .waitFor();
+        expect(await waiting()).toBe(false);
+        await shot("settled");
         expect(sends).toBe(lost === "request" ? 2 : 1);
         expect(await toasts.count()).toBe(lost === "request" ? 1 : 0);
         expect(

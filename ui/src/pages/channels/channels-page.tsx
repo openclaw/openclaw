@@ -589,6 +589,7 @@ export function ChannelsPage() {
       accountId: prompt.request.accountId,
       requestId: prompt.request.requestId,
     };
+    settleUnansweredPairing = undefined;
     try {
       if (prompt.kind === "dismiss") {
         const approval = reefDeclineApproval(channelCapability.state, prompt.request);
