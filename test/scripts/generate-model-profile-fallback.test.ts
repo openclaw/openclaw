@@ -5,6 +5,7 @@ import { transform } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   generateModelProfileModules,
+  type ProfileRegistration,
   type ProfileSource,
 } from "../../scripts/generate-model-profile-base.mjs";
 import { intersectProfileScopes } from "../../scripts/lib/model-profile-scope.mjs";
@@ -750,10 +751,13 @@ describe("the emitted Astra binding", () => {
     ],
     [
       "OPENAI_GPT6_SOL",
-      "extensions/openai/model-profiles/gpt-6-sol.yml",
-      { selector: { classId: "openclaw:openai-gpt-6-sol" } },
+      {
+        profileName: "openai-gpt-6-sol",
+        parentProfileId: "openclaw/openai",
+        classId: "openclaw:openai-gpt-6-sol",
+      },
     ],
-  ] as const satisfies readonly ProfileSource[];
+  ] as const satisfies readonly ProfileRegistration[];
   const host = { compileHostRegistry: true };
   const sharedFamily = parseAgentProfileV2Yaml(readFileSync(new URL(family, root), "utf8"));
 
@@ -942,11 +946,17 @@ describe("the emitted Astra binding", () => {
 
   it("rejects a private ancestor shared by Sol", async () => {
     putAstraLayer();
-    const solPath = inventory[2][1];
-    const sol = parseAgentProfileV2Yaml(readFileSync(new URL(solPath, root), "utf8"));
-    put(solPath, { ...sol, extends: layerId });
+    const [solStem, solRoute] = inventory[2];
     await expect(
-      generateModelProfileModules([...inventory, ["ASTRA_TEST_LAYER", layerPath]], host),
+      generateModelProfileModules(
+        [
+          inventory[0],
+          inventory[1],
+          [solStem, { ...solRoute, parentProfileId: layerId }],
+          ["ASTRA_TEST_LAYER", layerPath],
+        ],
+        host,
+      ),
     ).rejects.toThrow("private, unscoped ancestry");
   });
 
@@ -957,7 +967,7 @@ describe("the emitted Astra binding", () => {
     });
     const outputs = await generateModelProfileModules(inventory, host);
     expect(outputs.get("src/agents/model-profiles/plugin-bindings.generated.ts")).toContain(
-      "OPENAI_GPT6_SOL_MODEL_PROFILE",
+      '[OPENAI_GPT6_SOL_MODEL_PROFILE, { classId: "openclaw:openai-gpt-6-sol" }]',
     );
   });
 
