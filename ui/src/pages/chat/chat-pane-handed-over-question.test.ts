@@ -2,7 +2,14 @@
 import { expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { requestedPayload } from "../../app/question-prompt.test-support.ts";
-import { setQuestionPromptClient } from "../../app/question-prompt.ts";
+import {
+  createQuestionPromptState,
+  disposeQuestionPromptState,
+  handleQuestionPromptEvent,
+  listQuestionPrompts,
+  refreshPendingQuestionsWithRetry,
+  setQuestionPromptClient,
+} from "../../app/question-prompt.ts";
 import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-support.ts";
 import { getPaneTestRuntime } from "./chat-pane.test-support.ts";
 import { useTranscriptDom } from "./components/chat-transcript.test-support.ts";
@@ -87,4 +94,50 @@ it("rereads an open question when its chat is handed over or taken back", async 
     setTimeout(resolve, 20);
   });
   expect(requester()).toEqual([supervisor.key]);
+});
+
+it("rereads questions once per event when the supervisor is archived, deleted or restored", async () => {
+  const lead = "agent:main:dashboard:supervisor";
+  const asker = "agent:main:dashboard:asker";
+  let requesterSessionKey: string | undefined = lead;
+  const request = vi.fn(async () => ({
+    questions: [
+      requestedPayload({
+        sessionKey: asker,
+        ...(requesterSessionKey ? { requesterSessionKey } : {}),
+      }),
+    ],
+  }));
+  const client = { request };
+  const states = [createQuestionPromptState(vi.fn()), createQuestionPromptState(vi.fn())];
+  const requesters = () =>
+    states.map((state) => listQuestionPrompts(state).map((prompt) => prompt.requesterSessionKey));
+  const change = (payload: object) => {
+    const event = { event: "sessions.changed", payload };
+    states.forEach((state) => handleQuestionPromptEvent(state, event));
+  };
+  for (const state of states) {
+    setQuestionPromptClient(state, client);
+    refreshPendingQuestionsWithRetry(state, client);
+  }
+  change({ sessionKey: asker, catalogChanged: true });
+  await vi.waitFor(() => expect(requesters()).toEqual([[lead], [lead]]));
+  expect(request).toHaveBeenCalledTimes(2);
+
+  for (const [next, payload] of [
+    [undefined, { sessionKey: lead, reason: "patch", archived: true }],
+    [lead, { sessionKey: lead, reason: "patch", archived: false, catalogChanged: true }],
+    [undefined, { sessionKey: lead, reason: "delete" }],
+  ] as const) {
+    request.mockClear();
+    requesterSessionKey = next;
+    change(payload);
+    await vi.waitFor(() => expect(requesters()).toEqual([[next], [next]]));
+    expect(request).toHaveBeenCalledTimes(1);
+  }
+
+  request.mockClear();
+  change({ sessionKey: lead, reason: "patch", archived: false });
+  expect(request).not.toHaveBeenCalled();
+  states.forEach(disposeQuestionPromptState);
 });

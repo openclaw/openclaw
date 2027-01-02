@@ -38,6 +38,7 @@ import {
 import { imessageDoctor } from "./doctor.js";
 import {
   resolveIMessageGroupRequireMention,
+  resolveIMessageGroupSystemPrompt,
   resolveIMessageGroupToolPolicy,
 } from "./group-policy.js";
 import {
@@ -279,6 +280,7 @@ export const imessagePlugin: ChannelPlugin<ResolvedIMessageAccount, IMessageProb
       groups: {
         resolveRequireMention: resolveIMessageGroupRequireMention,
         resolveToolPolicy: resolveIMessageGroupToolPolicy,
+        resolveSystemPrompt: resolveIMessageGroupSystemPrompt,
       },
       agentPrompt: {
         messageToolHints: () => [

@@ -81,8 +81,10 @@ Plugin worker stores using `configureSqliteConnectionPragmas` from
     example the guild or workspace id), `groupParentId` (the parent channel of a
     thread) and `groupChannel` (the channel name). Your `groups.resolveToolPolicy`
     adapter receives them, so the event turn runs under the same group tool policy
-    as a message. Omit them for events outside a group conversation. Older hosts
-    ignore these fields and run the event without the group policy.
+    as a message. If the displayed name differs from the name your rules use, pass
+    the latter as `groupPolicyChannel`. It takes precedence for matching rules;
+    hosts without it use `groupChannel`. Omit these fields for events outside a group
+    conversation. Older hosts ignore them and run the event without the group policy.
 
     **Check host support before enqueueing.** Older hosts, including the
     `2026.12.10` release, can accept the call while ignoring `presentation`

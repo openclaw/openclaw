@@ -28,7 +28,6 @@ import {
 import type { ChannelAccountSnapshot } from "openclaw/plugin-sdk/status-helpers";
 import {
   normalizeLowercaseStringOrEmpty,
-  normalizeOptionalString,
   normalizeStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -405,7 +404,6 @@ export async function monitorIrcProvider(
         body: rawBody,
       });
 
-      const groupSystemPrompt = normalizeOptionalString(groupMatch.groupConfig?.systemPrompt);
       const blockStreamingEnabled = resolveChannelStreamingBlockEnabled(account.config);
 
       const ctxPayload = core.channel.inbound.buildContext({
@@ -438,7 +436,6 @@ export async function monitorIrcProvider(
         },
         extra: {
           GroupSubject: message.isGroup ? message.target : undefined,
-          GroupSystemPrompt: message.isGroup ? groupSystemPrompt : undefined,
         },
       });
 

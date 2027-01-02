@@ -487,6 +487,11 @@ export function registerGatewayCli(program: Command) {
             });
             return;
           }
+          if (opts.output !== undefined) {
+            defaultRuntime.error(
+              "Warning: --output is ignored without --export. Add --export to write a ZIP file.",
+            );
+          }
           if (bundleTarget) {
             const {
               readDiagnosticStabilityBundleFileSync,

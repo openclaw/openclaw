@@ -203,23 +203,26 @@ describe("cron service timer regressions", () => {
     expect((await loadCronStore(storePath)).jobs).toEqual(persisted.jobs);
   });
 
-  it("enforces a minimum refire gap for second-granularity cron schedules (#17821)", async () => {
-    const job: CronJob = {
-      ...dueJob("spin-gap"),
-      delivery: { mode: "announce" },
-      schedule: { kind: "cron", expr: "* * * * * *", tz: "UTC" },
-    };
-    const { state } = await setup([job], {
-      runIsolatedAgentJob: vi.fn(async () => {
-        now += 100;
-        return ok();
-      }),
-    });
-    await tick(state);
-    expect(jobState(state, job.id).nextRunAtMs).toBeGreaterThanOrEqual(now + 2_000);
-    await tick(state);
-    expect(state.deps.runIsolatedAgentJob).toHaveBeenCalledOnce();
-  });
+  it.each(["UTC", undefined])(
+    "enforces a minimum refire gap for second-granularity cron schedules in %s (#17821)",
+    async (tz) => {
+      const job: CronJob = {
+        ...dueJob("spin-gap"),
+        delivery: { mode: "announce" },
+        schedule: { kind: "cron", expr: "* * * * * *", tz },
+      };
+      const { state } = await setup([job], {
+        runIsolatedAgentJob: vi.fn(async () => {
+          now += 100;
+          return ok();
+        }),
+      });
+      await tick(state);
+      expect(jobState(state, job.id).nextRunAtMs).toBeGreaterThanOrEqual(now + 2_000);
+      await tick(state);
+      expect(state.deps.runIsolatedAgentJob).toHaveBeenCalledOnce();
+    },
+  );
 
   it("keeps conditioned main-session work cancellable until its execution settles", async () => {
     const job = conditionJob();

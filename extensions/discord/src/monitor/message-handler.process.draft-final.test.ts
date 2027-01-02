@@ -1,6 +1,7 @@
 import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { DiscordAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { describe, expect, it, vi } from "vitest";
 import {
   notifyDiscordActiveTurnThreadCreated,
@@ -60,6 +61,51 @@ async function startPreparedTool(params: DispatchInboundParams | undefined) {
 function mockFinalReply(payload: FinalReplyPayload, waitForIdle = false) {
   mockDispatch((params) => sendFinal(params, payload, waitForIdle));
 }
+
+it.each(["own", "snapshot", "forwarded batch"])(
+  "offers the generated thread title callback only for sender media: %s",
+  async (source) => {
+    const ctx = await createAutomaticDraftContext({
+      channelConfig: { autoThread: true, autoThreadName: "generated" },
+      baseText: "",
+      messageText: "<media:audio>",
+      preparedMedia: [{ contentType: "audio/ogg", forwarded: source === "forwarded batch" }],
+    });
+    ctx.message = createDiscordMessage(
+      {
+        id: "1001",
+        channelId: ctx.messageChannelId,
+        content: "",
+        author: { id: "U1", username: "alice", bot: false },
+      },
+      ctx.client,
+    );
+    if (source === "snapshot") {
+      Object.assign(ctx.message.rawData, {
+        message_snapshots: [{ message: { content: "Forward" } }],
+      });
+    }
+    ctx.client.rest.get = vi.fn().mockResolvedValue(ctx.message.rawData);
+    ctx.client.rest.post = vi.fn().mockResolvedValue({ id: "thread-1" });
+    const titles = resolveGlobalSingleton(
+      Symbol.for("openclaw.inboundMediaTitles"),
+      () => new WeakMap<object, (source: string) => void>(),
+    );
+    let publish: ((source: string) => void) | undefined;
+    mockDispatch(async (params) => {
+      publish = params?.ctx && titles.get(params.ctx);
+    });
+    await runProcessDiscordMessage(ctx);
+    expect(firstDispatchParams().ctx?.SessionKey).toContain("thread-1");
+    expect(firstDispatchParams().replyOptions).not.toHaveProperty("onMediaTitleSource");
+    expect(titles.has(firstDispatchParams().ctx ?? {})).toBe(false);
+    if (source === "own") {
+      expect(publish).toBeTypeOf("function");
+    } else {
+      expect(publish).toBeUndefined();
+    }
+  },
+);
 
 describe("processDiscordMessage provider preview hook safety", () => {
   it.each(["reply_payload_sending", "message_sending"])(

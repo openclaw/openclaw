@@ -416,13 +416,14 @@ it.each(["before pause", "while paused", "after deadline"] as const)(
 );
 
 it.each([
-  ["default delivery failure", undefined, false, undefined, "failed"],
-  ["best-effort delivery failure", true, false, undefined, "succeeded"],
-  ["unknown delivery", undefined, true, undefined, "unknown"],
-  ["silent suppression", false, false, "silent", "succeeded"],
+  ["default delivery failure", undefined, false, undefined, "failed", false],
+  ["delivery failure after failed Run now", undefined, false, undefined, "failed", true],
+  ["best-effort delivery failure", true, false, undefined, "succeeded", false],
+  ["unknown delivery", undefined, true, undefined, "unknown", false],
+  ["silent suppression", false, false, "silent", "succeeded", false],
 ] as const)(
   "cleans up %s once across restart",
-  async (_name, bestEffort, unknown, reason, completion) => {
+  async (_name, bestEffort, unknown, reason, completion, runNow) => {
     const run = vi.fn(async () => ({
       status: "ok" as const,
       summary: "payload completed",
@@ -458,9 +459,25 @@ it.each([
     expect(run).toHaveBeenCalledOnce();
     expect(f.deps.enqueueSystemEvent).not.toHaveBeenCalled();
     if (completion !== "succeeded") {
+      vi.setSystemTime(atMs + 60_000);
+      if (runNow) {
+        await f.cron.run(job.id, "force");
+        expectRetained();
+      }
+      run.mockResolvedValueOnce({
+        status: "ok",
+        summary: "payload recovered",
+        delivered: true,
+        deliveryError: undefined,
+        deliverySuppressionReason: undefined,
+      });
+      vi.setSystemTime(atMs + 60_001);
       await f.cron.update(job.id, { enabled: true });
       await f.tick(atMs + 60_001);
-      expect(f.history(job.id)).toHaveLength(completion === "failed" ? 2 : 1);
+      expect(f.history(job.id)).toHaveLength(completion === "failed" ? (runNow ? 3 : 2) : 1);
+      if (completion === "failed") {
+        expect(f.cron.getJob(job.id)).toBeUndefined();
+      }
     }
   },
 );

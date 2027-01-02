@@ -133,6 +133,14 @@ it.each(["😀", "🇺🇸", "👩🏽‍💻", "e\u0301"])(
   },
 );
 
+it("masks assignments in a padded node shell argument", () => {
+  const commandText = 'sh -c "  PGPASSWORD=value psql  "';
+  const systemRunPlan = runPlan(commandText, "", ["sh", "-c", "  PGPASSWORD=value psql  "]);
+  expect(
+    resolveExecApprovalCommandDisplay({ command: "", host: "node", systemRunPlan }).commandText,
+  ).toBe('sh -c "  PGPASSWORD=*** psql  "');
+});
+
 it("masks credentials before display truncation without changing the execution plan", () => {
   const command = "PGPASSWORD=hunter2 psql -h db.internal";
   const preview = "x".repeat(16 * 1024 - 14) + " ghp_" + "a".repeat(36);

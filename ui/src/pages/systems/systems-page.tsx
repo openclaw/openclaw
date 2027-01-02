@@ -14,16 +14,11 @@ import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts"
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
+import { isSshMachine, systemKindLabel, systemName, systemStatus } from "./systems-format.ts";
 import { SystemsMachinePage } from "./systems-machine.tsx";
 import { FleetOverview, FleetSkeleton } from "./systems-overview.tsx";
 import { createSystemsRead } from "./systems-read.ts";
-import {
-  SystemsInventory,
-  isSshMachine,
-  systemKindLabel,
-  systemName,
-  systemStatus,
-} from "./systems-sidebar.tsx";
+import { SystemsInventory } from "./systems-sidebar.tsx";
 import { SYSTEMS_OVERVIEW_ID, type Systems } from "./systems-state.ts";
 import { SYSTEMS_RANGES } from "./systems-telemetry.ts";
 import "../../styles/systems.css";

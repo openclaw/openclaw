@@ -36,6 +36,7 @@ import {
 } from "openclaw/plugin-sdk/status-helpers";
 import {
   listIrcAccountIds,
+  mergeIrcAccountConfig,
   resolveDefaultIrcAccountId,
   resolveIrcAccount,
   type ResolvedIrcAccount,
@@ -50,7 +51,11 @@ import {
   resolveIrcOutboundSessionRoute,
 } from "./normalize.js";
 import { ircLink, ircOutboundBaseAdapter } from "./outbound-base.js";
-import { resolveIrcGroupRequireMention, resolveIrcGroupToolPolicy } from "./policy.js";
+import {
+  resolveIrcGroupMatch,
+  resolveIrcGroupRequireMention,
+  resolveIrcGroupToolPolicy,
+} from "./policy.js";
 import { probeIrc } from "./probe.js";
 import { collectRuntimeConfigAssignments, secretTargetRegistryEntries } from "./secret-contract.js";
 import {
@@ -338,6 +343,15 @@ export const ircPlugin: ChannelPlugin<ResolvedIrcAccount, IrcProbe> = createChat
           senderUsername,
           senderE164,
         });
+      },
+      resolveSystemPrompt: ({ cfg, accountId, chatType, groupId, groupChannel }) => {
+        if (chatType !== "group" || !groupId) {
+          return undefined;
+        }
+        const { groups } = mergeIrcAccountConfig(cfg, accountId ?? resolveDefaultIrcAccountId(cfg));
+        const target =
+          groupChannel?.toLowerCase() === groupId.toLowerCase() ? groupChannel : groupId;
+        return resolveIrcGroupMatch({ groups, target }).groupConfig?.systemPrompt;
       },
     },
     messaging: {

@@ -26,6 +26,8 @@ import {
   onTrustedInternalDiagnosticEvent as onTrusted,
   onTrustedToolExecutionEvent as onTool,
   resetDiagnosticEventsForTest as resetEvents,
+  runWithMessageTraceScope,
+  runWithPreparedMessageTrace,
   runWithSubagentDiagnostics,
   setDiagnosticsEnabledForProcess as setEnabled,
   waitForDiagnosticEventsDrained as drain,
@@ -39,10 +41,13 @@ import { markTrustedOtelDiagnosticListener } from "./diagnostic-otel-listener-pr
 import { markHostPluginUsageDiagnosticEvent } from "./diagnostic-plugin-usage-provenance.js";
 import { resolveCoreSemanticRunProgressDiagnosticMetadata } from "./diagnostic-semantic-run-progress.js";
 import {
+  createChildDiagnosticTraceContext,
   createDiagnosticTraceContext as createTrace,
   formatDiagnosticTraceparent as formatTraceparent,
+  getActiveDiagnosticTraceContext,
   runWithDiagnosticTraceContext as withTrace,
 } from "./diagnostic-trace-context.js";
+import { diagnosticTraceHandoff } from "./diagnostic-trace-origin.js";
 import {
   type DiagnosticTracePropagationBridge as PropagationBridge,
   formatPropagatedDiagnosticTraceparent as propagatedTraceparent,
@@ -102,6 +107,23 @@ afterEach(() => {
 });
 
 describe("diagnostic-events", () => {
+  it("keeps the verified upstream turn when preparing a new group participant", async () => {
+    onInternal(() => {}, { include: ["message.queued"] });
+    const turn = createTrace();
+    const group = createChildDiagnosticTraceContext(turn);
+    const upstream = diagnosticTraceHandoff(turn)!.span;
+    const prepared = await withTrace(group, () =>
+      runWithMessageTraceScope({ onGroupEnd: () => {} }, () =>
+        runWithPreparedMessageTrace(async () => getActiveDiagnosticTraceContext()!),
+      ),
+    );
+    expect(prepared.spanId).not.toBe(group.spanId);
+    expect(prepared.parentSpanId).toBe(turn.spanId);
+    const handoff = diagnosticTraceHandoff(prepared);
+    expect(handoff?.span).not.toBe(diagnosticTraceHandoff(group)?.span);
+    expect(handoff?.parent).toBe(upstream);
+  });
+
   it("keeps the owned child trace for a harness-only listener until replacement", async () => {
     const listener = vi.fn();
     onTrusted(listener, { include: ["harness.run.started"] });
