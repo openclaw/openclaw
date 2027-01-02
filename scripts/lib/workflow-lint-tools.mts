@@ -1289,13 +1289,13 @@ function protectedPrekHome(dir: string, hook: GoHook, cachedOnly: boolean) {
   ) {
     return undefined;
   }
-  const state = new Set(["prek.log", "config-tracking.json", ".lock", ".write.lock"]);
+  const stateFiles = new Set(["prek.log", "config-tracking.json", ".lock", ".write.lock"]);
   for (const entry of readdirSync(home, { withFileTypes: true })) {
     const file = join(home, entry.name);
     if (!protectedCacheEntry(file)) {
       return undefined;
     }
-    if (state.has(entry.name)) {
+    if (stateFiles.has(entry.name)) {
       if (!entry.isFile()) {
         return undefined;
       }
