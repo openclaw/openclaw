@@ -6,6 +6,7 @@ import { readAcpSessionMetaForEntryAsync } from "../../acp/runtime/session-meta-
 import { resolveSessionThreadInfo } from "../../channels/plugins/session-conversation.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../../config/legacy.default-agent-owner.js";
 import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
+import { readHandoverSupervisor } from "../../config/sessions/session-entry-lineage.js";
 import {
   sessionEntryMatchesScopedAccess,
   sessionEntryViewPrecondition,
@@ -528,7 +529,7 @@ export async function executeSessionsSend(
       // unless it is sent as the owner.
       // Neither does another agent's request to the agent trusted at Gateway startup to act as
       // the owner. That agent's own sends still limit its workers, even ones on the same agent.
-      const senderCeiling =
+      const limitingMode =
         (targetAgentId !== requesterAgentId &&
           getInProcessGatewayToolContext()?.isSessionOrchestrator?.(targetAgentId)) ||
         targetSessionEntry?.spawnedBy === requesterSession.canonicalKey ||
@@ -536,7 +537,11 @@ export async function executeSessionsSend(
           !getInProcessGatewayToolContext()?.isSessionOrchestrator?.(requesterAgentId)) ||
         mode === "resume"
           ? undefined
-          : resolveSenderPermissionCeiling(senderMode, targetSessionEntry?.permissionMode);
+          : senderMode;
+      const senderCeiling = resolveSenderPermissionCeiling(
+        limitingMode,
+        targetSessionEntry?.permissionMode,
+      );
       const senderLabel = senderCeiling && senderMode && PERMISSION_MODE_LABELS[senderMode];
       const source = {
         agentId: requesterSession.agentId,
@@ -629,6 +634,8 @@ export async function executeSessionsSend(
           targetSessionEntry,
           targetAcpMeta,
         );
+        const reportsHere =
+          readHandoverSupervisor(targetSessionEntry) === requesterSession.canonicalKey;
         const ownChild = targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
         const nativeChild = targetIsSubagent && !targetAcpMeta;
         // Notify stays passive (labeled context for the next turn); steer runs as its own turn.
@@ -711,7 +718,9 @@ export async function executeSessionsSend(
           callGateway: communication.callGateway,
           runId,
           mode: deliveryMode,
-          ...(senderCeiling ? { senderPermissionMode: senderMode } : {}),
+          ...(limitingMode && limitingMode !== "full"
+            ? { senderPermissionMode: limitingMode }
+            : {}),
           sendParams,
           workerMessageOwner,
           workerMessageAuthority: communication.workerMessageAuthority,
@@ -786,7 +795,7 @@ export async function executeSessionsSend(
             ),
           requesterIsSubagent,
           isIsolatedCronRequester,
-          targetIsSubagent,
+          targetIsSubagent: targetIsSubagent || reportsHere,
           sameSession,
           context: {
             callGateway: gatewayCall,
@@ -808,6 +817,7 @@ export async function executeSessionsSend(
             ownChild,
             supervised: targetIsSubagent,
             persistentChildAccess,
+            reportsHere: reportsHere && !targetAcpMeta,
             requesterSessionKey: requesterSession.canonicalKey,
             requesterAgentId,
             requesterTurnRunId: opts?.requesterTurnRunId,
@@ -832,7 +842,7 @@ export async function executeSessionsSend(
           timeoutSeconds,
           deadlineAtMs: Date.now() + timeoutMs,
           signal: opts.signal,
-          targetIsSubagent,
+          targetIsSubagent: targetIsSubagent || reportsHere,
           isIsolatedCronRequester,
         });
       } finally {

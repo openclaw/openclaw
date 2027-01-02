@@ -1,4 +1,3 @@
-import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import {
   extractShellWrapperCommand,
   hasEnvManipulationBeforeShellWrapper,
@@ -14,7 +13,11 @@ import {
   resolvePowerShellInvocation,
   resolvePowerShellInlineCommandMatch,
 } from "./shell-inline-command.js";
-import { formatExecCommand, POSIX_SHELL_WRAPPERS } from "./shell-wrapper-resolution.js";
+import {
+  formatExecCommand,
+  normalizeShellCommandText,
+  POSIX_SHELL_WRAPPERS,
+} from "./shell-wrapper-resolution.js";
 
 export { formatExecCommand } from "./shell-wrapper-resolution.js";
 
@@ -53,8 +56,7 @@ function unwrapShellWrapperArgv(argv: string[]): string[] {
   return shellMultiplexer.kind === "unwrapped" ? shellMultiplexer.argv : dispatchUnwrapped;
 }
 
-function hasTrailingPositionalArgvAfterInlineCommand(argv: string[]): boolean {
-  const wrapperArgv = unwrapShellWrapperArgv(argv);
+function hasTrailingPositionalArgvAfterInlineCommand(wrapperArgv: string[]): boolean {
   const token0 = wrapperArgv[0]?.trim();
   if (!token0) {
     return false;
@@ -109,9 +111,14 @@ export function resolveSystemRunCommandRequest(params: {
   command?: unknown;
   rawCommand?: unknown;
 }): ResolvedSystemRunCommand {
-  const raw = normalizeNullableString(params.rawCommand);
-  const command = Array.isArray(params.command) ? params.command : [];
-  if (command.length === 0) {
+  const argv = Array.isArray(params.command) ? params.command.map((v) => String(v)) : [];
+  const wrapperArgv = unwrapShellWrapperArgv(argv);
+  const executable = wrapperArgv[0] ?? "";
+  const raw =
+    typeof params.rawCommand === "string"
+      ? normalizeShellCommandText(executable, params.rawCommand)
+      : "";
+  if (argv.length === 0) {
     if (raw) {
       return {
         ok: false,
@@ -128,25 +135,25 @@ export function resolveSystemRunCommandRequest(params: {
     };
   }
 
-  const argv = command.map((v) => String(v));
   const rawlessShellWrapperResolution = extractShellWrapperCommand(argv);
   const shellWrapperResolution =
-    rawlessShellWrapperResolution.command === null && raw !== null
+    rawlessShellWrapperResolution.command === null && raw
       ? extractShellWrapperCommand(argv, raw)
       : rawlessShellWrapperResolution;
   const shellPayload = shellWrapperResolution.command;
-  const shellWrapperPositionalArgv = hasTrailingPositionalArgvAfterInlineCommand(argv);
+  const shellWrapperPositionalArgv = hasTrailingPositionalArgvAfterInlineCommand(wrapperArgv);
   const envManipulationBeforeShellWrapper =
     shellWrapperResolution.isWrapper && hasEnvManipulationBeforeShellWrapper(argv);
   const commandText = formatExecCommand(argv);
   const previewText =
     shellPayload !== null && !envManipulationBeforeShellWrapper && !shellWrapperPositionalArgv
-      ? shellPayload.trim()
+      ? shellPayload
       : null;
 
   if (raw) {
     const matchesCanonicalArgv = raw === commandText;
-    const matchesLegacyShellText = previewText !== null && raw === previewText;
+    const matchesLegacyShellText =
+      previewText !== null && raw === normalizeShellCommandText(executable, previewText);
     if (!matchesCanonicalArgv && !matchesLegacyShellText) {
       return {
         ok: false,
@@ -167,6 +174,6 @@ export function resolveSystemRunCommandRequest(params: {
     argv,
     commandText,
     shellPayload: fullArgv ? null : shellPayload,
-    previewText: fullArgv ? null : previewText,
+    previewText: !fullArgv && previewText === previewText?.trim() ? previewText : null,
   };
 }

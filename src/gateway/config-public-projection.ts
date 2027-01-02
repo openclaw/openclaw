@@ -92,6 +92,7 @@ export function projectPublicConfig(config: OpenClawConfig): Record<string, unkn
             experimental: {
               decisionAssistance: defaults.experimental?.decisionAssistance,
               usageRankedToolIndex: defaults.experimental?.usageRankedToolIndex,
+              skillWorkshopDecay: defaults.experimental?.skillWorkshopDecay,
             },
             subagents: { model: defaults.subagents?.model },
             systemAgent: { agentId: defaults.systemAgent?.agentId },

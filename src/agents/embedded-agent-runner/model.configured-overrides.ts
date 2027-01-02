@@ -280,6 +280,7 @@ function clampModelMaxTokensToContextWindow(
 }
 
 export function applyConfiguredProviderOverrides(params: {
+  onSelectedModel?: (row: { compat?: ProviderRuntimeModel["compat"] }) => void;
   provider: string;
   discoveredModel?: ProviderRuntimeModel;
   providerConfig?: InlineProviderConfig;
@@ -413,6 +414,9 @@ export function applyConfiguredProviderOverrides(params: {
           normalizeModelId,
         )
       : undefined);
+  if (configuredModel) {
+    params.onSelectedModel?.(configuredModel);
+  }
   if (!discoveredModel && !configuredModel && !providerConfig.baseUrl?.trim()) {
     return undefined;
   }

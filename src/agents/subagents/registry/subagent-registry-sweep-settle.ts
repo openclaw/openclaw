@@ -43,6 +43,7 @@ import {
   getHeldSubagentReply,
   hasRequesterFollowupForMessageWait,
   plainReplyPauses,
+  readUnreadPauseMessage,
   resolveYieldedRunContinuation,
 } from "./subagent-registry-run-pause.js";
 import type { createSubagentSweepContext } from "./subagent-registry-sweep-cleanup.js";
@@ -143,18 +144,12 @@ export async function settleUnreachableYieldedSubagentRun(params: {
       error: "Descendant completion can no longer continue this yielded requester.",
     };
   }
-  if (supersededBy?.execution.outcome?.status === "ok") {
+  if (supersededBy) {
     if (getHeldSubagentReply(entry) === undefined) {
       return settleAnsweredWait(params);
     }
     await completeSilently(params, "sweeper-superseded-wait");
     return true;
-  }
-  if (supersededBy) {
-    continuation = {
-      state: "unreachable",
-      error: "The subagent couldn't finish this task. Check its last result before retrying.",
-    };
   }
   const childAgentId = resolveSubagentChildAgentId(entry);
   if (
@@ -181,6 +176,7 @@ export async function settleUnreachableYieldedSubagentRun(params: {
     status: "error" as const,
     error: continuation.error,
   };
+  const question = readUnreadPauseMessage(entry);
   await complete(
     {
       runId,
@@ -194,6 +190,9 @@ export async function settleUnreachableYieldedSubagentRun(params: {
       sendFarewell: true,
       accountId: entry.requesterOrigin?.accountId,
       triggerCleanup: true,
+      ...(question && {
+        completionSnapshot: { resultText: question, capturedAt: Date.now() },
+      }),
     },
     "sweeper-unreachable-yield",
   );

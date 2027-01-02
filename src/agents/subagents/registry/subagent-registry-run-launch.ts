@@ -352,7 +352,10 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
               cfg,
             );
           if (requesterOperatorSource) {
-            entry.requesterOperatorSource = requesterOperatorSource;
+            const { permissionCeiling } = registerParams;
+            entry.requesterOperatorSource = permissionCeiling
+              ? { ...requesterOperatorSource, permissionCeiling }
+              : requesterOperatorSource;
           }
           entry.requesterSourcePolicy = previous?.requesterSourcePolicy ?? requesterSourcePolicy;
           const postimages = this.planSupersededKillReconciliations(rows, entry);

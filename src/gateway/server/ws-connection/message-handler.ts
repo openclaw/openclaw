@@ -708,7 +708,7 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
       return;
     }
     void params.connectionWork
-      .track(() =>
+      .trackRequest(connId, () =>
         runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
           runWithMainThreadTask("gateway:ws:frame", () => handleIncomingMessage(data, admission)),
         ),

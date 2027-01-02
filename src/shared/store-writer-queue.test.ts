@@ -250,6 +250,28 @@ it("admits disjoint keys without bypassing an earlier overlapping waiter", async
   expect(order).toEqual(["first", "independent", "joined", "follower"]);
 });
 
+it("reports a provisional conflict with an earlier queued writer before resolving keys", async () => {
+  const { held, write, order } = createQueue();
+  const first = held("first", ["a"]);
+  const queued = held("queued", ["a", "source"]);
+  const seen = Promise.withResolvers<boolean>();
+  const later = write("later", async () => order.push("later"), {
+    keys: ["target", "source"],
+    resolveKeys: async (contended) => {
+      seen.resolve(contended);
+      return ["alias"];
+    },
+  });
+  expect(await seen.promise).toBe(true);
+  expect(order).toEqual(["first"]);
+  first.release();
+  await queued.entered;
+  expect(order).toEqual(["first", "queued"]);
+  queued.release();
+  await later;
+  expect(order).toEqual(["first", "queued", "later"]);
+});
+
 it("holds a full-store barrier until every keyed writer settles and excludes later keys", async () => {
   const { record, held, order } = createQueue();
   const writers = [held("a", ["a"], true), held("b", ["b"], true)] as const;

@@ -312,8 +312,8 @@ export async function prepareEmbeddedSessionState(params: {
         sessionKey,
       }),
     });
+    configuredPrompt = resolveConversationSystemPrompt({ cfg, conversation, recorded: true });
     if (sourceContext) {
-      configuredPrompt = resolveConversationSystemPrompt({ cfg, conversation, recorded: true });
       const metadata = buildInboundMetaSystemPrompt(ctx, cfg, { includeFormattingHints: false });
       conversationPrompt = [
         deliveryFormat ? `${metadata}\n${deliveryFormat}` : metadata,
@@ -331,7 +331,7 @@ export async function prepareEmbeddedSessionState(params: {
     }
   }
   let preparedOpts = opts;
-  if (conversationPrompt || deliveryFormat) {
+  if (conversationPrompt || configuredPrompt || deliveryFormat) {
     const turnPrompt = [
       conversationPrompt,
       opts.extraSystemPrompt,

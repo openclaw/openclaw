@@ -346,7 +346,7 @@ export async function runTtsStateMutation(params: {
           : params.capability === "tts.set-provider"
             ? "tts.setProvider"
             : "tts.setPersona";
-    return await callGateway({
+    const reply: unknown = await callGateway({
       method,
       params:
         params.capability === "tts.set-provider"
@@ -357,6 +357,28 @@ export async function runTtsStateMutation(params: {
       timeoutMs: 30_000,
       signal: getAsyncWorkSignal(),
     });
+    if (params.capability === "tts.enable" || params.capability === "tts.disable") {
+      if (!isObjectRecord(reply) || typeof reply.enabled !== "boolean") {
+        throwExpectedCliError(
+          `Gateway ${method} reply did not include a boolean enabled field. Try again, or contact the Gateway administrator if the problem persists.`,
+        );
+      }
+      return reply;
+    }
+    if (params.capability === "tts.set-provider") {
+      if (!isObjectRecord(reply) || typeof reply.provider !== "string") {
+        throwExpectedCliError(
+          "Gateway tts.setProvider reply did not include a provider string. Try again, or contact the Gateway administrator if the problem persists.",
+        );
+      }
+      return reply;
+    }
+    if (!isObjectRecord(reply) || (reply.persona !== null && typeof reply.persona !== "string")) {
+      throwExpectedCliError(
+        "Gateway tts.setPersona reply did not include a persona string or null. Try again, or contact the Gateway administrator if the problem persists.",
+      );
+    }
+    return reply;
   }
 
   const cfg = await captureRuntimeConfigAsyncReader()();

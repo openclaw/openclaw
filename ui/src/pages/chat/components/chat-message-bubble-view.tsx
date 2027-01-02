@@ -157,6 +157,7 @@ export function GroupedMessage(props: {
                     class={state().bubbleClasses}
                     ref={[bindEntry]}
                     data-message-id={props.messageKey}
+                    data-steering={props.options.isSteering ? "true" : undefined}
                     data-file-session-key={props.options.fileLinkSessionKey}
                     data-entry-id={props.options.entryId || undefined}
                     data-message-text={state().actionText || undefined}
@@ -242,6 +243,11 @@ export function GroupedMessage(props: {
                       >
                         {t("chat.composer.runInterrupted")}
                       </div>
+                    </Show>
+                    <Show when={props.options.steeringAnnouncement}>
+                      <span class="sr-only" role="status">
+                        {t("chat.pendingInputs.steering")}
+                      </span>
                     </Show>
                     {props.reactions}
                   </div>

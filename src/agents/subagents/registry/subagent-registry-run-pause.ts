@@ -211,15 +211,18 @@ export function getHeldSubagentReply(entry: SubagentRunRecord): string | undefin
     : undefined;
 }
 
-export function getCarriedSubagentReply(entry: SubagentRunRecord): string {
-  const unread =
-    isSubagentPausedByYield(entry) &&
-    !entry.waitForMessage &&
+export function readUnreadPauseMessage(entry: SubagentRunRecord): string | undefined {
+  return isSubagentPausedByYield(entry) &&
     !entry.delivery?.readByRunId &&
-    !resultsBeingRead.has(entry.runId);
+    !resultsBeingRead.has(entry.runId)
+    ? entry.pauseMessage
+    : undefined;
+}
+
+export function getCarriedSubagentReply(entry: SubagentRunRecord): string {
   return joinHeldSubagentReply(
     getHeldSubagentReply(entry),
-    unread ? entry.pauseMessage : undefined,
+    entry.waitForMessage ? undefined : readUnreadPauseMessage(entry),
   );
 }
 

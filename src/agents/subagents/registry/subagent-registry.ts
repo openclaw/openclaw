@@ -587,8 +587,11 @@ export async function terminateLiveSubagentsForShutdown(
   );
 }
 
-export function findRestartRetainedSubagentRun(childSessionKey: string) {
-  const entry = latestSubagentRun(getSubagentRunsForChildSession(childSessionKey));
+export function findRestartRetainedSubagentRun(childSessionKey: string, interruptedRunId?: string) {
+  const entry = latestSubagentRun(
+    getSubagentRunsForChildSession(childSessionKey),
+    (run) => !interruptedRunId || isSameSubagentRunOwner(subagentRuns.get(interruptedRunId), run),
+  );
   if (!entry) {
     return undefined;
   }
@@ -613,11 +616,9 @@ export async function adoptRestartRetainedSubagentRun(params: {
   gatewayContextResolver?: GatewayContextResolver;
   assertCurrent?: () => void;
 }): Promise<boolean> {
-  const retained = findRestartRetainedSubagentRun(params.childSessionKey);
+  const retained = findRestartRetainedSubagentRun(params.childSessionKey, params.interruptedRunId);
   if (
     !retained ||
-    (params.interruptedRunId !== undefined &&
-      !isSameSubagentRunOwner(subagentRuns.get(params.interruptedRunId), retained)) ||
     (params.sessionEntry && !matchesSubagentChildSessionIdentity(retained, params.sessionEntry))
   ) {
     return false;
@@ -635,8 +636,11 @@ export async function adoptRestartRetainedSubagentRun(params: {
   });
 }
 
-export async function settleRestartRetainedSubagentRun(childSessionKey: string): Promise<void> {
-  const entry = findRestartRetainedSubagentRun(childSessionKey);
+export async function settleRestartRetainedSubagentRun(
+  childSessionKey: string,
+  interruptedRunId?: string,
+): Promise<void> {
+  const entry = findRestartRetainedSubagentRun(childSessionKey, interruptedRunId);
   if (!entry) {
     return;
   }

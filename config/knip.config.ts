@@ -72,6 +72,10 @@ const repositoryScriptEntries = [
   "scripts/lib/mac-runtime-portability.mjs!",
   "scripts/lib/tsdown-memory-admission.mts!",
   "scripts/perf/agent-deletion-cancellation-measure.ts",
+  "scripts/perf/projection-write-cost/campaign.mjs!",
+  "scripts/perf/projection-write-cost/clone.mjs!",
+  "scripts/perf/projection-write-cost/owner-config.mjs!",
+  "scripts/perf/projection-write-cost/prepare.mts!",
   "scripts/perf/template-retirement-measure.mts",
   "scripts/windows-release-promotion.mjs!",
   "scripts/windows-gateway-release.mjs!",
@@ -311,6 +315,7 @@ const repositoryScriptEntries = [
   "scripts/build-mac-swift.mts!",
   // CI passes this native test launcher through the Apple command log wrapper.
   "scripts/test-macos-native.mts!",
+  "scripts/test-macos-mlx-native.mts!",
   // CI invokes the settings driver, archive extractor and producer by path.
   "scripts/test-macos-mlx-settings.mts!",
   "scripts/lib/macos-mlx-settings-source.mts!",

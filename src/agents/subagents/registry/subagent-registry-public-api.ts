@@ -1,10 +1,15 @@
+import { getRuntimeConfig } from "../../../config/config.js";
+import { isCronSessionKey } from "../../../sessions/session-key-utils.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
+import { loadSessionEntryByKey } from "../announce/subagent-announce-delivery.runtime.js";
+import { isSubagentEnvelopeSession } from "../spawn/subagent-capabilities.js";
 import { resolveRecordedRequester } from "./subagent-child-owner-match.js";
 import type { SubagentLifecycleController } from "./subagent-registry-lifecycle.js";
 import {
   getSubagentRunsForChildSession,
   getSubagentSessionReadLookup,
+  subagentRuns,
 } from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
@@ -32,6 +37,20 @@ import {
 import type { SubagentRunRecord, SwarmStructuredOutputState } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner, isSameSubagentTask } from "./subagent-run-generation.js";
 import { isSubagentRunQueued } from "./subagent-run-liveness.js";
+
+async function isRequesterChat(entry: SubagentRunRecord | undefined): Promise<boolean> {
+  if (!entry || isCronSessionKey(entry.requesterSessionKey)) {
+    return false;
+  }
+  const requester = await loadSessionEntryByKey(entry.requesterSessionKey, entry.requesterAgentId);
+  return (
+    requester !== undefined &&
+    !isSubagentEnvelopeSession(entry.requesterSessionKey, {
+      cfg: getRuntimeConfig(),
+      entry: requester,
+    })
+  );
+}
 
 export function createSubagentRegistryPublicApi(config: {
   runs: Map<string, SubagentRunRecord>;
@@ -305,7 +324,11 @@ export function createSubagentRegistryPublicApi(config: {
       const assertCurrent = () => assertSubagentRegistryWriteSourceCurrent(stateContext);
       assertCurrent();
       await restoreOnce(stateContext);
-      return await claimSubagentYieldInRuns({
+      const requesterCanAnswerLater =
+        params.waitForMessage &&
+        !params.commandsAwaited &&
+        (await isRequesterChat(runs.get(params.runId)));
+      const claim = await claimSubagentYieldInRuns({
         ...params,
         hasArmedEarlierChildren: () =>
           listUnsettledRequesterChildrenInRuns({
@@ -318,6 +341,16 @@ export function createSubagentRegistryPublicApi(config: {
         context: stateContext,
         assertCurrent,
       });
+      const entry = runs.get(params.runId);
+      if (
+        entry &&
+        requesterCanAnswerLater &&
+        typeof claim === "object" &&
+        claim.messageWaitRegistered
+      ) {
+        subagentRuns.releaseRequesterTurn(entry);
+      }
+      return claim;
     },
     getSubagentRunByRunId,
     prepareSubagentRunsByRunIds,

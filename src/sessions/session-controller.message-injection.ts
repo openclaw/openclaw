@@ -202,11 +202,19 @@ export function captureReplyMessageInjectionTarget(
 }
 
 /** Sender ceiling of the agent run this operation serves, recorded on its source adapter. */
-export function readReplyOperationPermissionCeiling(operation: ReplyOperation) {
+export function readReplyOperationPermissionCeiling(
+  operation: ReplyOperation,
+  options?: { forRestart: true },
+) {
   const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
   return claim?.operation === operation
-    ? claim.inputs.find((input) => input.sourceAdapter?.permissionCeiling)?.sourceAdapter
-        ?.permissionCeiling
+    ? claim.inputs
+        .map(
+          ({ sourceAdapter }) =>
+            sourceAdapter?.permissionCeiling ??
+            (options?.forRestart && sourceAdapter?.senderPermissionMode),
+        )
+        .find((mode) => mode !== undefined)
     : undefined;
 }
 

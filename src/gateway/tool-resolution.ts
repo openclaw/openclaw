@@ -482,6 +482,13 @@ export async function resolveGatewayScopedTools(
     allowGatewaySubagentBinding: params.allowGatewaySubagentBinding,
     skillLibraryAuthoring: params.skillLibraryAuthoring,
     allowMediaInvokeCommands: params.allowMediaInvokeCommands,
+    runTrigger: params.trigger,
+    scheduledRun:
+      params.scheduledRun === true ||
+      params.admittedRunContext?.admissionSource !== undefined ||
+      params.scheduledToolPolicy !== undefined
+        ? true
+        : undefined,
     disablePluginTools: params.disablePluginTools,
     agentDir: params.agentDir,
     authProfileStore: params.authProfileStore,

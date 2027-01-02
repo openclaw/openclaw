@@ -62,6 +62,21 @@ function rowParams(
 const read = (...args: Parameters<typeof rowParams>) => readSessionRowInputs(rowParams(...args));
 
 test.each([
+  ["agent:main:supervisor", true],
+  ["agent:main:other", undefined],
+])("lists a chat handed to agent:main:supervisor and placed under %s", (parent, reports) => {
+  const row = buildGatewaySessionRow(
+    rowParams({
+      ...BASE_ENTRY,
+      $sidebarParentKey: parent,
+      $reportsToParent: "agent:main:supervisor",
+    }),
+  );
+  expect(row.sidebarParentKey).toBe(parent);
+  expect(row.reportsToParent).toBe(reports);
+});
+
+test.each([
   ["main", "agent:main:main", undefined],
   ["main", "global", "global"],
   ["agent:main:main", "global", "global"],

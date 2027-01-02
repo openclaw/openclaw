@@ -53,6 +53,7 @@ export async function dispatchSessionsSendFollowup(
     ownChild: boolean;
     supervised: boolean;
     persistentChildAccess?: boolean;
+    reportsHere?: boolean;
     requesterSessionKey: string;
     requesterAgentId: string;
     requesterTurnRunId?: string;
@@ -61,10 +62,13 @@ export async function dispatchSessionsSendFollowup(
 ) {
   const caller = getGatewayToolCallerIdentity();
   const instance = caller?.operationalRunInstance;
-  const ownChild =
-    options.ownChild && replyContext.requesterSessionKey === options.requesterSessionKey;
+  const returnsResult =
+    (options.ownChild || options.reportsHere) &&
+    replyContext.requesterSessionKey === options.requesterSessionKey;
   const requesterTurn =
-    ownChild && options.supervised && (!params.expectedSessionId || options.persistentChildAccess)
+    returnsResult &&
+    (options.supervised || options.reportsHere) &&
+    (!params.expectedSessionId || options.persistentChildAccess)
       ? options.requesterTurnRunId
       : undefined;
   if (requesterTurn && !replyContext.requesterSession) {
@@ -82,7 +86,7 @@ export async function dispatchSessionsSendFollowup(
     getInProcessGatewayToolContext()?.lifecycleRuntime !== undefined;
   const custody =
     !("ok" in active) &&
-    (selfReply || (ownChild && (registryTurn || replyContext.replyMode === "one-way")))
+    (selfReply || (returnsResult && (registryTurn || replyContext.replyMode === "one-way")))
       ? await prepareSessionsSendFollowup({
           requesterAgentId: options.requesterAgentId,
           requesterSessionKey: options.requesterSessionKey,
@@ -120,6 +124,8 @@ export async function dispatchSessionsSendFollowup(
         childSessionKey: childSessionKey(),
         sessionEntry: options.targetSession,
         childAgentId: params.sessionStoreTarget.agentId,
+        ...(options.reportsHere ? { controllerSessionKey: childSessionKey() } : {}),
+        permissionCeiling: params.senderPermissionMode,
         requesterSessionKey: options.requesterSessionKey,
         requesterDisplayKey: options.requesterSessionKey,
         requesterAgentId: options.requesterAgentId,
@@ -130,7 +136,7 @@ export async function dispatchSessionsSendFollowup(
         cleanup: "keep",
         spawnMode: "session",
         expectsCompletionMessage: owesReply,
-        completionTarget: owesReply ? "parent" : undefined,
+        completionTarget: owesReply && !options.reportsHere ? "parent" : undefined,
         completionRequesterSessionId: replyContext.requesterSession?.sessionId,
         completionRequesterLifecycleRevision: replyContext.requesterSession?.lifecycleRevision,
       },
@@ -169,7 +175,7 @@ export async function dispatchSessionsSendFollowup(
     };
   }
   try {
-    if (start.ok && start.steeredRunId && ownChild) {
+    if (start.ok && start.steeredRunId && returnsResult) {
       const { announceSteeredSubagentRun } =
         await import("../subagents/registry/subagent-registry-requester-yield.js");
       await announceSteeredSubagentRun({

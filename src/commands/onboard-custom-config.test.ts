@@ -21,6 +21,8 @@ import { createTestModelDefinition } from "./test-runtime-config-helpers.js";
 
 const EXPECTED_CUSTOM_PROVIDER_DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;
 
+const localChat = { providerId: "local", modelId: "chat", compatibility: "openai" } as const;
+
 function localProviderConfig(saved: ModelProviderConfig) {
   return configForProviders({
     local: { baseUrl: "https://other.example/v1", models: [] },
@@ -58,9 +60,7 @@ describe("resolveCustomProviderId", () => {
     const result = applyCustomApiConfig({
       config,
       baseUrl,
-      providerId: "local",
-      modelId: "chat",
-      compatibility: "openai",
+      ...localChat,
       noAuth: true,
     });
     const provider = result.config.models?.providers?.["local-2"];
@@ -136,21 +136,6 @@ const manifestPlugins = [
     },
   },
 ] satisfies Array<Pick<PluginManifestRecord, "modelIdNormalization">>;
-
-function buildCustomProviderConfig(contextWindow: number): OpenClawConfig {
-  return configForProviders({
-    custom: {
-      api: "openai-completions",
-      baseUrl: "https://llm.example.com/v1",
-      models: [
-        createTestModelDefinition("foo-large", {
-          contextWindow,
-          maxTokens: contextWindow > CONTEXT_WINDOW_HARD_MIN_TOKENS ? 4096 : 1024,
-        }),
-      ],
-    },
-  });
-}
 
 const customModel = {
   baseUrl: "https://llm.example.com/v1",
@@ -349,34 +334,35 @@ it("uses expanded max_tokens for anthropic verification probes", () => {
 });
 
 describe("applyCustomApiConfig", () => {
-  it.each([
-    [
-      "preserves explicit small context window when already valid",
-      8192,
-      undefined,
-      8192,
-      undefined,
-    ],
-    [
-      "updates existing non-azure custom model input when image support is explicitly requested",
-      CONTEXT_WINDOW_HARD_MIN_TOKENS,
-      true,
-      EXPECTED_CUSTOM_PROVIDER_DEFAULT_CONTEXT_WINDOW_TOKENS,
-      ["text", "image"],
-    ],
-  ] as const)("%s", (_name, contextWindow, supportsImageInput, expectedWindow, expectedInput) => {
+  function reonboardCustomModel(
+    saved: ModelProviderConfig["models"][number],
+    flags?: { supportsImageInput: true },
+  ) {
     const result = applyCustomApiConfig({
-      config: buildCustomProviderConfig(contextWindow),
+      config: configForProviders({
+        custom: { api: "openai-completions", baseUrl: customModel.baseUrl, models: [saved] },
+      }),
       ...customModel,
-      ...(supportsImageInput ? { supportsImageInput } : {}),
+      ...flags,
     });
-    const model = result.config.models?.providers?.custom?.models?.find(
+    return result.config.models?.providers?.custom?.models?.find(
       (entry) => entry.id === "foo-large",
     );
-    expect(model?.contextWindow).toBe(expectedWindow);
-    if (expectedInput) {
-      expect(model?.input).toEqual(expectedInput);
-    }
+  }
+
+  it("preserves explicit small context window when already valid", () => {
+    const saved = createTestModelDefinition("foo-large", { contextWindow: 8192 });
+    expect(reonboardCustomModel(saved)?.contextWindow).toBe(8192);
+  });
+
+  it("updates existing non-azure custom model input when image support is explicitly requested", () => {
+    const saved = createTestModelDefinition("foo-large", {
+      contextWindow: CONTEXT_WINDOW_HARD_MIN_TOKENS,
+      maxTokens: 1024,
+    });
+    const model = reonboardCustomModel(saved, { supportsImageInput: true });
+    expect(model?.contextWindow).toBe(EXPECTED_CUSTOM_PROVIDER_DEFAULT_CONTEXT_WINDOW_TOKENS);
+    expect(model?.input).toEqual(["text", "image"]);
   });
 
   it.each([
@@ -394,9 +380,7 @@ describe("applyCustomApiConfig", () => {
       name: "explicit provider ids that normalize to empty",
       params: {
         config: {},
-        baseUrl: "https://llm.example.com/v1",
-        modelId: "foo-large",
-        compatibility: "openai" as const,
+        ...customModel,
         providerId: "!!!",
       },
       expectedMessage: "Custom provider ID must include letters, numbers, or hyphens.",
@@ -463,28 +447,25 @@ describe("applyCustomApiConfig", () => {
     [
       "persists auth none for no-auth custom endpoints",
       undefined,
-      true,
-      undefined,
+      { noAuth: true },
       "none",
       undefined,
     ],
     [
       "clears stale keys and auth modes when switching a provider to no-auth",
       { auth: "api-key", apiKey: "stale-key" },
-      true,
-      undefined,
+      { noAuth: true },
       "none",
       undefined,
     ],
     [
       "clears a previous auth none when a real key is supplied later",
       { auth: "none" },
-      undefined,
-      "fresh-key",
+      { apiKey: "fresh-key" },
       undefined,
       "fresh-key",
     ],
-  ] as const)("%s", (_name, previous, noAuth, apiKey, expectedAuth, expectedKey) => {
+  ] as const)("%s", (_name, previous, flags, expectedAuth, expectedKey) => {
     const providerId = "custom-studio-example-ts-net";
     const baseUrl = "https://studio.example.ts.net/v1";
     const result = applyCustomApiConfig({
@@ -496,8 +477,7 @@ describe("applyCustomApiConfig", () => {
       baseUrl,
       modelId: "qwen3.8",
       compatibility: "openai",
-      ...(noAuth ? { noAuth } : {}),
-      ...(apiKey ? { apiKey } : {}),
+      ...flags,
       ...(previous ? { providerId } : {}),
     });
     const provider = result.config.models?.providers?.[previous ? providerId : result.providerId!];
@@ -566,10 +546,7 @@ describe("applyCustomApiConfig", () => {
       expect(() =>
         applyCustomApiConfig({
           config: configForProviders({ custom: provider }),
-          baseUrl: provider.baseUrl,
-          modelId: "foo-large",
-          compatibility: "openai",
-          providerId: "custom",
+          ...customModel,
           noAuth,
         }),
       ).toThrow(/auth: "none"/);
@@ -585,9 +562,7 @@ describe("applyCustomApiConfig", () => {
         models: [],
       }),
       baseUrl: `${azureResource}${suffix}`,
-      modelId: "chat",
-      compatibility: "openai",
-      providerId: "local",
+      ...localChat,
     });
     expect(result.providerId).toBe("local-2");
     expect(result.config.models?.providers?.["local-2"]?.baseUrl).toBe(
@@ -606,9 +581,7 @@ describe("applyCustomApiConfig", () => {
     const result = applyCustomApiConfig({
       config: localProviderConfig(saved),
       baseUrl,
-      providerId: "local",
-      modelId: "chat",
-      compatibility: "openai",
+      ...localChat,
     });
     expect(result.providerId).toBe("local-3");
   });
@@ -629,9 +602,7 @@ describe("applyCustomApiConfig", () => {
     const result = applyCustomApiConfig({
       config,
       baseUrl,
-      modelId: "chat",
-      compatibility: "openai",
-      providerId: "local",
+      ...localChat,
     });
     expect(result.providerId).toBe("local-2");
     expect(result.config.models?.providers?.["local-2"]?.headers).toEqual({
@@ -759,6 +730,24 @@ describe("applyCustomApiConfig", () => {
     expect(result.config.agents?.defaults?.models?.[modelRef]?.params?.thinking).toBe("high");
   });
 
+  const azureRerun = {
+    baseUrl: azureResource,
+    modelId: "o3-mini",
+    providerId: "azure-fixture",
+    compatibility: "openai",
+    setAsPrimary: false,
+  } as const;
+
+  function savedAzureModels(models: ModelProviderConfig["models"]) {
+    return configForProviders({
+      "azure-fixture": {
+        baseUrl: `${azureResource}/openai/v1`,
+        api: "azure-openai-responses",
+        models,
+      },
+    });
+  }
+
   it.each([
     [undefined, "medium"],
     [false, false],
@@ -769,28 +758,14 @@ describe("applyCustomApiConfig", () => {
     ["", "medium"],
     [0, "medium"],
   ] as const)("preserves Azure thinking %j as %j when rerunning setup", (thinking, expected) => {
-    const providerId = "azure-fixture";
-    const modelRef = `${providerId}/o3-mini`;
+    const modelRef = "azure-fixture/o3-mini";
     const params = { temperature: 0.2, ...(thinking === undefined ? {} : { thinking }) };
     const config: OpenClawConfig = {
-      ...configForProviders({
-        [providerId]: {
-          baseUrl: "https://fixture.openai.azure.com/openai/v1",
-          api: "azure-openai-responses",
-          models: [createTestModelDefinition("o3-mini")],
-        },
-      }),
+      ...savedAzureModels([createTestModelDefinition("o3-mini")]),
       agents: { defaults: { models: { [modelRef]: { params } } } },
     };
     const original = structuredClone(config);
-    const result = applyCustomApiConfig({
-      config,
-      baseUrl: "https://fixture.openai.azure.com",
-      modelId: "o3-mini",
-      providerId,
-      compatibility: "openai",
-      setAsPrimary: false,
-    });
+    const result = applyCustomApiConfig({ config, ...azureRerun });
     expect(result.config.agents?.defaults?.models?.[modelRef]?.params).toEqual({
       temperature: 0.2,
       thinking: expected,
@@ -801,7 +776,6 @@ describe("applyCustomApiConfig", () => {
   it.each([false, true])(
     "preserves each imported Azure deployment's thinking for explicit ownership %s",
     (explicit) => {
-      const providerId = "azure-fixture";
       const modelIds = ["o3-mini", "gpt-5", "o4-mini", "gpt-4.1"];
       const models = {
         "azure-fixture/o3-mini": { params: { thinking: false, temperature: 0.2 } },
@@ -813,13 +787,7 @@ describe("applyCustomApiConfig", () => {
       const sharedModels = { "other/shared": { params: { thinking: "low" } } };
       const otherAgent = { models: { "other/model": { params: { thinking: false } } } };
       const config: OpenClawConfig = {
-        ...configForProviders({
-          [providerId]: {
-            baseUrl: "https://fixture.openai.azure.com/openai/v1",
-            api: "azure-openai-responses",
-            models: modelIds.map((id) => createTestModelDefinition(id)),
-          },
-        }),
+        ...savedAzureModels(modelIds.map((id) => createTestModelDefinition(id))),
         agents: explicit
           ? {
               ownership: "explicit",
@@ -831,13 +799,9 @@ describe("applyCustomApiConfig", () => {
       const original = structuredClone(config);
       const result = applyCustomApiConfig({
         config,
-        baseUrl: "https://fixture.openai.azure.com",
-        modelId: "o3-mini",
+        ...azureRerun,
         modelIds,
-        providerId,
-        compatibility: "openai",
         preserveExistingModelMetadata: true,
-        setAsPrimary: false,
         ...(explicit
           ? {
               target: {

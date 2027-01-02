@@ -584,6 +584,8 @@ async function executeAgentRun(
                       // Restart recovery resumes this run under the same ceiling.
                       prepared.activeRunAbort.entry.adapter.permissionCeiling =
                         admittedRunContext.executionGrant?.permissionCeiling;
+                      prepared.activeRunAbort.entry.adapter.senderPermissionMode =
+                        params.client?.internal?.agentToolCaller?.senderPermissionMode;
                     }
                   }
                 },

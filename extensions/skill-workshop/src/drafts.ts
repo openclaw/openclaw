@@ -8,6 +8,7 @@ import {
   listSkillCopyFiles,
   MAX_SKILL_SUPPORT_FILE_BYTES,
   readSkillCopyFile,
+  readSkillFile,
   SKILL_FILE,
   splitSkillFrontmatter,
 } from "openclaw/plugin-sdk/skill-authoring-runtime";
@@ -18,6 +19,7 @@ import {
 } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { resolveSkillWorkshopConfig } from "./config.js";
 import {
+  enforceWorkshopSkillMarkdownBytes,
   EXISTING_SKILL_NAME_PATTERN,
   NEW_SKILL_NAME_PATTERN,
   normalizeWorkshopFilePath,
@@ -36,6 +38,7 @@ import {
 } from "./skills-root.js";
 
 const REASON_FILE = ".reason";
+const MARKDOWN_BUDGET_FILE = ".markdown-budget";
 const DRAFT_ID_PATTERN = /^[a-z0-9][a-z0-9-]{5,120}$/u;
 const MAX_DRAFTS = 50;
 const draftMutations = new KeyedAsyncQueue();
@@ -47,6 +50,7 @@ export type WorkshopDraft = {
   reason?: string;
   createdAtMs: number;
   files: string[];
+  enforceMarkdownBudget?: boolean;
 };
 
 function resolveDraftDir(config: OpenClawConfig, agentId: string, id: string): string {
@@ -72,6 +76,7 @@ async function readDraft(
   const reason = (
     await fs.readFile(path.join(draftDir, REASON_FILE), "utf8").catch(() => "")
   ).trim();
+  const enforceMarkdownBudget = await pathExists(path.join(draftDir, MARKDOWN_BUDGET_FILE));
   const { files, updatedAtMs } = await listSkillCopyFiles(copy);
   return {
     id,
@@ -80,6 +85,7 @@ async function readDraft(
     ...(reason ? { reason } : {}),
     createdAtMs: updatedAtMs,
     files,
+    ...(enforceMarkdownBudget ? { enforceMarkdownBudget: true } : {}),
   };
 }
 
@@ -109,6 +115,30 @@ export function draftRevision(bytes: string | Buffer | undefined) {
     : createHash("sha256").update(bytes).digest("hex").slice(0, 24);
 }
 
+const SKILL_FILE_READ_LIMIT = 1024 * 1024;
+
+async function readSkillLintBaseline(
+  config: OpenClawConfig,
+  agentId: string,
+  skillName: string,
+  filePath: string,
+): Promise<string | undefined> {
+  const stat = await fs
+    .lstat(path.join(resolveWorkshopSkillsDir(config, agentId), skillName, filePath))
+    .catch(() => undefined);
+  if (!stat) {
+    return undefined;
+  }
+  if (stat.isSymbolicLink()) {
+    return (await readSkillFile({ config, agentId, skillName, filePath })) ?? undefined;
+  }
+  const limit = filePath === SKILL_FILE ? SKILL_FILE_READ_LIMIT : MAX_SKILL_SUPPORT_FILE_BYTES;
+  if (!stat.isFile() || stat.size > limit) {
+    return undefined;
+  }
+  return (await readSkillFile({ config, agentId, skillName, filePath })) ?? undefined;
+}
+
 export async function saveWorkshopDraft(
   config: OpenClawConfig,
   agentId: string,
@@ -125,7 +155,15 @@ export async function saveWorkshopDraft(
       `Invalid skill name "${params.name}": use lowercase letters, digits, or hyphens (e.g. "deploy-staging").`,
     );
   }
-  validateWorkshopSkillFile(config, params.name, SKILL_FILE, params.content);
+  const liveSkillDir = path.join(resolveWorkshopSkillsDir(config, agentId), params.name);
+  const previousContent = await readSkillLintBaseline(config, agentId, params.name, SKILL_FILE);
+  validateWorkshopSkillFile(config, params.name, SKILL_FILE, params.content, { previousContent });
+  await enforceWorkshopSkillMarkdownBytes(
+    { skillDir: liveSkillDir, target: { config, agentId } },
+    params.name,
+    [[SKILL_FILE, params.content]],
+    config,
+  );
   if ((await listWorkshopDrafts(config, agentId)).length >= MAX_DRAFTS) {
     throw new WorkshopWriteError(
       `${MAX_DRAFTS} drafts are already waiting for review. Save nothing; the user reviews drafts with /learn drafts.`,
@@ -149,6 +187,7 @@ export async function saveWorkshopDraft(
   if (reason) {
     await write(REASON_FILE, `${reason}\n`);
   }
+  await write(MARKDOWN_BUDGET_FILE, "1\n");
   await write(SKILL_FILE, params.content);
   return id;
 }
@@ -244,10 +283,26 @@ async function applyDraft(
     name,
     target,
     live ? "write_file" : "create",
-    async (paths) => ({
-      summary: draft.reason ?? "applied a draft",
-      versionId: await publishSkillOverlay(paths, files),
-    }),
+    async (paths) => {
+      if (draft.enforceMarkdownBudget === true) {
+        for (const [file, content] of files) {
+          const previousContent = live
+            ? await readSkillLintBaseline(ctx.config, ctx.agentId, name, file)
+            : undefined;
+          validateWorkshopSkillFile(ctx.config, name, file, content.toString("utf8"), {
+            checkBlockingLint: true,
+            previousContent,
+          });
+        }
+      }
+      const versionId = await publishSkillOverlay(paths, files, {
+        enforceMarkdownBudget: draft.enforceMarkdownBudget === true,
+      });
+      return {
+        summary: draft.reason ?? "applied a draft",
+        ...(versionId ? { versionId } : {}),
+      };
+    },
   );
   return mutation.decide(async (save) => {
     if ((await pathExists(live ? path.join(skillDir, SKILL_FILE) : skillDir)) !== live) {
@@ -266,7 +321,9 @@ async function applyDraft(
               : MAX_SKILL_SUPPORT_FILE_BYTES,
         })
       ).buffer;
-      validateWorkshopSkillFile(ctx.config, name, file, content.toString("utf8"));
+      validateWorkshopSkillFile(ctx.config, name, file, content.toString("utf8"), {
+        checkBlockingLint: false,
+      });
       const expected = file === SKILL_FILE ? base : undefined;
       const current = await fs
         .readFile(path.join(skillDir, file))

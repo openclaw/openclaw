@@ -22,6 +22,7 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import type { SessionEntryReplacementSnapshot } from "../config/sessions/session-accessor.types.js";
+import { readHandoverSupervisor } from "../config/sessions/session-entry-lineage.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
 import { readUnreadSubagentTask } from "../config/sessions/session-pending-input-source.js";
 import {
@@ -676,6 +677,11 @@ async function resumeRestartStore(
         stop?.throwIfAborted();
       };
       const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId;
+      const assignedRunId =
+        readHandoverSupervisor(snapshotEntry) ||
+        restartResumeSkipReason(sessionKey, snapshotEntry) !== "subagent"
+          ? snapshotEntry.lifecycleRunId
+          : undefined;
       let authority: Awaited<ReturnType<typeof prepareSessionSystemTurnAuthority>> | undefined;
       let result: Awaited<ReturnType<OwedWake["admit"]>> | undefined;
       let requesterSignal: AbortSignal | undefined;
@@ -750,8 +756,8 @@ async function resumeRestartStore(
             }
             const sameRun = selected.lifecycleRunId === snapshotEntry.lifecycleRunId;
             const retained =
-              skip === "subagent" || selected.createdIndependently
-                ? findRestartRetainedSubagentRun(sessionKey)
+              skip === "subagent" || selected.createdIndependently || assignedRunId
+                ? findRestartRetainedSubagentRun(sessionKey, assignedRunId)
                 : undefined;
             const resolved = resolveStartupRestartMarker(selected, sameRun, {
               parked,
@@ -831,7 +837,7 @@ async function resumeRestartStore(
           }
           summary.record(agentId, sessionKey, skipReason);
           if (skipReason === "scope-changed" || skipReason === "orphaned-run-interrupted") {
-            await settleRestartRetainedSubagentRun(sessionKey);
+            await settleRestartRetainedSubagentRun(sessionKey, assignedRunId);
           }
           return undefined;
         }
@@ -1128,7 +1134,7 @@ async function resumeRestartStore(
             await acknowledge();
           }
           if (failed) {
-            await settleRestartRetainedSubagentRun(sessionKey);
+            await settleRestartRetainedSubagentRun(sessionKey, assignedRunId);
           }
         }
       } catch (error) {

@@ -4,7 +4,7 @@ export function hasEscapedLineContinuation(text: string): boolean {
   return /\\(?:\r\n|[\r\n])/.test(text);
 }
 
-function hasUnescapedDynamicPattern(text: string): boolean {
+export function hasUnescapedDynamicPattern(text: string, braces = true): boolean {
   for (let index = 0; index < text.length; index += 1) {
     const ch = text[index];
     if (ch === "\\") {
@@ -17,21 +17,17 @@ function hasUnescapedDynamicPattern(text: string): boolean {
     if (ch === "[" && text.indexOf("]", index + 1) > index + 1) {
       return true;
     }
-    if (ch === "{" && text.indexOf("}", index + 1) > index + 1) {
+    if (braces && ch === "{" && text.indexOf("}", index + 1) > index + 1) {
       return true;
     }
   }
   return false;
 }
 
-function hasDynamicConcatenationPattern(node: TreeSitterNode, parts: TreeSitterNode[]): boolean {
-  const text = node.text;
-  if (!text.includes("{")) {
-    return hasUnescapedDynamicPattern(text);
-  }
+function hasDynamicConcatenationPattern(parts: TreeSitterNode[]): boolean {
   const pattern = parts.map((part) =>
     part.type === "raw_string" || part.type === "string" || part.type === "ansi_c_string"
-      ? part.text.replaceAll(/[{}]/gu, "x")
+      ? "x"
       : part.text,
   );
   return hasUnescapedDynamicPattern(pattern.join(""));
@@ -169,7 +165,7 @@ export function shellWordValue(node: TreeSitterNode): ShellWordValue {
     case "command_name":
     case "concatenation": {
       const parts = node.children;
-      if (node.type === "concatenation" && hasDynamicConcatenationPattern(node, parts)) {
+      if (node.type === "concatenation" && hasDynamicConcatenationPattern(parts)) {
         return { kind: "dynamic", value: decodeShellText(node.text) };
       }
       if (parts.length === 0) {

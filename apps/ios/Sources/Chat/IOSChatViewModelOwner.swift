@@ -71,16 +71,33 @@ final class IOSChatViewModelOwner {
     private var routingContract = ""
     @ObservationIgnored private var infoCatalogs: [ChatInfoCatalog] = []
 
+    @ObservationIgnored private(set) var mediaGeneration: UInt64 = 0
+
+    func clearInfoMedia() {
+        self.mediaGeneration &+= 1
+        for catalog in self.infoCatalogs {
+            catalog.clearPreviews()
+        }
+        ChatInfoThumbnails.clear()
+    }
+
     func infoCatalog(for visit: ChatInfoVisit, profileID: String?) -> ChatInfoCatalog {
+        let row = visit.model.activeSessionEntry()
         let scope = ChatInfoCatalog.Scope(
             target: visit.catalogTarget,
             isProfile: visit.isProfile,
-            sessionID: visit.model.sessionId ?? visit.model.activeSessionEntry()?
-                .sessionId,
+            sessionID: visit.model.sessionId ?? row?.sessionId,
+            lifecycleRevision: row?.lifecycleRevision,
             profileID: profileID,
             gatewayID: visit.catalogGatewayID)
-        if let existing = self.infoCatalogs.first(where: { $0.scope == scope }) { return existing }
-        let catalog = ChatInfoCatalog(scope: scope)
+        let revision = visit.model.sessionAccessRevision
+        let allowsSaved = visit.model.allowsSavedSessionMedia
+        if let index = self.infoCatalogs.firstIndex(where: { $0.scope == scope }) {
+            let existing = self.infoCatalogs[index]
+            if existing.accessRevision == revision, existing.allowsSavedThumbnails == allowsSaved { return existing }
+            self.infoCatalogs.remove(at: index)
+        }
+        let catalog = ChatInfoCatalog(scope: scope, accessRevision: revision, allowsSavedThumbnails: allowsSaved)
         if self.infoCatalogs.count == 8 { self.infoCatalogs.removeFirst() }
         self.infoCatalogs.append(catalog)
         return catalog
