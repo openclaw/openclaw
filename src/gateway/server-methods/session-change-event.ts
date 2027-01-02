@@ -155,6 +155,33 @@ function isSettlementCurrent(context: SessionChangeContext, change: SessionChang
     : Boolean(change.row && projection?.isCurrent(change.row));
 }
 
+function publishSettlement(
+  context: SessionChangeContext,
+  settlement: SessionChange,
+  read: SessionRowReadView | undefined,
+) {
+  try {
+    if (
+      isSettlementCurrent(context, settlement) &&
+      (settlement.incognito
+        ? isCurrentIncognitoEvent(settlement.incognito, getSessionRowProjection(context), read)
+        : holdsSettledRow(settlement, read))
+    ) {
+      broadcastSessionsChanged(
+        context,
+        settlement.payload,
+        settlement.scope,
+        "snapshot-or-invalidate",
+        read,
+      );
+    }
+  } catch (error) {
+    log.warn("Session settlement publication failed", {
+      error: formatErrorMessageWithCode(error),
+    });
+  }
+}
+
 function resolveSessionDrain(
   context: SessionChangeContext,
   payload: SessionChangedPayload,
@@ -375,20 +402,8 @@ async function publishSessionChange(
   let publicationStarted = false;
   const broadcast = (read?: SessionRowReadView) => {
     publicationStarted = true;
-    if (
-      settlement &&
-      isSettlementCurrent(context, settlement) &&
-      (settlement.incognito
-        ? isCurrentIncognitoEvent(settlement.incognito, getSessionRowProjection(context), read)
-        : holdsSettledRow(settlement, read))
-    ) {
-      broadcastSessionsChanged(
-        context,
-        settlement.payload,
-        settlement.scope,
-        "snapshot-or-invalidate",
-        read,
-      );
+    if (settlement) {
+      publishSettlement(context, settlement, read);
     }
     if (incognito && !isCurrentIncognitoEvent(incognito, getSessionRowProjection(context), read)) {
       invalidate();

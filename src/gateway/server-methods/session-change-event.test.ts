@@ -1008,6 +1008,45 @@ describe("sessions.changed settlement notices", () => {
     ).toEqual(["send", "agent.input.settled", "reset"]);
   });
 
+  it("publishes the row update when the settled row cannot be read", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    vi.spyOn(getSessionRowProjection(context)!, "describe").mockImplementationOnce(() => {
+      throw new Error("synthetic settled row read failure");
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+
+    const published = broadcasts(context)
+      .filter(([event]) => event === "sessions.changed")
+      .map(([, payload]) => payload as { reason?: string; label?: string });
+    expect(published.map(({ reason }) => reason)).toEqual(["send", "patch"]);
+    expect(published.at(-1)).toMatchObject({ label: "patched" });
+  });
+
+  it("sends the row update's fallback when no row can be read", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    vi.spyOn(getSessionRowProjection(context)!, "describe").mockImplementation(() => {
+      throw new Error("synthetic row read failure");
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+
+    expect(
+      broadcasts(context)
+        .filter(([event]) => event === "sessions.changed")
+        .map(([, payload]) => (payload as { reason?: string }).reason),
+    ).toEqual(["send", "patch", "update"]);
+  });
+
   it("lets a newer row update replace a waiting row update as before", async () => {
     const published = await publish(createContext(), "create", "patch", "patch");
 
