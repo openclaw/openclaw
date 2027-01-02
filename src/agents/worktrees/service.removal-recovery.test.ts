@@ -663,4 +663,35 @@ describe("interrupted ordinary worktree removal recovery", () => {
       expect(await git(repo, "rev-parse", `refs/openclaw/snapshots/${record.id}`)).toBe(snapshot);
     },
   );
+
+  it.runIf(process.platform !== "win32" && process.geteuid?.() !== 0)(
+    "refuses interrupted recovery when a non-empty directory is read-only and finishes after chmod",
+    async () => {
+      await fs.writeFile(path.join(record.path, ".git"), `gitdir: ${admin}\n`);
+      const lockedDir = path.join(record.path, "locked");
+      const nestedFile = path.join(lockedDir, "keep.txt");
+      await fs.mkdir(lockedDir, { recursive: true });
+      await fs.writeFile(nestedFile, "keep-recovery\n");
+      await captureCheckout("add locked dir for recovery");
+      await fs.unlink(path.join(record.path, ".git"));
+      const originalIndex = await fs.readFile(path.join(admin, "index"));
+
+      await fs.chmod(lockedDir, 0o555);
+      try {
+        await expect(recover()).rejects.toThrow(/permission denied/i);
+        expect(await fs.readFile(nestedFile, "utf8")).toBe("keep-recovery\n");
+        expect(await fs.readFile(path.join(record.path, "README.md"), "utf8")).toBe("base\n");
+        expect(await fs.readFile(path.join(admin, "index"))).toEqual(originalIndex);
+        await expect(fs.lstat(path.join(record.path, ".git"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+        await pinsPreserved();
+      } finally {
+        await fs.chmod(lockedDir, 0o755);
+      }
+
+      await expect(recover()).resolves.toMatchObject({ removed: true });
+      await expect(fs.lstat(record.path)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
 });
