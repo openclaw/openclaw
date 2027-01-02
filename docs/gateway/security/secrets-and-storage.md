@@ -19,18 +19,21 @@ sidebarTitle: "Secrets and storage"
 
 Assume that everything under `~/.openclaw/` (or `$OPENCLAW_STATE_DIR/`) is private.
 
-| Path                                                     | Contents                                                                       |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `openclaw.json`                                          | Config, which may include tokens and allowlists.                               |
-| `credentials/**`                                         | Channel credentials, such as WhatsApp.                                         |
-| `state/openclaw.sqlite`                                  | Shared model sign-ins, channel pairings, stored secrets, and MCP OAuth tokens. |
-| `agents/<agentId>/agent/openclaw-agent.sqlite`           | Per-agent model sign-ins, sessions, and transcripts.                           |
-| `agents/<agentId>/agent/codex-home/**`                   | Per-agent Codex account, config, and threads.                                  |
-| `agents/<agentId>/sessions/**`                           | Older session files, and transcript archives in `sessions/cold/`.              |
-| `secrets.json` (optional)                                | Values for `file` SecretRefs.                                                  |
-| `sandboxes/**`                                           | Sandbox workspaces, with copies of files used there.                           |
-| Installed plugin packages                                | Plugin code and its dependencies.                                              |
-| `agents/<agentId>/agent/auth-profiles.json`, `auth.json` | Old model credentials. `openclaw doctor --fix` imports them.                   |
+| Path                                                     | Contents                                                                                                                 |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `openclaw.json`                                          | Config, which may include tokens and allowlists.                                                                         |
+| `credentials/**`                                         | Channel credentials, such as WhatsApp.                                                                                   |
+| `state/openclaw.sqlite`                                  | Shared model sign-ins, channel pairings, stored secrets, and MCP OAuth tokens.                                           |
+| `agents/<agentId>/agent/openclaw-agent.sqlite`           | Per-agent model sign-ins, sessions, and transcripts.                                                                     |
+| `agents/<agentId>/agent/codex-home/**`                   | Per-agent Codex account, config, and threads.                                                                            |
+| `agents/<agentId>/sessions/**`                           | Older session files, and transcript archives in `sessions/cold/`.                                                        |
+| `secrets.json` (optional)                                | Values for `file` SecretRefs.                                                                                            |
+| `tmp/agent-cli/instances/*/openclaw[.cmd]`               | Runtime CLI launcher; can contain the Gateway token or password supplied through the environment while the Gateway runs. |
+| `sandboxes/**`                                           | Sandbox workspaces, with copies of files used there.                                                                     |
+| Installed plugin packages                                | Plugin code and its dependencies.                                                                                        |
+| `agents/<agentId>/agent/auth-profiles.json`, `auth.json` | Old model credentials. `openclaw doctor --fix` imports them.                                                             |
+
+The stable `tmp/agent-cli/openclaw[.cmd]` wrapper contains no credential. The Gateway removes its own secret-bearing instance launcher on clean shutdown. A crash or forced termination can leave that instance behind until the next Gateway state owner starts and retires stale launchers. Protect whole-state snapshots. Built-in `openclaw backup` normally excludes generated launcher files, but a workspace configured under state `tmp/` may be included.
 
 These locations can hold secrets outside that directory:
 
