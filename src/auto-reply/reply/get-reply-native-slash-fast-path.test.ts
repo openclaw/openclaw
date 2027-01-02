@@ -6,6 +6,7 @@ import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import * as preparedModelCatalog from "../../agents/prepared-model-catalog.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
+  deleteSessionEntryLifecycle,
   loadExactSessionEntry,
   loadSessionEntry,
   replaceSessionEntry,
@@ -874,6 +875,34 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
       expect(loadSessionEntry({ sessionKey, storePath })?.sessionId).toBe("current");
     },
   );
+
+  it.each(["first", "replacement"])("doesn't recreate a deleted %s chat", async (deleted) => {
+    const storePath = path.join(tempDirs.make("openclaw-native-slash-gone-"), "sessions.json");
+    const scope = { sessionKey: "agent:main:discord:channel:1", storePath };
+    await replaceSessionEntry(scope, { sessionId: "first", updatedAt: 1 });
+    const remove = async () => {
+      await deleteSessionEntryLifecycle({
+        storePath,
+        target: { canonicalKey: scope.sessionKey, storeKeys: [scope.sessionKey] },
+        archiveTranscript: false,
+      });
+    };
+    if (deleted === "replacement") {
+      beforePersist.mockImplementationOnce(() =>
+        replaceSessionEntry(scope, { sessionId: "replacement", updatedAt: 1 }).then(() => {}),
+      );
+    }
+    beforePersist.mockImplementationOnce(remove);
+
+    const result = await runTestNativeSlashFastReply({
+      ctx: buildNativeCommandCtx("/compact", { CommandTargetSessionKey: scope.sessionKey }),
+      cfg: markCompleteReplyConfig({ session: { store: storePath } } as OpenClawConfig),
+    });
+
+    expect(result).toMatchObject({ reply: { text: expect.stringContaining("was deleted") } });
+    expect(handleCommandsMock).not.toHaveBeenCalled();
+    expect(loadExactSessionEntry(scope)).toBeUndefined();
+  });
 
   it("persists fast-path session initialization before command mutation", async () => {
     const storePath = path.join(tempDirs.make("openclaw-native-slash-init-"), "sessions.json");
