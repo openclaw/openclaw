@@ -24,20 +24,22 @@ Install `ffmpeg` on the Gateway host when a channel must convert the provider's 
 Opus. If conversion fails, Feishu sends the original audio as a file. WhatsApp has no
 fallback, so the send fails.
 
-| Provider      | Audio file                                                | Voice note                | Telephony              |
-| ------------- | --------------------------------------------------------- | ------------------------- | ---------------------- |
-| Google Gemini | WAV                                                       | Opus (needs `ffmpeg`)     | PCM, 24 kHz            |
-| Gradium       | WAV                                                       | Opus                      | `ulaw_8000`, 8 kHz     |
-| Inworld       | MP3                                                       | Opus                      | PCM, 22050 Hz          |
-| Local CLI     | Configured `outputFormat`                                 | Opus (needs `ffmpeg`)     | PCM, 16 kHz (`ffmpeg`) |
-| Microsoft     | `outputFormat`, default `audio-24khz-48kbitrate-mono-mp3` | Same as the audio file    | Not supported          |
-| MiniMax       | MP3, 32 kHz                                               | Opus (needs `ffmpeg`)     | Not supported          |
-| OpenAI        | MP3, or `responseFormat`                                  | Opus, or `responseFormat` | PCM, 24 kHz            |
-| xAI           | MP3, or `wav`, `pcm`, `mulaw`, `alaw`                     | MP3                       | PCM, 24 kHz            |
-| Xiaomi MiMo   | MP3, or WAV                                               | Opus (needs `ffmpeg`)     | Not supported          |
+| Provider          | Audio file                                                            | Voice note                | Telephony              |
+| ----------------- | --------------------------------------------------------------------- | ------------------------- | ---------------------- |
+| Google Gemini     | WAV                                                                   | Opus (needs `ffmpeg`)     | PCM, 24 kHz            |
+| Gradium           | WAV                                                                   | Opus                      | `ulaw_8000`, 8 kHz     |
+| Inworld           | MP3                                                                   | Opus                      | PCM, 22050 Hz          |
+| Local CLI         | Configured `outputFormat`                                             | Opus (needs `ffmpeg`)     | PCM, 16 kHz (`ffmpeg`) |
+| Microsoft         | `outputFormat`, default `audio-24khz-48kbitrate-mono-mp3`             | Same as the audio file    | Not supported          |
+| MiniMax           | MP3, 32 kHz                                                           | Opus (needs `ffmpeg`)     | Not supported          |
+| OpenAI            | MP3, or `responseFormat`                                              | Opus, or `responseFormat` | PCM, 24 kHz            |
+| Vercel AI Gateway | Upstream model's format (MP3 for `openai/tts-1`), or `responseFormat` | Opus (needs `ffmpeg`)     | Not supported          |
+| xAI               | MP3, or `wav`, `pcm`, `mulaw`, `alaw`                                 | MP3                       | PCM, 24 kHz            |
+| Xiaomi MiMo       | MP3, or WAV                                                           | Opus (needs `ffmpeg`)     | Not supported          |
 
 - **Microsoft:** the service does not support every format. If the configured one fails, OpenClaw retries with MP3. For guaranteed Opus voice messages, use OpenAI or ElevenLabs. With the default English voice, mostly Chinese, Japanese, or Korean text uses `zh-CN-XiaoxiaoNeural`.
 - **OpenAI:** a `responseFormat` that does not work for voice notes may arrive as an audio file.
+- **Vercel AI Gateway:** OpenClaw detects the format from the returned bytes. Headerless formats such as `pcm` are not requested for voice notes, because `ffmpeg` cannot decode them; the upstream default container is used instead.
 
 ## Auto-TTS behavior
 

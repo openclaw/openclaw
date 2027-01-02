@@ -97,6 +97,30 @@ You can omit the `anthropic/` prefix for Claude models:
     `vercel-ai-gateway/openai/gpt-5.5` goes to OpenAI. One `AI_GATEWAY_API_KEY`
     covers all upstream providers.
   </Accordion>
+  <Accordion title="Text-to-speech">
+    The plugin registers AI Gateway as a [text-to-speech](/tools/tts) provider.
+    Replies are synthesized through AI Gateway's native speech endpoint with the
+    same API key used for chat. The default model is `openai/tts-1`; any AI
+    Gateway speech model works, for example `elevenlabs/eleven-v3`,
+    `google/gemini-3.8-flash-tts`, or `microsoft/mai-voice-2.1-flash`:
+
+    ```json5
+    {
+      tts: {
+        provider: "vercel-ai-gateway",
+        providers: {
+          "vercel-ai-gateway": { model: "openai/tts-1-hd", speakerVoice: "nova" },
+        },
+      },
+    }
+    ```
+
+    Voice ids are upstream-specific and AI Gateway has no voice listing
+    endpoint, so set `speakerVoice` to a voice the chosen model supports.
+    Voice-note targets get Ogg/Opus: OpenClaw transcodes other formats with
+    `ffmpeg`. See the [field reference](/tools/tts/field-reference#vercel-ai-gateway).
+
+  </Accordion>
   <Accordion title="Thinking levels">
     `anthropic/...` models use the Claude thinking levels, with the adaptive
     default for Claude 4.6. `openai/...` models `gpt-5.2` and newer, and Codex
