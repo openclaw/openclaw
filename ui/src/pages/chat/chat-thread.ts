@@ -213,6 +213,12 @@ function sameChatItem(previous: RenderChatItem, next: RenderChatItem): boolean {
   switch (next.kind) {
     case "group":
       return previous.kind === "group" && sameMessageGroup(previous, next);
+    case "question":
+      return (
+        previous.kind === "question" &&
+        sameFields(previous, next, CHAT_ITEM_FIELDS.question) &&
+        JSON.stringify(previous.recorded) === JSON.stringify(next.recorded)
+      );
     case "notice":
       return (
         previous.kind === "notice" &&

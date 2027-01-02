@@ -43,7 +43,6 @@ import {
 } from "./chat-progress.ts";
 import { projectResolvedQuestionPrompts } from "./chat-question-placement.ts";
 import { activeChatReasoning } from "./chat-reasoning.ts";
-import { hasFinishedQuestion } from "./chat-recorded-questions-loader.ts";
 import {
   hasHandoffToolCall,
   pendingSessionsYield,
@@ -201,14 +200,11 @@ export function buildChatItems(
       ? props.projectAutomations(history, tools, facts?.firsts)
       : undefined;
   const historyItems = buildMessageItems(history);
-  const recordedQuestions =
-    props.projectQuestions && history.some(hasFinishedQuestion)
-      ? props.projectQuestions(
-          history,
-          props.questionPrompts,
-          searchFiltering ? matchesSearch : undefined,
-        )
-      : undefined;
+  const recordedQuestions = props.projectQuestions?.(
+    props.questionPrompts,
+    searchFiltering ? matchesSearch : undefined,
+    facts?.firsts,
+  );
   const canvasTurns = collectCanvasTurns(historyItems, normalizedHistory, matchesSearch);
   const compaction = props.compactionStatus;
   const liveCompaction = compaction ? buildLiveCompactionActivity(compaction) : undefined;
@@ -531,7 +527,7 @@ export function buildChatItems(
       hideSearchMiss(inline.message, inline.key);
       items.push(inline);
     }
-    items.push(...(recordedQuestions?.project(i) ?? []));
+    recordedQuestions?.append(items, msg, i, normalized.role);
   }
   if (facts) {
     facts.end = { model: projectSubmittedModel.state(), fallback: lastModelTransition };

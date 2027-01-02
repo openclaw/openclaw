@@ -553,6 +553,30 @@ describe("older-page prepend reuse", () => {
     expect(last?.kind === "group" && last.replyToMessage?.message).toBe(ask);
   });
 
+  it("resolves a saved question when its call loads beyond the reused turns", () => {
+    const questions = [{ id: "choice", header: "Choice", question: "Which format?" }];
+    const call = message("ask", "assistant", 1, [
+      { type: "toolCall", name: "ask_user", id: "q", arguments: { questions } },
+    ]);
+    const recent = [
+      ...Array.from({ length: 7 }, (_, i) => [
+        message("prompt-" + i, "user", 2 * i + 2, "Question " + i),
+        message("reply-" + i, "assistant", 2 * i + 3, "Reply " + i),
+      ]).flat(),
+      message(
+        "result",
+        "toolResult",
+        20,
+        'No answer arrived; proceed with best judgment.\n\n{"status":"no_answer"}',
+        { toolName: "ask_user", toolCallId: "q" },
+      ),
+    ];
+    const cards = (rows: unknown[]) =>
+      build("late-question", rows, {}).filter((item) => item.kind === "question");
+    expect(cards(recent)).toHaveLength(0);
+    expect(cards([call, ...recent])).toMatchObject([{ recorded: { status: "expired" } }]);
+  });
+
   it("builds only an older page and its seam turns", () => {
     resetChatThreadState();
     const corpus = createPrependCorpus(3_000);

@@ -7,9 +7,12 @@ import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 export type RecordedQuestionProjection =
   typeof import("./chat-recorded-questions.ts").createRecordedQuestionProjector;
 
-export const ChatQuestionSummary = lazy(() => import("./components/chat-question-summary.tsx"), {
-  export: "ChatQuestionSummary",
-});
+export const ChatQuestionSummary = lazy(
+  () => keepPageOnFailure(import("./chat-recorded-questions.ts")),
+  {
+    export: "ChatQuestionSummary",
+  },
+);
 
 function keepPageOnFailure<T>(load: Promise<T>): Promise<T> {
   return load.catch((error: unknown) => {
@@ -18,13 +21,10 @@ function keepPageOnFailure<T>(load: Promise<T>): Promise<T> {
   });
 }
 
-export const loadRecordedQuestions = lazyModule(async () => {
-  const [{ createRecordedQuestionProjector }] = await Promise.all([
-    keepPageOnFailure(import("./chat-recorded-questions.ts")),
-    keepPageOnFailure(ChatQuestionSummary.preload()),
-  ]);
-  return createRecordedQuestionProjector;
-});
+export const loadRecordedQuestions = lazyModule(
+  async () =>
+    (await keepPageOnFailure(ChatQuestionSummary.preload())).createRecordedQuestionProjector,
+);
 
 export async function* recoverRecordedQuestions(): AsyncGenerator<
   RecordedQuestionProjection | undefined
@@ -40,9 +40,11 @@ export async function* recoverRecordedQuestions(): AsyncGenerator<
   }
 }
 
-export const isFinishedQuestion = (card: ToolCard) =>
-  card.outputText !== undefined &&
-  (card.name === "ask_user" || card.name === "mcp__openclaw__ask_user");
+export const isQuestionCard = (card: ToolCard) =>
+  card.name === "ask_user" || card.name === "mcp__openclaw__ask_user";
 
 export const hasFinishedQuestion = (message: unknown) =>
-  isRecord(message) && extractToolCardsCached(message).some(isFinishedQuestion);
+  isRecord(message) &&
+  extractToolCardsCached(message).some(
+    (card) => card.outputText !== undefined && isQuestionCard(card),
+  );

@@ -12,7 +12,7 @@ import {
 } from "./question-prompt-client.ts";
 import type { QuestionPrompt, QuestionPromptState } from "./question-prompt.ts";
 
-function parseQuestionAnswers(value: unknown): QuestionAnswers | null {
+export function parseQuestionAnswers(value: unknown): QuestionAnswers | null {
   if (!isRecord(value) || !isRecord(value.answers)) {
     return null;
   }

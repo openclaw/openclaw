@@ -108,33 +108,25 @@ const replacedText =
   'The user sent a new message instead. Follow the new message.\n\n{"status":"no_answer"}';
 const run = { __openclaw: { runId: "run-question" } };
 
-const formatQuestion = {
-  id: "choice",
-  header: "Choice",
-  question: "Which format?",
-  options: [{ label: "Yes" }, { label: "No" }],
-};
-const budgetQuestion = {
-  id: "budget",
-  header: "Budget",
-  question: "What budget?",
-  options: [{ label: "500" }, { label: "900" }],
-};
+const ask = (id: string, header: string, question: string, ...labels: string[]) => ({
+  id,
+  header,
+  question,
+  options: labels.map((label) => ({ label })),
+});
+const formatQuestion = ask("choice", "Choice", "Which format?", "Yes", "No");
+const budgetQuestion = ask("budget", "Budget", "What budget?", "500", "900");
 
 function askedAndFinished(
   result: string,
-  between: unknown[] = [],
+  between: (ReturnType<typeof message> | null)[] = [],
   asked = [formatQuestion],
   callId = "call-1",
   finishedAt = 1_200,
 ) {
+  const call = { type: "toolCall", id: callId, name: "ask_user", arguments: { questions: asked } };
   return [
-    message(
-      "assistant",
-      [{ type: "toolCall", id: callId, name: "ask_user", arguments: { questions: asked } }],
-      950,
-      run,
-    ),
+    message("assistant", [call], 950, run),
     ...between,
     toolResult(callId, "ask_user", [{ type: "text", text: result }], finishedAt, run),
   ];
@@ -150,7 +142,9 @@ function savedQuestion(...asked: Parameters<typeof askedAndFinished>) {
 }
 
 function savedItems(messages: unknown[], questionPrompts: QuestionPrompt[] = []) {
-  return buildItems({ sessionKey: "agent:main:main", messages, questionPrompts });
+  return buildItems({ messages, questionPrompts, sessionKey: "agent:main:main" }).filter(
+    (item) => item.kind === "question",
+  );
 }
 
 it.each([
@@ -158,7 +152,7 @@ it.each([
   ["skipped", skippedText, "Skipped"],
   ["expired", expiredText, "Expired"],
 ])("shows a question that was %s from saved history in its place", (_outcome, result, shown) => {
-  const saved = savedItems(savedQuestion(result));
+  const saved = buildItems({ messages: savedQuestion(result) });
 
   expect(saved.map((item) => (item.kind === "group" ? item.role : item.kind))).toEqual([
     "user",
@@ -183,8 +177,9 @@ it.each([
   ["a typed reply", savedQuestion(answeredText, [message("user", "Yes", 1_100)])],
   ["a replacement message", savedQuestion(replacedText)],
   ["a shortened result", savedQuestion(answeredText.slice(0, -5))],
+  ["another field's answer", savedQuestion(answeredText.replace('"choice"', '"budget"'))],
 ])("adds no saved question card for %s", (_case, messages) => {
-  expect(savedItems(messages).some((item) => item.kind === "question")).toBe(false);
+  expect(savedItems(messages)).toHaveLength(0);
 });
 
 it.each([
@@ -206,7 +201,7 @@ it.each([
 ])("keeps the card when a question %s after a typed reply", (_case, reply, result, asked, kept) => {
   const saved = savedItems(savedQuestion(result, [null, message("user", reply, 1_100)], asked));
 
-  expect(saved.find((item) => item.kind === "question")).toMatchObject({ recorded: kept });
+  expect(saved[0]).toMatchObject({ recorded: kept });
 });
 
 it("keeps the header the live card showed", () => {
@@ -214,7 +209,7 @@ it("keeps the header the live card showed", () => {
     savedQuestion(answeredText, [], [{ ...formatQuestion, header: "  Backup plan" }]),
   );
 
-  expect(saved.find((item) => item.kind === "question")).toMatchObject({
+  expect(saved[0]).toMatchObject({
     recorded: { questions: [{ header: "Backup plan" }] },
   });
 });
@@ -246,7 +241,7 @@ it.each(["pending", "answered"] as const)(
           : askedAndFinished(answeredText, [], [formatQuestion], "call-2", 1_400)),
       ],
       [live],
-    ).flatMap((item) => (item.kind === "question" ? [item.questionId] : []));
+    ).map((item) => item.questionId);
 
     expect(shown).toEqual(["run-question:call-1", ...(status === "pending" ? [] : [live.id])]);
   },
@@ -254,45 +249,47 @@ it.each(["pending", "answered"] as const)(
 
 it("shows a question once while the page still holds the live card", () => {
   const live = prompt("answered");
-  const shown = savedItems(savedQuestion(answeredText), [live]).filter(
-    (item) => item.kind === "question",
-  );
-
-  expect(shown).toMatchObject([{ questionId: live.id }]);
+  expect(savedItems(savedQuestion(answeredText), [live])).toMatchObject([{ questionId: live.id }]);
 });
 
-it("shows the saved answer when the live card lost its outcome", () => {
-  const shown = savedItems(savedQuestion(answeredText), [prompt("unavailable")]).filter(
-    (item) => item.kind === "question",
-  );
+it.each([prompt("unavailable"), { ...prompt("expired"), locallyExpired: true }])(
+  "shows the saved answer instead of a local $status outcome",
+  (live) => {
+    const shown = savedItems(savedQuestion(answeredText), [live]);
+    expect(shown).toMatchObject([
+      { recorded: { status: "answered", answers: { answers: { choice: ["Yes"] } } } },
+    ]);
+  },
+);
 
-  expect(shown).toMatchObject([{ recorded: { answers: { answers: { choice: ["Yes"] } } } }]);
+it("refreshes the outcome when the same result row changes", () => {
+  savedItems(savedQuestion(expiredText));
+  expect(savedItems(savedQuestion(answeredText))[0]).toMatchObject({
+    recorded: { status: "answered" },
+  });
+});
+
+it("does not hide an answer for an identical reply steered to another run", () => {
+  const reply = message("user", "Yes", 1_100, { __openclaw: { steerTargetRunId: "elsewhere" } });
+  expect(savedItems(savedQuestion(answeredText, [reply]))).toHaveLength(1);
 });
 
 it.each([
   ["matches a reused call ID within its run", ["run-a", "run-b"], ["Which format?"]],
+  ["leaves an ambiguous call in one run unmatched", ["run-a", "run-a"], []],
   ["leaves a reused call ID without runs unmatched", [undefined, undefined], []],
 ])("%s", (_case, runs, shown) => {
   const [first, second] = runs.map((runId) => ({ __openclaw: { runId } }));
-  const call = (question: string) => [
-    {
-      type: "toolCall",
-      id: "call-1",
-      name: "ask_user",
-      arguments: { questions: [{ ...formatQuestion, question }] },
-    },
-  ];
+  const [call, result] = askedAndFinished(answeredText);
+  const disk = { ...formatQuestion, question: "Which disk?" };
+  const [other] = askedAndFinished(answeredText, [], [disk]);
   const saved = savedItems([
-    message("assistant", call("Which format?"), 950, first),
-    message("assistant", call("Which disk?"), 1_000, second),
-    toolResult("call-1", "ask_user", [{ type: "text", text: answeredText }], 1_200, first),
+    { ...call, ...first },
+    { ...other, ...second },
+    { ...result, ...first },
   ]);
 
-  expect(
-    saved.flatMap((item) =>
-      item.kind === "question" ? item.recorded?.questions.map(({ question }) => question) : [],
-    ),
-  ).toEqual(shown);
+  expect(saved.map((item) => item.recorded?.questions[0]?.question)).toEqual(shown);
 });
 
 it("keeps the page open when question cards are missing after an update", async () => {
