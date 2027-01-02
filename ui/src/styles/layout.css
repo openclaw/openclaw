@@ -487,7 +487,8 @@ div.shell.shell--onboarding {
 }
 
 .shell--floating-header
-  .lazy-view-state--route:not([data-chat], .content--new-session *)
+  :is(openclaw-route-fragment, openclaw-route-presentation)
+  > .lazy-view-state--route:not([data-chat], .content--new-session *)
   .loading-skeleton__header {
   display: none;
 }

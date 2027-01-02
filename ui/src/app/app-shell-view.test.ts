@@ -660,7 +660,7 @@ it("keeps connection retry in the minimal footer when the Settings renderer is u
   flush();
 
   expect(query(".shell--settings")).not.toBeNull();
-  const footer = query(".shell-nav > .sidebar .sidebar-shell__footer");
+  const footer = query(".settings-sidebar > .settings-sidebar__footer");
   expect(footer?.textContent).toContain("Disconnected");
   const retry = view.getByRole("button", { name: "Disconnected — Retry now" });
   expect(footer?.contains(retry)).toBe(true);

@@ -72,7 +72,11 @@
                   ? "chat"
                   : "other";
         root.setAttribute("data-openclaw-boot-route", bootRoute);
-        if (/^\/settings\/(?:devices|approvals|updates|lobsterdex|secrets)\/?$/.test(bootPath)) {
+        if (
+          /^\/settings\/(?:agents|devices|approvals|updates|lobsterdex|secrets)(?:\/|$)/.test(
+            bootPath,
+          )
+        ) {
           root.style.setProperty("--boot-settings-width", "1120px");
         }
         root.toggleAttribute("data-openclaw-boot-chat", bootRoute === "chat");

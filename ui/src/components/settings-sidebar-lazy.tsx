@@ -145,26 +145,17 @@ function SettingsSidebarFallback(props: {
               </button>
             </div>
           </Show>
+          <Show when={props.sidebarProps.footerStatus}>
+            {(status) => (
+              <footer class="settings-sidebar__footer" style={{ "margin-block-start": "auto" }}>
+                <div class="sidebar-shell__footer">
+                  <GatewayStatus {...status()} row />
+                </div>
+              </footer>
+            )}
+          </Show>
         </aside>
       </Show>
-      <Show when={props.sidebarProps.presentation === "sidebar" && props.sidebarProps.footerStatus}>
-        {(status) => <SidebarStatusFallback status={status()} />}
-      </Show>
     </>
-  );
-}
-
-export function SidebarStatusFallback(props: {
-  status: NonNullable<SettingsSidebarFallbackProps["footerStatus"]>;
-}) {
-  return (
-    <aside class="sidebar">
-      <div class="sidebar-shell">
-        <div class="sidebar-shell__content" />
-        <div class="sidebar-shell__footer">
-          <GatewayStatus {...props.status} row />
-        </div>
-      </div>
-    </aside>
   );
 }
