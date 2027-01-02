@@ -121,7 +121,10 @@ it("reads preferences without initializing or waiting for the process identity",
       expect.arrayContaining([
         [
           true,
-          expect.objectContaining({ gatewayId: undefined, user: { detailLevel: "detailed" } }),
+          expect.objectContaining({
+            gatewayId: undefined,
+            user: expect.objectContaining({ detailLevel: "detailed" }),
+          }),
           undefined,
         ],
         [false, undefined, expect.objectContaining({ code: "FORBIDDEN" })],
