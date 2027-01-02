@@ -78,6 +78,7 @@ export function findMissingSkillFiles(
   skills: readonly Skill[],
   projectDirs: readonly string[],
   mode: "lint" | "status" = "lint",
+  inspectContent?: (skill: Skill, content: string) => void,
 ): MissingSkillFile[] {
   const catalog = skills.flatMap((skill) => {
     const dir =
@@ -120,6 +121,7 @@ export function findMissingSkillFiles(
     } finally {
       fs.closeSync(opened.fd);
     }
+    inspectContent?.(skill, content);
     const roots = new Set([
       ...projectRoots,
       ...resolveOpenClawPackageRootsSync({ cwd: path.dirname(dir) }).map(
