@@ -49,7 +49,7 @@ const CLI_TRANSCRIPT_UNAVAILABLE_USAGE = {
   cacheWrite: 0,
   total: 0,
   contextUsage: { state: "unavailable" },
-} as const;
+} as const satisfies CliTranscriptUsage;
 
 export function resolveCliTranscriptUsage(
   lastCallUsage: CliTranscriptUsage | undefined,
