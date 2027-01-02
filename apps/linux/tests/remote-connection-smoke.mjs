@@ -358,7 +358,9 @@ function environment(root) {
     GTK_MODULES: "atk-bridge",
     NO_AT_BRIDGE: "0",
   };
-  for (const key of ["DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY"]) {
+  // xvfb-run can derive a relative cookie path from TMPDIR. The worker changes cwd.
+  if (process.env.XAUTHORITY) env.XAUTHORITY = resolve(process.env.XAUTHORITY);
+  for (const key of ["DISPLAY", "DBUS_SESSION_BUS_ADDRESS"]) {
     if (process.env[key]) env[key] = process.env[key];
   }
   for (const [key, relative] of Object.entries({
@@ -388,7 +390,7 @@ async function supervise({ binary, artifacts, source, credential, label }) {
     passed: false,
     phases: [],
   };
-  const cwd = mkdtempSync(join(tmpdir(), "openclaw-reconnect-"));
+  const cwd = mkdtempSync(join(realpathSync(tmpdir()), "openclaw-reconnect-"));
   const digest = new AbortController();
   let worker, reason, force;
   function signalGroup(signal) {
