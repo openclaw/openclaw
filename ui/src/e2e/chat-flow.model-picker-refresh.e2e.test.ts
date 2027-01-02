@@ -52,6 +52,51 @@ function roster<Row extends object, Defaults extends object>(
   return { ts, path: "", count: 1, sessions: [session], defaults };
 }
 
+async function openModelCueSession(page: Page, sessionId: string) {
+  const key = `agent:main:${sessionId}`;
+  const defaults = { model: "example-a", modelProvider: "example" };
+  const row = {
+    ...defaults,
+    key,
+    sessionId,
+    kind: "direct",
+    updatedAt: 1,
+    modelOverrideSource: "user",
+  };
+  const gateway = await installMockGateway(page, {
+    sessionKey: key,
+    agentModel: "example/example-a",
+    sessions: [row],
+    models: ["a", "b"].map((id) => ({
+      id: "example-" + id,
+      name: "Example " + id.toUpperCase(),
+      provider: "example",
+    })),
+    methodResponses: { "sessions.list": roster(row, defaults) },
+  });
+  await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+  const main = page.getByRole("main");
+  const model = main.locator("[data-chat-model-select]");
+  await expect.poll(() => model.textContent()).toContain("Example A");
+  const activeRow = (runIds: string[], activeModel = "example-a") => ({
+    ...row,
+    hasActiveRun: true,
+    activeRunIds: runIds,
+    activeModel,
+    activeModelProvider: "example",
+    updatedAt: Date.now(),
+  });
+  const publishSession = (runId: string, session: object) =>
+    gateway.emitGatewayEvent("sessions.changed", {
+      sessionKey: key,
+      runId,
+      phase: "model",
+      agentId: "main",
+      session,
+    });
+  return { key, gateway, main, model, activeRow, publishSession };
+}
+
 suite.define(() => {
   it("confirms remote model changes and records the submitted selection on reload", async () => {
     const page = await newChatPage(suite, {
@@ -401,7 +446,8 @@ suite.define(() => {
   });
 
   it("saves model, reasoning, and speed while the admitted reply continues", async () => {
-    await suite.withPage({ viewport: { width: 1200, height: 853 } }, async ({ page }) => {
+    const browserOptions = { locale: "en-US", viewport: { width: 1200, height: 853 } };
+    await suite.withPage(browserOptions, async ({ page }) => {
       const key = "agent:main:live-preferences";
       const levels = [
         { id: "low", label: "Low" },
@@ -460,13 +506,32 @@ suite.define(() => {
       await gateway.deferNext("sessions.patch");
       await model.click();
       await selectChatModelOption(main, "example/example-b");
-      await page
-        .getByRole("dialog", { name: "Switch to Example B?", exact: true })
-        .getByRole("button", { name: "Switch model", exact: true })
-        .click();
+      const switchDialog = page.getByRole("dialog", {
+        name: "Switch to Example B?",
+        exact: true,
+      });
+      await expect.poll(() => main.locator("[data-chat-model-timing-cue]").count()).toBe(0);
+      await switchDialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect.poll(() => main.locator("[data-chat-model-timing-cue]").count()).toBe(0);
+      expect(await model.getAttribute("aria-busy")).toBe("false");
+      expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+      await model.click();
+      await selectChatModelOption(main, "example/example-b");
+      await switchDialog.getByRole("button", { name: "Switch model", exact: true }).click();
       await expectPatch(gateway, { key, model: "example/example-b" });
       await expect.poll(() => model.textContent()).toContain("Example B");
+      await expect
+        .poll(() => main.locator('[data-chat-model-timing-cue="saving"]').count())
+        .toBe(1);
       expect(await effort.getAttribute("aria-disabled")).toBe("true");
+      await gateway.setSessionRow({
+        ...(await gateway.getSessionRow(key)),
+        hasActiveRun: true,
+        activeRunIds: [runId],
+        activeModel: "example-a",
+        activeModelProvider: "example",
+        updatedAt: Date.now(),
+      });
       await gateway.resolveDeferred("sessions.patch");
       await expect.poll(() => effort.getAttribute("aria-disabled")).toBe("false");
       const saved = await gateway.getSessionRow(key);
@@ -475,15 +540,12 @@ suite.define(() => {
         runId,
         phase: "model",
         agentId: "main",
-        session: {
-          ...saved,
-          hasActiveRun: true,
-          activeRunIds: [runId],
-          activeModel: "example-a",
-          activeModelProvider: "example",
-          updatedAt: Date.now(),
-        },
+        session: saved,
       });
+      await expect
+        .poll(() => main.locator('[data-chat-model-timing-cue="next-turn"]').textContent())
+        .toBe("Next turn");
+      expect(await model.getAttribute("aria-label")).toContain("Applies from the next turn.");
       await effort.click();
       const slider = main.locator("[data-chat-thinking-slider]");
       await expect.poll(() => slider.isVisible()).toBe(true);
@@ -501,6 +563,14 @@ suite.define(() => {
       await bubble(page, /Its next chunk arrived after the settings changed/);
       await expect.poll(() => model.textContent()).toContain("Example B");
       await expect.poll(() => effort.textContent()).toContain("High");
+      await model.click();
+      await expect
+        .poll(() =>
+          page
+            .locator('.chat-controls__model-menu [data-chat-model-timing-note="next-turn"]')
+            .textContent(),
+        )
+        .toBe("This reply is using Example A. Applies from the next turn.");
       expect(await gateway.getSessionRow(key)).toMatchObject({
         model: "example-b",
         modelProvider: "example",
@@ -514,6 +584,85 @@ suite.define(() => {
       await gateway.emitChatFinal({ runId, text: "The first reply finished normally." });
       await bubble(page, "The first reply finished normally.");
       await expect.poll(() => model.textContent()).toContain("Example B");
+      await expect.poll(() => main.locator("[data-chat-model-timing-cue]").count()).toBe(0);
+      await expect.poll(() => main.locator("[data-chat-model-timing-note]").count()).toBe(0);
     });
+  });
+
+  it("clears the next-turn cue when switching back to the model that is answering", async () => {
+    await suite.withPage(
+      { locale: "en-US", viewport: { width: 1200, height: 853 } },
+      async ({ page }) => {
+        const { key, gateway, main, model, activeRow, publishSession } = await openModelCueSession(
+          page,
+          "model-cue-switch-back",
+        );
+        await publishSession("run-1", activeRow(["run-1"]));
+
+        await gateway.deferNext("sessions.patch");
+        await model.click();
+        await selectChatModelOption(main, "example/example-b");
+        await expectPatch(gateway, { key, model: "example/example-b" });
+        await expect
+          .poll(() => main.locator('[data-chat-model-timing-cue="saving"]').count())
+          .toBe(1);
+        await gateway.setSessionRow(activeRow(["run-1"]));
+        await gateway.resolveDeferred("sessions.patch");
+        const savedB = await gateway.getSessionRow(key);
+        await publishSession("run-1", savedB);
+        await expect
+          .poll(() => main.locator('[data-chat-model-timing-cue="next-turn"]').textContent())
+          .toBe("Next turn");
+
+        await gateway.deferNext("sessions.patch");
+        await model.click();
+        await selectChatModelOption(main, "example/example-a");
+        await expectPatch(gateway, { key, model: null }, 1);
+        await gateway.setSessionRow(savedB);
+        await gateway.resolveDeferred("sessions.patch");
+        const savedA = await gateway.getSessionRow(key);
+        await publishSession("run-1", savedA);
+        await expect.poll(() => main.locator("[data-chat-model-timing-cue]").count()).toBe(0);
+        expect(await model.textContent()).toContain("Example A");
+      },
+    );
+  });
+
+  it("clears the next-turn cue when a queued reply starts on the saved model", async () => {
+    await suite.withPage(
+      { locale: "en-US", viewport: { width: 1200, height: 853 } },
+      async ({ page }) => {
+        const { key, gateway, main, model, activeRow, publishSession } = await openModelCueSession(
+          page,
+          "model-cue-queued",
+        );
+        await publishSession("run-1", activeRow(["run-1"]));
+
+        await gateway.deferNext("sessions.patch");
+        await model.click();
+        await selectChatModelOption(main, "example/example-b");
+        await expectPatch(gateway, { key, model: "example/example-b" });
+        await expect
+          .poll(() => main.locator('[data-chat-model-timing-cue="saving"]').count())
+          .toBe(1);
+        await gateway.setSessionRow(activeRow(["run-1"]));
+        await gateway.resolveDeferred("sessions.patch");
+        const savedB = await gateway.getSessionRow(key);
+        await publishSession("run-1", { ...savedB, activeRunIds: ["run-1", "run-2"] });
+        await expect
+          .poll(() => main.locator('[data-chat-model-timing-cue="next-turn"]').textContent())
+          .toBe("Next turn");
+
+        await publishSession("run-2", {
+          ...savedB,
+          activeRunIds: ["run-2"],
+          activeModel: "example-b",
+          activeModelProvider: "example",
+          updatedAt: Date.now(),
+        });
+        await expect.poll(() => main.locator("[data-chat-model-timing-cue]").count()).toBe(0);
+        expect(await model.textContent()).toContain("Example B");
+      },
+    );
   });
 });

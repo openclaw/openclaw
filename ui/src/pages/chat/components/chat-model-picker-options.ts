@@ -1,5 +1,6 @@
 import type { ModelCatalogEntry } from "../../../api/types.ts";
 import type { ProviderPresentation } from "../../../components/provider-icon-data.ts";
+import { normalizeChatModelProviderId } from "../../../lib/chat/model-ref.ts";
 import { compactModelName } from "../../../lib/model-compact-name.ts";
 import type { ChatContextWindowControlParams } from "./chat-context-window-control.tsx";
 
@@ -91,7 +92,7 @@ export type ChatModelPickerTargetOptionProps = {
 };
 
 export const modelProviderId = (option: ChatModelPickerOption) =>
-  option.provider === "claude-cli" ? "anthropic" : option.provider;
+  normalizeChatModelProviderId(option.provider);
 
 const modelMaker = (option: ChatModelPickerOption) =>
   option.presentation?.providerIcon ? undefined : modelProviderId(option);

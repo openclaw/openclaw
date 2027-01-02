@@ -1,10 +1,11 @@
 import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { isLegacyCodexProviderId } from "../../../../src/config/legacy-codex-provider.js";
 import { normalizeAgentModelRefForConfig } from "../../../../src/config/model-input.js";
+import { resolveCanonicalModelProviderId } from "../../../../src/shared/model-runtime-route.js";
 import type { ModelCatalogEntry } from "../../api/types.ts";
 
 export function normalizeChatModelProviderId(provider: string): string {
-  const normalized = provider.trim().toLowerCase();
+  const normalized = resolveCanonicalModelProviderId(provider);
   return isLegacyCodexProviderId(normalized) ? "openai" : normalized;
 }
 
@@ -109,6 +110,69 @@ export function resolvePreferredServerChatModelValue(
   }
 
   return trimmedModel;
+}
+
+/**
+ * Builds a provider-qualified key for comparing server model pairs. The
+ * server's provider is always preserved, including for namespaced model ids
+ * that are absent from the catalog, so routes through different providers are
+ * not mistaken for the saved selection.
+ */
+export function resolveChatModelIdentity(
+  model: string | null | undefined,
+  provider: string | null | undefined,
+  _catalog: readonly ModelCatalogEntry[] = [],
+): string {
+  const trimmedModel = model?.trim() ?? "";
+  if (!trimmedModel) {
+    return "";
+  }
+  const rawProvider = provider?.trim();
+  if (!rawProvider) {
+    return chatModelKey(trimmedModel);
+  }
+  const normalizedProvider = normalizeChatModelProviderId(rawProvider);
+  return normalizedProvider ? `${normalizedProvider}/${trimmedModel}` : chatModelKey(trimmedModel);
+}
+
+const CHAT_MODEL_RELEASE_DATE_SUFFIX = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/u;
+
+/**
+ * Removes a provider release-date suffix from a provider-qualified model
+ * identity. Providers can report a dated response model id while the saved
+ * choice uses the undated catalog id.
+ */
+export function stripChatModelReleaseDateSuffix(identity: string): string {
+  const separator = identity.indexOf("/");
+  if (separator <= 0) {
+    return identity;
+  }
+  const model = identity.slice(separator + 1);
+  const undatedModel = model.replace(CHAT_MODEL_RELEASE_DATE_SUFFIX, "");
+  return undatedModel === model ? identity : `${identity.slice(0, separator)}/${undatedModel}`;
+}
+
+/**
+ * True when the running reply model and the saved model are the same model.
+ * The running identity may carry a provider release-date suffix that the saved
+ * choice does not have, unless the catalog lists that dated id separately.
+ */
+export function isChatModelIdentityMatch(
+  activeIdentity: string,
+  savedIdentity: string,
+  catalog: readonly ModelCatalogEntry[] = [],
+): boolean {
+  if (!activeIdentity || !savedIdentity) {
+    return false;
+  }
+  if (activeIdentity === savedIdentity) {
+    return true;
+  }
+  const undatedIdentity = stripChatModelReleaseDateSuffix(activeIdentity);
+  if (undatedIdentity === activeIdentity || undatedIdentity !== savedIdentity) {
+    return false;
+  }
+  return !catalog.some((entry) => chatModelKey(entry) === activeIdentity);
 }
 
 function formatChatModelDisplay(value: string): string {
