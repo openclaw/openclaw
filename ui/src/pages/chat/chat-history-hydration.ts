@@ -53,6 +53,7 @@ import {
   retireInitialChatSnapshot,
   setChatHistoryLoad,
   setChatHistoryRetrying,
+  shouldCapReconnectHistory,
   shouldRequestCompactOpening,
 } from "./chat-history-state.ts";
 import { readRunProjections, applyHistoryRun } from "./chat-history-stream.ts";
@@ -402,6 +403,8 @@ export async function hydrateChatHistory(
     state.resetChatInputHistoryNavigation?.();
   }
   state.chatLoading = true;
+  const reconnectCap = shouldCapReconnectHistory(state);
+  let reconnectCapped = false;
   const matchesOpeningReceipt = (compactOpening: boolean) => {
     const receipt = requests.initialHistory;
     return (
@@ -418,6 +421,7 @@ export async function hydrateChatHistory(
             undefined,
             compactOpening,
             receipt.commandRevision,
+            reconnectCap,
           ),
         )
     );
@@ -425,6 +429,7 @@ export async function hydrateChatHistory(
   const request = async (cursor?: string, compactOpening = false) => {
     const matchesReceipt = matchesOpeningReceipt(compactOpening);
     const requestedCursor = matchesReceipt ? undefined : cursor;
+    reconnectCapped = reconnectCap && requestedCursor === undefined;
     const initialHistory = requests.initialHistory;
     delete requests.initialHistory;
     const historyState = readChatHistoryState(state, requestedCursor);
@@ -468,6 +473,7 @@ export async function hydrateChatHistory(
         : method === "chat.startup"
           ? readStartupCommands(state)?.revision
           : undefined,
+      reconnectCap,
     );
     retainedHistory = undefined;
     return response;
@@ -861,7 +867,8 @@ export async function hydrateChatHistory(
     }
     const res = response;
     requests.compactOpeningSessionKey =
-      compactPageRequested && !requests.acceptedHistory && previousMessages.length === 0
+      (compactPageRequested && !requests.acceptedHistory && previousMessages.length === 0) ||
+      reconnectCapped
         ? sessionKey
         : undefined;
     requests.compactOpeningMs = requests.compactOpeningSessionKey ? openingMs : undefined;

@@ -117,6 +117,7 @@ type ChatHistoryPaneRequests = {
   >;
   subscriptionRetry?: AbortController;
   initialHistory?: InitialChatHistoryReceipt;
+  reconnectOpening?: { sessionKey: string; agentId?: string };
   compactOpeningSessionKey?: string;
   compactOpeningMs?: number;
   historyRead?: AbortController;
@@ -166,6 +167,27 @@ export function chatHistoryRequests(owner: object): ChatHistoryPaneRequests {
     chatHistoryPaneRequests.set(owner, requests);
   }
   return requests;
+}
+
+function reconnectHistoryTarget(state: ChatState) {
+  return {
+    sessionKey: state.sessionKey,
+    agentId: isUiSelectedGlobalSessionKey(state, state.sessionKey)
+      ? resolveUiSelectedSessionAgentId(state)
+      : undefined,
+  };
+}
+
+export function markReconnectHistoryCap(state: ChatState): void {
+  chatHistoryRequests(state).reconnectOpening = reconnectHistoryTarget(state);
+}
+
+export function shouldCapReconnectHistory(state: ChatState): boolean {
+  const pending = chatHistoryRequests(state).reconnectOpening;
+  const target = reconnectHistoryTarget(state);
+  return Boolean(
+    pending && pending.sessionKey === target.sessionKey && pending.agentId === target.agentId,
+  );
 }
 
 export function shouldRequestCompactOpening(state: ChatState, hasCompactReceipt = false): boolean {
@@ -291,6 +313,12 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
     state.resetChatInputHistoryNavigation?.();
   } else if (load.phase === "committed") {
     delete requests.recallInvalidated;
+    if (
+      requests.reconnectOpening?.sessionKey === load.sessionKey &&
+      requests.reconnectOpening.agentId === load.requestAgentId
+    ) {
+      delete requests.reconnectOpening;
+    }
     requests.acceptedHistory = load;
     const target = requests.sendTarget;
     if (!target || target.sessionId !== load.sessionId || !matchesChatSendTarget(state, target)) {
@@ -588,6 +616,7 @@ export function resetChatHistoryProjection(
   requests.historyVersion += 1;
   delete requests.delayedAck;
   delete requests.initialHistory;
+  delete requests.reconnectOpening;
   delete requests.compactOpeningSessionKey;
   delete requests.compactOpeningMs;
   delete requests.windowReset;

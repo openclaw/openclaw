@@ -32,6 +32,7 @@ import {
 } from "./chat-history-retry.ts";
 import {
   chatHistoryRequests,
+  shouldCapReconnectHistory,
   shouldRequestCompactOpening,
   getChatHistoryLoadState,
   setChatHistoryLoad,
@@ -299,6 +300,7 @@ async function synchronizeSelectedSessionMessageSubscription(
               readChatHistoryState(state, cursor),
               shouldRequestCompactOpening(state),
               readStartupCommands(state)?.revision,
+              shouldCapReconnectHistory(state),
             )
           : undefined;
         admit();
