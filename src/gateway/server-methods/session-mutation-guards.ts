@@ -3,6 +3,7 @@ import { withSessionPendingInputAuthorityGuard } from "../../config/sessions/ses
 import {
   captureExternalSessionCommitGuard,
   composeSessionSourceAssertion,
+  processOnlySessionSource,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import { isGatewayWorkerApprovalMethod } from "../../infra/approval-gateway-runtime-methods.js";
@@ -80,7 +81,7 @@ export function readGatewayRequestMutationAuthority(
     return retained;
   }
   const { client, signal, hasCurrentClientAuthority, sessionMutationCommitGuard } = options;
-  const assertNotAborted = () => signal?.throwIfAborted();
+  const assertNotAborted = processOnlySessionSource(() => signal?.throwIfAborted());
   const assertLifetimeCurrent = composeSessionSourceAssertion(
     [captureExternalSessionCommitGuard(sessionMutationCommitGuard)],
     (assertSource) => {

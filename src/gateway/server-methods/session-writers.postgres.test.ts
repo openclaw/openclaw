@@ -47,6 +47,7 @@ import {
   flushAgentToolUsage,
   readAgentToolUsageForRanking,
 } from "../../config/sessions/tool-usage.js";
+import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { captureAgentRunTerminalPersistence } from "../../infra/agent-run-terminal-writes.js";
 import * as sqlite from "../../infra/bun-sqlite-library.js";
@@ -72,6 +73,7 @@ import { agentDatabaseWriteAdmissionState as state } from "../../state/openclaw-
 import * as admission from "../../state/openclaw-agent-write-admission.js";
 import { createSqliteTrajectoryRuntimeSink as sink } from "../../trajectory/runtime-store-writer.js";
 import { createTrajectoryEvent } from "../../trajectory/runtime-store.test-support.js";
+import { captureGatewayDeviceRevocation } from "../device-revocation.js";
 import { startGatewayEventSubscriptions } from "../server-runtime-subscriptions.js";
 import { createSubscriptionTestFixture } from "../server-runtime-subscriptions.test-support.js";
 import { createSessionLifecyclePersistenceOwner } from "../session-lifecycle-persistence-owner.js";
@@ -79,6 +81,8 @@ import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import { handleChatAbortRequestWithLifecycle as handler } from "./chat-abort-handler.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
 import * as rpc from "./chat.abort.test-helpers.js";
+import { createSessionAbortPersistence } from "./session-abort-persistence.js";
+import { bindGatewayRequestHandlerMutationAuthority } from "./session-mutation-guards.js";
 import {
   createSessionMutationContext,
   startSessionMutationRequest,
@@ -1044,7 +1048,34 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       runAdmission.close();
     }
   });
-  it.each(["embedded", "whole-chat"])(
+  it("refuses a Stop save when the prepared requester entry changed", async () => {
+    await captureRuntimeConfigAsyncReader()();
+    const runId = randomUUID();
+    const target = chat({ runId });
+    const requester = chat();
+    const assertCurrent = captureSessionEntrySourceAssertion({
+      scope: requester.scope,
+      fields: ["sessionId"],
+      expected: { sessionId: randomUUID() },
+      assertCurrent: checkCurrent,
+      refuse: () => {
+        throw new Error("Requester changed");
+      },
+    });
+    const request = {
+      ...target.scope,
+      lifecycleGeneration: getAgentEventLifecycleGeneration(),
+      chatRunState: undefined,
+      stopRequested: true,
+      assertCurrent,
+    };
+    const save = createSessionAbortPersistence(request);
+    await expect(save({ runId, sessionId: target.scope.sessionId })).rejects.toThrow(
+      "Requester changed",
+    );
+    expect((await exact(target))?.activeWriterRunId).toBe(runId);
+  });
+  it.each(["embedded", "whole-chat", "device"])(
     "replies to %s Stop after saving killed while another chat is blocked",
     async (kind) => {
       const runId = randomUUID();
@@ -1061,7 +1092,31 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
           kind === "embedded"
             ? Promise.resolve(stopSession(sessionKey, respond, undefined, { runId }, null))
             : rpc.invokeChatAbortHandler({
-                handler,
+                handler:
+                  kind === "device"
+                    ? async (options) => {
+                        const caller = captureGatewayDeviceRevocation(
+                          options.context,
+                          {},
+                          () => true,
+                        );
+                        try {
+                          const request = {
+                            ...options,
+                            hasCurrentClientAuthority: caller.isCurrent,
+                          };
+                          await handler(
+                            bindGatewayRequestHandlerMutationAuthority(
+                              request,
+                              { ...request },
+                              undefined,
+                            ),
+                          );
+                        } finally {
+                          caller.release();
+                        }
+                      }
+                    : handler,
                 context: rpc.createChatAbortContext({ getRuntimeConfig }),
                 request: { sessionKey },
                 client: { connect: { scopes: ["operator.admin"] } },
