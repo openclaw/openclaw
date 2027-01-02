@@ -148,6 +148,8 @@ internal class SafeRemoteImageStore(
         }
     }
 
+  fun peek(url: String): RemoteImageResult? = cache.get(url)
+
   suspend fun get(url: String): RemoteImageResult = cache.get(url) ?: fetcher(url).also { cache.put(url, it) }
 }
 

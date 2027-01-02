@@ -5,6 +5,7 @@ import ai.openclaw.app.ui.image.RemoteImageResult
 import ai.openclaw.app.ui.image.decodeRemoteImageBitmap
 import ai.openclaw.app.ui.image.safeRemoteImageStore
 import android.util.Base64
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -32,6 +33,9 @@ import java.util.Locale
 private const val AGENT_AVATAR_MAX_DIMENSION = 256
 private const val AGENT_AVATAR_MAX_BYTES = 2 * 1024 * 1024
 private const val AGENT_AVATAR_MAX_DATA_URL_PREFIX_CHARS = 26
+private const val AGENT_AVATAR_DATA_CACHE_MAX_BYTES = 4 * 1024 * 1024
+private const val AGENT_AVATAR_DATA_CACHE_ENTRIES = 16
+private const val AGENT_AVATAR_DATA_MIN_BYTES = AGENT_AVATAR_DATA_CACHE_MAX_BYTES / AGENT_AVATAR_DATA_CACHE_ENTRIES
 
 // Keep Android decoding inside the Gateway's shared avatar payload boundary.
 private const val AGENT_AVATAR_MAX_DATA_URL_CHARS =
@@ -39,6 +43,18 @@ private const val AGENT_AVATAR_MAX_DATA_URL_CHARS =
 private val dataImageBase64Prefix =
   Regex("^data:(image/[a-z0-9.+-]+);base64,", RegexOption.IGNORE_CASE)
 private val remoteImagePrefix = Regex("^https?://", RegexOption.IGNORE_CASE)
+private val agentDataAvatarCache =
+  object : LruCache<AgentAvatarSource.Data, RemoteImageResult>(AGENT_AVATAR_DATA_CACHE_MAX_BYTES) {
+    override fun sizeOf(
+      key: AgentAvatarSource.Data,
+      value: RemoteImageResult,
+    ): Int =
+      when (value) {
+        is RemoteImageResult.Raster -> value.bitmap.allocationByteCount.coerceAtLeast(AGENT_AVATAR_DATA_MIN_BYTES)
+        is RemoteImageResult.Svg -> value.bytes.size.coerceAtLeast(AGENT_AVATAR_DATA_MIN_BYTES)
+        RemoteImageResult.Failed -> AGENT_AVATAR_DATA_MIN_BYTES
+      }
+  }
 
 internal sealed interface AgentAvatarSource {
   data class Data(
@@ -81,8 +97,9 @@ internal fun ClawAgentAvatar(
     fallback()
     return
   }
-  var result by remember(source) { mutableStateOf<RemoteImageResult?>(null) }
+  var result by remember(source) { mutableStateOf(peekCachedAgentAvatar(source)) }
   LaunchedEffect(source) {
+    if (result != null) return@LaunchedEffect
     result =
       when (source) {
         is AgentAvatarSource.Remote -> {
@@ -91,17 +108,8 @@ internal fun ClawAgentAvatar(
 
         is AgentAvatarSource.Data -> {
           withContext(Dispatchers.Default) {
-            val bytes = decodeAgentAvatarBase64(source.base64) ?: return@withContext null
-            if (source.mimeType == "image/svg+xml") {
-              RemoteImageResult.Svg(bytes)
-            } else {
-              decodeRemoteImageBitmap(
-                bytes = bytes,
-                maxDimension = AGENT_AVATAR_MAX_DIMENSION,
-                expectedContentType = source.mimeType,
-              )?.let { RemoteImageResult.Raster(it) }
-            }
-          }
+            decodeAgentAvatarData(source)
+          }.also { agentDataAvatarCache.put(source, it) }
         }
       }
   }
@@ -153,6 +161,24 @@ private fun SvgAgentAvatar(
     modifier = Modifier.size(size).clip(shape),
     contentScale = ContentScale.Crop,
   )
+}
+
+private fun peekCachedAgentAvatar(source: AgentAvatarSource): RemoteImageResult? =
+  when (source) {
+    is AgentAvatarSource.Remote -> safeRemoteImageStore.peek(source.url)
+    is AgentAvatarSource.Data -> agentDataAvatarCache.get(source)
+  }
+
+private fun decodeAgentAvatarData(source: AgentAvatarSource.Data): RemoteImageResult {
+  val bytes = decodeAgentAvatarBase64(source.base64) ?: return RemoteImageResult.Failed
+  if (source.mimeType == "image/svg+xml") {
+    return RemoteImageResult.Svg(bytes)
+  }
+  return decodeRemoteImageBitmap(
+    bytes = bytes,
+    maxDimension = AGENT_AVATAR_MAX_DIMENSION,
+    expectedContentType = source.mimeType,
+  )?.let(RemoteImageResult::Raster) ?: RemoteImageResult.Failed
 }
 
 private fun decodeAgentAvatarBase64(base64: String): ByteArray? =

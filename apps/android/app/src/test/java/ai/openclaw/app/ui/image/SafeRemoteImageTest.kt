@@ -360,6 +360,18 @@ class SafeRemoteImageTest {
       assertEquals(1, server.requestCount)
     }
 
+  @Test
+  fun peekReturnsCachedResultSynchronouslyAfterFetch() =
+    withServer { server ->
+      server.enqueue(imageResponse(pngBytes(width = 8, height = 8)))
+      val store = SafeRemoteImageStore(fetcher = imageFetcher()::fetch)
+      val imageUrl = server.url("/cached.png").toString()
+
+      assertNull(store.peek(imageUrl))
+      val loaded = store.get(imageUrl)
+      assertSame(loaded, store.peek(imageUrl))
+    }
+
   private suspend fun assertCancelsCall(
     fetch: Deferred<*>,
     events: CancellationEvents,
