@@ -220,11 +220,10 @@ export async function appendSessionTurnInWorker(
     const operation = {
       database,
       chatKeys:
-        options.initialSessionEntry ||
-        (!actor &&
-          (custody ||
-            options.resolveRuntimeTarget ||
-            messages.some((append) => append.workerPreparation?.beforeFreshMessageCommit)))
+        !actor &&
+        (custody ||
+          options.resolveRuntimeTarget ||
+          messages.some((append) => append.workerPreparation?.beforeFreshMessageCommit))
           ? undefined
           : sessionActorWriteKeys(scope.sessionKey, plan),
       workspaceEvidence: ownerSource?.workspaceEvidence,
