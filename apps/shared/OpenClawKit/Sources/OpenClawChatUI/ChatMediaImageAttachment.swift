@@ -66,6 +66,7 @@ public final class OpenClawChatImageMemory {
         private let key: NSString
         private(set) var image: UIImage?
         private(set) var isPreview = false
+        private(set) var arrivedDuringScroll = false
         private(set) var removed = false
         private(set) var cleared = false
 
@@ -74,8 +75,9 @@ public final class OpenClawChatImageMemory {
             self.key = key
         }
 
-        func store(_ image: UIImage, isPreview: Bool = false) {
+        func store(_ image: UIImage, isPreview: Bool = false, scrolling: Bool = false) {
             guard !self.cleared, !self.removed, !isPreview || self.image == nil else { return }
+            if self.image == nil { self.arrivedDuringScroll = scrolling }
             self.image = image
             self.isPreview = isPreview
             let cost = image.cgImage.map { $0.bytesPerRow * $0.height }
@@ -367,7 +369,6 @@ struct ChatMediaImageAttachment: View {
 
     /// Keeps the last known size while an evicted image reloads.
     @State private var rememberedSize: CGSize?
-    @State private var heldPlaceholderID: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openClawChatGateway) private var gateway
     @Environment(\.imageComment) private var imageComment
@@ -420,9 +421,10 @@ struct ChatMediaImageAttachment: View {
             self.gatewaySize = nil
         }
         self.imageScope = imageScope
-        self.scopedTile = imageScope?.tile(artifactId, preview: memoryAlias)
+        let tile = imageScope?.tile(artifactId, preview: memoryAlias)
+        self.scopedTile = tile
         self._rememberedSize = State(initialValue: ChatMediaImageMemory.size(for: artifactId)
-            ?? memoryAlias.flatMap(ChatMediaImageMemory.size(for:)))
+            ?? memoryAlias.flatMap(ChatMediaImageMemory.size(for:)) ?? tile?.image?.size)
         #else
         self._state = State(initialValue: .loading)
         #endif
@@ -431,7 +433,9 @@ struct ChatMediaImageAttachment: View {
     var body: some View {
         #if os(iOS)
         self.boxedImage
-            .onDisappear { self.heldPlaceholderID = nil }
+            .onDisappear {
+                if self.keepsPlaceholder { self.rememberedSize = self.pixelSize }
+            }
             .task(
                 id: "\(self.artifactId):\(self.resolverReady):\(self.retryGeneration):\(ObjectIdentifier(self.tile))")
             {
@@ -443,6 +447,10 @@ struct ChatMediaImageAttachment: View {
     }
 
     #if os(iOS)
+    private var keepsPlaceholder: Bool {
+        self.gatewaySize == nil && self.rememberedSize == nil && self.tile.arrivedDuringScroll
+    }
+
     private var pixelSize: CGSize? {
         if let known = self.gatewaySize ?? self.rememberedSize { return known }
         guard case let .loaded(image) = self.state else { return nil }
@@ -458,7 +466,7 @@ struct ChatMediaImageAttachment: View {
             ?? ChatImageBox(
                 pixelSize: self.pixelSize,
                 maxWidth: self.maxWidth,
-                keepingPlaceholder: self.heldPlaceholderID == self.artifactId)
+                keepingPlaceholder: self.keepsPlaceholder)
         return box {
             ZStack {
                 shape.fill(OpenClawChatTheme.assistantText.opacity(0.07))
@@ -539,16 +547,10 @@ struct ChatMediaImageAttachment: View {
             return
         }
         let size = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
-        if self.tileSide == nil, self.pixelSize == nil, let readingPosition {
-            if readingPosition.isReaderScrolling {
-                self.heldPlaceholderID = self.artifactId
-            } else {
-                readingPosition.imageWillResize()
-            }
-        }
+        if self.tileSide == nil, self.pixelSize == nil { self.readingPosition?.imageWillResize() }
         ChatMediaImageMemory.storeSize(size, for: self.artifactId)
-        self.rememberedSize = size
-        self.tile.store(image)
+        self.tile.store(image, scrolling: self.readingPosition?.isReaderScrolling == true)
+        if !self.keepsPlaceholder { self.rememberedSize = size }
     }
     #else
     private var legacyBody: some View {

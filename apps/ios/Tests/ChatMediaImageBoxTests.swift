@@ -568,11 +568,21 @@ final class TranscriptImageShareTests: XCTestCase {
         let id = UUID().uuidString
         let ids = (0..<24).map { _ in UUID() }
         let bytes = UIGraphicsImageRenderer(size: CGSize(width: 150, height: 450)).pngData { _ in }
+        let scope = OpenClawChatImageScope(memory: OpenClawChatImageMemory()) { artifact in
+            .init(
+                gatewayID: "home",
+                credentialBinding: "a",
+                sessionKey: "main",
+                agentID: "main",
+                artifactID: artifact,
+                variant: .intermediate)
+        }
         let photo = ChatMediaImageAttachment(
             artifactId: id,
             label: "Portrait",
             width: nil,
             height: nil,
+            imageScope: scope,
             resolverReady: true,
             load: { _ in
                 var iterator = release.stream.makeAsyncIterator()
@@ -581,7 +591,7 @@ final class TranscriptImageShareTests: XCTestCase {
             })
         let host = UIHostingController(rootView: List(0..<ids.count, id: \.self) { index in
             Group {
-                if index == 2 {
+                if index == 2 || (scrolling && index == 3) {
                     photo
                 } else {
                     Color.clear.frame(height: 74)
@@ -606,20 +616,24 @@ final class TranscriptImageShareTests: XCTestCase {
         list.layoutIfNeeded()
         position.readerSettled()
         follow.isUserScrolling = scrolling
-        let before = try row(3).minY - list.contentOffset.y
+        let readingIndex = scrolling ? 4 : 3
+        let before = try row(readingIndex).minY - list.contentOffset.y
         XCTAssertGreaterThan(before, 0)
         release.continuation.yield()
         for _ in 0..<100 where ChatImageViewerSources.view(for: id)?.image == nil {
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertNotNil(ChatImageViewerSources.view(for: id)?.image)
+        let thumbnail = try XCTUnwrap(ChatImageViewerSources.view(for: id))
+        XCTAssertNotNil(thumbnail.image)
+        list.layoutIfNeeded()
         if scrolling {
             XCTAssertEqual(try row(2).height, placeholder.height, accuracy: 1)
+            XCTAssertEqual(try row(3).height, placeholder.height, accuracy: 1)
+            XCTAssertEqual(thumbnail.bounds.width * 3, thumbnail.bounds.height, accuracy: 1)
         } else {
             XCTAssertGreaterThan(try row(2).height, placeholder.height + 20)
         }
-        list.layoutIfNeeded()
-        XCTAssertEqual(try row(3).minY - list.contentOffset.y, before, accuracy: 1)
+        XCTAssertEqual(try row(readingIndex).minY - list.contentOffset.y, before, accuracy: 1)
     }
 
     func testManagedPortraitKeepsItsDimensionsOnRemountBeforeBytesArrive() async throws {
