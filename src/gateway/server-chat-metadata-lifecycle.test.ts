@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   createRuntime: vi.fn(),
   fail: vi.fn(),
   invalidate: vi.fn(),
+  publishModelListConfig: vi.fn(),
   read: vi.fn(),
   readStartup: vi.fn(),
   refresh: vi.fn(),
@@ -85,11 +86,13 @@ beforeEach(() => {
   mocks.createRuntime.mockReturnValue({
     fail: mocks.fail,
     invalidate: mocks.invalidate,
+    publishModelListConfig: mocks.publishModelListConfig,
     read: mocks.read,
     readStartup: mocks.readStartup,
     refresh: mocks.refresh,
     stop: mocks.stop,
   });
+  mocks.publishModelListConfig.mockReturnValue(new Set());
   mocks.refresh.mockResolvedValue(undefined);
   mocks.registerAuthListener.mockReturnValue(mocks.unregisterAuthListener);
   mocks.registerModelListener.mockReturnValue(mocks.unregisterModelListener);
@@ -303,12 +306,14 @@ it("retires model choices at its config commit before pending metadata settles",
   try {
     await entered.promise;
     publishOperatorRoleConfigChange({});
+    expect(mocks.publishModelListConfig).not.toHaveBeenCalled();
     expect(broadcast).not.toHaveBeenCalled();
     committedConfig = {
       ...committedConfig,
       auth: { profiles: { account: { provider: "fixture", mode: "api_key" } } },
     };
     publishOperatorRoleConfigChange(ownedContext);
+    expect(mocks.publishModelListConfig).toHaveBeenCalledExactlyOnceWith(committedConfig);
     expect(broadcast).not.toHaveBeenCalled();
     committedConfig = { ...committedConfig, agents: { entries: { main: {}, "new-agent": {} } } };
     publishOperatorRoleConfigChange(ownedContext);
