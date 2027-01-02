@@ -101,7 +101,7 @@ type NodeExecutionTarget = {
 
 type PreparedNodeRun = {
   plan: SystemRunApprovalPlan;
-  legacyRelativeCwd?: boolean;
+  unconfirmedCwd?: boolean;
   argv: string[];
   rawCommand: string;
   cwd: string | undefined;
@@ -617,7 +617,7 @@ export async function dispatchNodeSystemRun(params: {
   };
 }
 
-export const INVALID_NODE_PREPARE_RESPONSE =
+const INVALID_NODE_PREPARE_RESPONSE =
   "invalid system.run.prepare response: verify the command and working directory on the node, then prepare again.";
 
 export async function prepareNodeSystemRun(params: {
@@ -693,7 +693,7 @@ export async function prepareNodeSystemRun(params: {
     companionRetryHint: prepared.companionRetryHint,
     companionProbeMs: prepared.execHost === "app" ? prepareTimeoutMs : undefined,
     plan: prepared.plan,
-    legacyRelativeCwd: prepared.legacyRelativeCwd,
+    unconfirmedCwd: prepared.unconfirmedCwd,
     argv: prepared.plan.argv,
     rawCommand: prepared.plan.commandText,
     cwd: prepared.plan.cwd ?? params.request.workdir,
@@ -1113,7 +1113,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     unboundExecutableLookup: inspection.some((segment) => segment.shellBinding === "changed-path"),
     autoReviewEligibility,
     allowAlwaysPersistence:
-      params.prepared.legacyRelativeCwd ||
+      params.prepared.unconfirmedCwd ||
       oneShotLauncher ||
       ((launcherSatisfied !== undefined ||
         params.prepared.execHost === "app" ||

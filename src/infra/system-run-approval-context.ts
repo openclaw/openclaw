@@ -108,7 +108,7 @@ export type NodeAllowAlwaysCoverage = {
 
 type PreparedRunPayload = {
   plan: SystemRunApprovalPlan;
-  legacyRelativeCwd?: boolean;
+  unconfirmedCwd?: boolean;
   execHost?: "app";
   appSupportsCwdArgvV2?: boolean;
   appSupportsCallerAllowlist?: boolean;
@@ -284,7 +284,7 @@ export function parsePreparedSystemRunPayload(
   if (!plan || allowAlwaysCoverage === null) {
     return null;
   }
-  let legacyRelativeCwd = false;
+  let unconfirmedCwd = false;
   if (request?.workdir) {
     const { workdir, platform } = request;
     const skill = workdir.startsWith("node://");
@@ -301,16 +301,20 @@ export function parsePreparedSystemRunPayload(
     if (
       resolution === undefined &&
       !skill &&
-      !(isWindowsNodePlatform(platform) ? path.win32 : path.posix).parse(workdir).root &&
       (request.ask !== "off" || (execPolicy && execPolicy.ask !== "off"))
     ) {
-      if (!plan.cwd || !matchesRelativeWorkdir(workdir, plan.cwd, platform)) {
-        return null;
+      const target = isWindowsNodePlatform(platform) ? path.win32 : path.posix;
+      if (!target.parse(workdir).root) {
+        if (!plan.cwd || !matchesRelativeWorkdir(workdir, plan.cwd, platform)) {
+          return null;
+        }
+        unconfirmedCwd = true;
+      } else if (platform === "linux" && plan.cwd?.startsWith("/run/")) {
+        unconfirmedCwd = matchesLegacyWorkdir(workdir, `/var${plan.cwd}`, platform);
       }
-      legacyRelativeCwd = true;
     }
     const canonical =
-      legacyRelativeCwd ||
+      unconfirmedCwd ||
       (resolution === undefined && workdir === plan.cwd) ||
       (plan.cwd &&
         (resolution === undefined
@@ -340,7 +344,7 @@ export function parsePreparedSystemRunPayload(
   }
   return {
     plan,
-    ...(legacyRelativeCwd ? { legacyRelativeCwd } : {}),
+    ...(unconfirmedCwd ? { unconfirmedCwd } : {}),
     ...(raw.execHost === "app" ? { execHost: raw.execHost, ...parseMacCompanionSupport(raw) } : {}),
     ...(execPolicy ? { execPolicy } : {}),
     ...(allowAlwaysCoverage ? { allowAlwaysCoverage } : {}),

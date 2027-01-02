@@ -370,6 +370,12 @@ describe("direct node run", () => {
 
   it.each([
     ["linux", "/srv/reports/", "/srv/reports", true],
+    ["linux", "/var/run/lock", "/run/lock", true],
+    ["linux", "/var/run/lock/reports/", "/run/lock/reports", true],
+    ["linux", "/var/run/lock/reports", "/run/lock/reports-old", false],
+    ["linux", "/var/run/../run/lock", "/run/lock", false],
+    ["linux", "/var/runtime/reports", "/runtime/reports", false],
+    ["darwin", "/var/run/lock", "/run/lock", false],
     ["linux", "./reports/", "/srv/reports", true],
     ["linux", "reports/../reports", "/srv/reports", true],
     ["linux", "reports/../../reports", "/srv/reports", false],

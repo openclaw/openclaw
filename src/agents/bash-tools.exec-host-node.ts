@@ -41,7 +41,6 @@ import {
   analyzeNodeApprovalRequirement,
   buildNodeSystemRunInvoke,
   dispatchNodeSystemRun,
-  INVALID_NODE_PREPARE_RESPONSE,
   prepareNodeSystemRun,
   resolveNodeExecutionTarget,
 } from "./bash-tools.exec-host-node-phases.js";
@@ -181,16 +180,18 @@ async function reviewNodeHostCommand(
       durableApprovalSatisfied,
     }) ||
     inlineEvalHit !== null ||
-    (prepared.legacyRelativeCwd === true &&
+    (prepared.unconfirmedCwd === true &&
       effectiveSecurity === "allowlist" &&
       effectiveAsk === "on-miss" &&
       !params.nonInteractiveApproval);
   if (
-    prepared.legacyRelativeCwd &&
+    prepared.unconfirmedCwd &&
     !requiresAsk &&
     (effectiveSecurity !== "full" || nodeSecurity === undefined || prepared.plan.mutableFileOperand)
   ) {
-    throw new Error(INVALID_NODE_PREPARE_RESPONSE);
+    throw execHostShared.execDeniedError(
+      "exec denied: the node did not confirm how it resolved the relative path or directory alias. Update the node or use the equivalent absolute directory if the node can enforce all required permissions.",
+    );
   }
   if (
     !requiresAsk &&
@@ -328,7 +329,7 @@ async function reviewNodeHostCommand(
     const autoReviewBlockedByNodePolicy =
       params.autoReview === true &&
       hostAsk !== "always" &&
-      (prepared.legacyRelativeCwd ||
+      (prepared.unconfirmedCwd ||
         !nodeApprovalPolicyKnown ||
         nodeAsk === "always" ||
         (nodeSecurity !== undefined && minSecurity(hostSecurity, nodeSecurity) !== hostSecurity));
@@ -440,7 +441,7 @@ async function reviewNodeHostCommand(
           fallback: Awaited<ReturnType<typeof resolveCurrentTimeoutFallback>> | undefined,
         ) =>
           Boolean(target.machine) ||
-          prepared.legacyRelativeCwd === true ||
+          prepared.unconfirmedCwd === true ||
           (fallback?.requiresExplicitApproval ?? inlineEvalHit !== null),
         requiresAutoReviewHumanApproval: autoReviewRequiresHumanApproval,
       };

@@ -85,6 +85,7 @@ vi.mock("./tools/gateway.js", () => ({
 let state: OpenClawTestState;
 let printfRealPath: string;
 let invokeCount: number;
+let nodePlatform: string;
 let rawPolicyReadable: boolean;
 let legacyPrepare: boolean;
 let legacyForwarding: boolean;
@@ -117,6 +118,7 @@ beforeEach(async ({ onTestFinished }) => {
   await captureRuntimeConfigAsyncReader()();
   saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
   invokeCount = 0;
+  nodePlatform = "darwin";
   rawPolicyReadable = true;
   legacyPrepare = false;
   legacyForwarding = false;
@@ -145,7 +147,7 @@ beforeEach(async ({ onTestFinished }) => {
           {
             nodeId: "node-1",
             connected: true,
-            platform: "darwin",
+            platform: nodePlatform,
             caps: [
               nodeHost.app ? "system" : "system.run.execution-context.v1",
               ...(nodeHost.enforcesAllowlist ? ["system.run.allowlist.v1"] : []),
@@ -2383,6 +2385,42 @@ it.each([
   },
 );
 
+it.runIf(process.platform === "linux" && process.getuid?.() !== 0).for(["allow-once", null])(
+  "binds the legacy Linux directory alias to a single review (decision: %s)",
+  async (decision, { skip }) => {
+    const workdir = "/var/run/lock";
+    const cwd = "/run/lock";
+    if ((await fs.realpath(workdir).catch(() => undefined)) !== cwd) {
+      skip("Requires /var/run pointing to /run with a lock directory");
+    }
+    nodePlatform = "linux";
+    savePolicy({ security: "full", ask: "always", askFallback: "full" });
+    afterPrepare = async (payload) => {
+      delete payload.cwdResolution;
+    };
+    const execution = execute({ command: "/bin/pwd -P", workdir, ask: "always" });
+    await waitForDecision(execution);
+    const approvals = rpc.mock.calls.filter(([method]) => method === "exec.approval.request");
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0]?.[2]).toMatchObject({
+      cwd,
+      systemRunPlan: { cwd },
+      unavailableDecisions: ["allow-always"],
+    });
+    resolveDecision({ decision });
+    if (decision === null) {
+      await expect(execution).rejects.toThrow(/approval-timeout/);
+      expect(invokeCount).toBe(0);
+    } else {
+      expect((await execution).details).toMatchObject({
+        status: "completed",
+        aggregated: `${cwd}\n`,
+      });
+      expect(invokeCount).toBe(1);
+    }
+  },
+);
+
 it.each([
   ["full", "always", false, false],
   ["allowlist", "on-miss", false, false],
@@ -2440,17 +2478,23 @@ it("runs a legacy relative directory without a prompt under full access with ask
 it("does not use a saved match to accept an unverified relative directory", async () => {
   saveRules([{ pattern: await fs.realpath("/bin/pwd") }]);
   const command = { command: "/bin/pwd -P", workdir: "src/agents", nonInteractiveApproval: true };
+  const cwd = await fs.realpath(command.workdir);
   const current = await executeWithApproval(command);
   expect(current.details).toMatchObject({
     status: "completed",
-    aggregated: (await fs.realpath(command.workdir)) + "\n",
+    aggregated: `${cwd}\n`,
   });
   afterPrepare = async (payload) => {
     delete payload.cwdResolution;
   };
-  await expect(executeWithApproval(command)).rejects.toThrow("invalid system.run.prepare response");
-  expect(calledRpc("exec.approval.request")).toBe(false);
+  await expect(executeWithApproval(command)).rejects.toThrow(
+    /did not confirm.*relative.*directory.*Update the node.*equivalent absolute directory.*permissions/,
+  );
   expect(invokeCount).toBe(1);
+  const retry = await executeWithApproval({ ...command, workdir: cwd });
+  expect(retry.details).toMatchObject({ status: "completed", aggregated: `${cwd}\n` });
+  expect(calledRpc("exec.approval.request")).toBe(false);
+  expect(invokeCount).toBe(2);
 });
 
 it.each(["current", "legacy"])(
