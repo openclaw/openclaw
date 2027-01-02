@@ -188,6 +188,14 @@ struct ChatLaunchRestoreTests {
             app.setScenePhase(.background)
             app.setScenePhase(.active)
             #expect(removalReads.withLock { $0 } == 1)
+
+            // An unfinished removal left pending by startup still retries on activation.
+            try databases.stageGatewayRemoval(gatewayID: "gw-unfinished")
+            databases.resolvePendingGatewayRemovals(
+                registeredGatewayIDs: ["gw-unfinished"], excludingActiveGatewayIDs: ["gw-unfinished"])
+            #expect(databases.hasUnfinishedGatewayRemovals)
+            databases.resolvePendingGatewayRemovals(registeredGatewayIDs: ["gw-unfinished"])
+            #expect(!databases.hasUnfinishedGatewayRemovals)
             app.setScenePhase(.background)
         }
     }

@@ -1878,9 +1878,10 @@ final class NodeAppModel {
             if let clientDatabases, !self.isResettingClientDatabases {
                 let justImported = self.launchRestoredClientDatabases
                 self.launchRestoredClientDatabases = false
-                if !justImported || clientDatabases.hasUnreadLegacyDatabase {
+                let needsPendingRemovalRetry = !justImported || clientDatabases.hasUnfinishedGatewayRemovals
+                if needsPendingRemovalRetry || clientDatabases.hasUnreadLegacyDatabase {
                     let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
-                    if !justImported {
+                    if needsPendingRemovalRetry {
                         self.resolvePendingChatOfflineRemovals(
                             clientDatabases,
                             registeredGatewayIDs: registeredGatewayIDs)
