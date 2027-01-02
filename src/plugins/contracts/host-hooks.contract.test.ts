@@ -707,6 +707,8 @@ describe("host-hook fixture plugin contract", () => {
     }
     expect(isPluginJsonValue(value)).toBe(false);
     expect(reads).toBe(0);
+    const rejecting = Object.defineProperty(["waiting"], "every", { value: () => false });
+    expect(isPluginJsonValue(rejecting)).toBe(false);
   });
 
   it("rejects non-JSON descriptor schemas before projecting Control UI descriptors", () => {
