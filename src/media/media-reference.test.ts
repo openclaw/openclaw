@@ -70,9 +70,10 @@ it("parses inbound media URIs for sandbox-relative staging", () => {
 
 it.each([
   ["photo#1.png", "photo%231.png"],
-  ["file?v=1.png", "file%3Fv%3D1.png"],
+  ["file?v=1.png", "file%3Fv=1.png"],
   ["100%done.png", "100%25done.png"],
   ["a%20b.png", "a%2520b.png"],
+  ["café.jpg", "café.jpg"],
 ])("round-trips the literal inbound filename %s through a media URI", (id, encoded) => {
   const uri = buildInboundMediaUriFromPath(inboundPath(id));
   expect(uri).toBe(`media://inbound/${encoded}`);

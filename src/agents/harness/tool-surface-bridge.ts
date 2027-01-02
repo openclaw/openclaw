@@ -29,7 +29,14 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
   return createAgentHarnessToolSurfaceRuntimeFromPlan(
     params,
     input.exactToolGrant
-      ? { ...plan, codeModeControlsEnabled: false, toolSearchControlsEnabled: false }
+      ? {
+          ...plan,
+          editorPreference: undefined,
+          codeModeControlsEnabled: false,
+          toolSearchControlsEnabled: false,
+          exactGrantDisabledControls:
+            plan.codeModeControlsEnabled || plan.toolSearchControlsEnabled,
+        }
       : plan,
     pluginExecutionAuthority,
     (runtimeToolAllowlist) =>

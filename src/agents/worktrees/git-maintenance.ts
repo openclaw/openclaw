@@ -7,6 +7,8 @@ import { withContentGitSlot } from "../../infra/git-content-budget.js";
 import { enqueueGitRefMutation, requireGitCommandOutput } from "../../infra/git-exec.js";
 import type { GitOperationStarter } from "../../infra/git-network-retry.js";
 import { lstatIfExists } from "../../infra/path-existence.js";
+import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { GitProcessOperation } from "../../process/spawn-diagnostics.js";
 import { withProjectCheckoutLifecycle } from "../../projects/project-checkout.js";
@@ -37,6 +39,7 @@ import type { ManagedWorktreeGcResult } from "./types.js";
 const log = createSubsystemLogger("agents/worktrees");
 const operation: GitProcessOperation = "worktree.maintenance";
 const WORKTREE_GIT_MAINTENANCE_TIMEOUT_MS = 30 * 60 * 1000;
+const PERSISTENT_COMMIT_GRAPH_LOCK_MS = 24 * 60 * 60 * 1000;
 const PACK_BATCH_MEMORY_BYTES = 256 * 1024 * 1024;
 const PACK_BATCH_COUNT = 1024;
 const PACK_GROUPS = ["promisor", "ordinary"] as const;
@@ -262,6 +265,8 @@ async function maintainWorktreePacks(
   return { packDirectory, retirementPending };
 }
 
+class GitPackIndexBusyError extends Error {}
+
 async function consolidatePacks(
   repoRoot: string,
   env: NodeJS.ProcessEnv,
@@ -435,15 +440,30 @@ async function consolidatePacks(
       return null;
     }
   }
-  await withProjectCheckoutLifecycle(
-    repoRoot,
-    { context, signal: options.signal, waitMs: 0, operation: "worktree.maintenance.index" },
-    async (lease) => {
-      for (const name of ["multi-pack-index", "multi-pack-index.d/multi-pack-index-chain"]) {
-        await remove(path.join(directory, name), lease);
-      }
-    },
-  );
+  try {
+    await withProjectCheckoutLifecycle(
+      repoRoot,
+      { context, signal: options.signal, waitMs: 0, operation: "worktree.maintenance.index" },
+      async (lease) => {
+        for (const name of ["multi-pack-index", "multi-pack-index.d/multi-pack-index-chain"]) {
+          await remove(path.join(directory, name), lease);
+        }
+      },
+    );
+  } catch (error) {
+    // No pack has been published or retired. A fresh pass can safely repeat index removal.
+    if (
+      error instanceof AggregateError ||
+      !isSqliteLockError(error) ||
+      hasSqliteWorkerOutcomeUnknown(error)
+    ) {
+      throw error;
+    }
+    throw new GitPackIndexBusyError(
+      "State database is busy. Retry Git pack maintenance on the next cleanup pass.",
+      { cause: error },
+    );
+  }
   let retirementPending = false;
   if (pending) {
     retirementPending = await retire(pending);
@@ -782,8 +802,11 @@ export function createWorktreeGitMaintenance(
                 "../info/commit-graphs/commit-graph-chain.lock",
               );
               const lock = await lstatIfExists(lockPath).catch(() => undefined);
+              const persistentLock =
+                lock?.isFile() && Date.now() - lock.mtimeMs >= PERSISTENT_COMMIT_GRAPH_LOCK_MS;
+              const skipGraph = lock?.isFile() && !persistentLock;
               const args = ["maintenance", "run", "--auto"];
-              if (!lock?.isFile()) {
+              if (!skipGraph) {
                 args.push("--task=commit-graph");
               }
               args.push("--task=loose-objects");
@@ -791,6 +814,14 @@ export function createWorktreeGitMaintenance(
                 ...options,
                 env: { ...options.env, LC_ALL: "C" },
               });
+              if (persistentLock && isCommitGraphLockContention(result, lockPath)) {
+                const graph = await git.runGit(
+                  repoRoot,
+                  ["commit-graph", "write", "--reachable", "--no-progress"],
+                  options,
+                );
+                return graph.termination !== "exit" || graph.code !== 0;
+              }
               if (
                 !lock &&
                 isCommitGraphLockContention(result, lockPath) &&
@@ -799,7 +830,7 @@ export function createWorktreeGitMaintenance(
                 return true;
               }
               requireGitCommandOutput(`git ${args.join(" ")}`, result);
-              if (lock?.isFile()) {
+              if (skipGraph) {
                 log.info(`Skipped the commit-graph check for ${repoRoot} because the lock exists.`);
               }
               return false;
@@ -819,15 +850,17 @@ export function createWorktreeGitMaintenance(
         );
       } catch (error) {
         assertCurrent();
-        if (error instanceof OpenClawStateLeaseError) {
+        if (error instanceof OpenClawStateLeaseError || error instanceof GitPackIndexBusyError) {
           scheduled.at = 0;
           log.warn(`worktree Git maintenance deferred for ${repoRoot}: ${error.message}`);
           progress.record(
             "git-maintenance",
             "deferred",
-            error.code === "OPENCLAW_STATE_LEASE_HELD"
-              ? "Project checkout or Git maintenance is busy; retry on the next cleanup pass"
-              : "Git maintenance lease was lost; retry on the next cleanup pass",
+            error instanceof GitPackIndexBusyError
+              ? error.message
+              : error.code === "OPENCLAW_STATE_LEASE_HELD"
+                ? "Project checkout or Git maintenance is busy; retry on the next cleanup pass"
+                : "Git maintenance lease was lost; retry on the next cleanup pass",
             repoRoot,
           );
           await report("throttled");

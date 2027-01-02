@@ -1,12 +1,26 @@
 import type { IndexHtmlTransformContext, Plugin } from "vite";
 import { collectControlUiStaticAssets } from "./control-ui-boot-preloads.ts";
 
+const chatMenus = {
+  "chat-session-menu": ["pages/chat/components/chat-header-session-menu-content.tsx"],
+  "sidebar-menus": ["components/sidebar-menus-render.tsx", "pages/chat/pending-session-create.tsx"],
+  "model-picker": ["pages/chat/components/chat-model-picker-panel.tsx"],
+};
+
+const composerMenus = [
+  "pages/chat/components/chat-composer-slash-menu.tsx",
+  "pages/chat/components/chat-composer-skill-menu.tsx",
+  "pages/chat/components/chat-composer-mention-menu.tsx",
+  "pages/chat/components/chat-composer-emoji.tsx",
+];
+
 const entries = {
   "new-session": [
     "pages/new-session/route-loader.ts",
     "pages/new-session/new-session-page-entry.ts",
     "pages/new-session/creation-composer-render.tsx",
   ],
+  "new-session-next": composerMenus,
   templates: ["pages/templates/page.tsx"],
   "templates-next": ["pages/templates/page.tsx"],
   dashboards: ["pages/dashboards/dashboards-page.tsx", "components/board/board-document.tsx"],
@@ -21,8 +35,12 @@ const entries = {
   apps: ["pages/apps/apps-page.tsx"],
   portals: ["pages/portals/portals-page.tsx"],
   palette: ["components/command-palette.tsx"],
-  "model-picker": ["pages/chat/components/chat-model-picker-panel.tsx"],
+  ...chatMenus,
   "chat-next": [
+    "pages/chat/chat-live-events.runtime.ts",
+    "components/markdown-live.ts",
+    ...Object.values(chatMenus).flat(),
+    ...composerMenus,
     "pages/chat/components/chat-composer-queue.tsx",
     "pages/chat/components/chat-effort-picker-panel.tsx",
     "pages/chat/components/chat-composer-plus-menu-content.tsx",
@@ -44,11 +62,6 @@ const entries = {
     "pages/debug/debug-overlay-frame.ts",
     "pages/debug/debug-overlay-layout.runtime.ts",
   ],
-};
-
-const intentEntries = {
-  "chat-session-menu": "pages/chat/components/chat-header-session-menu-content.tsx",
-  "sidebar-menus": "components/sidebar-menus-render.tsx",
 };
 
 export function collectControlUiNavigationPreloads(
@@ -77,12 +90,6 @@ export function collectControlUiNavigationPreloads(
       result[name] = [...assets].filter(
         (file) => bundle[file]?.type === "chunk" || file.endsWith(".css"),
       );
-    }
-  }
-  for (const [name, source] of Object.entries(intentEntries)) {
-    const chunk = findChunk(source);
-    if (chunk) {
-      result[name] = [chunk.fileName];
     }
   }
   return result;

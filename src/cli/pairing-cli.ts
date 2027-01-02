@@ -29,6 +29,7 @@ import { getScopedChannelsCommandSecretTargets } from "./command-secret-targets.
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp } from "./help-format.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
 function parseChannel(raw: unknown, channels: PairingChannel[]): PairingChannel {
   const value = normalizeLowercaseStringOrEmpty(normalizeStringifiedOptionalString(raw) ?? "");
@@ -71,6 +72,7 @@ export function registerPairingCli(program: Command) {
     .command("pairing")
     .description("Secure DM pairing (approve inbound requests)")
     .addHelpText("after", () => formatDocsHelp("/cli/pairing"));
+  applyParentDefaultHelpAction(pairing.helpCommand(true));
 
   pairing
     .command("list")
@@ -151,6 +153,9 @@ export function registerPairingCli(program: Command) {
     .option("--notify", "Notify the requester on the same channel", false)
     .option("--owner", "Also set the first command owner if none is configured", false)
     .action(async (codeOrChannel, code, opts) => {
+      if (opts.channel !== undefined && !opts.channel.trim()) {
+        throwExpectedCliError("--channel must not be blank");
+      }
       const defaultChannel = channels.length === 1 ? channels[0] : "";
       const usingPositionalChannel = !opts.channel && code != null;
       const channelRaw = opts.channel || (usingPositionalChannel ? codeOrChannel : defaultChannel);

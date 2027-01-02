@@ -1,3 +1,5 @@
+import { captureChatWorkContext } from "../../../../src/chat/work-context.js";
+import { isBangCommandInput } from "../../../../src/shared/bash-command-input.ts";
 import type { SessionsListResult } from "../../api/types.ts";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import type { RetainedChatSubmission } from "../../app/chat-submissions.ts";
@@ -10,6 +12,7 @@ import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts"
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { captureMcpAppContext } from "../../lib/mcp-app-context.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import {
   visibleSessionMatches,
@@ -31,6 +34,7 @@ import {
   removeDeliveredQueuedChatSendForRun,
   updateQueuedMessage,
 } from "./chat-queue.ts";
+import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import type { ChatQueueAdmissionResult } from "./composer-queue-persistence.ts";
 import {
@@ -88,7 +92,28 @@ export function acceptsChatAmbientContext(
   message: string,
   intent?: ChatQueueItem["intent"],
 ): boolean {
-  return !intent && !message.startsWith("/") && !message.startsWith("!");
+  return !intent && !message.startsWith("/") && !isBangCommandInput(message);
+}
+
+export function captureChatSendContext(
+  host: Pick<ChatHost, "client" | "getWorkContext">,
+  message: string,
+  attachments: readonly ChatAttachment[],
+  target: Pick<StoredChatOutboxScope, "sessionKey" | "agentId">,
+): Pick<ChatQueueItem, "workContext" | "appContext"> {
+  if (!acceptsChatAmbientContext(message)) {
+    return {};
+  }
+  const reference = attachments.find((attachment) => attachment.workContext)?.workContext;
+  const ambient = host.getWorkContext?.();
+  const context = reference
+    ? { ...(ambient?.selection ? ambient : undefined), ...reference, title: reference.title }
+    : ambient;
+  const appContext = captureMcpAppContext(host.client, target.sessionKey, target.agentId);
+  return {
+    ...(context ? { workContext: captureChatWorkContext(context) } : {}),
+    ...(appContext ? { appContext } : {}),
+  };
 }
 
 function requiresChatInputConsumption(item: ChatQueueItem): boolean {
@@ -213,6 +238,7 @@ export function retireDeliveredQueuedUserTurn(
   runId: string | undefined,
   scope: StoredChatOutboxScope,
   options?: {
+    terminalError?: boolean;
     retainUntilConsumed?: boolean;
     inputConsumed?: boolean;
     routingSessionKey?: string;
@@ -232,12 +258,15 @@ export function retireDeliveredQueuedUserTurn(
   if (stored === "storage-failed") {
     return stored;
   }
-  const sessionKey =
+  if (options?.terminalError && stored?.sendState === "held") {
+    return "retained";
+  }
+  const routingSessionKey =
     options?.routingSessionKey ??
     stored?.routingSessionKey ??
-    submissions.readDelivered(deliveryKey, owner)?.sessionKey ??
-    stored?.sessionKey ??
-    scope.sessionKey;
+    submissions.readDelivered(deliveryKey, owner)?.sessionKey;
+  const sessionKey = routingSessionKey ?? stored?.sessionKey ?? scope.sessionKey;
+  retainReconnectReply(host, runId, scope, routingSessionKey, stored?.sessionId);
   if (options?.inputConsumed && runId) {
     const remembered = submissions.readDelivered(deliveryKey, owner);
     clearConsumedSendStatus(remembered);
@@ -285,7 +314,6 @@ export function retireDeliveredQueuedUserTurn(
     const submission = submissions.retain({
       kind: "delivered",
       deliveryKey,
-      requestOrder: remembered?.kind === "delivered" ? remembered.requestOrder : undefined,
       owner,
       sessionKey,
       agentId: stored.agentId,

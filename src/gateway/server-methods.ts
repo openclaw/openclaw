@@ -141,11 +141,19 @@ export async function runWithGatewayRequestEnvelope<T>(
     }
     const params = options.requestParams;
     if (
-      method === "openclawId.reset" &&
+      method === "openclawId.formerPeople" &&
+      !(params && typeof params === "object" && "dismiss" in params && params.dismiss === true)
+    ) {
+      return undefined;
+    }
+    if (
       params &&
       typeof params === "object" &&
       "action" in params &&
-      (params.action === "status" || params.action === "preview")
+      ((method === "openclawId.reset" &&
+        (params.action === "status" || params.action === "preview")) ||
+        (method === "openclawId.membership" &&
+          (params.action === "list" || params.action === "prepare")))
     ) {
       return undefined;
     }
@@ -286,6 +294,7 @@ export async function handleGatewayRequest(
     requestEntry?: GatewayRequestEntry;
     preparationSignal?: AbortSignal;
     onHandlerStart?: () => void;
+    responseTransport?: "in-process";
   },
   diagnostics?: GatewayRpcDiagnostics,
 ): Promise<void> {
@@ -325,6 +334,8 @@ export async function handleGatewayRequest(
       : undefined;
   const diffAdmissionStarted = diffTiming ? (diagnostics?.startedAt ?? performance.now()) : 0;
   const observation = methodRegistry.isObservation(req.method);
+  const observationConnectionSignal =
+    opts.responseTransport === "in-process" ? undefined : client?.connectionSignal;
   let observationResponded = false;
   let respondCancelled = opts.respond;
   const dispatch = async (retainRoot?: () => void) => {
@@ -388,6 +399,7 @@ export async function handleGatewayRequest(
         expectedProfileBinding: profileBinding,
         hasCurrentClientAuthority,
         markSessionSubscribePhase: subscribeDiagnostics?.mark ?? workboardDiagnostics?.mark,
+        traceSessionAccess: () => chatSendDiagnostics?.scope("detail.authority.session_access"),
         assertInvocationCurrent: () => {
           profileBinding?.assertCurrent();
           requestMutationAuthority.assertCurrent();
@@ -491,6 +503,10 @@ export async function handleGatewayRequest(
               respond: respondAuthorized,
               acceptsSerializedJson: opts.acceptsSerializedJson,
               acceptsDeflatedSegments: opts.acceptsDeflatedSegments,
+              onSessionQueueClearApplied: opts.onSessionQueueClearApplied,
+              onSessionLabelCommitted: opts.onSessionLabelCommitted,
+              onSessionMessageSubscriptionApplied: opts.onSessionMessageSubscriptionApplied,
+              takeSessionInterventionDecision: opts.takeSessionInterventionDecision,
               context,
               signal,
               ...(hasCurrentClientAuthority ? { hasCurrentClientAuthority } : {}),
@@ -630,9 +646,9 @@ export async function handleGatewayRequest(
     req.method === "sessions.github.readiness"
       ? (retainRoot) => withArtifactPreservingStateReads(() => dispatchObserved(retainRoot))
       : dispatchObserved,
-    [signal, client?.connectionSignal],
+    [signal, observationConnectionSignal],
     (error) => {
-      if (!observationResponded && !client?.connectionSignal?.aborted) {
+      if (!observationResponded && !observationConnectionSignal?.aborted) {
         respondCancelled(false, undefined, error);
       }
     },

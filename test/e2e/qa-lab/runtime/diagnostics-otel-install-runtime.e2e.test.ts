@@ -18,7 +18,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { afterAll, describe, expect, test, type TestContext } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, type TestContext } from "vitest";
 import {
   createQaGatewayChild,
   startQaMockOpenAiServer,
@@ -236,6 +236,23 @@ async function runTurn(gateway: QaGatewayChild, marker: string) {
   expect(completed.status).toBe("ok");
 }
 
+function createOtelDiagnostics(params: { sampleRate: number; traceEndpoint: string }) {
+  return {
+    enabled: true,
+    otel: {
+      enabled: true,
+      protocol: "http/protobuf" as const,
+      traces: true,
+      metrics: false,
+      logs: false,
+      tracesEndpoint: `${params.traceEndpoint}/v1/traces`,
+      sampleRate: params.sampleRate,
+      flushIntervalMs: 250,
+      captureContent: false,
+    },
+  };
+}
+
 async function restartWithOtelConfig(params: {
   gateway: QaGatewayChild;
   sampleRate: number;
@@ -243,29 +260,20 @@ async function restartWithOtelConfig(params: {
 }) {
   await params.gateway.restartAfterStateMutation(async ({ configPath }) => {
     const current = JSON.parse(await readFile(configPath, "utf8")) as MutableConfig;
-    current.diagnostics = {
-      enabled: true,
-      otel: {
-        enabled: true,
-        protocol: "http/protobuf",
-        traces: true,
-        metrics: false,
-        logs: false,
-        tracesEndpoint: `${params.traceEndpoint}/v1/traces`,
-        sampleRate: params.sampleRate,
-        flushIntervalMs: 250,
-        captureContent: false,
-      },
-    };
+    current.diagnostics = createOtelDiagnostics(params);
     await writeFile(configPath, `${JSON.stringify(current, null, 2)}\n`);
   });
 }
 
+type GatewayStartParams = Parameters<ReturnType<typeof createQaGatewayChild>["start"]>[0];
+
 async function startInstallGateway(params: {
   owner: ReturnType<typeof createQaGatewayChild>;
+  diagnostics?: ReturnType<typeof createOtelDiagnostics>;
   envTraceEndpoint: string;
   mockBaseUrl: string;
   nodeOptions?: string;
+  prepareState?: GatewayStartParams["prepareState"];
   registryBaseUrl: string;
   repoRoot: string;
 }) {
@@ -275,8 +283,10 @@ async function startInstallGateway(params: {
     providerMode: "mock-openai",
     transportBaseUrl: "http://127.0.0.1:9",
     controlUiEnabled: false,
+    prepareState: params.prepareState,
     mutateConfig: (cfg) => ({
       ...cfg,
+      ...(params.diagnostics ? { diagnostics: params.diagnostics } : {}),
       plugins: {
         ...cfg.plugins,
         allow: [],
@@ -290,14 +300,18 @@ async function startInstallGateway(params: {
     runtimeEnvPatch: {
       NPM_CONFIG_REGISTRY: params.registryBaseUrl,
       OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+      OTEL_SDK_DISABLED: "false",
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: `${params.envTraceEndpoint}/v1/traces`,
-      ...(params.nodeOptions ? { NODE_OPTIONS: params.nodeOptions } : {}),
-      ...(params.nodeOptions ? { OPENCLAW_OTEL_PRELOADED: "1" } : {}),
+      NODE_OPTIONS: params.nodeOptions,
+      OPENCLAW_OTEL_PRELOADED: params.nodeOptions ? "1" : undefined,
     },
   });
 }
 
-async function installPlugin(params: { gateway: QaGatewayChild; packageVersion: string }) {
+async function installPlugin(params: {
+  gateway: Pick<QaGatewayChild, "configPath" | "runCli" | "runtimeEnv">;
+  packageVersion: string;
+}) {
   const { gateway } = params;
   const spec = `npm:${PACKAGE_NAME}@${params.packageVersion}`;
   await gateway.runCli(["plugins", "install", spec, "--force", "--accept-capabilities"]);
@@ -320,17 +334,7 @@ async function installPlugin(params: { gateway: QaGatewayChild; packageVersion: 
   expect(records["diagnostics-otel"]?.integrity).toMatch(/^sha512-/u);
 }
 
-async function configureInstalledPlugin(params: {
-  gateway: QaGatewayChild;
-  configTraceEndpoint: string;
-  sampleRate?: number;
-}) {
-  const { gateway } = params;
-  await restartWithOtelConfig({
-    gateway,
-    sampleRate: params.sampleRate ?? 1,
-    traceEndpoint: params.configTraceEndpoint,
-  });
+async function expectPluginLoaded(gateway: QaGatewayChild) {
   const inspect = JSON.parse(
     await gateway.runCli(["plugins", "inspect", "diagnostics-otel", "--runtime", "--json"]),
   ) as { plugin?: { enabled?: boolean; id?: string; status?: string } };
@@ -345,6 +349,13 @@ describe("managed diagnostics-otel install runtime", () => {
   let seedDir: string | undefined;
   let packedPlugin: ReturnType<typeof packPlugin> | undefined;
 
+  beforeAll(async () => {
+    const repoRoot = path.resolve(import.meta.dirname, "../../../..");
+    seedDir = await mkdtemp(path.join(tmpdir(), "openclaw-otel-install-seed-"));
+    packedPlugin = packPlugin(repoRoot, seedDir);
+    await packedPlugin;
+  });
+
   afterAll(async () => {
     await runQaGatewayFixture(
       async () => await packedPlugin,
@@ -356,12 +367,11 @@ describe("managed diagnostics-otel install runtime", () => {
     );
   });
 
-  async function copyPackedPlugin(repoRoot: string, scratch: string) {
-    packedPlugin ??= (async () => {
-      seedDir = await mkdtemp(path.join(tmpdir(), "openclaw-otel-install-seed-"));
-      return await packPlugin(repoRoot, seedDir);
-    })();
+  async function copyPackedPlugin(scratch: string) {
     const packed = await packedPlugin;
+    if (!packed) {
+      throw new Error("diagnostics-otel package was not prepared");
+    }
     const outputDir = path.join(scratch, "pack");
     await mkdir(outputDir, { recursive: true });
     const tarball = path.join(outputDir, path.basename(packed.tarball));
@@ -380,7 +390,7 @@ describe("managed diagnostics-otel install runtime", () => {
     const gatewayOwner = createQaGatewayChild();
     let gateway: QaGatewayChild | undefined;
     const runProof = async () => {
-      const packed = await copyPackedPlugin(repoRoot, scratch);
+      const packed = await copyPackedPlugin(scratch);
       registry = await startRegistry(repoRoot, scratch, packed.tarball, packed.version, signal);
       mock = await startQaMockOpenAiServer();
       gateway = await startInstallGateway({
@@ -389,13 +399,18 @@ describe("managed diagnostics-otel install runtime", () => {
         mockBaseUrl: mock.baseUrl,
         registryBaseUrl: registry.baseUrl,
         repoRoot,
+        diagnostics: createOtelDiagnostics({ sampleRate: 0, traceEndpoint: configured.baseUrl }),
+        prepareState: async ({ configPath, runCli, runtimeEnv }) => {
+          if (!runCli) {
+            throw new Error("qa gateway setup did not provide the OpenClaw CLI");
+          }
+          await installPlugin({
+            gateway: { configPath, runCli, runtimeEnv },
+            packageVersion: packed.version,
+          });
+        },
       });
-      await installPlugin({ gateway, packageVersion: packed.version });
-      await configureInstalledPlugin({
-        gateway,
-        configTraceEndpoint: configured.baseUrl,
-        sampleRate: 0,
-      });
+      await expectPluginLoaded(gateway);
       await runTurn(gateway, "OTEL-MANAGED-SAMPLED-OUT");
       await sleep(1_500);
       expect(configured.capturedRequests).toHaveLength(0);
@@ -426,14 +441,18 @@ describe("managed diagnostics-otel install runtime", () => {
         }
         return undefined;
       }, 15_000);
-      const firstRequestEndTimes = sampledInExport.spans.flatMap((span) =>
-        span.endTimeMs === undefined ? [] : [span.endTimeMs],
+      const timedSpans = sampledInExport.spans.flatMap((span) =>
+        span.endTimeMs === undefined ? [] : [{ name: span.name, endTimeMs: span.endTimeMs }],
       );
-      expect(firstRequestEndTimes.length).toBeGreaterThan(0);
-      const firstSpanEndAt = Math.min(...firstRequestEndTimes);
-      const exportDelayMs = (sampledInExport.request.receivedAtMs ?? 0) - firstSpanEndAt;
-      expect(exportDelayMs).toBeGreaterThanOrEqual(1_000);
-      expect(exportDelayMs).toBeLessThan(4_500);
+      const liveSpanEndTimes = timedSpans.flatMap((span) =>
+        span.name === "openclaw.diagnostic.phase" ? [] : [span.endTimeMs],
+      );
+      expect(liveSpanEndTimes.length).toBeGreaterThan(0);
+      const receivedAtMs = sampledInExport.request.receivedAtMs ?? 0;
+      const firstSpanEndAt = Math.min(...timedSpans.map((span) => span.endTimeMs));
+      const firstLiveSpanEndAt = Math.min(...liveSpanEndTimes);
+      expect(receivedAtMs - firstSpanEndAt).toBeGreaterThanOrEqual(1_000);
+      expect(receivedAtMs - firstLiveSpanEndAt).toBeLessThan(4_500);
       expect(envOnly.capturedRequests).toHaveLength(0);
     };
     await runOtelTestFixture(context, runProof, async () => {
@@ -474,7 +493,7 @@ describe("managed diagnostics-otel install runtime", () => {
     const gatewayOwner = createQaGatewayChild();
     let gateway: QaGatewayChild | undefined;
     const runProof = async () => {
-      const packed = await copyPackedPlugin(repoRoot, scratch);
+      const packed = await copyPackedPlugin(scratch);
       registry = await startRegistry(repoRoot, scratch, packed.tarball, packed.version, signal);
       mock = await startQaMockOpenAiServer();
       const preloadRoot = path.join(scratch, `otel-preload-${randomUUID()}`);
@@ -498,7 +517,7 @@ describe("managed diagnostics-otel install runtime", () => {
         [
           'import { NodeSDK } from "@opentelemetry/sdk-node";',
           'import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";',
-          `const sdk = new NodeSDK({ traceExporter: new OTLPTraceExporter({ url: ${JSON.stringify(`${receiver.baseUrl}/v1/traces`)} }) });`,
+          `const sdk = new NodeSDK({ traceExporter: new OTLPTraceExporter({ url: ${JSON.stringify(`${receiver.baseUrl}/v1/traces`)} }), metricReaders: [], logRecordProcessors: [] });`,
           "sdk.start();",
           "globalThis.__openclawQaPreloadedOtelSdk = sdk;",
         ].join("\n"),
@@ -518,10 +537,12 @@ describe("managed diagnostics-otel install runtime", () => {
       await gateway.runCli(["plugins", "enable", "diagnostics-otel"]);
       config = JSON.parse(await readFile(gateway.configPath, "utf8")) as MutableConfig;
       expect(config.plugins?.entries?.["diagnostics-otel"]?.enabled).toBe(true);
-      await configureInstalledPlugin({
+      await restartWithOtelConfig({
         gateway,
-        configTraceEndpoint: ignoredConfig.baseUrl,
+        sampleRate: 1,
+        traceEndpoint: ignoredConfig.baseUrl,
       });
+      await expectPluginLoaded(gateway);
       const stateDir = gateway.runtimeEnv.OPENCLAW_STATE_DIR;
       if (!stateDir) {
         throw new Error("qa gateway state directory was not configured");

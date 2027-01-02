@@ -5,9 +5,16 @@ import ai.openclaw.app.gateway.Question
 import ai.openclaw.app.gateway.QuestionOption
 import ai.openclaw.app.gateway.QuestionRecord
 import ai.openclaw.app.ui.design.ClawDesignTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -20,12 +27,20 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -60,7 +75,7 @@ class ChatQuestionCardAccessibilityTest {
     }
     val context = composeRule.onNodeWithText("Confirm dinner.pdf.\n\nDetails receipt").assertIsDisplayed().assertHasNoClickAction()
     val rendered = context.fetchSemanticsNode().config[SemanticsProperties.Text].single()
-    assertTrue(rendered.spanStyles.any { it.item.fontWeight == FontWeight.SemiBold && rendered.text.substring(it.start, it.end) == "dinner.pdf" })
+    assertTrue(rendered.spanStyles.any { it.item.fontWeight == FontWeight.Bold && rendered.text.substring(it.start, it.end) == "dinner.pdf" })
     assertTrue(rendered.getLinkAnnotations(0, rendered.length).isEmpty())
     val field = composeRule.onNodeWithText("What would you like for dinner?")
     assertTrue(context.fetchSemanticsNode().boundsInRoot.bottom <= field.fetchSemanticsNode().boundsInRoot.top)
@@ -81,7 +96,9 @@ class ChatQuestionCardAccessibilityTest {
     tacos.performClick()
     composeRule.waitForIdle()
     tacos.assertIsNotSelected()
-    composeRule.onNodeWithText("Submit").assertIsNotEnabled()
+    composeRule.onNodeWithText("Submit").performClick()
+    composeRule.onNodeWithText("Enter an answer or choose an option.").assertIsDisplayed()
+    assertEquals(null, submitted)
 
     pizza.performClick()
     composeRule.waitForIdle()
@@ -93,6 +110,41 @@ class ChatQuestionCardAccessibilityTest {
     tacos.assertIsNotEnabled()
     pizza.assertIsSelected()
     tacos.assertIsNotSelected()
+  }
+
+  @Test
+  fun severalPendingQuestionsKeepTheirOwnAnswersWhileOneIsOpen() {
+    val first = questionPrompt(multiSelect = false, message = "")
+    val prompts =
+      mutableStateListOf(first, first.copy(record = first.record.copy(id = "drink", questions = first.record.questions.map { it.copy(question = "What would you like to drink?", isOther = true) })))
+    composeRule.setContent {
+      ClawDesignTheme {
+        val openQuestion = rememberOpenQuestion(prompts)
+        Column {
+          prompts.forEachIndexed { index, prompt ->
+            ChatQuestionCard(
+              prompt = prompt,
+              onDraftChanged = { _, update -> prompts[index] = prompts[index].copy(draft = update(prompts[index].draft)) },
+              onSubmit = { _, _ -> },
+              onSkip = { prompts[index] = prompt.copy(record = prompt.record.copy(status = "cancelled")) },
+              openQuestion = openQuestion,
+            )
+          }
+        }
+      }
+    }
+    composeRule.onNodeWithText("Pizza").assertDoesNotExist()
+    composeRule.onNodeWithText("What would you like to drink?").performClick()
+    composeRule.onNodeWithText("Something else").performClick()
+    composeRule.onNode(hasSetTextAction()).performTextReplacement("Water")
+
+    composeRule.onNodeWithText("What would you like for dinner?").performClick()
+    composeRule.onNodeWithText("Pizza").assertIsSelected()
+    composeRule.onNodeWithText("Water").assertDoesNotExist()
+    composeRule.onNodeWithText("Skip").performClick()
+
+    composeRule.onNodeWithText("Skipped").assertIsDisplayed()
+    composeRule.onNode(hasSetTextAction()).assertTextContains("Water")
   }
 
   @Test
@@ -144,6 +196,55 @@ class ChatQuestionCardAccessibilityTest {
     tacos.assertIsNotEnabled()
     pizza.assertIsOn()
     tacos.assertIsOn()
+  }
+
+  @Test
+  fun boundedCardKeepsActionsVisibleWhileQuestionScrollsAcrossViewportChanges() {
+    var viewport by mutableStateOf(DpSize(360.dp, 260.dp))
+    var prompt by mutableStateOf(questionPrompt(multiSelect = false, message = "Long manual instructions. ".repeat(30)))
+    var submitted: Map<String, List<String>>? = null
+    var submitCount = 0
+    composeRule.setContent {
+      ClawDesignTheme {
+        Box(Modifier.size(viewport).clipToBounds().testTag("question-viewport")) {
+          ChatQuestionCard(
+            prompt = prompt,
+            onDraftChanged = { _, update -> prompt = prompt.copy(draft = update(prompt.draft)) },
+            onSubmit = { _, answers ->
+              submitted = answers
+              submitCount++
+            },
+            onSkip = {},
+            scrollBody = true,
+          )
+        }
+      }
+    }
+
+    fun assertActionsInsideViewport() {
+      val bounds = composeRule.onNodeWithTag("question-viewport").getUnclippedBoundsInRoot()
+      for (label in listOf("Skip", "Submit")) {
+        val action = composeRule.onNode(hasText(label) and hasClickAction()).assertIsDisplayed().assertIsEnabled()
+        val button = action.getUnclippedBoundsInRoot()
+        assertTrue(
+          "The entire $label button remains visible: $button inside $bounds",
+          button.top >= bounds.top && button.bottom <= bounds.bottom && button.left >= bounds.left && button.right <= bounds.right,
+        )
+      }
+    }
+
+    assertActionsInsideViewport()
+    // These are the question viewports remaining beside/above the real phone IME.
+    for (size in listOf(DpSize(360.dp, 128.dp), DpSize(220.dp, 156.dp))) {
+      composeRule.runOnIdle { viewport = size }
+      assertActionsInsideViewport()
+    }
+    composeRule.onNode(hasText("Tacos") and hasClickAction()).performScrollTo().performClick()
+    assertActionsInsideViewport()
+    assertEquals(0, submitCount)
+    composeRule.onNode(hasText("Submit") and hasClickAction()).performClick()
+    assertEquals(1, submitCount)
+    assertEquals(mapOf("meal" to listOf("Tacos")), submitted)
   }
 
   private fun questionPrompt(

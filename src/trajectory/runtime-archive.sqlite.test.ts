@@ -8,6 +8,7 @@ import {
   deleteSessionEntryLifecycle,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
+import * as sessionArchive from "../config/sessions/session-accessor.sqlite-archive.js";
 import { sessionSharingTestContext } from "../gateway/server-methods/sessions-sharing.test-support.js";
 import { trajectoryArchiveHandlers } from "../gateway/server-methods/sessions-trajectory-archive.js";
 import type { RespondFn } from "../gateway/server-methods/types.js";
@@ -58,7 +59,6 @@ async function setup(encoding = "UTF-8") {
   return {
     options,
     storePath,
-    database,
     db: database.db,
     write: <T>(operation: () => T) => runOpenClawAgentWriteTransaction(operation, options),
   };
@@ -146,6 +146,122 @@ it.each(["age", "bytes"])(
     ]);
   },
 );
+
+const limit = 3000;
+
+function guardedLog(options: Parameters<typeof appendTrajectoryLog>[0]) {
+  let windowFacts: Awaited<ReturnType<typeof appendTrajectoryLog>> | undefined;
+  return {
+    append: async (
+      items: ReturnType<typeof event>[],
+      maxRuntimeBytes = limit,
+      guard = () => true,
+    ) => {
+      windowFacts = await appendTrajectoryLog(
+        options,
+        {
+          sessionId: "a",
+          maxRuntimeBytes,
+          windowFacts,
+          events: items.map((item) => ({ ...item, line: JSON.stringify(item) })),
+        },
+        () => ({ trajectoryArchiveGuard: guard() }),
+        () => {},
+      );
+    },
+    forget: () => {
+      windowFacts = undefined;
+    },
+  };
+}
+
+it.each([
+  "nothing",
+  "acknowledgment",
+  "guard",
+  "limit",
+  "restart",
+  "run without an id",
+  "active run over the limit",
+])("rereads a guarded log over its limit only when rows can be freed (%s)", async (change) => {
+  const { options, storePath } = await setup();
+  const { call } = archiveGateway(storePath);
+  using clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  using read = vi.spyOn(logs, "readTrajectoryLog");
+  const { append, forget } = guardedLog(options);
+  const stored = () =>
+    loadSqliteTrajectoryRuntimeEventRowsSync({ storePath, sessionId: "a" }).map((row) => row.event);
+  const old = [event("a", "old", "session.started", now, 4096), event("a", "old", "session.ended")];
+  const tool = (runId: string, payloadSize?: number) =>
+    event("a", runId, "tool.result", now, payloadSize);
+  // Written under a higher limit, so the old run is over the limit without being the active one.
+  await append(old, 10_000);
+  const small = tool("active");
+  await append([tool("other")]);
+  read.mockClear();
+  await append([small]);
+  expect(read).not.toHaveBeenCalled();
+  const kept = [...old, tool("other"), small];
+  expect(stored()).toEqual(kept);
+
+  let next = tool("active");
+  let expected = [...kept, next];
+  if (change === "acknowledgment") {
+    clock.mockReturnValue(now + delay);
+    expect((await call("status", { agentId: "main" }))?.[0]).toBe(true);
+    expect((await call("ack", { agentId: "main", cursor: 1 }))?.[0]).toBe(true);
+    expected = [tool("other"), small, next];
+  } else if (change === "guard") {
+    await append([tool("third", 2500)], limit, () => false);
+    expected = [tool("third", 2500), next];
+    expect(stored()).toEqual(expected.slice(0, 1));
+  } else if (change === "restart") {
+    forget();
+  } else if (change === "run without an id") {
+    next = { ...next, runId: undefined };
+    // Rows without a run are never archived, so they are the first to go.
+    expected = kept;
+  } else if (change === "active run over the limit") {
+    next = tool("active", 2400);
+    expected = [...old, tool("other"), next];
+  }
+  read.mockClear();
+  await append([next], change === "limit" ? limit - 1 : limit);
+  expect(read.mock.calls.length > 0).toBe(change !== "nothing");
+  expect(stored()).toEqual(expected);
+});
+
+it("trims a guarded active run by its UTF-16 size", async () => {
+  const { options, storePath } = await setup("UTF-16le");
+  const { append } = guardedLog(options);
+  const old = event("a", "old", "session.started", now, 4096);
+  // Two of these fit the limit as UTF-8 but not as UTF-16.
+  const [first, second] = ["first", "second"].map((type) => event("a", "active", type, now, 700));
+  await append([old], 10_000);
+  await append([first!]);
+  await append([second!]);
+  expect(
+    loadSqliteTrajectoryRuntimeEventRowsSync({ storePath, sessionId: "a" }).map((row) => row.event),
+  ).toEqual([old, second]);
+});
+
+it("refuses a held append when the guard turns off during it", async () => {
+  const { options, storePath } = await setup();
+  const { append } = guardedLog(options);
+  const old = event("a", "old", "session.started", now, 4096);
+  const kept = event("a", "active", "kept");
+  await append([old], 10_000);
+  await append([kept]);
+  using read = vi.spyOn(logs, "readTrajectoryLog");
+  const guard = vi.fn(() => false).mockReturnValueOnce(true);
+  await expect(append([event("a", "active", "refused")], limit, guard)).rejects.toThrow(
+    "Trajectory archive policy changed during append",
+  );
+  expect(read).not.toHaveBeenCalled();
+  expect(
+    loadSqliteTrajectoryRuntimeEventRowsSync({ storePath, sessionId: "a" }).map((row) => row.event),
+  ).toEqual([old, kept]);
+});
 
 it("resumes archive registration after the per-pass limit", async () => {
   const { storePath, options } = await setup();
@@ -341,6 +457,81 @@ it("rejects a reopened run's SQL cursor before the first log has retired the old
   expect((await call("ack", { agentId: "main", cursor: 1 }))?.[0]).toBe(false);
 });
 
+it("falls back when a registered successor reopens and rejects its stale cursor", async () => {
+  const { options, storePath } = await setup();
+  const { call } = archiveGateway(storePath);
+  const at = Date.now() - delay - 10_000;
+  appendSqliteTrajectoryRuntimeEvents({ storePath, sessionId: "a" }, [
+    event("a", "first", "session.ended", at),
+    event("a", "third", "session.ended", at + 2_000),
+  ]);
+  appendSqliteTrajectoryRuntimeEvents({ storePath, sessionId: "b" }, [
+    event("b", "second", "session.ended", at + 1_000),
+  ]);
+  const agentId = "main";
+  expect(await call("status", { agentId })).toMatchObject([true, { registeredThrough: 3 }]);
+  const late = event("b", "second", "session.started", Date.now());
+  const append = logs.trajectoryLogQueue.enqueue(logs.trajectoryLogPath(options.path, "b"), () =>
+    appendTrajectoryLog(
+      options,
+      {
+        sessionId: "b",
+        maxRuntimeBytes: 65_536,
+        events: [{ ...late, line: JSON.stringify(late) }],
+      },
+      () => ({ trajectoryArchiveGuard: true }),
+      () => {},
+    ),
+  );
+  const stale = call("ack", { agentId, cursor: 2 });
+  await append;
+  expect((await stale)?.[0]).toBe(false);
+  const current = Date.now();
+  using clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue(current);
+  expect(await call("ack", { agentId, cursor: 1 })).toMatchObject([
+    true,
+    { acknowledgedThrough: 1, oldestUnacknowledgedAgeMs: current - (at + 2_000) },
+  ]);
+  expect(await call("ack", { agentId, cursor: 3 })).toMatchObject([
+    true,
+    { acknowledgedThrough: 3, oldestUnacknowledgedAgeMs: null },
+  ]);
+  expect(await call("ack", { agentId, cursor: 1 })).toMatchObject([
+    true,
+    { acknowledgedThrough: 3, oldestUnacknowledgedAgeMs: null },
+  ]);
+});
+
+it("rechecks the oldest pending run on a replay behind the watermark", async () => {
+  const { storePath } = await setup();
+  const { call } = archiveGateway(storePath);
+  const at = Date.now();
+  using clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue(at);
+  appendSqliteTrajectoryRuntimeEvents({ storePath, sessionId: "a" }, [
+    event("a", "one", "session.ended", at - delay - 3_000),
+    event("a", "two", "session.ended", at - delay - 2_000),
+  ]);
+  appendSqliteTrajectoryRuntimeEvents({ storePath, sessionId: "b" }, [
+    event("b", "three", "session.ended", at - delay - 1_000),
+  ]);
+  const agentId = "main";
+  expect(await call("status", { agentId })).toMatchObject([true, { registeredThrough: 3 }]);
+  using visits = vi.spyOn(logs, "visitTrajectoryLog");
+  expect(await call("ack", { agentId, cursor: 1 })).toMatchObject([
+    true,
+    { acknowledgedThrough: 1, oldestUnacknowledgedAgeMs: delay + 2_000 },
+  ]);
+  expect(visits).toHaveBeenCalledTimes(1);
+  for (const cursor of [2, 1]) {
+    expect(await call("ack", { agentId, cursor })).toMatchObject([
+      true,
+      { acknowledgedThrough: 2, oldestUnacknowledgedAgeMs: delay + 1_000 },
+    ]);
+  }
+});
+
 it("rechecks the imported digest without encoding a second copy of the trajectory", async () => {
   const { storePath, db, write } = await setup();
   const scope = { storePath, sessionId: "a" };
@@ -364,6 +555,46 @@ it("rechecks the imported digest without encoding a second copy of the trajector
   retire(current);
   expect(loadSqliteTrajectoryRuntimeEventRowsSync(scope)).toHaveLength(0);
   expect(encode).toHaveBeenCalledTimes(2);
+});
+
+it("deletes an idle chat while its imported trajectory is retiring from SQLite", async () => {
+  const { storePath, options, db, write } = await setup();
+  const sessionKey = "agent:main:a";
+  const file = logs.trajectoryLogPath(options.path, "a");
+  appendSqliteTrajectoryRuntimeEvents({ storePath, sessionId: "a" }, [
+    event("a", "import", "session.ended"),
+  ]);
+  const source = readTrajectoryLogSource(db, "a");
+  assert(source.kind === "session");
+  await logs.publishTrajectoryLog(file, source.log, () => {});
+  await replaceSessionEntry(
+    { storePath, sessionKey },
+    { sessionId: "current", previousSessionId: "a", updatedAt: 20 },
+  );
+  const materialize = sessionArchive.materializeSessionStateDeletePlans;
+  let retirement: Promise<void> | undefined;
+  using archive = vi.spyOn(sessionArchive, "materializeSessionStateDeletePlans");
+  archive.mockImplementationOnce(async (plans) => {
+    const result = await materialize(plans);
+    retirement = logs.trajectoryLogQueue.enqueue(options.path, async () => {
+      const current = readTrajectoryLogSource(db, "a");
+      const digest = current.kind === "session" && current.log.importedDigest;
+      if (digest) {
+        write(() => retireTrajectoryLogSource(db, "a", digest));
+      }
+    });
+    return result;
+  });
+  const result = await deleteSessionEntryLifecycle({
+    storePath,
+    target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+    expectedSessionId: "current",
+    archiveTranscript: true,
+  });
+  assert(retirement);
+  await retirement;
+  expect(result.deleted).toBe(true);
+  expect(logs.hasTrajectoryLog(options.path, "a")).toBe(false);
 });
 
 it("does not republish a deleted session during archive migration", async () => {

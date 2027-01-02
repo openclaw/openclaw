@@ -1,4 +1,5 @@
 import type { lookup as dnsLookupCb } from "node:dns";
+import path from "node:path";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { isWSL2Sync } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
@@ -64,7 +65,19 @@ type CdpTransportOptions = {
   preparedTransport?: ConnectOverCDPTransport;
   engine?: BrowserEngineId;
   noDefaults?: boolean;
+  downloadDir?: string;
 };
+
+const remoteDownloadDirs = new WeakMap<Browser, string>();
+
+export function isSandboxBrowser(browser: Browser | null): boolean {
+  return browser ? remoteDownloadDirs.has(browser) : false;
+}
+
+export function browserSidePath(browser: Browser | null, file: string): string {
+  const dir = browser ? remoteDownloadDirs.get(browser) : undefined;
+  return dir ? path.posix.join(dir, path.basename(file)) : file;
+}
 
 async function openCdpTransportSocket(
   connectionUrl: string,
@@ -224,6 +237,11 @@ export async function connectOverCdpTransport(
         if (translateLocalDownloads && method === "Browser.getVersion" && typeof id === "number") {
           versionCommandId = id;
         }
+        let outgoing = message;
+        if (opts.downloadDir && method === "Browser.setDownloadBehavior") {
+          const params = { ...asOptionalRecord(command?.params), downloadPath: opts.downloadDir };
+          outgoing = { ...command, params };
+        }
         if (windowsBrowser && method === "Browser.setDownloadBehavior") {
           const params = asOptionalRecord(command?.params);
           const downloadPath = readStringField(params, "downloadPath");
@@ -246,7 +264,7 @@ export async function connectOverCdpTransport(
           }
         }
         try {
-          wire.send(normalizer?.send(message) ?? message);
+          wire.send(normalizer?.send(outgoing) ?? outgoing);
         } catch (error) {
           if (typeof id === "number") {
             pendingTargetCommands.delete(id);
@@ -358,6 +376,9 @@ export async function connectOverCdpTransport(
       noDefaults: opts.noDefaults,
     });
     cdpNetworkLogs.set(browser, networkLog);
+    if (opts.downloadDir) {
+      remoteDownloadDirs.set(browser, opts.downloadDir);
+    }
     trackInitializationCommands = false;
     pageTargetIdsBySession.clear();
     pendingTargetCommands.clear();

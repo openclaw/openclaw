@@ -88,6 +88,7 @@ export function isBundledSkillAllowed(entry: SkillEntry, allowlist?: ReadonlySet
   return allowlist.has(key) || allowlist.has(entry.skill.name);
 }
 
+// Deliberate: learned Workshop skills bypass agent allowlists and session toggles; archiving hides them.
 export function isSkillEntrySelected(
   entry: SkillEntry,
   skillFilter: readonly string[] | undefined,

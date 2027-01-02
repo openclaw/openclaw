@@ -203,7 +203,6 @@ function chatHtml(opts: ChatFixtureOptions = {}, mobileNavLayout = false) {
                     opts.goalMode
                       ? `<div class="agent-chat__goal-mode composer-context-strip">
                         <span class="agent-chat__goal-mode-label composer-context-strip__label"><span class="composer-context-strip__icon">${iconSvg()}</span><span class="composer-context-strip__label-text">Goal</span></span>
-                        <span class="agent-chat__goal-mode-hint composer-context-strip__text">Describe what “done” looks like.</span>
                       </div>`
                       : ""
                   }
@@ -318,9 +317,8 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
       await page.setContent(
         `<!doctype html><html><head><style>${readUiCss()}</style></head><body>
           <div class="chat-thread" style="width: 220px; height: 400px;">
-            <div class="chat-thread-inner chat-thread-inner--virtual" style="width: 220px;">
-              <div class="chat-virtual-sizer" style="height: 400px;">
-                <div class="chat-virtual-block">
+            <div class="chat-thread-content">
+              <div class="chat-thread-inner" style="width: 220px;">
                   <div class="chat-virtual-row" data-first-row >
                     <div
                       class="chat-group assistant chat-group--with-footer"
@@ -346,7 +344,6 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
                   <div class="chat-virtual-row" data-second-row>
                     <div class="chat-group user"><div class="chat-group-messages">Next row</div></div>
                   </div>
-                </div>
               </div>
             </div>
           </div>

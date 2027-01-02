@@ -20,7 +20,6 @@ import {
   setOpenClawIdTunnelPrincipalLookup,
   setOpenClawIdNodeDescriptionLookup,
   setOpenClawIdTunnelPrincipalResolver,
-  type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import { useAuthIdentityFixture } from "./server.auth.identity-fixture.test-support.js";
 import { NODE_CLIENT, openWs } from "./server.auth.test-helpers.js";
@@ -40,7 +39,12 @@ vi.mock("./node-pairing-ssh-verify.js", async (importOriginal) => ({
 installGatewayTestHooks({ scope: "suite" });
 const identityPath = useAuthIdentityFixture();
 const header = "x-test-node-peer";
-const peers = new Map<string, Extract<OpenClawIdTunnelPrincipal, { kind: "node" }>>();
+type ListedNodePrincipal = {
+  kind: "node";
+  peerKey: string;
+  authority: { clawId: string; rootPub: string; listedSeq: number };
+};
+const peers = new Map<string, ListedNodePrincipal>();
 const description = {
   display_name: "Reviewed node",
   platform: "linux",
@@ -60,8 +64,8 @@ function nodePeer() {
 }
 function relist(peerKey: string) {
   const principal = peers.get(peerKey)!;
-  const listedSeq = principal.authority!.listedSeq + 1000;
-  peers.set(peerKey, { ...principal, authority: { ...principal.authority!, listedSeq } });
+  const listedSeq = principal.authority.listedSeq + 1000;
+  peers.set(peerKey, { ...principal, authority: { ...principal.authority, listedSeq } });
   return listedSeq;
 }
 beforeAll(async () => {
@@ -359,10 +363,14 @@ test("reconciles orphaned listing provenance while retaining current nodes", asy
   expect((await connect(peer, path)).ok).toBe(true);
   const deviceId = loadOrCreateDeviceIdentity({ path }).deviceId;
   await expect(
-    reconcileNodePairings((source) => source.authority.rootPub === "test-root"),
+    reconcileNodePairings(
+      (source) => "rootPub" in source.authority && source.authority.rootPub === "test-root",
+    ),
   ).resolves.toEqual([]);
   await expect(
-    reconcileNodePairings((source) => source.authority.rootPub === "reset-root"),
+    reconcileNodePairings(
+      (source) => "rootPub" in source.authority && source.authority.rootPub === "reset-root",
+    ),
   ).resolves.toEqual([deviceId]);
   expect(await getPairedDevice(deviceId)).toBeNull();
   expect((await connect(peer, path)).ok).toBe(false);

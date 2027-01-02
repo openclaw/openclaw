@@ -64,7 +64,10 @@ defineDiscordVoiceTests((h) => {
         GuildCreate: new h.listenersModule.DiscordVoiceGuildCreateListener(manager),
       };
       const reconcile = () =>
-        listeners[event].handle({ id: "g1", unavailable: false } as never, client as never);
+        listeners[event].handle(
+          { id: "g1", unavailable: false, channels: [] } as never,
+          client as never,
+        );
       await reconcile();
       expect(listener).toHaveBeenCalledExactlyOnceWith({ occupied: true });
       cache.clear();

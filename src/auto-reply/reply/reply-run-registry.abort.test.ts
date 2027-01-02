@@ -305,13 +305,18 @@ describe("reply operation backend readiness", () => {
     }
   });
 
-  it.each(["Stop", "completion", "finalization", "yield"] as const)(
-    "releases a detached recovery waiter on %s without borrowing a successor",
+  it.each(["Stop", "Stop during flush", "completion", "finalization", "yield"] as const)(
+    "releases a backend readiness waiter on %s without borrowing a successor",
     async (terminal) => {
       const { operation, backend } = createRunningOperation();
-      operation.detachBackend(backend);
+      if (terminal === "Stop during flush") {
+        operation.holdBackendReadiness();
+        operation.setPhase("memory_flushing");
+      } else {
+        operation.detachBackend(backend);
+      }
       const readiness = waitForReplyOperationBackend(operation);
-      if (terminal === "Stop") {
+      if (terminal === "Stop" || terminal === "Stop during flush") {
         operation.abortByUser();
       } else if (terminal === "finalization") {
         operation.freezeAbort();

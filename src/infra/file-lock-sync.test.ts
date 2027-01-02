@@ -4,8 +4,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { threadId, Worker } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import { acquireFileLockSyncWithRetry } from "./file-lock-sync.js";
 
@@ -142,11 +142,7 @@ it.for([
     });
     const exited = once(worker, "exit");
     void exited.catch(() => undefined);
-    const next = () =>
-      withinTest(
-        awaitGateBeforeSettlement(once(worker, "message"), exited, "Lock worker exited"),
-        signal,
-      );
+    const next = () => waitForGate(once(worker, "message"), exited, "Lock worker exited", signal);
     return { worker, next, ready: next() };
   };
   const holder = launch(true);

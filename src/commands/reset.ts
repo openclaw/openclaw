@@ -122,7 +122,7 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
     return;
   }
 
-  if (confirmPartial || (interactive && !opts.yes)) {
+  if (confirmPartial || (interactive && !opts.yes && !dryRun)) {
     const ok = await confirm(
       confirmPartial
         ? {
@@ -147,6 +147,10 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
     if (!(await removePath(configPath, runtime, { dryRun, configFile: true })).ok) {
       runtime.error("Reset incomplete. Resolve the removal error above, then retry reset.");
       runtime.exit(1);
+    } else if (!dryRun) {
+      runtime.log(
+        "Config-only reset does not stop a running Gateway or clear its loaded settings.",
+      );
     }
     return;
   }
@@ -186,7 +190,10 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
   }
 
   if (scope === "full") {
-    const stateRemoved = await removeStateAndLinkedPaths(cleanupPlan, runtime, { dryRun });
+    const stateRemoved = await removeStateAndLinkedPaths(cleanupPlan, runtime, {
+      dryRun,
+      preserveInstallation: "cli",
+    });
     const workspaceFailures = await removeWorkspaceDirs(cleanupPlan.workspaceDirs, runtime, {
       dryRun,
       removeStateRows: !stateRemoved,

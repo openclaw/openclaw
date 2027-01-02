@@ -110,7 +110,7 @@ describe("anthropic provider policy public artifact", () => {
     vi.resetModules();
     vi.doMock("./model-profiles/api-key-cache.generated.js", async (importOriginal) => ({
       ...(await importOriginal<typeof import("./model-profiles/api-key-cache.generated.js")>()),
-      ANTHROPIC_API_KEY_CACHE_RETENTION: "none",
+      ANTHROPIC_API_KEY_PROFILE_DEFAULTS: { cache: { retention: "none" } },
     }));
     try {
       const { applyConfigDefaults: apply } = await import("./provider-policy-api.js");
@@ -133,6 +133,7 @@ describe("anthropic provider policy public artifact", () => {
         [primary]: { params: { cacheRetention: "none" } },
         [bedrock]: { params: { temperature: 0, cacheRetention: "none" } },
         [explicit]: { params: { cacheRetention: "long" } },
+        "anthropic/claude-sonnet-5-6": { params: { cacheRetention: "none" } },
         "anthropic/claude-sonnet-5-5": { params: { cacheRetention: "none" } },
         "anthropic/claude-sonnet-4-6": { params: { cacheRetention: "none" } },
         [unrelated]: {},
@@ -252,16 +253,38 @@ describe("anthropic provider policy public artifact", () => {
     },
   );
 
-  it.each(["opus", "sonnet"])("keeps the bare %s alias on Claude 5.5", (family) => {
-    const input = {
-      provider: "anthropic",
-      agentRuntime: "openclaw",
-      modelProfileDefaultThinkingLevel: "low" as const,
-    };
-    expect(resolveThinkingProfile({ ...input, modelId: family })).toStrictEqual(
-      resolveThinkingProfile({ ...input, modelId: `claude-${family}-5-5` }),
-    );
-  });
+  it.each([
+    ["opus-5", undefined, "5", true],
+    ["opus", undefined, "5-6", true],
+    ["sonnet", undefined, "5-6", false],
+    ["sonnet-5", "claude-opus-5", "5", false],
+    ["opus", "claude-sonnet-5-6", "5-6", false],
+  ] as const)(
+    "retains cohort intent and admits family intent only on an eligible %s route",
+    (modelId, canonicalModelId, release, acceptsOpus) => {
+      const input = {
+        provider: "anthropic",
+        agentRuntime: "openclaw",
+        modelId,
+        ...(canonicalModelId ? { params: { canonicalModelId } } : {}),
+      };
+      const native = resolveThinkingProfile(input);
+      const expected = { ...native, requestedDefaultLevel: "low" };
+      const profileInput = { ...input, modelProfileDefaultThinkingLevel: "low" as const };
+      expect(
+        resolveThinkingProfile({
+          ...profileInput,
+          modelProfileId: `openclaw/anthropic-opus-sonnet-${release}`,
+        }),
+      ).toStrictEqual(expected);
+      expect(
+        resolveThinkingProfile({
+          ...profileInput,
+          modelProfileId: `openclaw/anthropic-opus-${release}`,
+        }),
+      ).toStrictEqual(acceptsOpus ? expected : native);
+    },
+  );
 
   it.each(["https://api.anthropic.com", "https://proxy.example/v1", undefined])(
     "uses the prepared Opus 5.5 default without changing its ladder (%s)",

@@ -31,11 +31,24 @@ function history(text: string) {
   return { messages: [nativeHistoryMessage(1, text)], sessionId: "current-session" };
 }
 
+it("does not restore an automatic retry when a retained chat fails while hidden", () => {
+  const { pane, state } = heldTranscriptPane();
+  const runId = "pending-reply";
+  pane.active = true;
+  state.autoRetryRunId = runId;
+  pane.presented = false;
+  expect(state.autoRetryRunId).toBeUndefined();
+  state.chatRunError = { runId, summary: "Rate limit reached" };
+  pane.presented = true;
+  expect(state.chatRunError?.runId).toBe(runId);
+  expect(state.autoRetryRunId).toBeUndefined();
+});
+
 it("retires hidden startup and resumes authoritative admission without losing draft or viewport intent", async () => {
   const { pane, state, reads } = heldTranscriptPane();
   state.chatMessage = "Unsent draft";
   const attachments = state.chatAttachments;
-  pane.transcriptScrollTop = 240;
+  pane.transcriptEndDistance = 240;
   const pending = loadChatHistory(state, { startup: true, deferBranches: true });
   await vi.waitFor(() => expect(reads).toHaveLength(1));
   expect(isInitialChatHistoryUnavailable(state)).toBe(true);
@@ -52,7 +65,7 @@ it("retires hidden startup and resumes authoritative admission without losing dr
   expect(state.chatError).toBeNull();
   expect(state.chatMessage).toBe("Unsent draft");
   expect(state.chatAttachments).toBe(attachments);
-  expect(pane.transcriptScrollTop).toBe(240);
+  expect(pane.transcriptEndDistance).toBe(240);
   expect(pane.transcriptLoading).toBe(true);
 
   pane.presented = true;

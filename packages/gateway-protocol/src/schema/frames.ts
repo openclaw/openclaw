@@ -31,6 +31,20 @@ export const ShutdownEventSchema = closedObject({
   updateRunId: Type.Optional(NonEmptyString),
 });
 
+export const ModelCatalogRevisionSchema = Type.String({ pattern: "^[A-Za-z0-9_-]{43}$" });
+
+export const ModelCatalogTargetSchema = Type.Union([
+  closedObject({
+    agentId: Type.Optional(NonEmptyString),
+    sessionKey: Type.Optional(NonEmptyString),
+  }),
+  closedObject({
+    agentId: Type.Optional(NonEmptyString),
+    shortId: NonEmptyString,
+    slugHint: Type.Optional(NonEmptyString),
+  }),
+]);
+
 export const ConnectParamsSchema = closedObject({
   minProtocol: Type.Integer({ minimum: 1 }),
   maxProtocol: Type.Integer({ minimum: 1 }),
@@ -49,6 +63,9 @@ export const ConnectParamsSchema = closedObject({
   caps: Type.Optional(Type.Array(NonEmptyString, { default: [] })),
   includeSessionMessageBodies: Type.Optional(Type.Boolean()),
   commands: Type.Optional(Type.Array(NonEmptyString)),
+  nodeInvokeTraceparentMaxBytes: Type.Optional(
+    Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+  ),
   computerUse: Type.Optional(Type.Unknown()),
   /** @deprecated Accepted for the shipped v1 node-host envelope; current hosts use runner inventory. */
   workerRuns: Type.Optional(WorkerAdmissionHandshakeSchema),
@@ -56,18 +73,9 @@ export const ConnectParamsSchema = closedObject({
   pathEnv: Type.Optional(Type.String()),
   role: Type.Optional(NonEmptyString),
   scopes: Type.Optional(Type.Array(NonEmptyString)),
-  modelCatalog: Type.Optional(
-    Type.Union([
-      closedObject({
-        agentId: Type.Optional(NonEmptyString),
-        sessionKey: Type.Optional(NonEmptyString),
-      }),
-      closedObject({
-        agentId: Type.Optional(NonEmptyString),
-        shortId: NonEmptyString,
-        slugHint: Type.Optional(NonEmptyString),
-      }),
-    ]),
+  modelCatalog: Type.Optional(ModelCatalogTargetSchema),
+  knownModelCatalogRevision: Type.Optional(
+    Type.Union([Type.Literal(""), ModelCatalogRevisionSchema]),
   ),
   device: Type.Optional(
     closedObject({

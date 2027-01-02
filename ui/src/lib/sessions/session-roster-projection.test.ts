@@ -3,29 +3,29 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createGatewayConnectionLifecycle } from "../gateway-connection-lifecycle.ts";
+import { compareSessionRowsByUpdatedAt } from "./navigation.ts";
 import { sessionChangedEvent, sessionsResult } from "./session-capability.test-support.ts";
 import type { SessionCapability } from "./session-capability.ts";
 import type { ObservedSessionList } from "./session-list-query.ts";
 import { createSessionRosterObservations } from "./session-roster-observations.ts";
+import * as rosterProjection from "./session-roster-projection.ts";
 import { rosterReadFixture } from "./session-roster-refresh.test-support.ts";
 
 const makeRow = (id: string, label: string) =>
   ({ key: `agent:main:${id}`, sessionId: id, kind: "direct", label, updatedAt: 1 }) as const;
 type Row = ReturnType<typeof makeRow>;
 const makeQuery = (limit: number) => ({ agentId: "main", search: "Shared", limit });
-const changed = (row: Row, reason: string, label: string, updatedAt = 1) => ({
-  type: "event" as const,
-  event: "sessions.changed",
-  payload: {
+const changed = (row: Row, reason: string, label: string, updatedAt = 1) =>
+  gatewayEventFrame("sessions.changed", {
     sessionKey: row.key,
     agentId: "main",
     sessionId: row.sessionId,
     reason,
     label,
     updatedAt,
-  },
-});
+  });
 function makeHarness(result: (params?: unknown) => SessionsListResult, ownerId?: string) {
   vi.useFakeTimers();
   const harness = rosterReadFixture(result, ownerId);
@@ -110,6 +110,154 @@ it("converges overlapping views before listeners run without refetching", async 
   expect(request).toHaveBeenCalledTimes(queries.length + 2);
 });
 
+it("compares only rows whose observation changed when an event reaches overlapping lists", async () => {
+  const measure = async (count: number) => {
+    const rows = Array.from({ length: count }, (_, index) => ({
+      ...makeRow(`shared-${index}`, `Shared ${index}`),
+      lastMessagePreview: "Before",
+      createdActor: { type: "human" as const, id: "profile-ada" },
+    }));
+    const [target, untouched, refreshed] = rows;
+    const query = makeQuery(count);
+    let fresh = false;
+    const { sessions, emitEvent, request, subscribe } = makeHarness((params) =>
+      sessionsResult(
+        rows.map((row) =>
+          Object.assign(structuredClone(row), {
+            lastMessagePreview:
+              fresh && row === refreshed && asNullableRecord(params)?.search === query.search
+                ? "After"
+                : "Before",
+          }),
+        ),
+        fresh ? 10 : 1,
+      ),
+    );
+    subscribe(query, () => {});
+    await sessions.refresh({ agentId: "main", force: true });
+    await sessions.refreshList({ ...query, force: true });
+    const held = (row: Row) =>
+      [sessions.state.result, sessions.listSnapshot(query).result].map((result) =>
+        result?.sessions.find((candidate) => candidate.key === row.key),
+      );
+    emitEvent(changed(target!, "update", target!.label, 2));
+    emitEvent(changed(target!, "update", target!.label, 3));
+    const before = held(untouched!);
+    const stringify = vi.spyOn(JSON, "stringify");
+    emitEvent(changed(target!, "update", target!.label, 4));
+    const comparisons = stringify.mock.calls.length;
+    stringify.mockRestore();
+    expect(held(target!).map((row) => row?.updatedAt)).toEqual([4, 4]);
+    held(untouched!).forEach((row, index) => expect(row).toBe(before[index]));
+
+    fresh = true;
+    await sessions.refreshList({ ...query, force: true });
+    emitEvent(changed(target!, "update", target!.label, 11));
+    expect(held(refreshed!).map((row) => row?.lastMessagePreview)).toEqual(["After", "After"]);
+    expect(held(target!).map((row) => row?.updatedAt)).toEqual([11, 11]);
+    expect(request).toHaveBeenCalledTimes(3);
+    return comparisons;
+  };
+
+  expect(await measure(200)).toBe(await measure(20));
+});
+
+it("projects only event identities in two 200-row windows and preserves full roster order", async () => {
+  const projected: string[] = [];
+  const create = rosterProjection.createSessionRosterProjection;
+  using factory = vi.spyOn(rosterProjection, "createSessionRosterProjection");
+  factory.mockImplementation((...args) => {
+    const projection = create(...args);
+    const prepare = projection.prepareProjection;
+    projection.prepareProjection = (...params) => {
+      const prepared = prepare(...params);
+      const project = prepared.projectFields;
+      prepared.projectFields = (row, ...rest) => {
+        projected.push(row.key);
+        return project(row, ...rest);
+      };
+      return prepared;
+    };
+    return projection;
+  });
+
+  const rows: GatewaySessionRow[] = Array.from({ length: 200 }, (_, index) => ({
+    ...makeRow(`shared-${index}`, `Shared ${index}`),
+    updatedAt: 1000 - index,
+  }));
+  const child = rows[150]!;
+  const parent = rows[120]!;
+  rows[0] = { ...rows[0]!, pinned: true, pinnedAt: 20 };
+  rows[1] = { ...rows[1]!, pinned: true, pinnedAt: 10 };
+  rows[150] = { ...child, permissionMode: "full" };
+  rows[120] = { ...parent, childSessions: [child.key] };
+  const query = makeQuery(200);
+  const primary = { agentId: "main", limit: 200, force: true };
+  const { sessions, emitEvent, watch, listRows } = makeHarness(() =>
+    sessionsResult(structuredClone(rows), 1000),
+  );
+  watch(query);
+  await sessions.refresh(primary);
+  await sessions.refreshList({ ...query, force: true });
+
+  const check = () => {
+    const expected = rows.toSorted(compareSessionRowsByUpdatedAt);
+    expect(sessions.state.result?.sessions).toEqual(expected);
+    expect(listRows(query)).toEqual(expected);
+  };
+  check();
+  const update = (index: number, row: GatewaySessionRow, ancestor?: GatewaySessionRow) => {
+    rows[index] = row;
+    if (ancestor) {
+      rows[120] = ancestor;
+    }
+    projected.length = 0;
+    using sort = vi.spyOn(Array.prototype, "sort");
+    emitEvent(
+      gatewayEventFrame("sessions.changed", {
+        agentId: "main",
+        session: row.key === child.key ? { ...row, permissionMode: null } : row,
+        ancestorSessions: ancestor ? [ancestor] : [],
+      }),
+    );
+    const keys = ancestor ? [row.key, ancestor.key] : [row.key];
+    const perWindow = [...keys, ...keys];
+    expect(projected).toEqual([...perWindow, ...perWindow]);
+    expect(sort).not.toHaveBeenCalledWith(compareSessionRowsByUpdatedAt);
+    check();
+  };
+
+  update(80, { ...rows[80]!, label: "Shared renamed" });
+  update(180, { ...rows[180]!, updatedAt: 1100 });
+  update(150, { ...child, updatedAt: 1200 }, { ...rows[120]!, updatedAt: 1150 });
+  update(80, { ...rows[80]!, pinned: true, pinnedAt: 15 });
+  emitEvent(
+    gatewayEventFrame("sessions.changed", {
+      agentId: "main",
+      sessionKey: child.key,
+      sessionId: child.sessionId,
+      reason: "delete",
+    }),
+  );
+  rows.splice(150, 1);
+  check();
+
+  const successor = { ...child, sessionId: "replacement", updatedAt: 1300 };
+  rows.push(successor);
+  rows.sort(compareSessionRowsByUpdatedAt);
+  await sessions.refresh(primary);
+  await sessions.refreshList({ ...query, force: true });
+  emitEvent(
+    gatewayEventFrame("sessions.changed", {
+      agentId: "main",
+      session: { ...child, updatedAt: 1500, permissionMode: "full" },
+      ancestorSessions: [],
+    }),
+  );
+  check();
+  update(rows.indexOf(successor), { ...successor, label: "Shared replacement", updatedAt: 1600 });
+});
+
 const ownerId = "profile-ada";
 const ownerRow = (name: string, updatedAt: number, id = ownerId) => ({
   key: `agent:main:${name}`,
@@ -184,17 +332,21 @@ function observationFixture(readResult: () => SessionsListResult | null = () => 
   });
   onTestFinished(() => connection.dispose());
   const lists = new Map<string, ObservedSessionList>();
+  const decorate = vi.fn((value: SessionsListResult | null) => value);
   const observations = createSessionRosterObservations(
     {
       connection,
       observerError: () => null,
       readState: () => ({ result: readResult(), agentId: "main" }),
-      decorate: (value) => value,
+      decorate,
     },
     lists,
   );
   return {
     observations,
+    decorate,
+    stageList: (rows: GatewaySessionRow[]) =>
+      observations.stageObservedRows(rows, connection.capture(), "main", undefined, false)(),
     list: (name: string, rows: GatewaySessionRow[], agentId = "main") =>
       lists.set(name, {
         scope: { agentId },
@@ -211,6 +363,63 @@ function observationFixture(readResult: () => SessionsListResult | null = () => 
       }),
   };
 }
+
+it("decorates a matching warm list without reading the remaining offered keys", () => {
+  const { list, stageList, decorate } = observationFixture();
+  const first = makeRow("first", "First");
+  const other = makeRow("other", "Other");
+  list("warm", [first]);
+  let reads = 0;
+  stageList([
+    { ...first, label: "Updated" },
+    {
+      ...other,
+      get key() {
+        reads += 1;
+        return other.key;
+      },
+    },
+  ]);
+  expect(decorate).toHaveBeenCalledTimes(1);
+  expect(reads).toBe(0);
+});
+
+it("checks later views for normalized overlap after a matching first view", () => {
+  const { list, stageList, decorate } = observationFixture();
+  const first = makeRow("first", "First");
+  const other = makeRow("other", "Other");
+  const last = makeRow("last", "Last");
+  list("warm", [first]);
+  list("unrelated", [other]);
+  list("overlap", [other, last]);
+  stageList([first, { ...last, key: last.key.toUpperCase() }]);
+  expect(decorate.mock.calls.map(([value]) => value?.sessions)).toEqual([[first], [other, last]]);
+  decorate.mockClear();
+  stageList([first, { ...last, key: "global" }]);
+  expect(decorate).toHaveBeenCalledTimes(3);
+});
+
+it("indexes each held identity once while preserving details from overlapping views", () => {
+  const { list, observations } = observationFixture();
+  const row = makeRow("shared", "Shared");
+  const first = { ...row, derivedTitle: "First" };
+  list("first", [first]);
+  for (let index = 1; index < 7; index++) {
+    list(String(index), [{ ...row, derivedTitle: "Later" }]);
+  }
+  list("last", [{ ...row, lastMessagePreview: "Preview" }]);
+
+  using writes = vi.spyOn(Map.prototype, "set");
+  const projection = observations.prepareProjection([row]);
+  const inserts = writes.mock.calls.filter(([, rows]) => Array.isArray(rows) && rows[0] === first);
+  expect(inserts).toHaveLength(1);
+  expect(projection.projectFields({ ...row, updatedAt: 2 })).toEqual({
+    ...row,
+    updatedAt: 2,
+    derivedTitle: "First",
+    lastMessagePreview: "Preview",
+  });
+});
 
 it("merges an adjacent warm copy of the primary row once", () => {
   let reads = 0;

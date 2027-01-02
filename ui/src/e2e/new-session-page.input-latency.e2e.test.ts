@@ -89,7 +89,7 @@ suite.define(() => {
         await input.press(key);
         await page.clock.runFor(32);
       }
-      await page.clock.fastForward(5_001);
+      await page.clock.runFor(5_001);
       expect(await input.inputValue()).toBe("Warmup abcdefghij");
       expect(await observation.evaluate((finish) => finish())).toEqual({
         catalogLabelReads: 0,

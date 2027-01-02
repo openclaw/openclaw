@@ -45,10 +45,7 @@ const DAEMON_HINT_PREFIXES: readonly (readonly [string, DaemonHintKind])[] = [
   ["systemd user services are unavailable;", "systemd-unavailable"],
   ["On a headless server (SSH/no desktop session):", "systemd-headless"],
   ["Also check that XDG_RUNTIME_DIR is set:", "systemd-headless"],
-  [
-    "If you're in a container, run the gateway in the foreground instead of",
-    "container-foreground",
-  ],
+  ["If you're in a container, run the ", "container-foreground"],
   ["WSL2 needs systemd enabled:", "wsl-systemd"],
   ["Then run: wsl --shutdown", "wsl-systemd"],
   ["Verify: systemctl --user status", "wsl-systemd"],
@@ -113,7 +110,11 @@ export function createDaemonActionContext(params: {
   const fail = (
     message: string,
     hints?: string[],
-    result?: "restart-health-failed" | "still-starting",
+    result?:
+      | "restart-health-failed"
+      | "still-starting"
+      | "container-shares-host-manager"
+      | "unsafe-permissions",
   ) => {
     if (params.json) {
       emit({

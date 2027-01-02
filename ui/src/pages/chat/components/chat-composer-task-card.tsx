@@ -1,7 +1,11 @@
 import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
+import { registerChatComposerOptionalEnglish } from "../../../i18n/locales/en-chat-composer-optional.ts";
 import type { ComposerTasks } from "../../../lib/chat/composer-tasks.runtime.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+
+registerEnglishCatalog(registerChatComposerOptionalEnglish);
 
 function elapsed(startedAt: number, now: number): string {
   const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
@@ -78,7 +82,10 @@ export function ComposerTaskCardView(props: {
               <span class="agent-chat__composer-status-icon" aria-hidden="true">
                 <Icon name="pencilSparkles" />
               </span>
-              <span class="agent-chat__composer-status-text text-shimmer">{task().title}</span>
+              <span class="agent-chat__composer-status-text text-shimmer">
+                {task().title}
+                <ShimmerLight active text={task().title} />
+              </span>
               <span class="agent-chat__composer-task-meta muted">
                 {elapsed(task().startedAt, now())}
               </span>

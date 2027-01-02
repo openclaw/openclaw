@@ -129,8 +129,11 @@ releases build, sign, and publish only the AppImage, `.deb`, and
 `windows-stable` update; treat any as unplanned and withdraw it. Opt-in
 desktop-test requests still attach their test Windows installer but publish
 no `windows-stable` channel. Re-enable by setting the switch to `"true"` in a
-reviewed `main` PR before dispatching the request. This switch does not
-affect the Windows Hub lane below.
+reviewed `main` PR. If `windows-stable` is missing, have a release manager
+create it at the selected release tag's commit before the first request.
+For automatic creation, ask a repository administrator to grant ClawSweeper
+creation access for that exact tag. This switch does not affect the Windows
+Hub lane below.
 
 An authorized Linux publication creates the `linux-stable` control release as
 prerelease/non-latest when absent; ordinary PR validation never initializes it.

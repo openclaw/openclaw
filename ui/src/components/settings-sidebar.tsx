@@ -16,6 +16,7 @@ import { pathForRoute, pluginTabLocation, type RouteId, pluginTabKey } from "../
 import type { AgentSelectionCapability } from "../app/agent-selection.ts";
 import type { ApplicationNavigationOptions } from "../app/context.ts";
 import type { NativeDeviceSettingsCapability } from "../app/native-device-settings.ts";
+import { nativeEmbedHost } from "../app/native-web-chrome.ts";
 import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts";
 import { i18n } from "../i18n/index.ts";
 import { registerRouteSubtitlesEnglish } from "../i18n/locales/en-route-subtitles.ts";
@@ -334,9 +335,10 @@ function SettingsConnectionStatus(props: SettingsSidebarProps) {
 }
 
 function EmbeddedSettingsHeader(props: SettingsSidebarProps) {
+  const hostNamesPage = nativeEmbedHost()?.platform === "android";
   return (
     <header class="native-embed-header">
-      <Show when={props.presentation === "embed-page"}>
+      <Show when={!hostNamesPage && props.presentation === "embed-page"}>
         <button
           class="native-embed-header__back btn btn--ghost"
           type="button"
@@ -349,15 +351,17 @@ function EmbeddedSettingsHeader(props: SettingsSidebarProps) {
           {t("common.back")}
         </button>
       </Show>
-      <h1 class="page-title">
-        {props.presentation === "embed-list"
-          ? t("nav.settings")
-          : (props.embeddedPluginTitle ??
-            settingsNavigationLabelForRoute(
-              props.activeRouteId,
-              props.nativeDeviceSettings?.snapshot,
-            ))}
-      </h1>
+      <Show when={!hostNamesPage}>
+        <h1 class="page-title">
+          {props.presentation === "embed-list"
+            ? t("nav.settings")
+            : (props.embeddedPluginTitle ??
+              settingsNavigationLabelForRoute(
+                props.activeRouteId,
+                props.nativeDeviceSettings?.snapshot,
+              ))}
+        </h1>
+      </Show>
       <SettingsConnectionStatus {...props} />
     </header>
   );
@@ -667,7 +671,9 @@ export function renderSettingsSidebar(props: SettingsSidebarProps) {
       fallback={
         <>
           <EmbeddedSettingsHeader {...props} />
-          <SettingsAgentSelector {...props} />
+          <Show when={nativeEmbedHost()?.platform !== "android" || props.activeRouteId !== "usage"}>
+            <SettingsAgentSelector {...props} />
+          </Show>
         </>
       }
     >

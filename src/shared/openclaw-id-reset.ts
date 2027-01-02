@@ -9,7 +9,13 @@ export type ResetImpact = {
   scheduledWork: { suspended: number; retained: number } | null;
 };
 
-export type ResetApproval = { code: string; approveUrl: string; expiresAtMs: number };
+/**
+ * Running commands that a reset or unlink didn't stop, because nothing shows who started them.
+ * The count is null if the Gateway couldn't check. `endedAccess` identifies the reset or unlink.
+ */
+export type UnknownCommands = { count: number | null; endedAccess: string };
+
+type ResetApproval = { code: string; approveUrl: string; expiresAtMs: number };
 
 export type ResetStatus = Partial<ResetApproval> & {
   state:
@@ -26,6 +32,7 @@ export type ResetStatus = Partial<ResetApproval> & {
     | "failed";
   operationId?: string;
   error?: string;
+  unknownCommands?: UnknownCommands;
 };
 
 export type ResetReplies = {

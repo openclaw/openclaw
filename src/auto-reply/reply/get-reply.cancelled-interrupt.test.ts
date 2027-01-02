@@ -1,5 +1,5 @@
 import { expect, it, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -159,15 +159,10 @@ it("preserves a queued successor when interrupt input is canceled during runtime
     storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
     abortSignal: queuedCancellation.signal,
   };
-  const enteredPreparation = createDeferred();
-  const releasePreparation = createDeferred();
-  const enteredBlocker = createDeferred();
-  const releaseBlocker = createDeferred();
+  const enteredPreparationGate = createEnteredGate();
+  const enteredBlockerGate = createEnteredGate();
   const controller = new AbortController();
-  preparation.hold = async () => {
-    enteredPreparation.resolve();
-    await releasePreparation.promise;
-  };
+  preparation.hold = enteredPreparationGate.wait;
   const canceledReply = getReplyFromConfig(
     finalizeInboundContext({
       Provider: "webchat",
@@ -183,17 +178,13 @@ it("preserves a queued successor when interrupt input is canceled during runtime
   let blocker: Promise<void> | undefined;
   let successor: Promise<PromiseSettledResult<string>[]> | undefined;
   try {
-    await awaitGateBeforeSettlement(
-      enteredPreparation.promise,
+    await enteredPreparationGate.waitForEntry(
       canceledReply,
       "Reply ended before reaching runtime preparation",
     );
     controller.abort(new Error("Input canceled by the user"));
-    blocker = withSessionTurn(admission, async () => {
-      enteredBlocker.resolve();
-      await releaseBlocker.promise;
-    });
-    await enteredBlocker.promise;
+    blocker = withSessionTurn(admission, enteredBlockerGate.wait);
+    await enteredBlockerGate.entered;
     successor = Promise.allSettled([
       withSessionTurn(
         { ...admission, sessionId: "successor-session" },
@@ -201,14 +192,14 @@ it("preserves a queued successor when interrupt input is canceled during runtime
       ),
     ]);
 
-    releasePreparation.resolve();
+    enteredPreparationGate.release();
     await canceledReply;
-    releaseBlocker.resolve();
+    enteredBlockerGate.release();
     await blocker;
     expect(await successor).toEqual([{ status: "fulfilled", value: "successor completed" }]);
   } finally {
-    releasePreparation.resolve();
-    releaseBlocker.resolve();
+    enteredPreparationGate.release();
+    enteredBlockerGate.release();
     queuedCancellation.abort(new Error("test cleanup"));
     await Promise.allSettled([canceledReply, blocker, successor]);
   }

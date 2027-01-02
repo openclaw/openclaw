@@ -211,7 +211,7 @@ export async function withPreparedQuestionSessions<T>(
               }
               read.assertCurrent();
               const identity = read.result.databaseIdentity;
-              if (identity) {
+              if (identity && !isIncognitoSessionKey(selection.sessionKey)) {
                 assertExistingDatabaseIdentity(read.database.path, `file:${identity.identity}`);
               }
               const currentCfg = options.context.getRuntimeConfig();
@@ -660,6 +660,9 @@ export function prepareQuestionRequester(
     source?.operationalRunInstance?.instanceId === run.instanceId && source.questionRequester;
   if (!route) {
     return undefined;
+  }
+  if (observation.keepInRunSession) {
+    return () => null;
   }
   return (viewer) => {
     try {

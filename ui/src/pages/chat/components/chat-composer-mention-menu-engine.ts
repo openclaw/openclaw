@@ -7,7 +7,11 @@ import {
 } from "../../../api/gateway-connect-errors.ts";
 import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { MAX_HUMAN_MENTIONS, updateHumanMentions } from "../../../lib/chat/human-mentions.ts";
-import { focusComposerInput, selectComposerInput } from "../../../lib/composer-input.ts";
+import {
+  captureComposerPick,
+  focusComposerInput,
+  selectComposerInput,
+} from "../../../lib/composer-input.ts";
 import {
   findMentionTarget,
   type HumanMentionAccess,
@@ -261,6 +265,7 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
     } else {
       owner.selectedInviteOptions.delete(person.profileId);
     }
+    captureComposerPick(textarea, next);
     host.commitDraft(next, mentions);
     const caret = target.start + replacement.length;
     owner.close(draft);

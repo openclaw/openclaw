@@ -1,17 +1,14 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { ignoreMissingPath } from "../../infra/errno.js";
 import { quoteGitConfig, requireGitCommandOutput } from "../../infra/git-exec.js";
 import { appendGitConfig } from "../../infra/git-maintenance-env.js";
-import { withGitObjectStoreTransport } from "../../infra/git-object-store-transport.js";
-import { redactSensitiveText } from "../../logging/redact.js";
 import {
-  CommandProcessCleanupError,
-  hasCommandProcessCleanupError,
-  readCommandProcessFailure,
-} from "../../process/exec-result.js";
-import { isPidAlive } from "../../shared/pid-alive.js";
+  withGitFetchQuarantine,
+  withGitObjectStoreTransport,
+} from "../../infra/git-object-store-transport.js";
+import { redactSensitiveText } from "../../logging/redact.js";
+import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import { escapeRegExp } from "../../shared/regexp.js";
 import type { ResolvedWorktreeBase } from "./base-ref.types.js";
 import { commandError, requireGit, runGit } from "./git.js";
@@ -311,30 +308,11 @@ export async function withIsolatedWorktreeGitTransport<T>(
   return await withGitObjectStoreTransport(
     transportRoot,
     (cwd, command) => requireGit(cwd, command, options),
-    async (staging, objects) => {
-      for (const name of await fs.readdir(objects)) {
-        const dead = /^tmp_objdir-openclaw-fetch-(\d+)-/u.exec(name);
-        if (dead && !isPidAlive(Number(dead[1]))) {
-          const claimed = path.join(
-            objects,
-            `tmp_objdir-openclaw-fetch-${process.pid}-${name.slice(dead[0].length)}`,
-          );
-          if (
-            await fs.rename(path.join(objects, name), claimed).then(() => true, ignoreMissingPath)
-          ) {
-            await publishFetchedObjects(claimed, objects);
-            await fs.rm(claimed, { recursive: true, force: true });
-          }
-        }
-      }
-      const quarantine = await fs.mkdtemp(
-        path.join(objects, `tmp_objdir-openclaw-fetch-${process.pid}-`),
-      );
-      let retainQuarantine = false;
-      try {
+    (staging, objects) =>
+      withGitFetchQuarantine(objects, async (quarantine) => {
         const configPath = path.join(staging, "transport.config");
         await fs.writeFile(configPath, serializeTransportConfig(entries), { mode: 0o600 });
-        const transport = {
+        return await run({
           ...options,
           refMutationDirectory: staging,
           env: appendGitConfig(
@@ -343,8 +321,7 @@ export async function withIsolatedWorktreeGitTransport<T>(
               GIT_DIR: staging,
               GIT_COMMON_DIR: staging,
               GIT_WORK_TREE: repoRoot,
-              GIT_OBJECT_DIRECTORY: quarantine,
-              GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects),
+              ...quarantine,
               GIT_CONFIG_GLOBAL: configPath,
               GIT_CONFIG_NOSYSTEM: "1",
               GIT_CONFIG_PARAMETERS: undefined,
@@ -352,42 +329,7 @@ export async function withIsolatedWorktreeGitTransport<T>(
             },
             [["core.bare", "true"], ...TRANSPORT_POLICY_CONFIG],
           ),
-        };
-        const result = await run(transport);
-        await publishFetchedObjects(quarantine, objects);
-        return result;
-      } catch (error) {
-        retainQuarantine =
-          hasCommandProcessCleanupError(error) ||
-          readCommandProcessFailure(error)?.cleanup === "uncertain";
-        throw error;
-      } finally {
-        if (!retainQuarantine) {
-          await fs.rm(quarantine, { recursive: true, force: true });
-        }
-      }
-    },
+        });
+      }),
   );
-}
-
-async function publishFetchedObjects(quarantine: string, objects: string) {
-  for (const directory of await fs.readdir(quarantine)) {
-    const pack = directory === "pack";
-    if (!pack && !/^[0-9a-f]{2}$/u.test(directory)) {
-      continue;
-    }
-    const entries = await fs.readdir(path.join(quarantine, directory));
-    const names = entries
-      .filter((name) =>
-        pack
-          ? /^pack-[0-9a-f]+\.(?!keep$)\w+$/u.test(name) &&
-            entries.includes(name.replace(/\.\w+$/u, ".idx"))
-          : /^[0-9a-f]+$/u.test(name),
-      )
-      .toSorted((left, right) => Number(left.endsWith(".idx")) - Number(right.endsWith(".idx")));
-    await fs.mkdir(path.join(objects, directory), { recursive: true });
-    for (const name of names) {
-      await fs.rename(path.join(quarantine, directory, name), path.join(objects, directory, name));
-    }
-  }
 }

@@ -8,6 +8,9 @@ export type PreparedStreamRuntime = {
   normalizeToolCallIds?: ReturnType<
     typeof installEmbeddedAttemptStreamGuards
   >["normalizeToolCallIds"];
+  measureRequestBoundaryCompaction?: ReturnType<
+    typeof installEmbeddedAttemptStreamGuards
+  >["measureRequestBoundaryCompaction"];
   startProviderRequestPreparation?: () => void;
   cache: {
     onModelRequest?: ReturnType<typeof installEmbeddedAttemptStreamGuards>["onModelRequest"];
@@ -21,6 +24,9 @@ export type PreparedStreamRuntime = {
   lastReplyScrubbedEndingToolName?: ReturnType<
     typeof installEmbeddedAttemptStreamGuards
   >["lastReplyScrubbedEndingToolName"];
+  lastReplyOpenToolNames?: ReturnType<
+    typeof installEmbeddedAttemptStreamGuards
+  >["lastReplyOpenToolNames"];
   onBlockReplyFlush: Parameters<typeof prepareEmbeddedAttemptStream>[0]["onBlockReplyFlush"];
   promptActiveSession: (
     prompt: string,

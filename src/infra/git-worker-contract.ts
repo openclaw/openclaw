@@ -18,6 +18,17 @@ import type { BufferedCommandOptions, BufferedCommandResult } from "../process/e
 import type { DiffReadTiming } from "./diff-read-timing.js";
 import type { GitCommandBytesResult, GitCommandOptions, WorkspaceGitCommand } from "./git-exec.js";
 import type { GitReadOperations } from "./git-read-operations.js";
+import { resolveEnvironmentValue } from "./process-env.js";
+
+export function captureGitCheckoutDiscovery(env: NodeJS.ProcessEnv) {
+  return {
+    hasGitDir: Boolean(resolveEnvironmentValue(env, "GIT_DIR")),
+    ceilings: resolveEnvironmentValue(env, "GIT_CEILING_DIRECTORIES"),
+    acrossFilesystem: resolveEnvironmentValue(env, "GIT_DISCOVERY_ACROSS_FILESYSTEM"),
+  };
+}
+
+export type GitCheckoutDiscovery = ReturnType<typeof captureGitCheckoutDiscovery>;
 
 export type GitWorkerOperations = Omit<
   GitReadOperations,
@@ -85,6 +96,7 @@ export type GitWorkerCommand = {
     type: K;
     input: GitWorkerOperations[K]["input"];
     filesystemRefs?: string;
+    checkoutDiscovery?: GitCheckoutDiscovery;
     workspaceGitBroker?: true;
     mutationAuthority?: SharedArrayBuffer;
     mutation?: {
@@ -103,6 +115,14 @@ export type GitWorkerEffects = GitWorktreeEffects &
     "git.temporary-directory": {
       input: { workspace?: "patch" | "recovery" | "apply" };
       output: string;
+    };
+    "compute.acquire": {
+      input: { requested: number };
+      output: { grantId: number; granted: number };
+    };
+    "compute.release": {
+      input: { grantId: number };
+      output: undefined;
     };
   };
 export type GitWorkerEffect = {

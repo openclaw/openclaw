@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
@@ -17,26 +18,53 @@ import {
   toDatabaseOptions,
   type ResolvedSqliteScope,
 } from "./session-accessor.sqlite-scope.js";
-import type { ForkSessionFromParentTranscriptParams } from "./session-accessor.types.js";
+import type {
+  ForkSessionFromParentTranscriptParams,
+  SessionParentForkDecision,
+} from "./session-accessor.types.js";
+import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { restoreSessionColdTranscript } from "./session-cold-storage.js";
 import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import { executeSessionForkOperation } from "./session-fork-domain.js";
+import { readSessionForkPlan } from "./session-fork-plan.js";
 import type {
   ParentForkCandidate,
   ParentForkCommit,
   ParentForkEntryParams,
   ParentForkEntryPatch,
+  PreparedSharedFork,
+  SharedParentForkLimit,
+  SharedParentForkRequest,
+  ParentForkTailOptions,
+  SessionForkOperations,
 } from "./session-parent-fork.types.js";
 import {
   prepareSessionStoreReaderCandidates,
   withSessionStoreTarget,
 } from "./session-store-target-runtime.js";
+import { prepareReconcileParams } from "./session-transcript-reconcile-readiness.js";
+import {
+  isSessionTranscriptIndexReconcileRunning,
+  waitForPreparedSessionTranscriptProjection,
+} from "./session-transcript-reconcile.js";
+import { normalizeStoreSessionKey } from "./store-entry.js";
+import { newTranscriptStorage } from "./transcript-storage-policy.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
+import type { SessionEntry } from "./types.js";
+
+const PROJECTION_WAIT_TIMEOUT_MS = 10_000;
 
 type ForkStoreScope = { agentId?: string; sessionKey: string; storePath: string };
 type ForkOwner = Pick<
   Awaited<ReturnType<typeof captureForkWorker>>,
-  "scope" | "database" | "assertCurrent" | "prepareEntry" | "readSource" | "restore" | "commit"
+  | "scope"
+  | "database"
+  | "assertCurrent"
+  | "prepareEntry"
+  | "readSource"
+  | "prepareShared"
+  | "restore"
+  | "commit"
 >;
 type ForkDiscoveryOwner = Parameters<Parameters<typeof withSessionStoreTarget>[1]>[1];
 
@@ -216,7 +244,7 @@ async function captureForkWorker(
           }),
         );
       }),
-    readSource: (input: { sessionId: string; forkFrom?: "last-completed" }) =>
+    readSource: (input: SessionForkOperations["session.parentFork.source"]["input"]) =>
       read(async (reader, source) => {
         await reader.prepare(source);
         return reader.runExisting(source, (worker) =>
@@ -226,6 +254,13 @@ async function captureForkWorker(
           }),
         );
       }),
+    async prepareShared(input: SharedParentForkRequest) {
+      assertCurrent();
+      const { parent } = await readSessionForkPlan(database, { parent: input });
+      await discovery.revalidateTarget();
+      assertCurrent();
+      return parent;
+    },
     restore: (sessionId: string) =>
       restoreSessionColdTranscript(
         { ...scope, storePath: database.path, sessionId },
@@ -260,11 +295,94 @@ async function captureForkWorker(
   };
 }
 
+export async function prepareSharedParentForkInWorker(
+  params: ForkStoreScope & {
+    sessionId: string;
+    targetSessionId: string;
+    forkFrom?: "last-completed";
+    limit?: SharedParentForkLimit;
+    commitGuard?: () => void;
+  },
+) {
+  return withForkWorkers(
+    {
+      source: {
+        agentId: params.agentId,
+        sessionKey: params.sessionKey,
+        storePath: params.storePath,
+      },
+    },
+    params.commitGuard,
+    (owner) =>
+      owner.prepareShared({
+        sessionKey: params.sessionKey,
+        sessionId: params.sessionId,
+        targetSessionId: params.targetSessionId,
+        forkFrom: params.forkFrom,
+        ...(params.limit ? { limit: params.limit } : {}),
+        parentSessionFile: formatLegacySqliteSessionMarkerForScope({
+          ...owner.scope,
+          sessionId: params.sessionId,
+        }),
+      }),
+  );
+}
+
+/** Undefined when the end of the parent is not enough and the whole chat has to be read. */
+export async function decideParentForkFromTail(
+  params: Omit<ForkStoreScope, "sessionKey"> &
+    ParentForkTailOptions & { parentEntry: SessionEntry; parentSessionKey?: string },
+): Promise<SessionParentForkDecision | undefined> {
+  const { parentEntry, parentSessionKey: sessionKey = "", ...rest } = structuredClone(params);
+  const { sessionId } = parentEntry;
+  const source = { ...rest, sessionKey, sessionId };
+  if (
+    !sessionId ||
+    captureSessionActorStorageOwner(source, { assertCurrent() {}, authorize() {} })
+  ) {
+    return undefined;
+  }
+  const { forkFrom, fromContext, maxTokens, checkSelectedHistory } = rest;
+  const result = await withForkWorkers({ source }, undefined, (owner) =>
+    owner.readSource({
+      sessionId,
+      forkFrom,
+      fromContext,
+      maxTokens,
+      checkSelectedHistory,
+      decideFor: parentEntry,
+    }),
+  );
+  return result && "status" in result ? result : undefined;
+}
+
+async function prepareSharedCommit(
+  owner: ForkOwner,
+  parent: {
+    sessionKey: string;
+    sessionId: string;
+    targetSessionId?: string;
+    forkFrom?: "last-completed";
+  },
+): Promise<PreparedSharedFork | undefined> {
+  if (newTranscriptStorage() !== "v2") {
+    return undefined;
+  }
+  const { targetSessionId = randomUUID(), ...source } = parent;
+  const shared = await owner.prepareShared({
+    ...source,
+    targetSessionId,
+    parentSessionFile: formatLegacySqliteSessionMarkerForScope({ ...owner.scope, ...source }),
+  });
+  owner.assertCurrent();
+  return shared && "sharedFork" in shared ? { ...shared, targetSessionId } : undefined;
+}
+
 export async function forkParentEntryInWorker(
-  params: ParentForkEntryParams & { commitGuard?: () => void },
+  params: ParentForkEntryParams & { commitGuard?: () => void; signal?: AbortSignal },
   patch?: ParentForkEntryPatch,
 ) {
-  const { commitGuard: _guard, ...serializable } = params;
+  const { commitGuard: _guard, signal, ...serializable } = params;
   const planned = structuredClone(serializable);
   const plannedPatch = patch ? structuredClone(patch) : undefined;
   return withForkWorkers(
@@ -287,13 +405,40 @@ export async function forkParentEntryInWorker(
       }
       const skipExisting = plannedPatch?.skipExisting && prepared.base.sessionId?.trim();
       let cliForkProviders: string[] | undefined;
+      let shared: PreparedSharedFork | undefined;
       if (!skipExisting) {
-        await owner.restore(prepared.parentEntry.sessionId);
+        const { sessionId } = prepared.parentEntry;
+        await owner.restore(sessionId);
+        const index =
+          planned.contextOnly && isSessionTranscriptIndexReconcileRunning(owner.database)
+            ? await owner.readSource({
+                sessionId,
+                decideFor: prepared.parentEntry,
+                contextOnly: true,
+              })
+            : undefined;
+        if (index && "waitForIndex" in index && index.waitForIndex) {
+          const timeout = AbortSignal.timeout(PROJECTION_WAIT_TIMEOUT_MS);
+          await waitForPreparedSessionTranscriptProjection(
+            sessionId,
+            prepareReconcileParams(owner.database),
+            signal ? AbortSignal.any([signal, timeout]) : timeout,
+          ).catch(() => {});
+          signal?.throwIfAborted();
+        }
         const { cliBackendSupportsSessionFork } = await import("../../agents/cli-backends.js");
         owner.assertCurrent();
         cliForkProviders = Object.keys(
-          forkCliSessionBindings(prepared.parentEntry, cliBackendSupportsSessionFork) ?? {},
+          forkCliSessionBindings(
+            prepared.parentEntry,
+            cliBackendSupportsSessionFork,
+            prepared.parentEntry.sessionId,
+          ) ?? {},
         );
+        shared = await prepareSharedCommit(owner, {
+          sessionKey: normalizeStoreSessionKey(planned.parentTarget.canonicalKey),
+          sessionId,
+        });
       }
       const result = await owner.commit({
         kind: "entry",
@@ -301,6 +446,7 @@ export async function forkParentEntryInWorker(
         params: planned,
         patch: plannedPatch,
         cliForkProviders,
+        shared,
       });
       if (result.status === "created" || result.status === "too-large") {
         throw new Error("Parent entry fork returned a transcript-only result");
@@ -340,14 +486,25 @@ export async function forkParentTranscriptInWorker(params: ForkSessionFromParent
         ? await source.readSource({
             sessionId: planned.parentEntry.sessionId,
             forkFrom: planned.forkFrom,
+            fromContext: planned.contextOnly,
           })
         : undefined;
       source.assertCurrent();
+      const shared = crossDatabase
+        ? undefined
+        : await prepareSharedCommit(source, {
+            sessionKey: normalizeStoreSessionKey(planned.parentSessionKey),
+            sessionId: planned.parentEntry.sessionId,
+            targetSessionId: planned.targetSessionId,
+            forkFrom: planned.forkFrom,
+          });
       const result = await destination.commit({
         kind: "transcript",
         agentId: destination.scope.agentId,
         params: planned,
-        source: crossDatabase ? (snapshot ?? null) : undefined,
+        shared,
+        source:
+          snapshot && "branchEntries" in snapshot ? snapshot : crossDatabase ? null : undefined,
         parentSessionFile: formatLegacySqliteSessionMarkerForScope({
           ...source.scope,
           sessionId: planned.parentEntry.sessionId,

@@ -15,14 +15,12 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { planEffectiveModelCatalogRows } from "../model-catalog/index.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveConfiguredGenericEmbeddingProviderId } from "./embedding-provider-config.js";
-import { listRegisteredEmbeddingProviders } from "./embedding-providers.js";
 import type {
   ConfiguredGenerationProviderIds,
   ConfiguredVoiceProviderIds,
 } from "./gateway-startup-plugin-contracts.js";
 import type { PluginManifestRecord, PluginManifestRegistry } from "./manifest-registry.js";
 import { CORE_BUILT_IN_MODEL_APIS } from "./provider-config-owner.js";
-import type { PluginRegistry } from "./registry-types.js";
 
 export function collectConfiguredWebSearchProviderIds(config: OpenClawConfig): ReadonlySet<string> {
   const search = config.tools?.web?.search;
@@ -369,14 +367,4 @@ export function collectUnregisteredConfiguredMemoryEmbeddingProviders(params: {
         left.configuredId.localeCompare(right.configuredId) ||
         left.source.localeCompare(right.source),
     );
-}
-
-export function collectRegisteredEmbeddingProviderIds(
-  registry: Partial<Pick<PluginRegistry, "embeddingProviders">>,
-): Set<string> {
-  const providers = [
-    ...(registry.embeddingProviders ?? []).map((entry) => entry.provider),
-    ...listRegisteredEmbeddingProviders().map((entry) => entry.adapter),
-  ];
-  return new Set(providers.flatMap(({ id, aliases }) => [id].concat(aliases ?? [])));
 }

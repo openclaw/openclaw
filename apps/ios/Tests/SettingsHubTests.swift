@@ -20,6 +20,31 @@ struct SettingsHubTests {
         #expect(!GatewaySessionInfo(hasAdminScope: true).offersPairingUpgrade)
     }
 
+    @Test func `Settings navigation bar keeps theme font while updating interface style`() throws {
+        let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        let gateway = GatewayConnectionController(appModel: model, startDiscovery: false)
+        let host = UIHostingController(rootView: SettingsHubScreen(navigationPath: .constant([]))
+            .environment(model).environment(AppAppearanceModel()).environment(gateway).preferredColorScheme(.dark))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true
+            window.rootViewController = nil
+        }
+        host.view.layoutIfNeeded()
+        var pending: [UIViewController] = [host]
+        var navigation: UINavigationController?
+        while let current = pending.popLast() {
+            if let nav = current as? UINavigationController { navigation = nav
+                break
+            }
+            pending += current.children
+        }
+        let nav = try #require(navigation)
+        #expect(nav.navigationBar.overrideUserInterfaceStyle == .dark)
+        #expect(nav.topViewController?.navigationItem.standardAppearance == nil)
+    }
+
     @Test func `Dashboard settings require an active admin session outside demo and screenshots`() {
         let cases: [(connected: Bool, admin: Bool, demo: Bool, screenshot: Bool, dashboard: Bool)] = [
             (true, true, false, false, true),
@@ -499,27 +524,92 @@ final class DashboardResponseFixture: NSObject, WKNavigationDelegate {
     private let url: URL
     private let webView: WKWebView
     private let coordinator: AuthenticatedControlUIWebViewCoordinator
-    private let navigation = AsyncThrowingStream<WKNavigationResponsePolicy, any Error>.makeStream()
+    private var navigation = AsyncThrowingStream<WKNavigationResponsePolicy, any Error>.makeStream()
+    private let documentState: AuthenticatedControlUIDocumentState?
 
-    init(url: URL) {
+    init(
+        url: URL,
+        documentState: AuthenticatedControlUIDocumentState? = nil,
+        usesEmbedCompatibility: Bool = true)
+    {
         self.url = url
+        self.documentState = documentState
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         self.webView = WKWebView(frame: .zero, configuration: configuration)
         self.coordinator = AuthenticatedControlUIWebViewCoordinator(
-            url: url, tls: nil, usesNativeEmbed: true, embedCompatibility: self.compatibility)
+            url: url,
+            tls: nil,
+            usesNativeEmbed: usesEmbedCompatibility,
+            embedCompatibility: usesEmbedCompatibility ? self.compatibility : nil,
+            documentState: documentState)
         super.init()
+        self.coordinator.attachNativeAuthDocument(to: self.webView)
         self.webView.navigationDelegate = self
     }
 
     /// A cancelled main-frame response has no new document to read.
     func load() async throws -> String? {
+        self.navigation = AsyncThrowingStream<WKNavigationResponsePolicy, any Error>.makeStream()
         self.webView.load(URLRequest(url: self.url))
         var events = self.navigation.stream.makeAsyncIterator()
         guard let policy = try await events.next() else { throw CancellationError() }
         guard policy == .allow else { return nil }
         let text = try await self.webView.evaluateJavaScript("document.documentElement?.innerText ?? ''")
         return try #require(text as? String)
+    }
+
+    var boardWasChecked: Bool {
+        self.webView.title == "Board checked"
+    }
+
+    func showPendingBoard() async throws {
+        _ = try await self.webView.evaluateJavaScript("""
+        document.querySelector('openclaw-app').innerHTML = '<main data-panel-skeleton="board"></main>';
+        window.openclawControlUi.snapshot = () => { document.title = 'Board checked'; return {ready: true}; };
+        void 0;
+        """)
+    }
+
+    func showDesktop() async throws {
+        _ = try await self.webView.evaluateJavaScript("document.querySelector('openclaw-app').textContent = 'Desktop'")
+    }
+
+    func showDocumentRecovery(_ html: String) async throws {
+        _ = try await self.webView.callAsyncJavaScript(
+            "document.body.insertAdjacentHTML('beforeend', html)", arguments: ["html": html], in: nil,
+            contentWorld: .page)
+    }
+
+    func showLegacyConnectionPage() async throws {
+        _ = try await self.webView.evaluateJavaScript("""
+        delete window.openclawControlUi;
+        document.querySelector('openclaw-app').innerHTML = '<main class="connect-splash"><button>Retry</button></main>';
+        """)
+    }
+
+    func terminateDocument() {
+        self.coordinator.webViewWebContentProcessDidTerminate(self.webView)
+    }
+
+    func reload() async throws {
+        self.navigation = AsyncThrowingStream<WKNavigationResponsePolicy, any Error>.makeStream()
+        self.documentState?.reload()
+        self.coordinator.reloadIfRequested(in: self.webView)
+        var events = self.navigation.stream.makeAsyncIterator()
+        guard try await events.next() != nil else { throw CancellationError() }
+    }
+
+    func stop() {
+        AuthenticatedControlUIWebView.dismantleUIView(self.webView, coordinator: self.coordinator)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        self.coordinator.webView(webView, didStartProvisionalNavigation: navigation)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        self.coordinator.webView(webView, didCommit: navigation)
     }
 
     func webView(
@@ -536,19 +626,27 @@ final class DashboardResponseFixture: NSObject, WKNavigationDelegate {
         }
     }
 
-    func webView(_: WKWebView, didFinish _: WKNavigation!) {
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        self.coordinator.webView(webView, didFinish: navigation)
         self.finishLoad(.allow)
     }
 
-    func webView(_: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError error: any Error) {
+    func webView(
+        _ webView: WKWebView,
+        didFailProvisionalNavigation navigation: WKNavigation!,
+        withError error: any Error)
+    {
+        self.coordinator.webView(webView, didFailProvisionalNavigation: navigation, withError: error)
         self.navigation.continuation.finish(throwing: error)
     }
 
-    func webView(_: WKWebView, didFail _: WKNavigation!, withError error: any Error) {
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        self.coordinator.webView(webView, didFail: navigation, withError: error)
         self.navigation.continuation.finish(throwing: error)
     }
 
-    func webViewWebContentProcessDidTerminate(_: WKWebView) {
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        self.coordinator.webViewWebContentProcessDidTerminate(webView)
         self.navigation.continuation.finish(throwing: WKError(.webContentProcessTerminated))
     }
 

@@ -16,6 +16,7 @@ import {
   resetAdjustedParamsByToolCallIdForTests,
 } from "./agent-tools.before-tool-call.state.js";
 import { buildPayloads } from "./embedded-agent-runner/run/payloads.test-helpers.js";
+import type { RunModelWorkState } from "./embedded-agent-runner/run/retry-budget.js";
 import { createSubscribedSessionHarness } from "./embedded-agent-subscribe.e2e-harness.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
@@ -61,6 +62,42 @@ function failed(
 
 describe("tool terminal outcome observer", () => {
   afterEach(() => resetAdjustedParamsByToolCallIdForTests());
+
+  it("derives typed process exit diagnostics for every harness terminal observer", () => {
+    const observe = createToolTerminalObserver("process-terminal");
+    const terminal = observe({
+      toolName: "process",
+      arguments: { action: "poll", sessionId: "quiet-canyon" },
+      outcome: "failure",
+      result: {
+        content: [{ type: "text", text: "child stderr\n\nProcess exited with code 127." }],
+        details: {
+          status: "failed",
+          sessionId: "quiet-canyon",
+          exitReason: "exit",
+          exitCode: 127,
+          aggregated: "child stderr",
+        },
+      },
+      failure: { error: "child stderr\n\nProcess exited with code 127." },
+    });
+
+    expect(terminal.lastToolError).toMatchObject({
+      toolName: "process",
+      terminalDiagnostic: {
+        kind: "process",
+        sessionId: "quiet-canyon",
+        reason: { kind: "exit", exitCode: 127 },
+      },
+    });
+    const { lastToolError } = terminal;
+    expect(buildPayloads({ lastToolError, verboseLevel: "off" })[0]?.text).toBe(
+      "⚠️ Process failed (exit 127).",
+    );
+    expect(buildPayloads({ lastToolError, verboseLevel: "full" })[0]?.text).toMatch(
+      /Process exited with code 127\.$/,
+    );
+  });
 
   it.each([
     {
@@ -615,6 +652,31 @@ describe("tool terminal outcome observer", () => {
     const payloads = buildPayloads({ lastToolError: afterRead.lastToolError });
     expect(payloads).toHaveLength(1);
     expect(payloads[0]).toMatchObject({ isError: true });
+  });
+
+  it("does not treat a successful poll as a settled cron replacement without a receipt", () => {
+    const sessionId = "replacement";
+    const work: RunModelWorkState = { hasModelWork: false };
+    const observe = createToolTerminalObserver("cron-poll", work);
+    observe({
+      toolName: "exec",
+      outcome: "failure",
+      failure: { errorCode: "SYSTEM_RUN_DENIED" },
+    });
+    observe({
+      toolName: "exec",
+      outcome: "success",
+      result: { details: { status: "running", sessionId } },
+    });
+    expect(work.pendingCronExecDenial).toBeDefined();
+    const poll = createToolTerminalObserver("cron-poll", work);
+    poll({
+      toolName: "process",
+      outcome: "success",
+      arguments: { action: "poll", sessionId },
+      result: { details: { status: "completed", sessionId, exitCode: 0 } },
+    });
+    expect(work.pendingCronExecDenial).toBeDefined();
   });
 
   it.each(["write", "exec"])("clears a read-only failure once %s runs and succeeds", (next) => {

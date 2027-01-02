@@ -419,6 +419,7 @@ export function prepareSessionEntryMaintenanceInDatabase(
     for (const sessionId of removedSessionIds) {
       const plan = planSessionStateDeleteIfUnreferenced({
         archiveTranscript: true,
+        reclaimCold: true,
         archiveDirectory: params.archiveDirectory,
         database,
         referencedSessionIds,

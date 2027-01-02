@@ -210,8 +210,19 @@ export function loadRatchetSources(
   return sources;
 }
 
-function listRatchetRenames(root: string, baseRef: string, staged: boolean, sourceRoots: string[]) {
-  const args = ["diff", "--name-status", "-z", "--find-renames"];
+export function listRatchetRenames(
+  root: string,
+  baseRef: string,
+  staged: boolean,
+  sourceRoots: string[],
+  match: "similar" | "exact" = "similar",
+) {
+  const args = [
+    "diff",
+    "--name-status",
+    "-z",
+    match === "exact" ? "--find-renames=100%" : "--find-renames",
+  ];
   if (staged) {
     args.push("--cached");
   }
@@ -220,18 +231,54 @@ function listRatchetRenames(root: string, baseRef: string, staged: boolean, sour
     .toString("utf8")
     .split("\0");
   const renames: { from: string; to: string }[] = [];
+  const deleted = new Set<string>();
   for (let index = 0; index < fields.length;) {
     const status = fields[index++];
     if (!status) {
       break;
     }
     const from = fields[index++];
+    if (from && status === "D" && !staged && match === "exact") {
+      deleted.add(from);
+    }
     if (!status.startsWith("R") && !status.startsWith("C")) {
       continue;
     }
     const to = fields[index++];
     if (status.startsWith("R") && from && to) {
       renames.push({ from, to });
+    }
+  }
+  if (deleted.size) {
+    const untracked = execFileSync(
+      "git",
+      ["ls-files", "--others", "--exclude-standard", "-z", "--", ...sourceRoots],
+      { cwd: root, maxBuffer: GIT_MAX_BUFFER },
+    )
+      .toString("utf8")
+      .split("\0");
+    for (const to of untracked) {
+      if (!to || deleted.has(to) || !fs.lstatSync(path.join(root, to)).isFile()) {
+        continue;
+      }
+      const bytes = fs.readFileSync(path.join(root, to));
+      for (const from of deleted) {
+        if (
+          path.posix.dirname(from) !== path.posix.dirname(to) ||
+          fs.existsSync(path.join(root, from))
+        ) {
+          continue;
+        }
+        const before = execFileSync("git", ["cat-file", "blob", `${baseRef}:${from}`], {
+          cwd: root,
+          maxBuffer: GIT_MAX_BUFFER,
+        });
+        if (bytes.equals(before)) {
+          renames.push({ from, to });
+          deleted.delete(from);
+          break;
+        }
+      }
     }
   }
   return renames;
@@ -432,7 +479,7 @@ export function runPerFileCountRatchet(
       : null;
     const current = options.collectCurrent({ staged: args.staged });
 
-    if (args.prune && !args.staged && baseBaseline === null) {
+    if (args.prune && baseBaseline === null && !fs.existsSync(path.join(root, baselinePath))) {
       writeBaseline(current);
       console.log(
         `Initialized ${baselinePath}: ${current.size} files, ${totalCount(current)} ${messages.countNoun}.`,
@@ -463,53 +510,55 @@ export function runPerFileCountRatchet(
         }
       }
     }
-    const advisory = reportsMainRatchets(args);
+    const saved = compareRatchetCounts(current, baseline);
+    if (reportsMainRatchets(args)) {
+      const expanded = allowedBaseline ? collectRatchetDeltas(baseline, allowedBaseline, true) : [];
+      reportRatchetWarnings(baselinePath, [
+        { entries: formatDeltas(saved.increased, ">"), title: messages.increaseTitle },
+        { entries: formatDeltas(expanded, ">"), title: messages.expansionTitle },
+        { entries: formatDeltas(saved.decreased, "<"), title: "Unused baseline allowances" },
+      ]);
+    }
+
     const currentAllowance =
-      !advisory && baseRef && baseBaseline
+      baseRef && baseBaseline
         ? allowanceWithExistingBaseCounts(baseRef, current, baseline, options.countAtRef)
         : baseline;
     const expansionAllowance =
-      !advisory && baseRef && allowedBaseline
+      baseRef && allowedBaseline
         ? allowanceWithExistingBaseCounts(baseRef, baseline, allowedBaseline, options.countAtRef)
         : allowedBaseline;
-    const { increased: increases, decreased: unused } = compareRatchetCounts(
-      current,
-      currentAllowance,
-    );
+    const increases = collectRatchetDeltas(current, currentAllowance, true);
     const expanded = expansionAllowance
-      ? compareRatchetCounts(baseline, expansionAllowance).increased
+      ? collectRatchetDeltas(baseline, expansionAllowance, true)
       : [];
-
     const findings = [
       { entries: formatDeltas(increases, ">"), title: messages.increaseTitle },
       { entries: formatDeltas(expanded, ">"), title: messages.expansionTitle },
     ];
-    if (advisory) {
-      reportRatchetWarnings(baselinePath, [
-        ...findings,
-        { title: "Unused baseline allowances", entries: formatDeltas(unused, "<") },
-      ]);
-      return 0;
-    }
     if (reportRatchetFailures(findings, messages.guidance)) {
       return 1;
     }
 
     if (args.prune) {
-      const oldFiles = baseline.size;
-      const oldCount = totalCount(baseline);
-      writeBaseline(current);
+      const pruned = new Map<string, number>();
+      for (const [file, limit] of baseline) {
+        const count = Math.min(limit, current.get(file) ?? 0);
+        if (count > 0) {
+          pruned.set(file, count);
+        }
+      }
+      writeBaseline(pruned);
       console.log(
-        `Pruned ${baselinePath}: ${oldFiles} -> ${current.size} files; ${oldCount} -> ${totalCount(current)} ${messages.countNoun}.`,
+        `Pruned ${baselinePath}: ${baseline.size} -> ${pruned.size} files; ${totalCount(baseline)} -> ${totalCount(pruned)} ${messages.countNoun}.`,
       );
       return 0;
     }
 
-    const stale = compareRatchetCounts(current, baseline).decreased;
     if (
       reportRatchetFailures([
         {
-          entries: formatDeltas(stale, "<"),
+          entries: formatDeltas(saved.decreased, "<"),
           title: `Shrink ${baselinePath} entries (or run with --prune):`,
         },
       ])

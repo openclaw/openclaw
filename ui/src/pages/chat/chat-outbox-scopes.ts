@@ -9,9 +9,14 @@ import {
 } from "../../lib/chat/outbox-store-projection.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
-import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
+import {
+  visibleDeliverySessionMatches,
+  visibleSessionMatches,
+  visibleStoredSessionMatches,
+} from "../../lib/sessions/navigation.ts";
 import {
   areStoredUiSessionKeysEquivalent,
+  areUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
   normalizeAgentId,
   resolveStoredUiConversationIdentity,
@@ -21,6 +26,7 @@ import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcil
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   chatOutboxOwner,
+  chatOutboxOwnerForSync,
   chatOutboxPaneBinding,
   type ChatOutboxPaneBinding,
 } from "./chat-outbox-owner.ts";
@@ -37,6 +43,17 @@ export function chatOutboxConversationKey(
     ? resolveUiConversationIdentity(host, item.routingSessionKey ?? scope.sessionKey, scope.agentId)
         .sessionKey
     : undefined;
+}
+
+export function chatOutboxDeliveryTarget(scope: StoredChatOutboxScope, item: ChatQueueItem) {
+  const reviewedRetry = item.retryLifecycleRevision !== undefined;
+  const storedSelection = item.routingSessionKey === undefined && !reviewedRetry;
+  return {
+    route: item.routingSessionKey ?? scope.sessionKey,
+    reviewedRetry,
+    matches: storedSelection ? visibleStoredSessionMatches : visibleSessionMatches,
+    keysMatch: storedSelection ? areStoredUiSessionKeysEquivalent : areUiSessionKeysEquivalent,
+  };
 }
 
 const recoveryPanes = new WeakMap<
@@ -96,7 +113,10 @@ export function readChatOutboxLane(
 }
 
 export function collectChatOutboxes(host: ChatHost, event?: GatewayEventFrame): StoredChatOutbox[] {
-  const owner = chatOutboxOwner(host);
+  const owner = chatOutboxOwnerForSync(host);
+  if (!owner) {
+    return [];
+  }
   owner.syncHost(host, { notify: false });
   noteRecoveryPane(host, owner);
   const eventScope = event ? readSessionChangedEvent(event.payload) : undefined;

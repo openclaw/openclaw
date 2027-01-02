@@ -9,6 +9,8 @@ import {
 } from "../../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import {
+  canRetryChatRun,
+  chatFailureRunId,
   reconcileChatRunFromCurrentSessionRow,
   reconcileChatRunFromSessionRow,
   reconcileChatRunLifecycle,
@@ -24,11 +26,29 @@ function sessionRow(overrides: Partial<GatewaySessionRow>) {
   return sessionsResult([{ key: "s1", kind: "direct", updatedAt: 1, ...overrides }]);
 }
 
+it("retires and retries the latest failed turn even when its input is outside the page", () => {
+  const runId = "turn";
+  const card = { openclawRunError: { runId, summary: "Interrupted" } };
+  const session = sessionRow({ status: "failed", lastRunId: runId }).sessions[0];
+  expect(chatFailureRunId(null, session, [card])).toBe(runId);
+  expect(canRetryChatRun([card], runId)).toBe(true);
+  const input = { role: "user", __openclaw: { runId } };
+  const injected = { role: "assistant", provider: "openclaw", model: "gateway-injected" };
+  const messages = [input, card, injected];
+  expect(chatFailureRunId(null, sessionRow({ status: "failed" }).sessions[0], messages)).toBe(
+    runId,
+  );
+  expect(canRetryChatRun(messages, runId)).toBe(true);
+  expect(
+    canRetryChatRun([...messages, { role: "user", __openclaw: { runId: "new" } }], runId),
+  ).toBe(false);
+});
+
 function activeSession(overrides: Partial<GatewaySessionRow> = {}) {
   return sessionRow({ hasActiveRun: true, status: "running", ...overrides });
 }
 
-function makeHost(over: Partial<ReconcileHost> = {}): ReconcileHost {
+function makeHost(over: Partial<ReconcileHost>): ReconcileHost {
   return {
     sessionKey: "s1",
     chatRunId: null,
@@ -77,6 +97,40 @@ function completeLocalRun() {
   }
   return host;
 }
+
+it("resolves the selected global agent once per scan, including after a switch", () => {
+  const reconcileRunTerminal = vi.fn(() => false);
+  let selected = "main";
+  let reads = 0;
+  const host = {
+    ...makeHost({
+      sessionKey: "global",
+      chatRunId: "run",
+      agentsList: { defaultId: "main", scope: "global" },
+      sessions: { reconcileRunTerminal },
+      sessionsResult: sessionsResult([
+        { key: "agent:other:main", kind: "direct", updatedAt: 1 },
+        { key: "agent:work:main", kind: "direct", updatedAt: 1 },
+        { key: "agent:main:main", kind: "direct", updatedAt: 1 },
+      ]),
+    }),
+    get assistantAgentId() {
+      reads += 1;
+      return selected;
+    },
+  };
+
+  expect(reconcileChatRunAfterSessionStatePublication(host)).toBe(false);
+  expect(reads).toBe(1);
+
+  selected = "work";
+  reads = 0;
+  reconcileChatRunLifecycle(host, { yielded: true, agentId: selected });
+  expect(reads).toBe(1);
+  expect(reconcileRunTerminal).toHaveBeenCalledWith(
+    expect.objectContaining({ sessionKeys: ["global", "agent:work:main"] }),
+  );
+});
 
 describe("reconcileChatRunFromSessionRow transient projections", () => {
   it.each(["done", "interrupted"] as const)(
