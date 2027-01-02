@@ -1,4 +1,6 @@
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { wasArchivedWithMainChat } from "../config/sessions/session-entry-provenance.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntryMetadataRead } from "../config/sessions/session-entry-source-authority.js";
 import {
@@ -6,6 +8,7 @@ import {
   sessionEntryCommitGuardOptions,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { listSideChats } from "../config/sessions/session-subagent-archive.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { SessionWorkStartChangedError } from "../config/sessions/work-start-error.js";
 import {
@@ -14,7 +17,10 @@ import {
   resolveWorkerPlacementArchiveRestoreError,
   type SessionWorkerPlacementContext,
 } from "../gateway/worker-environments/session-placement-lifecycle.js";
+import { formatErrorMessage } from "../infra/errors.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runSessionMutation } from "./session-controller.lifecycle.js";
+import { parseAgentSessionKey } from "./session-key-utils.js";
 
 export async function restoreArchivedSession(params: {
   assertCurrent: SessionSourceAssertion;
@@ -50,6 +56,7 @@ export async function restoreArchivedSession(params: {
     if (
       currentEntry.sessionId !== snapshotSessionId ||
       currentEntry.archivedAt !== snapshotArchivedAt ||
+      currentEntry.createdSurface !== entry.createdSurface ||
       currentEntry.lifecycleRevision !== snapshotLifecycleRevision
     ) {
       return false;
@@ -71,7 +78,8 @@ export async function restoreArchivedSession(params: {
       return false;
     }
   };
-  return await runSessionMutation({
+  let unarchived = false;
+  const restored = await runSessionMutation({
     scope: storePath,
     identities: [sessionKey, snapshotSessionId],
     run: async () => {
@@ -125,15 +133,51 @@ export async function restoreArchivedSession(params: {
           workspace?.assertCurrent,
         ]);
       }
+      let accepted = false;
       const updatedEntry = await patchSessionEntryCore(
         scope,
-        (current) =>
-          canRestore(current)
-            ? { archivedAt: undefined, archivedBy: undefined, archiveReason: undefined }
-            : null,
+        (current) => {
+          accepted = canRestore(current);
+          return accepted
+            ? {
+                archivedAt: undefined,
+                archivedBy: undefined,
+                archiveReason: undefined,
+                $archivedWithParentAt: undefined,
+              }
+            : null;
+        },
         sessionEntryCommitGuardOptions(assertCommitAllowed),
       );
+      unarchived = accepted && updatedEntry !== null;
       return updatedEntry ?? undefined;
     },
   });
+  const agentId = params.agentId ?? parseAgentSessionKey(sessionKey)?.agentId;
+  if (unarchived && agentId) {
+    const reportFailure = (key: string, error: unknown) =>
+      createSubsystemLogger("sessions").warn(
+        `side chat restore did not finish for ${key}: ${formatErrorMessage(error)}`,
+      );
+    const sideChats = await listSideChats(getRuntimeConfigSnapshot() ?? {}, {
+      agentId,
+      sessionKey,
+      storePath,
+    }).catch((error: unknown) => {
+      reportFailure(sessionKey, error);
+      return [];
+    });
+    for (const sideChat of sideChats) {
+      if (wasArchivedWithMainChat(sideChat.entry)) {
+        await restoreArchivedSession({
+          ...params,
+          ...sideChat.store,
+          entry: sideChat.entry,
+          placementContext,
+          sessionKey: sideChat.sessionKey,
+        }).catch((error: unknown) => reportFailure(sideChat.sessionKey, error));
+      }
+    }
+  }
+  return restored;
 }

@@ -7,17 +7,14 @@ import type {
   TranscriptAnnouncement,
   TranscriptAnnouncementState,
 } from "./chat-transcript-announcement.ts";
-import type {
-  ComposerActivityLayout,
-  TranscriptLayoutOwner,
-} from "./chat-transcript-layout-owner.ts";
+import type { ComposerFloatLayout, TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import type { TranscriptContent, TranscriptRow } from "./chat-transcript-layout.ts";
 import type { TranscriptMessageElements } from "./chat-transcript-message-elements.ts";
 
 export type TranscriptCallbacks = {
   geometryEventTarget?: HTMLElement;
   getComposerFloat?: () => HTMLElement | null;
-  getComposerActivityLayout?: () => ComposerActivityLayout | null;
+  getComposerActivityLayout?: () => ComposerFloatLayout;
   onViewportResize?: () => void;
   deferInitialReveal?: () => boolean | void;
   onReaderScroll?: (towardEnd?: boolean) => void;

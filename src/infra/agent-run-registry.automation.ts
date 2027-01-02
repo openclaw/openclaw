@@ -25,6 +25,22 @@ export function readAutomationCreationPlans(
   return context.automationCreationPlans;
 }
 
+export function readRunningCronJobId(runId: string | undefined): string | undefined {
+  const runs = runId ? getAgentRunContext(runId)?.cronRunsByJobId : undefined;
+  return runs?.size === 1 ? runs.keys().next().value : undefined;
+}
+
+export function readCronReport(runId: string | undefined): AgentRunContext["cronReport"] {
+  return runId ? getAgentRunContext(runId)?.cronReport : undefined;
+}
+
+export function withdrawCronReport(runId: string | undefined): void {
+  const report = readCronReport(runId);
+  if (report) {
+    report.withdrawn = true;
+  }
+}
+
 export function isEndedCronRun(sessionKey: string): boolean {
   return (
     isCronRunSessionKey(sessionKey) &&

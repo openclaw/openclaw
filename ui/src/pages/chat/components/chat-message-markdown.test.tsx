@@ -537,6 +537,7 @@ it.each(["annotation only", "additional prompt", "additional file"])(
       },
       host,
     );
+    await import("./chat-message-attachments-solid.tsx");
     if (scenario === "annotation only") {
       await waitForSolid(() =>
         expect(host.querySelector("blockquote button")?.textContent).toBe(quote),
@@ -546,7 +547,9 @@ it.each(["annotation only", "additional prompt", "additional file"])(
       expect(host.querySelector("blockquote strong")).toBeNull();
       expect(host.querySelector(".chat-bubble--with-images")).toBeNull();
     } else {
-      expect(host.querySelector(".chat-selection-annotations__chip")).not.toBeNull();
+      await waitForSolid(() =>
+        expect(host.querySelector(".chat-selection-annotations__chip")).not.toBeNull(),
+      );
       expect(host.querySelector("blockquote")).toBeNull();
       expect(host.textContent).not.toContain("Keep the full context.");
     }

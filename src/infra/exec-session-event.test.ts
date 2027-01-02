@@ -246,7 +246,7 @@ it.for(completionRoutingCases)(
           if (testCase.reply === "tool-warning") {
             return {
               payloads: buildPayloads({ lastToolError: toolError }),
-              meta: { durationMs: 1 },
+              meta: { durationMs: 1, terminalReply: { disposition: "empty" } },
             };
           }
           return {

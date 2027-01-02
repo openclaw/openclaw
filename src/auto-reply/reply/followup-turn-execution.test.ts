@@ -7,6 +7,7 @@ import { createAgentRunRestartAbortError } from "../../agents/run-termination.js
 import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { createReplyOperation } from "../../sessions/session-controller.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
 import {
   createChannelTestPluginBase,
@@ -15,8 +16,12 @@ import {
 import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
+import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
+import { createAgentRunEventHandler } from "./agent-runner-event-handler.js";
 import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import { buildEmbeddedRunContext } from "./agent-runner-utils.js";
+import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./followup-delivery.js";
+import { createAccounting, createSettledExecution } from "./followup-delivery.test-helpers.js";
 import {
   createFollowupTurnTestTurn as createTurn,
   executeFollowupTurnForTest as executeFollowupTurn,
@@ -46,6 +51,22 @@ function mockExecution(run: (params: AgentTurnParams) => void | Promise<void>) {
 
 function sessionTurn(current: NonNullable<AdmittedFollowupTurn["session"]["current"]>) {
   return createTurn({ session: { kind: "session", key: "main", current, publish: () => {} } });
+}
+
+function createCustodyTestTurn(sessionId: string) {
+  const sessionKey = `agent:agent:${sessionId}`;
+  const operation = createReplyOperation({ sessionKey, sessionId, resetTriggered: false });
+  const turn = createTurn({
+    operation,
+    session: {
+      kind: "session",
+      key: sessionKey,
+      current: () => ({ sessionId, updatedAt: 1, verboseLevel: "on" }),
+      publish: () => {},
+    },
+  });
+  Object.assign(turn.queued.run, { sessionKey, sessionId });
+  return turn;
 }
 
 beforeEach(resetFollowupTurnTestState);
@@ -700,6 +721,174 @@ describe("executeFollowupTurn lifecycle", () => {
     gate.resolve();
     await drain;
     expect(order).toEqual(["progress", "drained"]);
+  });
+
+  it("discards late progress and typing after operation completion", async () => {
+    const turn = createCustodyTestTurn("late-progress");
+    const { operation } = turn;
+    turn.queued.originatingTo = undefined;
+    const typing = createMockTypingController();
+    const onToolStart = vi.fn(async () => true);
+    const onItemEvent = vi.fn(async () => true);
+    const onToolResult = vi.fn(async () => {});
+    const onBlockReply = vi.fn(async () => {});
+    const onUnhandled = vi.fn();
+    const execution = createSettledExecution("done");
+    let captured!: AgentTurnParams;
+    state.execute.mockImplementationOnce(async (params: AgentTurnParams) => {
+      captured = params;
+      return execution;
+    });
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const result = await executeTestTurn({
+        turn,
+        defaults: { typing, typingMode: "instant" },
+        opts: { onToolStart, onItemEvent, suppressDefaultToolProgressMessages: true },
+        onToolResult,
+      });
+      operation.complete();
+      await operation.ownerSettlement;
+      const opts = captured.opts;
+      assert(opts?.onToolStart && opts.onItemEvent && opts.onToolResult);
+      const handler = createAgentRunEventHandler({
+        turn: captured,
+        lifecycleBackstop: createAgentLifecycleTerminalBackstop({
+          runId: turn.runId,
+          getLifecycleGeneration: () => "generation",
+          resolveTerminationFields: () => ({}),
+        }),
+        prepareAgentRunStart: () => {},
+        notifyAgentRunStart: () => {},
+        sourceRepliesAreToolOnly: false,
+        provider: "anthropic",
+        model: "claude",
+        compactionNotices: { enabled: false },
+        onCompactionCompleted: () => 0,
+        messageToolDeliveryState: { toolCallIds: new Set(), completed: false },
+      });
+      await expect(
+        Promise.all([
+          opts.onToolStart({ name: "read", phase: "start" }),
+          captured.typingSignals.signalToolStart(),
+          handler({ stream: "tool", data: { name: "read", phase: "start" } }),
+          handler({ stream: "tool", data: { name: "read", phase: "update" } }),
+          opts.onItemEvent({ kind: "tool", name: "read", phase: "update" }),
+          opts.onToolResult({ text: "late tool result" }),
+        ]),
+      ).resolves.toEqual([false, undefined, undefined, undefined, false, false]);
+      await result.progress.drain();
+      expect(() => result.pendingToolTasks.add(Promise.resolve())).toThrow(
+        "Cannot borrow execution from a completed session operation",
+      );
+      const decision = await resolveFollowupDeliveryDecision({
+        turn,
+        execution: result.execution,
+        accounting: createAccounting(execution.outcome.result.payloads),
+        opts: { onBlockReply },
+      });
+      await deliverFollowupDecision({
+        decision,
+        turn,
+        defaults: { typing, typingMode: "never", defaultModel: "claude", opts: { onBlockReply } },
+        runId: turn.runId,
+        runFollowup: async () => {},
+      });
+      expect(onBlockReply).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ text: "done" }),
+      );
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expectNoCalls(
+        onToolStart,
+        onItemEvent,
+        onToolResult,
+        typing.startTypingLoop,
+        typing.refreshTypingTtl,
+        onUnhandled,
+      );
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      operation.complete();
+      await operation.ownerSettlement;
+    }
+  });
+
+  it("discards tool progress when the operation completes during transcript preparation", async () => {
+    const turn = createCustodyTestTurn("late-progress-during-preparation");
+    const { operation } = turn;
+    const typing = createMockTypingController();
+    const onToolStart = vi.fn(async () => true);
+    const onUnhandled = vi.fn();
+    const preparation = createDeferred();
+    let captured!: AgentTurnParams;
+    state.execute.mockImplementationOnce(async (params: AgentTurnParams) => {
+      captured = params;
+      return createSettledExecution("done");
+    });
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const result = await executeTestTurn({
+        turn,
+        defaults: { typing, typingMode: "instant" },
+        opts: { onToolStart, suppressDefaultToolProgressMessages: true },
+      });
+      const handler = createAgentRunEventHandler({
+        turn: captured,
+        lifecycleBackstop: createAgentLifecycleTerminalBackstop({
+          runId: turn.runId,
+          getLifecycleGeneration: () => "generation",
+          resolveTerminationFields: () => ({}),
+        }),
+        prepareAgentRunStart: () => preparation.promise,
+        notifyAgentRunStart: () => {},
+        sourceRepliesAreToolOnly: false,
+        provider: "anthropic",
+        model: "claude",
+        compactionNotices: { enabled: false },
+        onCompactionCompleted: () => 0,
+        messageToolDeliveryState: { toolCallIds: new Set(), completed: false },
+      });
+      const inflight = handler({ stream: "tool", data: { name: "read", phase: "start" } });
+      operation.complete();
+      await operation.ownerSettlement;
+      preparation.resolve();
+      await expect(inflight).resolves.toBeUndefined();
+      await result.progress.drain();
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expectNoCalls(onToolStart, typing.startTypingLoop, typing.refreshTypingTtl, onUnhandled);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      preparation.resolve();
+      operation.complete();
+      await operation.ownerSettlement;
+    }
+  });
+
+  it("accepts progress after failure until execution custody completes", async () => {
+    const turn = createCustodyTestTurn("failed-progress");
+    const { operation } = turn;
+    const onToolStart = vi.fn(async () => true);
+    let captured!: AgentTurnParams;
+    try {
+      mockExecution((params) => {
+        captured = params;
+      });
+      const result = await executeTestTurn({ turn, opts: { onToolStart } });
+      operation.fail("run_failed", new Error("execution failed"));
+      expect(operation.result?.kind).toBe("failed");
+      await expect(captured.opts?.onToolStart?.({ name: "read", phase: "start" })).resolves.toBe(
+        true,
+      );
+      await result.progress.drain();
+      expect(onToolStart).toHaveBeenCalledOnce();
+    } finally {
+      operation.complete();
+      await operation.ownerSettlement;
+    }
   });
 
   it("preserves detached progress delivery failures for the drain", async () => {

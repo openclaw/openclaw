@@ -25,6 +25,7 @@ import {
   getExplicitToolExpansion,
   getExpandedToolCards,
   getExpandedUserMessages,
+  syncReasoningExpansionState,
   syncToolCardExpansionState,
   toggleExpansionState,
 } from "../chat-thread.ts";
@@ -246,6 +247,9 @@ export function projectChatTranscript(
     transcriptItems,
     props.chatBubbleMode === true,
   );
+  if (!searchFiltering && expandedUserMessages.size) {
+    syncReasoningExpansionState(expandedUserMessages, chatItems, reasoning, showReasoning);
+  }
   const replyNavigationId = props.replyMessageAccess?.navigationId;
   if (replyNavigationId) {
     expandReplyTargetWork(

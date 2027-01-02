@@ -404,8 +404,7 @@ public final class OpenClawChatViewModel {
     var legacySessions: [OpenClawChatSessionEntry] = []
     var openSessionRowRevision = 0
     var sessionDisplayNamesRevision = 0
-    @ObservationIgnored var observedLegacyAddressedNames: [String: String?] = [:]
-    @ObservationIgnored var observedLegacyAddressedNamesOverflowed = false
+    @ObservationIgnored var observedLegacyAddressedNames = ObservedChatNames<String>()
     var unobservedLegacySessions: [OpenClawChatSessionEntry] {
         self._legacySessions
     }
@@ -489,6 +488,7 @@ public final class OpenClawChatViewModel {
 
     let haptics: OpenClawChatHaptics
     let transcriptCache: (any OpenClawChatTranscriptCache)?
+    let projectCatalog: ChatProjectCatalog
     @ObservationIgnored
     var transcriptCacheReadTask: Task<Void, Never>?
     @ObservationIgnored
@@ -650,8 +650,8 @@ public final class OpenClawChatViewModel {
     var lastIssuedHistoryRequestID: UInt64 = 0
     var latestAppliedHistoryRequestID: UInt64 = 0
     var historyMutationGeneration: UInt64 = 0
-    private var nextSessionsFetchRequestID: UInt64 = 0
-    private var latestAppliedSessionsFetchRequestID: UInt64 = 0
+    private(set) var nextSessionsFetchRequestID: UInt64 = 0
+    private(set) var latestAppliedSessionsFetchRequestID: UInt64 = 0
     /// Outbox replay waits for a sessions list from the current connection generation.
     var sessionMetadataGeneration: UInt64 = 0
     var readySessionMetadataGeneration: UInt64?
@@ -905,6 +905,8 @@ public final class OpenClawChatViewModel {
         self.displayProfileID = displayProfileID
         self.haptics = haptics
         self.transcriptCache = transcriptCache
+        self.projectCatalog = (transcriptCache as? OpenClawChatSQLiteTranscriptCache)?
+            .projectCatalog ?? ChatProjectCatalog()
         self.loadCachedSessions = loadCachedSessions
         self.modelPickerStore = modelPickerStore
         self.modelPickerFavorites = modelPickerStore.favorites
@@ -1829,6 +1831,14 @@ extension OpenClawChatViewModel {
         clearPendingRuns()
     }
 
+    func clearPreviousTranscriptState() {
+        self.replyTarget = nil
+        self.runMessageScopesByRunID.removeAll()
+        self.provisionalFinalMessagesByID.removeAll()
+        self.sideQuestionIDsByReplyID.removeAll()
+        self.narration = ChatNarration()
+    }
+
     func performReset() async {
         let session = self.currentSessionSnapshot()
         self.isLoading = true
@@ -1844,12 +1854,8 @@ extension OpenClawChatViewModel {
         }
 
         guard self.isCurrentSession(session) else { return }
-        self.replyTarget = nil
-        self.runMessageScopesByRunID.removeAll()
-        self.provisionalFinalMessagesByID.removeAll()
+        self.clearPreviousTranscriptState()
         self.shownReply = nil
-        self.sideQuestionIDsByReplyID.removeAll()
-        self.narration = ChatNarration()
         self.invalidateHistoryCursor(replacingCanonicalHistory: true)
         self.startBootstrap()
     }

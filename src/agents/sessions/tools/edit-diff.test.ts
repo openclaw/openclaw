@@ -128,14 +128,22 @@ describe("applyEditsToNormalizedContent", () => {
     );
   });
 
-  it("does not infer a difference beyond the scan boundary", () => {
-    const message = getMismatchMessage(`${"a".repeat(131068)}\nfoo bar\n`, "foo \nx");
+  it.each(["foo \nx", "foo ba"])(
+    "does not infer a difference past the scan boundary for %j",
+    (expected) => {
+      const message = getMismatchMessage(`${"a".repeat(131068)}\nfoo bb\n`, expected);
 
-    expectText(
-      message,
-      ["matching prefix", "near line 2", 'found:    "foo"'],
-      ["first difference", "100% match"],
-    );
+      expectText(
+        message,
+        ["matching prefix", "near line 2", 'found:    "foo"'],
+        ["first difference", "100% match"],
+      );
+    },
+  );
+
+  it("reports a difference observed before the scan boundary", () => {
+    const message = getMismatchMessage(`${"a".repeat(131068)}\nfoo bb\n`, "fox");
+    expect(message).toContain("first difference at column 3");
   });
 
   it("includes candidate hints for multi-edit failures", () => {
@@ -197,6 +205,7 @@ describe("fuzzy edit source-span mapping", () => {
       "label = 'hi';",
       "label = 'hi'; // “comment” — unchanged\n",
     ],
+    ["header  \n“a”   \ntail", '"a"', "b", "header  \nb   \ntail"],
     ["value = \uFB01;\n", "fi", "pair", "value = pair;\n"],
     ["cafe\u0301 = 1; // 🙂\n", "café = 1;", "cafe = 2;", "cafe = 2; // 🙂\n"],
     ["value\u00A0= 1;  ", "value = 1;", "value = 2;", "value = 2;  "],
@@ -205,10 +214,13 @@ describe("fuzzy edit source-span mapping", () => {
     expect(prepareChangedEdit(content, [{ oldText, newText }]).content).toBe(expected);
   });
 
-  it("rejects a match ending inside an NFKC expansion", () => {
-    expect(() =>
-      prepareChangedEdit("const value = \uFB01;\n", [{ oldText: "f", newText: "x" }]),
-    ).toThrow(/ambiguous Unicode-normalization or trimmed-whitespace boundary/);
+  it.each([
+    ["const value = \uFB01;\n", "f"],
+    ["begin\nㄱㅏ\nend\n", "begin\n가\nend"],
+  ])("rejects ambiguous Unicode boundaries in %j", (content, oldText) => {
+    expect(() => prepareChangedEdit(content, [{ oldText, newText: "x" }])).toThrow(
+      /ambiguous Unicode-normalization or trimmed-whitespace boundary/,
+    );
   });
 
   it.each(["fuzzy first", "exact first"])(

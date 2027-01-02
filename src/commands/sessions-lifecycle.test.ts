@@ -401,7 +401,9 @@ describe("sessions lifecycle commands", () => {
         failure("agent:", 'malformed session key "agent:"'),
         failure(
           "agent:main:missing",
-          expect.stringContaining("openclaw sessions list --json"),
+          expect.stringContaining(
+            "openclaw sessions list --all-agents --limit all --status-only --json",
+          ),
           "not_found",
         ),
         failure("agent:main:last", "session is still active"),

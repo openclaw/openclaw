@@ -1,10 +1,14 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { bindSharedGatewayOwnerRunAuthority } from "../../agents/harness/host-private-capabilities.js";
+import { withImageCompletionSteering } from "../../agents/image-completion-steering.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.state.js";
 import * as controllerState from "../../sessions/session-controller.state.js";
 import { readSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
@@ -21,7 +25,7 @@ import { getExistingFollowupQueue } from "./queue/state.js";
 import type { FollowupRun } from "./queue/types.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
 import { createTestReplyOperation } from "./reply-run-registry.test-helpers.js";
-import { prepareReplyToolAuthority } from "./reply-tool-authority.js";
+import { prepareReplyRunToolAuthority, prepareReplyToolAuthority } from "./reply-tool-authority.js";
 import { createQueueTestRun } from "./reply-tool-authority.test-support.js";
 
 afterEach(() => {
@@ -29,10 +33,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function prepareOperation(run: FollowupRun) {
+async function prepareOperation(run: FollowupRun, authority = prepareReplyToolAuthority(run)) {
   const { sessionKey, sessionId } = run.run;
   const operation = createTestReplyOperation({ sessionKey, sessionId });
-  await operation.bindToolAuthoritySnapshotAsync(prepareReplyToolAuthority(run));
+  await operation.bindToolAuthoritySnapshotAsync(authority);
   const fingerprint = await operation.bindToolAuthorityRouteAsync(run.run);
   return { operation, fingerprint };
 }
@@ -399,6 +403,97 @@ it.for([undefined, true])(
   },
 );
 
+const DISCORD_KEY = "agent:main:discord-steering";
+const DISCORD_CONFIG: OpenClawConfig = {
+  messages: { queue: { allowCollaborativeSteering: true } },
+};
+
+function discordRun(
+  message: Parameters<typeof createQueueTestRun>[0],
+  fields: Partial<FollowupRun["run"]>,
+): FollowupRun {
+  const run = createQueueTestRun({ ...message, originatingChannel: "discord" });
+  Object.assign(run.run, {
+    agentId: "main",
+    sessionKey: DISCORD_KEY,
+    messageProvider: "discord",
+    chatType: "channel",
+    config: DISCORD_CONFIG,
+    ...fields,
+  });
+  return run;
+}
+
+async function steerFromDiscord(
+  original: FollowupRun,
+  authority: ReturnType<typeof prepareReplyToolAuthority>,
+  correction: {
+    sender: string;
+    agentAccountId?: string;
+    conversationId?: string;
+    messageThreadId?: string;
+    context?: Partial<Parameters<typeof runActiveReplySteer>[0]["sessionCtx"]>;
+    steeringIntent?: Parameters<typeof runActiveReplySteer>[0]["steeringIntent"];
+  },
+  signal: AbortSignal,
+): Promise<"steered" | "waited"> {
+  const {
+    sender,
+    agentAccountId,
+    conversationId = "room",
+    messageThreadId,
+    context,
+    steeringIntent,
+  } = correction;
+  const { operation, fingerprint } = await prepareOperation(original, authority);
+  const injected: string[] = [];
+  attachSteerBackend(operation, fingerprint, preparedDelivery(injected));
+  const run = discordRun(
+    { prompt: "use instrumental music only", messageId: "correction" },
+    { conversationId, messageThreadId, agentAccountId, senderId: sender },
+  );
+  const sessionCtx = {
+    Provider: "discord",
+    OriginatingChannel: "discord",
+    SessionKey: DISCORD_KEY,
+    ChatId: conversationId,
+    MessageThreadId: messageThreadId,
+    ChatType: "channel",
+    SenderId: sender,
+    AccountId: agentAccountId,
+    ...context,
+  };
+  const followed = createDeferred();
+  const runFollowup = vi.fn(async () => followed.resolve());
+  try {
+    await runActiveReplySteer(
+      createSteerParams(DISCORD_KEY, run, operation, {
+        ...(steeringIntent ? { steeringIntent } : {}),
+        runFollowup,
+        sessionCtx,
+      }),
+    );
+    const steered = injected.length > 0;
+    expect(runFollowup).not.toHaveBeenCalled();
+    operation.complete();
+    if (steered) {
+      expect(injected).toEqual([run.prompt]);
+    } else {
+      await withinTest(followed.promise, signal);
+    }
+    await run.controllerInput?.settlement.promise;
+    expect(runFollowup).toHaveBeenCalledTimes(steered ? 0 : 1);
+    return steered ? "steered" : "waited";
+  } finally {
+    clearSessionQueues(
+      [DISCORD_KEY],
+      "reset",
+      getSessionControllerEntryForOperation(operation).target,
+    );
+    operation.complete();
+  }
+}
+
 it.for([
   { sender: "alice", command: false },
   { sender: "alice", command: true },
@@ -407,61 +502,140 @@ it.for([
   "preserves existing steering rules for sender=$sender explicit=$command",
   async ({ sender, command }, { signal }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      const key = "agent:main:discord-steering-controls";
-      const original = createQueueTestRun({
-        prompt: "find music",
-        messageId: "original",
-        originatingChannel: "discord",
-      });
-      Object.assign(original.run, {
-        agentId: "main",
-        sessionKey: key,
+      const original = discordRun(
+        { prompt: "find music", messageId: "original" },
+        { conversationId: "room", senderId: "alice" },
+      );
+      const context = command
+        ? {
+            CommandSource: "text" as const,
+            CommandAuthorized: true,
+            CommandBody: "/steer use instrumental music only",
+          }
+        : undefined;
+      expect(
+        await steerFromDiscord(
+          original,
+          prepareReplyToolAuthority(original),
+          { sender, context },
+          signal,
+        ),
+      ).toBe(sender === "alice" ? "steered" : "waited");
+    });
+  },
+);
+
+it.for([
+  { turn: "command", sender: "alice", where: "channel", outcome: "steered" },
+  { turn: "command", sender: "bob", where: "channel", outcome: "waited" },
+  { turn: "command", sender: "alice", where: "thread", outcome: "steered" },
+  { turn: "command", sender: "bob", where: "thread", outcome: "waited" },
+  { turn: "command", sender: "alice", where: "another bot's thread", outcome: "waited" },
+  { turn: "image", sender: "alice", where: "channel", outcome: "steered" },
+  { turn: "image", sender: "bob", where: "channel", outcome: "waited" },
+  { turn: "web chat", sender: "bob", where: "channel", outcome: "waited" },
+])(
+  "Discord $where: $sender's message during alice's $turn turn $outcome",
+  async ({ turn, sender, where, outcome }, { signal }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const place =
+        where === "channel" ? undefined : { conversationId: "thread", messageThreadId: "thread" };
+      const correctionPlace = {
+        ...place,
+        ...(where === "another bot's thread" ? { agentAccountId: "second-bot" } : {}),
+      };
+      const image = turn === "image";
+      const original = discordRun(
+        { prompt: "continue", messageId: "original" },
+        { senderId: undefined },
+      );
+      const origin = {
+        sessionKey: DISCORD_KEY,
         messageProvider: "discord",
-        chatType: "channel",
         conversationId: "room",
+        messageThreadId: place?.messageThreadId,
         senderId: "alice",
-        config: { messages: { queue: { allowCollaborativeSteering: true } } },
-      });
-      const { operation, fingerprint } = await prepareOperation(original);
-      const injected: string[] = [];
-      attachSteerBackend(operation, fingerprint, preparedDelivery(injected));
+      };
+      const sourceSessionKey = "image_generate:sample";
+      if (turn !== "web chat") {
+        original.run.requesterOrigin = origin;
+      }
+      if (image) {
+        original.run.inputProvenance = {
+          kind: "inter_session",
+          sourceSessionKey,
+          sourceTool: "image_generate",
+        };
+      } else if (turn === "web chat") {
+        original.operatorAuthority = createTestOperatorAuthority({
+          profileId: GATEWAY_OWNER_PROFILE_ID,
+          scopes: ["operator.admin"],
+          source: {},
+        });
+        bindSharedGatewayOwnerRunAuthority(original.operatorAuthority);
+      } else {
+        Object.assign(original.run, {
+          inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+          internalEventExecution: {
+            requesterOrigin: origin,
+            requesterSteerEligible: true,
+          },
+        });
+      }
+      const prepare = () => prepareReplyRunToolAuthority(original, undefined);
+      const authority = image
+        ? withImageCompletionSteering(
+            { origin, sourceSessionKey, sessionId: original.run.sessionId },
+            prepare,
+          )
+        : prepare();
+      expect(
+        await steerFromDiscord(
+          original,
+          authority,
+          { sender, ...correctionPlace, steeringIntent: { kind: "continue-existing" } },
+          signal,
+        ),
+      ).toBe(outcome);
+    });
+  },
+);
+
+it.for([{ mayJoin: true as const }, { mayJoin: undefined }])(
+  "joins another session's one-way task only with the web chat mark: $mayJoin",
+  async ({ mayJoin }, { signal }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const key = "agent:main:peer-task-steering";
+      const runId = "peer-task";
       const run = createQueueTestRun({
-        prompt: "use instrumental music only",
+        prompt: "wrong file",
         messageId: "correction",
-        originatingChannel: "discord",
+        originatingChannel: "webchat",
       });
-      run.run = { ...original.run, senderId: sender };
+      Object.assign(run.run, { agentId: "main", sessionKey: key, senderIsOwner: true });
+      const { operation, fingerprint } = await prepareOperation(run);
+      registerAgentRunContext(runId, { replyOwnedByPeerSession: true, peerRunJoinable: true });
+      const injected: string[] = [];
+      attachSteerBackend(operation, fingerprint, {
+        runId,
+        supportsUserReplyPromotion: true,
+        ...preparedDelivery(injected),
+      });
       const followed = createDeferred();
       try {
         await runActiveReplySteer(
           createSteerParams(key, run, operation, {
-            runFollowup: async () => {
-              followed.resolve();
-            },
-            sessionCtx: {
-              Provider: "discord",
-              OriginatingChannel: "discord",
-              SessionKey: key,
-              ChatId: "room",
-              ChatType: "channel",
-              SenderId: sender,
-              ...(command
-                ? {
-                    CommandSource: "text",
-                    CommandAuthorized: true,
-                    CommandBody: "/steer use instrumental music only",
-                  }
-                : {}),
-            },
+            runFollowup: async () => followed.resolve(),
+            sessionCtx: { Provider: "webchat", SessionKey: key, MayJoinPeerRun: mayJoin },
           }),
         );
-        expect(injected).toEqual(sender === "alice" ? [run.prompt] : []);
+        expect(injected).toEqual(mayJoin ? [run.prompt] : []);
         operation.complete();
-        if (sender !== "alice") {
+        if (!mayJoin) {
           await withinTest(followed.promise, signal);
         }
-        await run.controllerInput?.settlement.promise;
       } finally {
+        clearAgentRunContext(runId);
         clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
         operation.complete();
       }

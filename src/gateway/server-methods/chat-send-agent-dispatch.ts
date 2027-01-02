@@ -20,6 +20,7 @@ import {
   bindReplySourceInput,
   bindReplySourcePreparationRetry,
 } from "../../auto-reply/reply/reply-source-binding.js";
+import { captureInboundOwnerOrigin } from "../../auto-reply/reply/reply-tool-authority-inbound.js";
 import { isInternalSourceReplyChannel } from "../../auto-reply/reply/source-reply-delivery-mode.js";
 import { readMessageWorkContext } from "../../chat/work-context.js";
 import { runWithoutSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
@@ -66,6 +67,7 @@ import { buildAbortedChatSendPayload } from "./chat-abort-authorization.js";
 import { armAbortedPartialFallback } from "./chat-aborted-partial.js";
 import { broadcastChatDelta } from "./chat-broadcast.js";
 import { projectChatCommandDisplay } from "./chat-command-display.js";
+import type { WebchatReplyMediaRequesterContext } from "./chat-reply-media.js";
 import type { StartChatDispatchParams } from "./chat-send-agent-dispatch.types.js";
 import { scheduleChatDashboardSessionTitle } from "./chat-send-background.js";
 import {
@@ -175,8 +177,9 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
   let replyDispatchRun: ReplyDispatchRun | undefined;
   const isRunCurrent = () =>
     !activeRunAbort.controller.signal.aborted && isRpcSourceRegistered(activeRunAbort.entry);
-  const mediaRequester = {
+  const mediaRequester: WebchatReplyMediaRequesterContext = {
     ...ctx,
+    ownerOrigin: captureInboundOwnerOrigin(ctx, sessionKey),
     participationCeiling: admission.operatorAuthority?.participationCeiling,
     ...(client?.internal?.agentToolCaller?.workerMessageOwner && {
       workerPermissions: { permissionMode: entry?.permissionMode },
@@ -217,6 +220,10 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
   });
   const queuedFollowup = createChatSendTurnAdoptionLifecycle({
     requesterContext: mediaRequester,
+    onStartGrant: (TurnGrant) => {
+      mediaRequester.ownerOrigin = captureInboundOwnerOrigin({ ...ctx, TurnGrant }, sessionKey);
+      mediaRequester.startConfig = context.getRuntimeConfig();
+    },
     accountId,
     sourceRef: admission.sourceRef,
     context,

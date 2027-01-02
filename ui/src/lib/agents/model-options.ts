@@ -9,7 +9,12 @@ import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profi
 import { normalizeAgentModelRefForConfig } from "../../../../src/config/model-input.js";
 import { parseModelPolicyWildcardRef } from "../../../../src/config/model-policy-ref.js";
 import type { ModelCatalogEntry } from "../../api/types.ts";
-import { buildCatalogDisplayLookup, buildChatModelOptionFromLookup } from "../chat/model-ref.ts";
+import {
+  buildCatalogDisplayLookup,
+  buildChatModelOptionFromLookup,
+  hasCurrentModelListing,
+  requiresModelListing,
+} from "../chat/model-ref.ts";
 import { resolveAgentConfigEntryTarget } from "../config/config-state-model.ts";
 import { resolveAgentConfig } from "./display.ts";
 
@@ -159,13 +164,13 @@ export function createAgentModelOptions(
         (option) => [normalizeAgentModelRefForConfig(option.value), option.alias] as const,
       ),
     );
-    const displayCatalog = catalog.map((entry) => {
+    const displayCatalog = catalog.filter(hasCurrentModelListing).map((entry) => {
       const key = normalizeAgentModelRefForConfig(`${entry.provider}/${entry.id}`);
       const alias = configuredAliases.get(key);
       if (alias === undefined) {
         return entry;
       }
-      return { ...entry, alias: alias || undefined };
+      return Object.assign({}, entry, { alias: alias || undefined });
     });
     const displayLookup = buildCatalogDisplayLookup(displayCatalog);
     for (const entry of displayCatalog) {
@@ -181,7 +186,9 @@ export function createAgentModelOptions(
 
   for (const opt of configuredOptions) {
     const catalogOption = catalogOptions.get(normalizeAgentModelRefForConfig(opt.value));
-    addOption(catalogOption ?? opt);
+    if (catalogOption || !requiresModelListing(opt.value)) {
+      addOption(catalogOption ?? opt);
+    }
   }
 
   for (const option of catalogOptions.values()) {
@@ -200,6 +207,7 @@ export function createAgentModelOptions(
           value: current,
           label: current,
           provider: separator > 0 ? current.slice(0, separator) : undefined,
+          ...(requiresModelListing(current) ? { disabled: true } : {}),
         },
         ...options,
       ];

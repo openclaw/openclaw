@@ -259,7 +259,7 @@ DeepSeek on OpenRouter can take a few seconds to build its cache, so an immediat
 
 Google caches repeated prompts automatically. Gemini 4 supports only this automatic cache.
 
-For `gemini-2.5*` and `gemini-3*`, set `cacheRetention` to make OpenClaw create a cache with the system prompt and tools. It lasts 5 minutes for `"short"` and one hour for `"long"`. To use a cache you created yourself, set its handle in `params.cachedContent`.
+For `gemini-2.5*` and `gemini-3*`, `cacheRetention` overrides the selected model profile. `"short"` caches the system prompt and tools for 5 minutes, `"long"` for one hour. `"none"` disables managed caching. To use your own cache, set `params.cachedContent`.
 
 ### CLI-harness providers (Claude Code, Gemini CLI)
 

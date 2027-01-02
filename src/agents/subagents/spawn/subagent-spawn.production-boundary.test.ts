@@ -2,6 +2,7 @@
 import { installSpawnBoundaryFixture } from "./subagent-spawn.production-boundary.fixture.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
+import { keepSqliteWorkersWarm } from "../../../../test/setup-removed-databases.js";
 import {
   loadSessionEntry,
   upsertSessionEntryCore,
@@ -78,6 +79,8 @@ async function collectFailures(failures: unknown[], ...actions: (() => unknown)[
 }
 
 registerNativePluginListCases();
+
+keepSqliteWorkersWarm({ sharedState: true });
 
 describe("recursive spawn production boundary", () => {
   const boundSpawnFixture = installSpawnBoundaryFixture();

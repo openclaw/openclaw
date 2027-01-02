@@ -3,9 +3,6 @@ kind: AgentProfile
 metadata:
   namespace: openclaw
   name: openai-gpt-6-astra
-  sources:
-    - uri: https://github.com/openclaw/openclaw/blob/e72b37452ea8a4b8f5d45f63da112acf8c150dac/extensions/openai/openclaw.plugin.json
-      revision: e72b37452ea8a4b8f5d45f63da112acf8c150dac
 extends: openclaw/openai
 appliesTo:
   providers: [openai]

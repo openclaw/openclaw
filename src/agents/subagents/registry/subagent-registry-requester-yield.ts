@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { ProgressContinuationState } from "../../../channels/progress-continuation.js";
 import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
+import { getActiveAgentRunDelegatedAuthority } from "../../../infra/agent-run-registry.js";
 import { getSystemEventStorePath } from "../../../infra/system-event-ownership.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -18,6 +19,7 @@ import { hasSubagentKill, isSubagentCompletionCancelled } from "./subagent-contr
 import { hasSubagentControllerInput } from "./subagent-controller-inputs.js";
 import {
   hasQueuedSubagentCompletion,
+  isDeliveryTerminalForRequesterSettle,
   isRequesterAnnouncementWithheld,
   isSubagentRetirementSettled,
   isTerminalDiscardedSubagentRun,
@@ -49,6 +51,7 @@ import {
   isSubagentPausedByYield,
   hasRequesterTurn,
 } from "./subagent-requester-turn-custody.js";
+import { isClaimedByLiveRequesterTurn } from "./subagent-requester-turn-liveness.js";
 import {
   bindSubagentRunRuntimeKey,
   compareSubagentRunGeneration,
@@ -400,6 +403,38 @@ function selectRequesterTurnChildren(
 const nextRearmGeneration = (entries: readonly SubagentRunRecord[]) =>
   Math.max(0, ...entries.map((entry) => entry.requesterSettleWake?.rearmGeneration ?? 0)) + 1;
 
+export function readAbandonedRequesterYield(
+  runs: ReadonlyMap<string, SubagentRunRecord>,
+  observed: SubagentRunRecord,
+) {
+  const entry = runs.get(observed.runId);
+  const instance = entry && subagentRuns.getRequesterRunInstance(entry);
+  if (
+    !entry?.requesterTurnRunId ||
+    !hasRequesterTurnYielded(entry) ||
+    !hasSubagentRunEnded(entry) ||
+    !owesRequesterCompletion(entry) ||
+    isDeliveryTerminalForRequesterSettle(entry) ||
+    entry.requesterSettleWake?.batchRunIds !== undefined ||
+    isClaimedByLiveRequesterTurn(entry) ||
+    (instance && getActiveAgentRunDelegatedAuthority(instance))
+  ) {
+    return undefined;
+  }
+  const lookup = getSubagentSessionReadLookup(runs);
+  const children = lookup.selectRequesterTurn(entry.requesterTurnRunId).map((id) => runs.get(id)!);
+  return {
+    requesterSessionKey: entry.requesterSessionKey,
+    requesterAgentId: entry.requesterAgentId,
+    requesterTurnRunId: entry.requesterTurnRunId,
+    requesterYielded: true,
+    acceptedSessionSpawns: children.map((child) => ({
+      runId: child.taskRunId ?? child.runId,
+      childSessionKey: child.childSessionKey,
+    })),
+  };
+}
+
 export async function markRequesterTurnYieldedInRuns(params: {
   requesterSessionKey: string;
   requesterAgentId?: string;
@@ -462,6 +497,7 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
   requesterAgentId?: string;
   requesterTurnRunId: string;
   requesterYielded: boolean;
+  abandoned?: boolean;
   acceptedSessionSpawns: readonly AcceptedSessionSpawn[];
   progressPresentation?: ProgressContinuationState;
   runs: Map<string, SubagentRunRecord>;
@@ -500,8 +536,12 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
   if (acceptedSessionSpawns.some((s) => s.expectsCompletionMessage && !received.has(s.runId))) {
     return false;
   }
+  const isRecoverable = (entry: SubagentRunRecord) =>
+    !params.abandoned ||
+    (owesRequesterCompletion(entry) && !isDeliveryTerminalForRequesterSettle(entry));
   const selectedEntries = boundEntries.filter(
     (entry) =>
+      isRecoverable(entry) &&
       !isTerminalDiscardedSubagentRun(entry) &&
       (owesRequesterCompletion(entry) || (requesterYielded && hasRequesterTurnYielded(entry))),
   );
@@ -509,7 +549,7 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
     return true;
   }
 
-  const childRunIds = new Set(selectedEntries.map((entry) => entry.runId));
+  let childRunIds = new Set(selectedEntries.map((entry) => entry.runId));
   let batchRunIds: string[];
   let rearmGeneration: number | undefined;
   const getRequesterGenerations = () =>
@@ -539,7 +579,8 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
   await params.transfer({
     entries: selectedMembers,
     mutate: (members) => {
-      const entries = children(members);
+      const entries = children(members).filter(isRecoverable);
+      childRunIds = new Set(entries.map((entry) => entry.runId));
       if (!entries.length) {
         return undefined;
       }

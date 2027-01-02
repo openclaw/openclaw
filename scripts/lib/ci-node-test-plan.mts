@@ -430,6 +430,8 @@ const COMPACT_GITHUB_MAX_PREDICTED_SECONDS = 150;
 const COMPACT_GITHUB_CAPACITY_TIME_SCALE_LIMIT = 8;
 const COMPACT_HOSTED_STORAGE_STATE_MAX_FILES = 64;
 const COMPACT_HOSTED_MAIN_MAX_FILES = new Map([
+  ["agentic-cli-process", 14],
+  ["agentic-control-plane-auth-node", 46],
   ["agentic-control-plane-agent-chat", 30],
   ["agentic-gateway-methods", 96],
   ["agentic-agents-support", 64],

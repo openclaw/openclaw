@@ -765,17 +765,13 @@ extension OpenClawChatViewModel {
                     branchingUnsupported: false)
                 return
             }
-            self.replyTarget = nil
-            self.runMessageScopesByRunID.removeAll()
-            self.provisionalFinalMessagesByID.removeAll()
-            self.sideQuestionIDsByReplyID.removeAll()
+            self.clearPreviousTranscriptState()
             if self.composerRevision(for: initiatingSession.key) == textRevision {
                 self.input = result.editorText ?? ""
                 self.restoreEditorAttachments(
                     result.editorAttachments,
                     incomplete: result.editorAttachmentsIncomplete == true)
             }
-            self.narration = ChatNarration()
             self.invalidateHistoryCursor(replacingCanonicalHistory: true, cuttingTranscript: true)
             let historyRequest = self.beginHistoryRequest(for: initiatingSession)
             _ = await self.refreshHistoryAfterRun(historyRequest: historyRequest)
@@ -1018,11 +1014,7 @@ extension OpenClawChatViewModel {
                 }
                 return
             }
-            self.replyTarget = nil
-            self.runMessageScopesByRunID.removeAll()
-            self.provisionalFinalMessagesByID.removeAll()
-            self.sideQuestionIDsByReplyID.removeAll()
-            self.narration = ChatNarration()
+            self.clearPreviousTranscriptState()
             self.invalidateHistoryCursor(replacingCanonicalHistory: true, cuttingTranscript: true)
             await self.reconcileSessionBranchChange(
                 switchActivity,
@@ -1321,6 +1313,9 @@ extension OpenClawChatViewModel {
     /// A new conversation has a stable local address before its first submission.
     /// Keeping it out of the roster avoids empty server-side sessions on navigation.
     struct NewChatDraft {
+        enum ProjectBinding { case unbound, attempted, confirmed }
+
+        var projectBinding = ProjectBinding.unbound
         let key: String
         let agentID: String?
         var settings = OpenClawChatSessionSettingsPatch()
@@ -1403,6 +1398,7 @@ extension OpenClawChatViewModel {
             verboseLevel: patch.verboseLevel == nil ? previous.verboseLevel : patch.verboseLevel,
             permissionMode: patch.permissionMode == nil ? previous.permissionMode : patch.permissionMode,
             toolOverrides: patch.toolOverrides == nil ? previous.toolOverrides : patch.toolOverrides)
+        draft.settings.project = previous.project
         draft.settingsApplied = false
         self.newChatDraft = draft
         let entry = draft.entry
@@ -1436,19 +1432,18 @@ extension OpenClawChatViewModel {
             return false
         }
         do {
-            guard let lease = await self.transport.acquireSessionSettingsRouteLease(),
-                  self.isCurrentSession(session)
-            else { throw OpenClawChatTransportSendError.notDispatched }
-            // This UUID belongs to the local draft. Retrying the same settings
-            // on that address is idempotent even if an earlier reply was lost.
-            _ = try await lease.patchSessionSettings(session.key, session.deliveryAgentID, settings)
+            try await self.applyInitialSettings(
+                settings,
+                key: session.key,
+                agentID: session.deliveryAgentID,
+                session: session)
             guard self.isCurrentSession(session), self.newChatDraft?.key == session.key else { return false }
             self.newChatDraft?.settingsApplied = true
             return true
         } catch {
             if self.isCurrentSession(session) {
                 self.reportFailure(
-                    String(localized: "Couldn’t apply this chat’s settings."),
+                    settings.startFailure,
                     error,
                     while: "apply new chat settings")
             }

@@ -9,6 +9,7 @@ export function assertExpectedLeafActive(
     transcript?: SessionTranscriptAnchorFacts;
   },
   expectedLeafEntryId: string | null,
+  refuseCleared = false,
 ) {
   const onActivePath =
     expectedLeafEntryId === null ||
@@ -16,7 +17,7 @@ export function assertExpectedLeafActive(
   if (onActivePath === undefined) {
     throw new Error("Chat admission omitted its worker-prepared active path");
   }
-  if (!onActivePath) {
+  if (!onActivePath || (refuseCleared && session.transcript?.clearedAfter)) {
     throw new Error(ACTIVE_LEAF_CHANGED_ERROR_REASON);
   }
 }
