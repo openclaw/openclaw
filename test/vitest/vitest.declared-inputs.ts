@@ -146,6 +146,12 @@ export const vitestDeclaredInputs = [
   ],
   ["test/scripts/release-candidate-dispatch.test.ts", "scripts/release-candidate-checklist.mts"],
   ...[
+    "scripts/perf/checkout-diff-index-measure.mjs",
+    "scripts/perf/fixture-path.mts",
+    "scripts/perf/fixture-random.mts",
+  ].map((input) => ["test/scripts/checkout-diff-index-measure.test.ts", input] as const),
+  ["test/scripts/transcript-facts-fixture.test.ts", "scripts/perf/fixture-random.mts"],
+  ...[
     "scripts/perf/projection-write-cost/campaign.mjs",
     "scripts/perf/projection-write-cost/wait-for-deletions.c",
     "scripts/perf/sandbox-measure-samples.mts",
