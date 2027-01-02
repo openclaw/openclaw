@@ -94,6 +94,7 @@ describe("Telegram physical send acceptance over HTTP", () => {
     { wrapper: "details", length: 100, captioned: true, list: false },
     { wrapper: "details", length: 101, captioned: true, list: false },
     { wrapper: "details", length: 99, captioned: true, list: true },
+    { wrapper: "details", length: 99, captioned: true, list: false },
   ])(
     "keeps ordered pages when $wrapper uses $length of 100 characters (captioned: $captioned, list: $list)",
     async ({ wrapper, length, captioned, list }) => {
@@ -149,6 +150,50 @@ describe("Telegram physical send acceptance over HTTP", () => {
       );
     },
   );
+
+  it("respects the configured rich text target while grouping 21 captioned photos", async () => {
+    const summary = "s".repeat(10);
+    const caption = "x".repeat(100);
+    const urls = Array.from({ length: 21 }, (_, i) => `https://example.com/${i + 1}.jpg`);
+    const figures = urls
+      .map((url) => `<figure><img src="${url}"/><figcaption>${caption}</figcaption></figure>`)
+      .join("");
+    const result = await sendMessageTelegram(
+      "123",
+      `<details><summary>${summary}</summary>${figures}</details>`,
+      {
+        cfg: {
+          channels: {
+            telegram: { ...cfg.channels.telegram, richMessages: true, textChunkLimit: 1024 },
+          },
+        },
+        api: bot.api,
+      },
+    );
+    expect(requests.length).toBe(3);
+    expect(requests).toEqual(
+      [urls.slice(0, 10), urls.slice(10, 20), urls.slice(20)].map((group) => ({
+        method: "sendRichMessage",
+        fields: {
+          chat_id: "123",
+          rich_message: {
+            blocks: [
+              {
+                type: "details",
+                summary,
+                blocks: group.map((media) => ({
+                  type: "photo",
+                  photo: { type: "photo", media },
+                  caption: { text: caption },
+                })),
+              },
+            ],
+          },
+        },
+      })),
+    );
+    expect(result.receipt?.platformMessageIds).toEqual(["1", "2", "3"]);
+  });
 
   it("preserves literal code spacing in captions sent over HTTP", async () => {
     await sendMessageTelegram("123", "````\n```\n• literal bullet\n3. literal number\n````", {

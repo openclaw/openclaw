@@ -14,7 +14,12 @@ export const TELEGRAM_RICH_MEDIA_LIMIT = 20;
 export const TELEGRAM_RICH_TEXT_LIMIT = 32_768;
 
 type RichBlockBudget = { chars: number; blocks: number; media: number };
-type RichBlockLimits = { textLimit: number; textCapacity: number; blockLimit: number };
+type RichBlockLimits = {
+  textLimit: number;
+  textCapacity: number;
+  blockLimit: number;
+  preserveText?: boolean;
+};
 
 function addRichBlockBudget(left: RichBlockBudget, right: RichBlockBudget): RichBlockBudget {
   return {
@@ -34,19 +39,28 @@ function exceedsRichBlockLimits(size: RichBlockBudget, limits: RichBlockLimits):
 
 type RichTextWrapper = Extract<RichText, { text: RichText }>;
 
+type PageReservation = { last: boolean; reserved: RichBlockLimits };
+
 function groupRichBlockItems<T>(
   items: readonly T[],
   limits: RichBlockLimits,
   measure: (item: T) => RichBlockBudget,
   containerBlocks = 0,
-  firstChunkChars = 0,
+  edge?: PageReservation,
 ): T[][] {
   const chunks: T[][] = [];
   let current: T[] = [];
-  let size: RichBlockBudget = { chars: firstChunkChars, blocks: containerBlocks, media: 0 };
-  for (const item of items) {
+  let size: RichBlockBudget = { chars: 0, blocks: containerBlocks, media: 0 };
+  for (const [index, item] of items.entries()) {
     const itemSize = measure(item);
-    if (current.length > 0 && exceedsRichBlockLimits(addRichBlockBudget(size, itemSize), limits)) {
+    const pageLimits =
+      edge && (edge.last ? index === items.length - 1 : chunks.length === 0)
+        ? edge.reserved
+        : limits;
+    if (
+      current.length > 0 &&
+      exceedsRichBlockLimits(addRichBlockBudget(size, itemSize), pageLimits)
+    ) {
       chunks.push(current);
       current = [];
       size = { chars: 0, blocks: containerBlocks, media: 0 };
@@ -125,29 +139,128 @@ function splitRichTextByChars(text: RichText, limit: number): RichText[] {
   return pieces;
 }
 
-function wouldSplitListItem(block: InputRichBlock, textCapacity: number): boolean {
-  return (
-    block.type === "list" &&
-    block.items.some((item) => measureInputRichBlocks(item.blocks).chars > textCapacity)
-  );
+type RichWrapper = Extract<
+  InputRichBlock,
+  { type: "blockquote" | "details" | "collage" | "slideshow" }
+>;
+
+function fragmentsChild(
+  block: InputRichBlock,
+  capacity: number,
+  overhead: number,
+  inItem = false,
+): boolean {
+  if (block.type === "list") {
+    return block.items.some((item) =>
+      item.blocks.some((child) => fragmentsChild(child, capacity, overhead, true)),
+    );
+  }
+  if (block.type === "paragraph" || block.type === "heading" || block.type === "pre") {
+    const chars = countRichTextChars(block.text);
+    if (inItem) {
+      return chars > capacity;
+    }
+    const pages = Math.ceil((chars + overhead) / (capacity + overhead));
+    return chars > 2 * pages * capacity;
+  }
+  return false;
 }
 
-function splitOversizedRichBlock(block: InputRichBlock, target: RichBlockLimits): InputRichBlock[] {
+function splitWrapper(
+  block: RichWrapper,
+  limits: RichBlockLimits,
+  size: RichBlockBudget,
+): InputRichBlock[] | undefined {
+  const overhead =
+    block.type === "blockquote"
+      ? countRichTextChars(block.credit ?? "")
+      : block.type === "details"
+        ? countRichTextChars(block.summary)
+        : countRichTextChars(block.caption?.text ?? "") +
+          countRichTextChars(block.caption?.credit ?? "");
+  const capacity = limits.textCapacity - overhead;
+  const bodyChars = size.chars - overhead;
+  if (capacity < 0) {
+    return undefined;
+  }
+  const overMedia = size.media > TELEGRAM_RICH_MEDIA_LIMIT;
+  const body = {
+    ...limits,
+    preserveText: limits.preserveText || overMedia,
+    blockLimit: Math.max(1, limits.blockLimit - 1),
+  };
+  const target = limits.textLimit - overhead;
+  const reserved = {
+    ...body,
+    textCapacity: capacity,
+    textLimit: target > 0 ? target : capacity,
+  };
+  if (block.type === "details") {
+    const tight = overhead > capacity && bodyChars > capacity;
+    if (
+      tight &&
+      (capacity <= 1 || block.blocks.some((child) => fragmentsChild(child, capacity, overhead)))
+    ) {
+      return undefined;
+    }
+    const pages = splitNormalizedRichBlocks(block.blocks, reserved);
+    const captionCharsPerPhoto = Math.floor(capacity / TELEGRAM_RICH_MEDIA_LIMIT);
+    if (
+      tight &&
+      overMedia &&
+      captionCharsPerPhoto === 0 &&
+      pages.length > Math.ceil(size.media / TELEGRAM_RICH_MEDIA_LIMIT)
+    ) {
+      return undefined;
+    }
+    const sections: InputRichBlock[] = [];
+    for (const blocks of pages) {
+      sections.push({ ...block, blocks });
+    }
+    return sections;
+  }
+  const last = block.type === "blockquote";
+  const boundary = last ? block.blocks.at(-1) : block.blocks[0];
+  if (capacity === 0 && boundary && measureInputRichBlocks([boundary]).chars > 0) {
+    return undefined;
+  }
+  const pages = splitNormalizedRichBlocks(
+    block.blocks,
+    body,
+    overhead ? { last, reserved } : undefined,
+  );
+  if (block.type === "blockquote") {
+    return pages.map((blocks, index) =>
+      index === pages.length - 1 && block.credit !== undefined
+        ? { type: "blockquote", blocks, credit: block.credit }
+        : { type: "blockquote", blocks },
+    );
+  }
+  const { caption, ...album } = block;
+  const albums: InputRichBlock[] = [];
+  for (const [index, blocks] of pages.entries()) {
+    albums.push(
+      index === 0 && caption !== undefined ? { ...album, blocks, caption } : { ...album, blocks },
+    );
+  }
+  return albums;
+}
+
+function splitOversizedRichBlock(block: InputRichBlock, limits: RichBlockLimits): InputRichBlock[] {
   const size = measureInputRichBlocks([block]);
-  if (!exceedsRichBlockLimits(size, target)) {
+  if (!exceedsRichBlockLimits(size, limits)) {
     return [block];
   }
-  const limits =
-    size.media > TELEGRAM_RICH_MEDIA_LIMIT ? { ...target, textLimit: target.textCapacity } : target;
   const { textLimit, blockLimit } = limits;
+  const fragmentLimit = limits.preserveText ? limits.textCapacity : textLimit;
   if (block.type === "pre") {
     const language = block.language;
-    return splitTelegramPlainTextChunks(block.text, textLimit).map((piece) =>
+    return splitTelegramPlainTextChunks(block.text, fragmentLimit).map((piece) =>
       language ? { type: "pre", text: piece, language } : { type: "pre", text: piece },
     );
   }
   if (block.type === "paragraph" || block.type === "heading") {
-    return splitRichTextByChars(block.text, textLimit).map((piece) =>
+    return splitRichTextByChars(block.text, fragmentLimit).map((piece) =>
       block.type === "heading"
         ? { type: "heading", text: piece, size: block.size }
         : { type: "paragraph", text: piece },
@@ -159,76 +272,26 @@ function splitOversizedRichBlock(block: InputRichBlock, target: RichBlockLimits)
     block.type === "collage" ||
     block.type === "slideshow"
   ) {
-    const wrapperChars =
-      block.type === "blockquote"
-        ? countRichTextChars(block.credit ?? "")
-        : block.type === "details"
-          ? countRichTextChars(block.summary)
-          : countRichTextChars(block.caption?.text ?? "") +
-            countRichTextChars(block.caption?.credit ?? "");
-    const remainingText = textLimit - wrapperChars;
-    const textCapacity = limits.textCapacity - wrapperChars;
-    const minimumPages = Math.max(1, Math.ceil(size.media / TELEGRAM_RICH_MEDIA_LIMIT));
-    const bodyChars = size.chars - wrapperChars;
-    const fragmentsBody =
-      block.type === "details" &&
-      wrapperChars > textCapacity &&
-      bodyChars > minimumPages * textCapacity &&
-      (bodyChars > 2 * Math.ceil(size.chars / limits.textCapacity) * textCapacity ||
-        (wrapperChars > 2 * bodyChars &&
-          (minimumPages > 1 ||
-            block.blocks.some((child) => wouldSplitListItem(child, textCapacity)))));
-    const pieces =
-      textCapacity > 0 && !fragmentsBody
-        ? splitNormalizedRichBlocks(block.blocks, {
-            textLimit: remainingText > 0 ? remainingText : textCapacity,
-            textCapacity,
-            blockLimit: Math.max(1, blockLimit - 1),
-          })
-        : undefined;
+    const pages = splitWrapper(block, limits, size);
     if (
-      !pieces ||
-      (wrapperChars > 0 &&
-        size.chars > limits.textCapacity &&
-        pieces.some((inner) => measureInputRichBlocks(inner).chars > textCapacity))
+      pages &&
+      pages.every((page) => measureInputRichBlocks([page]).chars <= limits.textCapacity)
     ) {
-      const unwrapped: InputRichBlock[] = [...block.blocks];
-      if (block.type === "details") {
-        unwrapped.unshift({ type: "paragraph", text: block.summary });
-      } else {
-        if (block.type !== "blockquote" && block.caption) {
-          unwrapped.push({ type: "paragraph", text: block.caption.text });
-        }
-        const credit = block.type === "blockquote" ? block.credit : block.caption?.credit;
-        if (credit !== undefined) {
-          unwrapped.push({ type: "paragraph", text: credit });
-        }
-      }
-      return unwrapped.flatMap((child) => splitOversizedRichBlock(child, limits));
+      return pages.length > 0 ? pages : [block];
     }
-    if (pieces.length === 0) {
-      return [block];
-    }
-    if (block.type === "blockquote") {
-      return pieces.map((inner, index) =>
-        index === pieces.length - 1 && block.credit !== undefined
-          ? { type: "blockquote", blocks: inner, credit: block.credit }
-          : { type: "blockquote", blocks: inner },
-      );
-    }
+    const unwrapped = [...block.blocks];
     if (block.type === "details") {
-      return pieces.map((inner) => ({ ...block, blocks: inner }));
+      unwrapped.unshift({ type: "paragraph", text: block.summary });
+    } else {
+      if (block.type !== "blockquote" && block.caption) {
+        unwrapped.push({ type: "paragraph", text: block.caption.text });
+      }
+      const credit = block.type === "blockquote" ? block.credit : block.caption?.credit;
+      if (credit !== undefined) {
+        unwrapped.push({ type: "paragraph", text: credit });
+      }
     }
-    const { caption, ...album } = block;
-    const albumPieces: InputRichBlock[] = [];
-    for (const [index, inner] of pieces.entries()) {
-      albumPieces.push(
-        index === 0 && caption !== undefined
-          ? { ...album, blocks: inner, caption }
-          : { ...album, blocks: inner },
-      );
-    }
-    return albumPieces;
+    return unwrapped.flatMap((child) => splitOversizedRichBlock(child, limits));
   }
   if (block.type === "table") {
     if (block.cells.some((row) => row.some((cell) => (cell.rowspan ?? 1) > 1))) {
@@ -245,7 +308,12 @@ function splitOversizedRichBlock(block: InputRichBlock, target: RichBlockLimits)
         media: 0,
       }),
       1,
-      countRichTextChars(caption ?? ""),
+      caption === undefined
+        ? undefined
+        : {
+            last: false,
+            reserved: { ...limits, textLimit: textLimit - countRichTextChars(caption) },
+          },
     );
     for (const cells of groups) {
       pieces.push(
@@ -264,11 +332,13 @@ function splitOversizedRichBlock(block: InputRichBlock, target: RichBlockLimits)
         expandedItems.push(item);
         continue;
       }
-      for (const blocks of splitNormalizedRichBlocks(item.blocks, {
+      const childLimits = {
         ...limits,
-        textLimit: limits.textCapacity,
+        preserveText: true,
+        textLimit: itemSize.media > TELEGRAM_RICH_MEDIA_LIMIT ? textLimit : limits.textCapacity,
         blockLimit: Math.max(1, blockLimit - 2),
-      })) {
+      };
+      for (const blocks of splitNormalizedRichBlocks(item.blocks, childLimits)) {
         expandedItems.push({ ...item, blocks });
       }
     }
@@ -288,9 +358,26 @@ function splitOversizedRichBlock(block: InputRichBlock, target: RichBlockLimits)
 function splitNormalizedRichBlocks(
   blocks: readonly InputRichBlock[],
   limits: RichBlockLimits,
+  edge?: PageReservation,
 ): InputRichBlock[][] {
-  const expanded = blocks.flatMap((block) => splitOversizedRichBlock(block, limits));
-  return groupRichBlockItems(expanded, limits, (block) => measureInputRichBlocks([block]));
+  const edgeIndex = edge?.last ? blocks.length - 1 : 0;
+  const expanded = blocks.flatMap((block, index) =>
+    splitOversizedRichBlock(block, edge && index === edgeIndex ? edge.reserved : limits),
+  );
+  const noTextFits =
+    limits.preserveText &&
+    limits.textLimit < limits.textCapacity &&
+    expanded.every((child) => {
+      const { chars } = measureInputRichBlocks([child]);
+      return chars === 0 || chars > limits.textLimit;
+    });
+  return groupRichBlockItems(
+    expanded,
+    noTextFits ? { ...limits, textLimit: limits.textCapacity } : limits,
+    (block) => measureInputRichBlocks([block]),
+    0,
+    edge,
+  );
 }
 
 export function splitTelegramRichBlocks(

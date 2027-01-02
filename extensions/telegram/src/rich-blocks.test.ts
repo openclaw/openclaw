@@ -474,6 +474,103 @@ describe("splitTelegramRichBlocks", () => {
     expect(chunks).toEqual(paragraphs.map((part) => [wrap([part])]));
   });
 
+  it.each([false, true])(
+    "preserves the paragraph in a split list item with two characters left (quoted: %s)",
+    (quoted) => {
+      const photos = Array.from({ length: 21 }, (_, i): InputRichBlock => ({
+        type: "photo",
+        photo: { type: "photo", media: `https://example.com/${i}.jpg` },
+      }));
+      const text = paragraph("a".repeat(1_000));
+      const tail: InputRichBlock = quoted ? { type: "blockquote", blocks: [text] } : text;
+      const section = (blocks: InputRichBlock[]): InputRichBlock => ({
+        type: "details",
+        summary: "s".repeat(1_022),
+        blocks: [{ type: "list", items: [{ blocks }] }],
+      });
+      const pages = splitTelegramRichBlocks([section([...photos, tail])], { textLimit: 1024 });
+      expect(pages.length).toBe(2);
+      expect(pages).toEqual([
+        [section(photos.slice(0, 20))],
+        [section([...photos.slice(20), tail])],
+      ]);
+    },
+  );
+
+  it.each([false, true])("keeps ten captioned photos per closed page (list: %s)", (list) => {
+    const media = Array.from({ length: 21 }, (_, i): InputRichBlock => ({
+      type: "photo",
+      photo: { type: "photo", media: `https://example.com/${i}.jpg` },
+      caption: { text: "x".repeat(260) },
+    }));
+    const section = (blocks: InputRichBlock[]): InputRichBlock => ({
+      type: "details",
+      summary: "s".repeat(30_000),
+      blocks: list ? [{ type: "list", items: [{ blocks }] }] : blocks,
+    });
+    const pages = splitTelegramRichBlocks([section(media)]);
+    expect(pages.length).toBe(3);
+    expect(pages).toEqual([
+      [section(media.slice(0, 10))],
+      [section(media.slice(10, 20))],
+      [section(media.slice(20))],
+    ]);
+  });
+
+  it("preserves six closed pages when each paragraph fits under the summary", () => {
+    const summary = "s".repeat(30_000);
+    const blocks = Array.from({ length: 6 }, (_, index) => paragraph(String(index).repeat(2_000)));
+    const chunks = splitTelegramRichBlocks([{ type: "details", summary, blocks }]);
+    expect(chunks.length).toBe(6);
+    expect(chunks).toEqual(blocks.map((part) => [{ type: "details", summary, blocks: [part] }]));
+  });
+
+  it.each(["collage", "slideshow"] as const)(
+    "charges the %s caption only on the first page inside details",
+    (type) => {
+      const summary = "s".repeat(32_468);
+      const caption = { text: "c".repeat(100) };
+      const photo = (n: number): InputRichBlock => ({
+        type: "photo",
+        photo: { type: "photo", media: `https://example.com/${n}.jpg` },
+        caption: { text: "x".repeat(n) },
+      });
+      const first = photo(100);
+      const last = photo(250);
+      const section = (album: InputRichBlock): InputRichBlock => ({
+        type: "details",
+        summary,
+        blocks: [album],
+      });
+      const pages = splitTelegramRichBlocks([section({ type, blocks: [first, last], caption })]);
+      expect(pages.map((page) => measureInputRichBlocks(page).chars)).toEqual([32_668, 32_718]);
+      expect(pages).toEqual([
+        [section({ type, blocks: [first], caption })],
+        [section({ type, blocks: [last] })],
+      ]);
+    },
+  );
+
+  it("reserves the quote credit only on the last page inside details", () => {
+    const summary = "s".repeat(32_468);
+    const credit = "c".repeat(100);
+    const first = paragraph("a".repeat(250));
+    const last = paragraph("b".repeat(100));
+    const section = (quote: InputRichBlock): InputRichBlock => ({
+      type: "details",
+      summary,
+      blocks: [quote],
+    });
+    const pages = splitTelegramRichBlocks([
+      section({ type: "blockquote", blocks: [first, last], credit }),
+    ]);
+    expect(pages.map((page) => measureInputRichBlocks(page).chars)).toEqual([32_718, 32_668]);
+    expect(pages).toEqual([
+      [section({ type: "blockquote", blocks: [first] })],
+      [section({ type: "blockquote", blocks: [last], credit })],
+    ]);
+  });
+
   it("preserves closed pages when the summary is longer than twice the body", () => {
     const summary = "s".repeat(24_000);
     const first = paragraph("a".repeat(5_000));
