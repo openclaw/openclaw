@@ -7,6 +7,7 @@ import { buildEmbeddedRunPayloads } from "../../agents/embedded-agent-runner/run
 import { consumePendingToolMediaIntoReply } from "../../agents/embedded-agent-subscribe.handlers.messages.replies.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import { createReplyMediaPathNormalizer } from "../../auto-reply/reply/reply-media-paths.js";
+import { captureInboundOwnerOrigin } from "../../auto-reply/reply/reply-tool-authority-inbound.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
@@ -24,6 +25,7 @@ import {
 } from "./chat-assistant-content.js";
 import {
   captureWebchatReplyMediaScope,
+  getWebchatReplyMediaLocalRoots,
   normalizeWebchatReplyMediaPathsForDisplay,
   prepareWebchatReplyMediaForDisplay,
 } from "./chat-reply-media.js";
@@ -537,4 +539,42 @@ it("preserves per-item trust in a pending batch", async () => {
     expect.objectContaining({ type: "audio", mimeType: "audio/mpeg" }),
     attachmentError("delivery-failed", "untrusted.mp3", "audio", "audio/mpeg"),
   ]);
+});
+
+it.each([
+  { who: "the owner", scopes: ["operator.admin"], tools: {}, shown: true },
+  { who: "another person", scopes: ["operator.write"], tools: {}, shown: false },
+  {
+    who: "the owner when the agent itself may not read files",
+    scopes: ["operator.admin"],
+    tools: { deny: ["read"] },
+    shown: false,
+  },
+])("in a group that blocks read, shows a reply's image: $who", async ({ scopes, tools, shown }) => {
+  const { cfg, workspaceDir } = createMediaTestContext();
+  cfg.tools = { ...cfg.tools, ...tools };
+  cfg.channels = { telegram: { groups: { "-100123": { tools: { deny: ["read"] } } } } };
+  const sessionKey = "agent:main:telegram:group:-100123";
+  const ctx = {
+    SessionKey: sessionKey,
+    Provider: "webchat",
+    Surface: "webchat",
+    ChatType: "direct",
+    GatewayClientScopes: scopes,
+  };
+  const image = await writeMedia(path.join(workspaceDir, "chart.png"), PNG_BYTES);
+  const scope = await captureWebchatReplyMediaScope({
+    cfg,
+    sessionKey,
+    agentId: "main",
+    sessionLoadOptions: { agentId: "main" },
+    requesterContext: { ...ctx, ownerOrigin: captureInboundOwnerOrigin(ctx, sessionKey) },
+  });
+  onTestFinished(scope.release);
+  expect(getWebchatReplyMediaLocalRoots(scope).includes(workspaceDir)).toBe(shown);
+  const [payload] = await normalizeWebchatReplyMediaPathsForDisplay({
+    ...scope,
+    payloads: [{ mediaUrls: [image] }],
+  });
+  expect(payload?.mediaUrls ?? []).toHaveLength(shown ? 1 : 0);
 });

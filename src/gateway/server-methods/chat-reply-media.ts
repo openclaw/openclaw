@@ -4,6 +4,7 @@ import { isCloudWorkerPlacementState } from "../../../packages/gateway-protocol/
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { participationAllowsTool } from "../../agents/participation-ceiling.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionPermissionCoreToolPolicy } from "../../agents/session-permission-exec-mode.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../../agents/tool-fs-policy.js";
 import {
@@ -64,6 +65,7 @@ export type WebchatReplyMediaRequesterContext = Pick<
   | "Surface"
 > &
   Pick<Partial<AdmittedRunOperatorAuthority>, "participationCeiling"> & {
+    ownerOrigin?: RequesterOrigin;
     workerPermissions?: Pick<SessionEntry, "permissionMode">;
   };
 
@@ -81,6 +83,8 @@ type WebchatReplyMediaScope = {
 
 function resolveRequesterPolicyContext(requester?: WebchatReplyMediaRequesterContext) {
   return {
+    requesterOrigin: requester?.ownerOrigin,
+    requesterIsOwner: requester?.ownerOrigin !== undefined,
     requesterSenderId: requester?.SenderId,
     requesterSenderName: requester?.SenderName,
     requesterSenderUsername: requester?.SenderUsername,

@@ -473,6 +473,12 @@ export function captureInboundRequesterOrigin(
   });
 }
 
+export function captureInboundOwnerOrigin(ctx: RuntimeMsgContext, sessionKey?: string) {
+  const requesterOrigin = captureInboundRequesterOrigin(ctx, sessionKey);
+  const senderIsOwner = readCommandSenderAdmission(ctx, [], []).grant.owner;
+  return isOwnerWebChatTurn({ requesterOrigin, senderIsOwner }) ? requesterOrigin : undefined;
+}
+
 export function resolveInboundConversationToolPolicy(params: {
   ctx: RuntimeMsgContext;
   config: OpenClawConfig;

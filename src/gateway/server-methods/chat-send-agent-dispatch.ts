@@ -20,6 +20,7 @@ import {
   bindReplySourceInput,
   bindReplySourcePreparationRetry,
 } from "../../auto-reply/reply/reply-source-binding.js";
+import { captureInboundOwnerOrigin } from "../../auto-reply/reply/reply-tool-authority-inbound.js";
 import { isInternalSourceReplyChannel } from "../../auto-reply/reply/source-reply-delivery-mode.js";
 import { readMessageWorkContext } from "../../chat/work-context.js";
 import { runWithoutSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
@@ -177,6 +178,7 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
     !activeRunAbort.controller.signal.aborted && isRpcSourceRegistered(activeRunAbort.entry);
   const mediaRequester = {
     ...ctx,
+    ownerOrigin: captureInboundOwnerOrigin(ctx, sessionKey),
     participationCeiling: admission.operatorAuthority?.participationCeiling,
     ...(client?.internal?.agentToolCaller?.workerMessageOwner && {
       workerPermissions: { permissionMode: entry?.permissionMode },
