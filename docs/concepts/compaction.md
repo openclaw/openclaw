@@ -11,6 +11,8 @@ When a chat gets too long for the model to read at once, OpenClaw replaces older
 
 The full conversation stays saved in the session. Compaction only changes what the model sees.
 
+For an attached document, OpenClaw counts the saved text sent to the model when deciding which messages fit. A new checkpoint request can include that text when space allows. Your original message and quoted caption stay unchanged.
+
 ## Automatic summaries
 
 You can keep using the same chat for a long time. OpenClaw prepares a summary in the background at two moments, so you do not wait for it:
