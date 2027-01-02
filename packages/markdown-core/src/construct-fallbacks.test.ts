@@ -18,6 +18,22 @@ function project(ir: MarkdownIR, constructs: Partial<FormatCapabilityProfile["co
 
 const markdownToTaskIR = (markdown: string) => markdownToIR(markdown, { enableTaskLists: true });
 
+it("keeps adjacent fences separate after dropping languages and projecting a heading", () => {
+  const parsed = markdownToIR("- ```ts\n  first\n  ```\n  ```js\n  second\n  ```\n\n## Title", {
+    headingStyle: "rich",
+  });
+  const result = project(parsed, { codeLanguage: "fallback", heading: "fallback" });
+  expect(result.styles).toEqual([
+    style(2, 8, "code_block"),
+    style(8, 15, "code_block"),
+    style(16, 21, "bold"),
+  ]);
+  expect(sliceMarkdownIR(result, 2, 15).styles).toEqual([
+    style(0, 6, "code_block"),
+    style(6, 13, "code_block"),
+  ]);
+});
+
 it("preserves authored tags through projection and list-marker removal", () => {
   const parsed = markdownToIR("- **<b>x</b>**");
   const native = applyConstructFallbacks(parsed, ALL_NATIVE);

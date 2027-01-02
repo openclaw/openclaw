@@ -386,6 +386,35 @@ describe("signal outbound", () => {
     expect(send.mock.calls.map((call) => call[1])).toEqual(expected);
   });
 
+  it("keeps the blank line across touching fences when newline mode must split", async () => {
+    const first = "a".repeat(2100);
+    const last = "b".repeat(2100);
+    const { ctx, send } = textContext({
+      cfg: signalConfig({ textChunkLimit: 4000, streaming: { chunkMode: "newline" } }),
+      text: [
+        "- > ```ts",
+        "  > " + first,
+        "  > ```",
+        "  ```ts",
+        "",
+        "  second",
+        "  " + last,
+        "  ```",
+      ].join("\n"),
+    });
+    await sendText(ctx);
+    const messages = send.mock.calls.map((call) => call[1]);
+    expect(messages).toHaveLength(2);
+    expect(messages.join("")).toBe(`• > ${first}\n\nsecond\n${last}`);
+    for (const [, text, options] of send.mock.calls) {
+      expect(text.length).toBeLessThanOrEqual(4000);
+      const start = text.startsWith("• > ") ? 4 : 0;
+      expect(options.textStyles).toEqual([
+        { start, length: text.length - start, style: "MONOSPACE" },
+      ]);
+    }
+  });
+
   it("retains code blank lines and chunk-local styles in newline mode", async () => {
     const { ctx, send } = textContext({
       cfg: signalConfig({ textChunkLimit: 6, streaming: { chunkMode: "newline" } }),

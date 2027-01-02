@@ -306,6 +306,14 @@ export function renderMarkdownWithMarkers(
       const closing = stack.splice(firstClosingIndex);
       for (const item of closing.toReversed()) {
         out += item.close;
+        if (
+          item.end === pos &&
+          item.close === "```" &&
+          item.open === "```\n" &&
+          startsAt.get(pos)?.some((span) => span.style === "code_block")
+        ) {
+          out += "\n";
+        }
       }
       for (const item of closing) {
         if (item.end > pos) {

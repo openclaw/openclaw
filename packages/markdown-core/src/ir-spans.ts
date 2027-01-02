@@ -2,6 +2,7 @@ import type {
   AssistantTranscriptRole,
   AssistantTranscriptRoleHeaderKind,
 } from "./assistant-transcript-headers.js";
+import type { MarkdownBlockSpan } from "./ir-metadata.js";
 
 export type MarkdownTextEdit = { start: number; end: number; text: string };
 
@@ -148,39 +149,134 @@ export function mergeAnnotationSpans(spans: MarkdownAnnotationSpan[]): MarkdownA
 }
 
 export function mergeStyleSpans(spans: MarkdownStyleSpan[]): MarkdownStyleSpan[] {
-  const sorted = spans.toSorted((a, b) => {
-    if (a.start !== b.start) {
-      return a.start - b.start;
-    }
-    if (a.end !== b.end) {
-      return a.end - b.end;
-    }
-    return a.style.localeCompare(b.style);
-  });
+  return mergeOwnedStyleSpans(spans.map((span) => ({ ...span })));
+}
 
-  const merged: MarkdownStyleSpan[] = [];
-  for (const span of sorted) {
-    const previous = merged.at(-1);
+function compareStyleSpans(a: MarkdownStyleSpan, b: MarkdownStyleSpan): number {
+  return a.start - b.start || a.end - b.end || a.style.localeCompare(b.style);
+}
+
+function codeQuoteTransitions(blocks: readonly MarkdownBlockSpan[]): Set<number> {
+  const boundaries = new Set<number>();
+  let previous: MarkdownBlockSpan | undefined;
+  for (const block of blocks) {
+    if (block.kind === "code_block") {
+      if (previous?.end === block.start && previous.blockquoteDepth !== block.blockquoteDepth) {
+        boundaries.add(block.start);
+      }
+      previous = block;
+    }
+  }
+  return boundaries;
+}
+
+function isInlineDecoration(style: MarkdownStyle): boolean {
+  return (
+    style === "bold" ||
+    style === "italic" ||
+    style === "underline" ||
+    style === "strikethrough" ||
+    style === "spoiler"
+  );
+}
+
+function mergeOwnedStyleSpans(
+  spans: MarkdownStyleSpan[],
+  parseBlocks?: readonly MarkdownBlockSpan[],
+): MarkdownStyleSpan[] {
+  if (spans.length < 2) {
+    return spans;
+  }
+  let disjoint = true;
+  let prior: MarkdownStyleSpan | undefined;
+  for (const span of spans) {
+    if (prior && compareStyleSpans(prior, span) > 0) {
+      spans.sort(compareStyleSpans);
+      disjoint = false;
+      break;
+    }
+    if (prior && span.start <= prior.end) {
+      disjoint = false;
+    }
+    prior = span;
+  }
+  if (disjoint) {
+    return spans;
+  }
+  let codeBoundaries: Set<number> | undefined;
+  const canJoinAtBoundary = (span: MarkdownStyleSpan): boolean => {
+    if (span.style === "code_block") {
+      if (!parseBlocks) {
+        return false;
+      }
+      codeBoundaries ??= codeQuoteTransitions(parseBlocks);
+      return !codeBoundaries.has(span.start);
+    }
+    return span.style !== "blockquote";
+  };
+  let count = 0;
+  let extended = false;
+  let inline: Map<string, MarkdownStyleSpan> | undefined;
+  let last: MarkdownStyleSpan | undefined;
+  for (const span of spans) {
+    const decoration = isInlineDecoration(span.style);
+    const key =
+      decoration && span.language !== undefined ? `${span.style}\0${span.language}` : span.style;
+    const previous = decoration ? inline?.get(key) : last;
+    if (previous?.style === span.style && previous.language === span.language) {
+      const overlaps =
+        span.start < previous.end &&
+        (parseBlocks !== undefined || (span.style !== "blockquote" && span.style !== "code_block"));
+      const touches =
+        span.start === previous.end && previous === spans[count - 1] && canJoinAtBoundary(span);
+      if (overlaps || touches) {
+        extended ||= span.end > previous.end;
+        previous.end = Math.max(previous.end, span.end);
+        last = previous;
+        continue;
+      }
+    }
+    last = span;
+    spans[count++] = span;
+    if (decoration) {
+      (inline ??= new Map()).set(key, last);
+    }
+  }
+  if (count < spans.length) {
+    spans.length = count;
+  }
+  if (!extended) {
+    return spans;
+  }
+  // An extended span can move past another with the same start. Join any
+  // newly adjacent decorations now so a second projection is a no-op.
+  spans.sort(compareStyleSpans);
+  count = 0;
+  for (const span of spans) {
+    const previous = spans[count - 1];
     if (
       previous &&
+      previous.end === span.start &&
       previous.style === span.style &&
       previous.language === span.language &&
-      (span.start < previous.end || (span.start === previous.end && span.style !== "blockquote"))
+      isInlineDecoration(span.style)
     ) {
-      previous.end = Math.max(previous.end, span.end);
-      continue;
+      previous.end = span.end;
+    } else {
+      spans[count++] = span;
     }
-    merged.push({ ...span });
   }
-  return merged;
+  spans.length = count;
+  return spans;
 }
 
 export function sliceStyleSpans(
   spans: MarkdownStyleSpan[],
   start: number,
   end: number,
+  parseBlocks?: readonly MarkdownBlockSpan[],
 ): MarkdownStyleSpan[] {
-  return mergeStyleSpans(clipSpans(spans, start, end, createStyleSpan));
+  return mergeOwnedStyleSpans(clipSpans(spans, start, end, createStyleSpan), parseBlocks);
 }
 
 export function sliceLinkSpans(

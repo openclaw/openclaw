@@ -1,7 +1,12 @@
 import { expect, it } from "vitest";
 import { chunkText } from "./chunk-text.js";
 import type { MarkdownIRWithMetadata as IRWithMetadata } from "./ir-metadata.js";
-import { applyMarkdownTextEdits, isAutoLinkedMarkdownLink } from "./ir-spans.js";
+import {
+  applyMarkdownTextEdits,
+  isAutoLinkedMarkdownLink,
+  mergeStyleSpans,
+  sliceStyleSpans,
+} from "./ir-spans.js";
 import {
   appendMarkdownIR,
   chunkMarkdownIR,
@@ -451,4 +456,229 @@ it("keeps equal-position insertions in caller order and leaves an empty projecti
   const unchanged = applyMarkdownTextEdits("😀XY", []);
   expect(unchanged.text).toBe("😀XY");
   expect(unchanged.mapOffset(2)).toBe(2);
+});
+
+it("renders bold headings without repeating bold markers after emphasis", () => {
+  const ir = markdownToIR("## Hello *world* **bold**", {
+    headingStyle: "bold",
+  });
+  expect(ir.styles.filter((span) => span.style === "bold")).toEqual([
+    { start: 0, end: 16, style: "bold" },
+  ]);
+  for (const marker of ["*", "**"]) {
+    expect(
+      renderMarkdownWithMarkers(ir, {
+        styleMarkers: {
+          bold: { open: marker, close: marker },
+          italic: { open: "_", close: "_" },
+        },
+        escapeText: (text) => text,
+      }),
+    ).toBe(marker + "Hello _world_ bold" + marker);
+  }
+});
+
+it("coalesces overlapping emphasis after clipping without mutating the source", () => {
+  const ir: MarkdownIR = {
+    text: "abcdefghij",
+    links: [],
+    styles: [
+      { start: 4, end: 10, style: "italic" },
+      { start: 2, end: 4, style: "bold" },
+      { start: 0, end: 6, style: "italic" },
+    ],
+  };
+  expect(sliceMarkdownIR(ir, 1, 9).styles).toEqual([
+    { start: 0, end: 8, style: "italic" },
+    { start: 1, end: 3, style: "bold" },
+  ]);
+  expect(ir.styles[2]?.end).toBe(6);
+});
+
+it("keeps block boundaries and separate inline runs across intervening styles", () => {
+  for (const style of ["blockquote", "code_block", "heading_2", "bold"] as const) {
+    const ir: MarkdownIR = {
+      text: "abcdefgh",
+      links: [],
+      styles: [
+        { start: 0, end: 4, style },
+        { start: 1, end: 3, style: "italic" },
+        { start: style === "bold" ? 4 : 3, end: 8, style },
+      ],
+    };
+    expect(sliceMarkdownIR(ir, 0, 8).styles).toEqual(ir.styles);
+  }
+});
+
+it("keeps overlapping decoration chains intact across multiple intervening styles", () => {
+  for (const style of ["bold", "italic", "underline", "strikethrough", "spoiler"] as const) {
+    const other = style === "bold" ? "italic" : "bold";
+    const styles: MarkdownIR["styles"] = [
+      { start: 6, end: 10, style },
+      { start: 0, end: 4, style },
+      { start: 1, end: 2, style: other },
+      { start: 3, end: 7, style },
+      { start: 5, end: 6, style: other },
+    ];
+    const original = structuredClone(styles);
+    expect(mergeStyleSpans(styles)).toEqual([
+      { start: 0, end: 10, style },
+      { start: 1, end: 2, style: other },
+      { start: 5, end: 6, style: other },
+    ]);
+    expect(styles).toEqual(original);
+  }
+});
+
+it("owns its output even when a slice contains zero or one span", () => {
+  const styles: MarkdownIR["styles"] = [{ start: 2, end: 5, style: "bold" }];
+  expect(sliceStyleSpans(styles, 0, 2)).toEqual([]);
+  const clipped = sliceStyleSpans(styles, 3, 5);
+  expect(clipped).toEqual([{ start: 0, end: 2, style: "bold" }]);
+  expect(clipped[0]).not.toBe(styles[0]);
+  expect(mergeStyleSpans(styles)[0]).not.toBe(styles[0]);
+  expect(styles[0]?.start).toBe(2);
+});
+
+it("keeps language boundaries and adjacent quotes when compacting a slice", () => {
+  const styles: MarkdownIR["styles"] = [
+    { start: 0, end: 2, style: "code_block", language: "js" },
+    { start: 2, end: 4, style: "code_block", language: "ts" },
+    { start: 4, end: 6, style: "blockquote" },
+    { start: 6, end: 8, style: "blockquote" },
+  ];
+  expect(sliceStyleSpans(styles, 0, 8)).toEqual(styles);
+});
+
+it("keeps extended equal-start spans in canonical order", () => {
+  const styles: MarkdownIR["styles"] = [
+    { start: 0, end: 2, style: "bold" },
+    { start: 0, end: 3, style: "italic" },
+    { start: 1, end: 5, style: "bold" },
+  ];
+  const expected: MarkdownIR["styles"] = [
+    { start: 0, end: 3, style: "italic" },
+    { start: 0, end: 5, style: "bold" },
+  ];
+  expect(mergeStyleSpans(styles)).toEqual(expected);
+  expect(mergeStyleSpans(expected)).toEqual(expected);
+});
+
+it.each([
+  ["*X **a _b_**__c__ Y*", "italic", "bold"],
+  ["**X *a __b__*_c_ Y**", "bold", "italic"],
+] as const)(
+  "keeps adjacent emphasis stable after an inner decoration is absorbed: %j",
+  (source, outer, inner) => {
+    const ir = markdownToIR(source);
+    expect(ir.styles).toEqual([
+      { start: 0, end: 8, style: outer },
+      { start: 2, end: 6, style: inner },
+    ]);
+    expect(sliceMarkdownIR(ir, 0, ir.text.length).styles).toEqual(ir.styles);
+  },
+);
+
+it("does not turn a separated adjacent decoration into an overlapping run", () => {
+  const styles: MarkdownIR["styles"] = [
+    { start: 0, end: 4, style: "bold" },
+    { start: 2, end: 3, style: "italic" },
+    { start: 3, end: 5, style: "bold" },
+    { start: 5, end: 7, style: "bold" },
+  ];
+  expect(mergeStyleSpans(styles)).toEqual([
+    { start: 0, end: 5, style: "bold" },
+    { start: 2, end: 3, style: "italic" },
+    { start: 5, end: 7, style: "bold" },
+  ]);
+});
+
+it("tracks overlapping decorations independently by language", () => {
+  const styles: MarkdownIR["styles"] = [
+    { start: 0, end: 10, style: "bold", language: "a" },
+    { start: 1, end: 3, style: "bold", language: "b" },
+    { start: 4, end: 8, style: "bold", language: "a" },
+  ];
+  expect(mergeStyleSpans(styles)).toEqual(styles.slice(0, 2));
+});
+
+it("preserves nested quote spans around inline emphasis and fenced code", () => {
+  for (const source of ["> a *b*\n>\n> > inner", "> a *b*\n>\n> > ```ts\n> > inner\n> > ```"]) {
+    const ir = markdownToIR(source);
+    expect(ir.styles.filter((span) => span.style === "blockquote")).toEqual([
+      { start: 0, end: 10, style: "blockquote" },
+      { start: 5, end: 10, style: "blockquote" },
+    ]);
+  }
+});
+
+it("preserves separate code fences on opposite sides of a quote boundary", () => {
+  const ir = markdownToIR("- ```ts\n  first\n  ```\n  > ```ts\n  > second\n  > ```");
+  expect(ir.styles.filter((span) => span.style === "code_block")).toEqual([
+    { start: 2, end: 8, style: "code_block", language: "ts" },
+    { start: 8, end: 15, style: "code_block", language: "ts" },
+  ]);
+  expect(ir.styles.filter((span) => span.style === "blockquote")).toEqual([
+    { start: 8, end: 15, style: "blockquote" },
+  ]);
+});
+
+it.each([
+  [
+    "- ```ts\n  first\n  ```\n  > ```ts\n  > second\n  > ```\n  > trailing",
+    ["first\n", "second\n"],
+  ],
+  ["- > ```ts\n  > aaa\n  > \n  > ```\n  ```ts\n  🧪b\n  ```", ["aaa\n\n", "🧪b\n"]],
+  ["- ```ts\n  one\n  ```\n  ```ts\n  two\n  ```", ["one\ntwo\n"]],
+] as const)("keeps code partitions stable when projecting %j", (source, expected) => {
+  const ir = markdownToIR(source);
+  for (const result of [ir, sliceMarkdownIR(ir, 0, ir.text.length)]) {
+    expect(
+      result.styles
+        .filter((s) => s.style === "code_block")
+        .map((s) => result.text.slice(s.start, s.end)),
+    ).toEqual(expected);
+  }
+});
+
+it("retains nested quote depth when slicing normalized decorations again", () => {
+  const ir = markdownToIR("> **Hello __bold__**\n>\n> > inner\n\n## Title", {
+    headingStyle: "rich",
+  });
+  const start = ir.text.indexOf("inner");
+  const quotes = (value: MarkdownIR) => value.styles.filter((span) => span.style === "blockquote");
+  expect(quotes(ir)).toHaveLength(2);
+  const full = sliceMarkdownIR(ir, 0, ir.text.length);
+  expect(quotes(full)).toEqual(quotes(ir));
+  expect(quotes(sliceMarkdownIR(full, start, start + 5))).toEqual([
+    { start: 0, end: 5, style: "blockquote" },
+    { start: 0, end: 5, style: "blockquote" },
+  ]);
+});
+
+it("settles touching decorations after equal-start spans change order", () => {
+  const styles: MarkdownIR["styles"] = [
+    { start: 0, end: 4, style: "bold" },
+    { start: 4, end: 6, style: "italic" },
+    { start: 4, end: 7, style: "bold" },
+    { start: 5, end: 8, style: "italic" },
+  ];
+  const merged = mergeStyleSpans(styles);
+  expect(merged).toEqual([
+    { start: 0, end: 7, style: "bold" },
+    { start: 4, end: 8, style: "italic" },
+  ]);
+  expect(mergeStyleSpans(merged)).toEqual(merged);
+});
+
+it("does not collapse code block boundaries when a redundant decoration disappears", () => {
+  const styles: MarkdownIR["styles"] = [
+    { start: 0, end: 9, style: "bold" },
+    { start: 1, end: 5, style: "code_block" },
+    { start: 2, end: 3, style: "bold" },
+    { start: 4, end: 8, style: "code_block" },
+  ];
+  const merged = mergeStyleSpans(styles);
+  expect(merged).toEqual([styles[0], styles[1], styles[3]]);
+  expect(mergeStyleSpans(merged)).toEqual(merged);
 });

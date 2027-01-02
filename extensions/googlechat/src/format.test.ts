@@ -20,6 +20,17 @@ const DIALECT_FIXTURES = [
 ] as const;
 
 describe("formatGoogleChatText", () => {
+  it("preserves nested quotes when the heading falls back to bold", () => {
+    const text = formatGoogleChatText("> **Hello __bold__**\n>\n> > inner\n\n## Title");
+    expect(text.split("\n")).toContain("> > inner");
+    expect(text).toContain("*Title*");
+  });
+
+  it("renders two fences when language labels are omitted and a heading becomes bold", () => {
+    const source = "- ```ts\n  first\n  ```\n  ```js\n  second\n  ```\n\n## Title";
+    expect(formatGoogleChatText(source)).toBe("* ```\nfirst\n```\n```\nsecond\n```\n*Title*");
+  });
+
   it.each(DIALECT_FIXTURES)("$name: $before -> $after", ({ input, after }) => {
     expect(formatGoogleChatText(input)).toBe(after);
   });

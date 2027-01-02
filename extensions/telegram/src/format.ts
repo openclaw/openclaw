@@ -149,7 +149,7 @@ function preserveTelegramListBoundarySpacing(markdown: string): string {
 }
 
 function parseTelegramLegacyMarkdown(markdown: string, tableMode?: MarkdownTableMode): MarkdownIR {
-  return markdownToIR(preserveTelegramListBoundarySpacing(markdown ?? ""), {
+  const ir = markdownToIR(preserveTelegramListBoundarySpacing(markdown ?? ""), {
     assistantTranscriptRoleHeaders: true,
     linkify: true,
     enableSpoilers: true,
@@ -158,6 +158,22 @@ function parseTelegramLegacyMarkdown(markdown: string, tableMode?: MarkdownTable
     tableMode: tableMode === "block" ? "code" : tableMode,
     allowAllLinkSchemes: true,
   });
+  // Telegram HTML cannot nest quotes. Flatten the parser-owned ranges before
+  // measuring chunks so every slice inherits the same single quote level.
+  let quote: MarkdownIR["styles"][number] | undefined;
+  let count = 0;
+  for (const span of ir.styles) {
+    if (span.style === "blockquote") {
+      if (quote && span.start < quote.end) {
+        quote.end = Math.max(quote.end, span.end);
+        continue;
+      }
+      quote = span;
+    }
+    ir.styles[count++] = span;
+  }
+  ir.styles.length = count;
+  return ir;
 }
 
 export function markdownToTelegramHtml(

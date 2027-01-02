@@ -7,7 +7,6 @@ import {
   FormatCapabilityProfile,
   type MarkdownIR,
   type MarkdownTextEdit,
-  markdownToIR,
   markdownToIRWithMeta,
   renderMarkdownWithMarkers,
 } from "openclaw/plugin-sdk/text-chunking";
@@ -222,7 +221,7 @@ export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTable
     const index = escapedMarkdown.push(escaped) - 1;
     return `${tokenPrefix}e${index}${TOKEN_END}`;
   });
-  const parsed = markdownToIR(protectedMarkdown, {
+  const { ir: parsed } = markdownToIRWithMeta(protectedMarkdown, {
     autolink: false,
     enableSpoilers: true,
     enableTaskLists: true,
@@ -241,41 +240,69 @@ export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTable
     (span) => span.style === "code" || span.style === "code_block",
   );
   const codeBlocks = codeSpans.filter((span) => span.style === "code_block");
+  const codeQuoteDepths = codeBlocks.length
+    ? new Map(
+        parsed.blocks
+          ?.filter((block) => block.kind === "code_block")
+          .map((block) => [block.start, block.blockquoteDepth]),
+      )
+    : undefined;
+  const listMarkerEnds =
+    codeBlocks.length && parsed.listItems?.length
+      ? new Set(parsed.listItems.flatMap(({ listMarker }) => (listMarker ? [listMarker.end] : [])))
+      : undefined;
+  const sourceQuotes = codeBlocks.length
+    ? parsed.styles.filter((span) => span.style === "blockquote")
+    : [];
   const adjustedStyles = parsed.styles.flatMap((span) => {
-    if (span.style !== "blockquote") {
+    if (span.style !== "blockquote" || !codeBlocks.length) {
       return [span];
     }
-    let segments = [span];
+    let start = span.start;
+    const segments: MarkdownIR["styles"] = [];
     for (const codeBlock of codeBlocks) {
-      segments = segments.flatMap((segment) => {
-        if (codeBlock.end <= segment.start || codeBlock.start >= segment.end) {
-          return [segment];
-        }
-        return [
-          ...(segment.start < codeBlock.start ? [{ ...segment, end: codeBlock.start }] : []),
-          ...(codeBlock.end < segment.end ? [{ ...segment, start: codeBlock.end }] : []),
-        ];
-      });
+      if (codeBlock.start >= span.end) {
+        break;
+      }
+      if (codeBlock.end <= start) {
+        continue;
+      }
+      if (start < codeBlock.start) {
+        segments.push({ ...span, start, end: codeBlock.start });
+      }
+      start = codeBlock.end;
+      if (start >= span.end) {
+        break;
+      }
+    }
+    if (start < span.end) {
+      segments.push(start === span.start ? span : { ...span, start });
     }
     return segments;
   });
   const codeRewritten = rewriteMarkdownIR(
     { ...parsed, styles: adjustedStyles },
-    codeSpans.map((span) => {
+    codeSpans.map((span, spanIndex) => {
       const codeStyle = span.style === "code_block" ? "code_block" : "code";
       const source = protectedValues.reduce(
         (text, protectedValue) => restoreTokens(text, protectedValue.prefix, protectedValue.values),
         parsed.text.slice(span.start, span.end),
       );
-      let quoteDepth = 0;
+      const authoredDepth =
+        codeStyle === "code_block" ? codeQuoteDepths?.get(span.start) : undefined;
+      let quoteDepth = authoredDepth ?? 0;
       let hasTrailingQuotedText = false;
       if (codeStyle === "code_block") {
-        for (const candidate of parsed.styles) {
-          if (candidate.style === "blockquote" && span.start >= candidate.start) {
-            if (span.start < candidate.end) {
-              quoteDepth += 1;
-            }
-            hasTrailingQuotedText ||= candidate.end > span.end;
+        for (const quote of sourceQuotes) {
+          if (quote.start > span.start) {
+            break;
+          }
+          if (authoredDepth === undefined && span.start < quote.end) {
+            quoteDepth++;
+          }
+          hasTrailingQuotedText ||= quote.end > span.end;
+          if (hasTrailingQuotedText && authoredDepth !== undefined) {
+            break;
           }
         }
       }
@@ -299,11 +326,16 @@ export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTable
         quoteDepth > 0
           ? `${"> ".repeat(quoteDepth)}${rendered.replaceAll("\n", `\n${"> ".repeat(quoteDepth)}`)}`
           : rendered;
-      const followedByText =
+      if (codeStyle === "code_block" && listMarkerEnds?.has(span.start)) {
+        quoted = `\n${quoted}`;
+      }
+      const next = codeSpans[spanIndex + 1];
+      const followedByContent =
         codeStyle === "code_block" &&
         span.end < parsed.text.length &&
-        parsed.text[span.end] !== "\n";
-      if ((hasTrailingQuotedText || followedByText) && !quoted.endsWith("\n")) {
+        (parsed.text[span.end] !== "\n" ||
+          (next?.start === span.end && next.style === "code_block"));
+      if ((hasTrailingQuotedText || followedByContent) && !quoted.endsWith("\n")) {
         quoted += "\n";
       }
       const index = codeRegions.push(quoted) - 1;
