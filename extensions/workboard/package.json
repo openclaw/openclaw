@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/workboard",
-  "version": "2027.1.1-beta.1",
+  "version": "2027.1.1-beta.2",
   "private": true,
   "description": "OpenClaw dashboard workboard plugin",
   "type": "module",
@@ -22,7 +22,7 @@
     "openclaw": "workspace:*"
   },
   "peerDependencies": {
-    "openclaw": ">=2027.1.1-beta.1"
+    "openclaw": ">=2027.1.1-beta.2"
   },
   "peerDependenciesMeta": {
     "openclaw": {

@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/browser-plugin",
-  "version": "2027.1.1-beta.1",
+  "version": "2027.1.1-beta.2",
   "private": true,
   "description": "OpenClaw browser tool plugin",
   "type": "module",
