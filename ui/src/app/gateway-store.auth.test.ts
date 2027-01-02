@@ -314,6 +314,28 @@ describe("createApplicationGateway authentication diagnostics", () => {
     expect(current().testOptions.bootstrapProfile).toBeUndefined();
   });
 
+  it("retires staged setup credentials in the verified-sign-in Retry flow", () => {
+    gateway.connect({ bootstrapToken: "synthetic-pending-bootstrap", bootstrapProfile: "owner" });
+    expect(current().testOptions.bootstrapToken).toBe("synthetic-pending-bootstrap");
+    const gatewayUrl = current().testOptions.url;
+
+    current().testOptions.onClose?.(
+      rejection(
+        { code: ConnectErrorDetailCodes.AUTH_VERIFIED_USER_REQUIRED },
+        "INVALID_REQUEST",
+        "device setup pending verified sign-in",
+        4008,
+      ),
+    );
+    expect(gateway.snapshot.lastErrorCode).toBe(
+      ConnectErrorDetailCodes.AUTH_VERIFIED_USER_REQUIRED,
+    );
+
+    gateway.connect({ gatewayUrl, token: "", password: "" });
+    expect(current().testOptions.bootstrapToken).toBeUndefined();
+    expect(current().testOptions.bootstrapProfile).toBeUndefined();
+  });
+
   it("does not reload the serving document for a remote Gateway", async () => {
     const { replace, fetchMock } = stubBuildReloadDocument();
     gateway.connect({

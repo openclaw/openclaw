@@ -174,6 +174,14 @@ Without a default role, assignments are saved but apply only to OpenClaw ID memb
 
 With a default role, operator device tokens need a verified person. Node and shared-secret access do not change.
 
+For a new operator device, a valid bootstrap request stages the requested profile
+against the signed device key until the original setup credential expires. With
+named roles enabled, the handshake returns `AUTH_VERIFIED_USER_REQUIRED` before
+pairing or issuing a device token. Sign in through the trusted proxy or Tailscale
+and reconnect with the same device key, omitting the bootstrap credential. The
+Gateway applies the current pairing policy and the verified user's role to that
+connection. The staged profile supplies no permissions.
+
 ### Access policy plugins
 
 Set `accessPolicyPlugin` to a plugin that must confirm each person's current access, for example `"visitor-access"` on the restricted default role for Visitor Access. A refused person gets `OPERATOR_ACCESS_DENIED`. So does everyone with the role when the plugin is missing, disabled or broken.
