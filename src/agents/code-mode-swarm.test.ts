@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { attachInternalToolResultContentSource } from "../../packages/agent-core/src/internal-hooks.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { CodeModeOutputState } from "./code-mode-json.js";
 import type { CodeModeWorkerResult } from "./code-mode-runtime.js";
+import { bindCodeModeSessionStore } from "./code-mode-session-store.js";
 import {
   applyCodeModeCatalog,
   buildCodeModeCatalogPrompt,
@@ -15,6 +17,7 @@ import {
   runUntilCompleted,
   testing,
 } from "./code-mode.test-support.js";
+import { SessionManager } from "./sessions/session-manager.js";
 import type { SpawnSubagentParams } from "./subagents/spawn/subagent-spawn-contract.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
 import {
@@ -679,6 +682,24 @@ describe("Code Mode swarm host bridge", () => {
       expect(testing.activeRuns.size).toBe(0);
     },
   );
+
+  it("keeps a restored child's recorded source when saving the answer", async () => {
+    swarmMocks.resolveSwarmLaunchReplay.mockResolvedValue({ ...acceptedCollector });
+    swarmMocks.waitForCollectorCompletion.mockResolvedValue(
+      attachInternalToolResultContentSource({ ...restoredCollector }, "network"),
+    );
+    const harness = createSwarmHarness();
+    const manager = SessionManager.inMemory();
+    bindCodeModeSessionStore(harness.catalogRef, manager);
+    const result = await runSwarmCode(
+      harness,
+      'await store("summary", await agents.run("Research"));',
+    );
+    expect(result.status).toBe("completed");
+    expect(manager.getBranch().at(-1)).toMatchObject({
+      data: { set: { summary: "restored" }, networkContent: { summary: true } },
+    });
+  });
 
   it.each([true, false])("reuses a collector once (return result: %s)", async (visible) => {
     let persisted:

@@ -100,7 +100,7 @@ export async function readSubagentRunFinalAnswerUsing(
   child: SubagentRunRecord,
   deps: SubagentFinalAnswerDeps,
   assertCurrent?: () => void,
-): Promise<{ text: string; completedAt?: number } | undefined> {
+): Promise<{ text: string; completedAt?: number; turnTainted?: true } | undefined> {
   const runId = child.runId;
   const childAgentId = resolveSubagentChildAgentId(child);
   if (!childAgentId) {
@@ -152,6 +152,7 @@ export async function readSubagentRunFinalAnswerUsing(
     return answer
       ? {
           text: answer,
+          ...(metadata?.turnTainted === true ? { turnTainted: true as const } : {}),
           completedAt:
             message?.stopReason === "stop" && metadata?.runTerminal === true
               ? asFiniteNumber(message.timestamp)
