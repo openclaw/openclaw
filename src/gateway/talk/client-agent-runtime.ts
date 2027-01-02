@@ -281,7 +281,7 @@ export function createTalkClientAgentRuntime(params: {
               try {
                 params.assertCurrent?.();
                 assertSourceCurrent();
-                return runParams.abortSignal?.aborted !== true;
+                return !runParams.abortSignal?.aborted;
               } catch {
                 return false;
               }

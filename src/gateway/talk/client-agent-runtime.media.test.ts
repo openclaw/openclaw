@@ -56,8 +56,7 @@ const managedRecords = vi.hoisted(() => ({
   databaseReplaced: false,
   resizeWarning: false,
 }));
-// mock-isolation: command-owner stand-in that writes the consult's final transcript message, then
-// settles terminal delivery and runs the real command cleanup; Talk runtime wiring, media custody and transcript storage stay real.
+// mock-isolation: Simulate command transcript writes without starting a model, keeping real media custody and cleanup.
 vi.mock("../../agents/agent-command.js", () => ({ agentCommandFromGatewayIngress: model.run }));
 // mock-isolation: fault injection for the managed-record write, plus the resize warning block the
 // real preparer appends after an image it had to shrink; the real attach and preparation run otherwise.
@@ -906,10 +905,11 @@ it("reports a partial chat media delivery when the same image is sent twice and 
     const [owned] = managedImages;
     const blocks = Array.isArray(displayContent) ? displayContent : [];
     // The withdrawal replaces the unowned block in place, so the committed row keeps its order.
-    expect(blocks.map((block) => asOptionalRecord(block)?.type).toSorted()).toEqual([
-      "attachment_error",
-      "image",
-    ]);
+    expect(
+      blocks
+        .map((block) => asOptionalRecord(block)?.type)
+        .toSorted((a, b) => String(a).localeCompare(String(b))),
+    ).toEqual(["attachment_error", "image"]);
     expect(
       asOptionalRecord(blocks.find((block) => asOptionalRecord(block)?.type === "image"))?.url,
     ).toEqual(expect.stringContaining(`/${owned?.record.attachmentId}/full`));

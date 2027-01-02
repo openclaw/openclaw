@@ -250,6 +250,12 @@ export async function finalizeAgentRunMedia(
           );
         }
       };
+      const transcriptTarget = {
+        scope,
+        readSource: prepared.readSource,
+        runId,
+        expectedLifecycleRevision: reply.lifecycleRevision ?? null,
+      };
       let retained = false;
       try {
         const rewritten = await withSessionTranscriptWriteAssertion(
@@ -257,10 +263,7 @@ export async function finalizeAgentRunMedia(
           prepared.assertCurrent,
           () =>
             enrichAssistantTranscriptMediaForRun({
-              scope,
-              readSource: prepared.readSource,
-              runId,
-              expectedLifecycleRevision: reply.lifecycleRevision ?? null,
+              ...transcriptTarget,
               content,
               mediaBySource,
               mediaUrls: uncommitted.flatMap((entry) => entry.parts.mediaUrls),
@@ -271,7 +274,7 @@ export async function finalizeAgentRunMedia(
         }
         retained = true;
         if (content.some(isManagedMediaBlock)) {
-          let ownershipError: unknown;
+          let ownershipFailure: { error: unknown } | undefined;
           try {
             if (
               !(await attachManagedOutgoingMediaToMessage({
@@ -279,15 +282,20 @@ export async function finalizeAgentRunMedia(
                 blocks: content,
               }))
             ) {
-              ownershipError = new Error("WebChat final media ownership could not be persisted");
+              ownershipFailure = {
+                error: new Error("WebChat final media ownership could not be persisted"),
+              };
             }
           } catch (error) {
             if (hasSqliteWorkerOutcomeUnknown(error)) {
               throw error;
             }
-            ownershipError = error;
+            if (error !== undefined) {
+              ownershipFailure = { error };
+            }
           }
-          if (ownershipError !== undefined) {
+          if (ownershipFailure) {
+            const { error: ownershipError } = ownershipFailure;
             try {
               const unowned = await findUnownedManagedOutgoingMediaBlocks({
                 messageId: rewritten.messageId,
@@ -307,10 +315,7 @@ export async function finalizeAgentRunMedia(
                 prepared.assertCurrent,
                 () =>
                   rewritePreparedAssistantTranscriptMessageForRun({
-                    scope,
-                    readSource: prepared.readSource,
-                    runId,
-                    expectedLifecycleRevision: reply.lifecycleRevision ?? null,
+                    ...transcriptTarget,
                     rewriteMessage: (message) => {
                       const display = message[ASSISTANT_DISPLAY_CONTENT_FIELD];
                       return Array.isArray(display)
@@ -319,8 +324,7 @@ export async function finalizeAgentRunMedia(
                             [ASSISTANT_DISPLAY_CONTENT_FIELD]: display.map((block) => {
                               const record = asOptionalRecord(block);
                               const failure =
-                                record &&
-                                isManagedMediaBlock(record as AssistantDisplayContentBlock)
+                                record && isManagedMediaBlock(record)
                                   ? readMediaBlockUrls(record)
                                       .map((url) => failures.get(url))
                                       .find((entry) => entry !== undefined)
