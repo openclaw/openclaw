@@ -121,7 +121,7 @@ export function prepareInstalledSkillCatalog(params: {
       return {
         instructionDelivery: params.instructionDelivery,
         catalogRevision: contentHash,
-        ...(usage?.readPath === skill.filePath ? { usage } : {}),
+        usage: usage?.readPath === skill.filePath ? usage : undefined,
         name: skill.name,
         promptListed: promptListed.has(skill.name),
         description: [skill.description, skill.locationNote].filter(Boolean).join("\n"),
