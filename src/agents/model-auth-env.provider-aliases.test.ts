@@ -151,4 +151,27 @@ describe("resolveEnvApiKey provider auth aliases", () => {
       expectNoSetup();
     },
   );
+
+  it.each(["constructor", "__proto__", "toString", "valueOf", "hasOwnProperty"])(
+    "ignores inherited prototype entries for provider %s",
+    (provider) => {
+      const prototypeLookup = {
+        aliasMap: Object.create(null) as Record<string, string>,
+        candidateMap: { "external-cloud": ["EXTERNAL_CLOUD_API_KEY"] },
+        authEvidenceMap: {},
+      };
+      expect(resolveProviderEnvAuthEvidence(provider, env, prototypeLookup)).toBeNull();
+      expect(
+        resolveProviderDirectAuthPlanningEvidence(provider, env, {
+          ...prototypeLookup,
+          setupProviderFallbackRefs: [],
+        }),
+      ).toBeNull();
+      expect(resolveEnvApiKey(provider, env, prototypeLookup)).toBeNull();
+      expect(resolveProviderEnvAuthEvidence("external-cloud", env, prototypeLookup)).toEqual({
+        mode: "api-key",
+        source: "env: EXTERNAL_CLOUD_API_KEY",
+      });
+    },
+  );
 });
