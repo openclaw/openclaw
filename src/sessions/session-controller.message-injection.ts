@@ -17,6 +17,7 @@ import {
   MessageInjectionTargetUnavailableError,
 } from "../auto-reply/reply/message-injection-authority.js";
 import { isDiskFull } from "../config/sessions/storage-wait.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { promptAnswerMediaKind, promptInputMedia } from "../media/prompt-image-input.js";
 import { recordRunInjectedInputDevice } from "../plugins/hook-requester-device.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -657,6 +658,10 @@ async function beginPreparedReplyMessageInjectionTarget(
           ? "result-required"
           : "required",
       );
+      const run = getAgentRunContext(targetRunId);
+      if (run?.peerRunJoinable && queueOptions.mayJoinPeerRun) {
+        run.peerRunJoined = true;
+      }
     }
     acceptance.resolve(accepted);
     queueOptions?.onQueueAccepted?.(accepted);

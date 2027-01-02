@@ -65,6 +65,7 @@ export type AgentRunContext = {
   projectNodePermissionNotices?: boolean;
   replyOwnedByPeerSession?: boolean;
   peerRunJoinable?: boolean;
+  peerRunJoined?: true;
   hiddenHelper?: boolean;
   projectSessionLifecycle?: boolean;
   preserveSessionActivity?: true;

@@ -241,22 +241,23 @@ it("keeps pending peer questions but routes new ones to the joined chat", () =>
         version: 2,
         isAvailable: () => true,
         queueMessage: vi.fn(async () => {}).mockRejectedValueOnce(new Error("Input not accepted")),
+        claimPendingUserInputAnswer: async () => true,
       },
     });
     operation.setPhase("running");
     const target = captureReplyMessageInjectionTarget(operation);
     assert(target);
-    const steer = async (message: string) => {
+    const steer = async (message: string, mayJoinPeerRun?: true) => {
       const attempt = await beginReplyMessageInjectionTarget(target, message, {
         isInboundUserMessage: true,
         fromChatWindow: true,
-        mayJoinPeerRun: true,
+        mayJoinPeerRun,
         terminalReplyExpectation: "required",
         toolAuthorityFingerprint: "same-owner",
       });
       return attempt.outcome;
     };
-    await expect(steer("Please use the first draft.")).resolves.toMatchObject({
+    await expect(steer("Please use the first draft.", true)).resolves.toMatchObject({
       status: "rejected",
       reason: "runtime_rejected",
     });
@@ -302,7 +303,15 @@ it("keeps pending peer questions but routes new ones to the joined chat", () =>
         undefined,
       ]);
     }
-    await expect(steer("Please use the revised draft.")).resolves.toMatchObject({
+    await expect(steer("The first one.")).resolves.toMatchObject({ status: "accepted" });
+    const answeredId = "question-after-an-answer";
+    await call("question.request", { ...requestParams, id: answeredId }, f.producer);
+    expect(await call("question.get", { id: answeredId }, peers[0][0].ws)).toMatchObject([
+      true,
+      { question: { requesterSessionKey: peers[0][1] } },
+      undefined,
+    ]);
+    await expect(steer("Please use the revised draft.", true)).resolves.toMatchObject({
       status: "accepted",
     });
     const nextId = "joined-chat-question";
@@ -315,8 +324,8 @@ it("keeps pending peer questions but routes new ones to the joined chat", () =>
       sessionKey: requestParams.sessionKey,
       requesterSessionKey: null,
     });
-    expectEvents(joinedChat, ["question.requested", "question.requested"]);
-    expect(JSON.parse(joinedChat.send.mock.calls[1]![0]).payload).toEqual(next);
+    expectEvents(joinedChat, ["question.requested", "question.requested", "question.requested"]);
+    expect(JSON.parse(joinedChat.send.mock.calls[2]![0]).payload).toEqual(next);
     expect(await call("question.get", { id: nextId }, joinedChat.ws)).toEqual([
       true,
       { question: next },
