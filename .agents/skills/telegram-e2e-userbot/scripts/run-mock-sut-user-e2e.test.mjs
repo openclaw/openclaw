@@ -38,18 +38,18 @@ const test = (name, run) =>
       { timeout: TEST_TIMEOUT_MS },
     );
     let expectedFailure;
-    const outcome = withTelegramRun(async (runScope) => {
-      scope = runScope;
-      expectedFailure = await run(context);
-    }).then(
-      () => ({}),
-      (error) => ({ error }),
-    );
-    const result = await outcome;
+    const outcome = Promise.allSettled([
+      withTelegramRun(async (runScope) => {
+        scope = runScope;
+        expectedFailure = await run(context);
+      }),
+    ]);
+    const [result] = await outcome;
     if (expectedFailure) {
-      assert.equal(result.error, expectedFailure);
-    } else if (result.error) {
-      throw result.error;
+      assert.equal(result.status, "rejected");
+      assert.equal(result.reason, expectedFailure);
+    } else if (result.status === "rejected") {
+      throw result.reason;
     }
   });
 
@@ -103,7 +103,12 @@ function exited(child) {
 
 function withinTest(work, signal) {
   return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
+    const abort = () =>
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new Error("Telegram test interrupted", { cause: signal.reason }),
+      );
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) {
       abort();
