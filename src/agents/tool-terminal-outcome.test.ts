@@ -63,6 +63,42 @@ function failed(
 describe("tool terminal outcome observer", () => {
   afterEach(() => resetAdjustedParamsByToolCallIdForTests());
 
+  it("derives typed process exit diagnostics for every harness terminal observer", () => {
+    const observe = createToolTerminalObserver("process-terminal");
+    const terminal = observe({
+      toolName: "process",
+      arguments: { action: "poll", sessionId: "quiet-canyon" },
+      outcome: "failure",
+      result: {
+        content: [{ type: "text", text: "child stderr\n\nProcess exited with code 127." }],
+        details: {
+          status: "failed",
+          sessionId: "quiet-canyon",
+          exitReason: "exit",
+          exitCode: 127,
+          aggregated: "child stderr",
+        },
+      },
+      failure: { error: "child stderr\n\nProcess exited with code 127." },
+    });
+
+    expect(terminal.lastToolError).toMatchObject({
+      toolName: "process",
+      terminalDiagnostic: {
+        kind: "process",
+        sessionId: "quiet-canyon",
+        reason: { kind: "exit", exitCode: 127 },
+      },
+    });
+    const { lastToolError } = terminal;
+    expect(buildPayloads({ lastToolError, verboseLevel: "off" })[0]?.text).toBe(
+      "⚠️ Process failed (exit 127).",
+    );
+    expect(buildPayloads({ lastToolError, verboseLevel: "full" })[0]?.text).toMatch(
+      /Process exited with code 127\.$/,
+    );
+  });
+
   it.each([
     {
       rejection: "invalid arguments",
