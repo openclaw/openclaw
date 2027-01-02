@@ -606,6 +606,97 @@ it("requires a named host profile's catalog model to be unique", async () => {
   );
 });
 
+const qwenMaxFallback = [
+  "QWEN_38_MAX",
+  {
+    profileFile: "extensions/qwen/model-profiles/qwen-3-8-flash.yml",
+    profileName: "qwen-3-8-max",
+    outputBasename: "qwen-3-8-max",
+  },
+  {
+    provider: "qwen",
+    canonicalModelId: "qwen3.8-max",
+    defaultThinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+    fallback: "defaultThinkingLevel",
+  },
+] as const satisfies ProfileRegistration;
+
+it.each([
+  { description: "relative path", outputBasename: "../qwen-3-8-max" },
+  { description: "absolute path", outputBasename: "/qwen-3-8-max" },
+  { description: "generated suffix", outputBasename: "qwen-3-8-max.generated.ts" },
+  {
+    description: "noncanonical source basename",
+    profileFile: "extensions/qwen/model-profiles/qwen flash.yml",
+  },
+  {
+    description: "unsupported fallback",
+    fallback: "cacheRetention",
+    message: "Invalid named host profile binding",
+  },
+  {
+    description: "other provider in the same plugin",
+    provider: "qwen-token-plan",
+    message: "Invalid named host profile binding",
+  },
+])("rejects a named host fallback with $description", async (options) => {
+  const [stem, input, binding] = qwenMaxFallback;
+  const recipe = [
+    stem,
+    {
+      ...input,
+      profileFile: options.profileFile ?? input.profileFile,
+      outputBasename: options.outputBasename ?? input.outputBasename,
+    },
+    {
+      ...binding,
+      provider: options.provider ?? binding.provider,
+      fallback: options.fallback ?? binding.fallback,
+    },
+  ];
+  await expect(Reflect.apply(generateModelProfileModules, undefined, [[recipe]])).rejects.toThrow(
+    options.message ?? "Invalid named host profile fallback path",
+  );
+});
+
+it("keeps a named host fallback beside its source and rejects a duplicate destination", async () => {
+  const [, input, binding] = qwenMaxFallback;
+  const target = "extensions/qwen/model-profiles/qwen-3-8-max.generated.ts";
+  const outputs = await generateModelProfileModules([qwenMaxFallback]);
+  expect(outputs.get(target)).toBe(readFileSync(new URL(target, root), "utf8"));
+
+  await expect(
+    generateModelProfileModules([
+      qwenMaxFallback,
+      [
+        "QWEN_DUPLICATE_FALLBACK",
+        { ...input, profileName: "qwen-3-8-duplicate" },
+        { ...binding, canonicalModelId: "qwen3.8-flash" },
+      ],
+    ]),
+  ).rejects.toThrow("Duplicate model profile output " + target);
+});
+
+it.each(["padded model ID", "shadow provider key"] as const)(
+  "rejects an ambiguous named host catalog with a %s",
+  async (variant) => {
+    const source = "extensions/qwen/openclaw.plugin.json";
+    const qwenManifest = JSON.parse(readFileSync(new URL(source, root), "utf8"));
+    const catalogs = qwenManifest.modelCatalog.providers;
+    const cloud = catalogs.qwen;
+    if (variant === "padded model ID") {
+      const max = cloud.models.find((row: { id: string }) => row.id === "qwen3.8-max");
+      cloud.models.push({ ...expectDefined(max, "Qwen 3.8 Max catalog row"), id: " qwen3.8-max " });
+    } else {
+      catalogs[" QWEN "] = cloud;
+    }
+    put(source, qwenManifest);
+    await expect(generateModelProfileModules([qwenMaxFallback])).rejects.toThrow(
+      "Named host profile binding must match one catalog row: qwen/qwen3.8-max",
+    );
+  },
+);
+
 it("omits source citations from the compiled profile inventory", async () => {
   files.clear();
   const outputs = await generateModelProfileModules();
@@ -747,10 +838,24 @@ it.each([
       "nemotron-3-ultra",
     ],
   },
-  { providerId: "qwen", slug: "qwen-3-8-max", ids: ["qwen3.8-max"] },
-  { providerId: "qwen", slug: "qwen-3-8-flash", ids: ["qwen3.8-flash"] },
-  { providerId: "qwen", slug: "token-plan-qwen-3-8-max", ids: ["qwen3.8-max"] },
-  { providerId: "qwen", slug: "token-plan-qwen-3-8-flash", ids: ["qwen3.8-flash"] },
+  {
+    providerId: "qwen",
+    slug: "qwen-3-8-flash",
+    ids: ["qwen3.8-flash"],
+    derived: [{ slug: "qwen-3-8-max", profileName: "qwen-3-8-max", ids: ["qwen3.8-max"] }],
+  },
+  {
+    providerId: "qwen",
+    slug: "token-plan-qwen-3-8-flash",
+    ids: ["qwen3.8-flash"],
+    derived: [
+      {
+        slug: "token-plan-qwen-3-8-max",
+        profileName: "qwen-token-plan-qwen-3-8-max",
+        ids: ["qwen3.8-max"],
+      },
+    ],
+  },
   { providerId: "qwen", slug: "qwen-4-max", ids: ["qwen4-max"] },
   { providerId: "qwen", slug: "token-plan-qwen-4-max", ids: ["qwen4-max"] },
   { providerId: "xiaomi", slug: "mimo-2-6-pro", ids: ["mimo-v2.6-pro"] },
@@ -767,21 +872,28 @@ it.each([
   },
 ])(
   "projects the same changed level to the $slug host and exact fallback models",
-  async ({ providerId, slug, ids }) => {
+  async ({ providerId, slug, ids, derived = [] }) => {
     files.clear();
     const original = await generateModelProfileModules();
     const updated = setBuiltinLevel(providerId, slug, "low");
     const host = "src/agents/model-profiles/plugin-bindings.generated.ts";
-    const plugin = `extensions/${providerId}/model-profiles/${slug}.generated.ts`;
+    const fallbacks = [{ slug, profileName: updated.metadata.name, ids }, ...derived];
     const outputs = await generateModelProfileModules();
+    const changedPaths = [host];
+    for (const { slug: outputSlug, profileName, ids: modelIds } of fallbacks) {
+      const plugin = `extensions/${providerId}/model-profiles/${outputSlug}.generated.ts`;
+      changedPaths.push(plugin);
+      expect(outputs.get(host)).toContain(
+        runtimeJson({ ...updated, metadata: { ...updated.metadata, name: profileName } }),
+      );
+      const fallback = expectDefined(outputs.get(plugin), "plugin fallback");
+      for (const model of modelIds) {
+        expect(fallback).toContain(`["${model}", "low"]`);
+      }
+    }
     expect(
       [...outputs.keys()].filter((path) => outputs.get(path) !== original.get(path)).toSorted(),
-    ).toEqual([plugin, host]);
-    expect(outputs.get(host)).toContain(runtimeJson(updated));
-    const fallback = expectDefined(outputs.get(plugin), "plugin fallback");
-    for (const model of ids) {
-      expect(fallback).toContain(`["${model}", "low"]`);
-    }
+    ).toEqual(changedPaths.toSorted());
   },
 );
 
