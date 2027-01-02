@@ -215,6 +215,35 @@ Do not set `models.providers.openai.apiKey` only for transcription if you use Ch
 }
 ```
 
+### Google thinking level
+
+Google audio transcription passes these `providerOptions.google` keys to Gemini as `generationConfig.thinkingConfig`. Set them under `tools.media.audio` or on a `tools.media.models[]` entry.
+
+| Key              | Type   | Default       | Notes                                                       |
+| ---------------- | ------ | ------------- | ----------------------------------------------------------- |
+| `thinkingLevel`  | string | model default | Thinking level, for example `"low"` for faster transcripts. |
+| `thinkingBudget` | number | model default | Thinking token budget, for example `0`.                     |
+
+Set one or the other, not both. Gemini rejects a request with both, so OpenClaw refuses that combination, including one key from `tools.media.audio` defaults and the other from the model entry.
+
+```json5
+{
+  tools: {
+    media: {
+      models: [
+        {
+          provider: "google",
+          model: "gemini-3-flash-preview",
+          capabilities: ["audio"],
+          providerOptions: { google: { thinkingLevel: "low" } },
+        },
+      ],
+      audio: { enabled: true },
+    },
+  },
+}
+```
+
 ## Notes and limits
 
 | Limit or setting               | Default                                       |

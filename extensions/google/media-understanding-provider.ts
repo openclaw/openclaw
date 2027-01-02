@@ -33,6 +33,31 @@ import { resolveGoogleVertexAuthorizedUserHeaders } from "./vertex-adc.js";
 
 const DEFAULT_GOOGLE_VIDEO_PROMPT = "Describe the video.";
 
+type GeminiThinkingConfig = { thinkingLevel?: string; thinkingBudget?: number };
+
+function resolveGeminiThinkingConfig(
+  query: AudioTranscriptionRequest["query"],
+): GeminiThinkingConfig | undefined {
+  const thinkingLevel =
+    typeof query?.thinkingLevel === "string" ? query.thinkingLevel.trim() : undefined;
+  const thinkingBudget =
+    typeof query?.thinkingBudget === "number" && Number.isFinite(query.thinkingBudget)
+      ? query.thinkingBudget
+      : undefined;
+  if (!thinkingLevel && thinkingBudget === undefined) {
+    return undefined;
+  }
+  if (thinkingLevel && thinkingBudget !== undefined) {
+    throw new Error(
+      `Google audio transcription: providerOptions.google sets both thinkingLevel ("${thinkingLevel}") and thinkingBudget (${thinkingBudget}); Gemini accepts only one. Remove one of them (check tools.media.audio defaults and the tools.media.models[] entry).`,
+    );
+  }
+  return {
+    ...(thinkingLevel ? { thinkingLevel } : {}),
+    ...(thinkingBudget !== undefined ? { thinkingBudget } : {}),
+  };
+}
+
 function buildGeminiInlineMediaPromptConfig(params: {
   model: string;
   prompt?: string;
@@ -80,6 +105,7 @@ async function generateGeminiInlineDataText(params: {
   model?: string;
   prompt?: string;
   language?: string;
+  query?: AudioTranscriptionRequest["query"];
   timeoutMs: number;
   signal?: AbortSignal;
   fetchFn?: typeof fetch;
@@ -109,9 +135,14 @@ async function generateGeminiInlineDataText(params: {
     defaultPrompt: params.defaultPrompt,
     language: params.language,
   });
+  const thinkingConfig = resolveGeminiThinkingConfig(params.query);
+  const requestGenerationConfig =
+    generationConfig || thinkingConfig
+      ? { ...generationConfig, ...(thinkingConfig ? { thinkingConfig } : {}) }
+      : undefined;
 
   const body = {
-    ...(generationConfig ? { generationConfig } : {}),
+    ...(requestGenerationConfig ? { generationConfig: requestGenerationConfig } : {}),
     contents: [
       {
         role: "user",

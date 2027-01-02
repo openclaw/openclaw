@@ -24,6 +24,18 @@ it.each([
   },
   {
     method: "transcribeAudio",
+    prompt: "   ",
+    language: "pt-BR",
+    model: "gemini-transcribe-1",
+    query: { thinkingLevel: "low" },
+    expected: "Write the spoken words.",
+    generationConfig: {
+      audioTranscriptionConfig: { languageCodes: ["pt-BR"] },
+      thinkingConfig: { thinkingLevel: "low" },
+    },
+  },
+  {
+    method: "transcribeAudio",
     prompt: " Keep speaker labels. ",
     language: "   ",
     expected: "Keep speaker labels.",
@@ -42,6 +54,7 @@ it.each([
     fetchFn,
     ...("model" in row ? { model: row.model } : {}),
     ...("prompt" in row ? { prompt: row.prompt, language: row.language } : {}),
+    ...("query" in row ? { query: row.query } : {}),
   });
   const { init } = getRequest();
   assert(typeof init?.body === "string", "Expected a JSON string request body");
