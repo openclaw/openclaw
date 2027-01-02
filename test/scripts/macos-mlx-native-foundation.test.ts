@@ -46,7 +46,7 @@ describe.skipIf(process.platform === "win32")("Foundation staging admission", ()
       GITHUB_EVENT_NAME: "workflow_dispatch",
       RUNNER_ENVIRONMENT: "github-hosted",
     };
-    const apply = (patch: Record<string, string>) => {
+    const apply = (patch: Record<string, string | undefined>) => {
       for (const [key, value] of Object.entries({ ...env, ...patch })) {
         vi.stubEnv(key, value);
       }
