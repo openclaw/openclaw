@@ -88,6 +88,56 @@ Some commands add fields. Agent turns that the Gateway already accepted include
 `runId` and `origin: "gateway"`. Onboarding and setup include `phase` and a
 top-level `message`. Always check the exit code too.
 
+## Screen readers
+
+Single-select prompts mark the focused option with `●` and the other options
+with `○`. Many screen readers say "circle" for both symbols, making it hard
+to tell which option has focus.
+
+On Linux, set `TERM=linux` for the `openclaw` process to use these markers:
+
+| Prompt element                        | Default | With `TERM=linux` |
+| ------------------------------------- | ------- | ----------------- |
+| Single-select, focused                | `●`     | `>`               |
+| Single-select, unfocused              | `○`     | (blank)           |
+| Multi-select, focused and unchecked   | `◻`     | `[•]`             |
+| Multi-select, checked                 | `◼`     | `[+]`             |
+| Multi-select, unfocused and unchecked | `◻`     | `[ ]`             |
+
+With `TERM=linux`, ordinary multi-selects show `[•]` only when an unchecked
+option has focus. Checked options keep `[+]` whether focused or not.
+Searchable multi-selects may have no distinct focus marker.
+
+Box-drawing lines around prompts also switch to plain ASCII characters.
+
+To apply this only to OpenClaw, without changing `TERM` for the rest of your
+terminal session, add a wrapper to your shell startup file.
+
+Bash (`~/.bashrc`) or zsh (`~/.zshrc`):
+
+```bash
+alias openclaw='TERM=linux openclaw'
+```
+
+fish:
+
+```fish
+function openclaw
+    env TERM=linux openclaw $argv
+end
+funcsave openclaw
+```
+
+Open a new terminal, or reload the startup file, before running `openclaw`
+again.
+
+Notes:
+
+- Processes started by that `openclaw` command inherit `TERM=linux`, so some
+  colors or full-screen layouts may look simpler.
+- This prompt-marker workaround is for Linux. On Windows, changing `TERM`
+  can still affect other CLI output, such as table borders.
+
 ## Command tree
 
 <Accordion title="Full command tree">
