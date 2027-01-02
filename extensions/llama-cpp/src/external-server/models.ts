@@ -48,7 +48,7 @@ type LlamaServerModelWire = Record<string, unknown> & {
   };
 };
 
-type LlamaServerPropsWire = Record<string, unknown> & {
+export type LlamaServerPropsWire = Record<string, unknown> & {
   n_ctx?: unknown;
   default_generation_settings?: {
     n_ctx?: unknown;
@@ -376,11 +376,20 @@ export function buildLlamaServerProviderConfig(params: {
               : rest;
           })()
         : (configured.inference ?? discovered.inference);
+    const discoveredCompat = { ...discovered.compat };
+    if (
+      configured.thinkingLevelMap !== undefined ||
+      configured.compat?.supportsReasoningEffort === false ||
+      configured.compat?.thinkingFormat !== undefined ||
+      configured.compat?.reasoningEffortMap !== undefined
+    ) {
+      delete discoveredCompat.supportedReasoningEfforts;
+    }
     const merged = Object.assign({}, discovered, configured, {
       input: mergedInput,
       contextWindow: configured.contextWindow ?? discovered.contextWindow,
       contextTokens: configured.contextTokens ?? discovered.contextTokens,
-      compat: { ...discovered.compat, ...configured.compat },
+      compat: { ...discoveredCompat, ...configured.compat },
     });
     if (mergedInference) {
       merged.inference = mergedInference;
