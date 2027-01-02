@@ -12,12 +12,14 @@ import {
   requireRegisteredProvider,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
-import { expect, it, vi } from "vitest";
+import { assert, expect, it, vi } from "vitest";
+import { createProviderDynamicModelContext } from "../test-support/provider-model-test-helpers.js";
 import plugin from "./index.js";
 
 const glmId = "accounts/fireworks/routers/glm-5p3-fast";
 const kimiId = "accounts/fireworks/routers/kimi-k2.6-synthetic-test";
 const proxy = "https://proxy.example/v1";
+const customId = "accounts/fireworks/routers/custom";
 
 function usage(read: number, state: "available" | "unavailable"): Usage {
   return {
@@ -63,10 +65,13 @@ function wrapModel(model: Model, streamFn?: StreamFn, sourceApi?: Model["api"]) 
 it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, string?]>([
   ["default router session affinity", { cacheRetention: "long" }, {}, "synthetic-session"],
   ["explicit Kimi key", { promptCacheKey: "cache-key" }, { id: kimiId }, "cache-key"],
+  ["synthesized router", {}, { id: customId }, "synthetic-session"],
+  ["templated router", {}, { id: customId, compat: {} }, "synthetic-session"],
+  ["templated proxy", {}, { id: customId, baseUrl: proxy, compat: {} }],
   [
-    "custom router",
+    "templated opt-out",
     {},
-    { id: "accounts/fireworks/routers/custom", reasoning: true },
+    { id: customId, compat: { supportsUsageInStreaming: false } },
     "synthetic-session",
   ],
   [
@@ -82,7 +87,17 @@ it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, stri
   ["no Fireworks affinity for a custom proxy", {}, { baseUrl: proxy }],
 ])("sends %s in the provider request", async (_name, options, overrides, affinity) => {
   const provider = await registerSingleProviderPlugin(plugin);
-  const originalModel = createModel({ id: glmId, ...overrides });
+  const originalModel =
+    overrides.id === customId
+      ? provider.resolveDynamicModel?.(
+          createProviderDynamicModelContext({
+            provider: "fireworks",
+            modelId: customId,
+            models: overrides.compat ? [createModel({ ...overrides, id: glmId })] : [],
+          }),
+        )
+      : createModel({ id: glmId, ...overrides });
+  assert(originalModel);
   const model =
     provider.normalizeResolvedModel?.({
       provider: originalModel.provider,

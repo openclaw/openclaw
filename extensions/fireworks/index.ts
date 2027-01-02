@@ -54,15 +54,24 @@ function resolveFireworksDynamicModel(ctx: ProviderResolveDynamicModelContext) {
       {
         match: () => true,
         templateIds: [FIREWORKS_DEFAULT_MODEL_ID],
-        patch: ({ template }) =>
-          template
+        patch: ({ template }) => {
+          const route = {
+            api: ctx.providerConfig?.api ?? template?.api ?? "openai-completions",
+            baseUrl: ctx.providerConfig?.baseUrl ?? template?.baseUrl ?? FIREWORKS_BASE_URL,
+          };
+          const defaults = template
             ? undefined
             : {
-                api: "openai-completions",
+                api: "openai-completions" as const,
                 baseUrl: FIREWORKS_BASE_URL,
                 contextWindow: FIREWORKS_DEFAULT_CONTEXT_WINDOW,
                 maxTokens: FIREWORKS_DEFAULT_MAX_TOKENS,
-              },
+              };
+          return isFireworksNativeModel(route) &&
+            template?.compat?.supportsUsageInStreaming === undefined
+            ? { ...defaults, compat: { ...template?.compat, supportsUsageInStreaming: true } }
+            : defaults;
+        },
       },
     ],
     patch: {

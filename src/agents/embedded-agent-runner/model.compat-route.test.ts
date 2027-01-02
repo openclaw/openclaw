@@ -185,6 +185,25 @@ describe("model route compatibility", () => {
     ]);
   });
 
+  it("honors a streaming usage opt-out without replacing same-route catalog capabilities", async () => {
+    const fixture = createCatalogFixture(catalogRoute, configuredModel.id, {
+      compat: { supportsTools: false, supportsUsageInStreaming: true },
+    });
+    const source = providerConfig(catalogRoute, [
+      { ...configuredModel, compat: { supportsUsageInStreaming: false } },
+    ]);
+    for (const cfg of configVariants(source, fixture)) {
+      const { model } = await resolveModelAsync(provider, configuredModel.id, undefined, cfg, {
+        ...createResolutionOptions(cfg, fixture),
+        skipProviderRuntimeHooks: true,
+      });
+      expect(model?.compat).toMatchObject({
+        supportsTools: false,
+        supportsUsageInStreaming: false,
+      });
+    }
+  });
+
   it("keeps catalog tool exclusion through a same-route thinking override", async () => {
     const fixture = createCatalogFixture(catalogRoute, configuredModel.id, {
       reasoning: true,
