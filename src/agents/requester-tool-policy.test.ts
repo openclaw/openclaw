@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { prepareReplyToolAuthority } from "../auto-reply/reply/reply-tool-authority.js";
+import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -438,7 +439,6 @@ describe("resolveRequesterToolPolicies", () => {
     { chat: "the group", key: parentRoom, saved: "work", named: "other", denied: true },
     { chat: "the group", key: parentRoom, saved: "other", named: "work", denied: false },
     { chat: "the group", key: parentRoom, saved: undefined, named: "work", denied: true },
-    { chat: "the group", key: parentRoom, saved: undefined, denied: false },
   ])(
     "uses the account saved on the group for web chat in $chat (saved=$saved, named=$named)",
     async ({ key, saved, named, denied }) => {
@@ -474,7 +474,14 @@ describe("resolveRequesterToolPolicies", () => {
     },
   );
 
-  it.each([
+  it.each<{
+    saved?: string;
+    named?: string;
+    standard?: string;
+    byPlugin?: boolean;
+    limits: string;
+    denied: boolean;
+  }>([
     { saved: "gone", limits: "default", denied: true },
     { saved: "off", limits: "default", denied: true },
     { saved: "off", limits: "off", denied: false },
@@ -483,15 +490,36 @@ describe("resolveRequesterToolPolicies", () => {
     { saved: "gone", named: "work", limits: "default", denied: true },
     { saved: "work", limits: "default", denied: false },
     { saved: "work", limits: "work", denied: true },
+    { saved: "gone", standard: "work", limits: "work", denied: true },
+    { saved: "gone", standard: "work", limits: "default", denied: false },
+    { saved: undefined, standard: "work", limits: "work", denied: true },
+    { saved: "gone", standard: "work", byPlugin: true, limits: "default", denied: true },
+    { saved: "off", standard: "off", limits: "default", denied: true },
+    { saved: "off", standard: "off", limits: "off", denied: false },
+    { saved: "default", standard: "work", limits: "default", denied: true },
+    { saved: "default", standard: "work", limits: "work", denied: false },
   ])(
-    "uses a saved bot's rules only while it runs (saved=$saved, named=$named, limits=$limits)",
+    "uses a saved bot's rules only while it runs (saved=$saved, named=$named, default=$standard, limits=$limits)",
     async (row) => {
       const plugin = createChannelTestPluginBase({
         id: "telegram",
-        config: { listAccountIds: () => ["default", "work", "off"] },
+        config: {
+          listAccountIds: () => ["default", "work", "off"],
+          defaultAccountId: () => row.standard ?? "default",
+        },
       });
+      const groupRules: ChannelPlugin["groups"] = {
+        resolveToolPolicy: ({ accountId }) =>
+          accountId === "work" ? { deny: ["web_search"] } : undefined,
+      };
       setActivePluginRegistry(
-        createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]),
+        createTestRegistry([
+          {
+            pluginId: "telegram",
+            source: "test",
+            plugin: row.byPlugin ? { ...plugin, groups: groupRules } : plugin,
+          },
+        ]),
       );
       onTestFinished(resetPluginRuntimeStateForTest);
       await writeSession(parentRoom, {

@@ -2,6 +2,8 @@ import {
   normalizeUniqueSingleOrTrimmedStringList,
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
+import { isChannelAccountExplicitlyDisabled } from "../channels/account-config-enabled.js";
+import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
 import { getLoadedChannelPluginEntryById } from "../channels/plugins/registry-loaded.js";
 import { resolveSessionConversation } from "../channels/plugins/session-conversation.js";
 import {
@@ -478,6 +480,17 @@ export function resolveGroupToolPolicy(params: {
   if (groupIds.length === 0) {
     return undefined;
   }
+  const channelDefault =
+    plugin && !params.accountId?.trim()
+      ? resolveChannelDefaultAccountId({ plugin, cfg: params.config })
+      : accountId;
+  const policyAccountId = isChannelAccountExplicitlyDisabled({
+    cfg: params.config,
+    channel,
+    accountId: channelDefault,
+  })
+    ? accountId
+    : channelDefault;
   for (const groupId of groupIds) {
     const toolsConfig = plugin?.groups?.resolveToolPolicy?.({
       cfg: params.config,
@@ -485,7 +498,7 @@ export function resolveGroupToolPolicy(params: {
       groupParentId: params.groupParentId,
       groupChannel: params.groupChannel,
       groupSpace: params.groupSpace,
-      accountId,
+      accountId: policyAccountId,
       senderPolicyMode: params.senderPolicyMode,
       senderId: params.senderId,
       senderAliases: params.senderAliases,
@@ -504,7 +517,7 @@ export function resolveGroupToolPolicy(params: {
     messageProvider: channel,
     groupId: groupIds[0],
     groupIdCandidates: groupIds.slice(1),
-    accountId,
+    accountId: policyAccountId,
     senderPolicyMode: params.senderPolicyMode,
     senderId: params.senderId,
     senderAliases: params.senderAliases,
