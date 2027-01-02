@@ -1,0 +1,157 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { gunzipSync } from "node:zlib";
+import { Header } from "tar/raw";
+import { afterEach, describe, expect, it } from "vitest";
+import { requirePinnedBun } from "../../scripts/lib/pinned-bun.mts";
+import { dependencyArchive } from "../../scripts/perf/projection-write-cost/prepare.mts";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+
+const dirs = useAutoCleanupTempDirTracker(afterEach);
+const scripts = resolve("scripts/perf/projection-write-cost");
+
+it("preserves all 500 synthetic payloads and the entry point in a deterministic package", () => {
+  const { name, archive } = dependencyArchive(119);
+  expect(name).toBe("fixture-dep-119");
+  expect(archive.equals(dependencyArchive(119).archive)).toBe(true);
+  const tar = gunzipSync(archive);
+  let offset = 0;
+  function read(file: string) {
+    const entry = new Header(tar, offset);
+    expect([entry.path, entry.mode, entry.cksumValid]).toEqual(["package/" + file, 0o644, true]);
+    const start = offset + 512;
+    offset = start + 512 * Math.ceil(entry.size! / 512);
+    return tar.subarray(start, start + entry.size!);
+  }
+  expect(JSON.parse(read("package.json").toString())).toEqual({
+    name,
+    version: "1.0.0",
+    main: "index.cjs",
+  });
+  expect(read("index.cjs").toString()).toBe("module.exports = 119;\n");
+  for (let i = 0; i < 500; i++) {
+    const suffix = String(i).padStart(3, "0");
+    const expected = Buffer.alloc(17_742, "119-" + suffix + " synthetic dependency payload\n");
+    expect(read("lib/file-" + suffix + ".txt").equals(expected)).toBe(true);
+  }
+  expect(tar.subarray(offset).equals(Buffer.alloc(1024))).toBe(true);
+});
+
+function fixture() {
+  const root = dirs.make("projection-write-");
+  for (const dir of ["mount", "store", "tmp", "home", "bin", "source"]) {
+    mkdirSync(join(root, dir));
+  }
+  const marker = join(root, ".projection-write-fixture");
+  writeFileSync(marker, "projection-write-cost-v1\n");
+  const bin = join(root, "bin");
+  function tool(name: string, body: string) {
+    const file = join(bin, name);
+    writeFileSync(file, "#!/bin/sh\nset -eu\n" + body + "\n", { mode: 0o700 });
+    return file;
+  }
+  tool(
+    "findmnt",
+    'test "$4" = --mountpoint\ncase "$5" in\n */mount) echo "btrfs /dev/loop13 /";;\n */store) echo "tmpfs tmpfs /";;\n *) exit 55;;\nesac',
+  );
+  const node = tool("node", 'test -z "${PNPM_CONFIG_STORE_DIR-}"\necho "fixture child"\nexit 7');
+  const pnpm = tool("pnpm", "exit 8");
+  const bun = execFileSync(
+    requirePinnedBun(),
+    ["--no-install", "-e", "process.stdout.write(process.execPath)"],
+    { encoding: "utf8", timeout: 15_000 },
+  );
+  const run = (...args: string[]) =>
+    spawnSync(
+      bun,
+      [
+        "--no-install",
+        join(scripts, "campaign.mjs"),
+        "--root",
+        root,
+        "--node",
+        node,
+        "--pnpm",
+        pnpm,
+        ...args,
+      ],
+      {
+        encoding: "utf8",
+        timeout: 15_000,
+        env: { PATH: bin, HOME: root, PNPM_CONFIG_STORE_DIR: root },
+      },
+    );
+  const json = (file: string) => JSON.parse(readFileSync(join(root, file), "utf8"));
+  return { root, marker, tool, run, json };
+}
+
+describe.runIf(process.platform === "linux")("projection campaign", () => {
+  it("rejects a missing ownership marker and a containing filesystem before any stage", () => {
+    const { root, marker, tool, run } = fixture();
+    writeFileSync(marker, "wrong\n");
+    expect(run("cold").stderr).toContain("projection-write-cost-v1 marker");
+    writeFileSync(marker, "projection-write-cost-v1\n");
+    tool("findmnt", 'echo "btrfs /dev/sda1 /"');
+    expect(run("cold").stderr).toContain("dedicated btrfs loop mount");
+    expect(existsSync(join(root, "metrics"))).toBe(false);
+  });
+  it("rejects a linked or pre-existing store without changing its contents", () => {
+    const { root, run } = fixture();
+    const dir = join(root, "mount");
+    symlinkSync(dir, join(root, "store/builder"), "dir");
+    const existing = join(dir, "sentinel");
+    writeFileSync(existing, "keep");
+    expect(run("cold").stderr).toContain("Expected an unused path");
+    expect(readFileSync(existing, "utf8")).toBe("keep");
+  });
+  it("accounts for a failed child before aborting and preserves the failed log", () => {
+    const { root, run, json } = fixture();
+    const result = run("cold");
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr.trimEnd()).toMatch(/\[projection-write-campaign\] FAILED \(exit 1\)$/u);
+    expect(readFileSync(join(root, "logs/cold-create.log"), "utf8")).toBe("fixture child\n");
+    const row = json("metrics/cold-create.json");
+    expect(row.exit).toBe(7);
+    expect(row.maxRssKiB).toBeGreaterThan(0);
+    expect(row.wallMs).toBeGreaterThan(0);
+    for (const name of [
+      "cpuMs",
+      "readBytes",
+      "writeBytes",
+      "cancelledWriteBytes",
+      "blockOutputBytes",
+    ]) {
+      expect(Number.isFinite(row[name])).toBe(true);
+    }
+    expect(existsSync(join(root, "cold.json"))).toBe(false);
+    expect(run("cold").status).toBe(1);
+    expect(json("metrics/cold-create.json")).toEqual(row);
+  });
+  it("keeps A/A controls separate and preserves stage medians and maximum p95", () => {
+    const { root, run, json } = fixture();
+    const lines = [1000, 1, 7, 4, 2].map((n, index) => {
+      const total = { wallMs: n, cpuMs: n, maxRssKiB: n, writeBytes: n };
+      const stages = Object.fromEntries(
+        ["clone", "fetch", "checkout", "install", "test", "build", "diff"].map((stage) => [
+          stage,
+          total,
+        ]),
+      );
+      return JSON.stringify({
+        kind: "owner",
+        label: index === 0 ? "aaowner" : "owner" + index,
+        total,
+        stages,
+      });
+    });
+    writeFileSync(join(root, "results.jsonl"), lines.join("\n") + "\n");
+    const result = run("summarize");
+    expect(result.status, result.stderr).toBe(0);
+    const summary = json("summary.json");
+    expect(summary.AA).toHaveLength(1);
+    expect(summary.owner.samples).toBe(4);
+    expect(summary.owner.stages.install.wallMs).toEqual({ min: 1, median: 3, max: 7, p95: 7 });
+    expect(summary.owner.stages.total.writeBytes).toEqual(summary.owner.stages.install.wallMs);
+  });
+});
