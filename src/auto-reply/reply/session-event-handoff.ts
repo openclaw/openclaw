@@ -78,6 +78,7 @@ import { isRequesterWakeEventSource } from "../../sessions/input-provenance.js";
 import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
+import { markReplyOperationReadsSavedResult } from "../../sessions/session-controller.state.js";
 import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
 import {
   resolveStoppedResultEndCause,
@@ -1063,6 +1064,9 @@ export function enqueueSessionEventForHost(
           : undefined,
         onReplyOperationOwned: (owned) => {
           setReplyOperationVisibleGatewayOwners(owned, options.visibleGatewayOwners);
+          if (options.execResultStored) {
+            markReplyOperationReadsSavedResult(owned);
+          }
           ownedSignal = owned.abortSignal;
         },
         onReplyOperationAdmitted: (owned) => {

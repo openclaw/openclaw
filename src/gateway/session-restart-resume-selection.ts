@@ -19,7 +19,6 @@ import {
 } from "../agents/subagents/registry/subagent-registry-read.js";
 import { isSubagentPausedByYield } from "../agents/subagents/registry/subagent-requester-turn-custody.js";
 import { hasSubagentRunEnded } from "../agents/subagents/registry/subagent-run-liveness.js";
-import { readOwedKind } from "../config/sessions/session-pending-input-value.js";
 import { matchesRestartResumeWriter } from "../config/sessions/session-restart-resume-scope.js";
 import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
@@ -45,6 +44,7 @@ import {
   getOperationBackendRunIds,
   hasCommittedReplyOperationOutcome,
   hasReplyOperationExecutionStarted,
+  readsSavedResult,
 } from "../sessions/session-controller.state.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../state/openclaw-agent-db.paths.js";
@@ -72,6 +72,7 @@ export type SessionIdentity = {
   directChat?: boolean;
   interruptedOperation?: ReplyOperation;
   inputRecorder?: UserTurnTranscriptRecorder;
+  resultStillQueued?: boolean;
   independentRuns?: Map<string, IndependentExecution>;
   operatorSource?: NonNullable<InternalSessionEntry["resumeAfterRestart"]>["operatorSource"];
   sourcePolicy?: unknown;
@@ -88,16 +89,16 @@ export function resolveRestartSelectionForWrite(
   if (!isAgentRunResetAbortReason(operation.abortSignal.reason)) {
     const recorder = session.inputRecorder;
     if (
-      recorder &&
       !entry.lifecycleRunId &&
       !entry.resumeAfterRestart &&
       !session.liveChild &&
       !session.independentRuns?.size &&
       !hasReplyOperationExecutionStarted(operation) &&
       !getOperationBackendRunIds(operation)?.size &&
-      recorder.getPendingInputMessage?.() &&
-      !recorder.isPendingInputConsumed?.() &&
-      !recorder.hasPersisted()
+      (session.resultStillQueued ||
+        (recorder?.getPendingInputMessage?.() &&
+          !recorder.isPendingInputConsumed?.() &&
+          !recorder.hasPersisted()))
     ) {
       return { ...session, needsResume: false };
     }
@@ -248,6 +249,7 @@ export async function selectLiveRestartResumeSessions(
       selected.sourcePolicy = input.sourcePolicy;
       selected.interruptedOperation = input.interruptedOperation;
       selected.inputRecorder = input.inputRecorder;
+      selected.resultStillQueued = input.resultStillQueued;
       independentRoots.add(key);
     } else if (!independentRoots.has(key) && root.sourceChildRunId) {
       const children = promotedChildRuns.get(key) ?? new Set<string>();
@@ -282,7 +284,7 @@ export async function selectLiveRestartResumeSessions(
     const source = claim?.sources[0]?.run;
     const recorder =
       claim?.sources.length === 1 ? claim.sources[0]?.userTurnTranscriptRecorder : undefined;
-    const pendingInput = recorder?.getPendingInputMessage?.();
+    const readsResult = readsSavedResult(operation);
     const provenance = source?.inputProvenance;
     const chatInputRunId =
       input?.protocolRunId &&
@@ -318,10 +320,8 @@ export async function selectLiveRestartResumeSessions(
       storePath: target?.physicalStorePath ?? target?.storeScope,
       ...captureSessionRestartSource(operation),
       sourceRunId,
-      inputRecorder:
-        sourceRunId || (pendingInput && readOwedKind(JSON.stringify(pendingInput)))
-          ? recorder
-          : undefined,
+      inputRecorder: sourceRunId || readsResult ? recorder : undefined,
+      resultStillQueued: readsResult && !claim?.sources.length,
       interruptedOperation: operation,
       directChat: Boolean(directChat),
       scheduledAutomation,

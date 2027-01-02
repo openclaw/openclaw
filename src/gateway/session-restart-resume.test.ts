@@ -46,6 +46,7 @@ import {
   reserveSessionControllerSource,
 } from "../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
+import { markReplyOperationReadsSavedResult } from "../sessions/session-controller.state.js";
 import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -941,9 +942,11 @@ it("clears a staged turn's restart marker without replacing the previous result"
   }));
 
 it.for([
-  { name: "saved result", saved: true, marked: false },
-  { name: "ordinary turn", saved: false, marked: true },
-])("marks an admitted turn cut off before its run started ($name)", ({ saved, marked }) =>
+  { name: "saved result", saved: true, attached: true, marked: false },
+  { name: "saved result without its source yet", saved: true, attached: false, marked: false },
+  { name: "ordinary turn", saved: false, attached: true, marked: true },
+  { name: "ordinary turn without its source yet", saved: false, attached: false, marked: true },
+])("marks an admitted turn cut off before its run started ($name)", ({ saved, attached, marked }) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
     const scope = { agentId: "main", sessionKey: "agent:main:early-cut", sessionId: "early-cut" };
@@ -970,6 +973,9 @@ it.for([
       storeScope: storePath,
     });
     const operation = createReplyOperation({ ...scope, target, resetTriggered: false });
+    if (saved) {
+      markReplyOperationReadsSavedResult(operation);
+    }
     const source = createQueueTestRun(
       { prompt: text, userTurnTranscriptRecorder: recorder },
       scope,
@@ -978,8 +984,10 @@ it.for([
       target,
       policy: { mode: "followup" },
     });
-    bindSessionControllerSource(input, source);
-    attachSessionControllerInputOperation(source, operation);
+    if (attached) {
+      bindSessionControllerSource(input, source);
+      attachSessionControllerInputOperation(source, operation);
+    }
     try {
       await persistRunningSessionsForRestart({ cfg: {} });
       expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toEqual(
@@ -992,8 +1000,10 @@ it.for([
       recorder.finishPendingInput?.("cancelled", "failed");
       await recorder.waitForPendingInputSettlement?.();
       operation.complete();
-      releaseSessionControllerClaim(input.claim!);
-      await input.claim!.settlement.promise;
+      if (input.claim) {
+        releaseSessionControllerClaim(input.claim);
+        await input.claim.settlement.promise;
+      }
     }
   }),
 );
