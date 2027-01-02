@@ -291,7 +291,9 @@ extension ChatViewModelOutboxTests {
         #expect(await patches.value == 1)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [("first", nil), ("first", "openai/other"), ("/reset Plan", nil)])
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        ("first", nil), ("first", "openai/other"), ("/reset Plan", nil), ("/reset:Plan soft", nil),
+    ])
     @MainActor
     func `a new or reset chat sends its second message only after the first is recorded`(
         first: String,
@@ -307,9 +309,25 @@ extension ChatViewModelOutboxTests {
             key = try await self.queueNewChat([first, "second"], in: store, nextModel: nextModel)
         } else {
             key = "agent:main:main"
+            try #require(await store.enqueueCommand(outboxTestCommand(
+                id: "old", text: "/reset Old", createdAt: Date().timeIntervalSince1970 - 1)))
+            let old = try #require(await store.claimNextCommand())
+            try #require(await store.markCommandFailedIfPresent(
+                id: old.id, attemptVersion: old.attemptVersion, retryCount: 0, lastError: "refused") == .updated)
             for (index, text) in [first, "second"].enumerated() {
-                try #require(await store.enqueueCommand(outboxTestCommand(
-                    id: text, text: text, createdAt: Date().timeIntervalSince1970 + Double(index))))
+                try #require(await store.enqueueCommand(OpenClawChatOutboxCommand(
+                    id: text,
+                    sessionKey: text == first ? "main" : key,
+                    deliverySessionKey: key,
+                    routingContract: "per-sender|main|main",
+                    agentID: "main",
+                    text: text,
+                    thinking: "off",
+                    expectedSessionSettings: .init(permissionMode: nil, toolOverrides: nil),
+                    createdAt: Date().timeIntervalSince1970 + Double(index),
+                    status: .queued,
+                    retryCount: 0,
+                    lastError: nil)))
             }
         }
 
@@ -327,6 +345,15 @@ extension ChatViewModelOutboxTests {
         await transport.state.update { $0.staleHistoryRows = nil }
         await transport.state.waitForState { $0.sentMessages.count == 2 }
         #expect(await transport.state.sentMessages == [first, "second"])
+    }
+
+    @Test(arguments: [
+        ("/reset Plan", true), (" /NEW: plan", true), ("/new soft", true), ("/reset@bot Plan", true),
+        ("/reset software", true), ("/reset:Plan soft", true), ("/reset soft", false), ("/reset: soft\nPlan", false),
+        ("/reset@bot soft Plan", false), ("/resets", false), ("Use /reset Plan", false),
+    ])
+    func `only a command that starts the chat over holds later messages`(text: String, resets: Bool) {
+        #expect(OpenClawChatOutboxCommand.resetsConversation(text) == resets)
     }
 
     @Test @MainActor func `a delivered message in another chat stops showing as failed`() async throws {

@@ -723,9 +723,14 @@ extension OpenClawChatSQLiteTranscriptCache {
                         db,
                         sql: """
                         SELECT text FROM outbox_commands
-                        WHERE gateway_id = ? AND session_key = ? AND agent_id = ? AND status = 'awaiting_confirmation'
+                        WHERE gateway_id = ? AND status = 'awaiting_confirmation'
+                          AND (delivery_session_key = ? OR session_key = ?)
+                          AND (agent_id = ? OR '' IN (agent_id, ?))
                         """,
-                        arguments: [gatewayID, row["session_key"], row["agent_id"]])
+                        arguments: [
+                            gatewayID, row["delivery_session_key"], row["session_key"],
+                            row["agent_id"], row["agent_id"],
+                        ])
                         .contains(where: OpenClawChatOutboxCommand.resetsConversation)
                 })?.copy() else { return (nil, expiredScopes) }
                 let id: String = row["client_uuid"]
