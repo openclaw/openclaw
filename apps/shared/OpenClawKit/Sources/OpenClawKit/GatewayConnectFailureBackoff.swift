@@ -79,7 +79,8 @@ struct GatewayConnectFailureBackoff {
             self.retryNotBefore = now.advanced(by: pause * Double.random(in: 1...1.2))
             return
         }
-        let delayMs = pendingDeviceTokenRetry ? min(self.milliseconds, 250) : self.milliseconds
+        let limitMs: Double = pendingDeviceTokenRetry ? 250 : Self.isTransportLoss(error as NSError) ? 5000 : 30000
+        let delayMs = min(self.milliseconds, limitMs)
         let normalRetry = now.advanced(by: .milliseconds(Int64(delayMs.rounded(.up))))
         if let silentChallengeRetryAt, !pendingDeviceTokenRetry, Self.isTransportLoss(error as NSError) {
             self.retryNotBefore = min(normalRetry, max(now.advanced(by: .milliseconds(500)), silentChallengeRetryAt))

@@ -709,6 +709,23 @@ struct GatewayNetworkPathRecoveryTests {
         #expect(try wait(&stopped, refused, at: 1) == .seconds(1))
     }
 
+    @Test
+    func `an unreachable Gateway is tried again within five seconds`() throws {
+        func longestPause(_ error: Error) throws -> Duration {
+            var policy = GatewayConnectFailureBackoff()
+            let now = ContinuousClock.now
+            for _ in 0..<10 {
+                policy.record(error: error, pendingDeviceTokenRetry: false, supportedProtocols: 3...4, now: now)
+            }
+            return try now.duration(to: #require(policy.deadline))
+        }
+        #expect(try longestPause(URLError(.cannotConnectToHost)) == .seconds(5))
+        #expect(try longestPause(URLError(.timedOut)) == .seconds(5))
+        #expect(try longestPause(URLError(.badServerResponse)) == .seconds(30))
+        #expect(try longestPause(GatewayConnectAuthError(
+            message: "no", detailCode: "AUTH_PASSWORD_MISMATCH", canRetryWithDeviceToken: false)) == .seconds(30))
+    }
+
     @Test(.timeLimit(.minutes(1)), arguments: [true, false])
     func `only a restart notice shortens the first retry`(restarts: Bool) async throws {
         let reconnect = PathRecoverySleep()
