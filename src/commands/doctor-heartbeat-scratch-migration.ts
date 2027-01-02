@@ -5,7 +5,7 @@ import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { listAgentIds } from "../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readDefaultProactiveJobReceiptInDatabase } from "../cron/proactive-job-receipt.js";
@@ -378,7 +378,7 @@ export async function collectHeartbeatScratchMigrationFindings(
   const MIGRATION_FINDING_DEFAULTS = {
     checkId: "core/doctor/heartbeat-scratch-migration",
     severity: "warning",
-    fixHint: `Run ${formatCliCommand("openclaw doctor --fix")} to migrate HEARTBEAT.md into cron scratch.`,
+    fixHint: `Run ${formatRecoveryCommand("openclaw doctor --fix", env)} to migrate HEARTBEAT.md into cron scratch.`,
   } as const;
   const findings: HealthFinding[] = [];
   const storePath = resolveCronJobsStorePathFromConfig(cfg, env);

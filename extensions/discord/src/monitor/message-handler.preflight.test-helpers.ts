@@ -37,12 +37,17 @@ export function createGuildTextClient(channelId: string): DiscordClient {
 export function createThreadClient(params: {
   threadId: string;
   parentId?: string;
+  parentName?: string;
   ownerId?: string;
 }): DiscordClient {
   return channelClient({
     ...(params.parentId
       ? {
-          [params.parentId]: { id: params.parentId, type: ChannelType.GuildText, name: "general" },
+          [params.parentId]: {
+            id: params.parentId,
+            type: ChannelType.GuildText,
+            name: params.parentName ?? "general",
+          },
         }
       : {}),
     [params.threadId]: {

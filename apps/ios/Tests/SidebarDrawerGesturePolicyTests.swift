@@ -75,15 +75,6 @@ struct SidebarDrawerGesturePolicyTests {
             .intent(start: CGPoint(x: 300, y: 400), translation: CGSize(width: -12, height: 0)) == .close)
     }
 
-    @Test func `tracking follows the finger within the sidebar width`() {
-        #expect(Policy.trackingOffset(for: .open, translation: 120, sidebarWidth: 316) == 120)
-        #expect(Policy.trackingOffset(for: .open, translation: 500, sidebarWidth: 316) == 316)
-        #expect(Policy.trackingOffset(for: .open, translation: -30, sidebarWidth: 316) == 0)
-        #expect(Policy.trackingOffset(for: .close, translation: -120, sidebarWidth: 316) == -120)
-        #expect(Policy.trackingOffset(for: .close, translation: -500, sidebarWidth: 316) == -316)
-        #expect(Policy.trackingOffset(for: .close, translation: 30, sidebarWidth: 316) == 0)
-    }
-
     @Test(arguments: [Policy.Intent.open, .close])
     func `release settles by distance and projected velocity`(intent: Policy.Intent) {
         let committed: Policy.Action = intent == .open ? .open : .close

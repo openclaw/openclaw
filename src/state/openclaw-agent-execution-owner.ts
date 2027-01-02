@@ -293,8 +293,11 @@ export function createAgentDatabaseExecution(
       processOwner,
       lifetime.state,
       assertCurrent,
-      () => {
-        if (!ownsGeneration() || !nativeClosing) {
+      (retiringWriter) => {
+        if (
+          !ownsGeneration() ||
+          (!nativeClosing && !(retiringWriter && created.ownsRetiringWriter?.(retiringWriter)))
+        ) {
           throw new Error("Agent cleanup no longer owns its original execution reference");
         }
       },
@@ -316,6 +319,7 @@ export function createAgentDatabaseExecution(
         ? "startup"
         : undefined,
       identity,
+      () => fileIdentity,
     );
     return created;
   }
@@ -390,11 +394,14 @@ export function createAgentDatabaseExecution(
     } catch (error) {
       const nativeFailure = current.failure();
       const contended = !entered && isSqliteLockError(error);
-      if (generation === current && (nativeFailure || retireNativeOnFailure)) {
+      const failedOpen = !entered && current.existingWriter?.()?.failure();
+      if (generation === current && (nativeFailure || retireNativeOnFailure || failedOpen)) {
         try {
           if (nativeFailure === "native" && !contended && !nativeClosing) {
             acceptedWork.reportTerminal(error);
             await owner.close();
+          } else if (current.retireWriter && !nativeClosing) {
+            await current.retireWriter();
           } else {
             await closeNative(current);
           }
@@ -602,12 +609,14 @@ export function createAgentDatabaseExecution(
         cleanup?.assertCurrentHost();
         assertReferenceCurrent();
       };
-      const captureGenerationClaim = () => {
+      const captureGenerationClaim: OpenClawAgentDatabaseExecution["captureGenerationClaim"] = (
+        previous,
+      ) => {
         assertBorrowed();
         if (!generation) {
           throw new Error("Agent database execution has no admitted generation");
         }
-        return generation.captureClaim(assertBorrowed);
+        return generation.captureClaim(assertBorrowed, previous);
       };
       const borrowed: OpenClawAgentDatabaseExecution = {
         agentId,
@@ -641,18 +650,23 @@ export function createAgentDatabaseExecution(
         },
         assertCurrent: assertBorrowed,
         captureGenerationClaim,
-        capturePreparedGenerationClaim() {
+        capturePreparedGenerationClaim(postgresWriter) {
+          const selected =
+            postgresWriter === undefined
+              ? generation
+              : generation?.existingWriter?.(postgresWriter);
           if (
             agentDatabaseLifecycle.pending.has(pathname) ||
             nativeClosing ||
             cleanupFailure ||
-            generation?.failure() ||
-            !generation?.isPrepared()
+            selected?.failure() ||
+            !selected?.isPrepared()
           ) {
             assertBorrowed();
             return undefined;
           }
-          return captureGenerationClaim();
+          assertBorrowed();
+          return selected.captureClaim(assertBorrowed);
         },
         async prepare(source, signal) {
           const before = fileReference.prepare(false);
@@ -711,7 +725,8 @@ export function createAgentDatabaseExecution(
             }
             return await execute();
           } catch (error) {
-            let retireNative = runOptions?.retireNativeOnFailure === true;
+            let retireNative =
+              runOptions?.retireNativeOnFailure === true && !capturedGeneration?.retireWriter;
             if (capturedGeneration && generation === capturedGeneration && fileIdentity) {
               retireNative ||= !(await fileReference.isPhysicalFileCurrent());
             }

@@ -1,5 +1,8 @@
-import { isNativeAudioMime } from "@openclaw/media-core/constants";
-import { HEADERLESS_CSV_MIME_TYPE, isHeaderlessCsvMime } from "@openclaw/media-core/mime";
+import {
+  HEADERLESS_CSV_MIME_TYPE,
+  isHeaderlessCsvMime,
+  isNativeAudioMime,
+} from "@openclaw/media-core/constants";
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";

@@ -43,6 +43,7 @@ import { createRequest, createResponse } from "../server-http.test-harness.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
+import { resolveOwnerChannelSenders } from "./users-channel-identity.js";
 
 let state: OpenClawTestState;
 let catalog: Awaited<ReturnType<typeof prepareUserProfileCatalog>>;
@@ -188,6 +189,36 @@ async function linkDiscordAccount(signal: AbortSignal) {
   await withinTest(completed.promise, signal);
   expect((await terminal(flow)).status).toBe("linked");
 }
+
+it("shows only explicitly scoped owner senders without a personal link", async () => {
+  const { discordPlugin } = await loadBundledPluginFacade<{ discordPlugin: ChannelPlugin }>({
+    pluginId: "discord",
+    artifactBasename: "api.js",
+  });
+  setActivePluginRegistry(
+    createTestRegistry([{ pluginId: "discord", source: "test", plugin: discordPlugin }]),
+  );
+  const identity = { channelId: "discord", accountId: "default", senderId: "123" };
+  config.commands = {
+    ownerAllowFrom: [
+      "*",
+      "456",
+      "discord:*",
+      "account:discord:other:789",
+      "account:discord:default:user:123",
+      `discord:${"1".repeat(513)}`,
+    ],
+  };
+  const resolve = (scope: string) =>
+    resolveOwnerChannelSenders(config, "gateway-owner", {
+      ...alice,
+      connect: gatewayConnect([scope]),
+    });
+  await expect(resolve("operator.read")).resolves.toBeUndefined();
+  await expect(resolve("operator.admin")).resolves.toContainEqual(identity);
+  await changeCanonicalUserChannelIdentity("link", owner(alice), identity);
+  await expect(resolve("operator.admin")).resolves.toEqual([]);
+});
 
 it("admits Discord messages by current role after browser linking without granting commands or permanent pairing", async ({
   signal,
