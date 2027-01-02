@@ -78,13 +78,23 @@ describe("enrichWhatsAppInboundMessage document media kind", () => {
   it("keeps the message when the media server cuts the body short", async () => {
     const actual = await vi.importActual<typeof import("./runtime-api.js")>("./runtime-api.js");
     downloadMediaMessage.mockImplementation(actual.downloadMediaMessage);
-    let sentPartialBody = false;
+    let interruptedStream: unknown;
     await withServer(
       (_request, response) => {
+        const download: unknown = downloadMediaMessage.mock.results.at(-1)?.value;
         response.writeHead(200, { "content-length": "1000000" });
         response.write(Buffer.alloc(16), (error) => {
-          sentPartialBody = !error;
-          response.destroy();
+          if (error) {
+            response.destroy();
+            return;
+          }
+          void Promise.resolve(download).then(
+            (stream) => {
+              interruptedStream = stream;
+              response.destroy();
+            },
+            () => response.destroy(),
+          );
         });
       },
       async (baseUrl) => {
@@ -103,8 +113,7 @@ describe("enrichWhatsAppInboundMessage document media kind", () => {
           sock: { updateMediaMessage: vi.fn(), logger: {} } as never,
         });
 
-        expect(sentPartialBody).toBe(true);
-        expect(downloadMediaMessage).toHaveResolvedWith(expect.any(Readable));
+        expect(interruptedStream).toBeInstanceOf(Readable);
         expect(enriched?.body).toContain("look at this");
         expect(enriched?.mediaPath).toBeUndefined();
         expect(enriched?.body).toContain("[whatsapp attachment unavailable]");
