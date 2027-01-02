@@ -379,7 +379,12 @@ function deliveryFixture(t, dispatch) {
     assert.equal(events.listenerCount("update"), 0);
     assert.equal(events.listenerCount("close"), 0);
   });
-  return { ...f, root, output: join(root, "results", "result.json") };
+  return {
+    ...f,
+    root,
+    emit: (value) => events.emit("update", value),
+    output: join(root, "results", "result.json"),
+  };
 }
 
 function delivered(id, text, sender = 42, reply = 10) {
@@ -473,6 +478,25 @@ test("probe keeps an early reply through confirmation and binds sender, chat, re
   assert.deepEqual(result.observed, []);
   assert.match(result.run, /^USER-E2E-\d+$/u);
   assert.deepEqual(JSON.parse(readFileSync(output, "utf8")), result);
+});
+
+test("probe uses the active username TDLib supplied during setup even without later user updates", async (t) => {
+  const { run, client, emit } = deliveryFixture(t, (_, send) => {
+    send({ _: "updateNewMessage", message: delivered(11, "reply") });
+    return delivered(10, "question", 43, null);
+  });
+  const { invoke } = client;
+  client.invoke = (request) => {
+    if (request._ === "getMe") {
+      emit({
+        _: "updateUser",
+        user: { id: 42, usernames: { active_usernames: ["renamed", "alias"] } },
+      });
+    }
+    return invoke(request);
+  };
+  const result = await run("probe", "--text", "question", "--timeout-ms", "500");
+  assert.equal(result.reply.senderUsername, "renamed");
 });
 
 test("any-SUT-reply relaxes only the reply requirement", async (t) => {

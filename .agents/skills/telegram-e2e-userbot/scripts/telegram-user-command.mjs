@@ -127,8 +127,24 @@ export async function runTelegramUserCommand(
     throw new Error("The leased QA user must use the Telegram Test Server");
   }
   const expires = performance.now() + timeoutMs;
+  const probe =
+    command === "probe"
+      ? {
+          timeoutMs,
+          expect: values.expect ?? [],
+          anySutReply: values["any-sut-reply"],
+          users: new Map(),
+        }
+      : undefined;
+  // TDLib may announce a sender only during authorization or chat resolution.
+  // Keep display names for this probe. The numeric sender still decides eligibility.
+  function rememberUser(update) {
+    if (update._ === "updateUser")
+      probe.users.set(update.user.id, update.user.usernames?.active_usernames?.[0] ?? "");
+  }
   const client = open({ check });
   try {
+    if (probe) client.on("update", rememberUser);
     const stop = signal ? AbortSignal.any([signal, client.signal]) : client.signal;
     const version = await duringWindow(
       (s) => authorizeTelegramUser(client, user, s),
@@ -180,10 +196,7 @@ export async function runTelegramUserCommand(
         clock,
         signal: stop,
         text: values.text,
-        probe:
-          command === "probe"
-            ? { timeoutMs, expect: values.expect ?? [], anySutReply: values["any-sut-reply"] }
-            : undefined,
+        probe,
       });
       if (values.output) publishState(values.output, result);
       return result;
@@ -205,6 +218,7 @@ export async function runTelegramUserCommand(
       initial,
     });
   } finally {
+    if (probe) client.off("update", rememberUser);
     await client.close();
   }
 }

@@ -170,7 +170,6 @@ export async function sendAndObserve({
     if (!probe) {
       return { ok: true, sent };
     }
-    const users = new Map();
     const observed = [];
     let observedCount = 0;
     let reply = null;
@@ -186,11 +185,8 @@ export async function sendAndObserve({
         if (done) {
           throw new Error("TDLib closed before a reply arrived");
         }
-        if (value._ === "updateUser") {
-          users.set(value.user.id, value.user.usernames?.active_usernames?.[0] ?? "");
-        }
         if (value._ !== "updateNewMessage" || value.message.chat_id !== chatId) continue;
-        const message = normalizeMessage(value.message, users);
+        const message = normalizeMessage(value.message, probe.users);
         observedCount++;
         observed.push(message);
         if (observed.length > 10) observed.shift();
