@@ -1,8 +1,8 @@
-const MAKER_FAMILIES: Readonly<Record<string, string>> = {
-  anthropic: "claude",
-  google: "gemini",
-  openai: "gpt",
-};
+const MAKER_FAMILIES: ReadonlyMap<string, string> = new Map([
+  ["anthropic", "claude"],
+  ["google", "gemini"],
+  ["openai", "gpt"],
+]);
 
 const squash = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 
@@ -15,7 +15,7 @@ export function compactModelName(name: string, modelId: string, maker: string | 
 function compactName(full: string, modelId: string, maker: string | undefined): string {
   const segments = modelId.toLowerCase().split("/");
   const family = maker
-    ? (MAKER_FAMILIES[maker.trim().toLowerCase()] ?? MAKER_FAMILIES[segments.at(-2) ?? ""])
+    ? (MAKER_FAMILIES.get(maker.trim().toLowerCase()) ?? MAKER_FAMILIES.get(segments.at(-2) ?? ""))
     : undefined;
   if (!family) {
     return full;
