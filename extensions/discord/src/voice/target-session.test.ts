@@ -1,4 +1,5 @@
 import { PermissionFlagsBits as P } from "discord-api-types/v10";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import { onTestFinished } from "vitest";
 import { createDiscordLivePolicyReader } from "../monitor/live-policy.js";
@@ -340,11 +341,16 @@ defineDiscordVoiceTests((h) => {
     const voice = await join({});
     voice.client.fetchGuild.mockRejectedValue(new Error("Discord is unavailable"));
     expect(await voice.chat(ALICE)).toBe(own);
+    voice.entry.guildName = "Guild";
+    const asked = createDeferred<void>();
+    voice.client.fetchGuild.mockImplementation(() => {
+      asked.resolve();
+      return new Promise(() => {});
+    });
     h.vi.useFakeTimers();
     try {
-      voice.client.fetchGuild.mockReturnValue(new Promise(() => {}));
       const chat = voice.chat(ALICE);
-      await h.vi.waitFor(() => expect(h.vi.getTimerCount()).toBeGreaterThan(0));
+      await asked.promise;
       await h.vi.advanceTimersByTimeAsync(2_000);
       expect(await chat).toBe(own);
     } finally {
