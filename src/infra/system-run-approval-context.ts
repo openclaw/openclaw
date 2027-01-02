@@ -16,8 +16,20 @@ import {
   readNonBlankString,
 } from "./system-run-normalize.js";
 
-export const MAC_COMPANION_PROBE_TIMEOUT =
+const MAC_COMPANION_PROBE_TIMEOUT =
   "The macOS companion app check timed out before launch. Check that the app is responding and retry.";
+const MAC_COMPANION_UNAVAILABLE =
+  "The macOS companion app did not respond. Open the macOS companion app and retry.";
+
+export function macCompanionProbeFailure(formats: { timedOut?: boolean } | null | undefined) {
+  if (formats === null) {
+    return { hint: MAC_COMPANION_UNAVAILABLE, flags: { appProbeUnavailable: true } };
+  }
+  if (formats?.timedOut) {
+    return { hint: MAC_COMPANION_PROBE_TIMEOUT, flags: { appProbeTimedOut: true } };
+  }
+  return undefined;
+}
 
 export function isStaticMacShellPayload(payload: string): boolean {
   return /^(?:[^\\'"$`*?[\]<>|&;\n{}()#~!]|\\[^\n]|'[^']*'|"(?:[^"\\$`]|\\[$`"\\])*")*$/u.test(
@@ -294,10 +306,12 @@ export function parsePreparedSystemRunPayload(
           execHost: raw.execHost,
           ...(raw.appProbeTimedOut === true
             ? { companionRetryHint: MAC_COMPANION_PROBE_TIMEOUT }
-            : {
-                appSupportsCwdArgvV2: raw.appSupportsCwdArgvV2 === true,
-                appSupportsCallerAllowlist: raw.appSupportsCallerAllowlist === true,
-              }),
+            : raw.appProbeUnavailable === true
+              ? { companionRetryHint: MAC_COMPANION_UNAVAILABLE }
+              : {
+                  appSupportsCwdArgvV2: raw.appSupportsCwdArgvV2 === true,
+                  appSupportsCallerAllowlist: raw.appSupportsCallerAllowlist === true,
+                }),
         }
       : {}),
     ...(execPolicy ? { execPolicy } : {}),

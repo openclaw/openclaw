@@ -2416,11 +2416,16 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         callerAllowlist: true,
         lookupName: false,
       };
-      vi.mocked(readExecHostApprovalFormats).mockResolvedValueOnce(olderFormats);
-      const older = await invoke("date -u", "date");
-      expectError(older.sendInvokeResult, "Update the macOS companion");
-      expect(older.requestExecHost).not.toHaveBeenCalled();
-      expect(older.runCommand).not.toHaveBeenCalled();
+      for (const [formats, message] of [
+        [olderFormats, "Update the macOS companion"],
+        [null, "Open the macOS companion app and retry"],
+      ] as const) {
+        vi.mocked(readExecHostApprovalFormats).mockResolvedValueOnce(formats);
+        const denied = await invoke("date -u", "date");
+        expectError(denied.sendInvokeResult, message);
+        expect(denied.requestExecHost).not.toHaveBeenCalled();
+        expect(denied.runCommand).not.toHaveBeenCalled();
+      }
       vi.mocked(readExecHostApprovalFormats).mockResolvedValueOnce(olderFormats);
       const byPath = await invoke("date -u", fs.realpathSync("/bin/date"));
       expect(readMacCall(byPath.requestExecHost).request).not.toHaveProperty("lookupName");

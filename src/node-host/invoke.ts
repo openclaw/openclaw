@@ -58,9 +58,9 @@ import {
 } from "../infra/node-commands.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import {
-  MAC_COMPANION_PROBE_TIMEOUT,
   isReusableMacTarget,
   isStaticMacShellPayload,
+  macCompanionProbeFailure,
 } from "../infra/system-run-approval-context.js";
 import { requiresFullPowerShellArgv } from "../infra/system-run-command.js";
 import { hasLiteralShellWords } from "../infra/system-run-shell-file-operand.js";
@@ -741,13 +741,13 @@ export async function handleInvoke(
         const formats =
           preferMacAppExecHost && bindApproval
             ? await readExecHostApprovalFormats(execPolicy.approvals, runtime.signal, deadline)
-            : null;
+            : undefined;
+        const probeFailure = macCompanionProbeFailure(formats);
         if (preferMacAppExecHost && prepared.requiresReviewedFiles && !formats?.reviewedFiles) {
           await response.error(
             "UNAVAILABLE",
-            formats?.timedOut
-              ? MAC_COMPANION_PROBE_TIMEOUT
-              : "The macOS companion could not confirm support for the reviewed files. Update the macOS companion and prepare the command again. For a relative input, you can also select an equivalent absolute path.",
+            probeFailure?.hint ??
+              "The macOS companion could not confirm support for the reviewed files. Update the macOS companion and prepare the command again. For a relative input, you can also select an equivalent absolute path.",
           );
           return;
         }
@@ -759,12 +759,10 @@ export async function handleInvoke(
           ...(preferMacAppExecHost
             ? {
                 execHost: "app",
-                ...(formats?.timedOut
-                  ? { appProbeTimedOut: true }
-                  : {
-                      appSupportsCwdArgvV2: formats?.cwdArgvV2 === true,
-                      appSupportsCallerAllowlist: formats?.callerAllowlist === true,
-                    }),
+                ...(probeFailure?.flags ?? {
+                  appSupportsCwdArgvV2: formats?.cwdArgvV2 === true,
+                  appSupportsCallerAllowlist: formats?.callerAllowlist === true,
+                }),
               }
             : {}),
           execPolicy: {

@@ -1030,6 +1030,7 @@ it.each([
 );
 
 const companionFormats = { cwdArgvV2: true, reviewedFiles: true, callerAllowlist: true };
+const openCompanion = /open the macOS companion app.*retry/i;
 
 it.skipIf(process.platform === "win32").each([
   { timeoutSec: 60, delayMs: 6_000 },
@@ -1115,8 +1116,15 @@ it("requires independent caller allowlist support at the Mac handoff", async () 
   const run = () => execute({ security: "allowlist" });
   probe.mockImplementationOnce(async ({ onTimeout }) => onTimeout?.() ?? null);
   await expect(run()).rejects.toThrow(/timed out.*retry/i);
+  probe.mockResolvedValueOnce(null);
+  await expect(run()).rejects.toThrow(openCompanion);
   await expect(run()).rejects.toThrow("Update the macOS companion");
   expect(invokeCount).toBe(0);
+  probe.mockResolvedValueOnce(companionFormats).mockResolvedValueOnce(null);
+  expect((await run()).details).toMatchObject({
+    status: "failed",
+    aggregated: expect.stringMatching(openCompanion),
+  });
   probe.mockResolvedValueOnce(companionFormats);
   expect((await run()).details).toMatchObject({
     status: "failed",
@@ -1132,7 +1140,7 @@ it("requires independent caller allowlist support at the Mac handoff", async () 
   expect(calledRpc("exec.approval.request")).toBe(false);
 });
 
-it.each(["timeout", "missing", "supported"])(
+it.each(["timeout", "unreachable", "missing", "supported"])(
   "checks reviewed directory support before Mac approval (%s)",
   async (reply) => {
     nodeHost.app = true;
@@ -1153,6 +1161,9 @@ it.each(["timeout", "missing", "supported"])(
               ...(reply === "supported" ? { reviewedFiles: true } : {}),
             }) ?? null),
       );
+    if (reply === "unreachable") {
+      probe.mockResolvedValueOnce(null);
+    }
     using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
       ok: true,
       payload: { exitCode: 0, success: true, timedOut: false, stdout: "ONE", stderr: "" },
@@ -1164,7 +1175,11 @@ it.each(["timeout", "missing", "supported"])(
       expect(companion.mock.calls[0]?.[0].request.reviewedFiles).toBeDefined();
     } else {
       await expect(result).rejects.toThrow(
-        reply === "timeout" ? /timed out.*retry/i : "Update the macOS companion",
+        reply === "timeout"
+          ? /timed out.*retry/i
+          : reply === "unreachable"
+            ? openCompanion
+            : "Update the macOS companion",
       );
       expect(calledRpc("exec.approval.request")).toBe(false);
       expect(invokeCount).toBe(0);
@@ -1176,6 +1191,8 @@ it.each(["timeout", "missing", "supported"])(
 
 it.each([
   { version: "older app", prepareMs: 15_000, probeMs: 1_000 },
+  { version: "unreachable", prepareMs: 15_000, probeMs: 1_000 },
+  { version: "disconnected after prepare", prepareMs: 15_000, probeMs: 1_000 },
   { version: "preparation timeout", prepareMs: 15_000, probeMs: 1_000 },
   { version: "older node", prepareMs: 15_000, probeMs: 1_000 },
   { version: "updated", prepareMs: 65_000, probeMs: 30_000 },
@@ -1205,7 +1222,17 @@ it.each([
     saveRules([], version === "updated full" ? { security: "full", ask: "off" } : undefined);
     using capability = vi
       .spyOn(jsonlSocket, "requestJsonlSocket")
-      .mockResolvedValue(version.startsWith("updated") ? companionFormats : null);
+      .mockResolvedValue(
+        version.startsWith("updated")
+          ? companionFormats
+          : { ...companionFormats, cwdArgvV2: false },
+      );
+    if (version === "unreachable") {
+      capability.mockResolvedValueOnce(null);
+    }
+    if (version === "disconnected after prepare") {
+      capability.mockResolvedValueOnce(companionFormats).mockResolvedValueOnce(null);
+    }
     if (version === "preparation timeout") {
       capability.mockImplementationOnce(async ({ onTimeout }) => onTimeout?.() ?? null);
     }
@@ -1216,8 +1243,8 @@ it.each([
     if (slow) {
       capability
         .mockResolvedValueOnce(companionFormats)
-        .mockImplementationOnce(async ({ timeoutMs }) =>
-          timeoutMs >= 28_000 ? companionFormats : null,
+        .mockImplementationOnce(async ({ timeoutMs, onTimeout }) =>
+          timeoutMs >= 28_000 ? companionFormats : (onTimeout?.() ?? null),
         );
     }
     if (version === "older node") {
@@ -1230,7 +1257,10 @@ it.each([
       payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
     });
     const unavailable =
-      version === "older app" || version === "older node" || version === "preparation timeout";
+      version === "older app" ||
+      version === "older node" ||
+      version === "preparation timeout" ||
+      version === "unreachable";
     const once = unavailable || version === "updated once" || version === "updated full";
     const decision = once ? "allow-once" : "allow-always";
     resolveDecision({ decision });
@@ -1260,16 +1290,21 @@ it.each([
         warningText:
           version === "preparation timeout"
             ? expect.stringMatching(/timed out.*retry/i)
-            : expect.stringContaining("macOS companion app"),
+            : version === "unreachable"
+              ? expect.stringMatching(openCompanion)
+              : expect.stringContaining("Update the macOS companion app"),
       });
     } else if (version === "updated full") {
       expect(approval?.unavailableDecisions).toEqual(["allow-always"]);
     } else {
       expect(approval?.unavailableDecisions).toBeUndefined();
     }
-    if (version === "changed after prepare" || slow) {
+    if (version === "changed after prepare" || version === "disconnected after prepare" || slow) {
       expect(result.details).toMatchObject({
-        aggregated: expect.stringContaining("companion app"),
+        aggregated:
+          version === "changed after prepare"
+            ? expect.stringContaining("Update the macOS companion app")
+            : expect.stringMatching(slow ? /timed out.*retry/i : openCompanion),
       });
       expect(companion).not.toHaveBeenCalled();
     } else {
@@ -2260,14 +2295,15 @@ it("preserves a target deny introduced while approval was pending", async () => 
 });
 
 it.each([
-  ["node://node-1/skills/demo", "full", "always"],
-  ["src/agents", "full", "always"],
-  ["src/agents/../agents", "full", "always"],
-  ["src/agents", "allowlist", "on-miss"],
+  ["node://node-1/skills/demo", "full", "always", false],
+  ["src/agents", "full", "always", false],
+  ["src/agents/../agents", "full", "always", false],
+  ["src/agents", "allowlist", "on-miss", false],
+  ["src/agents", "allowlist", "on-miss", true],
 ] as const)(
-  "reviews and runs the physical directory for %s under %s/%s without a resolution receipt",
-  async (workdir, security, ask) => {
-    savePolicy({ security, ask });
+  "reviews and runs the physical directory for %s under %s/%s without a resolution receipt (saved rule: %s)",
+  async (workdir, security, ask, saved) => {
+    saveRules(saved ? [{ pattern: await fs.realpath("/bin/pwd") }] : [], { security, ask });
     let dir: string = workdir;
     if (workdir.startsWith("node://")) {
       dir = state.statePath("skills", "demo");
@@ -2290,6 +2326,9 @@ it.each([
     expect(approvals).toHaveLength(1);
     const approval = approvals[0]?.[2];
     expect(approval).toMatchObject({ nodeId: "node-1", cwd, systemRunPlan: { argv, cwd } });
+    if (saved) {
+      expect(approval?.unavailableDecisions).toEqual(["allow-always"]);
+    }
     resolveDecision({ decision: "allow-once" });
     expect((await execution).details).toMatchObject({
       status: "completed",
@@ -2301,13 +2340,18 @@ it.each([
 );
 
 it.each([
-  ["full", "always", false],
-  ["allowlist", "on-miss", false],
-  ["allowlist", "on-miss", true],
+  ["full", "always", false, false],
+  ["allowlist", "on-miss", false, false],
+  ["allowlist", "on-miss", true, false],
+  ["allowlist", "on-miss", true, true],
 ] as const)(
-  "does not dispatch a legacy relative directory on approval timeout under %s/%s with auto-review %s",
-  async (security, ask, autoReview) => {
-    savePolicy({ security, ask, askFallback: "full" });
+  "does not dispatch a legacy relative directory on approval timeout under %s/%s with auto-review %s (saved rule: %s)",
+  async (security, ask, autoReview, saved) => {
+    saveRules(saved ? [{ pattern: await fs.realpath("/bin/pwd") }] : [], {
+      security,
+      ask,
+      askFallback: "full",
+    });
     afterPrepare = async (payload) => {
       delete payload.cwdResolution;
     };

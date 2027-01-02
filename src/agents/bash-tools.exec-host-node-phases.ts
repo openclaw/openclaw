@@ -1113,6 +1113,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     unboundExecutableLookup: inspection.some((segment) => segment.shellBinding === "changed-path"),
     autoReviewEligibility,
     allowAlwaysPersistence:
+      params.prepared.legacyRelativeCwd ||
       oneShotLauncher ||
       ((launcherSatisfied !== undefined ||
         params.prepared.execHost === "app" ||

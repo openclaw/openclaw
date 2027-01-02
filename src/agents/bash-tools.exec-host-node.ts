@@ -179,7 +179,12 @@ async function reviewNodeHostCommand(
       analysisOk,
       allowlistSatisfied: nodeAllowlistSatisfied,
       durableApprovalSatisfied,
-    }) || inlineEvalHit !== null;
+    }) ||
+    inlineEvalHit !== null ||
+    (prepared.legacyRelativeCwd === true &&
+      effectiveSecurity === "allowlist" &&
+      effectiveAsk === "on-miss" &&
+      !params.nonInteractiveApproval);
   if (
     prepared.legacyRelativeCwd &&
     !requiresAsk &&

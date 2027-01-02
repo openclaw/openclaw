@@ -76,7 +76,7 @@ import {
   prepareSystemRunMutableFileBinding,
   type SystemRunMutableFileBinding,
 } from "../infra/system-run-approval-binding.js";
-import { MAC_COMPANION_PROBE_TIMEOUT } from "../infra/system-run-approval-context.js";
+import { macCompanionProbeFailure } from "../infra/system-run-approval-context.js";
 import { normalizeSystemRunApprovalPlan } from "../infra/system-run-approval-plan.js";
 import { formatExecCommand, resolveSystemRunCommandRequest } from "../infra/system-run-command.js";
 import {
@@ -1116,13 +1116,12 @@ async function executeSystemRunPhase(
             opts.deadline,
             opts.params,
           )
-        : null;
-    const probeTimeout = formats?.timedOut
-      ? `SYSTEM_RUN_DENIED: ${MAC_COMPANION_PROBE_TIMEOUT}`
-      : undefined;
+        : undefined;
+    const probeFailure = macCompanionProbeFailure(formats);
+    const probeError = probeFailure ? `SYSTEM_RUN_DENIED: ${probeFailure.hint}` : undefined;
     if (phase.requireNodeAllowlist && !formats?.callerAllowlist) {
       await phase.deny(
-        probeTimeout ??
+        probeError ??
           "SYSTEM_RUN_DENIED: could not verify caller allowlist support. Update the macOS companion app and prepare the command again.",
         "approval-required",
       );
@@ -1140,7 +1139,7 @@ async function executeSystemRunPhase(
       )
     ) {
       await phase.deny(
-        probeTimeout ??
+        probeError ??
           "SYSTEM_RUN_DENIED: could not verify the saved command name against the selected executable. Update the macOS companion app and prepare the command again.",
         "approval-required",
       );
@@ -1148,7 +1147,7 @@ async function executeSystemRunPhase(
     }
     if (macApprovalDecision === "allow-always" && !formats?.cwdArgvV2) {
       await phase.deny(
-        probeTimeout ??
+        probeError ??
           "SYSTEM_RUN_DENIED: could not verify permanent approval support. Update the macOS companion app or retry with Allow once.",
         "approval-required",
       );
