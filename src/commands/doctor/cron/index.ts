@@ -498,7 +498,7 @@ export async function maybeRepairLegacyCronStore(params: {
       [
         `${pluralize(undeliveredAlertJobs.length, "automation")} ${undeliveredAlertJobs.length === 1 ? "has" : "have"} a failure alert that could not be delivered.`,
         ...undeliveredAlertJobs.map((job) => `- ${job.name} (${job.id}): ${job.reason}`),
-        `- Configure a messaging channel for the gateway or set an explicit delivery target on the job. Review with ${formatCliCommand("openclaw automations show <id>")}.`,
+        `- Run ${formatCliCommand("openclaw automations show <id>")} and review the recorded reason. Configure a messaging channel for the gateway or set an explicit delivery target only if the reason indicates a missing route.`,
       ].join("\n"),
       "Cron",
     );
