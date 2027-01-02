@@ -2128,11 +2128,18 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
       "auto-response",
       "scripts/github/barnacle-auto-response.mjs",
       "${{ github.sha }}",
-      3,
+      [
+        "/scripts/github/barnacle-auto-response.mjs",
+        "/scripts/github/barnacle-state.mjs",
+        "/scripts/github/labeler-labels.mjs",
+        "/scripts/github/pr-capacity.mjs",
+        "/scripts/github/stale-lifecycle.mjs",
+        "/scripts/lib/regexp.mjs",
+      ],
     ],
     ["pr-ci-sweeper", "sweep", "scripts/github/pr-ci-sweeper.mjs", "${{ github.sha }}", 1],
     ["pr-ci-sweeper", "failure-clusters", "scripts/ci-failure-clusters.mjs", undefined, 1],
-  ] as const)("loads %s / %s from its sparse trusted checkout", (name, job, entry, ref, count) => {
+  ] as const)("loads %s / %s from its sparse trusted checkout", (name, job, entry, ref, spec) => {
     const steps: WorkflowStep[] = readWorkflow(`.github/workflows/${name}.yml`).jobs[job].steps;
     const inputs = steps.find((step) => step.uses === CHECKOUT_V6)?.with;
     expect(inputs?.ref).toBe(ref);
@@ -2144,7 +2151,11 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     });
     const root = tempDirs.make("openclaw-pr-helper-");
     const paths = String(inputs?.["sparse-checkout"]).trim().split("\n");
-    expect(paths).toHaveLength(count);
+    if (typeof spec === "number") {
+      expect(paths).toHaveLength(spec);
+    } else {
+      expect(paths.toSorted()).toEqual(spec.toSorted());
+    }
     for (const pattern of paths) {
       expect(pattern).toMatch(/^\/scripts\/(?:[\w-]+\/)*[\w-]+\.mjs$/u);
       const file = pattern.slice(1);
