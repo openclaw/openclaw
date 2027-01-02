@@ -125,14 +125,9 @@ Without a primary model, OpenAI setup selects `openai/gpt-6-astra`. Signing in a
 
 When `modelPolicy.allow` is omitted or empty, you can select any `provider/model`, even one that is not in the picker.
 
-A non-empty `agents.defaults.modelPolicy.allow` limits `/model`, session choices, `--model`, and model hints after `/new` or `/reset`. Your default and fallback models are not added to it. If you select a model outside the list, you see this instead of a reply:
+A non-empty `agents.defaults.modelPolicy.allow` limits `/model`, session choices, `--model`, and model hints after `/new` or `/reset`. Your default and fallback models are not added to it. OpenClaw rejects selections outside the list.
 
-```text
-Model override "provider/model" is not allowed by agents.defaults.modelPolicy.allow.
-Add "provider/model", "provider/*", or a narrower "provider/namespace/*" prefix to agents.defaults.modelPolicy.allow, or remove/empty the list to allow any model.
-```
-
-Add the model to that key, empty the list, or pick a model from `/model list`. For local models, use the full ref, for example `ollama/gemma4:26b` or `lmstudio/Gemma4-26b-a4-it-gguf`. `openclaw models list --provider <provider>` shows the exact name.
+Choose an allowed model from `/model list`, add the model to the list, or empty the list to allow any model. For local models, use the full ref, for example `ollama/gemma4:26b` or `lmstudio/Gemma4-26b-a4-it-gguf`. `openclaw models list --provider <provider>` shows the exact name.
 
 Entries are exact refs or prefixes that end in `*`. `provider/*` allows every model of a provider, `clawrouter/anthropic/*` one namespace, and `openai/gpt-*` model IDs that start with `gpt-`. New models that match are allowed automatically.
 

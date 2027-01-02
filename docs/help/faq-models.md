@@ -85,12 +85,19 @@ Questions about models and auth profiles. For everything else, see the main [FAQ
   </Accordion>
 
   <Accordion title="If two providers expose the same model id, which one does /model use?">
-    The one you name. `qianfan/deepseek-v4-flash` and `deepseek/deepseek-v4-flash` are
-    different models, and OpenClaw does not switch between them.
+    The provider you name. For example, `/model qianfan/deepseek-v4-pro -s` selects
+    Qianfan even though DeepSeek offers the same model ID.
 
-    A model you pick with `/model` has no fallback: if it fails, you see the error. Configured
-    fallbacks apply to configured defaults and cron jobs. See
-    [Model failover](/concepts/model-failover).
+    If an API model you pick with `/model` fails, OpenClaw can try the agent's configured
+    fallback models. That can send your conversation to another provider with different
+    costs. Use `/model status` to see which model you selected and which one answered.
+
+    If you pin a CLI model or runtime in chat, OpenClaw stays on that CLI. Choosing the
+    configured primary by name with `/model` can clear the model pin. If the primary uses
+    a CLI and you haven't pinned the runtime, OpenClaw can then try the configured fallbacks.
+
+    To disable model fallback in that agent's chats, set `agents.entries.<agentId>.model.fallbacks`
+    to `[]`. See [Model failover](/concepts/model-failover#selection-source-policy).
 
   </Accordion>
 
@@ -131,15 +138,16 @@ Questions about models and auth profiles. For everything else, see the main [FAQ
   </Accordion>
 
   <Accordion title='Why do I see "Model ... is not allowed" and then no reply?'>
-    `agents.defaults.modelPolicy.allow` limits which models can be chosen. A model outside that
-    list returns:
+    The model is outside your agent's [allowlist](/concepts/models#model-is-not-allowed-and-why-replies-stop).
+    The error depends on where you choose the model.
 
-    ```text
-    Model override "provider/model" is not allowed by agents.defaults.modelPolicy.allow.
-    ```
+    - In chat, `/model` reports `Model "provider/model" is not allowed.`
+    - With `openclaw agent --model`, the error names the agent and setting, for example
+      `Model override "provider/model" is not allowed for agent "main" by agents.defaults.modelPolicy.allow.`
 
-    Add the model or a wildcard such as `"provider/*"` to the list, empty the list, or pick a
-    model from `/model list`.
+    Use `/models` to find an allowed model. To allow the one you tried, follow the error's
+    `Add` instruction. Put the model or a wildcard such as `"provider/*"` in the
+    `modelPolicy.allow` list it names. An empty list allows any model.
 
   </Accordion>
 
@@ -282,16 +290,20 @@ Questions about models and auth profiles. For everything else, see the main [FAQ
     - In remote mode, run these commands on the Gateway host.
 
     If the message names `anthropic` without a suffix, the agent is pinned to a profile that
-    does not exist. Either:
+    does not exist. [Stop the Gateway](/cli/models#running-gateway) before trying either fix.
+    For an installed service, run `openclaw gateway stop`.
 
-    - Use Claude CLI: run `openclaw models auth login --provider anthropic
-      --method cli --set-default` on the gateway host.
-    - Use an API key: put `ANTHROPIC_API_KEY` in `~/.openclaw/.env` on the gateway host, then
-      clear the pinned order:
+    - To use Claude CLI, run `openclaw models auth login --provider anthropic
+      --method cli --set-default` on the Gateway host.
+    - To use an API key, put `ANTHROPIC_API_KEY` in `~/.openclaw/.env` on the Gateway host.
+      Then clear the pinned order.
 
       ```bash
       openclaw models auth order clear --provider anthropic
       ```
+
+    After either fix, start the Gateway again before retrying chat. For an installed service,
+    run `openclaw gateway start`.
 
   </Accordion>
 
@@ -333,10 +345,14 @@ See [OAuth](/concepts/oauth) for sign-in, token storage, and multi-account setup
     OpenClaw skips a profile for a while after rate limits, timeouts, auth failures, or billing
     errors. See which ones under `auth.unusableProfiles` in `openclaw models status --json`.
 
-    ```bash
-    # Defaults to the configured default agent (omit --agent)
-    openclaw models auth order get --provider anthropic
+    You can run `openclaw models auth order get --provider anthropic` and
+    `openclaw models status` while the [Gateway is running](/cli/models#running-gateway).
+    Without `--agent`, the order commands use the default agent.
 
+    Stop the Gateway before using `order set` or `order clear`. For an installed service,
+    run `openclaw gateway stop`.
+
+    ```bash
     # Lock rotation to a single profile
     openclaw models auth order set --provider anthropic anthropic:default
 
@@ -350,8 +366,12 @@ See [OAuth](/concepts/oauth) for sign-in, token storage, and multi-account setup
     openclaw models auth order set --provider anthropic --agent main anthropic:default
     ```
 
-    Check the result with `openclaw models status --probe`. A profile missing from an explicit
-    order shows `excluded_by_auth_order`.
+    The [live check](/cli/models#live-checks) `openclaw models status --probe` also requires
+    the Gateway to be stopped. A profile missing from an explicit order shows
+    `excluded_by_auth_order`.
+
+    Start the Gateway again when you're done. For an installed service, run
+    `openclaw gateway start`.
 
   </Accordion>
 
