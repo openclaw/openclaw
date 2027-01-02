@@ -80,6 +80,13 @@ suite.define(() =>
           (request) => support.requireRecord(request.params).category === "Client work",
         );
         expect(categoryPatches).toHaveLength(1);
+        const groupLabel = page.locator(
+          '[data-session-section="category:Client work"] .sidebar-recent-sessions__label-text',
+        );
+        expect(await groupLabel.textContent()).toBe("Client work");
+        expect(
+          await groupLabel.evaluate((element) => getComputedStyle(element).textTransform),
+        ).toBe("none");
         expect(nativeDialogs).toEqual([]);
         await support.captureUiProof(suite, page, "new-group-created.png");
       },
