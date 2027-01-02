@@ -43,6 +43,10 @@ export async function getPluginCliCommandDescriptors(
         continue;
       }
       seenPluginIds.add(plugin.id);
+      const isMemory = hasKind(plugin.kind, "memory");
+      if (!plugin.cliCommands && !isMemory) {
+        continue;
+      }
       if (!isEnabled(plugin.id)) {
         continue;
       }
@@ -70,7 +74,7 @@ export async function getPluginCliCommandDescriptors(
       if (!memoryDecision.enabled) {
         continue;
       }
-      if (memoryDecision.selected && hasKind(plugin.kind, "memory")) {
+      if (memoryDecision.selected && isMemory) {
         selectedMemoryPluginId = plugin.id;
       }
       if (plugin.cliCommands) {

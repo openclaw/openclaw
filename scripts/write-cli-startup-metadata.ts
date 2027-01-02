@@ -54,6 +54,14 @@ type BundledChannelCatalog = {
   signature: string;
 };
 
+type BundledCliHelpPluginCatalog = {
+  rootPluginIds: string[];
+  defaultEnabledRootPluginIds: string[];
+  channelIds: string[];
+  providerIds: string[];
+  signature: string;
+};
+
 type PrecomputedSubcommandHelpCommand = (typeof PRECOMPUTED_SUBCOMMAND_HELP_COMMANDS)[number];
 type PrecomputedSubcommandHelpText = Record<PrecomputedSubcommandHelpCommand, string>;
 type RootHelpRenderContext = Pick<RootHelpRenderOptions, "config" | "env">;
@@ -68,6 +76,8 @@ type ExistingCliStartupMetadata = {
   nodesHelpSourceSignature?: unknown;
   subcommandHelpSourceSignature?: unknown;
   channelCatalogSignature?: unknown;
+  cliHelpPluginCatalogSignature?: unknown;
+  cliHelpPluginCatalog?: unknown;
   browserHelpText?: unknown;
   secretsHelpText?: unknown;
   nodesHelpText?: unknown;
@@ -317,6 +327,83 @@ function readBundledChannelCatalog(
         a.order === b.order ? a.label.localeCompare(b.label) : a.order - b.order,
       )
       .map((entry) => entry.id),
+    signature: signature.digest("hex"),
+  };
+}
+
+function readBundledCliHelpPluginCatalog(
+  extensionsDirOverride: string = extensionsDir,
+): BundledCliHelpPluginCatalog {
+  const rootPluginIds = new Set<string>();
+  const defaultEnabledRootPluginIds = new Set<string>();
+  const channelIds = new Set<string>();
+  const providerIds = new Set<string>();
+  const signature = createHash("sha1");
+  let dirEntries: fs.Dirent[];
+  try {
+    dirEntries = readdirSync(extensionsDirOverride, { withFileTypes: true }).toSorted((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+  } catch {
+    return {
+      rootPluginIds: [],
+      defaultEnabledRootPluginIds: [],
+      channelIds: [],
+      providerIds: [],
+      signature: signature.digest("hex"),
+    };
+  }
+  for (const dirEntry of dirEntries) {
+    if (!dirEntry.isDirectory()) {
+      continue;
+    }
+    const manifestPath = path.join(extensionsDirOverride, dirEntry.name, "openclaw.plugin.json");
+    try {
+      const raw = readFileSync(manifestPath, "utf8");
+      signature.update(`${dirEntry.name}\0${raw}\0`);
+      const parsed = JSON.parse(raw) as {
+        id?: unknown;
+        kind?: unknown;
+        enabledByDefault?: unknown;
+        cliCommands?: unknown;
+        channels?: unknown;
+        providers?: unknown;
+      };
+      const id = typeof parsed.id === "string" ? parsed.id.trim().toLowerCase() : "";
+      if (!id) {
+        continue;
+      }
+      const hasCliCommands = Array.isArray(parsed.cliCommands) && parsed.cliCommands.length > 0;
+      const isMemory =
+        parsed.kind === "memory" || (Array.isArray(parsed.kind) && parsed.kind.includes("memory"));
+      if (!hasCliCommands && !isMemory) {
+        continue;
+      }
+      rootPluginIds.add(id);
+      if (parsed.enabledByDefault === true || id === "memory-core") {
+        defaultEnabledRootPluginIds.add(id);
+      }
+      if (Array.isArray(parsed.channels)) {
+        for (const channelId of parsed.channels) {
+          if (typeof channelId === "string" && channelId.trim()) {
+            channelIds.add(channelId.trim().toLowerCase());
+          }
+        }
+      }
+      if (Array.isArray(parsed.providers)) {
+        for (const providerId of parsed.providers) {
+          if (typeof providerId === "string" && providerId.trim()) {
+            providerIds.add(providerId.trim().toLowerCase());
+          }
+        }
+      }
+    } catch {}
+  }
+  return {
+    rootPluginIds: [...rootPluginIds].toSorted(),
+    defaultEnabledRootPluginIds: [...defaultEnabledRootPluginIds].toSorted(),
+    channelIds: [...channelIds].toSorted(),
+    providerIds: [...providerIds].toSorted(),
     signature: signature.digest("hex"),
   };
 }
@@ -869,6 +956,7 @@ async function writeCliStartupMetadata(options?: {
   const resolvedExtensionsDir = options?.extensionsDir ?? extensionsDir;
   const resolvedSourceRootDir = options?.sourceRootDir ?? rootDir;
   const channelCatalog = readBundledChannelCatalog(resolvedExtensionsDir);
+  const cliHelpPluginCatalog = readBundledCliHelpPluginCatalog(resolvedExtensionsDir);
   const bundleIdentity = resolveCliStartupRootHelpBundleIdentity(resolvedDistDir);
   const browserHelpSourceSignature = resolveBrowserHelpSourceSignature(resolvedSourceRootDir);
   const secretsHelpSourceSignature = resolveSecretsHelpSourceSignature(resolvedSourceRootDir);
@@ -885,6 +973,7 @@ async function writeCliStartupMetadata(options?: {
   const reusableExisting =
     existing?.generatorSignature === generatorSignature &&
     existing.channelCatalogSignature === channelCatalog.signature &&
+    existing.cliHelpPluginCatalogSignature === cliHelpPluginCatalog.signature &&
     bundleIdentity &&
     existing.rootHelpBundleSignature === bundleIdentity.signature
       ? existing
@@ -1045,6 +1134,13 @@ async function writeCliStartupMetadata(options?: {
         generatorSignature,
         channelOptions,
         channelCatalogSignature: channelCatalog.signature,
+        cliHelpPluginCatalogSignature: cliHelpPluginCatalog.signature,
+        cliHelpPluginCatalog: {
+          rootPluginIds: cliHelpPluginCatalog.rootPluginIds,
+          defaultEnabledRootPluginIds: cliHelpPluginCatalog.defaultEnabledRootPluginIds,
+          channelIds: cliHelpPluginCatalog.channelIds,
+          providerIds: cliHelpPluginCatalog.providerIds,
+        },
         rootHelpBundleSignature: bundleIdentity?.signature ?? null,
         browserHelpSourceSignature,
         secretsHelpSourceSignature,

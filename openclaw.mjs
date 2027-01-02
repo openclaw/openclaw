@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { access } from "node:fs/promises";
 import module from "node:module";
 import os from "node:os";
@@ -388,7 +388,299 @@ const resolveLauncherConfigPaths = () => {
   ];
 };
 
-const shouldDeferRootHelpToRuntimeEntry = () => {
+const LAUNCHER_PLUGIN_SCAN_IGNORE = new Set([
+  ".git",
+  ".hg",
+  ".svn",
+  ".turbo",
+  ".yarn",
+  ".yarn-cache",
+  "build",
+  "coverage",
+  "dist",
+  "node_modules",
+]);
+
+let cachedLauncherStartupMetadata;
+
+const loadLauncherStartupMetadata = () => {
+  if (cachedLauncherStartupMetadata !== undefined) {
+    return cachedLauncherStartupMetadata;
+  }
+  try {
+    const raw = readFileSync(new URL("./dist/cli-startup-metadata.json", import.meta.url), "utf8");
+    const parsed = JSON.parse(raw);
+    cachedLauncherStartupMetadata =
+      parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    cachedLauncherStartupMetadata = null;
+  }
+  return cachedLauncherStartupMetadata;
+};
+
+const isPlainRecord = (value) =>
+  Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+const normalizePolicyId = (value) => (typeof value === "string" ? value.trim().toLowerCase() : "");
+
+const hasIncludeDirective = (root) => {
+  const stack = [root];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || typeof current !== "object") {
+      continue;
+    }
+    if (Array.isArray(current)) {
+      for (const item of current) {
+        if (item && typeof item === "object") {
+          stack.push(item);
+        }
+      }
+      continue;
+    }
+    for (const [key, value] of Object.entries(current)) {
+      if (key === "$include") {
+        return true;
+      }
+      if (value && typeof value === "object") {
+        stack.push(value);
+      }
+    }
+  }
+  return false;
+};
+
+const hasAnyMatchingKey = (record, ids) => {
+  if (!isPlainRecord(record) || ids.size === 0) {
+    return false;
+  }
+  for (const key of Object.keys(record)) {
+    if (ids.has(normalizePolicyId(key))) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const manifestHasMemoryKind = (kind) =>
+  kind === "memory" || (Array.isArray(kind) && kind.includes("memory"));
+
+const pluginDirAffectsRootHelp = (candidatePath, rootIds, depth = 0) => {
+  let stat;
+  try {
+    stat = statSync(candidatePath);
+  } catch (err) {
+    return err?.code !== "ENOENT";
+  }
+  if (!stat.isDirectory()) {
+    return true;
+  }
+  const manifestPath = path.join(candidatePath, "openclaw.plugin.json");
+  if (existsSync(manifestPath)) {
+    try {
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+      if (!isPlainRecord(manifest)) {
+        return true;
+      }
+      if (Array.isArray(manifest.cliCommands) && manifest.cliCommands.length > 0) {
+        return true;
+      }
+      if (manifestHasMemoryKind(manifest.kind)) {
+        return true;
+      }
+      const id = normalizePolicyId(manifest.id);
+      return Boolean(id && rootIds.has(id));
+    } catch {
+      return true;
+    }
+  }
+  const pkgPath = path.join(candidatePath, "package.json");
+  if (existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+      if (Array.isArray(pkg?.openclaw?.extensions) && pkg.openclaw.extensions.length > 0) {
+        return true;
+      }
+    } catch {
+      return true;
+    }
+  }
+  if (depth > 0) {
+    return false;
+  }
+  let entries;
+  try {
+    entries = readdirSync(candidatePath, { withFileTypes: true });
+  } catch {
+    return true;
+  }
+  for (const entry of entries) {
+    if (LAUNCHER_PLUGIN_SCAN_IGNORE.has(entry.name)) {
+      continue;
+    }
+    const childPath = path.join(candidatePath, entry.name);
+    if (entry.isDirectory() || entry.isSymbolicLink()) {
+      if (pluginDirAffectsRootHelp(childPath, rootIds, depth + 1)) {
+        return true;
+      }
+    } else if (/\.(?:[cm]?js|[cm]?ts)$/u.test(entry.name)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const readLauncherCliHelpCatalog = () => {
+  const catalog = loadLauncherStartupMetadata()?.cliHelpPluginCatalog;
+  if (
+    !isPlainRecord(catalog) ||
+    !Array.isArray(catalog.rootPluginIds) ||
+    !Array.isArray(catalog.defaultEnabledRootPluginIds)
+  ) {
+    return null;
+  }
+  return {
+    rootIds: new Set(catalog.rootPluginIds.map(normalizePolicyId).filter(Boolean)),
+    defaultEnabledIds: new Set(
+      catalog.defaultEnabledRootPluginIds.map(normalizePolicyId).filter(Boolean),
+    ),
+    channelIds: new Set(
+      (Array.isArray(catalog.channelIds) ? catalog.channelIds : [])
+        .map(normalizePolicyId)
+        .filter(Boolean),
+    ),
+    providerIds: new Set(
+      (Array.isArray(catalog.providerIds) ? catalog.providerIds : [])
+        .map(normalizePolicyId)
+        .filter(Boolean),
+    ),
+  };
+};
+
+const pluginsObjectAffectsNodesHelp = (plugins) => {
+  if (plugins.enabled === false) {
+    return true;
+  }
+  if (Array.isArray(plugins.load?.paths) && plugins.load.paths.length > 0) {
+    return true;
+  }
+  if (isPlainRecord(plugins.installs) && Object.keys(plugins.installs).length > 0) {
+    return true;
+  }
+  if (
+    Array.isArray(plugins.deny) &&
+    plugins.deny.some((id) => normalizePolicyId(id) === "canvas")
+  ) {
+    return true;
+  }
+  if (Array.isArray(plugins.allow) && plugins.allow.length > 0) {
+    const allowed = new Set(plugins.allow.map(normalizePolicyId));
+    if (!allowed.has("canvas")) {
+      return true;
+    }
+  }
+  return hasAnyMatchingKey(plugins.entries, new Set(["canvas"]));
+};
+
+const pluginsObjectAffectsRootHelp = (parsed, configPath) => {
+  const plugins = parsed.plugins;
+  const catalog = readLauncherCliHelpCatalog();
+  if (!catalog) {
+    return (
+      plugins.enabled === false ||
+      (Array.isArray(plugins.allow) && plugins.allow.length > 0) ||
+      (Array.isArray(plugins.deny) && plugins.deny.length > 0) ||
+      (Array.isArray(plugins.load?.paths) && plugins.load.paths.length > 0) ||
+      (isPlainRecord(plugins.slots) && Object.keys(plugins.slots).length > 0) ||
+      (isPlainRecord(plugins.entries) && Object.keys(plugins.entries).length > 0) ||
+      (isPlainRecord(plugins.installs) && Object.keys(plugins.installs).length > 0)
+    );
+  }
+  if (plugins.enabled === false) {
+    return true;
+  }
+  if (isPlainRecord(plugins.slots) && Object.keys(plugins.slots).length > 0) {
+    return true;
+  }
+  if (hasAnyMatchingKey(parsed.channels, catalog.channelIds)) {
+    return true;
+  }
+  if (hasAnyMatchingKey(parsed.models?.providers, catalog.providerIds)) {
+    return true;
+  }
+  if (
+    Array.isArray(plugins.deny) &&
+    plugins.deny.some((id) => catalog.rootIds.has(normalizePolicyId(id)))
+  ) {
+    return true;
+  }
+  if (Array.isArray(plugins.allow) && plugins.allow.length > 0) {
+    const allowed = new Set();
+    for (const item of plugins.allow) {
+      const normalized = normalizePolicyId(item);
+      if (!normalized) {
+        return true;
+      }
+      allowed.add(normalized);
+    }
+    for (const id of catalog.defaultEnabledIds) {
+      if (!allowed.has(id)) {
+        return true;
+      }
+    }
+    for (const id of allowed) {
+      if (catalog.rootIds.has(id) && !catalog.defaultEnabledIds.has(id)) {
+        return true;
+      }
+    }
+  }
+  if (hasAnyMatchingKey(plugins.entries, catalog.rootIds)) {
+    return true;
+  }
+  const externalRoots = new Set();
+  if (Array.isArray(plugins.load?.paths)) {
+    for (const rawPath of plugins.load.paths) {
+      if (typeof rawPath !== "string" || !rawPath.trim()) {
+        return true;
+      }
+      externalRoots.add(resolveLauncherUserPath(rawPath.trim()));
+    }
+  }
+  if (isPlainRecord(plugins.installs)) {
+    for (const record of Object.values(plugins.installs)) {
+      if (!isPlainRecord(record)) {
+        return true;
+      }
+      const installPath =
+        typeof record.installPath === "string" && record.installPath.trim()
+          ? record.installPath.trim()
+          : typeof record.sourcePath === "string" && record.sourcePath.trim()
+            ? record.sourcePath.trim()
+            : null;
+      if (installPath) {
+        externalRoots.add(resolveLauncherUserPath(installPath));
+      }
+    }
+  }
+  const stateDir = process.env.OPENCLAW_STATE_DIR?.trim()
+    ? resolveLauncherUserPath(process.env.OPENCLAW_STATE_DIR.trim())
+    : path.dirname(configPath);
+  externalRoots.add(path.join(stateDir, "extensions"));
+  const configuredWorkspace =
+    typeof parsed.agents?.defaults?.workspace === "string" &&
+    parsed.agents.defaults.workspace.trim()
+      ? resolveLauncherUserPath(parsed.agents.defaults.workspace.trim())
+      : path.join(stateDir, "workspace");
+  externalRoots.add(path.join(configuredWorkspace, "extensions"));
+  for (const candidatePath of externalRoots) {
+    if (pluginDirAffectsRootHelp(candidatePath, catalog.rootIds, 0)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const shouldDeferRootHelpToRuntimeEntry = (target = "root") => {
   const profile = process.env.OPENCLAW_PROFILE?.trim();
   if (
     (profile && profile.toLowerCase() !== "default") ||
@@ -398,25 +690,38 @@ const shouldDeferRootHelpToRuntimeEntry = () => {
     return true;
   }
   for (const configPath of resolveLauncherConfigPaths()) {
+    let raw;
     try {
-      const raw = readFileSync(configPath, "utf8");
-      return /\bplugins\b|\$include\b/.test(raw);
+      raw = readFileSync(configPath, "utf8");
     } catch {
       continue;
     }
+    if (!/\bplugins\b|\$include\b/.test(raw)) {
+      return false;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return true;
+    }
+    if (!isPlainRecord(parsed) || hasIncludeDirective(parsed)) {
+      return true;
+    }
+    if (!isPlainRecord(parsed.plugins)) {
+      return false;
+    }
+    return target === "nodes"
+      ? pluginsObjectAffectsNodesHelp(parsed.plugins)
+      : pluginsObjectAffectsRootHelp(parsed, configPath);
   }
   return false;
 };
 
 const loadPrecomputedHelpText = (key, subkey) => {
-  try {
-    const raw = readFileSync(new URL("./dist/cli-startup-metadata.json", import.meta.url), "utf8");
-    const parsed = JSON.parse(raw);
-    const value = subkey ? parsed?.[key]?.[subkey] : parsed?.[key];
-    return typeof value === "string" && value.length > 0 ? value : null;
-  } catch {
-    return null;
-  }
+  const parsed = loadLauncherStartupMetadata();
+  const value = subkey ? parsed?.[key]?.[subkey] : parsed?.[key];
+  return typeof value === "string" && value.length > 0 ? value : null;
 };
 
 function tryOutputLauncherVersion(argv) {
@@ -608,7 +913,7 @@ const tryOutputPrecomputedCommandHelp = () => {
   if (hasLauncherContainerTarget(process.argv)) {
     return false;
   }
-  if (commandHelp.command === "nodes" && shouldDeferRootHelpToRuntimeEntry()) {
+  if (commandHelp.command === "nodes" && shouldDeferRootHelpToRuntimeEntry("nodes")) {
     return false;
   }
   const precomputed = loadPrecomputedHelpText(commandHelp.metadataKey, commandHelp.subcommandKey);

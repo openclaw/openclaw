@@ -1018,6 +1018,59 @@ exec "$0.real" --import 'data:text/javascript,Object.defineProperty(process.vers
     },
   );
 
+  it("keeps cached root help when config only configures non-CLI plugins or mentions plugins in paths", async () => {
+    const extDir = path.join(root, "extra-plugin");
+    await fs.mkdir(extDir, { recursive: true });
+    await fs.writeFile(
+      path.join(extDir, "openclaw.plugin.json"),
+      JSON.stringify({ id: "plain-plugin", configSchema: { type: "object" } }),
+      "utf8",
+    );
+    await helpFixture(
+      {
+        rootHelpText: "PRECOMPUTED root help\n",
+        cliHelpPluginCatalog: {
+          rootPluginIds: ["browser", "memory-core"],
+          defaultEnabledRootPluginIds: ["browser", "memory-core"],
+          channelIds: ["matrix"],
+          providerIds: ["codex"],
+        },
+      },
+      "process.stdout.write('RUNTIME ENTRY\\n');\n",
+    );
+    const configPath = path.join(root, "openclaw.json");
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({
+        logging: { file: "/tmp/few-plugins/openclaw.log" },
+        plugins: {
+          enabled: true,
+          load: { paths: [extDir] },
+          entries: { "plain-plugin": { enabled: true } },
+        },
+      }),
+      "utf8",
+    );
+    expectOutput(
+      runLauncher(["--help"], { env: { OPENCLAW_CONFIG_PATH: configPath } }),
+      "PRECOMPUTED root help\n",
+    );
+
+    await fs.writeFile(
+      path.join(extDir, "openclaw.plugin.json"),
+      JSON.stringify({
+        id: "plain-plugin",
+        cliCommands: [{ name: "plain", description: "Plain", hasSubcommands: false }],
+        configSchema: { type: "object" },
+      }),
+      "utf8",
+    );
+    expectOutput(
+      runLauncher(["--help"], { env: { OPENCLAW_CONFIG_PATH: configPath } }),
+      "RUNTIME ENTRY\n",
+    );
+  });
+
   it("resolves an empty requested cache relative to the temporary root, not cwd", async () => {
     const tmpRoot = fixtures.createTempDir("openclaw-launcher-tmp-");
     const cwd = fixtures.createTempDir("openclaw-launcher-cwd-");
