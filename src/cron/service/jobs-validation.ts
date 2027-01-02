@@ -29,7 +29,12 @@ import type { CronServiceState } from "./state.js";
 export function assertExecutionPolicy(
   job: Pick<
     CronJob,
-    "activeHours" | "idleOnly" | "delivery" | "cyberAccessProgram" | "payload" | "messageEditTargets"
+    | "activeHours"
+    | "idleOnly"
+    | "delivery"
+    | "cyberAccessProgram"
+    | "payload"
+    | "messageEditTargets"
   >,
 ) {
   if (job.messageEditTargets !== undefined) {

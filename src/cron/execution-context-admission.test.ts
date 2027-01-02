@@ -7,8 +7,8 @@ import { createOperationalRunInstanceRef } from "../agents/operational-run-insta
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { decideTurnGrant } from "../gateway/operator-admission.js";
 import { resolveMessageActionTurnAuthorization } from "../gateway/message-action-turn-capability.js";
+import { decideTurnGrant } from "../gateway/operator-admission.js";
 import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
@@ -528,56 +528,70 @@ describe("admitScheduledOccurrence", () => {
     expect(admission.readScheduledExecution()).toBeUndefined();
   });
 
-  it.each([true, false])("carries job edit targets only under a live admitted owner (owner=%s)", async (owner) => {
-    readSessionEntryInWorker.mockResolvedValue({
-      sessionId: "parent-session",
-      lifecycleRevision: "rev-1",
-    });
-    const stored = job({
-      ...(owner ? { scheduledToolPolicy: { version: 1 as const, mode: "trusted" as const } } : LINKED_JOB),
-      messageEditTargets: [{ channel: "telegram", accountId: "default", target: "-1001:topic:1", messageId: "42" }],
-    });
-    const { occurrence, minted } = await mint(stored);
-    let current = true;
-    const admission = prepareCronRunAdmission({
-      cfg: {},
-      agentId: "main",
-      runId: RUN.runId,
-      sessionKey: RUN.runSessionKey,
-      jobId: stored.id,
-      scheduledExecution: minted,
-      toolsAllow: ["message"],
-      scheduledToolPolicy: resolveCronJobToolPolicyContext(stored, ["message"]),
-      deliveryAttemptFence: {
-        beforeAttempt: async () => {},
-        assertCurrent: () => { if (!current) throw new Error("job revision changed"); },
-      },
-    });
-    try {
-      await admission.preparedRunAdmission.admit("embedded");
-      const authority = resolveMessageActionTurnAuthorization({
-        token: admission.messageActionTurnCapability,
+  it.each([true, false])(
+    "carries job edit targets only under a live admitted owner (owner=%s)",
+    async (owner) => {
+      readSessionEntryInWorker.mockResolvedValue({
+        sessionId: "parent-session",
+        lifecycleRevision: "rev-1",
+      });
+      const stored = job({
+        ...(owner
+          ? { scheduledToolPolicy: { version: 1 as const, mode: "trusted" as const } }
+          : LINKED_JOB),
+        messageEditTargets: [
+          {
+            channel: "telegram",
+            accountId: "default",
+            target: "-1001:topic:1",
+            messageId: "42",
+          },
+        ],
+      });
+      const { occurrence, minted } = await mint(stored);
+      let current = true;
+      const admission = prepareCronRunAdmission({
+        cfg: {},
         agentId: "main",
         runId: RUN.runId,
         sessionKey: RUN.runSessionKey,
-      })?.scheduled;
-      expect(authority?.messageEdits?.targets).toEqual(stored.messageEditTargets);
-      const assertOwner = authority?.messageEdits?.assertOwnerCurrent;
-      expect(assertOwner).toBeTypeOf("function");
-      if (owner) {
-        expect(assertOwner).not.toThrow();
-      } else {
-        expect(assertOwner).toThrow("requires a current owner-authorized run");
+        jobId: stored.id,
+        scheduledExecution: minted,
+        toolsAllow: ["message"],
+        scheduledToolPolicy: resolveCronJobToolPolicyContext(stored, ["message"]),
+        deliveryAttemptFence: {
+          beforeAttempt: async () => {},
+          assertCurrent: () => {
+            if (!current) throw new Error("job revision changed");
+          },
+        },
+      });
+      try {
+        await admission.preparedRunAdmission.admit("embedded");
+        const authority = resolveMessageActionTurnAuthorization({
+          token: admission.messageActionTurnCapability,
+          agentId: "main",
+          runId: RUN.runId,
+          sessionKey: RUN.runSessionKey,
+        })?.scheduled;
+        expect(authority?.messageEdits?.targets).toEqual(stored.messageEditTargets);
+        const assertOwner = authority?.messageEdits?.assertOwnerCurrent;
+        expect(assertOwner).toBeTypeOf("function");
+        if (owner) {
+          expect(assertOwner).not.toThrow();
+        } else {
+          expect(assertOwner).toThrow("requires a current owner-authorized run");
+        }
+        current = false;
+        expect(authority?.assertCurrent).toThrow("job revision changed");
+        admission.close();
+        expect(authority?.assertCurrent).toThrow("turn capability is no longer active");
+      } finally {
+        admission.close();
+        occurrence.release();
       }
-      current = false;
-      expect(authority?.assertCurrent).toThrow("job revision changed");
-      admission.close();
-      expect(authority?.assertCurrent).toThrow("turn capability is no longer active");
-    } finally {
-      admission.close();
-      occurrence.release();
-    }
-  });
+    },
+  );
 
   it("holds the parent generation for a linked job and releases it", async () => {
     readSessionEntryInWorker.mockResolvedValue({

@@ -10,13 +10,13 @@ An account-bound automation has no inbound Telegram message. Its delivery destin
 
 An owner can give an existing `agentTurn` job an explicit `messageEditTargets` list through the `automations` tool or the Gateway `cron.add` / `cron.update` API. This grants only edits to those messages, not sends, deletes, reactions, or pins. It does not change the job's account policy.
 
-| Field | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `messageEditTargets` | array | unset | Exact messages this job may edit under current owner authority |
-| `channel` | string | required | Provider; Telegram supports scoped scheduled edits |
-| `accountId` | string | required | The job's recorded creator account |
-| `target` | string | required | Canonical conversation ID; for a Telegram forum, numeric `chat:topic:thread` |
-| `messageId` | string | required | Exact provider message ID |
+| Field                | Type   | Default  | Meaning                                                                      |
+| -------------------- | ------ | -------- | ---------------------------------------------------------------------------- |
+| `messageEditTargets` | array  | unset    | Exact messages this job may edit under current owner authority               |
+| `channel`            | string | required | Provider; Telegram supports scoped scheduled edits                           |
+| `accountId`          | string | required | The job's recorded creator account                                           |
+| `target`             | string | required | Canonical conversation ID; for a Telegram forum, numeric `chat:topic:thread` |
+| `messageId`          | string | required | Exact provider message ID                                                    |
 
 For example, this `cron.update` request authorizes one job to edit two existing messages in separate General topics:
 

@@ -61,13 +61,20 @@ describe("cron target and payload guidance", () => {
 });
 
 describe("scheduled message edit declarations", () => {
-  const target = { channel: "telegram", accountId: "default", target: "-1001:topic:1", messageId: "42" };
+  const target = {
+    channel: "telegram",
+    accountId: "default",
+    target: "-1001:topic:1",
+    messageId: "42",
+  };
   it("accepts an exact agent-turn scope and explicit empty revocation", () => {
     for (const messageEditTargets of [[target], []]) {
-      expect(() => assertExecutionPolicy({
-        payload: { kind: "agentTurn", message: "update", toolsAllow: ["message"] },
-        messageEditTargets,
-      })).not.toThrow();
+      expect(() =>
+        assertExecutionPolicy({
+          payload: { kind: "agentTurn", message: "update", toolsAllow: ["message"] },
+          messageEditTargets,
+        }),
+      ).not.toThrow();
     }
   });
   it.each([
@@ -75,16 +82,20 @@ describe("scheduled message edit declarations", () => {
     { ...target, accountId: " " },
     { ...target, action: "delete" },
   ])("rejects malformed or broadened declarations %j", (target) => {
-    expect(() => assertExecutionPolicy({
-      payload: { kind: "agentTurn", message: "update" },
-      messageEditTargets: [target],
-    })).toThrow("requires exact channel, accountId, target, and messageId strings");
+    expect(() =>
+      assertExecutionPolicy({
+        payload: { kind: "agentTurn", message: "update" },
+        messageEditTargets: [target],
+      }),
+    ).toThrow("requires exact channel, accountId, target, and messageId strings");
   });
   it("does not grant headless scripts an edit scope", () => {
-    expect(() => assertExecutionPolicy({
-      payload: { kind: "script", script: "return {}" },
-      messageEditTargets: [target],
-    })).toThrow("requires an agentTurn payload");
+    expect(() =>
+      assertExecutionPolicy({
+        payload: { kind: "script", script: "return {}" },
+        messageEditTargets: [target],
+      }),
+    ).toThrow("requires an agentTurn payload");
   });
 });
 

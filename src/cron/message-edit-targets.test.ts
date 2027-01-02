@@ -26,30 +26,35 @@ describe("scheduled exact message edits", () => {
     { messageId: "99" },
     { target: "-1002:topic:1", messageId: "42" },
   ])("rejects mismatched scope %j", (mismatch) => {
-    expect(() => authorizeScheduledMessageEdit({
-      ...targets[0]!,
-      ...mismatch,
-      targets,
-      assertCurrent: () => {},
-      assertOwnerCurrent: () => {},
-    })).toThrow("outside this job's explicit messageEditTargets");
+    expect(() =>
+      authorizeScheduledMessageEdit({
+        ...targets[0]!,
+        ...mismatch,
+        targets,
+        assertCurrent: () => {},
+        assertOwnerCurrent: () => {},
+      }),
+    ).toThrow("outside this job's explicit messageEditTargets");
   });
 
-  it.each(["job revoked", "run cancelled", "owner revoked"])("does not replay after %s", (reason) => {
-    let current = true;
-    const assertLive = () => {
-      if (!current) {
-        throw new Error(reason);
-      }
-    };
-    const request = {
-      ...targets[0]!,
-      targets,
-      assertCurrent: reason === "owner revoked" ? () => {} : assertLive,
-      assertOwnerCurrent: reason === "owner revoked" ? assertLive : () => {},
-    };
-    authorizeScheduledMessageEdit(request);
-    current = false;
-    expect(() => authorizeScheduledMessageEdit(request)).toThrow(reason);
-  });
+  it.each(["job revoked", "run cancelled", "owner revoked"])(
+    "does not replay after %s",
+    (reason) => {
+      let current = true;
+      const assertLive = () => {
+        if (!current) {
+          throw new Error(reason);
+        }
+      };
+      const request = {
+        ...targets[0]!,
+        targets,
+        assertCurrent: reason === "owner revoked" ? () => {} : assertLive,
+        assertOwnerCurrent: reason === "owner revoked" ? assertLive : () => {},
+      };
+      authorizeScheduledMessageEdit(request);
+      current = false;
+      expect(() => authorizeScheduledMessageEdit(request)).toThrow(reason);
+    },
+  );
 });
