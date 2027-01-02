@@ -908,6 +908,22 @@ private struct ChatPreviewFade: ViewModifier {
     @ScaledMetric(relativeTo: .body) private var expectedHeight: CGFloat = 40
     @State private var measuredHeight: CGFloat?
 
+    #if os(iOS)
+    @ScaledMetric(relativeTo: .body) private var proseSize = OpenClawChatTypography.transcriptBodySize
+    #endif
+
+    private var collapsedHeight: CGFloat? {
+        if self.fits { return nil }
+        if let measuredHeight { return measuredHeight }
+        #if os(iOS)
+        if let lineLimit {
+            let reading = OpenClawChatTypography.Reading.self
+            return self.proseSize * (reading.proseNaturalLineHeight + CGFloat(lineLimit - 1) * reading.lineHeight)
+        }
+        #endif
+        return self.sourceHeight
+    }
+
     func body(content: Content) -> some View {
         if self.isCollapsed {
             content
@@ -940,7 +956,7 @@ private struct ChatPreviewFade: ViewModifier {
                     .blendMode(.destinationOut)
                 }
                 .compositingGroup()
-                .frame(height: self.fits ? nil : self.measuredHeight ?? self.sourceHeight, alignment: .top)
+                .frame(height: self.collapsedHeight, alignment: .top)
                 .clipped()
                 .contentShape(Rectangle())
         } else {
