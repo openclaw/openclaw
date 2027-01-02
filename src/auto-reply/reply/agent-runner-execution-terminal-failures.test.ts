@@ -287,6 +287,81 @@ it.each([
   });
 });
 
+const refusedConnection = () =>
+  new FailoverError("Connection error.", {
+    reason: "timeout",
+    provider: "backup",
+    model: "secondary",
+    code: "ECONNREFUSED",
+    status: 408,
+  });
+
+it("names the model in a direct reply, not the saved warning", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({ messages: { providerErrorDetails: { history: false } } });
+    await seed();
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(refusedConnection());
+    const { runId, outcome } = await runRawTurn({
+      sessionKey: target.sessionKey,
+      followupRun: {
+        ...createFollowupRun({ ...target, senderIsOwner: true }),
+        providerFailureAudience: "owner",
+      },
+      sessionCtx: { Provider: "slack", Surface: "slack", ChatType: "direct", MessageSid: "dm" },
+    });
+    assert(outcome.kind === "rejected");
+    expect(outcome.payload.text).toMatch(
+      /^⚠️ `backup\/secondary` request failed: Couldn't connect/u,
+    );
+    expect(getReplyPayloadMetadata(outcome.payload)?.assistantTranscriptOwned).toBe(true);
+    const [terminal] = terminalEvents(runId);
+    assert(terminal);
+    expect(terminal.data.errorNotice).toContain("Couldn't connect to the AI service.");
+    expect(terminal.data.errorNotice).not.toContain("secondary");
+
+    await patchSessionEntryCore(target, () => ({
+      lifecycleRunId: runId,
+      activeWriterRunId: runId,
+    }));
+    await persistGatewaySessionLifecycleEvent({ ...target, event: { ...terminal, ts: 2_000 } });
+    expect(await reports()).toEqual([
+      expect.objectContaining({
+        customType: "run-failed-before-reply",
+        content: expect.not.stringContaining("secondary"),
+      }),
+    ]);
+  });
+});
+
+it.each(["Control UI", "internal event", "details-off"])(
+  "keeps model names out of a refused %s run",
+  async (surface) => {
+    state.isInternalMessageChannelMock.mockReturnValue(surface === "Control UI");
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(refusedConnection());
+    const { text } = await finalPayload({
+      sessionCtx: { Provider: "discord", ChatType: "direct", MessageSid: "dm" },
+      followupRun: {
+        ...createFollowupRun({
+          senderIsOwner: true,
+          ...(surface === "internal event" && {
+            internalEventExecution: {
+              onStarted: vi.fn(),
+              onTerminal: vi.fn(),
+              onTerminalEvent: vi.fn(),
+            },
+          }),
+          ...(surface === "details-off" && {
+            config: { messages: { providerErrorDetails: { direct: false } } },
+          }),
+        }),
+        providerFailureAudience: "owner",
+      },
+    });
+    expect(text).toContain("Couldn't connect to the AI service.");
+    expect(text).not.toContain("secondary");
+  },
+);
+
 it("records a revoked queued request for the owner without channel delivery", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});

@@ -8,8 +8,10 @@ import {
   captureApiRejection,
   extractErrorHttpStatus,
   formatTransportErrorCopy,
+  isKnownTransportErrorCode,
   isPublicProviderFailureCode,
 } from "../../shared/assistant-error-format.js";
+import { modelKey } from "../../shared/model-key.js";
 import { classifyProviderRuntimeFailureKind } from "../embedded-agent-helpers/provider-runtime-failure.js";
 import { describeFailoverError, isFailoverError, isTimeoutError } from "../failover-error.js";
 import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
@@ -129,6 +131,15 @@ export function resolveReplyFailoverFacts(
     status,
     authMode: described.authMode,
     rateLimitRetriesExhausted: described.rateLimitRetriesExhausted,
+    connectionFailureModel:
+      transportCopy &&
+      !storageCopy &&
+      diagnosticStatus === undefined &&
+      described.responseStatus === undefined &&
+      isKnownTransportErrorCode(described.code ?? "") &&
+      (route || !failover?.attempts?.length)
+        ? modelKey(described.provider ?? "", described.model ?? "")
+        : "",
     requestFailureText:
       storageCopy ??
       (providerDeadline

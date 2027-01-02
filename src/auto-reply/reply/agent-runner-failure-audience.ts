@@ -17,14 +17,17 @@ import type { resolveReplyFailoverFacts } from "../../agents/failover/request-er
 import type { ReplyFallbackAttempt } from "../../agents/failover/user-copy.js";
 import { AgentHarnessModelRequestPolicyError } from "../../agents/harness/errors.js";
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
+import { normalizeChatType } from "../../channels/chat-type.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { collectErrorGraphCandidates, readErrorCauses } from "../../infra/errors.js";
 import { readGatewayCredentialFailure } from "../../shared/assistant-error-format.js";
+import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
 import { providerNoticeTitle } from "../../shared/provider-failure-notice.js";
 import {
   isProviderErrorDetailsEnabled,
   stripProviderErrorDetails,
 } from "../../shared/provider-run-failure-presentation.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import type { TemplateContext } from "../templating.js";
 import type { FollowupRun } from "./queue/types.js";
 
@@ -38,6 +41,36 @@ type ExternalFailureConversationContext = Pick<
 export function isNonDirectConversationContext(ctx: ExternalFailureConversationContext): boolean {
   const chatType = normalizeLowercaseStringOrEmpty(ctx.ChatType);
   return chatType === "group" || chatType === "channel";
+}
+
+export function isOwnerTurn({ providerFailureAudience, run }: FollowupRun): boolean {
+  return (
+    providerFailureAudience === "owner" &&
+    run.senderIsOwner === true &&
+    run.internalEventExecution === undefined
+  );
+}
+
+export function nameFailedConnection(params: {
+  text: string;
+  facts: ReturnType<typeof resolveReplyFailoverFacts>;
+  ownerTurn?: boolean;
+  sessionCtx: ExternalFailureConversationContext;
+  config?: OpenClawConfig;
+}): string {
+  const { text, facts, sessionCtx } = params;
+  return params.ownerTurn &&
+    facts.connectionFailureModel &&
+    !facts.connectionFailureModel.includes("`") &&
+    text === facts.requestFailureText &&
+    normalizeChatType(sessionCtx.ChatType) === "direct" &&
+    isProviderErrorDetailsEnabled(params.config, "direct") &&
+    ![sessionCtx.Provider, sessionCtx.Surface].some((channel) => isInternalMessageChannel(channel))
+    ? text.replace(
+        /^⚠️ /u,
+        () => `⚠️ ${formatInlineCodeSpan(facts.connectionFailureModel)} request failed: `,
+      )
+    : text;
 }
 
 export function appendAudienceFailureDetail(

@@ -16,7 +16,7 @@ export {
   isCredentialFieldName,
 } from "../utils/credential-redaction.js";
 export { resolveCompactionThreshold } from "../utils/compaction-threshold.js";
-export { projectProviderError } from "../utils/provider-error.js";
+export { projectProviderError, readProviderResponseStatus } from "../utils/provider-error.js";
 export { matchesContextOverflowMessage } from "../utils/overflow.js";
 export * from "../utils/prompt-cache-stability.js";
 export * from "../utils/sanitize-unicode.js";

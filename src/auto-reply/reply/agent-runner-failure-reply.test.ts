@@ -307,6 +307,46 @@ it("preserves transport guidance in a terminal timeout-bucket reply", () => {
   expect(payload?.text).not.toMatch(/took too long|private-canary|Sanitized provider failure/);
 });
 
+it.each<[string, Partial<ConstructorParameters<typeof FailoverError>[1]>, TemplateContext, string]>(
+  [
+    ["a refused route", {}, directContext, "`local/my-model` request failed: "],
+    [
+      "a route that repeats its provider",
+      { model: "local/auto" },
+      directContext,
+      "`local/auto` request failed: ",
+    ],
+    [
+      "a name with replacement tokens",
+      { model: "model$&v2" },
+      directContext,
+      "`local/model$&v2` request failed: ",
+    ],
+    ["an unknown model", { model: undefined, provider: undefined }, directContext, ""],
+    ["a name with a backtick", { model: "model`v2" }, directContext, ""],
+    ["an HTTP 408 answer", { rawError: "408 connection error" }, directContext, ""],
+    ["a group", {}, { ...directContext, ChatType: "group" }, ""],
+    ["an unknown chat type", {}, { ...directContext, ChatType: undefined }, ""],
+  ],
+)("names the model of a failed connection for the owner: %s", (_label, facts, sessionCtx, name) => {
+  const payload = buildKnownAgentRunFailureReplyPayload({
+    err: new FailoverError("Sanitized provider failure", {
+      rawError: "connect ECONNREFUSED 127.0.0.1:8000",
+      code: "ECONNREFUSED",
+      reason: "timeout",
+      provider: "local",
+      model: "my-model",
+      ...facts,
+    }),
+    sessionCtx,
+    ownerTurn: true,
+    resolvedVerboseLevel: "off",
+  });
+  expect(payload?.text).toBe(
+    `⚠️ ${name}Couldn't connect to the AI service. Check your connection, then try again. For details, open Settings → Logs in the OpenClaw app or run \`openclaw logs --follow\`. Check the conversation for any completed work before trying again.`,
+  );
+});
+
 const groupCtx = { ...directContext, ChatType: "group" } as TemplateContext;
 it.each([
   ["no_service", "gateway_credential_missing", "credential gateway or vault"],

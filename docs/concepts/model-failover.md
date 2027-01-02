@@ -243,7 +243,7 @@ Before a fallback, OpenClaw retries the same model:
 
 OpenClaw filters credentials and recognizable emails, IDs, URLs, hosts, IP addresses, and paths. Outside groups and channels, it preserves the exact public address `claude.ai/settings/usage`. Patterns can miss private details.
 
-`group` overrides its alias `messages.groupChat.providerErrorDetails`. Disabling `history` leaves old notices intact. Disabling `cronWebhooks` leaves local cron history intact.
+`group` overrides its alias `messages.groupChat.providerErrorDetails`. Disabling `direct` also keeps the model name out of the owner's connection warnings. Disabling `history` leaves old notices intact. Disabling `cronWebhooks` leaves local cron history intact.
 
 ### Candidate chain rules
 

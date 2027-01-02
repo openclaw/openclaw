@@ -95,6 +95,7 @@ import type { ReplyPayload } from "../types.js";
 import {
   appendAudienceFailureDetail,
   isNonDirectConversationContext,
+  nameFailedConnection,
   resolveSharedProviderFailureText,
   type ReplyFailureAudience,
 } from "./agent-runner-failure-audience.js";
@@ -525,12 +526,14 @@ export function buildExternalRunFailureReply(
 export function markAgentRunFailureReplyPayload<T extends ReplyPayload>(
   payload: T,
   generic = false,
+  liveOnly = false,
 ): T {
   payload.isError = true;
   return setReplyPayloadMetadata(payload, {
     deliverDespiteSourceReplySuppression: true,
     runFailureReply: true,
     ...(generic && payload.text ? { genericRunFailure: true as const } : {}),
+    ...(liveOnly ? { assistantTranscriptOwned: true } : {}),
   });
 }
 
@@ -664,6 +667,7 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
   resolvedVerboseLevel: VerboseLevel | undefined;
   config?: OpenClawConfig;
   audience?: ReplyFailureAudience;
+  ownerTurn?: boolean;
 }): ReplyPayload | undefined {
   const message = formatErrorMessage(params.err);
   if (
@@ -720,12 +724,19 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
   if (externalRunFailureReply.isGenericRunnerFailure) {
     return undefined;
   }
-  return markAgentRunFailureReplyPayload({
-    text: externalRunFailureReply.summaryAsTitle
-      ? externalRunFailureReply.text
-      : withDetail(externalRunFailureReply.text),
-    ...(externalRunFailureReply.presentation
-      ? { presentation: externalRunFailureReply.presentation }
-      : {}),
+  const liveText = nameFailedConnection({
+    ...params,
+    text: externalRunFailureReply.text,
+    facts: failoverFacts,
   });
+  return markAgentRunFailureReplyPayload(
+    {
+      text: externalRunFailureReply.summaryAsTitle ? liveText : withDetail(liveText),
+      ...(externalRunFailureReply.presentation
+        ? { presentation: externalRunFailureReply.presentation }
+        : {}),
+    },
+    false,
+    liveText !== externalRunFailureReply.text,
+  );
 }

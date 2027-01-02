@@ -57,6 +57,8 @@ import type { AgentTurnInternalResult, AgentTurnParams } from "./agent-runner-ex
 import {
   appendAudienceFailureDetail,
   isNonDirectConversationContext,
+  isOwnerTurn,
+  nameFailedConnection,
   resolveSharedProviderFailureText,
 } from "./agent-runner-failure-audience.js";
 import {
@@ -167,9 +169,11 @@ export async function handleAgentExecutionError(params: {
     {
       isGenericRunnerFailure = false,
       summaryAsTitle,
+      liveText,
       ...payload
     }: ReplyPayload & {
       text: string;
+      liveText?: string;
       isGenericRunnerFailure?: boolean;
       summaryAsTitle?: true;
     },
@@ -185,7 +189,12 @@ export async function handleAgentExecutionError(params: {
     const { text, ...notice } = resolveAgentRunFailure({
       text: summaryAsTitle
         ? payload.text
-        : appendAudienceFailureDetail(payload.text, err, turn.sessionCtx, runtimeConfig),
+        : appendAudienceFailureDetail(
+            liveText ?? payload.text,
+            err,
+            turn.sessionCtx,
+            runtimeConfig,
+          ),
       inputProvenance: run.inputProvenance,
       replyExpectation: currentExpectation(),
       isGenericRunnerFailure,
@@ -212,7 +221,11 @@ export async function handleAgentExecutionError(params: {
       kind: "final",
       payload: suppressErrorNotice
         ? {}
-        : markAgentRunFailureReplyPayload({ ...payload, text }, isGenericRunnerFailure),
+        : markAgentRunFailureReplyPayload(
+            { ...payload, text },
+            isGenericRunnerFailure,
+            liveText !== undefined && liveText !== payload.text,
+          ),
       postCompactionModelFailure,
     };
   };
@@ -520,7 +533,17 @@ export async function handleAgentExecutionError(params: {
             failoverReason === "rate_limit" ? failoverFacts.rateLimitResetAt : undefined,
         });
   return await settleFailure(
-    failure ? { ...reply, failure } : reply,
+    {
+      ...reply,
+      ...(failure ? { failure } : {}),
+      liveText: nameFailedConnection({
+        text: reply.text,
+        facts: failoverFacts,
+        ownerTurn: isOwnerTurn(turn.followupRun),
+        sessionCtx: turn.sessionCtx,
+        config: runtimeConfig,
+      }),
+    },
     terminalMetadata,
     deferPendingExec,
   );

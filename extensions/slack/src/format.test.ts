@@ -97,6 +97,14 @@ describe("chunkSlackMrkdwnText", () => {
 });
 
 describe("normalizeSlackOutboundText", () => {
+  it("shows a model reference in a connection warning literally", () => {
+    expect(
+      normalizeSlackOutboundText(
+        "⚠️ `local/_v2_` request failed: Couldn't connect to the AI service.",
+      ),
+    ).toBe("⚠️ `local/_v2_` request failed: Couldn't connect to the AI service.");
+  });
+
   it("escapes all angle tokens on request while preserving blockquotes and formatting", () => {
     expect(
       normalizeSlackOutboundText(

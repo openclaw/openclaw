@@ -10,6 +10,7 @@ import {
 } from "../../../../test/helpers/gateway-integration-fixtures.js";
 import {
   buildExternalRunFailureReply,
+  buildKnownAgentRunFailureReplyPayload,
   resolveReplyFailureSummary,
 } from "../../../auto-reply/reply/agent-runner-failure-reply.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -343,6 +344,99 @@ describe("handleEmbeddedAssistantFailure", () => {
         },
       ).text,
     ).toBe("Ollama isn’t responding. Check that it’s running.");
+  });
+
+  const socketError = (message: string, status?: number) =>
+    Object.assign(new Error(message), { code: "ECONNREFUSED", ...(status && { status }) });
+  const refused = socketError("connect ECONNREFUSED 127.0.0.1:8000");
+  const answered408 = socketError("connection error", 408);
+  const wrapped408 = Object.assign(socketError("connection error"), { response: { status: 408 } });
+
+  it.each(
+    ["thrown", "reported"].flatMap(
+      (path) =>
+        [
+          [path, "refused route", refused, undefined, true],
+          [path, "HTTP 408 answer", answered408, undefined, false],
+          [path, "refused route before an HTTP 408 answer", refused, answered408, true],
+          [path, "HTTP 408 answer before a refused route", answered408, refused, false],
+          [path, "HTTP 408 response object", wrapped408, undefined, false],
+        ] as const,
+    ),
+  )("names only a selected route that refused the connection: %s %s", async (...row) => {
+    const [path, , selected, fallback, named] = row;
+    const reported: unknown[] = [];
+    const err = await runWithModelFallback({
+      cfg: {},
+      provider: "local",
+      model: "selected",
+      fallbacksOverride: fallback ? ["backup/secondary"] : [],
+      skipAuthProfileRuntime: true,
+      run: async (provider, model) => {
+        const error = provider === "backup" && fallback ? fallback : selected;
+        if (path === "reported") {
+          const failure = await handleEmbeddedAssistantFailure(
+            makeAssistantFailureInput({
+              provider,
+              model,
+              content: [],
+              ...projectProviderError(error),
+            }),
+          ).catch((caught: unknown) => caught);
+          assert(failure instanceof FailoverError);
+          reported.push(failure.responseStatus);
+          throw failure;
+        }
+        throw error;
+      },
+    }).catch((error: unknown) => error);
+    const routes = fallback ? [selected, fallback] : [selected];
+    expect(reported).toEqual(
+      path === "reported" ? routes.map((error) => (error === refused ? undefined : 408)) : [],
+    );
+    const reply = buildKnownAgentRunFailureReplyPayload({
+      err,
+      ownerTurn: true,
+      sessionCtx: { Provider: "discord", Surface: "discord", ChatType: "direct" },
+      resolvedVerboseLevel: "off",
+    });
+    expect(reply?.text).toMatch(
+      named
+        ? /^⚠️ `local\/selected` request failed: Couldn't connect to the AI service\./u
+        : /^⚠️ Couldn't connect to the AI service\./u,
+    );
+  });
+
+  it("keeps failing over when a provider error's response getter throws", async () => {
+    const failure = Object.defineProperty(socketError("connect ECONNREFUSED"), "response", {
+      get: () => {
+        throw new Error("response already consumed");
+      },
+    });
+    const run = vi.fn(async (provider: string) => {
+      if (provider === "backup") {
+        return "answered";
+      }
+      throw failure;
+    });
+    const attempt = (fallbacksOverride: string[]) =>
+      runWithModelFallback({
+        cfg: {},
+        provider: "local",
+        model: "selected",
+        fallbacksOverride,
+        skipAuthProfileRuntime: true,
+        run,
+      });
+    expect((await attempt(["backup/secondary"])).result).toBe("answered");
+    const err = await attempt([]).catch((error: unknown) => error);
+    expect(
+      buildKnownAgentRunFailureReplyPayload({
+        err,
+        sessionCtx: { Provider: "discord", Surface: "discord", ChatType: "direct" },
+        resolvedVerboseLevel: "off",
+      })?.text,
+    ).toMatch(/^⚠️ Couldn't connect to the AI service\./u);
   });
 
   it.each([

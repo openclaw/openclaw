@@ -353,6 +353,7 @@ export async function handleReplyAgentRunError(
     sessionCtx: TemplateContext;
     config?: OpenClawConfig;
     audience?: ReplyFailureAudience;
+    ownerTurn?: boolean;
   },
 ): Promise<ReplyPayload | undefined> {
   const {
@@ -401,6 +402,7 @@ export async function handleReplyAgentRunError(
     sessionCtx,
     resolvedVerboseLevel,
     audience: context.audience,
+    ownerTurn: context.ownerTurn,
   });
   if (knownFailurePayload) {
     replyOperation.fail("run_failed", error);

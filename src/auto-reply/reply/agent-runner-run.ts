@@ -50,6 +50,7 @@ import {
   executePreparedReplyAgentRun,
   prependCompactionNotices,
 } from "./agent-runner-execute.js";
+import { isOwnerTurn } from "./agent-runner-failure-audience.js";
 import { createShouldEmitToolOutput, createShouldEmitToolResult } from "./agent-runner-helpers.js";
 import {
   prepareReplyRunOptions,
@@ -675,6 +676,7 @@ export async function runReplyAgent(
         returnWithQueuedFollowupDrain,
         sessionCtx,
         audience: followupRun.providerFailureAudience,
+        ownerTurn: isOwnerTurn(followupRun),
       });
       return prependCompactionNotices(result, pendingCompactionNotices, replyOperation);
     } finally {
