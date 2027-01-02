@@ -187,6 +187,26 @@ describe("Codex agent harness supports()", () => {
     });
   });
 
+  it.each([
+    { appServer: { transport: "stdio", homeScope: "agent" }, supported: true },
+    { appServer: { transport: "stdio", homeScope: "user" }, supported: false },
+    { appServer: { transport: "stdio", args: ["app-server", "proxy"] }, supported: false },
+    { appServer: { transport: "unix", homeScope: "user" }, supported: false },
+    { appServer: { transport: "websocket", url: "ws://localhost:7100" }, supported: false },
+    { appServer: { remoteWorkspaceRoot: "/remote" }, supported: false },
+    { appServer: { workerHostedCloud: true }, supported: false },
+  ])(
+    "checks the effective private workspace configuration for $appServer",
+    ({ appServer, supported }) => {
+      const runtime = makeHarness({ pluginConfig: { appServer: { homeScope: "user" } } });
+      expect(
+        runtime.routeSupport?.supportsPrivateWorkspace?.({
+          plugins: { entries: { codex: { config: { appServer } } } },
+        }),
+      ).toBe(supported);
+    },
+  );
+
   it("uses the effective configuration to report the recording account requirement", () => {
     const shared = { transport: "websocket", url: "ws://localhost:7100" };
     const owned = { transport: "stdio", command: "fixture" };

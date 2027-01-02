@@ -209,6 +209,18 @@ export function createCodexAppServerAgentHarness(
       return recordingAccountFor();
     },
     resolveRecordingAccount: recordingAccountFor,
+    supportsPrivateWorkspace(config: OpenClawConfig) {
+      const { appServer } = readWorkerPluginConfig(resolveAttemptPluginConfig(config));
+      return (
+        appServer?.homeScope !== "user" &&
+        !appServer?.workerHostedCloud &&
+        !appServer?.remoteWorkspaceRoot &&
+        ownsCodexAppServerProcess({
+          transport: appServer?.transport ?? "stdio",
+          args: resolveArgs(appServer?.args, process.env.OPENCLAW_CODEX_APP_SERVER_ARGS),
+        })
+      );
+    },
   };
   const sessionCatalogControlFactory = options.sessionCatalogControlFactory;
   const sessionRuntime = options.runtime;

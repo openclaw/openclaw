@@ -1,4 +1,5 @@
 import path from "node:path";
+import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as threadPrompt from "./thread-prompt.js";
@@ -160,7 +161,7 @@ describe("Codex attempt client prewarm", () => {
     },
   );
 
-  it("keeps prewarm and acquisition in the same private home scope without bootstrap files", async () => {
+  it("scopes guest acquisition to the turn without leaving an unleased prewarm", async () => {
     await withTempDir("openclaw-codex-prewarm-", async (dir) => {
       const input = createInput();
       input.params.bootstrapContextMode = "none";
@@ -180,11 +181,7 @@ describe("Codex attempt client prewarm", () => {
           "guest",
           "turn",
         ]);
-        expect(mocks.getSharedCodexAppServerClient).toHaveBeenCalledWith(
-          expect.objectContaining({
-            privateWorkspaceScope: runtime.clientOptions.privateWorkspaceScope,
-          }),
-        );
+        expect(mocks.getSharedCodexAppServerClient).not.toHaveBeenCalled();
       } finally {
         runtime.nativeExecutionPolicy.release();
       }
@@ -204,7 +201,9 @@ describe("Codex attempt client prewarm", () => {
       } else if (mode === "remote") {
         input.appServer.remoteWorkspaceRoot = "/remote";
       }
-      await expect(prepareCodexAttemptRuntime(input)).rejects.toThrow("private, agent-managed");
+      const preparation = prepareCodexAttemptRuntime(input);
+      await expect(preparation).rejects.toBeInstanceOf(AgentHarnessPreflightError);
+      await expect(preparation).rejects.toThrow("private, agent-managed");
       expect(mocks.getSharedCodexAppServerClient).not.toHaveBeenCalled();
     },
   );

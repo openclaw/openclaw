@@ -231,8 +231,10 @@ dialing. Enabling callbacks later does not make a requester call eligible.
 Omit `consultSession` for normal calls with callbacks.
 
 The Gateway checks the selected runtime before dialing. Requester consults
-require the embedded runtime or bundled Codex. Each consult checks the
-actual runtime again, including fallback attempts.
+require the embedded runtime or bundled Codex with a private, agent-managed
+local app-server home. User-scoped homes, proxies and remote servers are
+not eligible. Each consult checks the actual runtime again. A failed
+isolation check stops that consult instead of trying a fallback model.
 
 Only an authorized owner can request this. The tool selects its own current
 chat, not a supplied key. Consults write guest turns into that chat. The

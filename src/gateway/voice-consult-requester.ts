@@ -162,14 +162,21 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
         ) {
           throw new Error("Requester consults cannot use standalone CLI runtimes.");
         }
-        assertWorkspaceIsolatedHarness(
-          resolveAgentHarnessSelectionDecision({
-            ...route,
-            modelId: selected.model,
-            sessionKey,
-            agentHarnessRuntimeOverride: sessionRuntimeOverride,
-          }),
-        );
+        const selection = resolveAgentHarnessSelectionDecision({
+          ...route,
+          modelId: selected.model,
+          sessionKey,
+          agentHarnessRuntimeOverride: sessionRuntimeOverride,
+        });
+        assertWorkspaceIsolatedHarness(selection);
+        if (
+          !selection.builtIn &&
+          !selection.harness.routeSupport?.supportsPrivateWorkspace?.(admitted.config)
+        ) {
+          throw new Error(
+            "Requester consults require a private, agent-managed local Codex app-server home.",
+          );
+        }
         const guest = createAdmittedRunOperatorAuthority({
           ...admitted.authority,
           scopes: [],
