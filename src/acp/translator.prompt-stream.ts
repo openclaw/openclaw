@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import type {
   AgentContext,
   CancelNotification,
@@ -34,10 +35,16 @@ import {
   type AcpSessionMessageSubscription,
 } from "./translator.prompt-state.js";
 import { requestChatHistory, type GatewayChatContentBlock } from "./translator.replay.js";
+import type { SessionSelectors } from "./translator.selectors.js";
 import type { AcpTranslatorSessionState } from "./translator.session-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 
 const ACP_SHUTDOWN_ABORT_TIMEOUT_MS = 1_000;
+
+async function allowPendingStdioRead() {
+  await nextTurn();
+  await nextTurn();
+}
 
 type ChatSendAck = {
   runId?: unknown;
@@ -84,6 +91,7 @@ export class AcpTranslatorPromptStream {
     private readonly sessionStore: AcpSessionStore,
     private readonly sessionUpdates: AcpTranslatorSessionUpdates,
     private readonly sessionState: AcpTranslatorSessionState,
+    private readonly selectors: SessionSelectors,
     readonly approvalRelays: Map<string, AcpPendingApprovalRelay>,
     private readonly log: (msg: string) => void,
   ) {
@@ -407,7 +415,7 @@ export class AcpTranslatorPromptStream {
     }
   }
 
-  async prompt(params: PromptRequest): Promise<PromptResponse> {
+  async prompt(params: PromptRequest, handoff?: Promise<void>): Promise<PromptResponse> {
     const session = this.sessionStore.getSession(params.sessionId);
     if (!session) {
       throw new Error(`Session ${params.sessionId} not found`);
@@ -426,8 +434,26 @@ export class AcpTranslatorPromptStream {
     }
 
     try {
+      if (handoff) {
+        await Promise.race([handoff, admission.closure.promise]);
+      }
       if (!this.ownsPromptAdmission(admission)) {
         return { stopReason: "cancelled" };
+      }
+      const controls = this.selectors.pin(session);
+      if (controls) {
+        await Promise.race([
+          this.sessionUpdates
+            .emit({
+              sessionId: params.sessionId,
+              update: { sessionUpdate: "config_option_update", configOptions: controls },
+            })
+            .then(allowPendingStdioRead),
+          admission.closure.promise,
+        ]);
+        if (!this.ownsPromptAdmission(admission)) {
+          return { stopReason: "cancelled" };
+        }
       }
       if (session.abortController || this.pendingPrompts.has(params.sessionId)) {
         await Promise.race([
@@ -803,8 +829,18 @@ export class AcpTranslatorPromptStream {
     const promptKey = this.pendingPromptKey(sessionId, pending.idempotencyKey);
     this.settlingPromptKeys.add(promptKey);
     try {
+      const current = this.sessionStore.getSession(sessionId);
+      const previous = current && this.selectors.current(current);
       const sessionSnapshot = await this.sessionState.getSnapshot(pending.sessionKey);
       try {
+        const includeControls =
+          current?.sessionKey === pending.sessionKey &&
+          stopReason === "end_turn" &&
+          this.sessionStore.getSession(sessionId) === current &&
+          (await this.selectors.refreshAfterPrompt(current, sessionSnapshot, previous)) &&
+          (() =>
+            this.selectors.current(current) === sessionSnapshot &&
+            this.sessionStore.getSession(sessionId) === current);
         await this.sessionState.sendSnapshotUpdate(
           {
             sessionId,
@@ -813,7 +849,7 @@ export class AcpTranslatorPromptStream {
           },
           sessionSnapshot,
           {
-            includeControls: false,
+            includeControls,
             record: true,
             runId: pending.idempotencyKey,
           },

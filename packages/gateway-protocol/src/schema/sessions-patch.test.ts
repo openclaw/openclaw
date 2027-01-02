@@ -8,6 +8,14 @@ const markRead = (expectedMarkedUnreadAt: unknown) => ({
 });
 
 describe("session patch schema", () => {
+  it("allows a single model patch to narrow persistence to this session only", () => {
+    const patch = { key: "agent:main:chat", model: "example/manual" };
+    acceptsParams(validateSessionsPatchParams, { ...patch, modelSelectionScope: "session" });
+    for (const modelSelectionScope of ["agent", "global"]) {
+      rejectsParams(validateSessionsPatchParams, { ...patch, modelSelectionScope });
+    }
+  });
+
   it("rejects the cron-only scheduled memory parent receipt", () => {
     const scheduledMemoryParent = {
       sessionKey: "agent:main:dashboard:parent",

@@ -135,6 +135,7 @@ export const SessionsPatchParamsSchema = closedObject({
   sidebarParentKey: Type.Optional(NonEmptyString),
   key: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
+  modelSelectionScope: Type.Optional(Type.Literal("session")),
   archiveUndoToken: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
   expectedArchivedAt: Type.Optional(Type.Integer({ minimum: 0 })),
   expectedSessionId: Type.Optional(NonEmptyString),

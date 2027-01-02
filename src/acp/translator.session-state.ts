@@ -92,7 +92,7 @@ export class AcpTranslatorSessionState {
   async sendSnapshotUpdate(
     session: { sessionId: string; sessionKey: string; ledgerSessionId?: string },
     sessionSnapshot: SessionSnapshot,
-    options: { includeControls: boolean; record: boolean; runId?: string },
+    options: { includeControls: boolean | (() => boolean); record: boolean; runId?: string },
   ): Promise<void> {
     const emit = (update: SessionUpdate) =>
       this.sessionUpdates.emit({
@@ -103,11 +103,17 @@ export class AcpTranslatorSessionState {
         record: options.record,
         update,
       });
-    if (options.includeControls) {
+    const controlsCurrent = () =>
+      typeof options.includeControls === "function"
+        ? options.includeControls()
+        : options.includeControls;
+    if (controlsCurrent()) {
       await emit({
         sessionUpdate: "current_mode_update",
         currentModeId: sessionSnapshot.modes.currentModeId,
       });
+    }
+    if (controlsCurrent()) {
       await emit({
         sessionUpdate: "config_option_update",
         configOptions: sessionSnapshot.configOptions,
@@ -150,6 +156,8 @@ export class AcpTranslatorSessionState {
       return { patch, overrides: patch };
     }
     switch (configId) {
+      case "model":
+        return { patch: { model: value, modelSelectionScope: "session" }, overrides: {} };
       case ACP_FAST_MODE_CONFIG_ID: {
         const fastMode = normalizeFastMode(value);
         if (fastMode === undefined) {

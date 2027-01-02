@@ -68,6 +68,7 @@ export async function prepareSessionModelsList({
             ...result,
             ...(scope?.sessionKey
               ? {
+                  supportsSessionModelSelection: true,
                   sessionModelRevision: sessionModelRevision(
                     scope.sessionEntry,
                     scope.workerInference,

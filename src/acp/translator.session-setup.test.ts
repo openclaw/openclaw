@@ -24,6 +24,8 @@ const row: GatewaySessionPresentationRow = {
   kind: "direct",
   updatedAt: 1_710_000_000_000,
   thinkingLevel: "high",
+  effectiveThinkingLevel: "medium",
+  thinkingDefault: "off",
   thinkingLevels: ["off", "medium", "max"].map((id) => ({ id, label: id })),
   verboseLevel: "full",
   reasoningLevel: "stream",
@@ -108,9 +110,9 @@ it("replays transcript text and thinking with current session controls and usage
     }),
   });
   const result = await agent.loadSession(createLoadSessionRequest(sessionId));
-  expectModes(result.modes, "high", ["off", "medium", "max", "high"]);
+  expectModes(result.modes, "medium", ["off", "medium", "max"]);
   for (const [id, currentValue] of Object.entries({
-    thought_level: "high",
+    thought_level: "medium",
     verbose_level: "full",
     reasoning_level: "stream",
     response_usage: "tokens",

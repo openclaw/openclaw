@@ -164,6 +164,7 @@ export const ModelCatalogProviderOutcomeSchema = closedObject({
 export const ModelsListResultSchema = closedObject({
   models: Type.Array(ModelChoiceSchema),
   providerPresentations: Type.Optional(Type.Record(NonEmptyString, ProviderPresentationSchema)),
+  supportsSessionModelSelection: Type.Optional(Type.Boolean()),
   sessionModelRevision: Type.Optional(NonEmptyString),
   recording: Type.Optional(closedObject({ supported: Type.Boolean(), revision: NonEmptyString })),
   modelSelectionPolicy: Type.Optional(

@@ -70,6 +70,10 @@ openclaw acp --session agent:main:main --reset-session
 
 Each ACP session maps to one Gateway session key. By default the bridge creates an isolated `acp-bridge:<uuid>` session. These sessions are disposable and can be pruned when stale.
 
+Clients that support ACP `configOptions` can choose an agent before the first prompt when the Gateway lists multiple agents. Changing agents starts a fresh isolated Gateway session in the requested directory. It does not carry over the previous session's history or overrides. Loaded, resumed, and explicitly routed sessions keep their agent.
+
+The `model` selector offers permitted alternatives even when the current model is automatic-only. A selection changes only this session, not the agent or global default. After changing models, use the updated `thought_level` choices for reasoning effort. `reasoning_level` controls visibility instead. Clients that ignore these controls keep the Gateway defaults.
+
 Use an agent-scoped key to choose the agent:
 
 ```bash
@@ -96,23 +100,23 @@ If several clients share one session key, events and cancellation can reach the 
 
 ## Compatibility matrix
 
-| ACP area                                                              | Status      | Notes                                                                                                                                          |
-| --------------------------------------------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`, `newSession`, `prompt`, `cancel`                        | Implemented |                                                                                                                                                |
-| `listSessions`, slash commands                                        | Implemented | Lists are paginated and can filter by `cwd` when the session has one. Commands are advertised through `available_commands_update`.             |
-| Session lineage metadata                                              | Implemented | Parent and child sessions appear in `_meta`.                                                                                                   |
-| `resumeSession`, `closeSession`                                       | Implemented | Resume does not replay history. Close cancels pending prompts.                                                                                 |
-| `loadSession`                                                         | Partial     | Replays user text, assistant text, and thinking, including turns from other clients. Tool calls and interruption notices are not replayed.     |
-| Prompt content (`text`, embedded `resource`, images)                  | Partial     | Text and resources become chat input. Images become attachments.                                                                               |
-| Session modes                                                         | Partial     | `session/set_mode` controls thought level, tool verbosity, reasoning, usage detail, and elevated actions. Model and exec host are not exposed. |
-| Thought streaming                                                     | Implemented | Sent as `agent_thought_chunk`. ACP session plans are not sent.                                                                                 |
-| Session info and usage updates                                        | Partial     | `usage_update` is approximate, has no cost data, and is sent only when token totals are current.                                               |
-| Tool streaming                                                        | Partial     | `tool_call` and `tool_call_update` include raw input and output, text, and file locations when known. No embedded terminals or diffs.          |
-| Exec approvals                                                        | Partial     | Approvals raised by the active prompt are sent as `session/request_permission`.                                                                |
-| Structured user questions                                             | Unsupported | The assistant asks in ordinary text instead.                                                                                                   |
-| Per-session MCP servers (`mcpServers`)                                | Unsupported | Requests are rejected. Configure MCP on the Gateway or agent instead.                                                                          |
-| Client filesystem methods (`fs/read_text_file`, `fs/write_text_file`) | Unsupported |                                                                                                                                                |
-| Client terminal methods (`terminal/*`)                                | Unsupported |                                                                                                                                                |
+| ACP area                                                              | Status      | Notes                                                                                                                                      |
+| --------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `initialize`, `newSession`, `prompt`, `cancel`                        | Implemented |                                                                                                                                            |
+| `listSessions`, slash commands                                        | Implemented | Lists are paginated and can filter by `cwd` when the session has one. Commands are advertised through `available_commands_update`.         |
+| Session lineage metadata                                              | Implemented | Parent and child sessions appear in `_meta`.                                                                                               |
+| `resumeSession`, `closeSession`                                       | Implemented | Resume does not replay history. Close cancels pending prompts.                                                                             |
+| `loadSession`                                                         | Partial     | Replays user text, assistant text, and thinking, including turns from other clients. Tool calls and interruption notices are not replayed. |
+| Prompt content (`text`, embedded `resource`, images)                  | Partial     | Text and resources become chat input. Images become attachments.                                                                           |
+| Session modes                                                         | Partial     | `session/set_mode` controls thought level. Use `configOptions` for agent, model, and other session controls. Exec host is not exposed.     |
+| Thought streaming                                                     | Implemented | Sent as `agent_thought_chunk`. ACP session plans are not sent.                                                                             |
+| Session info and usage updates                                        | Partial     | `usage_update` is approximate, has no cost data, and is sent only when token totals are current.                                           |
+| Tool streaming                                                        | Partial     | `tool_call` and `tool_call_update` include raw input and output, text, and file locations when known. No embedded terminals or diffs.      |
+| Exec approvals                                                        | Partial     | Approvals raised by the active prompt are sent as `session/request_permission`.                                                            |
+| Structured user questions                                             | Unsupported | The assistant asks in ordinary text instead.                                                                                               |
+| Per-session MCP servers (`mcpServers`)                                | Unsupported | Requests are rejected. Configure MCP on the Gateway or agent instead.                                                                      |
+| Client filesystem methods (`fs/read_text_file`, `fs/write_text_file`) | Unsupported |                                                                                                                                            |
+| Client terminal methods (`terminal/*`)                                | Unsupported |                                                                                                                                            |
 
 To give ACPX-backed sessions OpenClaw plugin tools or built-in tools such as `cron`, enable the [plugin tools MCP bridge](/tools/acp-agents-setup#plugin-tools-mcp-bridge) or the [OpenClaw tools MCP bridge](/tools/acp-agents-setup#openclaw-tools-mcp-bridge).
 
