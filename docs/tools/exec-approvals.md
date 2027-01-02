@@ -212,19 +212,15 @@ inline forms of `awk`, `sed`, `make`, `find -exec`, and `xargs`. With `mode: "au
 
 ## YOLO mode (no-approval)
 
-To run host commands without prompts, open **both** policies: set `tools.exec.mode` to `full`, and set
-`security: "full"`, `ask: "off"`, and `askFallback: "full"` in the approvals document. Leave `strictInlineEval` off.
+For prompt-free host commands, open **both** policies: `tools.exec.mode: "full"`, plus approvals `security: "full"`, `ask: "off"`, `askFallback: "full"`. Leave `strictInlineEval` off.
 
 <Warning>
-In this mode, the agent can run any command on the host without asking you. To be safer, use `allowlist` or `ask`.
+The agent can run any host command without asking. Safer: `allowlist` or `ask`.
 </Warning>
 
-`tools.exec.host` is a separate setting. It decides **where** commands run. While a sandbox is active, `auto` keeps them
-in the sandbox and does not allow `host=node` or `host=gateway` per call. Set `tools.exec.host` or `/exec host=...` to
-change this.
+`tools.exec.host` separately decides **where** commands run. With a sandbox active, `auto` keeps them there and disallows per-call `host=node`/`host=gateway`; set `tools.exec.host` or `/exec host=...` to change this.
 
-OpenClaw's exec policy also applies to managed Claude sessions, even if their backend arguments request
-`bypassPermissions`.
+This policy also applies to managed Claude sessions requesting `bypassPermissions`.
 
 ### Persistent gateway-host "never prompt" setup
 
@@ -351,7 +347,7 @@ Verify jobs before resuming.
 In allowlist mode:
 
 - All chained commands (`&&`, `||`, `;`) must match.
-- With `security: "allowlist"` and `ask: "on-miss"`, a chain, pipeline, or wrapper that starts a Python or Node program from a file or stdin is still an allowlist miss, even when every part matches. It asks for approval; unattended runs use `askFallback`, so `askFallback: "allowlist"` lets scheduled jobs run such chains.
+- Gateway only: under `allowlist`/`on-miss`, a chain, pipeline, or wrapper starting Python/Node from a file or stdin can still ask when approval can be tied to what will run and no saved approval applies; untied cases follow existing policy. If nobody answers or it times out, `askFallback` applies, but `allowlist` fallback can still deny when the Gateway cannot enforce its plan and no exact-command approval applies.
 - Redirections and command substitution (`$()`, backticks) fail. Single-quote literal text.
 - Assignments (`NAME=value cmd`, `NAME=value; cmd`) need approval even for single-quoted literals.
 - Arithmetic loops (`for ((…))`) fail analysis. Unbindable commands fail before prompting.
@@ -359,13 +355,7 @@ In allowlist mode:
 - Shell wrappers like `bash -c` keep only `TERM`, `LANG`, `LC_*`, `COLORTERM`,
   `NO_COLOR` and `FORCE_COLOR` overrides.
 
-Approve wrappers separately, even around safe bins.
-Verified, unmodified system `env` needs only child approval. On macOS, `full`,
-allowlisting and **Allow once** support execute-only children you can't modify or replace.
-Approve absolute paths and arguments for wrapped Windows shells.
-Unattended private wrappers and interpreters need exact paths, arguments and directories.
-For unverifiable `env`, `nice` or POSIX paths containing `..`, update nodes or use
-authorized absolute paths without `..`. Older Gateways may miss node-only paths.
+Approve wrappers separately, even around safe bins; verified, unmodified system `env` needs only child approval. On macOS, `full`, allowlisting and **Allow once** support execute-only children. Approve absolute paths/arguments for wrapped Windows shells; unattended private wrappers/interpreters need exact paths, arguments and directories. For unverifiable `env`, `nice` or POSIX `..` paths, update nodes or use authorized absolute paths without `..`.
 
 Other macOS wrapper approvals require read access. Review `sandbox-exec -f`
 after profile path or content changes.
@@ -501,9 +491,7 @@ Nodes check the executable and script for changes. If a wrapper hides the script
 
 ## MCP tool grants
 
-For Codex runs on the Gateway, **Allow Always** can save a grant for one tool on a server in `mcp.servers`. The grant covers
-that agent, server, and tool **with any arguments**. Codex apps, native plugin servers, and computer-use servers get no
-grants, and neither does an agent named `default`.
+For Codex runs on the Gateway, **Allow Always** can save a grant for one tool on an `mcp.servers` server, covering that agent, server, and tool **with any arguments**. Codex apps, native plugin/computer-use servers, and an agent named `default` get no grants.
 
 Grants apply when the server's `codex.defaultToolsApprovalMode` is `auto` or unset. `prompt` keeps asking, and `approve` never
 asks. See [Codex tool approvals](/cli/mcp#codex-tool-approvals).
@@ -516,8 +504,7 @@ openclaw approvals get --gateway --json | jq '.file' > approvals.json
 openclaw approvals set --gateway --file approvals.json
 ```
 
-Omit `--gateway` for local approvals. Changes take effect in a new session or after a restart. Codex may also have saved its own
-grant in its native config; remove that separately.
+Omit `--gateway` locally. Changes need a new session or restart; remove any grant Codex saved in its native config separately.
 
 ## Standing grants for automations
 
