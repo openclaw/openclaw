@@ -1,7 +1,7 @@
 import { gatewaySubsystems } from "../../infra/gateway-subsystems.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { normalizePluginGatewayMethodScope } from "../../shared/gateway-method-policy.js";
-import type { OperatorScope } from "../operator-scopes.js";
+import { SESSION_READ_SCOPE, type OperatorScope } from "../operator-scopes.js";
 import { isGatewayMethodAvailable } from "./core-method-policy.js";
 import {
   DYNAMIC_GATEWAY_METHOD_SCOPE,
@@ -39,12 +39,27 @@ function normalizeDescriptor(input: GatewayMethodDescriptorInput): GatewayMethod
   const profileAccess =
     input.profileAccess ??
     (input.sessionAccess || input.owner.kind !== "core" ? "required" : "independent");
+  const sessionScope = input.sessionAccess?.mode === "read" ? SESSION_READ_SCOPE : "operator.write";
+  if (input.sessionAccess?.mode === "read") {
+    const reject = (option: string): never => {
+      throw new Error(`read method ${name} cannot use write-only option ${option}`);
+    };
+    if (input.sessionAccess.allowOwnSessionScope !== undefined) {
+      reject("allowOwnSessionScope");
+    }
+    if (input.sessionAccess.requiredTool !== undefined) {
+      reject("requiredTool");
+    }
+    if (input.controlPlaneWrite) {
+      reject("controlPlaneWrite");
+    }
+  }
   if (
     input.sessionAccess &&
-    (normalizedScope !== "operator.write" || profileAccess === "independent")
+    (normalizedScope !== sessionScope || profileAccess === "independent")
   ) {
     throw new Error(
-      `session-scoped gateway methods require operator.write and an authenticated profile: ${name}`,
+      `session-scoped gateway methods require ${sessionScope} and an authenticated profile: ${name}`,
     );
   }
   if (
