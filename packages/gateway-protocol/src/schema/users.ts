@@ -125,10 +125,22 @@ export type UsersPersonalFileSetParams = Static<typeof UsersPersonalFileSetParam
 export type UsersPersonalFileGetResult = Static<typeof UsersPersonalFileGetResultSchema>;
 export type UsersPersonalFileSetResult = Static<typeof UsersPersonalFileSetResultSchema>;
 
+const ChannelIdentityPartSchema = Type.String({
+  minLength: 1,
+  maxLength: 512,
+  pattern: "^\\S(?:.*\\S)?$",
+});
+export const UserChannelIdentitySchema = closedObject({
+  channelId: ChannelIdentityPartSchema,
+  accountId: ChannelIdentityPartSchema,
+  senderId: ChannelIdentityPartSchema,
+});
+
 export const UsersSelfParamsSchema = closedObject({});
 export const UsersSelfResultSchema = closedObject({
   profile: closedObject({
     ...UserProfileSchema.properties,
+    ownerChannelSenders: Type.Optional(Type.Array(UserChannelIdentitySchema)),
     ssoEmail: Type.Optional(Type.String({ minLength: 1, maxLength: 254 })),
   }),
 });
@@ -156,16 +168,6 @@ export const UsersMergeResultSchema = closedObject({
   ),
 });
 
-const ChannelIdentityPartSchema = Type.String({
-  minLength: 1,
-  maxLength: 512,
-  pattern: "^\\S(?:.*\\S)?$",
-});
-export const UserChannelIdentitySchema = closedObject({
-  channelId: ChannelIdentityPartSchema,
-  accountId: ChannelIdentityPartSchema,
-  senderId: ChannelIdentityPartSchema,
-});
 export const UserChannelIdentityLinkSchema = closedObject({
   profileId: UserProfileIdSchema,
   identity: UserChannelIdentitySchema,

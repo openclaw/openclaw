@@ -14,14 +14,11 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
-import java.time.LocalDate
 import java.time.LocalDateTime
-import java.time.LocalTime
 import java.time.ZoneId
 
 class CronJobManagementTest {
@@ -133,41 +130,6 @@ class CronJobManagementTest {
   }
 
   @Test
-  fun newAutomationsUseTheChosenRepeatZoneAgentAndAGeneratedName() {
-    val zone = ZoneId.of("America/Los_Angeles")
-    val now = Instant.parse("2026-12-30T17:41:00Z").toEpochMilli()
-    val weekly = CronNewJob(instructions = "Review the notes.\nThen summarize.", repeat = CronRepeat.Weekly, time = LocalTime.of(17, 0))
-    val weeklyParams = objectJson(buildCronAddParams(weekly, agentId = "editor", zone = zone))
-
-    assertEquals("Review the notes.", weeklyParams.getValue("name").jsonPrimitive.content)
-    assertEquals("editor", weeklyParams.getValue("agentId").jsonPrimitive.content)
-    val renamed = objectJson(buildCronAddParams(weekly.copy(name = "Notes"), "editor", zone))
-    assertEquals(weeklyParams["declarationKey"], renamed.getValue("declarationKey"))
-    assertNotEquals(weeklyParams["declarationKey"], objectJson(buildCronAddParams(CronNewJob(instructions = "Other"), "editor", zone))["declarationKey"])
-    assertEquals(objectJson("""{"kind":"cron","expr":"0 17 * * 5","tz":"America/Los_Angeles"}"""), weeklyParams.getValue("schedule"))
-
-    val once = weekly.copy(repeat = CronRepeat.Once, date = LocalDate.of(2026, 12, 30), time = LocalTime.of(9, 41))
-    assertEquals(setOf(CronNewJobField.RunAt), once.invalidFields(now, zone))
-    val later = once.copy(time = LocalTime.of(9, 42))
-    assertEquals(emptySet<CronNewJobField>(), later.invalidFields(now, zone))
-    val laterParams = objectJson(buildCronAddParams(later, null, zone))
-    assertEquals("true", laterParams.getValue("deleteAfterRun").jsonPrimitive.content)
-    assertEquals(
-      "2026-12-30T17:42:00Z",
-      laterParams
-        .getValue("schedule")
-        .jsonObject
-        .getValue("at")
-        .jsonPrimitive.content,
-    )
-
-    val site = CronNewJob(instructions = "Check this page.", address = "ftp://example.com")
-    assertEquals(setOf(CronNewJobField.Address), site.invalidFields(now, zone))
-    val message = objectJson(buildCronAddParams(site.copy(address = "https://example.com"), null, zone)).getValue("payload").jsonObject.getValue("message")
-    assertEquals("Check this page.\nhttps://example.com", message.jsonPrimitive.content)
-  }
-
-  @Test
   fun unusualIntervalsAndClocksKeepTheirExactValueUntilEdited() {
     val zone = ZoneId.of("America/New_York")
     val anchor = CronClock.from(sourceMs = 1_772_953_265_123L, fallbackMs = 0L, zone = zone)
@@ -176,6 +138,7 @@ class CronJobManagementTest {
     assertEquals("90001" to CronIntervalUnit.Milliseconds, unusual.amount to unusual.unit)
     assertEquals(90_001L, unusual.everyMs)
     assertEquals(1_772_953_265_123L, anchor.instantMs(zone))
+    assertEquals(1_772_953_265_123L + 86_400_000L, anchor.copy(value = anchor.value.plusDays(1)).instantMs(zone))
     assertNull(unusual.copy(amount = Long.MAX_VALUE.toString(), unit = CronIntervalUnit.Days).everyMs)
 
     val skippedHour = anchor.copy(value = LocalDateTime.of(2027, 3, 14, 2, 30))
@@ -370,6 +333,9 @@ class CronJobManagementTest {
       )
     val generic = conflict.copy(details = conflict.details?.copy(code = "OTHER"))
 
+    val invalidSchedule = GatewayRequestRejected(generic.copy(message = "invalid cron.update params: CronPattern: Value out of range (99)"))
+    val rejectedSave = cronActionFailureNotice("job", GatewayCronAction.Save, invalidSchedule)
+    assertEquals(nativeText("Check the schedule expression and try again."), rejectedSave.message)
     assertTrue(isCronJobRevisionConflict(GatewayRequestRejected(conflict)))
     assertFalse(isCronJobRevisionConflict(GatewayRequestRejected(generic)))
     assertTrue(cronActionFailureNotice("job", GatewayCronAction.Run, GatewayRequestRejected(generic)).runNotStarted)

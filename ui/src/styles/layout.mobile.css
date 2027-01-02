@@ -28,19 +28,6 @@
   }
 }
 
-@media (max-width: 1320px) {
-  .chat-controls__model {
-    grid-area: model;
-    min-width: 0;
-    max-width: none;
-  }
-
-  .chat-controls__inline-select-trigger {
-    width: 100%;
-    max-width: none;
-  }
-}
-
 @media (max-width: 932px) {
   .shell:where(.shell--mobile-nav) {
     &,
@@ -559,23 +546,6 @@ html.openclaw-native-desktop body .shell--mobile-nav {
     gap: 12px;
   }
 
-  .card {
-    padding: 12px;
-  }
-
-  .card-title {
-    font-size: 13px;
-  }
-
-  .stat {
-    padding: 10px;
-    border-radius: var(--radius-md);
-  }
-
-  .stat-value {
-    font-size: 18px;
-  }
-
   .chat-thread {
     --chat-thread-padding-top: 0px;
 
@@ -620,12 +590,6 @@ html.openclaw-native-desktop body .shell--mobile-nav {
     min-height: 200px;
     max-height: 380px;
   }
-
-  .code-block {
-    padding: 8px;
-    border-radius: var(--radius-md);
-    font-size: 12px;
-  }
 }
 
 @media (max-width: 640px) {
@@ -653,19 +617,6 @@ html.openclaw-native-desktop body .shell--mobile-nav {
       padding-inline: 0;
     }
   }
-
-  .field input,
-  .field textarea,
-  .field select {
-    padding: 8px 10px;
-    border-radius: var(--radius-md);
-    font-size: 14px;
-  }
-
-  .btn {
-    padding: 8px 12px;
-    font-size: 12px;
-  }
 }
 
 @media (max-width: 400px) {
@@ -683,30 +634,7 @@ html.openclaw-native-desktop body .shell--mobile-nav {
     gap: 10px;
   }
 
-  .card {
-    padding: 10px;
-  }
-
-  .stat {
-    padding: 8px;
-  }
-
-  .stat-value {
-    font-size: 16px;
-  }
-
   .chat-bubble {
-    padding: 8px 10px;
-  }
-
-  .btn {
-    padding: 6px 10px;
-  }
-}
-
-@media (max-width: 900px) {
-  .data-table th,
-  .data-table td {
     padding: 8px 10px;
   }
 }
@@ -723,30 +651,14 @@ html.openclaw-native-desktop body .shell--mobile-nav {
 
   .data-table th,
   .data-table td {
-    padding: 8px 6px;
     font-size: 12px;
   }
 
   .data-table-pagination {
     flex-direction: column;
-    align-items: stretch;
-    gap: 8px;
-    padding: 10px 8px;
   }
 
   .data-table-pagination__controls {
     justify-content: center;
-  }
-
-  .data-table-search input {
-    font-size: 14px;
-    padding: 8px 10px;
-  }
-}
-
-@media (max-width: 560px) {
-  .data-table th,
-  .data-table td {
-    padding: 6px 4px;
   }
 }

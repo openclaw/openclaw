@@ -261,7 +261,7 @@ export type CronNextCheckProposal = {
   delayMs: number;
 };
 
-export type CronAgentExecutionPhase = EmbeddedAgentExecutionPhase;
+export type CronAgentExecutionPhase = EmbeddedAgentExecutionPhase | "result_ready";
 
 export type CronAgentExecutionStarted = {
   jobId: string;
@@ -440,6 +440,7 @@ export type CronAccessSource = {
 };
 
 export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource"> & {
+  failureDeliveryIntent?: string;
   openClawIdSuspension?: import("../gateway/openclaw-id/schedule-lineage.js").ScheduleLineage & {
     wasEnabled: boolean;
   };

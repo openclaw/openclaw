@@ -1,16 +1,19 @@
+import { readQueuedChatInputAdmission } from "./queued-chat-input-admission.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
 
 const AGENT_SESSION_RESET_COMMAND_RE = /^\/(new|reset)(?:\s+([\s\S]*))?$/i;
 
-export function isAgentSessionResetCommand(message: unknown): boolean {
-  return typeof message === "string" && AGENT_SESSION_RESET_COMMAND_RE.test(message);
-}
-
 export function matchAgentSessionResetCommand(
-  message: string,
-  client: Pick<GatewayClient, "internal"> | null | undefined,
+  message: unknown,
+  runId: unknown,
+  client?: Pick<GatewayClient, "internal"> | null,
 ): RegExpMatchArray | null {
-  return client?.internal?.agentToolCaller?.workerMessageOwner
-    ? null
-    : message.match(AGENT_SESSION_RESET_COMMAND_RE);
+  if (
+    typeof message !== "string" ||
+    client?.internal?.agentToolCaller?.workerMessageOwner ||
+    (typeof runId === "string" && readQueuedChatInputAdmission(runId)?.recoverQueuedInput)
+  ) {
+    return null;
+  }
+  return message.match(AGENT_SESSION_RESET_COMMAND_RE);
 }

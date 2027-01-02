@@ -102,7 +102,6 @@ internal fun GatewayCronRunHistoryState.withPage(
 }
 
 enum class GatewayCronAction {
-  Create,
   Run,
   Enable,
   Disable,
@@ -130,6 +129,7 @@ sealed interface GatewayCronActionState {
     val kind: GatewayCronNoticeKind,
     val deleted: Boolean = false,
     val runNotStarted: Boolean = false,
+    val action: GatewayCronAction? = null,
   ) : GatewayCronActionState
 }
 
@@ -315,20 +315,23 @@ internal fun cronActionFailureNotice(
       )
     }
 
+    action == GatewayCronAction.Save &&
+      error is GatewayRequestRejected &&
+      error.gatewayError.code == "INVALID_REQUEST" &&
+      error.gatewayError.message.contains("CronPattern:") -> {
+      GatewayCronActionState.Notice(
+        id = jobId,
+        message = nativeText("Check the schedule expression and try again."),
+        kind = GatewayCronNoticeKind.Error,
+      )
+    }
+
     action == GatewayCronAction.Run && error is GatewayRequestDefinitiveFailure -> {
       GatewayCronActionState.Notice(
         id = jobId,
         message = nativeText("Manual run didn’t start."),
         kind = GatewayCronNoticeKind.Warning,
         runNotStarted = true,
-      )
-    }
-
-    action == GatewayCronAction.Create && error !is GatewayRequestDefinitiveFailure -> {
-      GatewayCronActionState.Notice(
-        id = jobId,
-        message = nativeText("Couldn’t confirm the automation was created. Tap Create to try again. It won’t be added twice."),
-        kind = GatewayCronNoticeKind.Warning,
       )
     }
 

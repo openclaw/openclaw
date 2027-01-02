@@ -6,10 +6,12 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -57,9 +59,11 @@ class ChatMermaidBlockTest {
         }
       }
     }
-    composeRule.onNodeWithContentDescription("Copy diagram source").assertDoesNotExist()
+    composeRule.onNodeWithContentDescription("Rendering diagram…").assertDoesNotExist()
     composeRule.runOnIdle { markdown.value += "```\n" }
-    composeRule.onNodeWithContentDescription("Copy diagram source").assertIsDisplayed().performClick()
+    composeRule.waitUntil(5_000) { composeRule.onAllNodesWithText("Couldn’t draw this diagram").fetchSemanticsNodes().isNotEmpty() }
+    composeRule.onNodeWithText(source.trimEnd()).assertIsDisplayed()
+    composeRule.onNodeWithContentDescription("Copy code").performClick()
     composeRule.runOnIdle {
       assertEquals(
         source,
@@ -69,10 +73,39 @@ class ChatMermaidBlockTest {
           ?.toString(),
       )
     }
-    composeRule.onNodeWithContentDescription("Diagram options").performClick()
-    composeRule.onNodeWithText("View source").performClick()
-    composeRule.onNodeWithText(source.trimEnd()).assertIsDisplayed()
-    composeRule.onNodeWithContentDescription("Diagram options").performClick()
-    composeRule.onNodeWithText("View diagram").assertIsDisplayed()
+  }
+
+  @Test
+  fun jsonOpensAsATreeAndKeepsItsOriginalSource() {
+    val source = """{"title": "Open \u0022studio\"", "note": null, "cover": {"image": "Sunset.jpg"}, "steps": ["Draft", "Ship"]}"""
+    val broken = listOf("""{"title": """, """{"token": YOUR_TOKEN}""")
+    val code = mutableStateOf(source)
+    composeRule.setContent {
+      ClawDesignTheme { key(code.value) { ChatCodeReader(code.value, "json", onQuote = null, onDismiss = {}) } }
+    }
+    composeRule.waitUntil(5_000) { composeRule.onAllNodesWithText("Tree").fetchSemanticsNodes().isNotEmpty() }
+    listOf("title: Open \"studio\"", "note: null", "image: Sunset.jpg").forEach { composeRule.onNodeWithText(it).assertIsDisplayed() }
+    composeRule.onNodeWithText("0: Draft").assertDoesNotExist()
+    composeRule.onNodeWithText("steps").performClick()
+    composeRule.onNodeWithText("0: Draft").assertExists()
+    composeRule.onNodeWithContentDescription("Copy code").performClick()
+    composeRule.runOnIdle {
+      assertEquals(
+        source,
+        clipboard.primaryClip
+          ?.getItemAt(0)
+          ?.text
+          ?.toString(),
+      )
+    }
+    composeRule.onNodeWithText("Raw").performClick()
+    composeRule.onNodeWithText(source).assertIsDisplayed()
+    composeRule.onNodeWithText("Tree").performClick()
+    composeRule.onNodeWithText("0: Draft").assertExists()
+    broken.forEach { text ->
+      composeRule.runOnIdle { code.value = text }
+      composeRule.onNodeWithText("Tree").assertDoesNotExist()
+      composeRule.onNodeWithText(text.trimEnd()).assertIsDisplayed()
+    }
   }
 }

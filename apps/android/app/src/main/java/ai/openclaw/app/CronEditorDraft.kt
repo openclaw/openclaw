@@ -3,6 +3,7 @@ package ai.openclaw.app
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 
 private const val MAX_DATE_TIMESTAMP_MS = 8_640_000_000_000_000L
 
@@ -41,8 +42,7 @@ data class CronClock(
         source =
           LocalDateTime
             .ofInstant(Instant.ofEpochMilli(sourceMs ?: fallbackMs), zone)
-            .withSecond(0)
-            .withNano(0),
+            .let { if (sourceMs == null) it.truncatedTo(ChronoUnit.MINUTES) else it },
       )
   }
 }

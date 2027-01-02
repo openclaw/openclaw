@@ -4,7 +4,6 @@ import {
   agentTabIconShape,
   type TabIconPreference,
 } from "../../../../packages/gateway-protocol/src/schema/tab-icon.ts";
-import { controlUiFaviconBaseSvg } from "../../app/control-ui-environment-presentation.runtime.ts";
 import { inferControlUiPublicAssetPath } from "../../app/public-assets.ts";
 import { LobsterSvg } from "../../components/lobster-pet-artwork.tsx";
 import type { LobsterPetPalette } from "../../components/lobster-pet-contract.ts";
@@ -14,6 +13,7 @@ import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import {
   IdentityAvatarImage,
+  createClawAvatarSource,
   createIdentityAvatarPresentation,
 } from "../../components/solid/identity-avatar-image.tsx";
 import { SettingsRow, SettingsSegmented } from "../../components/solid/settings-ui.tsx";
@@ -106,9 +106,8 @@ function TabIconPick(props: {
 }
 
 export function TabIconRow(props: TabIconViewProps) {
-  const defaultSource = createMemo(
-    () => controlUiFaviconBaseSvg() ?? inferControlUiPublicAssetPath("favicon.svg"),
-  );
+  const clawSource = createClawAvatarSource();
+  const defaultSource = createMemo(() => controlUiIconPreviewsProjection().baseSvg ?? clawSource());
   const lobsterdexEnabled = () => props.lobsterdexEnabled !== false;
   const lobsters = createMemo(() => (lobsterdexEnabled() ? (props.tabIconLobsters ?? []) : []));
   const lobsterMode = () => lobsterdexEnabled() && (props.tabIcon?.startsWith("lobster:") ?? false);

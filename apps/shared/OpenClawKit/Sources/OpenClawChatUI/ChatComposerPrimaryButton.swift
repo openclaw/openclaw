@@ -47,7 +47,7 @@ extension OpenClawChatComposer {
 
     var stopButtonFill: Color {
         #if os(iOS)
-        OpenClawChatTheme.accent
+        OpenClawChatTheme.composerAction
         #else
         OpenClawChatTheme.danger
         #endif
@@ -110,7 +110,7 @@ extension OpenClawChatComposer {
             stop: .init(
                 canStop: self.viewModel.hasAbortableRun,
                 isAborting: self.viewModel.isAborting,
-                ink: Color(uiColor: OpenClawIOSBrand.danger),
+                ink: Color(uiColor: OpenClawIOSBrand.stopGlyph),
                 action: { self.viewModel.abort() }),
             talkControl: self.talkControl,
             sessionKey: self.viewModel.sessionKey,
@@ -388,7 +388,7 @@ struct ChatComposerPrimaryButton: View {
 
     private func ink(for role: ChatComposerPrimaryRole) -> Color {
         switch role {
-        case .talk: .white
+        case .talk: OpenClawChatTheme.composerActionInk
         case .send: self.send.ink
         case .stop: self.stop.ink
         }
@@ -397,7 +397,8 @@ struct ChatComposerPrimaryButton: View {
     private func fill(for role: ChatComposerPrimaryRole) -> AnyShapeStyle {
         switch role {
         case .talk:
-            AnyShapeStyle(OpenClawChatTheme.accent.opacity(self.talkControl?.isGatewayConnected == true ? 1 : 0.4))
+            AnyShapeStyle(
+                OpenClawChatTheme.composerAction.opacity(self.talkControl?.isGatewayConnected == true ? 1 : 0.4))
         case .send:
             AnyShapeStyle(self.send.isEnabled ? self.send.fill : self.send.disabledFill)
         case .stop:
