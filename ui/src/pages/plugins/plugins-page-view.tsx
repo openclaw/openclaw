@@ -157,6 +157,12 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
     identity: { description?: string; publisher?: string },
   ) => void page().skillPreview.open(request, identity);
   const actions = {
+    openPluginCatalog: () => {
+      page().context.navigate("plugins", {
+        pathname: pathForRoute("plugins", page().context.basePath),
+        search: "",
+      });
+    },
     openPluginSettings: (pluginId: string | null) => {
       page().context.navigate("plugin-settings", {
         pathname: pluginId
@@ -307,6 +313,8 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
         query={query()}
         onTabChange={actions.selectSettingsTab}
         onQueryChange={setQuery}
+        exploreHref={pathForRoute("plugins", page().context.basePath)}
+        onOpenCatalog={() => actions.openPluginCatalog()}
         pluginHref={(pluginId) => pathForPluginSettings(pluginId, page().context.basePath)}
         onOpenPlugin={(id) => {
           installedOrigin = { id, epoch: page().gateway.epoch };
