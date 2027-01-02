@@ -325,11 +325,19 @@ export function resolveShellPositionalCarrier(argv: readonly string[], firstExpa
   const quoted = forwarding === '"$@"' || forwarding === '"${@}"';
   const shell = normalizeExecutableToken(argv[0] ?? "");
   const splits = shell !== "zsh" && shell !== "fish";
-  const extended =
-    shell === "ksh" || (shell === "bash" && argv.slice(1, valueTokenIndex).includes("extglob"));
-  const stable = (value: string) =>
-    value.length > 0 &&
-    (!splits || (!/[ \t\n*?]|\[[^[]*\]/u.test(value) && !(extended && /[+@!]\(/u.test(value))));
+  const globs = shell === "bash" ? bashGlobbing(argv, valueTokenIndex) : undefined;
+  const extended = shell === "ksh" || globs?.extended;
+  const stable = (value: string) => {
+    if (!value || !splits) {
+      return Boolean(value);
+    }
+    if (/[ \t\n]/u.test(value)) {
+      return false;
+    }
+    return (
+      globs?.disabled || (!/[*?]|\[[^[]*\]/u.test(value) && !(extended && /[+@!]\(/u.test(value)))
+    );
+  };
   let index = valueTokenIndex + 1;
   let executable = argv[index] ?? "";
   if (splits && zero?.startsWith("$")) {
@@ -530,26 +538,14 @@ export function isPowerShellInlineEncodedCommandFlag(token: string): boolean {
   return POWERSHELL_ENCODED.has(powerShellSwitchKey(token) ?? "");
 }
 
-export function resolvePosixShellOptions(
+function visitPosixShellOptions(
   argv: readonly string[],
-  initial?: { autoExport: boolean; errexit: boolean; nounset: boolean },
+  shell: string,
+  apply: (flag: string, enabled: boolean, name?: string) => void,
+  commandIndex?: number,
 ) {
-  const shell = normalizeExecutableToken(argv[0] ?? "");
   const scan = createShellOptionScanner(argv);
-  let autoExport = initial?.autoExport ?? false;
-  let errexit = initial?.errexit ?? false;
-  let nounset = initial?.nounset ?? false;
-  const apply = (flag: string, enabled: boolean, name?: string) => {
-    const option = shell === "zsh" ? name?.replaceAll("_", "").toLowerCase() : name;
-    if (flag === "a" || option === "allexport") {
-      autoExport = enabled;
-    } else if (flag === "e" || option === "errexit") {
-      errexit = enabled;
-    } else if (flag === "u" || option === "nounset") {
-      nounset = enabled;
-    }
-  };
-  for (let i = 1; i < argv.length;) {
+  for (let i = 1; i < (commandIndex ?? argv.length);) {
     const { token, terminator } = scan(i);
     if (terminator || !/^[+-]/u.test(token)) {
       break;
@@ -565,15 +561,62 @@ export function resolvePosixShellOptions(
           apply(
             flag,
             token[0] === "-",
-            flag === "o" ? (attached ?? argv[i + 1 + offset]) : undefined,
+            flag === "o" || flag === "O" ? (attached ?? argv[i + 1 + offset]) : undefined,
           );
         });
     }
-    if (POSIX_INLINE_COMMAND_FLAGS.has(token) || parseCombinedCommandFlag(token, shell)) {
+    if (
+      commandIndex === undefined &&
+      (POSIX_INLINE_COMMAND_FLAGS.has(token) || parseCombinedCommandFlag(token, shell))
+    ) {
       break;
     }
     i += advance;
   }
+}
+
+function bashGlobbing(argv: readonly string[], commandIndex: number) {
+  let disabled = false;
+  const patterns = { extglob: false, nullglob: false, nocaseglob: false };
+  visitPosixShellOptions(
+    argv,
+    "bash",
+    (flag, enabled, name) => {
+      if (flag === "f" || (flag === "o" && name === "noglob")) {
+        disabled = enabled;
+      } else if (
+        flag === "O" &&
+        (name === "extglob" || name === "nullglob" || name === "nocaseglob")
+      ) {
+        patterns[name] = enabled;
+      }
+    },
+    commandIndex,
+  );
+  return { disabled, extended: patterns.extglob || patterns.nullglob || patterns.nocaseglob };
+}
+
+export function resolvePosixShellOptions(
+  argv: readonly string[],
+  initial?: { autoExport: boolean; errexit: boolean; nounset: boolean },
+) {
+  const shell = normalizeExecutableToken(argv[0] ?? "");
+  let autoExport = initial?.autoExport ?? false;
+  let errexit = initial?.errexit ?? false;
+  let nounset = initial?.nounset ?? false;
+  visitPosixShellOptions(argv, shell, (flag, enabled, name) => {
+    if (flag === "O") {
+      return;
+    }
+    const option = shell === "zsh" ? name?.replaceAll("_", "").toLowerCase() : name;
+    if (flag === "a" || option === "allexport") {
+      autoExport = enabled;
+    } else if (flag === "e" || option === "errexit") {
+      errexit = enabled;
+    } else if (flag === "u" || option === "nounset") {
+      nounset = enabled;
+    }
+  });
   return { autoExport, errexit, nounset };
 }
 

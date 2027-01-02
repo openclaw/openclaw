@@ -1483,10 +1483,29 @@ it.skipIf(process.platform === "win32")(
     await f.expectAllowed(run + " 'part*' ''", saved, true);
     await f.reject(run + " part* ''", saved);
     expect((await f.persist(run + " part* ''")).entries).toEqual([]);
-    const ext = "bash -O extglob +c -- ";
     const pattern = [{ pattern: tool, argPattern: f.hash([tool, "@(a|b)"]) }];
-    await f.expectAllowed(ext + `'$0 "$@"' report '@(a|b)'`, pattern, true);
-    await f.reject(ext + "'$0 $@' report '@(a|b)'", pattern);
+    await f.expectAllowed(`bash -O extglob +c -- '$0 "$@"' report '@(a|b)'`, pattern, true);
+    for (const options of [
+      "+O extglob +c",
+      "-O extglob +c +O extglob",
+      "-Ofc extglob",
+      "-O extglob -o noglob +c",
+      "-O nullglob +O nullglob +c",
+    ]) {
+      await f.expectAllowed(`bash ${options} -- '$0 $@' report '@(a|b)'`, pattern, true);
+    }
+    for (const options of [
+      "-O extglob +c",
+      "+O extglob -Oc extglob",
+      "-O extglob -f +c +f",
+      "-O nullglob +O extglob +c",
+      "-O nocaseglob +c",
+    ]) {
+      await f.reject(`bash ${options} -- '$0 $@' report '@(a|b)'`, pattern);
+    }
+    await f.reject("bash -f +c -- '$0 $@' report 'a b'", [
+      { pattern: tool, argPattern: f.hash([tool, "a b"]) },
+    ]);
     fs.mkdirSync(path.join(f.dir, "~"));
     const literal = f.write("~/report", "", true);
     const positional = `bash +c -- '"$0" "$@"' '~/report' ''`;
