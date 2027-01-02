@@ -11,7 +11,10 @@ import {
   switchSessionBranch,
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
-import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  closeOpenClawAgentDatabasesForTest,
+} from "../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as completeSessionEntries from "./complete-session-entries.js";
@@ -315,7 +318,8 @@ describe("managed attachment fork retention", () => {
   it("keeps files while another agent's chats cannot be read", async () => {
     await seedChat("ops", "fork", { forkSource: { sessionKey, sessionId: "deleted" } });
     await seedChat("main", "other", {});
-    closeOpenClawAgentDatabasesForTest();
+    await closeOpenClawAgentDatabasesAsync(state.stateDir);
+    closeOpenClawAgentDatabasesForTest(state.stateDir);
     const database = resolveOpenClawAgentSqlitePath({ agentId: "ops" });
     const contents = fs.readFileSync(database);
     fs.writeFileSync(database, "unreadable");
