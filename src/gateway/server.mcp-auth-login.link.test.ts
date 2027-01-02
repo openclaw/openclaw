@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { text } from "node:stream/consumers";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, describe, expect, it } from "vitest";
 import type {
@@ -341,6 +342,123 @@ describe("registered mcp.authLogin shared links", () => {
       grantedScope = "docs.read docs.search";
       await signIn();
       expect(await servers()).toEqual([{ serverName: "docs", state: "authorized" }]);
+    } finally {
+      suite.effects.endpoint = undefined;
+      await suite.configure();
+      await clearMcpOAuthCredentials(identity());
+    }
+  });
+
+  it("registers the Settings callback for added scopes while the CLI sign-in keeps renewing", async () => {
+    const oauth = { scope: "docs.read docs.search", strictScope: true };
+    await suite.configure({ ...suite.config, oauth });
+    const issuer = new URL(suite.resourceUrl).origin;
+    const cliClient = {
+      client_id: "cli-client",
+      redirect_uris: ["http://127.0.0.1:8989/oauth/callback"],
+      issuer,
+    };
+    const registered = new Map([[cliClient.client_id, cliClient.redirect_uris]]);
+    const grants = new Map([["cli-refresh", { client: "cli-client", scope: "docs.read" }]]);
+    const codes = new Map<string, { client: string; redirect: string; scope: string }>();
+    const renewals: string[] = [];
+    suite.effects.endpoint = async (request, response) => {
+      const url = new URL(request.url ?? "/", issuer);
+      const reply = (value: unknown, status = 200) => {
+        response.writeHead(status).end(JSON.stringify(value));
+        return true;
+      };
+      if (url.pathname === "/register") {
+        const metadata = JSON.parse(await text(request)) as { redirect_uris: string[] };
+        const client_id = `registered-${registered.size}`;
+        registered.set(client_id, metadata.redirect_uris);
+        return reply({ ...metadata, client_id }, 201);
+      }
+      if (url.pathname === "/authorize") {
+        const client = url.searchParams.get("client_id") ?? "";
+        const redirect = url.searchParams.get("redirect_uri") ?? "";
+        if (!registered.get(client)?.includes(redirect)) {
+          return reply({ error: "invalid_request" }, 400);
+        }
+        const code = `code-${codes.size + 1}`;
+        codes.set(code, { client, redirect, scope: url.searchParams.get("scope") ?? "" });
+        const location = new URL(redirect);
+        location.searchParams.set("state", url.searchParams.get("state") ?? "");
+        location.searchParams.set("code", code);
+        response.writeHead(302, { Location: location.href }).end();
+        return true;
+      }
+      if (url.pathname !== "/token") {
+        return false;
+      }
+      const form = new URLSearchParams(await text(request));
+      const client = form.get("client_id") ?? "";
+      const renewed = form.get("refresh_token") ?? "";
+      const code = codes.get(form.get("code") ?? "");
+      const grant = form.has("code")
+        ? code?.redirect === form.get("redirect_uri")
+          ? code
+          : undefined
+        : grants.get(renewed);
+      if (grant?.client !== client) {
+        return reply({ error: "invalid_grant" }, 400);
+      }
+      if (!form.has("code")) {
+        renewals.push(client);
+        grants.delete(renewed);
+      }
+      const refresh_token = `refresh-${codes.size}-${renewals.length}`;
+      grants.set(refresh_token, { client, scope: grant.scope });
+      return reply({
+        access_token: `access for ${grant.scope}`,
+        refresh_token,
+        token_type: "Bearer",
+        expires_in: 1,
+        scope: grant.scope,
+      });
+    };
+    seedMcpOAuthStoreForTest(identity().storeKey, {
+      clientInformation: cliClient,
+      tokens: {
+        access_token: "saved-access",
+        refresh_token: "cli-refresh",
+        token_type: "Bearer",
+        issuer,
+        scope: "docs.read",
+      },
+      tokenExpiresAt: 1,
+      tokensAuthorizationServerUrl: issuer,
+    });
+    const renew = () => resolveMcpOAuthAccessToken({ identity: identity(), config: oauth });
+    const approve = (opened: URL) =>
+      fetch(new URL(`/authorize${opened.search}`, issuer), { redirect: "manual" });
+    try {
+      const abandoned = await begin();
+      expect((await approve(abandoned.opened)).status).toBe(302);
+      expect(await renew()).toBe("access for docs.read");
+      expect((await store()).clientInformation).toEqual(cliClient);
+      await rpcReq(owner, "wizard.cancel", { sessionId: abandoned.sessionId });
+      await terminal(abandoned.sessionId);
+      expect(await renew()).toBe("access for docs.read");
+      const kept = await store();
+      expect(kept.clientInformation).toEqual(cliClient);
+      expect(kept).not.toHaveProperty("pendingClientInformation");
+
+      const settings = await begin();
+      const approved = await approve(settings.opened);
+      expect(await renew()).toBe("access for docs.read");
+      const returned = expectDefined(approved.headers.get("location") ?? undefined, "callback");
+      expect((await fetch(returned)).status).toBe(200);
+      expect(await terminal(settings.sessionId)).toMatchObject({ status: "done" });
+      const replaced = await store();
+      expect(replaced.clientInformation).toMatchObject({
+        client_id: settings.opened.searchParams.get("client_id"),
+        redirect_uris: [settings.opened.searchParams.get("redirect_uri")],
+      });
+      expect(replaced).not.toHaveProperty("pendingClientInformation");
+      expect(await renew()).toBe("access for docs.read docs.search");
+      expect(renewals).toEqual(["cli-client", "cli-client", "cli-client", "registered-2"]);
+      expect([...registered.keys()]).toEqual(["cli-client", "registered-1", "registered-2"]);
     } finally {
       suite.effects.endpoint = undefined;
       await suite.configure();

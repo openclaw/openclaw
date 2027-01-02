@@ -1,7 +1,10 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isTransientNetworkError } from "../infra/retryable-network-errors.js";
 import { logWarn } from "../logger.js";
-import { McpOAuthCredentialsRetainedError } from "./mcp-oauth-provider.js";
+import {
+  McpOAuthCredentialsRetainedError,
+  McpOAuthRegistrationUnavailableError,
+} from "./mcp-oauth-provider.js";
 import { McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
 
 export type McpOAuthSignInAudience = "operator" | "anyone";
@@ -76,6 +79,9 @@ export async function describeMcpOAuthSignInFailure(
       message:
         "The sign-in service rejected this attempt. Your existing connection was kept. Review its settings before signing in again.",
     };
+  }
+  if (error instanceof McpOAuthRegistrationUnavailableError) {
+    return { reason: "registration-unavailable", message: error.message };
   }
   if (error instanceof McpOAuthScopeLimitError) {
     return {

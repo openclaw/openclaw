@@ -534,6 +534,7 @@ async function runMcpOAuthAuthorizationAttempt(
     suppressStoredTokens: params.suppressStoredTokens,
     retainStoredCredentials: params.forceReauthorization || params.retainStoredCredentials,
     replaceAuthorization: Boolean(params.authorizationCode) || params.suppressStoredTokens,
+    exchangesCode: Boolean(params.authorizationCode),
     lease,
     login: params.login,
     storeContext: context,

@@ -132,11 +132,13 @@ export function parseMcpOAuthStoreJson(storeKey: string, raw: string): McpOAuthS
   if (!isRecord(value)) {
     throw new McpOAuthStoreCorruptionError(storeKey, "store_json must contain an object");
   }
-  if (
-    value.clientInformation !== undefined &&
-    !OAuthClientInformationSchema.safeParse(value.clientInformation).success
-  ) {
-    throw new McpOAuthStoreCorruptionError(storeKey, "clientInformation is invalid");
+  for (const field of ["clientInformation", "pendingClientInformation"] as const) {
+    if (
+      value[field] !== undefined &&
+      !OAuthClientInformationSchema.safeParse(value[field]).success
+    ) {
+      throw new McpOAuthStoreCorruptionError(storeKey, `${field} is invalid`);
+    }
   }
   if (value.tokens !== undefined && !OAuthTokensSchema.safeParse(value.tokens).success) {
     throw new McpOAuthStoreCorruptionError(storeKey, "tokens are invalid");

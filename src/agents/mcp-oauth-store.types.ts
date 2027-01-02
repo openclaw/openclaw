@@ -18,6 +18,7 @@ export type McpOAuthStore = {
   discoveryState?: OAuthDiscoveryState;
   lastAuthorizationUrl?: string;
   redirectUrl?: string;
+  pendingClientInformation?: OAuthClientInformationMixed;
   pendingAuthorizationChallenge?: {
     resourceMetadataUrl?: string;
     scope?: string;
@@ -42,6 +43,7 @@ export type McpOAuthMutation =
       authorizationUrl: string;
       redirectUrl?: string;
       codeVerifier?: string;
+      clientInformation?: OAuthClientInformationMixed;
     }
   | { kind: "discoveryState"; discoveryState: OAuthDiscoveryState }
   | {

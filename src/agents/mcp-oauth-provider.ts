@@ -25,7 +25,10 @@ import {
 import { hasMcpOAuthIssuer, projectMcpOAuthCredentialsStatus } from "./mcp-oauth-status.js";
 import { mcpOAuthAuthorizationRequiredError } from "./mcp-oauth-store.authorization.js";
 import { readMcpOAuthStore, mutateMcpOAuthStore, type McpOAuthStore } from "./mcp-oauth-store.js";
-import { MCP_OAUTH_DEFAULT_REDIRECT_URL } from "./mcp-oauth-store.mutations.js";
+import {
+  MCP_OAUTH_DEFAULT_REDIRECT_URL,
+  resolveMcpOAuthAttemptClient,
+} from "./mcp-oauth-store.mutations.js";
 import type { McpOAuthMutation, McpOAuthScopeLimit } from "./mcp-oauth-store.types.js";
 
 export type McpOAuthConfig = {
@@ -49,6 +52,15 @@ export class McpOAuthCredentialsRetainedError extends Error {
   constructor() {
     super("Existing authentication was retained. Use the CLI sign-in flow.");
     this.name = "McpOAuthCredentialsRetainedError";
+  }
+}
+
+export class McpOAuthRegistrationUnavailableError extends Error {
+  constructor() {
+    super(
+      "This sign-in uses a different callback address from your existing connection, and the service does not let OpenClaw register it. Your existing connection was kept. Sign in the way you first connected, or ask the provider to support dynamic client registration.",
+    );
+    this.name = "McpOAuthRegistrationUnavailableError";
   }
 }
 
@@ -101,6 +113,7 @@ export async function createMcpOAuthClientProvider(params: {
   suppressStoredTokens?: boolean;
   retainStoredCredentials?: boolean;
   replaceAuthorization?: boolean;
+  exchangesCode?: boolean;
   lease: OpenClawStateAsyncLeaseContext;
   login?: McpOAuthLoginLifecycle;
   storeContext: OpenClawStateWorkerContext;
@@ -114,6 +127,8 @@ export async function createMcpOAuthClientProvider(params: {
   let selectedMetadataClientId: string | undefined;
   let callbackRelayUrl: string | undefined;
   let preparedVerifier: string | undefined;
+  let preparedClient: McpOAuthStore["clientInformation"];
+  const keepsSavedClient = params.retainStoredCredentials === true && !params.exchangesCode;
   let prepared: { redirectUrl?: string } | { error: unknown } = {};
   const readStore = async () => {
     params.login?.assertCurrent();
@@ -247,12 +262,15 @@ export async function createMcpOAuthClientProvider(params: {
       if (!canReuseStoredTokens(store)) {
         assertAuthorizationRedirectAllowed();
       }
-      const clientInformation = store.clientInformation;
+      const clientInformation = params.exchangesCode
+        ? resolveMcpOAuthAttemptClient(store)
+        : store.clientInformation;
       if (clientInformation && !hasMcpOAuthIssuer(clientInformation)) {
         assertAuthorizationRedirectAllowed();
         return undefined;
       }
       const clientInUse =
+        !keepsSavedClient &&
         store.tokens !== undefined &&
         (params.allowAuthorizationRedirect !== true ||
           projectMcpOAuthCredentialsStatus(store).state === "authorized");
@@ -266,13 +284,26 @@ export async function createMcpOAuthClientProvider(params: {
           resolveOAuthRedirectUrl(config, store),
         )
       ) {
+        const metadata = store.discoveryState?.authorizationServerMetadata;
+        if (
+          keepsSavedClient &&
+          metadata &&
+          !metadata.registration_endpoint &&
+          !(clientMetadataUrl && metadata.client_id_metadata_document_supported)
+        ) {
+          throw new McpOAuthRegistrationUnavailableError();
+        }
         return undefined;
       }
       selectedMetadataClientId = mcpOAuthMetadataClientId(clientInformation);
       return clientInformation;
     },
     async saveClientInformation(clientInformation) {
-      await updateStore({ kind: "clientInformation", clientInformation });
+      if (keepsSavedClient) {
+        preparedClient = clientInformation;
+      } else {
+        await updateStore({ kind: "clientInformation", clientInformation });
+      }
       selectedMetadataClientId = mcpOAuthMetadataClientId(clientInformation);
       params.login?.assertCurrent();
     },
@@ -356,6 +387,7 @@ export async function createMcpOAuthClientProvider(params: {
           authorizationUrl: authorizationUrl.toString(),
           redirectUrl: callbackRelayUrl ?? normalizeOptionalString(config.redirectUrl),
           codeVerifier: preparedVerifier,
+          clientInformation: preparedClient,
         },
         {
           onAcknowledged: () => {

@@ -5,6 +5,14 @@ import type { McpOAuthMutation, McpOAuthStore } from "./mcp-oauth-store.types.js
 
 export const MCP_OAUTH_DEFAULT_REDIRECT_URL = "http://127.0.0.1:8989/oauth/callback";
 
+export function resolveMcpOAuthAttemptClient(
+  store: McpOAuthStore,
+): McpOAuthStore["clientInformation"] {
+  const pending = store.pendingClientInformation;
+  const requested = URL.parse(store.lastAuthorizationUrl ?? "")?.searchParams.get("client_id");
+  return pending && pending.client_id === requested ? pending : store.clientInformation;
+}
+
 function beginMcpOAuthAuthorization(store: McpOAuthStore): McpOAuthStore {
   const next = { ...store };
   if (next.credentialState === "uninitialized") {
@@ -109,6 +117,7 @@ export function applyMcpOAuthMutation(
             mutation.redirectUrl ??
             normalizeOptionalString(store.redirectUrl) ??
             MCP_OAUTH_DEFAULT_REDIRECT_URL,
+          pendingClientInformation: mutation.clientInformation,
         },
         applied: true,
       };
@@ -124,6 +133,7 @@ export function applyMcpOAuthMutation(
       delete next.codeVerifier;
       delete next.lastAuthorizationUrl;
       delete next.redirectUrl;
+      delete next.pendingClientInformation;
       return { store: next, applied: true };
     }
     case "tokens": {
@@ -138,6 +148,13 @@ export function applyMcpOAuthMutation(
           : randomUUID();
       if (mutation.refreshClaim !== undefined || mutation.replaceAuthorization) {
         delete next.refreshClaim;
+      }
+      if (mutation.replaceAuthorization) {
+        const client = resolveMcpOAuthAttemptClient(store);
+        if (client) {
+          next.clientInformation = client;
+        }
+        delete next.pendingClientInformation;
       }
       delete next.credentialState;
       delete next.pendingAuthorizationChallenge;
@@ -160,6 +177,7 @@ export function applyMcpOAuthMutation(
       const next = { ...store };
       if (scope === "all" || scope === "client") {
         delete next.clientInformation;
+        delete next.pendingClientInformation;
       }
       if ((scope === "all" || scope === "tokens") && !suppressStoredTokens) {
         delete next.tokens;

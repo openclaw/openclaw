@@ -27,9 +27,12 @@ import {
   type McpOAuthIdentity,
 } from "./mcp-oauth-identity.js";
 import { completeOperatorMcpOAuthLink, startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
+import type { McpOAuthLoginLifecycle } from "./mcp-oauth-provider.js";
 import { confirmMcpOAuthGrantedScope, McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
 import * as oauthStore from "./mcp-oauth-store.js";
 import { readMcpOAuthStoreReadOnly, type McpOAuthStore } from "./mcp-oauth-store.js";
+import { parseMcpOAuthStoreJson } from "./mcp-oauth-store.kernel.js";
+import { applyMcpOAuthMutation } from "./mcp-oauth-store.mutations.js";
 import {
   scopedMcpServerConfig,
   startScopedMcpServer,
@@ -1107,6 +1110,163 @@ it("accepts only the new link after the list grew", async () => {
   await using session = openSession(oauth);
   await expect(session.call("write_page")).resolves.toMatchObject({
     content: [{ text: "page text" }],
+  });
+});
+
+const CLI_CALLBACK = "http://127.0.0.1:8989/oauth/callback";
+const cliClient = () => ({
+  client_id: "cli-client",
+  redirect_uris: [CLI_CALLBACK],
+  issuer: fixture.origin,
+});
+const refreshClients = () =>
+  fixture.refreshRequests.map((body) => new URLSearchParams(body).get("client_id"));
+const askForEveryScope = (callback: string, login?: McpOAuthLoginLifecycle) =>
+  startMcpOAuthAuthorization(operator(), configFor(READ_WRITE), {
+    redirectUrl: callback,
+    requestFullScope: true,
+    ...(login ? { login } : {}),
+  });
+
+describe("consent for added scopes from another callback", () => {
+  it("replaces the client together with the grant after a restart", async () => {
+    seedGrant("docs.read", { clientInformation: cliClient(), tokenExpiresAt: 1 });
+    await askForEveryScope(redirectUrl);
+    const pending = await readStore();
+    expect(pending.clientInformation).toEqual(cliClient());
+    expect(pending.pendingClientInformation).toMatchObject({
+      client_id: "fixture-client",
+      redirect_uris: [redirectUrl],
+    });
+    fixture.control.refreshScope = "docs.read";
+    expect(await accessToken(READ_WRITE)).toBe("fixture-access-1");
+    expect(refreshClients()).toEqual(["cli-client"]);
+    expect((await readStore()).pendingClientInformation).toEqual(pending.pendingClientInformation);
+
+    await closeOpenClawStateDatabaseAsync();
+    closeOpenClawStateDatabaseForTest();
+    fixture.authorize("docs.read docs.write");
+    fixture.control.codeScope = "docs.read docs.write";
+    fixture.control.expiresIn = 1;
+    await finishSignIn(READ_WRITE);
+    const replaced = await readStore();
+    expect(replaced.clientInformation).toEqual(pending.pendingClientInformation);
+    expect(replaced).not.toHaveProperty("pendingClientInformation");
+    fixture.control.refreshScope = "docs.read docs.write";
+    expect(await accessToken(READ_WRITE)).toBe("fixture-access-3");
+    expect(refreshClients()).toEqual(["cli-client", "fixture-client"]);
+  });
+
+  it.each([
+    { client: "already registered for it", saved: () => cliClient(), callback: CLI_CALLBACK },
+    {
+      client: "identified by a metadata URL",
+      saved: () => ({ client_id: "https://clients.example/openclaw", issuer: fixture.origin }),
+      callback: redirectUrl,
+    },
+  ])("reuses a saved client $client", async ({ saved, callback }) => {
+    seedGrant("docs.read", { clientInformation: cliClient() });
+    await askForEveryScope("https://gateway.example/oauth/provider/callback");
+    const { pendingClientInformation } = await readStore();
+    expect(pendingClientInformation).toBeDefined();
+    expect(fixture.registrations).toHaveLength(1);
+    seedGrant("docs.read", { ...(await readStore()), clientInformation: saved() });
+
+    const started = await askForEveryScope(callback);
+    if (started.status !== "redirect") {
+      throw new Error("Expected a sign-in address");
+    }
+    const requested = new URL(started.authorizationUrl).searchParams;
+    expect(requested.get("client_id")).toBe(saved().client_id);
+    expect(await readStore()).not.toHaveProperty("pendingClientInformation");
+    fixture.authorize("docs.read docs.write");
+    fixture.control.codeScope = "docs.read docs.write";
+    await finishSignIn(READ_WRITE);
+    expect((await readStore()).clientInformation).toEqual(saved());
+    expect(fixture.registrations).toHaveLength(1);
+  });
+
+  it("explains a service without registration and keeps the saved sign-in", async () => {
+    fixture.control.refusesRegistration = true;
+    fixture.control.refreshScope = "docs.read";
+    seedGrant("docs.read", { clientInformation: cliClient(), tokenExpiresAt: 1 });
+    const { clientInformation, tokens } = await readStore();
+    await expect(
+      startOperatorMcpOAuthLink({ ...linkParams(READ_WRITE), requestFullScope: true }),
+    ).rejects.toThrow("the service does not let OpenClaw register it");
+    const kept = await readStore();
+    expect(kept).toMatchObject({ clientInformation, tokens });
+    expect(kept.lastAuthorizationUrl).toBeUndefined();
+    expect(await accessToken(READ_WRITE)).toBe("fixture-access-1");
+    expect(refreshClients()).toEqual(["cli-client"]);
+  });
+
+  it("keeps an earlier attempt's client when a newer one stops after registration", async () => {
+    seedGrant("docs.read", { clientInformation: cliClient() });
+    await askForEveryScope(redirectUrl);
+    const earlier = await readStore();
+    await expect(
+      askForEveryScope("https://gateway.example/oauth/provider/callback", {
+        signal: new AbortController().signal,
+        assertCurrent() {
+          if (fixture.registrations.length > 1) {
+            throw new Error("Synthetic stop");
+          }
+        },
+        onAuthorizationPublished() {},
+        beforeTokensSaved() {},
+        onTokensSaved() {},
+      }),
+    ).rejects.toThrow("Synthetic stop");
+    expect(fixture.registrations).toHaveLength(2);
+    expect(await readStore()).toEqual(earlier);
+  });
+
+  it("drops the unused client when the granted scope is refused or the user signs out", async () => {
+    seedGrant("docs.read", { clientInformation: cliClient() });
+    const saved = await readStore();
+    await askForEveryScope(redirectUrl);
+    fixture.authorize("docs.read docs.write");
+    fixture.control.codeScope = "docs.read docs.admin";
+    await expect(finishSignIn(READ_WRITE)).rejects.toThrow(McpOAuthScopeLimitError);
+    const { discoveryState: _discovery, ...kept } = await readStore();
+    expect(kept).toEqual(saved);
+
+    await askForEveryScope(redirectUrl);
+    expect((await readStore()).pendingClientInformation).toBeDefined();
+    await clearMcpOAuthCredentials(operator());
+    expect(await readStore()).toEqual({ credentialState: "cleared" });
+  });
+
+  it("never pairs a leftover client with another attempt or keeps it after invalidation", () => {
+    const pendingClientInformation = { client_id: "leftover-client", issuer: fixture.origin };
+    const store: McpOAuthStore = {
+      clientInformation: cliClient(),
+      pendingClientInformation,
+      lastAuthorizationUrl: "https://auth.example.test/authorize?client_id=cli-client",
+    };
+    const tokens = { access_token: "fixture-new", token_type: "Bearer" };
+    const exchanged = applyMcpOAuthMutation(store, {
+      kind: "tokens",
+      tokens,
+      tokenExpiresAt: undefined,
+      replaceAuthorization: true,
+    }).store;
+    expect(exchanged.clientInformation).toEqual(cliClient());
+    expect(exchanged).not.toHaveProperty("pendingClientInformation");
+    for (const scope of ["client", "all"] as const) {
+      const cleared = applyMcpOAuthMutation(store, {
+        kind: "invalidate",
+        scope,
+        suppressStoredTokens: false,
+      }).store;
+      expect(cleared).not.toHaveProperty("clientInformation");
+      expect(cleared).not.toHaveProperty("pendingClientInformation");
+    }
+    expect(() => parseMcpOAuthStoreJson("docs", '{"pendingClientInformation":{}}')).toThrow(
+      "pendingClientInformation is invalid",
+    );
+    expect(parseMcpOAuthStoreJson("docs", JSON.stringify(store))).toEqual(store);
   });
 });
 

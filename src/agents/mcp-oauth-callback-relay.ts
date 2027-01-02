@@ -2,6 +2,7 @@ import { isHttpLoopback, isHttpsOrHttpLoopback } from "@openclaw/net-policy/url-
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { readResponseWithLimit } from "../infra/http-response-body.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
+import { resolveMcpOAuthAttemptClient } from "./mcp-oauth-store.mutations.js";
 import type { McpOAuthStore } from "./mcp-oauth-store.types.js";
 
 export function hasRegisteredOAuthRedirect(redirectUris: string[], redirectUrl: string): boolean {
@@ -22,7 +23,7 @@ export function mcpOAuthMetadataClientId(
 }
 
 export function hasStoredMcpOAuthCallbackRelay(store: McpOAuthStore): boolean {
-  const clientId = mcpOAuthMetadataClientId(store.clientInformation);
+  const clientId = mcpOAuthMetadataClientId(resolveMcpOAuthAttemptClient(store));
   return Boolean(
     clientId && store.redirectUrl && store.redirectUrl === mcpOAuthCallbackRelayUrl(clientId),
   );
