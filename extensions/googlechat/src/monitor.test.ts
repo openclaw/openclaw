@@ -330,6 +330,122 @@ it.each([
   );
 });
 
+it.each([
+  { name: "a quote reply", type: "SPACE", senderAllowed: false },
+  { name: "a direct-message quote reply", type: "DIRECT_MESSAGE", senderAllowed: true },
+])("passes the quoted message to the context for $name", async ({ type, senderAllowed }) => {
+  const { buildContext, dispatch } = createHarness();
+  await dispatch({
+    type: "MESSAGE",
+    space: { name: "spaces/fixture", spaceType: type },
+    message: {
+      name: "spaces/fixture/messages/reply",
+      sender: { name: "users/fixture", type: "HUMAN" },
+      text: "can you do this now?",
+      quotedMessageMetadata: {
+        name: "spaces/fixture/messages/original",
+        quotedMessageSnapshot: { sender: "Bea", text: " move order 42 " },
+      },
+    },
+  });
+
+  expect(buildContext).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      supplemental: expect.objectContaining({
+        quote: {
+          id: "spaces/fixture/messages/original",
+          body: "move order 42",
+          sender: "Bea",
+          isQuote: true,
+          senderAllowed,
+        },
+      }),
+    }),
+  );
+});
+
+it.each([
+  { quoteType: "REPLY", quoted: true },
+  { quoteType: "FORWARD", quoted: false },
+] as const)("treats only replies as quotes: $quoteType", async ({ quoteType, quoted }) => {
+  const { buildContext, dispatch } = createHarness();
+  const thread = "spaces/fixture/threads/topic";
+  await dispatch({
+    type: "MESSAGE",
+    space: { name: "spaces/fixture", type: "ROOM" },
+    message: {
+      name: "spaces/fixture/messages/quoting",
+      thread: { name: thread },
+      sender: { name: "users/fixture", type: "HUMAN" },
+      text: "can you do this now?",
+      quotedMessageMetadata: {
+        name: "spaces/fixture/messages/original",
+        quoteType,
+        quotedMessageSnapshot: { sender: "Bea", text: "move order 42" },
+      },
+    },
+  });
+
+  expect(buildContext).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      reply: expect.objectContaining({
+        replyToId: quoted ? undefined : thread,
+        replyToIdFull: thread,
+      }),
+      supplemental: expect.objectContaining({
+        quote: quoted ? expect.objectContaining({ body: "move order 42" }) : undefined,
+      }),
+    }),
+  );
+});
+
+it.each([
+  { replyToMode: "all", route: { replyToId: "thread", threadId: "thread" } },
+  { replyToMode: "off", route: { replyToId: null } },
+] as const)("delivers a quoted space reply with replyToMode $replyToMode", async (testCase) => {
+  const { runTurn, dispatch } = createHarness();
+  const thread = "spaces/fixture/threads/topic";
+  const source = "spaces/fixture/messages/quoting";
+  await dispatch(
+    {
+      type: "MESSAGE",
+      space: { name: "spaces/fixture", type: "ROOM" },
+      message: {
+        name: source,
+        thread: { name: thread },
+        sender: { name: "users/fixture", type: "HUMAN" },
+        text: "can you do this now?",
+        quotedMessageMetadata: { quotedMessageSnapshot: { sender: "Bea", text: "move order 42" } },
+      },
+    },
+    {
+      account: {
+        ...googleChatMediaTestAccount,
+        config: { ...googleChatMediaTestAccount.config, replyToMode: testCase.replyToMode },
+      },
+    },
+  );
+
+  const runArg = runTurn.mock.calls[0]?.[0] as {
+    adapter: {
+      resolveTurn: () => {
+        delivery: {
+          durable: (
+            payload: { text: string; replyToId: string },
+            info: { kind: "final" },
+          ) => unknown;
+        };
+      };
+    };
+  };
+  const { delivery } = runArg.adapter.resolveTurn();
+
+  expect(delivery.durable({ text: "done", replyToId: source }, { kind: "final" })).toEqual({
+    to: "spaces/fixture",
+    ...(testCase.route.replyToId ? { replyToId: thread, threadId: thread } : testCase.route),
+  });
+});
+
 it("keeps an explicitly empty argumentText from becoming a turn via formattedText", async () => {
   const { dispatch, runTurn } = createHarness();
   const message = {

@@ -142,6 +142,8 @@ To send one person's DMs to a specific agent, bind `peer: { kind: "direct", id: 
 
 **Spaces.** Each space has its own session, `agent:<agentId>:googlechat:group:<spaceId>`. The bot answers only when @-mentioned unless you change `requireMention`. Set `botUser` (for example `users/1234567890`) if mentions are not detected. Replies are top-level by default; set `replyToMode: "first"` or `"all"` to reply in the thread.
 
+**Quoted replies.** When a message replies to another one, the agent also gets the quoted text and its author's display name. Forwarded (quoted from another thread or space) messages are not included. Google Chat does not identify the quoted author, so in spaces `contextVisibility: "allowlist"` drops the quote and `"allowlist_quote"` keeps it. See [Context visibility](/channels/groups#context-visibility-and-allowlists).
+
 **Approvals.** Exec and plugin approvals that start in Google Chat appear as a card in the same space or thread. This needs an approver in `allowFrom` or `defaultTo` with a numeric `users/<id>` value. **Review in OpenClaw** appears when `gateway.publicOrigin` is set and the Control UI is enabled. If the card cannot be sent, you get a `/approve <id> <decision>` prompt.
 
 ### Inbound durability
