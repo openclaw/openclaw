@@ -4,6 +4,7 @@ import {
   emitModelTransportError,
   formatModelTransportDebugUrl,
 } from "@openclaw/ai/diagnostics";
+import { recordModelResponseRequestBodyContinuity } from "@openclaw/ai/internal/model-request-body";
 import { parseRetryAfterHeadersSeconds as parseRetryAfterSeconds } from "@openclaw/ai/internal/retry-after";
 import {
   asFiniteNumberInRange,
@@ -12,6 +13,7 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { recordSelectedProviderRequestCredential } from "../../packages/ai/src/utils/provider-failure.js";
 import {
+  guardedFetchPreservedRequestBody,
   isManagedProxyActive,
   withTrustedEnvProxyGuardedFetchMode,
 } from "../infra/net/fetch-guard.js";
@@ -557,6 +559,13 @@ export function buildGuardedModelFetch(
     });
     if (dispatched && !crossedOrigin) {
       recordSelectedProviderRequestCredential(prepared.headers);
+    }
+    if (baseInit?.body != null && (prepared.status === 400 || prepared.status === 422)) {
+      recordModelResponseRequestBodyContinuity(
+        prepared,
+        guardedFetchPreservedRequestBody(result) ? result.finalUrl : undefined,
+        guardedFetchPreservedRequestBody(result, true),
+      );
     }
     return prepared;
   };

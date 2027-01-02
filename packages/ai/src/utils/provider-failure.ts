@@ -2,6 +2,7 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import type { AnthropicEffort } from "../provider-options.js";
 import type { ProviderErrorProjection } from "./provider-error.js";
 
 const ERROR_PAYLOAD_PREFIX_RE =
@@ -261,7 +262,22 @@ export type ApiRejection = {
 const selectedFailure = Symbol.for("openclaw.ai.selectedProviderFailure");
 const selectedRequestCredential = Symbol.for("openclaw.ai.selectedProviderRequestCredential");
 
+const selectedMessagesRequest = Symbol.for("openclaw.ai.selectedMessagesRequest");
+const directMessagesRequest = Symbol.for("openclaw.ai.directMessagesRequest");
+
+type MessagesRequestReceipt = Readonly<{
+  thinking?: "adaptive" | "enabled" | "disabled" | "between_tools";
+  effort?: AnthropicEffort;
+  canonicalProjection: boolean;
+}>;
+
 type SelectedProviderFailure = ApiRejection & { [selectedRequestCredential]?: true };
+
+type LiveMessagesRequest = {
+  receipt: MessagesRequestReceipt;
+  origin: WeakRef<Error>;
+  direct: boolean;
+};
 
 export function recordSelectedProviderRequestCredential(headers: Headers): void {
   Object.assign(headers, { [selectedRequestCredential]: true });
@@ -276,6 +292,55 @@ function readFailureData(source: unknown, key: PropertyKey): unknown {
     return descriptor && Object.hasOwn(descriptor, "value") ? descriptor.value : undefined;
   } catch {
     return undefined;
+  }
+}
+
+function readMessagesRequestReceiptValue(receipt: unknown): MessagesRequestReceipt | undefined {
+  const canonicalProjection = readFailureData(receipt, "canonicalProjection");
+  if (typeof canonicalProjection !== "boolean") {
+    return undefined;
+  }
+  const thinking = readFailureData(receipt, "thinking");
+  const effort = readFailureData(receipt, "effort");
+  switch (thinking) {
+    case "adaptive":
+      return Object.freeze({
+        thinking,
+        effort:
+          effort === "low" ||
+          effort === "medium" ||
+          effort === "high" ||
+          effort === "xhigh" ||
+          effort === "max"
+            ? effort
+            : undefined,
+        canonicalProjection,
+      });
+    case "enabled":
+    case "disabled":
+    case "between_tools":
+    case undefined:
+      return Object.freeze({ thinking, canonicalProjection });
+    default:
+      return undefined;
+  }
+}
+
+export function recordSelectedMessagesRequest(
+  headers: Headers,
+  thinking: unknown,
+  effort: unknown,
+  canonicalProjection: boolean,
+  direct: boolean,
+): void {
+  const receipt = readMessagesRequestReceiptValue({ thinking, effort, canonicalProjection });
+  if (receipt) {
+    try {
+      Object.defineProperty(headers, selectedMessagesRequest, { value: receipt });
+      if (direct) {
+        Object.defineProperty(headers, directMessagesRequest, { value: true });
+      }
+    } catch {}
   }
 }
 
@@ -303,6 +368,7 @@ function readProviderFailure(value: unknown, message: string): SelectedProviderF
 type ProviderFailureState = {
   projections: WeakMap<object, ProviderErrorProjection>;
   credentialSources: WeakMap<SelectedProviderFailure, WeakRef<object>>;
+  messagesRequests?: WeakMap<object, LiveMessagesRequest>;
 };
 
 const providerFailureStateKey = Symbol.for("openclaw.ai.providerFailureState.v1");
@@ -328,6 +394,31 @@ function isCredentialProjectionFrom(selected: SelectedProviderFailure, source: u
     credentialSources.get(selected)?.deref() === source ||
     (replayed !== undefined && replayed === projections.get(selected))
   );
+}
+
+function readLiveMessagesRequest(
+  source: unknown,
+  failure: object,
+): LiveMessagesRequest | undefined {
+  const receipt = readFailureData(source, selectedMessagesRequest);
+  if (receipt === undefined) {
+    return undefined;
+  }
+  const recorded = resolveProviderFailureState().messagesRequests?.get(failure);
+  return recorded?.receipt === receipt ? recorded : undefined;
+}
+
+export function readRejectedMessagesEffort(
+  source: Partial<ApiRejection>,
+): AnthropicEffort | undefined {
+  const failure = readFailureData(source, selectedFailure);
+  const live =
+    typeof failure === "object" && failure !== null
+      ? readLiveMessagesRequest(source, failure)
+      : undefined;
+  return live?.direct && live.receipt.canonicalProjection && live.receipt.thinking === "adaptive"
+    ? live.receipt.effort
+    : undefined;
 }
 
 export function replayedProviderFailure(error: unknown) {
@@ -380,18 +471,31 @@ export function copyProviderFailure(target: { errorMessage?: string }, source: o
   if (failure) {
     Object.assign(target, { [selectedFailure]: failure });
   }
+  const messages = failure && readLiveMessagesRequest(source, failure);
+  if (messages) {
+    Object.assign(target, { [selectedMessagesRequest]: messages.receipt });
+  } else {
+    Reflect.deleteProperty(target, selectedMessagesRequest);
+  }
 }
 
 export function rememberProviderFailure(
   target: ProviderErrorProjection,
   failure: ApiRejection,
   error: unknown,
+  isMessagesError: (candidate: unknown) => candidate is Error,
 ): ProviderErrorProjection {
   const detail = failure.rejection;
   const credentialSource = responseUsesSelectedCredential(error) ? error : undefined;
+  const messagesSource = isMessagesError(error) ? error : undefined;
+  const messagesHeaders = readFailureData(messagesSource, "headers");
+  const messagesRequest = messagesSource
+    ? readMessagesRequestReceiptValue(readFailureData(messagesHeaders, selectedMessagesRequest))
+    : undefined;
   // Plain connection errors have no response facts to carry across copies.
   if (
     !credentialSource &&
+    !messagesRequest &&
     !detail &&
     failure.status === undefined &&
     target.retryAfterMs === undefined &&
@@ -425,10 +529,20 @@ export function rememberProviderFailure(
     ...(credentialSource ? { [selectedRequestCredential]: true as const } : {}),
   });
   Object.assign(target, { [selectedFailure]: selected });
-  const { projections, credentialSources } = resolveProviderFailureState();
+  const state = resolveProviderFailureState();
+  const { projections, credentialSources } = state;
   projections.set(selected, Object.freeze({ ...target }));
   if (credentialSource) {
     credentialSources.set(selected, new WeakRef(credentialSource));
+  }
+  if (messagesRequest && messagesSource) {
+    const requests = (state.messagesRequests ??= new WeakMap());
+    requests.set(selected, {
+      receipt: messagesRequest,
+      origin: new WeakRef(messagesSource),
+      direct: readFailureData(messagesHeaders, directMessagesRequest) === true,
+    });
+    Object.assign(target, { [selectedMessagesRequest]: messagesRequest });
   }
   return target;
 }
@@ -478,7 +592,14 @@ export function captureApiRejection(
       return { ...unverified, ...result };
     }
     // Keep the caller's original text. The status belongs in its own field.
-    return Object.assign({ ...saved, ...result }, { [selectedFailure]: saved });
+    const messages = readLiveMessagesRequest(fields, saved);
+    return Object.assign(
+      { ...saved, ...result },
+      { [selectedFailure]: saved },
+      messages && (!projection || messages.origin.deref() === details)
+        ? { [selectedMessagesRequest]: messages.receipt }
+        : undefined,
+    );
   }
   if (
     !projection &&

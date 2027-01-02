@@ -11,7 +11,10 @@ import {
 import { runAnthropicStreamLifecycle } from "../transports/anthropic-stream-lifecycle.js";
 import { applyAnthropicThinkingOptions } from "../transports/anthropic-transport-options.js";
 import { withRequestCompression } from "../transports/compressed-request-fetch.js";
-import { withModelRequestBodyBytes } from "../transports/model-request-body.js";
+import {
+  preservesCanonicalMessagesPayload,
+  withModelRequestBodyBytes,
+} from "../transports/model-request-body.js";
 import { resolveOpencodeSessionHeaders } from "../transports/session-affinity.js";
 import { streamFragmentError } from "../transports/transport-utils.js";
 import type { Model, SimpleStreamOptions, StreamFunction } from "../types.js";
@@ -97,12 +100,27 @@ async function* iterateAnthropicEvents(
   }
 }
 
+const stockMessagesOptions = new WeakSet<object>();
+
+function isVertexMessagesPredictionPath(pathname: string): boolean {
+  return /\/projects\/[^/]+\/locations\/[^/]+\/publishers\/anthropic\/models\/(?!count-tokens:)[^/]+:(?:streamRawPredict|rawPredict)$/u.test(
+    pathname,
+  );
+}
+
 export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStreamOptions> = (
   model,
   context,
   options,
 ) => {
   const stream = new AssistantMessageEventStream();
+  const observeMessages = {
+    modelInRequestPath: options?.createClient ? isVertexMessagesPredictionPath : undefined,
+    canonicalProjection:
+      options !== undefined &&
+      stockMessagesOptions.has(options) &&
+      preservesCanonicalMessagesPayload(options.onPayload),
+  };
   const requestContext = prepareClaudeNoPrefillRequestContext(model, context, options);
   let requestOptions = options;
   if (options?.thinkingEnabled === true && !supportsClaudeAdaptiveThinking(model)) {
@@ -112,6 +130,15 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
       requestOptions = { ...options, thinkingEnabled: false, thinkingBudgetTokens: undefined };
     }
   }
+
+  const observeFetch = (fetch: typeof globalThis.fetch | undefined, compress = false) =>
+    typeof fetch === "function"
+      ? withModelRequestBodyBytes(
+          requestOptions,
+          compress ? withRequestCompression(fetch) : fetch,
+          { ...observeMessages, forwardsToNativeFetch: fetch === globalThis.fetch },
+        )
+      : undefined;
 
   void runAnthropicStreamLifecycle({
     model,
@@ -128,7 +155,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
         const modelFetch = getAiTransportHost().buildModelFetch(model);
         client = await requestOptions.createClient({
           baseURL: model.baseUrl,
-          fetch: modelFetch ? withModelRequestBodyBytes(requestOptions, modelFetch) : undefined,
+          fetch: observeFetch(modelFetch),
           maxRetries: 0,
         });
         // Payload policy reads the built client (for example the Vertex region for cache TTLs).
@@ -162,9 +189,6 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
         const clientOptions = {
           baseURL: model.baseUrl,
           dangerouslyAllowBrowser: true,
-          fetch: modelFetch
-            ? withModelRequestBodyBytes(requestOptions, withRequestCompression(modelFetch))
-            : undefined,
           maxRetries: 0,
         };
         const baseHeaders = {
@@ -236,6 +260,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
         const { default: Anthropic } = await (anthropicSdkModule ??= import("@anthropic-ai/sdk"));
         client = new Anthropic({
           ...clientOptions,
+          fetch: observeFetch(modelFetch ?? globalThis.fetch, modelFetch !== undefined),
           apiKey: configuredApiKey,
           authToken,
           defaultHeaders,
@@ -296,5 +321,6 @@ export const streamSimpleAnthropic: StreamFunction<
     thinkingDisplay: options?.thinkingDisplay,
   };
   applyAnthropicThinkingOptions(model, base, options, "provider");
+  stockMessagesOptions.add(base);
   return streamAnthropic(model, context, base);
 };

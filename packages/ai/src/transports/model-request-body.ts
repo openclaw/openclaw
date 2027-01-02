@@ -1,6 +1,10 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { ProviderErrorProjection } from "../utils/provider-error.js";
-import { linkProviderFailure } from "../utils/provider-failure.js";
+import {
+  isNonValidationStatus,
+  linkProviderFailure,
+  recordSelectedMessagesRequest,
+} from "../utils/provider-failure.js";
 
 const REQUEST_BODY = Symbol("modelRequestBody");
 const payloadObservers = new WeakMap<object, { wrapped?: object; isObserver?: () => boolean }>();
@@ -22,6 +26,14 @@ export function hasMutableModelPayloadHook(hook: object | undefined): boolean {
   return (
     !observer || observer.isObserver?.() === false || hasMutableModelPayloadHook(observer.wrapped)
   );
+}
+
+export function preservesCanonicalMessagesPayload(hook: object | undefined): boolean {
+  if (hook === undefined) {
+    return true;
+  }
+  const observer = payloadObservers.get(hook);
+  return observer?.isObserver?.() === true && preservesCanonicalMessagesPayload(observer.wrapped);
 }
 
 export type EncodedModelRequestBody = {
@@ -151,24 +163,109 @@ export function rejectedModelRequestError(
   return linkProviderFailure(error, failure);
 }
 
+function readModelRequestBodyState(options: object): ModelRequestBodyState | undefined {
+  // SAFETY: Only this module writes ModelRequestBodyState under the private symbol.
+  return Reflect.get(options, REQUEST_BODY) as ModelRequestBodyState | undefined;
+}
+
 export function modelRequestBodyState(
   options: object,
   inheritFrom?: object,
 ): ModelRequestBodyState {
-  const value =
-    Reflect.get(options, REQUEST_BODY) ?? (inheritFrom && Reflect.get(inheritFrom, REQUEST_BODY));
-  // SAFETY: Only this module writes the private symbol, always with ModelRequestBodyState.
-  const state = (value as ModelRequestBodyState | undefined) ?? {};
+  const state =
+    readModelRequestBodyState(options) ??
+    (inheritFrom && readModelRequestBodyState(inheritFrom)) ??
+    {};
   Reflect.set(options, REQUEST_BODY, state);
   return state;
+}
+
+const modelResponseRequestBodyContinuity = new WeakMap<
+  Response,
+  false | { pathname: string | undefined; direct: boolean }
+>();
+
+export function recordModelResponseRequestBodyContinuity(
+  response: Response,
+  finalUrl: string | undefined,
+  direct = false,
+): void {
+  modelResponseRequestBodyContinuity.set(
+    response,
+    finalUrl === undefined ? false : { pathname: URL.parse(finalUrl)?.pathname, direct },
+  );
+}
+
+function modelFetchUrl(input: RequestInfo | URL): URL | null {
+  return URL.parse(input instanceof Request ? input.url : input.toString());
+}
+
+function readSerializedMessagesThinking(
+  body: BodyInit | null | undefined,
+  modelInUrl: boolean,
+): { thinking: unknown; effort: unknown } | undefined {
+  try {
+    const json =
+      typeof body === "string"
+        ? body
+        : body instanceof Uint8Array
+          ? new TextDecoder().decode(body)
+          : undefined;
+    if (json === undefined) {
+      return undefined;
+    }
+    const request = new ModelRequestJson(json.trim());
+    if (request.json[0] !== "{") {
+      return undefined;
+    }
+    let model = modelInUrl;
+    let messages = false;
+    let thinking: ModelRequestJson | undefined;
+    let output: ModelRequestJson | undefined;
+    for (const [key, value] of request.members()) {
+      if (key === "model") {
+        model = value.json[0] === '"';
+      } else if (key === "messages") {
+        messages = value.json[0] === "[";
+      } else if (key === "thinking") {
+        thinking = value;
+      } else if (key === "output_config") {
+        output = value;
+      }
+    }
+    if (!model || !messages) {
+      return undefined;
+    }
+    const type = thinking && readSerializedModelRequestProperty(thinking.json, "type");
+    if (thinking && type === undefined) {
+      return undefined;
+    }
+    return {
+      thinking: type,
+      effort:
+        type === "adaptive" && output
+          ? readSerializedModelRequestProperty(output.json, "effort")
+          : undefined,
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 export function withModelRequestBodyBytes(
   options: object | undefined,
   fetch: typeof globalThis.fetch,
+  observeMessages?: {
+    canonicalProjection: boolean;
+    modelInRequestPath?: (pathname: string) => boolean;
+    forwardsToNativeFetch?: boolean;
+  },
 ): typeof globalThis.fetch {
   const state = modelRequestBodyState(options ?? {});
   state.reportsBytes = true;
+  const usesNativeFetch =
+    observeMessages &&
+    (fetch === globalThis.fetch || observeMessages.forwardsToNativeFetch === true);
   return (input, init) => {
     if (typeof init?.body === "string") {
       state.onBytes?.(Buffer.byteLength(init.body, "utf8"));
@@ -177,7 +274,39 @@ export function withModelRequestBodyBytes(
     } else if (init?.body instanceof Uint8Array) {
       state.onBytes?.(init.body.byteLength);
     }
-    return fetch(input, init);
+    if (!observeMessages) {
+      return fetch(input, init);
+    }
+    const body = init?.body;
+    return fetch(input, init).then((response) => {
+      if (isNonValidationStatus(response.status)) {
+        return response;
+      }
+      const continuity =
+        modelResponseRequestBodyContinuity.get(response) ??
+        (usesNativeFetch && !response.redirected && modelFetchUrl(input)?.href === response.url
+          ? { pathname: URL.parse(response.url)?.pathname, direct: true }
+          : false);
+      if (continuity) {
+        const method = init?.method ?? (input instanceof Request ? input.method : undefined);
+        const request = readSerializedMessagesThinking(
+          body,
+          method?.toUpperCase() === "POST" &&
+            continuity.pathname !== undefined &&
+            observeMessages.modelInRequestPath?.(continuity.pathname) === true,
+        );
+        if (request) {
+          recordSelectedMessagesRequest(
+            response.headers,
+            request.thinking,
+            request.effort,
+            observeMessages.canonicalProjection,
+            continuity.direct,
+          );
+        }
+      }
+      return response;
+    });
   };
 }
 

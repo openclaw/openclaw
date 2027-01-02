@@ -1,3 +1,4 @@
+import { isNativeError as isLegacyNativeError } from "node:util/types";
 import { asOptionalRecord, stableStringify } from "@openclaw/normalization-core";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -356,6 +357,12 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal) {
   return { projection, failure };
 }
 
+function isMessagesError(error: unknown): error is Error {
+  return "isError" in Error && typeof Error.isError === "function"
+    ? Error.isError(error) === true
+    : isLegacyNativeError(error);
+}
+
 export function projectProviderError(
   error: unknown,
   signal?: AbortSignal,
@@ -420,7 +427,7 @@ export function projectProviderError(
         : null;
     }
     recordProviderMessageVerdict(projection, verdict);
-    return rememberProviderFailure(projection, failure, error);
+    return rememberProviderFailure(projection, failure, error, isMessagesError);
   } catch {
     return {
       stopReason: signal?.aborted ? "aborted" : "error",

@@ -35,7 +35,10 @@ import {
 } from "./anthropic-transport-options.js";
 import { withRequestCompression } from "./compressed-request-fetch.js";
 import { buildGuardedModelFetch } from "./host-policy.js";
-import { withModelRequestBodyBytes } from "./model-request-body.js";
+import {
+  preservesCanonicalMessagesPayload,
+  withModelRequestBodyBytes,
+} from "./model-request-body.js";
 import { resolveOpencodeSessionHeaders } from "./session-affinity.js";
 import {
   coalesceSseReadEvents,
@@ -209,15 +212,15 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
         const optionHeaders = resolveOpencodeSessionHeaders(model, transportOptions);
         const needsInterleavedBeta =
           (transportOptions.interleavedThinking ?? true) && !supportsClaudeAdaptiveThinking(model);
-        const fetch = withModelRequestBodyBytes(
-          options,
-          withRequestCompression(
-            /^kimi(?:-|$)/.test(normalizeLowercaseStringOrEmpty(model.provider ?? "")) &&
-              transportOptions.thinkingEnabled === true
-              ? buildGuardedModelFetch(model, undefined, { sanitizeSse: false })
-              : buildGuardedModelFetch(model),
-          ),
-        );
+        const guardedFetch =
+          /^kimi(?:-|$)/.test(normalizeLowercaseStringOrEmpty(model.provider ?? "")) &&
+          transportOptions.thinkingEnabled === true
+            ? buildGuardedModelFetch(model, undefined, { sanitizeSse: false })
+            : buildGuardedModelFetch(model);
+        const fetch = withModelRequestBodyBytes(options, withRequestCompression(guardedFetch), {
+          canonicalProjection: preservesCanonicalMessagesPayload(options?.onPayload),
+          forwardsToNativeFetch: guardedFetch === globalThis.fetch,
+        });
         const copilot = model.provider === "github-copilot";
         const bearerAuth = copilot || usesFoundryBearerAuth(resolveModelHeaderSentinels(model));
         const isOAuthToken = !bearerAuth && isAnthropicOAuthApiKey(apiKey);
