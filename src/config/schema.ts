@@ -635,8 +635,8 @@ export function buildConfigSchemaCore(params?: {
   );
   const mergedHints = mergeConfigUiHints(base.uiHints, plugins, channels);
   const clonedSchema = cloneMutableSchemaBranches(base.schema, {
-    clonePlugins: plugins.length > 0,
-    cloneChannels: channels.length > 0,
+    clonePlugins: true,
+    cloneChannels: true,
     cloneAgentModels: hasAgentModelParams,
   });
   const mergedSchema = mergeExtensionSchemas(clonedSchema, channels, plugins);
