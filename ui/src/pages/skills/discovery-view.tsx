@@ -382,11 +382,6 @@ export function SkillDiscovery(props: SkillsProps) {
           {props.error}
         </InlineAlert>
       )}
-      {!props.state.connected && props.offlineStable && (
-        <p role="status" class="muted">
-          {t("skillsPage.disconnected")}
-        </p>
-      )}
       <Errored
         fallback={(error, reset) => (
           <Loading fallback={null}>
@@ -461,6 +456,11 @@ export function SkillDiscovery(props: SkillsProps) {
           )}
         </Show>
       </CatalogDiscoveryChips>
+      {!props.state.connected && props.offlineStable && (
+        <p role="status" class="muted">
+          {t("skillsPage.disconnected")}
+        </p>
+      )}
       <Show when={props.readCategories()?.error}>
         {(message) => (
           <InlineAlert tone="warning" role="alert">
