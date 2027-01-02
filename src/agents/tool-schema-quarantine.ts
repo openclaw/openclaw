@@ -1,9 +1,3 @@
-/**
- * Runtime tool-schema quarantine logging.
- *
- * Model providers can reject unsupported schema shapes, so runtime projection
- * reports quarantined tools with trusted diagnostics before the model call.
- */
 import { emitTrustedDiagnosticEvent } from "../infra/diagnostic-events.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
@@ -49,8 +43,6 @@ function readToolIdentity(tool: AnyAgentTool): RuntimeToolSchemaQuarantineIdenti
   }
 }
 
-// Tools that validated cleanly this run; identities behind a thunk so the
-// common no-quarantine path does not even walk the tool list.
 function listHealthyToolIdentities(params: {
   diagnostics: readonly RuntimeToolSchemaDiagnostic[];
   tools: readonly AnyAgentTool[];
@@ -73,7 +65,6 @@ function listHealthyToolIdentities(params: {
   return healthy;
 }
 
-/** Emits diagnostics and logs for tools removed from runtime schema projection. */
 export async function logRuntimeToolSchemaQuarantine(params: {
   diagnostics: readonly RuntimeToolSchemaDiagnostic[];
   tools: readonly AnyAgentTool[];
@@ -95,8 +86,6 @@ export async function logRuntimeToolSchemaQuarantine(params: {
       .map((diagnostic) => {
         const pluginId = readDiagnosticPluginId({ tools: params.tools, diagnostic });
         const owner = pluginId ? ` plugin=${pluginId}` : "";
-        // Emit structured evidence per quarantined tool; the warning below is
-        // compact for operator logs.
         emitTrustedDiagnosticEvent({
           type: "tool.execution.blocked",
           runId: params.runId,
@@ -116,9 +105,7 @@ export async function logRuntimeToolSchemaQuarantine(params: {
             ...(persistedOwner ? { owner: persistedOwner } : {}),
             reason: diagnostic.violations.join(", "),
             failedAt: new Date(),
-          }).catch(() => {
-            // Diagnostic event/log output still carries the failure if persistence is unavailable.
-          }),
+          }).catch(() => {}),
         );
         return `${diagnostic.toolName}${owner}: ${diagnostic.violations.join(", ")}`;
       })
@@ -136,7 +123,6 @@ export type RuntimeToolSchemaQuarantineRecorder = (
   params: Parameters<typeof logRuntimeToolSchemaQuarantine>[0],
 ) => void;
 
-/** Joins diagnostic writes after a synchronous SDK or permission-publication callback finishes. */
 export async function withRuntimeToolSchemaQuarantine<T>(
   run: (record: RuntimeToolSchemaQuarantineRecorder) => T | Promise<T>,
 ): Promise<T> {

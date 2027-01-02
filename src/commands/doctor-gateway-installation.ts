@@ -60,7 +60,6 @@ export async function canRepairRunningGatewayDefinition(params: {
   return false;
 }
 
-/** One native writer retains Doctor custody through publication and recovery. */
 export async function installDoctorGatewayService(
   params: Omit<GatewayServiceInstallationRepair, "activeRoot"> & {
     repair:
@@ -125,7 +124,6 @@ export async function installDoctorGatewayService(
         await assertGatewayServiceInstallationRepairAllowed(repair);
         assertCurrent();
         await install(assertCurrent);
-        // Standalone Windows reinstall can leave the old process alive after /Run.
         if (process.platform === "win32" && !repair.maintenance) {
           await repair.service.restart({
             env: repair.env,
@@ -153,7 +151,6 @@ export async function installDoctorGatewayService(
   }
 }
 
-/** Doctor consumes the updater's verified ownership; a recorded path alone grants no repair. */
 export async function assertGatewayServiceInstallationRepairAllowed(
   params: GatewayServiceInstallationRepair,
 ): Promise<void> {

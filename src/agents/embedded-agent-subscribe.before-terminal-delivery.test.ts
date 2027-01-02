@@ -348,6 +348,9 @@ it.each(["read", "skipped"] as const)(
     const expected = [skipped ? "A1" : "A2", "A3"];
     expect(payloads(h.subscription).map((payload) => payload.text)).toEqual(expected);
     expect(h.replies().map((payload) => payload.text)).toEqual(expected);
+    expect(
+      h.replies().map((payload) => getReplyPayloadMetadata(payload)?.deferredFromFirstInput),
+    ).toEqual([true, undefined]);
     expect(h.subscription.answerSegments).toHaveLength(1);
   },
 );

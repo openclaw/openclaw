@@ -1,4 +1,3 @@
-/** Advisory inspection of runtime snapshot paths retained in legacy session stores. */
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -166,8 +165,6 @@ function resolveExpectedBundledSkillPath(params: {
   bundledSkillsDir: string;
   env?: NodeJS.ProcessEnv;
 }): string | undefined {
-  // Snapshot paths use shell `~` semantics. OPENCLAW_HOME may point at an isolated
-  // runtime profile, so expanding against it would make the active runtime look stale.
   const osHomeDir = resolveOsHomeDir(params.env);
   const expandedCachedPath = osHomeDir
     ? expandHomePrefix(params.cachedPath, { home: osHomeDir })
@@ -192,7 +189,6 @@ function resolveExpectedBundledSkillPath(params: {
   return fs.existsSync(expectedPath) ? expectedPath : undefined;
 }
 
-/** Finds cached bundled-skill paths that point at old runtime/temp package roots. */
 function scanSessionStoreForStaleRuntimeSnapshotPaths(params: {
   store: Record<string, SessionEntry>;
   bundledSkillsDir: string | undefined;
@@ -304,7 +300,6 @@ export function sessionSnapshotIssueToHealthFinding(
   };
 }
 
-/** Reports historical snapshot paths without rewriting migration source bytes. */
 export async function noteSessionSnapshotHealth(params: SessionSnapshotScanOptions) {
   const { bundledSkillsDir, stores } = await scanSessionSnapshotHealth(
     params,

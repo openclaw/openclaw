@@ -139,9 +139,27 @@ describe("UpdateCampaignController", () => {
       forceAtMs: 1_910_000,
     });
     expect(controller.getState()?.id).not.toBe(first?.id);
+    announce({ target: { ...gitTarget, upstreamSha: "one" }, inspect });
+    announce({ target: { ...gitTarget, upstreamRef: "upstream/main" }, inspect });
+    expect(controller.getState()?.id).toBe("campaign-4");
     controller.clear();
     expect(controller.getState()).toBeUndefined();
     expect(onChange).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it("keeps a Git campaign on its commit when upstream advances", async () => {
+    const { controller, apply, announce } = fixture();
+    const inspect = inspectors({ getQueueSize: () => 1 });
+    announce({ target: gitTarget, inspect });
+    const opened = controller.getState();
+    clock.setTime(1_010_000);
+    const newer = { ...gitTarget, upstreamSha: "newer-sha", commitsBehind: 4 };
+    expect(controller.reconcileTarget(newer)).toBe(true);
+    announce({ target: newer, inspect, canStart: () => false });
+
+    expect(controller.getState()).toEqual(opened);
+    await clock.advanceBy(900_000);
+    expect(apply).toHaveBeenCalledExactlyOnceWith({ forced: true, target: gitTarget });
   });
 
   it("keeps a different Git upstream waiting after mismatched adoption", () => {

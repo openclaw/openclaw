@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { createNestedToolActivity } from "../../../src/sessions/nested-tool-activity.js";
 import { createInitializationContext } from "../pages/chat/chat-application-context.test-support.ts";
 import { attachHistoryActivity } from "../pages/chat/chat-history-snapshot.ts";
@@ -9,9 +9,8 @@ import {
 import { settleToolBridges } from "../pages/chat/components/chat-tool-render.test-support.ts";
 import { threadFixture } from "../pages/chat/components/chat-transcript-fixture.test-support.tsx";
 import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
   threadProps,
+  useTranscriptDom,
 } from "../pages/chat/components/chat-transcript.test-support.ts";
 import { reconcileChatRunFromSessionRow } from "../pages/chat/run-lifecycle.ts";
 import { render } from "../pages/chat/test-helpers/chat-transcript-native.tsx";
@@ -19,8 +18,7 @@ import { prepareChatHistoryFixture } from "../test-helpers/chat-activity-fixture
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import { createViewRuntime, recordReplacement } from "./control-ui-view.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 const runId = "connection-run";
 const sessionKey = "agent:main:main";
@@ -37,7 +35,6 @@ function transcriptFixture(showToolCalls: boolean) {
     chatRunId: runId,
     chatMessages: [prompt],
   });
-  // A terminal receipt is not a saved tool result. Deliver history independently.
   const pending = Promise.withResolvers<object>();
   request.mockImplementation((method: string) =>
     method === "chat.history" ? pending.promise : Promise.resolve({}),
@@ -134,6 +131,7 @@ it.each([false, true])(
     const result = f.tool("show_connection", 0);
     f.draw();
     f.transcript.start();
+    await settleToolBridges(f.container);
     await waitForSolid(() => expect(f.roots).toHaveLength(1));
     const input = f.roots[0]!.appendChild(document.createElement("input"));
     input.value = "Unsaved draft";
@@ -141,7 +139,6 @@ it.each([false, true])(
     f.draw();
     expect(input.isConnected, "streamed text").toBe(true);
     if (showToolCalls) {
-      // The roster can settle the run before its assistant session.message.
       expect(
         reconcileChatRunFromSessionRow(f.state, {
           key: sessionKey,
@@ -190,7 +187,6 @@ it.each([false, true])(
   "places each emitting tool above its own view in a card-only turn, live and from history (nested=%s)",
   async (nested) => {
     const f = transcriptFixture(true);
-    // Consecutive calls can share a timestamp; their invocation, not the clock, owns the view.
     const parallel = ["show_connection", "show_details"];
     const rows = [
       f.tool("read", 0),
@@ -214,6 +210,7 @@ it.each([false, true])(
     ];
     f.draw();
     f.transcript.start();
+    await settleToolBridges(f.container);
     await waitForSolid(() => expect(f.roots).toHaveLength(2));
     const order = async () => {
       await settleToolBridges(f.container);

@@ -1,13 +1,36 @@
 import SwiftUI
 
-/// The drawer follows the app appearance and the native app palette.
+/// The drawer follows the app appearance and the Control UI theme.
 enum OpenClawSidebarPalette {
-    static let background = OpenClawBrand.sidebarSurface
-    static let elevated = OpenClawBrand.surfaceRaised
-    static let selection = OpenClawBrand.selection
-    static let text = OpenClawBrand.text
-    static let textStrong = OpenClawBrand.textStrong
-    static let muted = OpenClawBrand.textSecondary
-    static let accent = OpenClawBrand.accent
-    static let hairline = OpenClawBrand.border
+    static var background: Color {
+        OpenClawBrand.sidebarSurface
+    }
+
+    static var elevated: Color {
+        OpenClawBrand.surfaceRaised
+    }
+
+    static var selection: Color {
+        OpenClawBrand.selection
+    }
+
+    static var text: Color {
+        OpenClawBrand.text
+    }
+
+    static var textStrong: Color {
+        OpenClawBrand.textStrong
+    }
+
+    static var muted: Color {
+        OpenClawBrand.textSecondary
+    }
+
+    static var accent: Color {
+        OpenClawBrand.accent
+    }
+
+    static var hairline: Color {
+        OpenClawBrand.border
+    }
 }

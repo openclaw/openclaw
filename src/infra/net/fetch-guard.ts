@@ -1,12 +1,10 @@
-// Guarded fetch runtime enforces SSRF checks, DNS pinning, redirect policy, and
-// trusted proxy modes around provider/network requests.
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import type { Dispatcher } from "undici";
 import { logWarn } from "../../logger.js";
 import { captureEffectAuthority } from "../../shared/effect-authority.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 import { normalizeRequestInitHeadersForFetch } from "../fetch-headers.js";
-import { cancelUnreadResponseBody } from "../http-body.js";
+import { cancelUnreadResponseBody, prepareBlobRequestBody } from "../http-body.js";
 import {
   resolveConfiguredLocalOriginLinkLocalHopPolicy,
   shouldUseConfiguredLocalOriginManagedProxyBypass,
@@ -58,14 +56,13 @@ export type GuardedFetchMode = (typeof GUARDED_FETCH_MODE)[keyof typeof GUARDED_
 
 export type GuardedFetchOptions = {
   url: string;
-  /** Bounded transport attribution supplied by the caller's network owner. */
   outboundHttpFamily?: OutboundHttpFamily;
   fetchImpl?: FetchLike;
-  /** Final synchronous check after transport preparation and before each request or redirect. */
   beforeRequest?: () => void | undefined;
-  /** Observes response headers for each hop, including redirects, before cleanup. */
+  onDispatch?: (origin: string) => void;
   onResponse?: (status: number) => void;
   init?: RequestInit;
+  originBoundHeaderNames?: readonly string[];
   capture?:
     | false
     | {
@@ -74,25 +71,17 @@ export type GuardedFetchOptions = {
         sensitiveRequestHeaderNames?: readonly string[];
       };
   maxRedirects?: number;
-  /**
-   * Allow replaying unsafe request methods and bodies across cross-origin redirects.
-   * Sensitive cross-origin headers (for example Authorization/Cookie) are still stripped.
-   * Defaults to false.
-   */
+  returnRedirectResponse?: boolean;
   allowCrossOriginUnsafeRedirectReplay?: boolean;
-  /** Reject cross-origin redirects that would replay an unsafe body. Mutually exclusive with allow. */
   rejectCrossOriginUnsafeRedirectReplay?: boolean;
   timeoutMs?: number;
-  /** Header/body inactivity budget; does not impose a whole-stream or connect deadline. */
   streamTimeoutMs?: number;
   signal?: AbortSignal;
   requireHttps?: boolean;
   policy?: SsrFPolicy;
   lookupFn?: LookupFn;
   dispatcherPolicy?: PinnedDispatcherPolicy;
-  /** Internal source for ordinary env-proxy routing; does not change managed proxy policy. */
   proxyEnv?: NodeJS.ProcessEnv;
-  /** Resolve a synchronous per-hop override so redirects can change proxy or direct routing. */
   resolveDispatcherPolicy?: (url: URL) => PinnedDispatcherPolicy | undefined;
   retainAuthorizationRedirectHostnameAllowlist?: string[];
   mode?: GuardedFetchMode;
@@ -104,13 +93,11 @@ export type GuardedFetchOptions = {
    */
   dangerouslyAllowEnvProxyWithoutPinnedDns?: boolean;
   auditContext?: string;
-  /** Internal opt-in for reusing freshly revalidated, direct pinned dispatchers. */
   dispatcherPool?: PinnedDispatcherPool;
 };
 
 export type GuardedFetchResult = {
   response: Response;
-  /** The request's existing caller/deadline signal, active until release. */
   signal?: AbortSignal;
   finalUrl: string;
   release: () => Promise<void>;
@@ -132,13 +119,11 @@ export class GuardedFetchRedirectError extends Error {
 
 type GuardedFetchInternalOptions = GuardedFetchOptions & {
   managedProxyBypass?: ConfiguredLocalOriginManagedProxyBypass;
-  /** Preserve ambient Undici env-proxy routing for each eligible URL while keeping strict checks otherwise. */
   useEnvProxyForEligibleUrls?: boolean;
 };
 
 type GuardedFetchConfiguredLocalOriginOptions = GuardedFetchOptions & {
   configuredLocalOriginBaseUrl: string;
-  /** Check the exact configured Podman origin's host-only link-local exception. */
   allowPodmanHostGatewayLinkLocal?: boolean;
 };
 
@@ -155,8 +140,6 @@ function getRedirectVisitKey(url: string, init: RequestInit | undefined): string
 }
 
 function isTruthyEnvValue(value: string | undefined): boolean {
-  // This flag relaxes an outbound-network security boundary. Keep exact lowercase
-  // tokens so whitespace or case variation cannot accidentally widen access.
   return value === "1" || value === "true" || value === "yes" || value === "on";
 }
 
@@ -177,8 +160,6 @@ export function withTrustedExplicitProxyGuardedFetchMode(
 }
 
 function resolveGuardedFetchMode(params: GuardedFetchOptions): GuardedFetchMode {
-  // Legacy proxy flags map to the explicit trusted env-proxy mode; strict is the
-  // default for user-influenced URLs.
   if (params.mode) {
     return params.mode;
   }
@@ -215,8 +196,6 @@ async function assertExplicitProxyAllowed(
   signal: AbortSignal | undefined,
   trustedProxy: boolean,
 ): Promise<void> {
-  // Explicit proxies are operator-configured, but the proxy host still needs
-  // basic URL and private-network validation before target validation proceeds.
   if (!dispatcherPolicy || dispatcherPolicy.mode !== "explicit-proxy") {
     return;
   }
@@ -226,8 +205,6 @@ async function assertExplicitProxyAllowed(
   } catch {
     throw new Error("Invalid explicit proxy URL");
   }
-  // SOCKS resolves target DNS remotely; only the existing trusted-proxy mode
-  // can delegate that check. Strict callers must retain local DNS pinning.
   const trustedSocks = trustedProxy && ["socks:", "socks5:"].includes(parsedProxyUrl.protocol);
   if (!["http:", "https:"].includes(parsedProxyUrl.protocol) && !trustedSocks) {
     throw new Error("Explicit proxy URL must use http or https");
@@ -236,9 +213,6 @@ async function assertExplicitProxyAllowed(
     policy || dispatcherPolicy.allowPrivateProxy === true
       ? {
           ...policy,
-          // The proxy hostname is operator-configured, not user input. Target-scoped
-          // allowlists must not reject a configured proxy host before the request
-          // target gets checked against that same allowlist below.
           hostnameAllowlist: undefined,
           ...(dispatcherPolicy.allowPrivateProxy === true ? { allowPrivateNetwork: true } : {}),
         }
@@ -277,11 +251,18 @@ async function prepareGuardedFetchCapture(params: GuardedFetchOptions, fetchImpl
   };
 }
 
-function retainSafeHeadersForCrossOriginRedirect(init?: RequestInit): RequestInit | undefined {
-  if (!init?.headers) {
+function retainSafeHeadersForCrossOriginRedirect(
+  init?: RequestInit,
+  originBoundHeaderNames?: readonly string[],
+): RequestInit | undefined {
+  const headers = retainSafeRedirectHeaders(init?.headers);
+  if (!headers) {
     return init;
   }
-  return { ...init, headers: retainSafeRedirectHeaders(init.headers) };
+  for (const name of originBoundHeaderNames ?? []) {
+    delete headers[name.toLowerCase()];
+  }
+  return { ...init, headers };
 }
 
 function resolveRetainedAuthorizationForRedirect(params: {
@@ -366,12 +347,40 @@ export async function fetchConfiguredLocalOriginWithSsrFGuard({
   });
 }
 
+async function releaseGuardedFetchHop(
+  controller: AbortController,
+  response: Response | undefined,
+  dispatcher: Dispatcher | null,
+  lease: PinnedDispatcherLease | undefined,
+): Promise<void> {
+  controller.abort();
+  await cancelUnreadResponseBody(response);
+  await (lease ? lease.release() : closeDispatcher(dispatcher));
+}
+
+function createGuardedFetchRelease(
+  cleanup: () => void,
+  controller: AbortController,
+  response: Response,
+  dispatcher: Dispatcher | null,
+  lease: PinnedDispatcherLease | undefined,
+): () => Promise<void> {
+  let released = false;
+  return async () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    cleanup();
+    await releaseGuardedFetchHop(controller, response, dispatcher, lease);
+  };
+}
+
 async function fetchWithSsrFGuardInternal(
   params: GuardedFetchInternalOptions,
 ): Promise<GuardedFetchResult> {
   const assertCurrent = captureGuardedFetchRequestAuthority();
   const envProxyOptions = params.proxyEnv && {
-    // Empty options prevent the agent from falling back to the wrapper's process env.
     httpProxy: resolveEnvHttpProxyUrl("http", params.proxyEnv) ?? "",
     httpsProxy: resolveEnvHttpProxyUrl("https", params.proxyEnv) ?? "",
     noProxy: params.proxyEnv.no_proxy ?? params.proxyEnv.NO_PROXY ?? "",
@@ -393,9 +402,6 @@ async function fetchWithSsrFGuardInternal(
     (params.fetchImpl !== undefined &&
       !isAmbientGlobalFetch({ fetchImpl: params.fetchImpl, globalFetch })) ||
     isUsingMockedFetch;
-  // Admission precedes DNS and transport awaits. Capture must not resolve a new
-  // session after a delayed request outlives its original capture generation.
-  // Bypass only our exact global wrapper so its owner cannot also record.
   const captureAdmission = await prepareGuardedFetchCapture(params, defaultFetch);
 
   const maxRedirects =
@@ -404,23 +410,12 @@ async function fetchWithSsrFGuardInternal(
       : DEFAULT_MAX_REDIRECTS;
   const mode = resolveGuardedFetchMode(params);
 
-  // Compose the caller signal before the deadline can mask init.signal.
   const { signal, cleanup, refresh } = buildTimeoutAbortSignal({
     timeoutMs: params.timeoutMs,
     signal: params.signal ?? params.init?.signal ?? undefined,
     operation: "fetchWithSsrFGuard",
     url: params.url,
   });
-
-  let finished = false;
-  const finishRequest = async (releaseDispatcher?: () => Promise<void>) => {
-    if (finished) {
-      return;
-    }
-    finished = true;
-    cleanup();
-    await releaseDispatcher?.();
-  };
 
   let currentUrl = params.url;
   let currentInit = normalizeRequestInitHeadersForFetch(
@@ -434,15 +429,15 @@ async function fetchWithSsrFGuardInternal(
     try {
       parsedUrl = new URL(currentUrl);
     } catch {
-      await finishRequest();
+      cleanup();
       throw new Error("Invalid URL: must be http or https");
     }
     if (!["http:", "https:"].includes(parsedUrl.protocol)) {
-      await finishRequest();
+      cleanup();
       throw new Error("Invalid URL: must be http or https");
     }
     if (params.requireHttps === true && parsedUrl.protocol !== "https:") {
-      await finishRequest();
+      cleanup();
       throw new Error("URL must use https");
     }
 
@@ -450,14 +445,6 @@ async function fetchWithSsrFGuardInternal(
     let dispatcherLease: PinnedDispatcherLease | undefined;
     let response: Response | undefined;
     const requestController = new AbortController();
-    const releaseDispatcher = async () => {
-      // Release only this hop's transport, including capture tees, before returning its pool lease.
-      requestController.abort();
-      await cancelUnreadResponseBody(response);
-      await (dispatcherLease ? dispatcherLease.release() : closeDispatcher(dispatcher));
-    };
-    // Resolve inside the redirect loop so exact-origin trust never carries across origins.
-    // The link-local gateway exemption is applied per exact-origin hop on top.
     const policyForUrl = resolveConfiguredLocalOriginLinkLocalHopPolicy({
       url: parsedUrl,
       policy: resolveSsrFPolicyForUrl(parsedUrl, params.policy),
@@ -513,8 +500,6 @@ async function fetchWithSsrFGuardInternal(
       const streamTimeoutMs = params.streamTimeoutMs;
       const streamTimeouts = { bodyTimeout: streamTimeoutMs, headersTimeout: streamTimeoutMs };
 
-      // Trusted env-proxy, managed proxy, and pinDns=false can skip local DNS
-      // pinning, so keep the pre-DNS hostname/IP policy checks from the pinned path.
       if (canUseTrustedEnvProxy || canUseManagedProxy || params.pinDns === false) {
         assertHostnameAllowedWithPolicy(parsedUrl.hostname, policyForUrl);
       }
@@ -542,10 +527,7 @@ async function fetchWithSsrFGuardInternal(
             : createHttp1EnvHttpProxyAgent(
                 {
                   ...streamTimeouts,
-                  // An explicitly proxied loopback must not inherit Undici's ambient bypass list.
                   noProxy: "",
-                  // Target certificate trust belongs to the tunneled endpoint,
-                  // never to the separately authenticated managed proxy.
                   ...(dispatcherPolicy?.mode === "direct" && dispatcherPolicy.connect
                     ? { requestTls: { ...dispatcherPolicy.connect } }
                     : {}),
@@ -556,8 +538,6 @@ async function fetchWithSsrFGuardInternal(
           dispatcher = createHttp1EnvHttpProxyAgent(streamTimeouts, timeoutMs);
         }
       } else if (usesTrustedExplicitProxyMode) {
-        // Explicit proxy targets are still checked against the caller's hostname
-        // policy, but the proxy does the DNS resolution for the final target.
         assertHostnameAllowedWithPolicy(parsedUrl.hostname, policyForUrl);
         dispatcher = createPolicyDispatcherWithoutPinnedDns(
           dispatcherPolicy,
@@ -565,8 +545,6 @@ async function fetchWithSsrFGuardInternal(
           streamTimeoutMs,
         );
       } else if (canUseMockedFetchWithoutDns) {
-        // Test-installed fetch mocks should stay hermetic. Host/IP policy still runs;
-        // real fetches continue through pinned DNS below.
         assertHostnameAllowedWithPolicy(parsedUrl.hostname, policyForUrl);
       } else if (params.pinDns === false) {
         await resolvePinnedHostname();
@@ -578,8 +556,12 @@ async function fetchWithSsrFGuardInternal(
         );
       } else {
         const pinned = await resolvePinnedHostname();
+        const body = currentInit?.body;
+        const streamingUpload =
+          typeof body === "object" && body !== null && Symbol.asyncIterator in body;
         if (
           params.dispatcherPool &&
+          !streamingUpload &&
           mode === GUARDED_FETCH_MODE.STRICT &&
           dispatcherPolicy === undefined
         ) {
@@ -591,7 +573,6 @@ async function fetchWithSsrFGuardInternal(
             streamTimeoutMs: timeoutMs ?? streamTimeoutMs ?? globalUndiciStreamTimeoutMs ?? null,
             familyConnect: familyConnect ?? null,
             policy: policyForUrl ?? null,
-            // Host exemptions live outside the policy's JSON shape.
             podmanGatewayLinkLocalExempt:
               hasTrustedHostPodmanGatewayLinkLocalExemption(policyForUrl),
           });
@@ -631,28 +612,12 @@ async function fetchWithSsrFGuardInternal(
       };
       let captureBody = currentInit?.body ?? null;
       if (init.body instanceof Blob) {
-        // Node 24.16–24.19 Blob streams pin the request's async context. Fresh per-hop
-        // bytes also avoid Fetch's unused body tee while preserving immutable replay.
-        const body = init.body;
-        const headers = new Headers(init.headers);
-        if (!headers.has("content-length")) {
-          headers.set("content-length", String(body.size));
-        }
-        if (!headers.has("content-type") && body.type) {
-          headers.set("content-type", body.type);
-        }
+        const { headers, bytes } = await prepareBlobRequestBody(init.body, init.headers);
         init.headers = headers;
-        // This is the caller's immutable Blob, not an unbounded network Response.
-        // nosemgrep: security.opengrep.ghsa-p536-vvpp-9mc8.openclaw.web-fetch-or-media-unbounded-response-read
-        const bytes = new Uint8Array(await body.arrayBuffer());
         init.body = bytes;
         captureBody = captureAdmission.capture ? Buffer.from(bytes) : captureBody;
       }
 
-      // Explicit caller stubs and test-installed fetch mocks should win.
-      // Otherwise, fall back to undici's fetch whenever we attach a dispatcher,
-      // because the default global fetch path will not honor per-request
-      // dispatchers.
       const shouldUseRuntimeFetch = Boolean(dispatcher) && !supportsDispatcherInit;
       const captureParams = {
         url: parsedUrl.toString(),
@@ -672,7 +637,6 @@ async function fetchWithSsrFGuardInternal(
             : {}),
         },
       };
-      // Only transport rejection belongs here, not policy or capture failures.
       let initiated = false;
       try {
         response = await effect.initiate(() => {
@@ -683,11 +647,20 @@ async function fetchWithSsrFGuardInternal(
           }
           assertCurrent?.();
           initiated = true;
-          return withOutboundHttpFamily(params.outboundHttpFamily, () =>
-            shouldUseRuntimeFetch
-              ? fetchWithRuntimeDispatcher(parsedUrl.toString(), init)
-              : captureAdmission.fetchImpl(parsedUrl.toString(), init),
-          );
+          return withOutboundHttpFamily(params.outboundHttpFamily, () => {
+            try {
+              return shouldUseRuntimeFetch
+                ? fetchWithRuntimeDispatcher(parsedUrl.toString(), init)
+                : captureAdmission.fetchImpl(parsedUrl.toString(), init);
+            } finally {
+              try {
+                const observed: unknown = params.onDispatch?.(parsedUrl.origin);
+                if (isPromiseLike(observed)) {
+                  void Promise.resolve(observed).catch(() => undefined);
+                }
+              } catch {}
+            }
+          });
         });
       } catch (error) {
         if (initiated) {
@@ -698,7 +671,7 @@ async function fetchWithSsrFGuardInternal(
       params.onResponse?.(response.status);
       void captureAdmission.capture?.({ ...captureParams, response });
 
-      if (isRedirectStatus(response.status)) {
+      if (isRedirectStatus(response.status) && !params.returnRedirectResponse) {
         redirectCount += 1;
         if (redirectCount > maxRedirects) {
           throw new GuardedFetchRedirectError({ status: response.status, maxRedirects });
@@ -715,7 +688,6 @@ async function fetchWithSsrFGuardInternal(
           hostnameAllowlist: params.retainAuthorizationRedirectHostnameAllowlist,
         });
         const crossOrigin = nextParsedUrl.origin !== parsedUrl.origin;
-        // The guard follows redirects manually, so enforce the caller's request mode before the next hop.
         if (crossOrigin && currentInit?.mode === "same-origin") {
           throw new Error("Cross-origin redirect refused for same-origin request");
         }
@@ -751,7 +723,10 @@ async function fetchWithSsrFGuardInternal(
           allowUnsafeReplay: params.allowCrossOriginUnsafeRedirectReplay === true,
         });
         if (crossOrigin) {
-          currentInit = retainSafeHeadersForCrossOriginRedirect(currentInit);
+          currentInit = retainSafeHeadersForCrossOriginRedirect(
+            currentInit,
+            params.originBoundHeaderNames,
+          );
           currentInit = restoreRedirectAuthorization({
             init: currentInit,
             authorization: retainedAuthorization,
@@ -762,21 +737,25 @@ async function fetchWithSsrFGuardInternal(
           throw new Error("Redirect loop detected");
         }
         visited.add(nextVisitKey);
-        await releaseDispatcher();
+        await releaseGuardedFetchHop(requestController, response, dispatcher, dispatcherLease);
         currentUrl = nextUrl;
         continue;
       }
 
       return {
-        // oxlint-disable-next-line no-warning-comments -- removal awaits an upstream Bun runtime fix.
-        // TODO: Remove once Bun propagates post-header aborts through Undici body streams.
         response:
           process.versions.bun && !(response instanceof Response)
             ? responseWithAbortSignal(response, init.signal ?? undefined)
             : response,
         signal,
         finalUrl: currentUrl,
-        release: async () => finishRequest(releaseDispatcher),
+        release: createGuardedFetchRelease(
+          cleanup,
+          requestController,
+          response,
+          dispatcher,
+          dispatcherLease,
+        ),
         refreshTimeout: refresh,
         dispatcherReused: dispatcherLease?.reused,
       };
@@ -787,7 +766,8 @@ async function fetchWithSsrFGuardInternal(
           `security: blocked URL fetch (${context}) targetOrigin=${parsedUrl.origin} reason=${err.message}`,
         );
       }
-      await finishRequest(releaseDispatcher);
+      cleanup();
+      await releaseGuardedFetchHop(requestController, response, dispatcher, dispatcherLease);
       throw err;
     }
   }

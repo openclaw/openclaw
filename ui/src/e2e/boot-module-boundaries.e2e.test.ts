@@ -1,5 +1,9 @@
+import { expect, it } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.ts";
-import { startProductionControlUiE2eServer } from "../test-helpers/control-ui-e2e.ts";
+import {
+  installMockGateway,
+  startProductionControlUiE2eServer,
+} from "../test-helpers/control-ui-e2e.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { defineGatewayModuleBoundaryTests } from "./gateway-module-boundaries.test-support.ts";
@@ -19,8 +23,6 @@ const suite = createControlUiE2eSuite({
     moduleRequests.clear();
     buildRoot = tempDirs.make("openclaw-ui-module-boundaries-");
     try {
-      // Fault individual import owners without changing production preload,
-      // service-worker, or reload behavior. Other suites retain shipped grouping.
       const server = await startProductionControlUiE2eServer(buildRoot, buildId, undefined, {
         includeBootGroups: false,
       });
@@ -48,6 +50,23 @@ const moduleRequest = (sourcePath: string) => {
 };
 
 suite.define(() => {
+  it("opens New Session without loading the chat snapshot parser", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const parser = moduleRequest("ui/src/pages/chat/session-snapshot-record.ts");
+      const requested: string[] = [];
+      page.on("request", (request) => {
+        if (parser.test(request.url())) {
+          requested.push(request.url());
+        }
+      });
+      await installMockGateway(page);
+      await page.goto(`${suite.server.baseUrl}new`);
+      await page.locator(".new-session-page__message").waitFor({ state: "visible" });
+      expect(await page.locator(".new-session-page__message").isEnabled()).toBe(true);
+      expect(requested).toEqual([]);
+    });
+  });
+
   defineGatewayModuleBoundaryTests(suite, moduleRequest);
   defineNativeModuleBoundaryTests(suite, moduleRequest);
   defineSessionPlacementModuleBoundaryTests(suite, moduleRequest);

@@ -7,7 +7,6 @@ import type { PresentationValue } from "../../../lib/presentation.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
 
-/** The Gateway supplies verified GitHub account images; initials cover absent or failed loads. */
 export function GitHubPublicationAvatar(props: { login: string; url?: string }) {
   const [failedUrl, setFailedUrl] = createSignal<string>();
   return (

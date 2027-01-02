@@ -25,8 +25,6 @@ const configured: unknown = getEnvironmentData("openclaw.test.state.conformance.
 const connection = typeof configured === "string" ? configured : undefined;
 const roots = useAutoCleanupTempDirTracker(afterAll);
 const childTimeoutMs = 60_000;
-// Local PG (2026-10-19, n=3): inspect p95 53.9s, repair p95 74.5s.
-// Repair also hit 120s under load; allow cold workers and the complete recovery capture.
 const doctorInspectTimeoutMs = 120_000;
 const doctorRepairTimeoutMs = 300_000;
 
@@ -128,7 +126,6 @@ describe.skipIf(!connection)("PostgreSQL one-shot CLI", () => {
           ["doctor", "--non-interactive", "--no-workspace-suggestions"],
           ["doctor", "--fix", "--non-interactive", "--no-workspace-suggestions"],
         ];
-        // Credentials and safety journals stay local even when shared and agent stores use PG.
         const credentialRelativePath = path.join("client", "credentials.sqlite");
         const localStores = new Map([
           [
@@ -194,7 +191,6 @@ describe.skipIf(!connection)("PostgreSQL one-shot CLI", () => {
                 directory.endsWith(".bak") &&
                 path.dirname(directory) === path.dirname(statePath)
               ) {
-                // A verified pre-repair export contains the actual rows, not just an engine anchor.
                 const backup = await verifyMatchedPostgresBackup(directory, "exact");
                 expect(backup.artifacts["database.sqlite"]).toBeDefined();
                 expect(backup.source).toMatchObject(readBackupEngine(statePath));

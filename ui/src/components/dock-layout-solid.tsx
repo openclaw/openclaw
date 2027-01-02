@@ -1,4 +1,5 @@
 import { Show } from "solid-js";
+import { loadDragPreview } from "../app/drag-preview.ts";
 import type { DockLayout } from "./dock-layout.ts";
 import type { DockPanelPlacement } from "./dock-panel-layout.ts";
 import "./resizable-divider.ts";
@@ -23,8 +24,9 @@ export function DockResizer<TDock extends DockPanelPlacement>(props: {
           prop:maxRatio={resizer().maxRatio}
           prop:measureRatio={resizer().measureRatio}
           prop:measureSize={resizer().measureSize}
+          onResize-start={loadDragPreview}
           onResize={(event: CustomEvent<{ splitRatio: number }>) => props.controller.resize(event)}
-          onResize-end={() => props.controller.persist()}
+          onResize-end={() => props.controller.finishResize()}
         />
       )}
     </Show>

@@ -48,7 +48,6 @@ import { ToolSearchRuntime } from "./tool-search-runtime.js";
 import type { ToolSearchToolContext } from "./tool-search-types.js";
 import { ToolInputError } from "./tools/common.js";
 
-/** Each invocation owns a deadline, including callers that prepare tools before starting a guest. */
 export function createHeadlessDeadlineScope(
   signal: AbortSignal | undefined,
   wallClockMs: number,
@@ -160,7 +159,6 @@ function headlessNamespaceFreezePrelude(descriptors: CodeModeNamespaceDescriptor
   })();\n`;
 }
 
-/** Run Code Mode to completion without publishing resumable snapshot state. */
 export async function runCodeModeScriptHeadless(params: {
   ctx: ToolSearchToolContext;
   code: string;
@@ -193,7 +191,6 @@ export async function runCodeModeScriptHeadless(params: {
     output.takeResult({ status: "failed" as const, code, toolCallCount }, { error });
   let releaseReservation: (() => void) | undefined;
   try {
-    // Headless runs publish no resumable snapshot/handle, so collector globals stay unavailable.
     const swarmEnabled = false;
     const codeModeRunId = `cm_headless_${randomUUID()}`;
     const runtime = new ToolSearchRuntime(params.ctx, toToolSearchConfig(config), {
@@ -223,8 +220,6 @@ export async function runCodeModeScriptHeadless(params: {
       cancelPendingBridgeStatesById(pending, boundary.canceledRequestIds);
       const pendingIds = new Set(pending.map((entry) => entry.id));
       const newRequests = boundary.pendingRequests.filter((request) => !pendingIds.has(request.id));
-      // Node discovery invokes the generic nodes tool for live status too;
-      // excluding list/get would bypass the same headless tool-call budget.
       const requestedToolCalls = newRequests.filter(
         (request) =>
           request.method === "callValue" ||
@@ -287,8 +282,6 @@ export async function runCodeModeScriptHeadless(params: {
           if (context.yieldSignal.aborted) {
             return { kind: "checkpoint" };
           }
-          // Admission already charged worker queue/initialization time. Respect that
-          // exact grant as well as the configured slice and the headless wall deadline.
           const timeoutMs = Math.min(
             context.maxTimeoutMs,
             config.timeoutMs,
@@ -315,10 +308,7 @@ export async function runCodeModeScriptHeadless(params: {
       const runtimeConfig = params.ctx.runtimeConfig ?? params.ctx.config;
       const remainingMs = remainingHeadlessMs(deadline);
       const executionTimeoutMs = Math.max(1, Math.min(config.timeoutMs, remainingMs));
-      // Initial source preparation uses the wall-clock allowance; the guest keeps
-      // its separate CPU budget after source validation. Resumes need no preparation.
       const timeoutMs = input.kind === "exec" ? remainingMs : executionTimeoutMs;
-      // The abort scope owns the wall deadline; the worker grace only covers cleanup.
       return owner.runExecution(() =>
         runCodeModeExecutor(
           {
@@ -365,8 +355,6 @@ export async function runCodeModeScriptHeadless(params: {
       }
 
       dispatch(result);
-      // Preserve the waiting frontier before the lazy deadline callback;
-      // later worker legs replace the discriminated result entirely.
       const settlementMode = result.settlementMode;
       const frontierPending = pendingBridgeStatesForSettlement(pending, settlementMode);
       if (frontierPending.length === 0) {

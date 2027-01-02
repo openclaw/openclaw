@@ -1,0 +1,18 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: openrouter-deepseek-v4
+extends: openclaw/base
+appliesTo:
+  providers: [openrouter]
+  classes: ["openclaw:openrouter-deepseek-v4"]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: high

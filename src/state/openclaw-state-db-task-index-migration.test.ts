@@ -31,7 +31,6 @@ const directories = useAutoCleanupTempDirTracker((cleanup) => {
   });
 });
 
-// Historical v22 definitions, independent of the migration's index inventory.
 const legacyIndexes = [
   ["idx_task_runs_run_id", "run_id"],
   ["idx_task_runs_status", "status"],

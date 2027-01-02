@@ -8,12 +8,10 @@ import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
-// Keep preview-only rendering out of empty composers, including New Session.
 const AttachmentPreviewStrip = lazy(() => import("./chat-attachment-preview-strip.tsx"), {
   export: "AttachmentPreviewStrip",
 });
 
-// Keep the live region mounted so changes in the number of files are announced.
 export function AttachmentReadStatus(props: { pendingReads: number; videoStatus?: string }) {
   return (
     <div
@@ -47,7 +45,6 @@ export function AttachmentPreview(
 ) {
   const entries = createMemo(() => {
     void props.readRevision;
-    // Draft props notify membership changes; reconcile with the synchronous owner.
     void props.attachments;
     const attachments = currentAttachments(props);
     const reads =

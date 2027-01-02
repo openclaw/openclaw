@@ -36,7 +36,6 @@ function sameOwner(left: UpgradeOwner, right: UpgradeOwner): boolean {
   return left.deviceId === right.deviceId && left.publicKey === right.publicKey;
 }
 
-/** Coordinates live device scope-upgrade waiters with the durable pairing store. */
 export class ScopeUpgradeCoordinator {
   private readonly entries = new Map<string, UpgradeEntry>();
   private readonly work = new AsyncWorkScope();
@@ -46,8 +45,6 @@ export class ScopeUpgradeCoordinator {
 
   constructor(scheduler: GatewayScheduler) {
     this.scheduler = scheduler.scope();
-    // Observer reads end at the scheduler fence; received execution can retain
-    // its authority until restart recovery has been recorded.
     if (this.scheduler.signal.aborted) {
       this.beginClose();
     } else {
@@ -66,8 +63,6 @@ export class ScopeUpgradeCoordinator {
       return;
     }
     this.lifetimeBound = true;
-    // Construction is outside received work. The first registration captures
-    // this Gateway, never a later waiter or an ordinary socket disconnect.
     const gatewaySignal = getAsyncWorkSignal();
     if (!gatewaySignal) {
       return;
@@ -80,8 +75,6 @@ export class ScopeUpgradeCoordinator {
     void trackAsyncWork(
       () =>
         new Promise<void>((resolve, reject) => {
-          // Fence synchronously: a previously queued poll wake must see close before
-          // its microtask can start another read. The lifetime task joins the drain.
           signal.addEventListener(
             "abort",
             () => {

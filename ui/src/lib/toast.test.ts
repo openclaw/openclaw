@@ -8,7 +8,6 @@ import { flush } from "../test-helpers/solid-settle.ts";
 import { showToast, type ToastOptions } from "./toast.ts";
 import "./toast-host.tsx";
 
-// Dismissed and timed-out toasts fade out before they report.
 const EXIT_MS = 200;
 
 async function settleHost(host: HTMLElementTagNameMap["openclaw-toast-host"]) {
@@ -91,10 +90,36 @@ describe("shared toast", () => {
     expect(titles(host)).toEqual(["Other"]);
     expect(onDismiss).toHaveBeenCalledOnce();
 
-    // An offer resolved before the host presents it never appears.
     showToast({ severity: undefined, message: "Late", signal: AbortSignal.abort() });
     await settleHost(host);
     expect(titles(host)).toEqual(["Other"]);
+  });
+
+  it("names the target of equal actions without changing their visible text", async () => {
+    const host = await mountHost();
+    for (const chat of ["Billing token=example-secret-123456", "Operations"]) {
+      showToast({
+        severity: "warning",
+        message: "Still on",
+        dedupeKey: chat,
+        actionLabel: "Pause",
+        actionTargets: ["“Cookie: cleanup”", chat],
+        onAction: () => {},
+      });
+    }
+    await settleHost(host);
+    const actions = [...host.querySelectorAll(".app-toast__action")];
+    expect(actions.map((action) => action.textContent)).toEqual(["Pause", "Pause"]);
+    const names = actions.map((action) => action.getAttribute("aria-label"));
+    expect(names).toEqual([
+      expect.stringMatching(/^Pause: “Cookie: .*, Operations$/),
+      expect.stringMatching(/^Pause: “Cookie: .*, Billing token=/),
+    ]);
+    expect(names.join(" ")).not.toContain("example-secret-123456");
+    expect(names.join(" ")).not.toContain("cleanup");
+    showToast({ severity: "warning", message: "Plain", actionLabel: "Undo", onAction: () => {} });
+    await settleHost(host);
+    expect(host.querySelector(".app-toast__action")?.hasAttribute("aria-label")).toBe(false);
   });
 
   it("keeps equal copy distinct by key and replaces only the matching notice", async () => {
@@ -137,7 +162,6 @@ describe("shared toast", () => {
     const modal = document.createElement("openclaw-modal-dialog");
     document.body.append(modal);
     await modal.updateComplete;
-    // The accepted open and its CSS entrance finish before the handoff event.
     await vi.advanceTimersByTimeAsync(1_000);
     await settleHost(host);
     expect(host.parentElement).toBe(modal.getOverlayContainer());
@@ -374,7 +398,6 @@ describe("shared toast", () => {
     expect(oldest.hasAttribute("inert")).toBe(true);
     await vi.advanceTimersByTimeAsync(100);
     await settleHost(host);
-    // The three visible toasts leave; the waiting one moves to the front and starts.
     expect(oldest.dataset.depth).toBe("0");
     await vi.advanceTimersByTimeAsync(99);
     await settleHost(host);

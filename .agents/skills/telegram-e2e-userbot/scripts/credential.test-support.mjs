@@ -28,7 +28,7 @@ export function credentialFixture(root, member = "db/td_test.binlog") {
       testerUserId: 42,
       apiId: 123,
       apiHash: "api-hash",
-      databaseEncryptionKey: "database-key",
+      databaseEncryptionKey: Buffer.from("database-key").toString("base64"),
     }),
   );
   fs.writeFileSync(path.join(root, "db", "td_test.binlog"), "tdlib-session");

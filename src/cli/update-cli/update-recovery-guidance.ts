@@ -17,16 +17,13 @@ import {
 } from "../../shared/update-outcome.js";
 import { formatCliCommand } from "../command-format.js";
 
-/**
- * A data-at-risk mark is recorded when a step fails, usually before anything checked the
- * state. Say what was observed and name repair, which verifies the mark before it acts.
- */
 function describeUnverifiedDataAtRisk(params: {
   result: UpdateRunResult;
   dataAtRisk: string;
   serviceRunning?: boolean;
   runningVersion: string;
   repair: string;
+  start: string;
   update: string;
 }): string {
   const { result } = params;
@@ -48,7 +45,7 @@ function describeUnverifiedDataAtRisk(params: {
       ? `Once the recorded processes have stopped, run \`${params.repair}\`.`
       : params.serviceRunning === true
         ? `Nothing is needed now: the next \`${params.update}\`, including an automatic one, checks the state on disk against the installed version before it changes anything and resolves the mark if the state is consistent. To check now, run \`${params.repair}\`.`
-        : `Run \`${params.repair}\` to bring it back: it checks the state on disk against the installed version, then finishes maintenance and starts the Gateway if the state is consistent, or names what is wrong and changes nothing. The next \`${params.update}\` runs the same check.`;
+        : `Run \`${params.repair}\`: it checks the state on disk against the installed version, then finishes maintenance if the state is consistent, or names what is wrong and changes nothing. If the repair succeeds and the Gateway is still stopped, run \`${params.start}\`. The next \`${params.update}\` runs the same check.`;
   return `This update recorded possible data at risk (${params.dataAtRisk}); nothing has verified it yet. ${gateway} ${code} Keep the recovery snapshots. ${repair}`;
 }
 
@@ -60,7 +57,6 @@ export function resolveUpdateResultNextAction(params: {
   verifiedServingVersion?: string;
   verificationFailure?: string;
   env: NodeJS.ProcessEnv;
-  /** Prepared before ledger writes so formatting performs no filesystem discovery. */
   environment?: { container: boolean; stateDir: string };
 }): string | undefined {
   const { result, env } = params;
@@ -157,6 +153,7 @@ export function resolveUpdateResultNextAction(params: {
             serviceRunning: params.serviceRunning,
             runningVersion,
             repair: formatCliCommand("openclaw update repair", env),
+            start: formatCliCommand("openclaw gateway start", env),
             update: formatCliCommand("openclaw update", env),
           },
         )}`
@@ -179,7 +176,6 @@ export function resolveUpdateResultNextAction(params: {
         ? failedStep?.stderrTail
         : undefined;
     const foreignDestination = result.reason === UPDATE_FOREIGN_DESTINATION_REASON;
-    // The typed pre-admission refusal identifies npm even before result.mode is available.
     const containerPackageFailure =
       (foreignDestination ||
         ((result.mode === "npm" || result.mode === "pnpm" || result.mode === "bun") &&
@@ -192,8 +188,6 @@ export function resolveUpdateResultNextAction(params: {
               ) &&
               /\beacces\b/i.test(failedStep.stderrTail ?? ""))))) &&
       (params.environment?.container ?? isContainerEnvironment());
-    // Record deployment-specific advice here so CLI output and later reports agree.
-    // Keep the recovery constraints: an image change must not roll back migrated state.
     const deployment = containerPackageFailure
       ? `Detected ${foreignDestination ? "a foreign npm destination" : "package update permission failure"} inside a container. Pull or build an OpenClaw image with the target version, then recreate or redeploy the container with the same state/config mounts. In-container package changes are not durable.`
       : "";
@@ -207,7 +201,6 @@ export function resolveUpdateResultNextAction(params: {
       servingVersion && !hostLinkFailure
         ? `Fix ${truncateUtf16Safe(result.reason ?? "the update failure", 240)} then run \`${formatCliCommand("openclaw update", env)}\` again.`
         : undefined,
-      // Repair owns a recorded risk: it verifies the mark before it changes anything.
       !servingVersion && !dataAtRisk && (reason || !detail) ? triageGuidance : undefined,
     ]
       .filter(Boolean)

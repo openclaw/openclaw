@@ -30,7 +30,7 @@ import { roleProjectsPatch } from "./project-access.ts";
 
 registerSessionOrganizationEnglish();
 
-export type ProjectsOperation = "register" | "clone" | "rename" | "remove" | "access";
+type ProjectsOperation = "register" | "clone" | "rename" | "remove" | "access";
 
 const byDisplayName = (left: ProjectRecord, right: ProjectRecord) =>
   left.displayName.localeCompare(right.displayName);
@@ -39,11 +39,64 @@ function withProjectName(records: ProjectRecord[], projectId: string, displayNam
   return records.map((record) => (record.id === projectId ? { ...record, displayName } : record));
 }
 
-function showProjectWriteError(
-  project: ProjectRecord,
-  action: "rename" | "remove" | "deleteCheckout",
-  error: unknown,
+type ProjectWriteAction = "rename" | "remove" | "deleteCheckout";
+
+type ProjectWrite = {
+  project: ProjectRecord;
+  action: ProjectWriteAction;
+  send: (client: GatewayConnectionScope["client"]) => Promise<unknown>;
+  saved: (record: ProjectRecord | undefined) => boolean;
+  onFailed?: () => void;
+};
+
+const latestProjectWrites = new Map<string, ProjectWrite>();
+const isLatestProjectWrite = (write: ProjectWrite) =>
+  latestProjectWrites.get(write.project.id) === write;
+
+const isProjectWriteRejection = (write: ProjectWrite, error: unknown) =>
+  isGatewayProtocolResponseError(error) &&
+  (write.action === "deleteCheckout" ||
+    error.code === ErrorCodes.INVALID_REQUEST ||
+    error.code === ErrorCodes.FORBIDDEN ||
+    Boolean(readMissingScopeError(error)));
+
+async function settleLostProjectWrite(
+  client: GatewayConnectionScope["client"],
+  write: ProjectWrite,
+  lost: unknown,
 ) {
+  const { projects } = await client.request<ProjectsListResult>("projects.list", {});
+  const record = projects.find(
+    (entry) => entry.id === write.project.id && entry.repoRoot === write.project.repoRoot,
+  );
+  if (!isLatestProjectWrite(write)) {
+    return;
+  }
+  if (write.saved(record)) {
+    if (write.action === "deleteCheckout") {
+      showToast({
+        severity: "error",
+        message: t("projectsPage.actionErrors.checkoutUnchecked", {
+          name: write.project.displayName,
+        }),
+        ...(write.project.repoRoot
+          ? {
+              description: t("projectsPage.actionErrors.checkoutUncheckedPath", {
+                path: write.project.repoRoot,
+              }),
+            }
+          : {}),
+      });
+    }
+    return;
+  }
+  if (write.action === "deleteCheckout" || record?.displayName !== write.project.displayName) {
+    throw lost;
+  }
+  await write.send(client);
+}
+
+function showProjectWriteError(project: ProjectRecord, action: ProjectWriteAction, error: unknown) {
   const response = isGatewayProtocolResponseError(error) ? error : undefined;
   let rejection: string | undefined;
   if (response && (response.code === ErrorCodes.FORBIDDEN || readMissingScopeError(response))) {
@@ -58,26 +111,13 @@ function showProjectWriteError(
       rejection = t("projectsPage.actionErrors.checkoutInUse");
     }
   }
-  // A transport error or ambiguous reply does not establish that nothing changed.
   showToast({
     severity: "error",
-    message: t(
-      rejection
-        ? `projectsPage.actionErrors.${action}Rejected`
-        : "projectsPage.actionErrors.writeUnconfirmed",
-      { name: project.displayName },
-    ),
-    description:
-      rejection ??
-      t(
-        action === "deleteCheckout"
-          ? "projectsPage.actionErrors.checkCheckout"
-          : "projectsPage.actionErrors.checkProject",
-      ),
+    message: t(`projectsPage.actionErrors.${action}Rejected`, { name: project.displayName }),
+    description: rejection ?? formatUiError(error),
   });
 }
 
-/** Request admission stays synchronous while Solid projects this page's presentation. */
 export class ProjectsModel {
   records: ProjectRecord[] = [];
   listLoaded = false;
@@ -87,7 +127,6 @@ export class ProjectsModel {
   operation: ProjectsOperation | null = null;
   selectedId: string | null = null;
   browserOpen = false;
-  /** The switch a role-access write is saving, shown until the write settles. */
   pendingAccess: { role: string; projectId: string; enabled: boolean } | null = null;
   pendingRename: ProjectsRenameParams | null = null;
   private readonly renameDrafts = new Map<string, string>();
@@ -105,7 +144,6 @@ export class ProjectsModel {
         if (!afterChange || !this.listLoaded) {
           throw error;
         }
-        // An acknowledged write can leave a usable but stale list.
         return null;
       }
     },
@@ -167,7 +205,6 @@ export class ProjectsModel {
   }
 
   invalidateRequests() {
-    // Gateway binding retires the read and any open browser before a replacement scope publishes.
     this.presentationLifetime.resolve();
     this.presentationLifetime = Promise.withResolvers<void>();
     this.listRequest.cancel();
@@ -199,7 +236,6 @@ export class ProjectsModel {
     return this.displayedRecords.find((project) => project.id === this.selectedId);
   }
 
-  /** Writes to `gateway.roles` go through the shared config editor; read-only configs refuse them. */
   get canEditAccess(): boolean {
     return (
       this.operatorAccess.canAdmin &&
@@ -212,7 +248,6 @@ export class ProjectsModel {
     return canCallGatewayMethod(this.context.gateway.snapshot, "projects.add", "operator.write");
   }
 
-  /** An acknowledged change retires any in-flight read that may predate it. */
   async load({ afterChange = false } = {}) {
     const scope = this.gateway.capture();
     if (!scope || (this.listRequest.pending && !afterChange)) {
@@ -242,7 +277,6 @@ export class ProjectsModel {
     return scope;
   }
 
-  /** Finishes an admitted operation: settles its state and rereads the list it changed. */
   private async settle(scope: GatewayConnectionScope, changed: boolean) {
     if (!this.gateway.isCurrent(scope)) {
       return;
@@ -252,7 +286,6 @@ export class ProjectsModel {
       pendingAccess: null,
     });
     if (changed) {
-      // New Session reads the shared catalog; retire it so the change shows there too.
       void projectsForGateway(this.context.gateway).refresh(true);
       await this.load({ afterChange: true });
     }
@@ -269,7 +302,6 @@ export class ProjectsModel {
   }
 
   closeBrowser() {
-    // "Use this folder" closes the browser as it registers; keep it open to show the outcome.
     if (this.operation === "register") {
       return;
     }
@@ -283,7 +315,6 @@ export class ProjectsModel {
       return;
     }
     this.browser.error = null;
-    // Retire the preceding directory error so a registration failure shows by itself.
     this.browser.readCompletion = null;
     try {
       const project = await scope.client.request<ProjectsRegisterResult>("projects.register", {
@@ -303,10 +334,6 @@ export class ProjectsModel {
     }
   }
 
-  /**
-   * Runs an admitted dialog-driven operation. Dialog preparation and the request share
-   * one lifecycle, so any failure is shown and the page leaves its busy state.
-   */
   private async run(
     operation: ProjectsOperation,
     task: (scope: GatewayConnectionScope) => Promise<boolean>,
@@ -329,6 +356,60 @@ export class ProjectsModel {
       changed = false;
     }
     await this.settle(scope, changed);
+  }
+
+  private failWrite(write: ProjectWrite, error: unknown) {
+    if (!isLatestProjectWrite(write)) {
+      return;
+    }
+    write.onFailed?.();
+    showProjectWriteError(write.project, write.action, error);
+  }
+
+  private finishWriteAfterReconnect(write: ProjectWrite, lost: unknown) {
+    const gateway = this.context.gateway;
+    const queued = gateway.defer({
+      key: `projects.${write.action}:${write.project.id}`,
+      run: async (client) => {
+        if (!isLatestProjectWrite(write)) {
+          return;
+        }
+        try {
+          await settleLostProjectWrite(client, write, lost);
+        } catch (error) {
+          if (gateway.snapshot.phase !== "connected" && !isProjectWriteRejection(write, error)) {
+            this.finishWriteAfterReconnect(write, lost);
+            return;
+          }
+          this.failWrite(write, error);
+        }
+        void projectsForGateway(gateway).refresh(true);
+        await this.load({ afterChange: true });
+      },
+    });
+    if (!queued) {
+      this.failWrite(write, lost);
+    }
+  }
+
+  private async write(scope: GatewayConnectionScope, write: ProjectWrite): Promise<boolean> {
+    latestProjectWrites.set(write.project.id, write);
+    try {
+      await write.send(scope.client).catch((error: unknown) => {
+        if (isProjectWriteRejection(write, error) || !this.gateway.isCurrent(scope)) {
+          throw error;
+        }
+        return settleLostProjectWrite(scope.client, write, error);
+      });
+      return true;
+    } catch (error) {
+      if (this.gateway.isCurrent(scope)) {
+        this.failWrite(write, error);
+      } else if (!isProjectWriteRejection(write, error)) {
+        this.finishWriteAfterReconnect(write, error);
+      }
+      return false;
+    }
   }
 
   cloneFromGitHub() {
@@ -379,25 +460,30 @@ export class ProjectsModel {
       }
       const params = { projectId: project.id, name };
       this.update({ pendingRename: params });
-      try {
-        const receipt = await scope.client.request<ProjectsRenameResult>("projects.rename", params);
-        if (this.gateway.isCurrent(scope)) {
-          this.update({
-            pendingRename: null,
-            records: withProjectName(this.records, receipt.id, receipt.displayName).toSorted(
-              byDisplayName,
-            ),
-          });
-        }
-        return true;
-      } catch (error) {
-        if (this.gateway.isCurrent(scope)) {
-          this.renameDrafts.set(project.id, name);
-          this.update({ pendingRename: null });
-          showProjectWriteError(project, "rename", error);
-        }
-        return false;
+      let displayName = name.trim();
+      const renamed = await this.write(scope, {
+        project,
+        action: "rename",
+        send: async (client) => {
+          const receipt = await client.request<ProjectsRenameResult>("projects.rename", params);
+          displayName = receipt.displayName;
+        },
+        saved: (record) => record?.displayName === displayName,
+        onFailed: () => this.renameDrafts.set(project.id, name),
+      });
+      if (this.gateway.isCurrent(scope)) {
+        this.update({
+          pendingRename: null,
+          ...(renamed
+            ? {
+                records: withProjectName(this.records, project.id, displayName).toSorted(
+                  byDisplayName,
+                ),
+              }
+            : {}),
+        });
       }
+      return renamed;
     });
   }
 
@@ -424,26 +510,21 @@ export class ProjectsModel {
       if (!choice || !this.gateway.isCurrent(scope)) {
         return false;
       }
-      // The Gateway refuses to delete a checkout that sessions or worktrees still reference.
-      try {
-        await scope.client.request("projects.remove", {
-          id: project.id,
-          ...(choice === "alternative" ? { deleteCheckout: true } : {}),
-        });
-      } catch (error) {
-        if (this.gateway.isCurrent(scope)) {
-          showProjectWriteError(
-            project,
-            choice === "alternative" ? "deleteCheckout" : "remove",
-            error,
-          );
-        }
-        return false;
-      }
-      if (this.gateway.isCurrent(scope) && this.selectedId === project.id) {
+      const deleteCheckout = choice === "alternative";
+      const removed = await this.write(scope, {
+        project,
+        action: deleteCheckout ? "deleteCheckout" : "remove",
+        send: (client) =>
+          client.request("projects.remove", {
+            id: project.id,
+            ...(deleteCheckout ? { deleteCheckout: true } : {}),
+          }),
+        saved: (record) => !record,
+      });
+      if (removed && this.gateway.isCurrent(scope) && this.selectedId === project.id) {
         this.update({ selectedId: null });
       }
-      return true;
+      return removed;
     });
   }
 
@@ -475,7 +556,6 @@ export class ProjectsModel {
       if (!patched && this.gateway.isCurrent(scope)) {
         const { configAutoSaveStatus, configRecoveryError, lastError } = runtimeConfig.state;
         if (configRecoveryError) {
-          // The config owner blocks writes until recovery; its guidance must remain visible.
           this.update({ accessRecoveryError: configRecoveryError });
         } else if (configAutoSaveStatus === "deferred") {
           notice = {

@@ -1,4 +1,3 @@
-// Register narrow mocks before any production imports evaluate the catalog graph.
 // oxfmt-ignore
 import {
   commandRpcMocks,

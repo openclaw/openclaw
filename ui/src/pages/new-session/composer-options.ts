@@ -5,9 +5,11 @@ import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import type { ComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
 import type { SessionToolOverrides } from "../../lib/sessions/patch.ts";
+import type { ChatAttachmentControlsProps } from "../chat/components/chat-attachment-controls.types.ts";
 import type { ChatComposerCapabilityMenuSource } from "../chat/components/chat-composer-plus-menu.types.ts";
 import type { SidebarContent } from "../chat/components/chat-sidebar-content-types.ts";
 import type { NewSessionAttachmentDraft } from "./attachment-draft.ts";
+import type { DraftEnvironment } from "./discovery.ts";
 import type { NewSessionModelControl } from "./model-control.ts";
 
 export type NewSessionComposerOptions = {
@@ -17,8 +19,8 @@ export type NewSessionComposerOptions = {
   draftSource?: ComposerDraftSource;
   context: ApplicationContext | undefined;
   draftOwnerKey: string;
-  /** Registered project whose skills the Gateway may preview before the session exists. */
   commandProjectId?: string;
+  deviceEnvironments?: () => Promise<readonly DraftEnvironment[]>;
   isCatalogTarget: boolean;
   canSubmit: boolean;
   message: string;
@@ -29,6 +31,7 @@ export type NewSessionComposerOptions = {
   requiresModifier: boolean;
   onChange: () => void;
   submitDisabledReason?: string;
+  hideStartTooltip?: boolean;
   onBlockedSubmit?: () => void;
   dictationActive?: boolean;
   dictationPreview?: string;
@@ -39,7 +42,7 @@ export type NewSessionComposerOptions = {
   submitting: boolean;
   chatMessageMaxWidth?: string | null;
   onComposerWidthChange?: (value: string | undefined) => void;
-  voiceControl?: JSX.Element;
+  voiceControl?: (props: { recordingControls?: ChatAttachmentControlsProps }) => JSX.Element;
   messageLocked?: boolean;
   capabilityMenu?: ChatComposerCapabilityMenuSource;
   toolOverrides?: SessionToolOverrides | null;

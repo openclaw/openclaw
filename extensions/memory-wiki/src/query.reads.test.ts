@@ -23,7 +23,6 @@ function sortedPaths(results: Array<{ path?: string }>): string[] {
     .toSorted((left, right) => left.localeCompare(right));
 }
 
-/** Page opens on this thread; the reader pool's workers open pages without this hook. */
 function recordPageOpens() {
   const opened: string[] = [];
   __setFsSafeTestHooksForTest({
@@ -59,6 +58,29 @@ async function createReadVault() {
 }
 
 describe("wiki query page reads", () => {
+  it.each(["\n", "\r\n", "\r"])(
+    "paginates wiki pages across Markdown line endings (%j)",
+    async (eol) => {
+      const { get, rootDir } = await createReadVault();
+      const relativePath = "reports/lines.md";
+      await fs.writeFile(
+        path.join(rootDir, relativePath),
+        ["First", "Second", "", "Fourth", ""].join(eol),
+      );
+
+      await expect(get(relativePath, 2, 2)).resolves.toMatchObject({
+        content: "Second\n",
+        totalLines: 4,
+        truncated: true,
+      });
+      await expect(get(relativePath, 4, 1)).resolves.toMatchObject({
+        content: "Fourth",
+        totalLines: 4,
+        truncated: false,
+      });
+    },
+  );
+
   it.each(["NFC", "NFD"] as const)(
     "matches canonically equivalent %s text in live pages and compiled metadata",
     async (form) => {
@@ -109,6 +131,15 @@ describe("wiki query page reads", () => {
     },
   );
 
+  it("shows the matching line in a search snippet after a carriage return", async () => {
+    const { search, targetPath } = await createReadVault();
+    await fs.writeFile(
+      targetPath,
+      "# Report\r" + "x".repeat(750) + "\rCopperleaf is ready.\rOther notes.",
+    );
+    expect(await search("Copperleaf")).toMatchObject([{ snippet: "Copperleaf is ready." }]);
+  });
+
   it.each(["large", "hardlinked"] as const)(
     "keeps exact, basename and ID reads equivalent for a %s page",
     async (kind) => {
@@ -124,6 +155,99 @@ describe("wiki query page reads", () => {
           content: "readable line",
         });
       }
+    },
+  );
+
+  it.each([
+    ["\r# Report\r\r", "status", "\r"],
+    ["\r# Report\r", "status", "\r"],
+    ["\r# Report\r\r", "id", "\r"],
+    ["\r# Report\r\r", "title", "\r"],
+    ["", "status", "\r\r# Report\r"],
+  ])("keeps Markdown between CR thematic breaks (%j, %s, %j)", async (before, key, after) => {
+    const { get, search, targetPath, relativePath } = await createReadVault();
+    const text = key + ": Copperleaf is ready.";
+    await fs.writeFile(targetPath, "---\r" + before + text + after + "\r---\r");
+    await expect(get(relativePath)).resolves.toMatchObject({
+      content: expect.stringContaining(text),
+    });
+    await expect(search("Copperleaf")).resolves.toMatchObject([
+      { path: relativePath, snippet: text },
+    ]);
+  });
+
+  it.each([
+    "# Release handoff\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
+    "id: source.release\rstatus: Copperleaf is ready.\r",
+    "pageType: source\rstatus: Copperleaf is ready.\r",
+    "\rid: TICKET-417\rstatus: Copperleaf is ready.\r",
+    "id: TICKET-417\rstatus: Copperleaf is ready.",
+    "\rid: source.report\rstatus: Copperleaf is ready.\r",
+    "\rid: TICKET-417\rpageType: source\rstatus: Copperleaf is ready.\r",
+    "id: import-42",
+    "id: import-42\r# Imported report\rtitle: Report\r\rstatus: active",
+    "# Imported report\rid: import-42\rtitle: Report\r\rstatus: active",
+    "# Imported\r# Metadata\rid: import-43",
+    "# Imported\r# Metadata\rid: import-43\rpageType: source",
+    "# Release handoff\rid: source.ticket-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.",
+    "\r# Metadata\r\rid: source.report\rtitle: Report\rstatus: active\r",
+    "# Release handoff\r\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
+    "# Release handoff\r## Checklist\r\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
+    "# Release handoff\r\n\r\nid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
+    "\r\n# Release handoff\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
+    "\r# Release handoff\r\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
+    "\r# Notes\r\rid: source.imported\r",
+    "# import\rstatus: active",
+    "\r# Report\r\rtitle: Copperleaf\rstatus: ready\r",
+  ])("keeps ambiguous CR sections in the body (%j)", async (section) => {
+    const { get, targetPath, relativePath } = await createReadVault();
+    const raw = "---\r" + section + "\r---\rBody";
+    await fs.writeFile(targetPath, raw);
+    await expect(get(relativePath)).resolves.toMatchObject({
+      content: raw.replaceAll("\r\n", "\n").replaceAll("\r", "\n"),
+    });
+  });
+
+  it.each(["\n", "\r\n"])("reads a wiki header with a leading YAML comment (%j)", async (eol) => {
+    const { get, targetPath, relativePath } = await createReadVault();
+    await fs.writeFile(
+      targetPath,
+      "---\r\r# Metadata\r\rid: source.report\rtitle: Report\rstatus: active\r\r---\rBody".replaceAll(
+        "\r",
+        eol,
+      ),
+    );
+    await expect(get(relativePath)).resolves.toMatchObject({ title: "Report", content: "Body" });
+  });
+
+  it.each(["\r\n", "\n"])(
+    "reads IDs and claims after a dash-prefixed key with body-only snippets (%j)",
+    async (eol) => {
+      const { config, get, search, targetPath, relativePath } = await createReadVault();
+      await fs.writeFile(
+        targetPath,
+        [
+          "---",
+          "tags: [example]",
+          "---draft: true",
+          "id: source.release",
+          "title: Release checklist",
+          "claims:",
+          "  - id: claim.release",
+          "    text: Ready to ship.",
+          "---",
+          eol === "\n" ? "# Release\rReady for review." : `# Release${eol}Ready for review.`,
+        ].join(eol),
+      );
+      const page = { id: "source.release", title: "Release checklist", path: relativePath };
+      await expect(get(page.id, 1, 1)).resolves.toMatchObject({
+        ...page,
+        content: "# Release",
+        totalLines: 2,
+      });
+      await expect(search("example")).resolves.toMatchObject([{ ...page, snippet: "# Release" }]);
+      await compileMemoryWikiVault(config);
+      await expect(get("claim:claim.release")).resolves.toMatchObject(page);
     },
   );
 
@@ -180,9 +304,6 @@ describe("wiki query page reads", () => {
     });
   });
 
-  // Exact reads open the lookup path directly and compiled candidates are read by
-  // path, so a page replaced by a symlink is reached and must be refused. Directory
-  // walks skip symlinks, which is why the whole-vault routes cannot reach one here.
   it.each(["exact", "search"] as const)(
     "rejects a compiled or exact page swapped outside the vault during %s reads",
     async (route) => {
@@ -212,8 +333,6 @@ describe("wiki query page reads", () => {
     );
     const opened = recordPageOpens();
 
-    // Without a compiled digest the search reads every page, and an id lookup or a miss
-    // resolves against every page; only the lookup's matched page is read here again.
     const results = await search("readable line");
     expect(opened).toEqual([]);
     await expect(get("source.alpha")).resolves.toMatchObject({
@@ -246,8 +365,6 @@ describe("wiki query page reads", () => {
       const liveResults = await search(query, 1);
       expect(liveResults[0]?.path).toBe(relativePath);
       await compileMemoryWikiVault(config);
-      // A whole-vault read would fail on this page, so the search must stay on the
-      // candidates the digest admits for the distributed tokens.
       await fs.chmod(unrelatedPath, 0o000);
 
       try {
@@ -272,7 +389,6 @@ describe("wiki query page reads", () => {
     );
     await compileMemoryWikiVault(config);
 
-    // Only the alias is in the digest; the keeper matches in its body alone.
     const results = await search("keeps", 10);
 
     expect(sortedPaths(results)).toEqual(["entities/keeper.md", "sources/watch.md"]);

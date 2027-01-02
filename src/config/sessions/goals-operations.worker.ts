@@ -1,19 +1,27 @@
+import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import type { SqliteWorkerBackend } from "../../infra/sqlite-worker-contract.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { ensureSessionGoalOperationsSchema } from "../../state/openclaw-agent-goal-operations-schema.js";
-import { applySessionGoalOperation } from "./goals-operation-policy.js";
 import {
-  readSessionGoalOperationReceipt,
-  writeSessionGoalOperationReceipt,
-} from "./goals-operation-receipts.js";
+  applySessionGoalOperation,
+  createSessionGoalOperationResult,
+} from "./goals-operation-policy.js";
 import {
   SessionGoalOperationError,
   type SessionGoalManagementCommit,
   type SessionGoalManagementInput,
 } from "./goals-operations.types.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
-import { readSessionEntryRow, writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
+import { captureSessionEntrySnapshot } from "./session-accessor.sqlite-entry-snapshot.js";
+import {
+  readSessionEntryRow,
+  writeSessionEntry,
+  type ResolvedSessionEntryRow,
+} from "./session-accessor.sqlite-entry-store.js";
 import { prepareSessionEntryReplacementPublication } from "./session-accessor.sqlite-replacement-publication.js";
+import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
+import { resolveSqliteSessionScope } from "./session-accessor.sqlite-session-row.js";
+import { parseCanonicalSqliteSessionEntry } from "./session-entry-json.js";
 import {
   bindSessionWorkerBackend,
   transferSessionEntryWorkerCandidate,
@@ -40,12 +48,11 @@ export type SessionGoalManagementCandidate = {
 
 export type SessionGoalManagementOperations = {
   "session.goal.mutate": {
-    input: SessionGoalManagementInput & { sources: SessionSourcePredicate[] };
+    input: SessionGoalManagementInput & { sources: SessionSourcePredicate[]; keyed: boolean };
     output: ReturnType<typeof transferSessionEntryWorkerCandidate>;
   };
 };
 
-/** Lend the existing executor connection; keep this private command outside the released SDK union. */
 export function bindSqliteWorkerBackend(
   input: { agentId: string },
   bound: SessionWorkerDatabaseBinding,
@@ -55,9 +62,11 @@ export function bindSqliteWorkerBackend(
     bound,
     "Goal",
     ({ admit, writeTransaction }, database) => {
-      ensureSessionGoalOperationsSchema(database.db);
       return ({ input: request }) => {
-        return writeTransaction("session.goal.mutate", "Goal transaction", (current) => {
+        const commit = (
+          current: OpenClawAgentDatabase,
+          fresh: ResolvedSessionEntryRow | undefined,
+        ) => {
           const validation = readSessionSourceValidation(current, request.sources);
           const { refusedSource } = validation;
           if (refusedSource) {
@@ -74,7 +83,7 @@ export function bindSqliteWorkerBackend(
               sourceValidation: validation,
             });
           }
-          const { previous, ...result } = mutateSessionGoalInDatabase(current, request);
+          const { previous, ...result } = mutateSessionGoalInDatabase(current, request, fresh);
           const candidate: SessionGoalManagementCandidate = {
             kind: "session-goal-management",
             result,
@@ -93,49 +102,86 @@ export function bindSqliteWorkerBackend(
                 : undefined,
           };
           return transferSessionEntryWorkerCandidate(current, admit, candidate);
-        });
+        };
+        const { sessionKey } = request;
+        const postgres = isPostgresSqlConnection(database.db);
+        const window =
+          postgres && request.keyed
+            ? executeSqliteQueryTakeFirstSync(
+                database.db,
+                getSessionKysely(database.db)
+                  .selectFrom("session_nodes as n")
+                  .innerJoin("session_windows as w", "w.session_id", "n.current_session_id")
+                  .select([
+                    "w.session_scope",
+                    "n.entry_json",
+                    "n.current_session_id",
+                    "n.updated_at",
+                  ])
+                  .where("n.session_key", "=", sessionKey)
+                  .where("w.session_key", "=", sessionKey)
+                  .where("w.session_id", "=", request.expectedSessionId),
+              )
+            : undefined;
+        const entry = window && parseCanonicalSqliteSessionEntry(window);
+        const keyed =
+          window && entry && window.session_scope === resolveSqliteSessionScope(entry, sessionKey);
+        return writeTransaction(
+          "session.goal.mutate",
+          "Goal transaction",
+          (current) => {
+            const fresh = readSessionEntryRow(
+              current,
+              sessionKey,
+              "full",
+              postgres ? true : undefined,
+            );
+            if (
+              keyed &&
+              fresh &&
+              fresh.row.window?.session_scope !== resolveSqliteSessionScope(fresh.entry, sessionKey)
+            ) {
+              throw new SessionGoalOperationError(
+                "session-rebound",
+                "Session changed; refresh before changing its Goal.",
+              );
+            }
+            return commit(current, fresh);
+          },
+          undefined,
+          false,
+          keyed ? sessionKey : undefined,
+        );
       };
     },
     "Goal management",
   );
 }
 
-/** Receipt replay and the reducer share the current row and the caller's synchronous transaction. */
 function mutateSessionGoalInDatabase(
   database: OpenClawAgentDatabase,
   input: SessionGoalManagementInput,
+  fresh: ResolvedSessionEntryRow | undefined,
 ): SessionGoalManagementCommit {
-  const fresh = readSessionEntryRow(database, input.sessionKey);
-  const replay = readSessionGoalOperationReceipt(
-    database.db,
-    input.sessionKey,
-    input.expectedSessionId,
-    input.operation,
-  );
-  if (replay && fresh?.entry.sessionId === input.expectedSessionId) {
-    return { result: replay, replayed: true };
-  }
   if (!fresh || fresh.entry.sessionId !== input.expectedSessionId) {
     throw new SessionGoalOperationError(
       "session-rebound",
       "Session changed; refresh before changing its Goal.",
     );
   }
-  const goal = applySessionGoalOperation(fresh.entry, input.operation, Date.now());
+  const { goal, changed } = applySessionGoalOperation(fresh.entry, input.operation, Date.now());
+  const result = createSessionGoalOperationResult(input.expectedSessionId, input.operation, goal);
+  if (!changed) {
+    return { result };
+  }
   const sessionEntry = writeSessionEntry(
     database,
     input.sessionKey,
     mergeSessionEntry(fresh.entry, { goal }),
     {
       canonicalPreviousEntry: fresh.entry,
+      canonicalPreviousWindow: captureSessionEntrySnapshot(fresh).window,
     },
   );
-  const result = writeSessionGoalOperationReceipt(
-    database.db,
-    input.sessionKey,
-    input.expectedSessionId,
-    input.operation,
-    goal,
-  );
-  return { result, replayed: false, sessionEntry, previous: fresh.entry };
+  return { result, sessionEntry, previous: fresh.entry };
 }

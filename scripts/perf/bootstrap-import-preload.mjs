@@ -1,11 +1,3 @@
-/**
- * Diagnostic-only script inventory at the Gateway's first HTTP bind.
- * Use a --gateway-runtime wrapper with bench-gateway-startup.ts that executes:
- * node --import 'file:///absolute/scripts/perf/bootstrap-import-preload.mjs?output=/absolute/capture.json' "$@"
- * Add the benchmark's --cpu-prof-dir separately for CPU attribution. Compare
- * uninstrumented alternating startup runs for latency; Debugger changes timing.
- * The benchmark owns isolated synthetic state and a loopback port >=40000.
- */
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { Server } from "node:http";
@@ -27,7 +19,6 @@ if (isMainThread && process.argv[2] === "gateway") {
   });
   inspector.post("Debugger.enable");
   Server.prototype.listen = function (...args) {
-    // HTTP Server inherits listen from net.Server; remove this one-shot override first.
     delete Server.prototype.listen;
     const atListen = {
       elapsedMs: performance.now(),

@@ -8,19 +8,14 @@ import { withSessionTranscriptWriteAssertion } from "../../config/sessions/trans
 import { getInProcessGatewayToolContext } from "./in-process-gateway.js";
 import { captureSessionControlAuthority } from "./sessions-operator-authority.js";
 
-/** Report the accepted operation only to its requesting transcript. Never repeat a
- * transport error to the user: its details may be private and its outcome uncertain. */
-export async function reportDeferredSessionVisibilityFailure(
-  params: (
-    | { operation: "archive"; outcome?: never }
-    | { operation: "snooze"; outcome: "failed" | "unconfirmed" }
-  ) & {
-    target: { agentId: string; storePath: string; sessionKey: string; sessionId: string };
-    gateway: ReturnType<typeof getInProcessGatewayToolContext>;
-    assertCurrent?: SessionSourceAssertion;
-  },
-) {
-  const { operation, outcome = "unconfirmed", target } = params;
+export async function reportDeferredSessionVisibilityFailure(params: {
+  operation: "archive" | "snooze";
+  outcome: "failed" | "unconfirmed";
+  target: { agentId: string; storePath: string; sessionKey: string; sessionId: string };
+  gateway: ReturnType<typeof getInProcessGatewayToolContext>;
+  assertCurrent?: SessionSourceAssertion;
+}) {
+  const { operation, outcome, target } = params;
   const customType = `session-${operation}-failed`;
   const source = captureSessionControlAuthority();
   const report = await runWithoutOwnedSessionTranscriptWrites(() =>
@@ -43,10 +38,12 @@ export async function reportDeferredSessionVisibilityFailure(
             customType,
             content:
               operation === "archive"
-                ? "The scheduled session archive could not be confirmed. Check whether this session is archived before trying again."
+                ? outcome === "failed"
+                  ? "This session wasn’t archived. Ask OpenClaw to try again."
+                  : "The scheduled session archive could not be confirmed. Check whether this session is archived before trying again."
                 : outcome === "failed"
-                  ? "The requested snooze time isn’t set. You can ask me to try again."
-                  : "I couldn’t confirm the snooze. You can ask me to set a new time.",
+                  ? "The requested snooze time isn’t set. Ask OpenClaw to try again."
+                  : "OpenClaw couldn’t confirm the snooze. Check whether this session is snoozed before asking for a new time.",
             display: true,
             excludeFromContext: true,
             details: { operation, outcome },
@@ -55,8 +52,6 @@ export async function reportDeferredSessionVisibilityFailure(
     ),
   );
   if (!report.ok) {
-    // The transcript writer, not the chat's visibility read, decides whether a
-    // snooze notice still belongs here. Never redirect it after rollover.
     if (operation === "snooze" && report.error.code === "session-rebound") {
       return;
     }

@@ -26,7 +26,6 @@ import {
   parseReleasePlanLockJson,
   validateReleasePlan,
   type ReleasePlan,
-  type ReleasePlanLock,
 } from "../../scripts/release-plan-contract.mjs";
 import {
   deriveReleasePlanPolicy,
@@ -34,7 +33,6 @@ import {
 } from "../../scripts/release-plan-producer-core.mts";
 import {
   produceReleasePlan as trustedCheckoutProduceReleasePlan,
-  produceVerifiedReleaseInventory as trustedCheckoutProduceVerifiedReleaseInventory,
   verifyReleasePlanLock as trustedCheckoutVerifyReleasePlanLock,
   type MainQualificationValidationIntent,
   type ReleasePlanIntent,
@@ -103,8 +101,6 @@ function createFixtureRepo(version = "2026.8.1-beta.2", options: FixtureOptions 
     version,
     options,
   ));
-  // Copy both commits before any case adds YAML, tags, or mutated tooling.
-  // Independent files keep those authority and loader faults local to each case.
   cpSync(template.root, root, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
   return { ...template, root };
 }
@@ -293,10 +289,6 @@ function produceReleasePlan(params: ReleasePlanSource) {
   return runCoreOperation({ operation: "produce", params }) as ReleasePlan;
 }
 
-function verifyReleasePlanLock(lockJson: string, params: ReleasePlanSource) {
-  return runCoreOperation({ operation: "verify-lock", lockJson, params }) as ReleasePlanLock;
-}
-
 type YamlPackageHarnessParams = {
   fixture: ReturnType<typeof createFixtureRepo>;
   packageRoot: string;
@@ -363,7 +355,6 @@ function runYamlPackageSubprocess(
       admissionResponses[endpoint] = admission.runGh(["api", endpoint]);
     }
     if (options.admission === "qualification") {
-      // The requested Q exists, but the sealed admission selected a different Q.
       const prefix =
         "repos/openclaw/openclaw/contents/scripts/lib/release-validation-waivers.json?ref=";
       admissionResponses[prefix + fixture.toolingSha] =
@@ -386,9 +377,9 @@ function runYamlPackageSubprocess(
   mkdirSync(tempRoot);
   const params = { fixture, packageRoot, sentinelPath, tempRoot };
   options.mutate?.(params);
-  writeFixture(
-    fixture.root,
-    "yaml-package-harness.mts",
+  const harness = join(fixture.root, "yaml-package-harness.mts");
+  writeFileSync(
+    harness,
     `
 ${options.beforeImport?.(params) ?? ""}
 const { produceReleasePlan, produceVerifiedReleaseInventory } = await import("./scripts/release-plan-producer.mts");
@@ -462,7 +453,7 @@ if (leakedSnapshotCache.length > 0) {
     });
   }
   return {
-    result: spawnSync(process.execPath, [join(fixture.root, "yaml-package-harness.mts")], {
+    result: spawnSync(process.execPath, [harness], {
       cwd: fixture.root,
       encoding: "utf8",
       env: {
@@ -473,10 +464,35 @@ if (leakedSnapshotCache.length > 0) {
     }),
     fixture,
     identityRequestsPath,
-    packageRoot,
     sentinelPath,
     tempRoot,
   };
+}
+
+function replaceAmbientCore({ fixture, sentinelPath }: YamlPackageHarnessParams) {
+  writeFileSync(
+    join(fixture.root, "scripts/release-plan-producer-core.mts"),
+    `require("node:fs").writeFileSync(${JSON.stringify(sentinelPath)}, "ambient-core");\n`,
+  );
+}
+
+function expectYamlTreeMismatch(result: ReturnType<typeof runYamlPackageSubprocess>["result"]) {
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("verified yaml retained tree digest mismatch");
+}
+
+function expectChangedYamlRejected(modulePath: string) {
+  const { result, sentinelPath } = runYamlPackageSubprocess({
+    mutate: ({ packageRoot, sentinelPath: sentinel }) => {
+      const path = join(packageRoot, modulePath);
+      writeFileSync(
+        path,
+        `require("node:fs").writeFileSync(${JSON.stringify(sentinel)}, "executed");\n${readFileSync(path, "utf8")}`,
+      );
+    },
+  });
+  expectYamlTreeMismatch(result);
+  expect(existsSync(sentinelPath)).toBe(false);
 }
 
 function yamlTempEntries(root: string) {
@@ -961,7 +977,6 @@ exit 1
         { cwd: fixture.root, encoding: "utf8", input },
       ).trim();
     const blob = git(["hash-object", "-w", "--stdin"], "");
-    // Git objects reproduce the >1 MiB listing without creating thousands of files.
     const runtimeTree = git(
       ["mktree"],
       Array.from(
@@ -1238,21 +1253,9 @@ exit 1
     expect(existsSync(sentinelPath)).toBe(false);
   });
 
-  it("exports bootstrap operations for trusted-checkout callers", () => {
-    expect(trustedCheckoutProduceReleasePlan).toBeTypeOf("function");
-    expect(trustedCheckoutProduceVerifiedReleaseInventory).toBeTypeOf("function");
-    expect(trustedCheckoutVerifyReleasePlanLock).toBeTypeOf("function");
-  });
-
   it("rejects a forged remote tooling SHA before executing ambient tooling", () => {
     const { result, sentinelPath } = runYamlPackageSubprocess({
-      mutate: ({ fixture, sentinelPath: sentinel }) => {
-        writeFixture(
-          fixture.root,
-          "scripts/release-plan-producer-core.mts",
-          `require("node:fs").writeFileSync(${JSON.stringify(sentinel)}, "ambient-core");\n`,
-        );
-      },
+      mutate: replaceAmbientCore,
       remoteToolingSha: ({ fixture }) => fixture.candidateSha,
     });
     expect(result.status).toBe(1);
@@ -1264,13 +1267,7 @@ exit 1
 
   it("ignores uncommitted ambient tooling after verifying the exact tooling commit", () => {
     const { result, sentinelPath } = runYamlPackageSubprocess({
-      mutate: ({ fixture, sentinelPath: sentinel }) => {
-        writeFixture(
-          fixture.root,
-          "scripts/release-plan-producer-core.mts",
-          `require("node:fs").writeFileSync(${JSON.stringify(sentinel)}, "ambient-core");\n`,
-        );
-      },
+      mutate: replaceAmbientCore,
     });
     expect(result.status).toBe(0);
     expect(existsSync(sentinelPath)).toBe(false);
@@ -1357,9 +1354,9 @@ exports.parse = source => {
 };
 `,
     );
-    writeFixture(
-      fixture.root,
-      "foreign-yaml-harness.mts",
+    const harness = join(fixture.root, "foreign-yaml-harness.mts");
+    writeFileSync(
+      harness,
       `
 import { produceReleasePlan } from "./scripts/release-plan-producer.mts";
 
@@ -1379,13 +1376,12 @@ produceReleasePlan({
 });
 `,
     );
-    const result = spawnSync(process.execPath, [join(fixture.root, "foreign-yaml-harness.mts")], {
+    const result = spawnSync(process.execPath, [harness], {
       cwd: fixture.root,
       encoding: "utf8",
     });
 
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("verified yaml retained tree digest mismatch");
+    expectYamlTreeMismatch(result);
   });
 
   it.each([false, true])(
@@ -1413,33 +1409,11 @@ produceReleasePlan({
   );
 
   it("rejects a changed yaml entry before executing it", () => {
-    const { result, sentinelPath } = runYamlPackageSubprocess({
-      mutate: ({ packageRoot, sentinelPath: sentinel }) => {
-        const entryPath = join(packageRoot, "dist/index.js");
-        writeFileSync(
-          entryPath,
-          `require("node:fs").writeFileSync(${JSON.stringify(sentinel)}, "executed");\n${readFileSync(entryPath, "utf8")}`,
-        );
-      },
-    });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("verified yaml retained tree digest mismatch");
-    expect(existsSync(sentinelPath)).toBe(false);
+    expectChangedYamlRejected("dist/index.js");
   });
 
   it("rejects a changed yaml transitive module before execution", () => {
-    const { result, sentinelPath } = runYamlPackageSubprocess({
-      mutate: ({ packageRoot, sentinelPath: sentinel }) => {
-        const transitivePath = join(packageRoot, "dist/public-api.js");
-        writeFileSync(
-          transitivePath,
-          `require("node:fs").writeFileSync(${JSON.stringify(sentinel)}, "executed");\n${readFileSync(transitivePath, "utf8")}`,
-        );
-      },
-    });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("verified yaml retained tree digest mismatch");
-    expect(existsSync(sentinelPath)).toBe(false);
+    expectChangedYamlRejected("dist/public-api.js");
   });
 
   it("rejects internal yaml package symlinks", () => {
@@ -1460,8 +1434,7 @@ produceReleasePlan({
         writeFileSync(join(packageRoot, "unexpected.js"), "module.exports = {};\n");
       },
     });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("verified yaml retained tree digest mismatch");
+    expectYamlTreeMismatch(result);
   });
 
   it("rejects missing yaml transitive files through tree attestation", () => {
@@ -1470,8 +1443,7 @@ produceReleasePlan({
         rmSync(join(packageRoot, "dist/public-api.js"));
       },
     });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("verified yaml retained tree digest mismatch");
+    expectYamlTreeMismatch(result);
     expect(result.stderr).not.toContain("MODULE_NOT_FOUND");
   });
 
@@ -1660,19 +1632,21 @@ mutateModule.syncBuiltinESMExports();
 
   it("shares current sourced platforms across inventory, plans, and verified locks", () => {
     const fixture = createFixtureRepo();
-    for (const path of [
-      ".github/workflows/openclaw-release-publish.yml",
-      "scripts/lib/release-publish-children.sh",
-    ]) {
-      writeFixture(fixture.root, path, readFileSync(resolve(path), "utf8"));
-    }
-    const toolingSha = commit(fixture.root, "current publication source");
+    const toolingSha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    const objects = execFileSync(
+      "git",
+      ["rev-parse", "--path-format=absolute", "--git-path", "objects"],
+      { encoding: "utf8" },
+    ).trim();
+    // The public bootstrap must read its own immutable tooling commit while the
+    // candidate remains synthetic. Share objects only with this temporary fixture.
+    writeFixture(fixture.root, ".git/objects/info/alternates", `${objects}\n`);
     const params = sourceParams({
       ...fixture,
       toolingSha,
       toolingFullRef: `refs/tags/release-publish/${toolingSha.slice(0, 12)}-1`,
     });
-    const plan = produceReleasePlan(params);
+    const plan = trustedCheckoutProduceReleasePlan(params);
     const inventory = runCoreOperation({
       operation: "produce-inventory",
       params,
@@ -1686,13 +1660,19 @@ mutateModule.syncBuiltinESMExports();
       { id: "windows", source: ".github/workflows/windows-node-release.yml" },
     ]);
     expect(
-      verifyReleasePlanLock(canonicalReleasePlanLockJson(createReleasePlanLock(plan)), params).plan,
+      trustedCheckoutVerifyReleasePlanLock(
+        canonicalReleasePlanLockJson(createReleasePlanLock(plan)),
+        params,
+      ).plan,
     ).toEqual(plan);
     for (const omitted of ["android", "linux", "windows"]) {
       const partial = structuredClone(plan);
       partial.inventory.platforms = partial.inventory.platforms.filter(({ id }) => id !== omitted);
       expect(() =>
-        verifyReleasePlanLock(canonicalReleasePlanLockJson(createReleasePlanLock(partial)), params),
+        trustedCheckoutVerifyReleasePlanLock(
+          canonicalReleasePlanLockJson(createReleasePlanLock(partial)),
+          params,
+        ),
       ).toThrow("repository-derived authority");
     }
   });
@@ -1807,7 +1787,6 @@ mutateModule.syncBuiltinESMExports();
       `${packageDir}/package.json`,
       ...(readmeText === undefined ? [] : [`${packageDir}/README.md`]),
     ]);
-    // Preserve the exact candidate commit without materializing runtime trees for fixture cleanup.
     execFileSync("git", ["sparse-checkout", "set", "--no-cone", "--stdin"], {
       cwd: root,
       input: [
@@ -1826,7 +1805,6 @@ mutateModule.syncBuiltinESMExports();
     execFileSync("git", ["update-ref", "refs/heads/main", toolingSha], { cwd: root });
     expect(candidateSha).not.toBe(toolingSha);
     expect(existsSync(join(root, "src"))).toBe(false);
-    // Directory enumeration order is not part of the inventory contract.
     const byId = (left: { extensionId: string }, right: { extensionId: string }) =>
       left.extensionId < right.extensionId ? -1 : left.extensionId > right.extensionId ? 1 : 0;
     expect(collectExtensionPackageJsonCandidates(root).toSorted(byId)).toEqual(

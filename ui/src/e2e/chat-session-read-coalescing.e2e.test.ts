@@ -85,7 +85,6 @@ suite.define(() => {
               });
             }
           };
-        // Init-script order is unspecified; instrument the mock's replacement too.
         let socket = instrument(window.WebSocket);
         Object.defineProperty(window, "WebSocket", {
           configurable: true,
@@ -141,7 +140,6 @@ suite.define(() => {
           lastRunId: runId,
         },
       });
-      // The roster starts independently of the branch query scheduled after transcript paint.
       await expect
         .poll(async () => {
           await page.clock.runFor(20);
@@ -149,15 +147,8 @@ suite.define(() => {
         })
         .toBeGreaterThan(0);
       await page.locator(".agent-chat__composer-combobox textarea").waitFor();
-      await expect
-        .poll(async () => {
-          await page.clock.runFor(20);
-          return count("sessions.branches.list", { sessionKey: key });
-        })
-        .toBeGreaterThan(0);
       await settle();
-      // Startup invalidations may supersede pending descriptors. Observe overlaps
-      // from the same settled boundary as the controlled burst's request counts.
+      expect(await count("sessions.branches.list", { sessionKey: key })).toBe(0);
       await page.evaluate(() => {
         window.readCoalescingWire.duplicates.length = 0;
       });
@@ -196,8 +187,6 @@ suite.define(() => {
       });
       const user = message("user", 1, "Say a short hello.");
       const assistant = message("assistant", 2, "Hello from the fixture.");
-      // Replay the captured ordering without patch invalidations that absorb certification.
-      // The missing parent deliberately leaves ancestorSessions absent on every event.
       const burstStarted = await page.evaluate(() => Date.now());
       await changed("send");
       messages.push(user);
@@ -238,7 +227,6 @@ suite.define(() => {
       await changed("patch");
       await page.clock.runFor(2_500);
       await settle("models.list");
-      // The startup fixture omitted commands; acquire them beside the pending catalog once.
       expect(await count("chat.metadata", metadataScope)).toBe(metadataBefore + 1);
       expect(await count("models.list", scope)).toBe(modelsBefore + 1);
       const heldCatalogRequest = (await gateway.getRequests("models.list", scope)).at(-1);
@@ -266,6 +254,7 @@ suite.define(() => {
         .soft(await count("models.list", scope), "no replacement catalog read")
         .toBe(modelsBefore + 1);
       expect.soft(await describes(), "bounded total descriptors").toBeLessThanOrEqual(8);
+      expect(await count("sessions.branches.list", { sessionKey: key })).toBe(0);
       expect(await page.evaluate(() => window.readCoalescingWire.duplicates)).toEqual([]);
     });
   });

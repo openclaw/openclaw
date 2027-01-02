@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import {
+  noteReplyOperationJoinedChannelInput,
+  noteReplyOperationSourceReply,
+} from "../../sessions/reply-operation-steered-input.js";
 import { markAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
 import { accountAgentTurn } from "./agent-runner-result-accounting.js";
 import { createTestFinalizationContext } from "./agent-runner-result-accounting.persistence.test-support.js";
@@ -72,6 +76,21 @@ describe.each(["ordinary", "queued"] as const)("%s automation final delivery", (
     expect(onAgentRunTerminalOutcome).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { answered: false, expected: ["Joined answer."] },
+    { answered: true, expected: [] },
+  ])("shows a joined answer after no_change (answered=$answered)", async (row) => {
+    const { context } = createContext();
+    noteReplyOperationJoinedChannelInput(context.replyOperation);
+    if (row.answered) {
+      noteReplyOperationSourceReply(context.replyOperation);
+      context.execution.result.sourceReplyDeliveryState = "delivered";
+    }
+    context.execution.result.payloads = [{ text: "Joined answer." }];
+
+    expect((await prepare(lane, context)).map((payload) => payload.text)).toEqual(row.expected);
+  });
+
   it("keeps a terminal failure visible after record_result no_change", async () => {
     const { context } = createContext();
     context.execution.status = "failed";
@@ -112,9 +131,35 @@ describe.each(["ordinary", "queued"] as const)("%s automation final delivery", (
       { text: "Reasoning", isReasoning: true },
       ...(row.final ? [{ text: row.final }] : []),
     ];
-    // The automation opt-in, not an unrelated foreground display preference, owns this lane.
     context.opts = { reasoningPayloadsEnabled: !row.includeReasoning };
 
     expect((await prepare(lane, context)).map((payload) => payload.text)).toEqual(row.expected);
   });
+});
+
+it("posts an exec wake as a top-level final while retaining an explicit Talk quote", async () => {
+  const { context } = createContext();
+  context.execution.automation = undefined;
+  context.followupRun.originatingChannel = "nextcloud-talk";
+  context.followupRun.run.messageProvider = "nextcloud-talk";
+  context.replyToChannel = "nextcloud-talk";
+  context.replyToMode = "all";
+  context.sessionCtx = {
+    Provider: "nextcloud-talk",
+    Surface: "nextcloud-talk",
+    InternalTurnSource: "event",
+    InputProvenance: { kind: "internal_system", sourceTool: "exec" },
+    MessageSid: "42ab1234-2222-4333-8444-555555555555",
+  };
+  context.execution.result.payloads = [
+    { text: "The build passed." },
+    { text: "[[reply_to:321]] An explicit follow-up." },
+  ];
+
+  const payloads = await prepare("ordinary", context);
+
+  expect(payloads.map(({ text, replyToId }) => ({ text, replyToId }))).toEqual([
+    { text: "The build passed.", replyToId: undefined },
+    { text: "An explicit follow-up.", replyToId: "321" },
+  ]);
 });

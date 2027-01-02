@@ -160,7 +160,6 @@ it.each([
         part: { type: "output_text", text: "", annotations: [] },
       };
       yield { type: "response.output_text.delta", output_index: 2, delta: "Done." };
-      // Let the consumer observe streaming progress before the terminal replay payload.
       await answerStreamed.promise;
       expect(prefixWasPersisted).toBe(false);
       expect(execute).not.toHaveBeenCalled();
@@ -243,7 +242,6 @@ it.each([
       content: [{ type: "text", text: "Done." }],
     });
 
-    // Reconstruct a cold request from recorded history, without a cached response handle.
     const coldInput = convertResponsesMessages(
       model,
       {

@@ -1,0 +1,15 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: tts-local-cli-speech
+extends: openclaw/base
+appliesTo:
+  providers: [tts-local-cli]
+  runtimes: [embedded]
+  tasks: [speech-synthesis]
+spec:
+  common:
+    behavior:
+      synthesis:
+        outputFormat: mp3

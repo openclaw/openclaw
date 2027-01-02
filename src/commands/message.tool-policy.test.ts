@@ -54,7 +54,6 @@ function pinConfig(tools: AgentToolsConfig) {
       },
     },
   };
-  // Match the CLI config guard: publication precedes asynchronous command preparation.
   setRuntimeConfigSnapshot(cfg);
 }
 

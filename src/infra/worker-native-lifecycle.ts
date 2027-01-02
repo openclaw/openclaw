@@ -8,6 +8,8 @@ import {
   type WorkerOptions,
 } from "node:worker_threads";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import { captureTimeoutEnvironmentData } from "../../packages/normalization-core/src/timeout-defaults.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createAttachmentBrokerHost } from "../process/spawn-broker/host.js";
 import { attachBrokerNativeResource } from "../process/spawn-broker/resource-client.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -51,7 +53,6 @@ type NativeRuntime = NativeWorkerRuntime & {
 
 export type RetainedNativeWorkerSource = {
   readonly hasActiveWorkers: boolean;
-  /** File paths of live workers; `undefined` when a worker's code has no path. */
   activeWorkerPaths(): (string | undefined)[];
   create(
     filename: string | URL,
@@ -65,7 +66,6 @@ export type RetainedNativeWorkerSource = {
     input?: unknown,
     connect?: () => NativeWorkerResourceConnection,
   ): NativeWorkerResourceDescriptor;
-  /** Domain custody can outlive disposable execution workers and their source close. */
   captureIndependentResource(
     moduleUrl: URL,
     input?: unknown,
@@ -76,13 +76,9 @@ export type RetainedNativeWorkerSource = {
     retainBrokerUntilProcessExit(this: void): void;
     close(): Promise<void>;
   }>;
-  /** The domain joins admitted work and its resources before shared native cleanup. */
   retain(owner: object, closeOwner: () => Promise<void>): void;
-  /** Stop remaining shared-host endpoints only after the domains using them have drained. */
   retainSharedHost(closeEndpoints: () => Promise<void>): void;
-  /** Join an idle broker without closing registered domains or their independent work. */
   retireIdleBroker(): Promise<boolean>;
-  /** Let successive native captures reuse the broker before attempting to join it. */
   scheduleIdleBrokerRetirement(): void;
 };
 
@@ -119,9 +115,26 @@ const lifetime = resolveGlobalSingleton(
   "native-workers",
 );
 
-/** Terminal process cleanup joins the existing unbound owner without starting another. */
 export async function closeDefaultRetainedNativeWorkerSource(): Promise<void> {
   await lifetime.defaultSource?.close();
+}
+
+export async function checkExistingDefaultBrokerResource(
+  moduleUrl: URL,
+  input: unknown,
+): Promise<void> {
+  const broker = lifetime.defaultBroker;
+  await broker.closing;
+  if (broker !== lifetime.defaultBroker || broker.host?.nativeResourceAdmissionClosed) {
+    throw new Error("Native resource broker changed during cleanup.");
+  }
+  if (broker.host) {
+    // Admit the check to this live broker. A fresh process cannot attest to its custody.
+    const source = captureRetainedNativeWorkerSource({ runtimeGeneration: undefined });
+    const check = await source.captureIndependentResource(moduleUrl, input);
+    await check.close();
+    source.scheduleIdleBrokerRetirement();
+  }
 }
 
 function forgetNativeSource(source: NativeSource): void {
@@ -152,12 +165,11 @@ async function retireNativeResourceBroker(source: NativeSource): Promise<boolean
   const brokerLifetime = source.broker;
   clearTimeout(brokerLifetime.idleTimer);
   brokerLifetime.idleTimer = undefined;
-  // Publish each join before yielding so concurrent release hooks cannot replace it.
   while (brokerLifetime.closing) {
     await brokerLifetime.closing;
   }
   if (
-    source.hasActiveWorkers ||
+    [...(source.runtime?.handles.values() ?? [])].some((worker) => worker.ownsNativeResource) ||
     brokerLifetime.retainedUntilProcessExit ||
     brokerLifetime.host?.hasOpenNativeResourceClaims
   ) {
@@ -235,7 +247,6 @@ function nativeRuntime(source: NativeSource): NativeRuntime {
           }
           receive(next.message);
         }
-        // Resource callbacks can add or retire handles during this pass.
         const resourceHandles = [...handles.values()];
         for (const handle of resourceHandles) {
           handle.serviceTaskPort();
@@ -253,8 +264,6 @@ function nativeRuntime(source: NativeSource): NativeRuntime {
           return;
         }
         if (!channelOpen) {
-          // Channel loss rejects callers, but only the separate native receipt
-          // releases Worker or child-process custody.
           fail(new Error("Native worker lifetime channel closed"));
           terminateOwner();
           return;
@@ -303,15 +312,12 @@ function nativeRuntime(source: NativeSource): NativeRuntime {
       try {
         fail(error);
       } finally {
-        // A broken control channel is not an exit; only the actual owner join releases custody.
         terminateOwner();
       }
     });
     worker.on("message", (message: unknown) => receiveWorkerMemoryPort(worker, message));
     worker.on("error", fail);
     worker.once("exit", () => {
-      // Runtime teardown recursively joins descendant Workers. The extra turn also
-      // observes Bun's own parent-side join after its close callback returns.
       setImmediate(() => {
         const error = runtime.failure ?? new Error("Native worker lifetime owner exited");
         materializeErrorStack(error);
@@ -330,7 +336,6 @@ function nativeRuntime(source: NativeSource): NativeRuntime {
   });
 }
 
-/** Capture before queues; explicit undefined preserves an intentionally unbound lifetime. */
 export function captureRetainedNativeWorkerSource(options?: {
   runtimeGeneration?: RuntimeWorkerGeneration;
 }): RetainedNativeWorkerSource {
@@ -348,7 +353,6 @@ export function captureRetainedNativeWorkerSource(options?: {
   if (existing) {
     return existing;
   }
-  // Failed or sealed authority stays terminal; only a fresh source may replace its broker.
   if (!captured.runtimeGeneration && lifetime.defaultBroker.host?.nativeResourceAdmissionClosed) {
     lifetime.defaultBroker = {};
   }
@@ -380,12 +384,15 @@ export function captureRetainedNativeWorkerSource(options?: {
         return;
       }
       broker.idleTimer = runInDetachedAsyncContext(() =>
-        setTimeout(function retireNativeBrokerAfterIdle() {
-          broker.idleTimer = undefined;
-          void retireNativeResourceBroker(source).catch((error: unknown) =>
-            process.emitWarning(`Native resource broker retirement failed: ${String(error)}`),
-          );
-        }, NATIVE_BROKER_IDLE_MS).unref(),
+        setTimeout(
+          function retireNativeBrokerAfterIdle() {
+            broker.idleTimer = undefined;
+            void retireNativeResourceBroker(source).catch((error: unknown) =>
+              process.emitWarning(`Native resource broker retirement failed: ${String(error)}`),
+            );
+          },
+          resolveTimeoutMs("infra.native-broker-idle", NATIVE_BROKER_IDLE_MS),
+        ).unref(),
       );
     },
     close() {
@@ -402,12 +409,10 @@ export function captureRetainedNativeWorkerSource(options?: {
           }
           source.closing = true;
           await source.runtime?.close();
-          // Host cache/recovery leases retain physical resources independently of execution.
           await retireNativeResourceBroker(source);
           forgetNativeSource(source);
           owners.clear();
         } catch (error) {
-          // Refused settlement is retryable; actual native teardown remains terminal.
           if (!source.closing) {
             closingOwners = undefined;
           }
@@ -432,7 +437,9 @@ export function captureRetainedNativeWorkerSource(options?: {
       }
     },
     async captureIndependentResource(moduleUrl, input) {
-      await source.broker.closing;
+      if (source.broker.closing) {
+        await source.broker.closing;
+      }
       if (source.closing) {
         throw new Error("Native worker source is closing");
       }
@@ -475,7 +482,6 @@ export function captureRetainedNativeWorkerSource(options?: {
           port2.ref();
         },
         unref() {
-          // A late operation acknowledgment cannot release an in-progress close.
           if (closing) {
             return;
           }
@@ -483,8 +489,6 @@ export function captureRetainedNativeWorkerSource(options?: {
           port2.unref();
         },
         retainBrokerUntilProcessExit() {
-          // Loaded native images retain physical tokens after domain ports close.
-          // The broker already unrefs idle handles and joins on the host's real exit.
           source.broker.retainedUntilProcessExit = true;
         },
         async close() {
@@ -517,7 +521,6 @@ export function captureRetainedNativeWorkerSource(options?: {
         try {
           await resource.close();
         } catch (cleanupError) {
-          // A failed constructor cannot return its close obligation to the caller.
           source.retain(resource, () => resource.close());
           throw new AggregateError(
             [error, cleanupError],
@@ -570,7 +573,6 @@ export function captureRetainedNativeWorkerSource(options?: {
   return source;
 }
 
-/** Existing execution owners retain their queues; this capability owns only physical Worker lifetime. */
 export function createRetainedNativeWorker(
   filename: string | URL,
   options: WorkerOptions = {},
@@ -623,6 +625,7 @@ function startNativeWorker(
         environmentData: [
           ...captureSqliteWorkerEnvironmentData(databaseAdmissions),
           captureWorkerMemoryBudgetEnvironmentData(),
+          captureTimeoutEnvironmentData(),
         ],
         options: {
           ...captured,

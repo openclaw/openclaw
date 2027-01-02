@@ -4,7 +4,6 @@ import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { isNotFoundPathError } from "@openclaw/fs-safe/path";
 import { root, type Root } from "@openclaw/fs-safe/root";
 
-/** Probe a caller-selected prefix without following links or comparing entry names. */
 export async function observationPrefixKind(
   authority: Root,
   relative: string,
@@ -12,8 +11,6 @@ export async function observationPrefixKind(
 ): Promise<"directory" | "symlink" | "other" | "missing"> {
   const entries = authority.entries("./" + relative, { symlinks: "reject", maxEntries: 1, signal });
   try {
-    // The filesystem owns case/short-name lookup. Enumerating a parent and
-    // comparing names lexically loses aliases on case-insensitive volumes.
     await entries.next();
     return "directory";
   } catch (error) {
@@ -30,16 +27,10 @@ export async function observationPrefixKind(
     }
     throw error;
   } finally {
-    // Do not lose descriptor-close failures when a prefix is classified.
     await entries.return?.();
   }
 }
 
-/**
- * Admit an existing prefix of a caller-selected stable boundary, stopping before
- * a symbolic entry. Each subscription admits its own Root; callers separately
- * admit trusted canonical targets. This does not scan descendants.
- */
 export async function admitObservationRoot(
   boundary: string,
   hardlinks: "allow" | "reject" = "reject",

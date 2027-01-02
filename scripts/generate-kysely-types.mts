@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Generates Kysely database types from the SQLite schema.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -127,12 +126,10 @@ export async function ensureKyselyTypes(
   const available = inputs.filter((schema) => fs.existsSync(schema.input));
   const partial = !verify && options.allowPartialCheckout === true;
   if (partial) {
-    // Sparse lint must not consume a previous projection whose source is now omitted.
     for (const schema of inputs.filter((input) => !available.includes(input))) {
       fs.rmSync(schema.output, { force: true });
     }
   }
-  // Packaged installs and dependency-only Docker stages have no source schemas.
   if (!verify && available.length === 0) {
     if (partial) {
       fs.rmSync(stampFile, { force: true });

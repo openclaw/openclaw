@@ -18,7 +18,6 @@ const WORKER_STATUS: Record<WorkerEnvironmentState, EnvironmentSummary["status"]
   orphaned: "error",
 };
 
-/** Projects a durable worker row without exposing its SSH credential reference. */
 export function summarizeWorkerEnvironment(
   record: WorkerEnvironmentServiceRecord,
   now = Date.now(),

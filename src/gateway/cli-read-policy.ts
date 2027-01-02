@@ -1,7 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
-// Authorization scopes do not describe side effects (operator.read includes sign-in
-// and profile mutations). Unknown methods and node invocations retain receipt custody.
 const READ_ONLY_GATEWAY_CLI_METHODS: Readonly<Record<string, true>> = {
   health: true,
   status: true,
@@ -47,7 +45,6 @@ const READ_ONLY_GATEWAY_CLI_METHODS: Readonly<Record<string, true>> = {
   "cron.scratch.get": true,
 };
 
-/** CLI reads inherit cancellation; decision-bearing calls still own their receipt. */
 export function isReadOnlyGatewayCliCall(method: string, params?: unknown): boolean {
   if (method === "device.pair.code") {
     return isRecord(params) && params.decision === undefined && params.requestId === undefined;

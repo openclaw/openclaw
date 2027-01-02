@@ -1,4 +1,3 @@
-// Lightweight TTS settings resolution shared by agent prompts, status, and speech runtime.
 import { asNonArrayRecord, isRecord } from "../../packages/normalization-core/src/record-coerce.js";
 import {
   normalizeOptionalLowercaseString,
@@ -94,20 +93,21 @@ function normalizeProviderConfigMap(
 }
 
 function collectTtsPersonas(raw: TtsConfig): Record<string, ResolvedTtsPersona> {
-  const personas: Record<string, ResolvedTtsPersona> = {};
+  const entries: [string, ResolvedTtsPersona][] = [];
   for (const [id, persona] of Object.entries(raw.personas ?? {})) {
     const normalizedId = normalizeTtsPersonaId(id);
     if (!normalizedId) {
       continue;
     }
-    personas[normalizedId] = {
+    const resolved = {
       ...persona,
       id: normalizedId,
       provider: normalizeConfiguredSpeechProviderId(persona.provider) ?? persona.provider,
       providers: normalizeProviderConfigMap(persona.providers),
     };
+    entries.push([normalizedId, resolved]);
   }
-  return personas;
+  return Object.fromEntries(entries);
 }
 
 function collectDirectProviderConfigEntries(raw: TtsConfig): Record<string, SpeechProviderConfig> {
@@ -153,12 +153,11 @@ export function resolveTtsConfig(
   };
 }
 
-/** Resolves a prepared preference path without reading the state database. */
 export function resolveTtsPrefsPath(
   config: ResolvedTtsConfig,
   preparedTtsPreferences: PreparedTtsPreferences,
 ): string;
-/** @deprecated Use resolveTtsPrefsPathAsync or pass awaited prepareTtsPreferences(). Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use resolveTtsPrefsPathAsync or pass awaited prepareTtsPreferences(). Removal is pending until published plugins have migrated. */
 export function resolveTtsPrefsPath(
   config: ResolvedTtsConfig,
   preparedTtsPreferences?: PreparedTtsPreferences,
@@ -226,12 +225,16 @@ function resolveTtsPersonaIdFromPrefs(
   return config.persona;
 }
 
+function resolveConfiguredTtsPersona(config: ResolvedTtsConfig, id: string | undefined) {
+  return id && Object.hasOwn(config.personas, id) ? config.personas[id] : undefined;
+}
+
 export function resolveTtsPersonaFromPrefs(
   config: ResolvedTtsConfig,
   prefs: TtsUserPrefs,
 ): ResolvedTtsPersona | undefined {
   const personaId = resolveTtsPersonaIdFromPrefs(config, prefs);
-  return personaId ? config.personas[personaId] : undefined;
+  return resolveConfiguredTtsPersona(config, personaId);
 }
 
 type TtsSettingsSnapshotParams = {
@@ -267,9 +270,7 @@ function projectTtsSettingsSnapshot(
   prefs: TtsUserPrefs,
 ) {
   const personaId = resolveTtsPersonaIdFromPrefs(config, prefs);
-  const persona = personaId ? config.personas[personaId] : undefined;
-  // What the user asked for, for status display; which provider runs is decided in
-  // tts-provider-resolution.ts.
+  const persona = resolveConfiguredTtsPersona(config, personaId);
   const preferredProvider =
     normalizeConfiguredSpeechProviderId(prefs.tts?.provider) ??
     normalizeConfiguredSpeechProviderId(persona?.provider) ??
@@ -288,13 +289,12 @@ function projectTtsSettingsSnapshot(
   };
 }
 
-/** Builds the hint from an awaited preference-path preparation without state-database reads. */
 export function buildTtsSystemPromptHint(
   cfg: OpenClawConfig,
   agentId: string | undefined,
   options: { messageToolOnly?: boolean; preparedTtsPreferences: PreparedTtsPreferences },
 ): string | undefined;
-/** @deprecated Await api.runtime.tts.buildSystemPromptHintAsync. Bundled callers can pass awaited prepareTtsPreferences(). Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await api.runtime.tts.buildSystemPromptHintAsync. Bundled callers can pass awaited prepareTtsPreferences(). Removal is pending until published plugins have migrated. */
 export function buildTtsSystemPromptHint(
   cfg: OpenClawConfig,
   agentId?: string,
@@ -362,7 +362,6 @@ function renderTtsSystemPromptHint(
     .join("\n");
 }
 
-/** Prepares machine preferences through their worker owner before rendering the hint. */
 export async function buildTtsSystemPromptHintAsync(
   cfg: OpenClawConfig,
   agentId?: string,

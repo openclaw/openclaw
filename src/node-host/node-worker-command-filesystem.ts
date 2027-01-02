@@ -8,11 +8,9 @@ import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import type { NodeWorkerWorkspaceLaunchReference } from "./node-worker-workspace-identity.js";
 
-/** Node-owned policy; it is never accepted from workspace RPC input. */
 export type NodeWorkerCommandIsolation = {
   bundleRoot: string;
   placement?: NodeWorkerWorkspaceLaunchReference;
-  /** The node's already-sanitized worker environment, not the host process environment. */
   env: NodeJS.ProcessEnv;
 };
 
@@ -25,7 +23,6 @@ type CommandFilesystemInput = {
   temporaryHome?: true;
 };
 
-/** Reuse the worker launch boundary for a command owned by the node. */
 export async function prepareNodeWorkerFilesystemCommand(
   params: CommandFilesystemInput & { argv: string[] },
 ) {
@@ -55,7 +52,6 @@ export async function prepareNodeWorkerFilesystemCommand(
   });
 }
 
-/** Generic Git owners retain their APIs, while every subprocess shares this admitted boundary. */
 export async function withNodeWorkerFilesystemCommands<T>(
   params: CommandFilesystemInput & { signal?: AbortSignal },
   run: () => Promise<T>,
@@ -129,7 +125,6 @@ export async function withNodeWorkerFilesystemCommands<T>(
     cleanupUncertain = hasCommandProcessCleanupError(error);
     throw error;
   } finally {
-    // An uncertain process owner must retain the storage an admitted child may still use.
     if (!cleanupUncertain) {
       await launch.cleanup();
     }

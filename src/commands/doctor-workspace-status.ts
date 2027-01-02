@@ -1,12 +1,14 @@
 import { listAgentIds, resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
+import { getSelectedCliProfile } from "../cli/profile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { resolveOpenClawReleaseCohortVersion } from "../infra/npm-registry-spec.js";
 import type { PluginMetadataSnapshotScopeRunner } from "../plugins/current-plugin-metadata-snapshot.js";
+import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import {
   resolvePluginVersionDriftRegistryLag,
-  resolvePluginVersionDriftUpdateCommand,
+  resolvePluginVersionDriftUpdateTarget,
   type PluginVersionRestartReadiness,
 } from "../plugins/plugin-version-drift.js";
 import { formatPluginCompatibilityNotice } from "../plugins/status-compatibility.js";
@@ -42,6 +44,7 @@ function claimPluginDiagnostic(seen: Set<string>, diagnostic: WorkspacePluginDia
 
 function pluginVersionReadinessToHealthFindings(
   readiness: PluginVersionRestartReadiness | undefined,
+  env?: NodeJS.ProcessEnv,
 ): HealthFinding[] {
   if (!readiness) {
     return [];
@@ -56,8 +59,7 @@ function pluginVersionReadinessToHealthFindings(
         message: `Could not check plugin restart readiness: ${readiness.reason}`,
         path: "plugins",
         requirement: "plugin-version-restart-readiness",
-        fixHint:
-          "Repair the Gateway service installation, then rerun openclaw doctor before restarting.",
+        fixHint: `Repair the Gateway service installation, then rerun ${formatRecoveryCommand("openclaw doctor", env)} before restarting.`,
       },
     ];
   }
@@ -79,7 +81,7 @@ function pluginVersionReadinessToHealthFindings(
         message: `Active official plugins match post-restart OpenClaw ${drift.gatewayVersion}, but the running Gateway is ${runningGatewayVersion}.`,
         path: "plugins",
         requirement: "plugin-version-gateway-restart",
-        fixHint: formatCliCommand("openclaw gateway restart"),
+        fixHint: formatRecoveryCommand("openclaw gateway restart", env),
       },
     ];
   }
@@ -99,7 +101,7 @@ function pluginVersionReadinessToHealthFindings(
           "No plugin repair is available. Keep the current plugin and check its official registry for a compatible release before changing versions.",
       };
     }
-    const updateCommand = resolvePluginVersionDriftUpdateCommand(entry);
+    const updateTarget = resolvePluginVersionDriftUpdateTarget(entry);
     const targetResolution = entry.targetResolution;
     const targetError =
       entry.targetResolution?.status === "unresolved"
@@ -110,13 +112,13 @@ function pluginVersionReadinessToHealthFindings(
       severity: "warning",
       category: "fix-now",
       docsUrl: PLUGIN_DIAGNOSTICS_DOCS,
-      message: `Plugin ${entry.pluginId} is ${entry.installedVersion}, but a Gateway restart will load OpenClaw ${drift.gatewayVersion}.${targetResolution?.status === "resolved" ? ` The confirmed plugin target is ${targetResolution.version}.` : ""}${runningGatewayVersion ? ` The running Gateway is ${runningGatewayVersion}.` : ""}${updateCommand ? "" : ` Repair target resolution failed: ${targetError}.`}`,
+      message: `Plugin ${entry.pluginId} is ${entry.installedVersion}, but a Gateway restart will load OpenClaw ${drift.gatewayVersion}.${targetResolution?.status === "resolved" ? ` The confirmed plugin target is ${targetResolution.version}.` : ""}${runningGatewayVersion ? ` The running Gateway is ${runningGatewayVersion}.` : ""}${updateTarget ? "" : ` Repair target resolution failed: ${targetError}.`}`,
       path: `plugins.entries.${entry.pluginId}`,
       target: entry.pluginId,
       requirement: "plugin-version-drift",
-      fixHint: updateCommand
-        ? `${formatCliCommand(updateCommand)} && ${formatCliCommand("openclaw gateway restart")}`
-        : `No install command generated; retry openclaw doctor after checking registry availability (${targetError}).`,
+      fixHint: updateTarget
+        ? formatOfflinePluginUpdateHint([updateTarget])
+        : `No install command generated; retry ${formatRecoveryCommand("openclaw doctor", env)} after checking registry availability (${targetError}).`,
     };
   });
 }
@@ -124,7 +126,13 @@ function pluginVersionReadinessToHealthFindings(
 function pluginDiagnosticToHealthFinding(
   diagnostic: WorkspacePluginDiagnostic,
   message: string,
+  env: NodeJS.ProcessEnv = process.env,
 ): HealthFinding {
+  const recoveryEnv = {
+    OPENCLAW_PROFILE: getSelectedCliProfile(),
+    OPENCLAW_CONTAINER_HINT: env.OPENCLAW_CONTAINER_HINT,
+  };
+  const inspect = formatRecoveryCommand("openclaw plugins inspect", recoveryEnv);
   return {
     checkId: WORKSPACE_STATUS_CHECK_ID,
     severity: diagnostic.level === "warn" ? "warning" : diagnostic.level,
@@ -140,8 +148,8 @@ function pluginDiagnosticToHealthFinding(
     fixHint:
       diagnostic.fixHint ??
       (diagnostic.level === "error"
-        ? `Run openclaw plugins inspect ${diagnostic.pluginId ?? "--all"} --runtime to inspect the failure. Restore the configured plugin path or update the plugin, then rerun openclaw doctor.`
-        : "Run openclaw plugins inspect --all to review the named configuration or compatibility notice; update the affected plugin when a compatible release is available."),
+        ? `Run ${inspect} ${diagnostic.pluginId ?? "--all"} --runtime to inspect the failure. Restore the configured plugin path or update the plugin, then rerun ${formatRecoveryCommand("openclaw doctor", recoveryEnv)}.`
+        : `Run ${inspect} --all to review the named configuration or compatibility notice; update the affected plugin when a compatible release is available.`),
     message,
     ...(diagnostic.pluginId ? { target: diagnostic.pluginId } : {}),
     ...(diagnostic.pluginId && diagnostic.code !== "plugin-install-path-missing"
@@ -153,9 +161,9 @@ function pluginDiagnosticToHealthFinding(
   };
 }
 
-/** Runtime failures belong to this Doctor run, independently of metadata-only inventory. */
 export function collectPluginLoadHealthFindings(
   diagnostics: readonly WorkspacePluginDiagnostic[],
+  env?: NodeJS.ProcessEnv,
 ): HealthFinding[] {
   const seen = new Set<string>();
   return diagnostics
@@ -164,6 +172,7 @@ export function collectPluginLoadHealthFindings(
       pluginDiagnosticToHealthFinding(
         diagnostic,
         `Plugin ${diagnostic.pluginId}: ${diagnostic.message}${diagnostic.errorCode ? ` [${diagnostic.errorCode}]` : ""} (${diagnostic.source})`,
+        env,
       ),
     );
 }
@@ -171,6 +180,7 @@ export function collectPluginLoadHealthFindings(
 export function collectWorkspaceStatusHealthFindings(
   cfg: OpenClawConfig,
   options: {
+    env?: NodeJS.ProcessEnv;
     pluginVersionReadiness?: PluginVersionRestartReadiness;
     runWithPluginMetadataSnapshot?: PluginMetadataSnapshotScopeRunner;
   } = {},
@@ -209,7 +219,6 @@ export function collectWorkspaceStatusHealthFindings(
       for (const notice of notices) {
         const sdk = notice.code === "deprecated-sdk-api";
         if (sdk) {
-          // SDK usage is recorded per plugin, not per agent workspace.
           if (reportedSdkNotices.has(notice.pluginId)) {
             continue;
           }
@@ -226,13 +235,17 @@ export function collectWorkspaceStatusHealthFindings(
           category: "recommended",
           requirement: "plugin-compatibility",
           fixHint: sdk
-            ? "If you have the latest plugin release, no action is needed. The plugin maintainer needs to migrate these APIs."
+            ? "Check for a plugin update. If the plugin still fails, contact its maintainer."
             : "Update or replace the plugin so it no longer depends on legacy compatibility paths.",
         });
       }
       workspaceFindings.push(
         ...diagnostics.map((diagnostic) =>
-          pluginDiagnosticToHealthFinding(diagnostic, `${prefix}${diagnostic.message}`),
+          pluginDiagnosticToHealthFinding(
+            diagnostic,
+            `${prefix}${diagnostic.message}`,
+            options.env,
+          ),
         ),
       );
     };
@@ -244,7 +257,7 @@ export function collectWorkspaceStatusHealthFindings(
   }
 
   return [
-    ...pluginVersionReadinessToHealthFindings(options.pluginVersionReadiness),
+    ...pluginVersionReadinessToHealthFindings(options.pluginVersionReadiness, options.env),
     ...workspaceFindings,
   ];
 }

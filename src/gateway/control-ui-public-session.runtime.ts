@@ -10,7 +10,13 @@ import {
   buildPublicSessionMediaBaseUrl,
   buildPublicSessionWidgetUrl,
 } from "./control-ui-public-session-attachments.js";
+import { weakEtag } from "./control-ui-public-session-cache.js";
 import { isSecurePublicSessionIngress } from "./control-ui-public-session-ingress.js";
+import {
+  getPublicSessionCardMedia,
+  publicSessionCardMediaMaxAge,
+  publicSessionPlayerUrls,
+} from "./control-ui-public-session-player.js";
 import { projectPublicSessionItems } from "./control-ui-public-session-project.js";
 import {
   isPublicSessionShareActive,
@@ -32,14 +38,15 @@ import {
 } from "./control-ui-session-entry-path.js";
 import { resolveControlUiSessionPath } from "./control-ui-session-path-resolve.js";
 import { resolveControlUiShareOrigin } from "./control-ui-share.js";
+import { encodeControlUiHtmlBody, setControlUiHtmlEncodingHeaders } from "./control-ui-static.js";
+import { resolveControlUiSavedPageWaitMs } from "./control-ui.js";
 import { matchesHttpIfNoneMatch } from "./http-conditional.js";
 import type { GatewayAttributedIngress } from "./ingress-attribution.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 
-export { PUBLIC_SESSION_CONTENT_SECURITY_POLICY };
+export { PUBLIC_SESSION_CONTENT_SECURITY_POLICY, buildPublicSessionMediaBaseUrl };
 
-/** Both public routes recheck publication in the synchronous response frame, including 304s. */
 export async function servePublicSessionRepresentation(params: {
   req: IncomingMessage;
   res: ServerResponse;
@@ -48,6 +55,8 @@ export async function servePublicSessionRepresentation(params: {
   locator: PublicSessionShareLocator;
   projection: SessionRowProjection;
   offset: number;
+  playerOrigin?: string;
+  playerToken?: string;
   requestKey: string;
   document: Pick<
     Parameters<typeof renderPublicSessionDocument>[0],
@@ -63,7 +72,9 @@ export async function servePublicSessionRepresentation(params: {
   unavailable: (status: 404 | 429 | 503, retryAfterSeconds?: number) => true | Promise<true>;
 }): Promise<true> {
   const { req, res, config, gate, locator, projection, offset, unavailable } = params;
+  let cardMaxAgeMs: number | undefined;
   const result = await gate.run({
+    cacheMaxAgeMs: () => cardMaxAgeMs,
     kind: "transcript",
     publicationKey: locator.shareId,
     sessionKey: locator.sessionKey,
@@ -75,7 +86,6 @@ export async function servePublicSessionRepresentation(params: {
         return null;
       }
       const widgetUrls = new Map<string, string>();
-      // Disabled hosting serves no widget documents; omit their frames rather than link 404s.
       const items = isCoreCanvasHostEnabled(config)
         ? projectPublicSessionItems(session.messages)
         : [];
@@ -93,8 +103,28 @@ export async function servePublicSessionRepresentation(params: {
           }
         }
       }
+      const media =
+        params.playerToken && params.playerOrigin?.startsWith("https://")
+          ? await getPublicSessionCardMedia(locator, session.title)
+          : undefined;
+      cardMaxAgeMs = publicSessionCardMediaMaxAge(media);
+      const player =
+        media && params.playerOrigin && params.playerToken
+          ? publicSessionPlayerUrls(
+              {
+                origin: params.playerOrigin,
+                basePath: params.document.assetBasePath,
+                token: params.playerToken,
+                gate,
+                config,
+                locator,
+              },
+              media,
+            )
+          : undefined;
       return renderPublicSessionDocument({
         ...session,
+        player,
         ...params.document,
         widgetUrls,
         isLatest: offset === 0,
@@ -103,34 +133,49 @@ export async function servePublicSessionRepresentation(params: {
           : {}),
       });
     },
-    consume: (representation) =>
-      withReadySessionRows(
+    consume: async (representation) => {
+      if (!representation) {
+        return 404 as const;
+      }
+      if (!representation.isCurrent()) {
+        return false as const;
+      }
+      const { body } = representation;
+      if (typeof body !== "string") {
+        return 503 as const;
+      }
+      const htmlEtag = weakEtag(representation.etag);
+      const matchesIfNoneMatch = matchesHttpIfNoneMatch(req.headers["if-none-match"], htmlEtag);
+      const encoded = matchesIfNoneMatch
+        ? undefined
+        : await encodeControlUiHtmlBody(req, body, { allowIdentityFallback: true });
+      const encoding = encoded?.kind === "encoded" ? encoded.encoding : "identity";
+      return withReadySessionRows(
         projection,
         () => [{ key: locator.sessionKey, agentId: locator.agentId }],
         () => {
-          if (!representation || !isPublicSessionShareActive(config, locator, projection)) {
+          if (!isPublicSessionShareActive(config, locator, projection)) {
             return 404 as const;
           }
           if (!representation.isCurrent()) {
             return false as const;
           }
-          const { body, etag } = representation;
-          if (typeof body !== "string") {
-            return 503 as const;
-          }
-          res.setHeader("ETag", etag);
-          if (matchesHttpIfNoneMatch(req.headers["if-none-match"], etag)) {
+          res.setHeader("ETag", htmlEtag);
+          setControlUiHtmlEncodingHeaders(res, encoding);
+          if (matchesIfNoneMatch) {
             res.statusCode = 304;
             res.end();
           } else {
+            const payload = encoded?.kind === "encoded" ? encoded.body : body;
             res.statusCode = 200;
             res.setHeader("Content-Type", "text/html; charset=utf-8");
-            res.setHeader("Content-Length", Buffer.byteLength(body));
-            res.end(body);
+            res.setHeader("Content-Length", Buffer.byteLength(payload));
+            res.end(payload);
           }
           return undefined;
         },
-      ),
+      );
+    },
   });
   if (result.kind !== "ok") {
     await unavailable(
@@ -158,9 +203,6 @@ export async function serveControlUiPublicChat(params: {
 }): Promise<true> {
   const { req, res, basePath, config, projection, gate } = params;
   const url = new URL(req.url ?? "/", "http://localhost");
-  // Links can gain parameters outside OpenClaw (a Home Screen icon was seen adding
-  // homescreen=1). Redirect them away so neither the return path nor the app,
-  // which reads ?token= and ?gatewayUrl= from its own address, ever sees them.
   const knownQuery = new URLSearchParams(
     [...url.searchParams].filter(
       ([key]) => key === "offset" || isControlUiSessionReturnPathQueryKey(key),
@@ -186,11 +228,17 @@ export async function serveControlUiPublicChat(params: {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
   res.setHeader("Content-Security-Policy", PUBLIC_SESSION_CONTENT_SECURITY_POLICY);
-  const end = (status: number, body: string) => {
+  const end = async (status: number, body: string) => {
+    const encoded = await encodeControlUiHtmlBody(req, body, { allowIdentityFallback: true });
+    const payload = encoded.kind === "encoded" ? encoded.body : body;
     res.statusCode = status;
     res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.setHeader("Content-Length", Buffer.byteLength(body));
-    res.end(req.method === "HEAD" ? undefined : body);
+    res.setHeader("Content-Length", Buffer.byteLength(payload));
+    setControlUiHtmlEncodingHeaders(
+      res,
+      encoded.kind === "encoded" ? encoded.encoding : "identity",
+    );
+    res.end(req.method === "HEAD" ? undefined : payload);
     return true as const;
   };
   const offsetText = url.searchParams.get("offset") ?? "0";
@@ -201,22 +249,21 @@ export async function serveControlUiPublicChat(params: {
     url.searchParams.getAll("offset").length > 1 ||
     !/^(?:0|[1-9][0-9]{0,9})$/u.test(offsetText)
   ) {
-    return end(404, "Not found");
+    return await end(404, "Not found");
   }
   if (req.method === "HEAD") {
     res.setHeader("Allow", "GET");
-    return end(405, "");
+    return await end(405, "");
   }
   const entryUrl = buildControlUiSessionEntryUrl(entryPath, basePath);
   const clientAuthBasePath =
     params.auth.mode === "token" || params.auth.mode === "password" ? basePath : undefined;
   const secureIngress = isSecurePublicSessionIngress(req, params.ingress, publicOrigin);
   if (!secureIngress && clientAuthBasePath !== undefined) {
-    // The shell contains no session data; token/password auth remains with the app.
     await params.serveApp(entryPath);
     return true;
   }
-  const unavailable = (status: 404 | 429 | 503 = 404, retryAfterSeconds = 1) => {
+  const unavailable = async (status: 404 | 429 | 503 = 404, retryAfterSeconds = 1) => {
     if (status !== 404) {
       res.setHeader("Retry-After", status === 429 ? retryAfterSeconds : "1");
       return end(
@@ -226,6 +273,7 @@ export async function serveControlUiPublicChat(params: {
           : "This conversation is temporarily unavailable. Please retry.",
       );
     }
+    res.setHeader("X-OpenClaw-Saved-Page-Wait-Ms", resolveControlUiSavedPageWaitMs(config));
     return end(
       404,
       renderPublicSessionDocument({
@@ -243,16 +291,15 @@ export async function serveControlUiPublicChat(params: {
   };
   const admitted = gate.admitClient(params.ingress.rateLimit.subject.key);
   if (admitted.kind === "rate-limited") {
-    return unavailable(429, admitted.retryAfterSeconds);
+    return await unavailable(429, admitted.retryAfterSeconds);
   }
   if (!secureIngress) {
-    return unavailable();
+    return await unavailable();
   }
   if (!projection) {
-    return unavailable(503);
+    return await unavailable(503);
   }
   try {
-    // No authentication happens on this path: all candidates are publication-filtered.
     const selected = await resolveControlUiSessionPath({
       target,
       projection,
@@ -260,7 +307,7 @@ export async function serveControlUiPublicChat(params: {
       publicOnly: true,
     });
     if (!selected) {
-      return unavailable();
+      return await unavailable();
     }
     const query = { key: selected.key, agentId: selected.agentId };
     const queries = () => [query];
@@ -271,7 +318,7 @@ export async function serveControlUiPublicChat(params: {
         : undefined;
     });
     if (!share) {
-      return unavailable();
+      return await unavailable();
     }
     const locator = {
       agentId: selected.agentId,
@@ -281,11 +328,14 @@ export async function serveControlUiPublicChat(params: {
     };
     const offset = Number(offsetText);
     const token = await mintExistingPublicSessionShareToken(locator);
+    res.setHeader("X-OpenClaw-Saved-Page-Wait-Ms", resolveControlUiSavedPageWaitMs(config));
     return await servePublicSessionRepresentation({
       ...params,
       locator,
       projection,
       offset,
+      playerOrigin: origin,
+      playerToken: token,
       requestKey: JSON.stringify([
         "canonical",
         share.id,
@@ -310,6 +360,6 @@ export async function serveControlUiPublicChat(params: {
       unavailable,
     });
   } catch {
-    return unavailable(503);
+    return await unavailable(503);
   }
 }

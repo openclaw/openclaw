@@ -1,4 +1,3 @@
-// WebSocket auth context resolves handshake credentials before device pairing and capability checks run.
 import type { IncomingMessage } from "node:http";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ConnectParams } from "../../../../packages/gateway-protocol/src/index.js";
@@ -36,7 +35,6 @@ type ConnectAuthState = {
   bootstrapTokenCandidate?: string;
   deviceTokenCandidate?: string;
   deviceTokenCandidateSource?: DeviceTokenCandidateSource;
-  /** Verifies the Tailscale Serve person that `auth.token` kept out of the primary result. */
   verifyTailscaleIdentity?: () => Promise<GatewayAuthResult | undefined>;
 };
 
@@ -113,13 +111,8 @@ export async function resolveConnectAuthState(params: {
       req: params.req,
       trustedProxies: params.trustedProxies,
       allowRealIpFallback: params.allowRealIpFallback,
-      // Shared-auth probe only; rate-limit side effects are handled in the
-      // primary auth flow (or deferred for device-token candidates).
       rateLimitScope: AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET,
     }));
-  // Trusted-proxy auth is semantically shared: the proxy vouches for identity,
-  // no per-device credential needed. Include it so operator connections
-  // can skip device identity via roleCanSkipDeviceIdentity().
   const sharedAuthOk =
     (sharedAuthResult?.ok === true &&
       (sharedAuthResult.method === "token" || sharedAuthResult.method === "password")) ||
@@ -128,8 +121,6 @@ export async function resolveConnectAuthState(params: {
     deferRateLimitFailure &&
     (authResult.reason === "token_mismatch" || authResult.reason === "password_mismatch");
 
-  // Native Apple clients present a stored device token as `auth.token`, which
-  // skips ambient Tailscale auth above. A verified device token keeps the person.
   const verifyTailscaleIdentity =
     (sharedConnectAuth || isPersonDeviceAuthToken(deviceCredential)) &&
     deviceCredential &&
@@ -208,7 +199,6 @@ async function resolveConnectAuthDecisionCore(
   async function finish(): Promise<ConnectAuthDecision> {
     if (
       params.state.pendingSharedAuthFailure &&
-      !authOk &&
       !(genuineDeviceToken && params.state.sharedSecretMatchesDeviceToken)
     ) {
       await params.rateLimiter?.recordFailureAndDelay(
@@ -227,8 +217,6 @@ async function resolveConnectAuthDecisionCore(
     };
   }
 
-  // Tunnel membership is terminal: credentials cannot replace its role or repair
-  // denied admission. Invalid ingress/config also forbids credential fallbacks.
   if (
     authResult.openclawId ||
     authResult.delegation ||
@@ -257,8 +245,6 @@ async function resolveConnectAuthDecisionCore(
     return await finish();
   }
   if (params.hasDeviceIdentity && params.deviceId && params.publicKey && bootstrapTokenCandidate) {
-    // Bootstrap verification shares the SQLite worker mutation queue.
-    // Limit attempts before they can delay legitimate onboarding.
     let bootstrapRateLimited = false;
     if (params.rateLimiter) {
       const bootstrapRateCheck = params.rateLimiter.check(
@@ -287,11 +273,6 @@ async function resolveConnectAuthDecisionCore(
         scopes: params.scopes,
       });
       if (tokenCheck.ok) {
-        // Prefer an explicit valid bootstrap token even when another auth path
-        // (for example tailscale serve header auth) already succeeded. QR pairing
-        // relies on the server classifying the handshake as bootstrap-token so the
-        // initial node pairing can be silently auto-approved and the bootstrap
-        // token can be revoked after approval.
         authOk = true;
         authMethod = "bootstrap-token";
         params.rateLimiter?.reset(params.clientIp, AUTH_RATE_LIMIT_SCOPE_BOOTSTRAP_TOKEN);
@@ -351,6 +332,7 @@ async function resolveConnectAuthDecisionCore(
         : undefined,
   });
   if (tokenCheck.ok) {
+    genuineDeviceToken = true;
     authOk = true;
     authMethod = "device-token";
     authResult = tokenCheck.person

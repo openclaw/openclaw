@@ -9,6 +9,7 @@ import {
   type SkillsLibraryUploadResult,
   type SkillsLibraryImportParams,
 } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
+import { resolvePackedRootDir, resolveWrapperBesideMacOSMetadata } from "../../infra/archive.js";
 import { withExtractedArchiveRoot } from "../../infra/install-flow.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import type { OpenClawStateDatabaseOptions } from "../../state/openclaw-state-db.js";
@@ -50,7 +51,6 @@ async function publishDirectory(
   );
 }
 
-/** Imports through the existing source policy/verification flow into private temporary artifacts. */
 export async function importSkillLibrary(
   authority: SkillLibraryAuthority,
   params: SkillsLibraryImportParams,
@@ -81,7 +81,6 @@ export async function importSkillLibrary(
   );
 }
 
-/** Upload bytes never enter the admin upload store; every stage resolves the durable profile anew. */
 export async function uploadSkillLibrary(
   authority: SkillLibraryAuthority,
   params: SkillsLibraryUploadParams,
@@ -119,12 +118,21 @@ export async function uploadSkillLibrary(
         archivePath,
         tempDirPrefix: "openclaw-library-extract-",
         timeoutMs: 120_000,
-        rootMarkers: ["SKILL.md"],
+        resolveRootDir: async (extractDir) => {
+          try {
+            return await resolvePackedRootDir(extractDir, { rootMarkers: ["SKILL.md"] });
+          } catch (err) {
+            const wrapper = await resolveWrapperBesideMacOSMetadata(extractDir);
+            if (wrapper) {
+              return wrapper;
+            }
+            throw err;
+          }
+        },
         limits: {
           maxArchiveBytes: SKILL_LIBRARY_MAX_BUNDLE_BYTES,
           maxExtractedBytes: SKILL_LIBRARY_MAX_BUNDLE_BYTES,
           maxEntryBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
-          // Packed roots may have one wrapper directory outside the library tree.
           maxEntries: SKILL_LIBRARY_MAX_TREE_ENTRIES + 1,
           maxEntryPathComponents: SKILL_LIBRARY_MAX_PATH_COMPONENTS + 1,
         },

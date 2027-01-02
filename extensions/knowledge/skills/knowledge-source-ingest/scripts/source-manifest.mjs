@@ -64,7 +64,6 @@ const instant = (value, name) => {
     .toISOString()
     .replace(/\.\d{3}Z$/, "." + fraction(value).padEnd(3, "0") + "Z");
 };
-// Date handles offsets and whole milliseconds; the fractional key retains finer precision.
 const compareInstants = (left, right) => {
   const milliseconds = Date.parse(left) - Date.parse(right);
   if (milliseconds) {
@@ -80,7 +79,6 @@ const inputStream = (filename) => {
   const raw = filename === "-" ? process.stdin : createReadStream(filename);
   return filename.endsWith(".gz") ? raw.compose(createGunzip()) : raw;
 };
-// Yields JSONL lines split on \n only; readline would also split on U+2028 inside JSON strings.
 async function* lines(filename) {
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let pending = "";

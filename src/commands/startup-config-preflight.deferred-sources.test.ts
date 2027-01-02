@@ -35,8 +35,6 @@ it("recovers config without hashing deferred sources and Doctor settles missing 
       await closeOpenClawAgentDatabasesAsync();
       const target = imported.targets[0]!;
       const params = { cfg, env: state.env, target, sqlitePath: target.sqlitePath };
-      // Older completed imports retained diagnostic pointers without companion transcripts.
-      // Use the receipt writer after real core validation, with the unchanged empty index.
       fs.writeFileSync(storePath, "{}");
       const pointers = new Map<string, Buffer>();
       const runtimes: string[] = [];

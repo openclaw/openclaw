@@ -1,4 +1,6 @@
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
+import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
+import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../agents/prepared-model-catalog.js";
 import { resolveSessionConfiguredDefault } from "../agents/session-model-ref.js";
 import { resolveSessionParentSessionKey } from "../channels/plugins/session-conversation.js";
 import { readSessionEntriesFromStoreInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -15,11 +17,14 @@ import {
   resolveStoredSessionKeyForAgentStore,
   selectStoredSessionLineage,
 } from "./session-store-key.js";
-import { resolveSessionSelectedModelRef } from "./session-utils-model-selection.js";
+import type { GatewayTurnModel } from "./session-turn-model.types.js";
+import {
+  resolveSessionSelectedModelRef,
+  resolveGatewayStoredDecision,
+} from "./session-utils-model-selection.js";
 import type { GatewaySessionStoreDiscoveryCache } from "./session-utils-store-candidates.js";
 import { resolveGatewaySessionStoreTargetWithStoreAsync } from "./session-utils-store-lookup.js";
 
-/** Prepare ordinary stored lineage through the existing Gateway worker owner. */
 export function createGatewaySessionLineageReaderAsync(cfg: OpenClawConfig) {
   const targetDiscoveryCache: GatewaySessionStoreDiscoveryCache = new Map();
   const read = async (agentId: string, key: string, preserveQualifiedAddress: boolean) => {
@@ -42,23 +47,16 @@ export function createGatewaySessionLineageReaderAsync(cfg: OpenClawConfig) {
   };
 }
 
-/** A model selection consumes its one prepared parent without synchronous fallback reads. */
 export async function prepareGatewaySessionEntryReader(params: {
   cfg: OpenClawConfig;
   agentId: string;
   sessionKey: string;
   entry?: SessionEntry;
+  catalog?: ModelCatalogSnapshot;
   store: Record<string, SessionEntry>;
   readSource?: SessionEntryReadSource;
 }): Promise<(key: string) => SessionEntry | undefined> {
-  if (
-    params.entry?.modelOverrideSource === "default" ||
-    resolveDirectStoredModelOverride({
-      sessionEntry: params.entry,
-      defaultProvider:
-        resolveSessionConfiguredDefault(params.cfg, params.agentId)?.provider ?? DEFAULT_PROVIDER,
-    })
-  ) {
+  if (params.entry?.modelOverrideSource === "default") {
     return (key) => params.store[key];
   }
   const explicitParent = params.entry?.parentSessionKey?.trim();
@@ -66,6 +64,27 @@ export async function prepareGatewaySessionEntryReader(params: {
     explicitParent && explicitParent !== params.sessionKey
       ? explicitParent
       : resolveSessionParentSessionKey(params.sessionKey);
+  if (parentKey && params.entry && !params.store[parentKey]) {
+    const configured = resolveSessionConfiguredDefault(params.cfg, params.agentId);
+    const direct = resolveDirectStoredModelOverride({
+      sessionEntry: params.entry,
+      defaultProvider: configured?.provider ?? DEFAULT_PROVIDER,
+    });
+    if (
+      direct &&
+      resolveGatewayStoredDecision({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        entry: params.entry,
+        primary: configured,
+        stored: direct,
+        sessionKey: params.sessionKey,
+        catalog: params.catalog,
+      }).reset !== "reset"
+    ) {
+      return (key) => params.store[key];
+    }
+  }
   const prepared = new Map<string, SessionEntry | undefined>();
   if (parentKey && parentKey !== params.sessionKey && !params.store[parentKey]) {
     if (parentKey === "global" || parentKey === "unknown") {
@@ -116,28 +135,41 @@ export async function prepareGatewaySessionEntryReader(params: {
   return (key) => params.store[key] ?? prepared.get(key);
 }
 
-/**
- * The model a turn admitted for this session starts on: the session's own pick, else its
- * parent's, else the configured default. Native harness ownership is applied by the run.
- */
 export async function resolveGatewaySessionTurnModelRef(params: {
   cfg: OpenClawConfig;
   agentId: string;
   sessionKey?: string;
   entry?: SessionEntry;
-}): Promise<{ provider: string; model: string } | undefined> {
+  catalog?: ModelCatalogSnapshot;
+}): Promise<GatewayTurnModel | undefined> {
   const { cfg, agentId, sessionKey, entry } = params;
+  const catalog =
+    params.catalog ??
+    getPublishedPreparedModelCatalogOwnerSnapshot({ config: cfg, agentId })?.modelCatalog;
   const selected = resolveSessionSelectedModelRef({
+    forTurn: true,
     cfg,
     agentId,
     sessionKey,
     source: {
       entry,
       readSourceEntry: sessionKey
-        ? await prepareGatewaySessionEntryReader({ cfg, agentId, sessionKey, entry, store: {} })
+        ? await prepareGatewaySessionEntryReader({
+            cfg,
+            agentId,
+            sessionKey,
+            entry,
+            catalog,
+            store: {},
+          })
         : () => undefined,
     },
     preparedRuntimeOwnership: null,
+    catalog,
   });
-  return selected && { provider: selected.provider, model: selected.model };
+  if (!selected) {
+    return undefined;
+  }
+  const { storedOverrideSource: _source, ...turn } = selected;
+  return turn;
 }

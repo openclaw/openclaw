@@ -25,8 +25,6 @@ export async function beginCodexAttemptSettlement(
   const drainGraceElapsed = createDeferred<void>();
   let settlementPhase: "active" | "expired" | "closed" = "active";
   let drainGraceTimer: ReturnType<typeof setTimeout> | undefined;
-  // Optional context reporting never gates settlement: it runs beside the drain, lands
-  // only while settlement is active (before the result is built), and is abandoned after.
   const nativeModelContextRead = new AbortController();
   if (!runAbortController.signal.aborted) {
     void readCodexNativeModelContext(resources, nativeModelContextRead.signal).then((context) => {
@@ -41,8 +39,6 @@ export async function beginCodexAttemptSettlement(
     }
     drainGraceTimer = setTimeout(() => {
       settlementPhase = "expired";
-      // The cutoff also closes optional native binding/subscription admission.
-      // Queuing fresh row authority after this point would rejoin the blocked writer.
       resourceState.nativeSettlementExpired = true;
       nativeModelContextRead.abort();
       drainGraceElapsed.resolve();
@@ -50,8 +46,6 @@ export async function beginCodexAttemptSettlement(
     drainGraceTimer.unref?.();
   };
   const abortListener = addAbortListener(runAbortController.signal, () => {
-    // Abort may first arrive after native completion. Its authoritative cleanup
-    // must finish before projection gets the full five-second drain grace.
     void state.abortCleanup.then(beginDrainGrace, beginDrainGrace);
   });
   const closeProjection = () => {
@@ -69,8 +63,6 @@ export async function beginCodexAttemptSettlement(
     deadlines.dispose();
   };
   if (state.pluginRuntimeRefreshStop) {
-    // Snapshot only after native cleanup and projection. Cleanup retains the rejection
-    // so a failed handoff still returns its completed effects and preserves its binding.
     await state.pluginRuntimeRefreshStop.catch(() => undefined);
   }
   let readRetainedNativeCommands: (() => ReadonlyMap<string, string>) | undefined;
@@ -92,7 +84,6 @@ export async function beginCodexAttemptSettlement(
           try {
             return readCurrent();
           } catch {
-            // Revoked custody cannot excuse an unfinished command.
             return new Map();
           }
         };
@@ -103,8 +94,23 @@ export async function beginCodexAttemptSettlement(
           error: formatErrorMessage(error),
         });
       }
-      // Native exit may arrive while the inventory RPC is pending.
       await drainNotificationQueue();
+    }
+    const { pendingOpenClawDynamicToolCompletionIds, openClawDynamicToolExecutions } = turnRuntime;
+    if (
+      activeProjector.settlement.terminalReceipt?.status === "completed" &&
+      pendingOpenClawDynamicToolCompletionIds.size > 0 &&
+      !runAbortController.signal.aborted
+    ) {
+      await Promise.allSettled(
+        Array.from(pendingOpenClawDynamicToolCompletionIds, (callId) =>
+          openClawDynamicToolExecutions.get({
+            threadId: resourceState.thread.threadId,
+            turnId: activeTurnId,
+            callId,
+          }),
+        ).filter((execution) => execution !== undefined),
+      );
     }
     activeProjector.prepareTerminalToolResultCheckpoint(toolBridge.telemetry, {
       readRetainedNativeCommands: () => readRetainedNativeCommands?.() ?? new Map(),

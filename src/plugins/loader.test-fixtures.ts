@@ -1,4 +1,3 @@
-/** Shared plugin-loader fixture builders for temp manifests, bundle roots, and isolated env state. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -208,7 +207,6 @@ export function resetPluginLoaderTestStateForTest() {
   }
 }
 
-/** Clears loader state for test isolation without exposing a production-only reset export. */
 export function clearPluginLoaderCache(): void {
   getPluginLoaderCacheState().clear();
   resetPluginRuntimeStateForTest();
@@ -217,9 +215,7 @@ export function clearPluginLoaderCache(): void {
 export function cleanupPluginLoaderFixturesForTest() {
   try {
     fs.rmSync(fixtureRoot, { recursive: true, force: true });
-  } catch {
-    // ignore cleanup failures in tests
-  }
+  } catch {}
   if (prevDisableBundledPlugins === undefined) {
     delete process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
   } else {

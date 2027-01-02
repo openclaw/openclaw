@@ -210,8 +210,8 @@ struct SwiftUIRenderSmokeTests {
                 rootView: ChatTranscriptSkeleton().environment(\.dynamicTypeSize, typeSize))
             return controller.sizeThatFits(in: CGSize(width: 370, height: CGFloat.greatestFiniteMagnitude)).height
         }
-        // Bubble, timestamp, three agent lines, bubble, two lines: the List rows measured at Large.
-        #expect(abs(height(.large) - 276.6) < 0.5)
+        // Bubble, three agent lines, bubble, two lines: the List rows at Large, 18 pt between authors.
+        #expect(abs(height(.large) - 254.7) < 0.5)
         #expect(height(.accessibility2) > height(.large) + 100)
     }
 
@@ -233,7 +233,6 @@ struct SwiftUIRenderSmokeTests {
                 style: .standard,
                 markdownVariant: .standard,
                 displayOptions: [],
-                showsAssistantAvatar: true,
                 contextWindowTokens: nil,
                 userMessageExpanded: false,
                 onToggleUserMessageExpanded: {},
@@ -290,7 +289,6 @@ struct SwiftUIRenderSmokeTests {
             style: .standard,
             markdownVariant: .standard,
             displayOptions: [],
-            showsAssistantAvatar: true,
             contextWindowTokens: nil,
             userMessageExpanded: false,
             onToggleUserMessageExpanded: {},
@@ -345,8 +343,7 @@ struct SwiftUIRenderSmokeTests {
 
         let root = ChatStreamingAssistantBubble(
             text: ChatStreamingAssistantText(sourceText: text, includesThinking: false),
-            markdownVariant: .standard,
-            showsAssistantAvatar: true)
+            markdownVariant: .standard)
             .environment(\.openClawAssistantIdentity, ChatAssistantIdentity(name: "OpenClaw", avatarText: "OC"))
 
         _ = Self.host(root, size: CGSize(width: 393, height: 400))
@@ -379,7 +376,6 @@ struct SwiftUIRenderSmokeTests {
                 style: .standard,
                 markdownVariant: .standard,
                 displayOptions: [],
-                showsAssistantAvatar: true,
                 contextWindowTokens: 1_000_000,
                 userMessageExpanded: false,
                 onToggleUserMessageExpanded: {},

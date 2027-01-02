@@ -1,3 +1,4 @@
+import type { InternalFollowupRun } from "../../../auto-reply/reply/queue/types.js";
 import { restartResumeSkipReason } from "../../../config/sessions/session-run-lifecycle-projection.js";
 import { admitSessionShellCall } from "../../../config/sessions/session-shell-call.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
@@ -84,12 +85,10 @@ export function createShellCallAdmission(
     if (claim?.operation !== replyOperation || claim.released || claim.releaseRequested) {
       return undefined;
     }
-    const source = claim.sources[0];
+    const source: InternalFollowupRun | undefined = claim.sources[0];
     const channel = normalizeMessageChannel(source?.originatingChannel);
     const event = source?.run.internalEventExecution;
     const provenance = source?.run.inputProvenance;
-    // A delivering restart continuation admitted on the interrupted requester's saved route
-    // answers that request, so its own shell calls keep the route and anchor for a later restart.
     const restart =
       claim.sources.length === 1 &&
       event?.deliver !== false &&
@@ -111,12 +110,13 @@ export function createShellCallAdmission(
         resolveFollowupReplyDeliveryKey,
         resolveFollowupAuthorizationKey,
       },
-      { captureQueuedOperatorRecoverySource },
+      { captureOrdinaryOperatorRecoverySource },
+      { captureSessionRestartSourcePolicy },
     ] = await Promise.all([
       import("../../../auto-reply/reply/queue/delivery-context.js"),
       import("../../../gateway/operator-run-recovery-source.js"),
+      import("../../../gateway/session-restart-requester-source.js"),
     ]);
-    // Collected input can share a reply only when both delivery and authority agree.
     const routeKey = resolveFollowupReplyDeliveryKey(source);
     const authorizationKey = resolveFollowupAuthorizationKey(source);
     if (
@@ -133,14 +133,14 @@ export function createShellCallAdmission(
     }
     return {
       channel,
-      to: source.originatingTo,
+      to: source.originatingDeliveryTo ?? source.originatingTo,
       accountId: source.originatingAccountId,
       threadId: source.originatingThreadId,
-      // The synthetic restart event has no message of its own to answer.
       replyToId: restart ? restart.replyToId : resolveFollowupReplyAnchor(source),
-      operatorSource: captureQueuedOperatorRecoverySource(
+      operatorSource: captureOrdinaryOperatorRecoverySource(
         readRunOperatorAuthority({ admittedRunContext }),
       ),
+      sourcePolicy: captureSessionRestartSourcePolicy(replyOperation),
     };
   };
   return (callId: string) =>

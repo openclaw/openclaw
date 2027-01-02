@@ -276,8 +276,9 @@ describe("session upstream links", () => {
           expect(notices[0]?.[0]).toContain(
             "createNativeSessionInitializationOwner.prepare.linkAsync",
           );
-          expect(notices[0]?.[0]).toContain("Final compatibility day: 2026-12-31");
-          expect(notices[0]?.[0]).toContain("first January 2027 stable release");
+          expect(notices[0]?.[0]).toContain(
+            "removal is pending until published plugins have migrated",
+          );
           sql.clear();
         }
         const source = captureSessionUpstreamLinkReadSource();
@@ -328,7 +329,6 @@ describe("session upstream links", () => {
     expect(await upsertWithSource(child, { ...database, ifAbsent: true }, sourceCurrent)).toBe(
       true,
     );
-    // The retained worker must see a commit from the released synchronous owner.
     upsert({ ...source, threadId: "replacement" }, database);
     await withoutHostSql(async () => {
       expect(await prepareLink(reader, key, "main")).toMatchObject({

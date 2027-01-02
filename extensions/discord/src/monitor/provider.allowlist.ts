@@ -11,8 +11,10 @@ import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  mergeDiscordGuildChannels,
   setDiscordPolicyBindings,
   type DiscordChannelPolicyBinding,
+  type DiscordGuildChannelSource,
 } from "../channel-policy-state.js";
 import { resolveDiscordChannelAllowlist } from "../resolve-channels.js";
 import { resolveDiscordUserAllowlist, type DiscordUserResolution } from "../resolve-users.js";
@@ -90,12 +92,10 @@ async function resolveUserAllowlist<T>(
         const target = displayName || entry.id;
         const base = !target || entry.input === target ? entry.input : `${entry.input}→${target}`;
         const formatted = formatResolutionLogDetails(base, [
-          // Repeating the id is only useful when the input was not already that id.
           displayName && entry.id && entry.id !== entry.input ? `id:${entry.id}` : undefined,
           entry.guildName ? `guild:${entry.guildName}` : undefined,
           entry.note,
         ]);
-        // An id that resolved to itself with no metadata carries no information.
         return formatted === entry.input ? null : formatted;
       },
       formatUnresolved: (entry) =>
@@ -142,6 +142,7 @@ export async function resolveDiscordAllowlistConfig(params: {
     : undefined;
   const channelPolicyBindings: DiscordChannelPolicyBinding[] = [];
   const guildPolicyBindings = new Map<string, string>();
+  const channelSources: DiscordGuildChannelSource[] = [];
 
   if (hasGuildEntries(guildEntries)) {
     const sourceGuildEntries = guildEntries;
@@ -166,7 +167,35 @@ export async function resolveDiscordAllowlistConfig(params: {
           if (!source) {
             continue;
           }
+          // Shadow wildcard access for collisions only in this resolved policy.
+          // Never mutate the authored rules or override an explicit numeric rule.
+          for (const id of entry.ambiguousGuildIds ?? []) {
+            nextGuilds[id] ??= { channels: { "*": { enabled: false } } };
+          }
           const sourceGuild = sourceGuildEntries[source.guildKey] ?? {};
+          // A missing child must not drop a uniquely identified guild's restrictions.
+          if (entry.guildId && (entry.resolved || source.guildKey !== entry.guildId)) {
+            if (!guildPolicyBindings.has(entry.guildId)) {
+              guildPolicyBindings.set(entry.guildId, source.guildKey);
+            }
+            const existing = nextGuilds[entry.guildId] ?? {};
+            const channelSource = {
+              guildId: entry.guildId,
+              guildKey: source.guildKey,
+              channelKey: source.channelKey,
+              channelId: entry.resolved ? entry.channelId : undefined,
+            };
+            channelSources.push(channelSource);
+            nextGuilds[entry.guildId] = {
+              ...sourceGuild,
+              ...existing,
+              channels: mergeDiscordGuildChannels(
+                sourceGuildEntries,
+                existing.channels,
+                channelSource,
+              ),
+            };
+          }
           if (!entry.resolved || !entry.guildId) {
             unresolved.push(
               formatResolutionLogDetails(entry.input, [
@@ -184,10 +213,6 @@ export async function resolveDiscordAllowlistConfig(params: {
               ]),
             );
             continue;
-          }
-          // The first resolved alias owns the same precedence as nextGuilds below.
-          if (!guildPolicyBindings.has(entry.guildId)) {
-            guildPolicyBindings.set(entry.guildId, source.guildKey);
           }
           if (source.channelKey && entry.channelId && source.channelKey !== entry.channelId) {
             channelPolicyBindings.push({
@@ -215,25 +240,6 @@ export async function resolveDiscordAllowlistConfig(params: {
             }
           }
           mappingByTarget.set(target, existingGroup);
-          const existing = nextGuilds[entry.guildId] ?? {};
-          let mergedChannels = {
-            ...sourceGuild.channels,
-            ...existing.channels,
-          };
-          if (source.channelKey && entry.channelId) {
-            const sourceChannel = sourceGuild.channels?.[source.channelKey];
-            if (sourceChannel) {
-              mergedChannels = {
-                ...mergedChannels,
-                [entry.channelId]: { ...sourceChannel, ...mergedChannels[entry.channelId] },
-              };
-            }
-          }
-          nextGuilds[entry.guildId] = {
-            ...sourceGuild,
-            ...existing,
-            channels: mergedChannels,
-          };
         }
         const mapping = [...mappingByTarget.values()].map((group) => {
           const aliases = group.aliases;
@@ -261,7 +267,12 @@ export async function resolveDiscordAllowlistConfig(params: {
       }
     })();
   }
-  setDiscordPolicyBindings(params.accountId, channelPolicyBindings, guildPolicyBindings);
+  setDiscordPolicyBindings(
+    params.accountId,
+    channelPolicyBindings,
+    guildPolicyBindings,
+    channelSources,
+  );
 
   if (isDangerousNameMatchingEnabled(params.discordConfig)) {
     allowFrom = await resolveUserAllowlist(

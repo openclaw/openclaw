@@ -114,7 +114,6 @@ describe("session workspace artifacts", () => {
   }
 
   async function createBinaryArtifact() {
-    // jsdom's Blob lacks arrayBuffer; binary download tests need the native byte contract.
     vi.stubGlobal("Blob", NodeBlob);
     const fixture = createArtifactHost("application/zip", "UEsAAQ==", {
       title: "archive.zip",
@@ -159,7 +158,10 @@ describe("session workspace artifacts", () => {
     expect(fixture.request).not.toHaveBeenCalled();
   });
 
-  it("reuses the original artifact tab when a later link selects the same saved file", async () => {
+  it.each([
+    ["this chat", managedHref],
+    ["the chat this one was forked from", managedHref.replace("current", "original")],
+  ])("reuses the artifact tab when a later link from %s selects the same file", async (_, href) => {
     vi.stubGlobal("Blob", NodeBlob);
     const fixture = createArtifactHost("application/json", btoa('{"original":true}'), {
       id: managedId,
@@ -167,9 +169,7 @@ describe("session workspace artifacts", () => {
     createSessionWorkspaceProps(fixture.state).onOpenArtifact(managedId);
     await fixture.loadedContent();
     const original = fixture.state.sessionWorkspaceState!.previews[0]!;
-    sessionWorkspaceFileLinkProps(fixture.state, null, undefined).onOpenManagedArtifact(
-      managedHref,
-    );
+    sessionWorkspaceFileLinkProps(fixture.state, null, undefined).onOpenManagedArtifact(href);
     const linked = fixture.state.sessionWorkspaceState!.previews.at(-1)!;
     await linked.readResult;
     expect(fixture.state.sessionWorkspaceState!.previews).toEqual([original]);
@@ -187,7 +187,7 @@ describe("session workspace artifacts", () => {
       }
       const href =
         condition === "foreign"
-          ? managedHref.replace("current", "other")
+          ? managedHref.replace("12345678-", "87654321-")
           : condition === "malformed"
             ? managedHref.replace("/full", "/invalid")
             : managedHref;
@@ -323,7 +323,6 @@ describe("session workspace artifacts", () => {
         selectSessionWorkspacePreview(fixture.state, null);
       }
       const aborted = signal.aborted;
-      // A transport can finish despite cancellation; closed tabs must not return.
       transfer.resolve(
         contentKind === "file"
           ? new Response("file,bytes\n", { headers: { "Content-Type": mimeType } })

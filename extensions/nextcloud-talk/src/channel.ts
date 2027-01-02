@@ -59,6 +59,7 @@ import {
   normalizeNextcloudTalkAllowEntry,
   normalizeNextcloudTalkAllowlist,
   resolveNextcloudTalkGroupRequireMention,
+  resolveNextcloudTalkGroupSystemPrompt,
   resolveNextcloudTalkGroupToolPolicy,
 } from "./policy.js";
 import { getNextcloudTalkRuntime } from "./runtime.js";
@@ -235,7 +236,6 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
           resolveAccount: adaptScopedAccountAccessor(resolveNextcloudTalkAccount),
           inspectAccount: (cfg, accountId) => {
             const account = inspectNextcloudTalkAccount({ cfg, accountId });
-            // Diagnostics expose presence only; operational callers retain the actual server URL.
             return { ...account, baseUrl: account.baseUrl ? "[set]" : "[missing]" };
           },
           defaultAccountId: resolveDefaultNextcloudTalkAccountId,
@@ -261,24 +261,24 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
       groups: {
         resolveRequireMention: resolveNextcloudTalkGroupRequireMention,
         resolveToolPolicy: resolveNextcloudTalkGroupToolPolicy,
+        resolveSystemPrompt: resolveNextcloudTalkGroupSystemPrompt,
       },
       messaging: {
         targetPrefixes: ["nextcloud-talk", "nc-talk", "nc"],
         normalizeTarget: normalizeNextcloudTalkMessagingTarget,
         inferTargetChatType: ({ to }) =>
           normalizeNextcloudTalkMessagingTarget(to) ? "group" : undefined,
-        resolveOutboundSessionRoute: ({ cfg, agentId, accountId, target }) => {
+        resolveOutboundSessionRoute: (params) => {
+          const { cfg, agentId, accountId, target, requireExactSession } = params;
           const roomId = stripNextcloudTalkTargetPrefix(target);
           if (!roomId) {
             return null;
           }
-          return buildChannelOutboundSessionRoute({
+          const route = buildChannelOutboundSessionRoute({
             cfg,
             agentId,
             channel: "nextcloud-talk",
             accountId,
-            // Room tokens do not reveal whether inbound keys by room or sender id.
-            // Keep delivery behavior, but reject this route for explicit session selection.
             recipientSessionExact: false,
             peer: {
               kind: "group",
@@ -288,6 +288,20 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
             from: `nextcloud-talk:room:${roomId}`,
             to: `nextcloud-talk:${roomId}`,
           });
+          if (!requireExactSession) {
+            return route;
+          }
+          return import("./exact-room-route.js").then(async ({ isExactNextcloudTalkRoomRoute }) =>
+            (await isExactNextcloudTalkRoomRoute({
+              cfg,
+              agentId,
+              accountId,
+              roomId,
+              beforeRequest: params.assertDirectAdapterHandoff,
+            }))
+              ? { ...route, recipientSessionExact: true }
+              : route,
+          );
         },
         targetResolver: {
           looksLikeId: looksLikeNextcloudTalkTargetId,

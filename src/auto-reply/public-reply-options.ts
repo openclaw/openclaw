@@ -6,6 +6,7 @@ type PublicReplyOptions<T> = T extends undefined
       T,
       | "replyExpectation"
       | "internalEventExecution"
+      | "onMediaTitleSource"
       | "onReplyOperationAdmitted"
       | "onReplyOperationOwned"
       | "assertChannelAuthority"
@@ -33,7 +34,6 @@ export type PublicReplyParams<T> = {
         : T[K];
 };
 
-/** Silence permission and event custody are host-owned, never accepted from plugin options. */
 export function publicReplyOptions(
   options: GetReplyOptions | undefined,
 ): GetReplyOptions | undefined {
@@ -43,6 +43,7 @@ export function publicReplyOptions(
   const publicOptions = { ...options };
   Reflect.deleteProperty(publicOptions, "replyExpectation");
   Reflect.deleteProperty(publicOptions, "internalEventExecution");
+  Reflect.deleteProperty(publicOptions, "onMediaTitleSource");
   Reflect.deleteProperty(publicOptions, "onReplyOperationAdmitted");
   Reflect.deleteProperty(publicOptions, "onReplyOperationOwned");
   return publicOptions;

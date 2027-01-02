@@ -23,6 +23,7 @@ import {
   readClaimsFromStores,
   prepareComparisonClaimsFromStores,
   storesHaveLegacyAgentSessionKey,
+  unreadableStoreError,
   readDeferredLegacyMainSessionInspection,
 } from "./legacy-main-session-key-scan.js";
 import { claimsMatch } from "./legacy-main-session-migration-claims.js";
@@ -130,11 +131,9 @@ function resolvePhysicalStores(params: {
   const jsonPaths = new Set<string>();
   const unreadable: LegacyMainSessionMigrationOutcome[] = [];
   const warnings: string[] = [];
-  const recordUnreadable = (storePath: string, error: unknown) => {
+  const recordUnreadable = (agentId: string, storePath: string, error: unknown) => {
     if (params.mode === "doctor-fix") {
-      throw new Error(`cannot inspect legacy session store ${storePath}: ${String(error)}`, {
-        cause: error,
-      });
+      throw unreadableStoreError("inspect", agentId, storePath, error);
     }
     unreadable.push({
       kind: "store-unreadable",
@@ -152,13 +151,12 @@ function resolvePhysicalStores(params: {
       });
       return [{ target, resolved, sqlitePath: resolved.path }];
     } catch (error) {
-      recordUnreadable(target.storePath, error);
+      recordUnreadable(target.agentId, target.storePath, error);
       return [];
     }
   });
   for (const { target, resolved } of selectSessionStoreMaintenanceTargets(candidates, {
     ...params,
-    // Retained stores are expected state; only Doctor repair reports the skip, never every startup.
     onExcluded:
       params.mode === "doctor-fix"
         ? (pathname) =>
@@ -185,7 +183,7 @@ function resolvePhysicalStores(params: {
         stores.set(key, physical);
       }
     } catch (error) {
-      recordUnreadable(target.storePath, error);
+      recordUnreadable(target.agentId, target.storePath, error);
     }
   }
   return {
@@ -365,7 +363,6 @@ function isBlockingOutcome(outcome: LegacyMainSessionMigrationOutcome): boolean 
   );
 }
 
-/** Migrates retired agent-owned session keys without adding runtime read aliases. */
 async function migrateLegacyMainSessionKeysInternal(
   params: Parameters<typeof migrateLegacyMainSessionKeys>[0],
 ): Promise<LegacyMainSessionMigrationResult> {
@@ -393,8 +390,6 @@ async function migrateLegacyMainSessionKeysInternal(
   }
   if (!arming.armed) {
     if (arming.reason === "owner-unresolved") {
-      // Owner guidance is useful only when legacy rows may exist; unreadable or JSON
-      // candidates fail open because they cannot prove the fleet is clean.
       let rowsMayExist: boolean;
       try {
         const resolved = withEngineStoreAdmission(() =>
@@ -463,9 +458,7 @@ async function migrateLegacyMainSessionKeysInternal(
     stores: resolved.stores,
     onUnreadable: (store: PhysicalStore, error: unknown) => {
       if (params.mode === "doctor-fix") {
-        throw new Error(`cannot read legacy session store ${store.path}: ${String(error)}`, {
-          cause: error,
-        });
+        throw unreadableStoreError("read", store.databaseAgentId, store.path, error);
       }
       outcomes.push({ kind: "store-unreadable", detail: String(error), paths: [store.path] });
       warnings.push(
@@ -690,7 +683,6 @@ export async function migrateLegacyMainSessionKeys(params: {
   beforePersistentApply?: () => void;
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
-  /** Bypass the startup ledger shortcut and verify the physical legacy stores. */
   forceScan?: boolean;
   legacyAgentId?: string;
   mode: LegacyMainSessionMigrationMode;
@@ -699,7 +691,6 @@ export async function migrateLegacyMainSessionKeys(params: {
   try {
     return await migrateLegacyMainSessionKeysInternal(params);
   } catch (error) {
-    // Lost caller authority must abort setup, not become a retryable store warning.
     params.beforePersistentApply?.();
     if (params.mode === "doctor-fix") {
       throw error;

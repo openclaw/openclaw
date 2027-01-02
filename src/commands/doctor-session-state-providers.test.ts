@@ -18,6 +18,7 @@ import {
   createPluginSessionStateDoctorScanner,
   runPluginSessionStateDoctorRepairs,
 } from "./doctor-session-state-providers.js";
+import { createTestModelDefinition } from "./test-runtime-config-helpers.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-session-route-sqlite-");
 
@@ -277,6 +278,14 @@ it("clears stale automatic owner state through the doctor repair boundary", asyn
   });
 });
 
+it("leaves an unqualified runtime model without an owner intact", async () => {
+  ownerState.owners = [anthropicOwner];
+  const row = entry({ model: "unqualified" });
+  const result = await runEntry(row);
+  expect(result.confirmRuntimeRepair).not.toHaveBeenCalled();
+  expect(result.row).toEqual(row);
+});
+
 it("clears a genuinely stale owner model claude-cli/team/model", async () => {
   ownerState.owners = [anthropicOwner];
   const result = await runEntry(
@@ -368,6 +377,111 @@ it("clears ignored legacy claude-cli residue after switching to openai-codex", a
     modelConfig("openai-codex/gpt-5.5"),
   );
   expect(result.row).not.toHaveProperty("agentRuntimeOverride");
+});
+
+it.each([true, false])(
+  "checks the model behind a profiled fallback in a child session (configured: %s)",
+  async (configured) => {
+    ownerState.owners = [anthropicOwner];
+    const selected = "claude-sonnet-4-6";
+    const profile = "anthropic:backup";
+    const fallback = `anthropic/${configured ? selected : "claude-haiku-4-5"}@${profile}`;
+    const cfg = modelConfig("anthropic/claude-opus-4-6", [fallback]);
+    cfg.agents!.defaults!.subagents = { model: fallback };
+    const key = "agent:main:subagent:profiled";
+    const child = entry({
+      modelProvider: "anthropic",
+      model: selected,
+      providerOverride: "anthropic",
+      modelOverride: selected,
+      modelOverrideSource: "auto",
+      modelOverrideRouteResolution: "resolved",
+      modelOverrideFallbackOriginProvider: "anthropic",
+      modelOverrideFallbackOriginModel: selected,
+      authProfileOverride: profile,
+      authProfileOverrideSource: "user",
+    });
+    const result = await runDoctor({ cfg, sqliteAgentId: "main", store: { [key]: child } });
+    const row = result.store[key];
+    expect(row?.authProfileOverride).toBe(profile);
+    if (configured) {
+      expect(result.confirmRuntimeRepair).not.toHaveBeenCalled();
+      expect(row).toMatchObject({ ...child, updatedAt: expect.any(Number) });
+    } else {
+      expect(result.confirmRuntimeRepair).toHaveBeenCalledOnce();
+      expect(row?.modelOverride).toBeUndefined();
+      expect(row?.modelOverrideRouteResolution).toBeUndefined();
+    }
+  },
+);
+
+function visionConfig(configured = "vision") {
+  const cfg = modelConfig(`openai/${configured}`);
+  cfg.models = {
+    providers: {
+      openai: {
+        baseUrl: "https://example.test/v1",
+        models: [createTestModelDefinition("vision"), createTestModelDefinition("openai/vision")],
+      },
+    },
+  };
+  return cfg;
+}
+
+it("repairs only stale automatic literal IDs in a mixed SQLite store", async () => {
+  const cfg = visionConfig();
+  const literal = entry({
+    providerOverride: "openai",
+    modelOverride: "openai/vision",
+    modelOverrideSource: "auto",
+    modelOverrideRouteResolution: "resolved",
+  });
+  const raw = entry({ ...literal, sessionId: "raw", modelOverrideRouteResolution: "raw" });
+  const pinned = entry({ ...literal, sessionId: "pinned", modelOverrideSource: "user" });
+  const result = await runDoctor({
+    cfg,
+    sqliteAgentId: "main",
+    store: {
+      "agent:main:direct:stale": literal,
+      "agent:main:direct:raw": raw,
+      "agent:main:direct:pinned": pinned,
+    },
+  });
+  expect(result.confirmRuntimeRepair).toHaveBeenCalledOnce();
+  const repaired = result.store["agent:main:direct:stale"];
+  expect(repaired?.sessionId).toBe(literal.sessionId);
+  expect(repaired?.modelOverride).toBeUndefined();
+  expect(repaired?.modelOverrideRouteResolution).toBeUndefined();
+  expect(result.store["agent:main:direct:raw"]).toMatchObject({
+    ...raw,
+    updatedAt: expect.any(Number),
+  });
+  expect(result.store["agent:main:direct:pinned"]).toMatchObject({
+    ...pinned,
+    updatedAt: expect.any(Number),
+  });
+});
+
+it.each([
+  ["vision", "resolved", true],
+  ["vision", "raw", false],
+  ["openai/vision", "resolved", false],
+] as const)("checks the %s route against a %s stored ID", async (configured, resolution, stale) => {
+  const cfg = visionConfig(configured);
+  const row = entry({
+    providerOverride: "openai",
+    modelOverride: "openai/vision",
+    modelOverrideSource: "auto",
+    modelOverrideRouteResolution: resolution,
+  });
+  const result = await runEntry(row, cfg);
+  if (stale) {
+    expect(result.confirmRuntimeRepair).toHaveBeenCalledOnce();
+    expect(result.row?.modelOverride).toBeUndefined();
+  } else {
+    expect(result.confirmRuntimeRepair).not.toHaveBeenCalled();
+    expect(result.row).toEqual(row);
+  }
 });
 
 it.each([

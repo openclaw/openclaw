@@ -1,9 +1,11 @@
+import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { RuntimeConfigWriteApplicationStatus } from "../../config/runtime-write-application.js";
 import { getActiveGatewayRootWorkCount } from "../../process/gateway-work-admission.js";
 import { runWithGatewayRootWorkAdmissionForTest } from "../../process/gateway-work-admission.test-helpers.js";
+import * as utils from "../../utils.js";
 import {
   agentConfig,
   expectRespondErrorContaining,
@@ -26,7 +28,6 @@ type AgentCreateMocks = {
     (params?: { dir?: string }) => Promise<{ dir: string; identityPathCreated: boolean }>
   >;
   resolveAgentWorkspaceDir: Mock<(config?: unknown, agentId?: string) => string>;
-  applyAgentConfig: Mock<(config: unknown, options: unknown) => object>;
   rootWrite: Mock<(params?: unknown) => Promise<void>>;
   logGatewayWarn: Mock;
 };
@@ -197,6 +198,17 @@ export function registerAgentCreateTests({
       expect(mocks.ensureAgentWorkspace).not.toHaveBeenCalled();
       expect(mocks.completeAgentOnboarding).not.toHaveBeenCalled();
     });
+    it("tells the client when failed inference is an account problem", async () => {
+      mocks.prepareAgentOnboarding.mockRejectedValueOnce(
+        Object.assign(new Error("Sign in again"), { accountProblem: true }),
+      );
+      const respond = await create({ agentId: "bot-account", name: "New agent", onboarding: true });
+      expect(respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({ message: "Sign in again", details: { accountProblem: true } }),
+      );
+    });
     it("persists a display name independently of the stable internal agent id", async () => {
       const agentId = "bot-00000000-0000-4000-8000-000000000001";
       const respond = await create({ agentId, name: "New Bot", emoji: "🤖" });
@@ -234,6 +246,21 @@ export function registerAgentCreateTests({
       );
     });
 
+    it("marks a file-valued workspace as refused before creation", async () => {
+      using _ = vi.spyOn(utils, "resolveUserPath").mockImplementation((value) => value);
+      const workspace = fileURLToPath(import.meta.url);
+      const respond = await create({ name: "invalid-ws", workspace });
+      expect(respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({
+          code: "INVALID_REQUEST",
+          message: expect.stringContaining(workspace),
+          details: { mutationAccepted: false },
+        }),
+      );
+      expect(mocks.writeConfigFile).not.toHaveBeenCalled();
+    });
     it("rejects invalid params (missing name)", async () => {
       const respond = await create({ workspace: "/tmp/ws" });
       expectRespondErrorContaining(respond, "invalid");

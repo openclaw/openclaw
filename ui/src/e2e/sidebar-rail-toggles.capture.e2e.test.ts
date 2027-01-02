@@ -18,7 +18,6 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}new`);
         const sidebar = page.locator("openclaw-app-sidebar .sidebar-shell");
         const selected = page.locator('[data-navigation-view][aria-pressed="true"]');
-        // Rail views never close their own panel; the panel's collapse control does.
         const collapse = page
           .locator("openclaw-app-sidebar")
           .getByRole("button", { name: "Collapse sidebar", exact: true });
@@ -71,7 +70,6 @@ suite.define(() => {
         await page.keyboard.press("ControlOrMeta+B");
         await sidebar.waitFor({ state: "hidden" });
         await expect.poll(() => selected.count()).toBe(0);
-        // A desktop collapse must not suppress the selected view in an open mobile drawer.
         await page.setViewportSize({ width: 390, height: 844 });
         await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
         await sidebar.waitFor({ state: "visible" });

@@ -3,7 +3,6 @@ import { executableFileExists } from "openclaw/plugin-sdk/path-existence-runtime
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import type { ResolvedMemoryWikiConfig } from "./config.js";
 
-// User-triggered CLI helpers must not pin the gateway when Obsidian stops responding.
 const OBSIDIAN_CLI_TIMEOUT_MS = 10_000;
 
 async function resolveCommandOnPath(command: string): Promise<string | null> {

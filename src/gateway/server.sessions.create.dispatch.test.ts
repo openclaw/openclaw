@@ -29,7 +29,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createMentionInbox } from "./mention-inbox.js";
-import * as chatInputAdmission from "./server-methods/chat-send-goal-admission.js";
+import * as chatInputAdmission from "./server-methods/chat-send-local-input.js";
 import * as chatSession from "./server-methods/chat-send-session.js";
 import { identifiedClient } from "./server-methods/sessions-sharing.test-support.js";
 import type { GatewayClient } from "./server-methods/types.js";
@@ -160,7 +160,6 @@ test("chat.send deletes a session before its pending dashboard title finishes", 
   let dispatchAdmissionsReleased: Promise<void> | undefined;
   const scheduleTitle = await actualDashboardTitleScheduler();
   dashboardTitleScheduleMocks.schedule.mockImplementationOnce((params, turn) => {
-    // Wait for the real reply custody, independently of the pending metadata title.
     dispatchAdmissionsReleased = captureSessionControllerSettlement({
       scope: params.storePath,
       identities: [params.sessionKey, params.admittedSessionId],
@@ -194,7 +193,6 @@ test("chat.send deletes a session before its pending dashboard title finishes", 
     await dispatchAdmissionsReleased;
     expect(isSessionControllerWorkActive(storePath, [sessionKey])).toBe(false);
 
-    // Use the dispatching Gateway's terminal drain while its metadata-only title is blocked.
     const deletion = rpcReq<{ deleted: boolean }>(ws, "sessions.delete", {
       key: sessionKey,
     });
@@ -204,7 +202,6 @@ test("chat.send deletes a session before its pending dashboard title finishes", 
     expect(deleted.payload?.deleted).toBe(true);
     expect(loadSessionEntry({ agentId: "main", sessionKey, storePath })).toBeUndefined();
 
-    // Join the title writer itself before proving that its late result cannot recreate the row.
     finishTitle?.();
     await expect(titleCompletion).resolves.toBe(false);
     expect(loadSessionEntry({ agentId: "main", sessionKey, storePath })).toBeUndefined();
@@ -325,7 +322,6 @@ test("chat.send retries a title that failed during its turn once that turn settl
   const retriedAfterTurn: boolean[] = [];
   dashboardTitleGenerationMocks.generate
     .mockImplementationOnce(async () => {
-      // A one-request-at-a-time model holds the label behind the running reply until it times out.
       firstLabelFailed.resolve();
       throw new Error("conversation label generation failed (primary fallback)");
     })
@@ -466,7 +462,6 @@ test.each(["generated key", "junction"])(
         testState.sessionStorePath = path.join(alias, path.basename(storePath));
         const config = await getGatewayConfigModule();
         config.clearRuntimeConfigSnapshot();
-        config.clearConfigCache();
       }
       const requestedKey =
         mode === "generated key" ? undefined : "agent:ops:dashboard:publication-owner";
@@ -515,7 +510,6 @@ test.each(["generated key", "junction"])(
               }
             : {}),
         };
-        // The first socket read after ACK must see the worker's committed repository projection.
         const listed = await rpcReq<SessionsListResult>(ws, "sessions.list", {
           agentId: "ops",
           limit: 100,
@@ -543,9 +537,8 @@ test("sessions.create applies configured fixed-store ownership to bare keys", as
     entries: { ops: {}, research: {} },
   };
   testState.agentConfig = { sessionStore: { agentId: "ops" } };
-  const { clearConfigCache, clearRuntimeConfigSnapshot } = await getGatewayConfigModule();
+  const { clearRuntimeConfigSnapshot } = await getGatewayConfigModule();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   try {
     const created = await directSessionReq<{ key?: string; sessionId?: string }>(
       "sessions.create",
@@ -963,7 +956,6 @@ test.each([
           } else {
             delete entries.unrelated;
           }
-          // Publish after chat has captured its routing facts, before initial input admission.
           config.setRuntimeConfigSnapshot({ ...current, agents: { ...current.agents, entries } });
           resume.resolve();
           const created = await request;

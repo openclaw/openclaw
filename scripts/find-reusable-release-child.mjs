@@ -41,8 +41,6 @@ if (args[0] === "--waiver-only") {
   process.exit(waived ? 0 : 3);
 }
 
-// The P verifier evaluates immutable current-Q waiver data; dispatch inputs
-// still come from the frozen Q workflow.
 const sourcePath = process.env.CHILD_WORKFLOW_DIRECTORY
   ? resolve(process.env.CHILD_WORKFLOW_DIRECTORY, workflow)
   : new URL(`../.github/workflows/${workflow}`, import.meta.url);
@@ -59,13 +57,11 @@ try {
     excludeRunId: process.env.GITHUB_RUN_ID,
   });
 } catch (error) {
-  console.error(`Child reuse verification failed: ${error.message}`);
+  console.error(`${role} reuse verification failed: ${error.message}`);
   process.exit(1);
 }
 if (selection) {
   const json = JSON.stringify(selection);
-  // This current-parent witness binds the intended inputs and adopted receipt to
-  // the later execution plan, independently of the prior parent's outcome.
   console.log(`FRV_CHILD_REUSE_SHA256=${releaseChildReuseSha256(selection)}`);
   console.log(`Reused ${workflow}: ${selection.url} (attempt 1)`);
   appendFileSync(

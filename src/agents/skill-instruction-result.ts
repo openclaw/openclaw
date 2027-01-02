@@ -1,9 +1,18 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { hasDiagnosticTracePropagationConsumer } from "../infra/diagnostic-trace-propagation.js";
+import type { SkillUsagePath } from "../skills/types.js";
 
-// Private result metadata never changes model-facing content or serialized tool details.
-// The delivery promise shares the same lifetime as the existing whole-read cache.
 const deliveredFingerprints = new WeakMap<object, string>();
+type SkillReadIdentity = { name: string; filePath: string; usage?: SkillUsagePath };
+const skillReadIdentities = new WeakMap<object, SkillReadIdentity>();
+
+export function rememberSkillReadIdentity(result: object, identity: SkillReadIdentity): void {
+  skillReadIdentities.set(result, identity);
+}
+
+export function getSkillReadIdentity(result: unknown) {
+  return result && typeof result === "object" ? skillReadIdentities.get(result) : undefined;
+}
 
 export function rememberSkillInstructionDelivery(
   result: object,
@@ -48,7 +57,6 @@ export type SkillInstructionResult = {
   content: string;
 };
 
-/** Keep model-facing context separate from the complete, unmodified instruction body. */
 export function formatSkillInstructions(result: SkillInstructionResult): string {
   if (result.relativePath !== undefined) {
     return result.content;

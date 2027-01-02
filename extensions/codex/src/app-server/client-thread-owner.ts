@@ -2,7 +2,6 @@ import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-
 import type { CodexServiceTier, JsonObject } from "./protocol.js";
 
 export type ThreadOwnerToken = {
-  /** Immutable creation policy follows the exact claim through deferred background cleanup. */
   configFingerprint?: string;
   invalidated: boolean;
   invalidate: () => void;
@@ -16,7 +15,6 @@ export type ThreadReleaseTransition = {
   invalidated?: boolean;
 };
 
-/** Background custody can survive projection replacement only under its creation policy. */
 export function isThreadBackgroundOnly(
   runtime: ThreadOwnershipState | undefined,
   threadId: string,
@@ -34,33 +32,23 @@ export function isThreadBackgroundOnly(
   );
 }
 
-/**
- * Exact lifecycle inputs a live thread was told. Skills, persona, and memory share one
- * refreshable section recording what was last delivered to the thread. Ephemeral threads
- * also record their creation-owned generic policy, which cannot be refreshed or
- * cold-resumed; persistent threads fingerprint it instead and omit it here.
- */
 export type CodexEphemeralThreadPolicy = {
+  instructionSources?:
+    | readonly string[]
+    | { observedPaths: readonly string[]; workspaceHashes?: ReadonlyMap<string, string> }
+    | null;
   autoCompactTokenLimit?: number;
   autoCompactTokenLimitScope?: string;
-  /** OpenClaw's rendered base, in the base or developer carrier. */
   baseInstructions?: string;
   developerInstructions?: string;
   refreshableInstructions?: string;
-  /**
-   * Refreshable section carried by the thread's creation-time native developer instructions.
-   * Compaction rebuilds initial context from those instructions and drops the
-   * client-authored refresh, so this is the section a compacted thread reverts to.
-   */
   nativeRefreshableInstructions?: string;
 };
 
-/** Only ephemeral records carry generic policy; their history has no resume source. */
 export function isEphemeralThreadPolicy(policy: CodexEphemeralThreadPolicy | undefined): boolean {
   return policy?.developerInstructions !== undefined;
 }
 
-/** A persistent thread's record: the section its native configuration now carries. */
 export function createCodexPersistentThreadPolicy(
   refreshableInstructions: string | undefined,
 ): CodexEphemeralThreadPolicy {
@@ -85,9 +73,7 @@ export type CodexAppServerLiveThreadOwnership = {
   configFingerprint?: string;
   ephemeralPolicy?: CodexEphemeralThreadPolicy;
   serviceTier?: CodexServiceTier | null;
-  /** Releases this active claim or the exact idle record it published. */
   release: RetainedLiveThread["release"];
-  /** Forgets this local owner after native shutdown, without unsubscribing a successor. */
   forget: () => void;
 };
 
@@ -125,7 +111,6 @@ export function createThreadOwnerToken(
   return owner;
 }
 
-/** Idle subscriptions, claims, releases, and protected work pin their physical client. */
 export function hasThreadOwnership(
   runtime: ThreadOwnershipState | undefined,
   threadId?: string,
@@ -156,11 +141,9 @@ export function hasSiblingThreadWork(
   if (!runtime || runtime.closed) {
     return false;
   }
-  // A protected parent can be settled while its native children still write.
   if (runtime.protectedThreads.size > 0) {
     return true;
   }
-  // Ephemeral history exists only on this process, even after its turn settles.
   for (const [retainedThreadId, retained] of runtime.retainedThreads) {
     if (retainedThreadId !== threadId && isEphemeralThreadPolicy(retained.ephemeralPolicy)) {
       return true;
@@ -213,7 +196,6 @@ export function forgetThreadOwnership(
   return forgotten;
 }
 
-/** Compaction discards client-authored instruction refreshes, not creation policy. */
 export function revertRetainedThreadInstructions(
   runtime: ThreadOwnershipState | undefined,
   threadId: string,
@@ -263,7 +245,6 @@ export function createCodexEphemeralThreadPolicy(
   };
 }
 
-/** Final process settlement releases only the exact deferred physical claim. */
 export function releaseThreadProtection(runtime: ThreadOwnershipState, threadId: string): boolean {
   const count = runtime.protectedThreads.get(threadId) ?? 0;
   if (count > 1) {
@@ -287,7 +268,6 @@ export function releaseThreadProtection(runtime: ThreadOwnershipState, threadId:
   return true;
 }
 
-/** Observe cleanup without releasing another owner's protection or admitting a new turn. */
 export async function waitForThreadBackgroundCleanup(
   runtime: ThreadOwnershipState | undefined,
   threadId: string,
@@ -304,7 +284,6 @@ export async function waitForThreadBackgroundCleanup(
       signal.removeEventListener("abort", abort);
     };
     const check = () => {
-      // A new foreground claim must return to the caller's admission guard too.
       if (runtime.closed || !isThreadBackgroundOnly(runtime, threadId)) {
         cleanup();
         resolve();

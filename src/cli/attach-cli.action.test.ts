@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { dirname } from "node:path";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionsResolveResult } from "../../packages/gateway-protocol/src/index.js";
@@ -10,7 +11,13 @@ vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<
     typeof import("node:fs") & { default: typeof import("node:fs") }
   >();
-  const overrides = { mkdtempSync: vi.fn(actual.mkdtempSync) };
+  const overrides = {
+    mkdtempSync: vi.fn((prefix: string) => {
+      const dir = actual.mkdtempSync(prefix);
+      configDirectories.add(dir);
+      return dir;
+    }),
+  };
   return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
 });
 
@@ -40,8 +47,7 @@ const grant = (sessionKey = "agent:main:main") => ({
   env: { OPENCLAW_MCP_TOKEN: "tok-123" },
 });
 vi.mock("node:child_process", () => ({
-  spawn: vi.fn((_bin: string, args: string[]) => {
-    configDirectories.add(dirname(args[2]!));
+  spawn: vi.fn(() => {
     spawned.resolve();
     return spawnedChild;
   }),
@@ -91,6 +97,8 @@ let exitCode: number | undefined;
 vi.mock("../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../runtime.js")>()),
   defaultRuntime: {
+    writeJson: vi.fn(),
+    writeStdout: vi.fn(),
     log: (m: string) => logs.push(m),
     error: (m: string) => logs.push(`ERR:${m}`),
     exit: vi.fn((c: number) => {
@@ -105,10 +113,19 @@ vi.mock("../config/io.js", () => ({
   captureRuntimeConfigAsyncReader: () => async () => ({}),
 }));
 
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { callGateway } from "../gateway/call.js";
+import { enableConsoleCapture } from "../logging/console.js";
+import { flushLogger, getResolvedLoggerSettings, setLoggerOverride } from "../logging/logger.js";
+import { loggingState } from "../logging/state.js";
+import {
+  captureConsoleSnapshot,
+  restoreConsoleSnapshot,
+} from "../logging/test-helpers/console-snapshot.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { registerAttachCli } from "./attach-cli.js";
+import { isCommandJsonOutputMode } from "./program/json-mode.js";
 
 const activeActions = new Set<Promise<void>>();
 function runAttach(...args: string[]) {
@@ -144,6 +161,8 @@ describe("openclaw attach (action)", () => {
       });
     gatewayCalls.length = 0;
     logs.length = 0;
+    vi.mocked(defaultRuntime.writeJson).mockClear();
+    vi.mocked(defaultRuntime.writeStdout).mockClear();
     exitCode = undefined;
     spawnedChild.removeAllListeners();
     spawnedChild.kill.mockClear();
@@ -153,21 +172,6 @@ describe("openclaw attach (action)", () => {
     revokeWork = async () => {};
     spawnedChild.emit("close", 0, null);
     await Promise.all(activeActions);
-    const { spawn } = await import("node:child_process");
-    for (const call of vi.mocked(spawn).mock.calls) {
-      const args = call[1];
-      if (Array.isArray(args) && typeof args[2] === "string") {
-        configDirectories.add(dirname(args[2]));
-      }
-    }
-    for (const line of logs) {
-      if (line.startsWith("{")) {
-        const parsed = JSON.parse(line) as { configPath?: string };
-        if (parsed.configPath) {
-          configDirectories.add(dirname(parsed.configPath));
-        }
-      }
-    }
     for (const dir of configDirectories) {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -205,7 +209,6 @@ describe("openclaw attach (action)", () => {
     const { spawn } = await import("node:child_process");
     const spawnCount = vi.mocked(spawn).mock.calls.length;
     gateway.mockReset();
-    // Any request after resolution must fail before a grant can reach config writing or spawn.
     gateway.mockRejectedValue(new Error("Unexpected Gateway request after session resolution"));
     gateway.mockResolvedValueOnce(response);
     try {
@@ -234,6 +237,54 @@ describe("openclaw attach (action)", () => {
     }
   });
 
+  it.each([
+    { args: ["--print-config"], json: true },
+    { args: ["--bin", "--print-config"], json: false },
+  ])("resolves parsed output mode for $args", async ({ args, json }) => {
+    const program = new Command();
+    await registerAttachCli(program);
+    const attach = program.commands[0]!;
+    attach.parseOptions(args);
+    expect(isCommandJsonOutputMode(attach, ["node", "openclaw", "attach", ...args])).toBe(json);
+  });
+
+  it("keeps the handoff and reminder out of captured diagnostics", async ({ onTestFinished }) => {
+    const snapshot = captureConsoleSnapshot();
+    const { consolePatched, rawConsole } = loggingState;
+    onTestFinished(() => {
+      restoreConsoleSnapshot(snapshot);
+      Object.assign(loggingState, { consolePatched, rawConsole });
+      setLoggerOverride(null);
+    });
+    // openclaw-temp-dir: allow the node:fs mock tracks this directory for afterEach cleanup
+    const dir = mkdtempSync(join(tmpdir(), "attach-log-"));
+    setLoggerOverride({ level: "info", file: join(dir, "openclaw-YYYY-MM-DD.log") });
+    const { defaultRuntime: runtime } =
+      await vi.importActual<typeof import("../runtime.js")>("../runtime.js");
+    vi.mocked(defaultRuntime.writeJson).mockImplementationOnce(runtime.writeJson);
+    using error = vi.spyOn(defaultRuntime, "error").mockImplementation(runtime.error);
+    using stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    using stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    console.info = vi.fn();
+    loggingState.consolePatched = false;
+    enableConsoleCapture();
+    console.info("capture control");
+
+    await runAttach("--print-config");
+    await flushLogger();
+
+    const log = readFileSync((await getResolvedLoggerSettings()).file!, "utf8");
+    expect(log).toContain("capture control");
+    expect(log).not.toContain("Grant is live");
+    expect(log).not.toContain(grant().token);
+    expect(error).not.toHaveBeenCalled();
+    const output = JSON.parse(stdout.mock.calls.map(([chunk]) => String(chunk)).join(""));
+    expect(output.env).toEqual(grant().env);
+    expect(stderr).toHaveBeenCalledWith(
+      `Grant is live until ${output.expiresAt} and auto-expires; it is not revoked here. Launch with the env above, then delete ${output.configPath} when done.\n`,
+    );
+  });
+
   it("preserves a global-scope URL main session when granting attach access", async () => {
     await runAttach(
       "https://gateway.example/base/dashboard/ops",
@@ -256,8 +307,19 @@ describe("openclaw attach (action)", () => {
       requiredStoredDeviceAuthScopes: ["operator.admin"],
       params: { sessionKey: "global", agentId: "ops" },
     });
-    const printed = JSON.parse(logs[0]!) as { configPath: string };
-    expect(existsSync(printed.configPath)).toBe(true);
+    const [dir] = configDirectories;
+    const configPath = join(dir!, ".mcp.json");
+    const expiresAt = new Date(grant().expiresAtMs).toISOString();
+    expect(defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith({
+      sessionKey: "global",
+      expiresAt,
+      env: grant().env,
+      configPath,
+      launch: ["claude", "--strict-mcp-config", "--mcp-config", configPath],
+    });
+    expect(defaultRuntime.writeStdout).not.toHaveBeenCalled();
+    expect(logs).toEqual([]);
+    expect(existsSync(configPath)).toBe(true);
     expect(gatewayCalls.some((call) => call.method === "attach.revoke")).toBe(false);
   });
 
@@ -360,7 +422,7 @@ describe("openclaw attach (action)", () => {
     "fences attach side effects when cancellation wins the %s response",
     async (method) => {
       const scope = new AsyncWorkScope();
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const release = createDeferred();
       const cancelled = new Error("attach command cancelled");
       responseGate = { method, entered: entered.resolve, release: release.promise };
@@ -377,15 +439,9 @@ describe("openclaw attach (action)", () => {
         (error: unknown) => ({ status: "cancelled", error }),
       );
       try {
-        await awaitGateBeforeSettlement(
-          entered.promise,
-          action,
-          "attach did not reach the held response",
-        );
+        await entered.waitBefore(action, "attach did not reach the held response");
         scope.beginClose(cancelled);
         release.resolve();
-        // A regressed action waits on its new child forever. Observe admission
-        // directly so the test fails promptly and can still close that child.
         await expect(
           Promise.race([outcome, spawned.promise.then(() => ({ status: "spawned" }))]),
         ).resolves.toEqual({ status: "cancelled", error: cancelled });
@@ -464,4 +520,19 @@ describe("openclaw attach (action)", () => {
     const conflict = runAttach("main", "--session", "abc");
     await expect(conflict).rejects.toMatchObject({ name: "ExpectedCliError" });
   });
+
+  it.each(["target", "--session", "--url", "--bin"])(
+    "rejects blank %s before contacting the gateway",
+    async (name) => {
+      for (const value of ["", "   "]) {
+        const args = name === "target" ? [value] : [name, value];
+        await expect(runAttach(...args, "--print-config")).rejects.toMatchObject({
+          name: "ExpectedCliError",
+          message: `${name} must not be blank`,
+        });
+      }
+      expect(gatewayCalls).toEqual([]);
+      expect(spawnedChild.kill).not.toHaveBeenCalled();
+    },
+  );
 });

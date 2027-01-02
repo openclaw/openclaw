@@ -37,7 +37,13 @@ type WorkerReply =
   | UsageCostWorkerReply;
 
 const worker = vi.hoisted(() => ({
-  read: vi.fn<(input: SessionTranscriptWorkerRequest) => Promise<WorkerReply>>(),
+  read: vi.fn<
+    (
+      input: SessionTranscriptWorkerRequest,
+      channel?: undefined,
+      control?: { signal: AbortSignal; throwIfCancelled: () => void },
+    ) => Promise<WorkerReply>
+  >(),
   close: vi.fn<(key?: string) => void>(),
   transfers: vi.fn<(reply: WorkerReply) => Transferable[]>(),
   heap: undefined as { used_heap_size: number; heap_size_limit: number } | undefined,
@@ -120,6 +126,92 @@ it("sheds isolate-local caches at eighty percent of the actual worker heap limit
   });
 });
 
+it.each([
+  { kind: "session-exact-entries", fault: "node", code: "ERR_SQLITE_ERROR", errcode: 15 },
+  { kind: "session-entry-list", fault: "bun", code: "SQLITE_PROTOCOL" },
+  { kind: "session-entry-list", fault: "repeated", code: "SQLITE_PROTOCOL" },
+  { kind: "session-exact-entries", fault: "cancelled", code: "ERR_SQLITE_ERROR", errcode: 15 },
+  { kind: "session-entry-list", fault: "busy", code: "ERR_SQLITE_ERROR", errcode: 5 },
+  { kind: "session-exact-entries", fault: "unrelated", code: "OTHER", errcode: 15 },
+  { kind: "session-entry-list", fault: "message only" },
+] as const)(
+  "bounds WAL protocol recovery for $kind ($fault)",
+  async ({ kind, fault, ...details }) => {
+    await withWorker("protocol-read", async ({ state, database: opened }) => {
+      const sessionId = "protocol-child";
+      const sessionKey = "agent:main:subagent:protocol-child";
+      const database = { agentId: opened.agentId, path: opened.path };
+      const scope = { agentId: database.agentId, env: state.env, storePath: database.path };
+      replaceSessionEntrySync({ ...scope, sessionKey }, { sessionId, updatedAt: 2 });
+      await closeOpenClawAgentDatabaseByPathAsync(database.path);
+      const request: SessionTranscriptWorkerRequest =
+        kind === "session-entry-list"
+          ? {
+              kind,
+              database,
+              scope: {
+                ...scope,
+                projection: "list",
+                includeParticipants: false,
+                activeSubagentCandidates: 10,
+              },
+            }
+          : {
+              kind,
+              database,
+              env: state.env,
+              sessionKeys: [sessionKey],
+              projection: "full",
+              snapshotFields: [],
+              includeMembers: true,
+              includeAuthorization: true,
+              pointRead: true,
+            };
+      const controller = new AbortController();
+      const { signal } = controller;
+      let failures = 0;
+      const reads = observeSqliteReadSql(
+        nodeSqlite.requireNodeSqlite().StatementSync.prototype,
+        (sql) => {
+          if (
+            (failures === 0 || (fault === "repeated" && failures < 3)) &&
+            sql.includes("session_nodes") &&
+            captureSqliteReaderOwner()?.operation === `sessions.${kind}`
+          ) {
+            failures++;
+            if (fault === "cancelled") {
+              controller.abort(new Error("read cancelled"));
+            }
+            throw Object.assign(new Error("locking protocol"), details);
+          }
+        },
+      );
+      try {
+        const pending = worker.read(request, undefined, {
+          signal,
+          throwIfCancelled: () => signal.throwIfAborted(),
+        });
+        if (fault === "cancelled") {
+          await expect(pending).rejects.toThrow("read cancelled");
+        } else if (fault === "node" || fault === "bun") {
+          await expect(pending).resolves.toMatchObject({
+            ok: true,
+            value: { kind, entries: [{ sessionKey, entry: { sessionId } }] },
+          });
+        } else {
+          await expect(pending).resolves.toMatchObject({
+            ok: false,
+            error: { kind: "read-error", message: "locking protocol" },
+          });
+        }
+        expect(failures).toBe(fault === "repeated" ? 2 : 1);
+      } finally {
+        reads.restore();
+      }
+    });
+  },
+);
+
 it("borrows canonical writer proof without a native reader and still fences foreign changes", async () => {
   await withWorker("writer-proof", async ({ database: opened, scope }) => {
     const database = { agentId: opened.agentId, path: opened.path };
@@ -137,7 +229,6 @@ it("borrows canonical writer proof without a native reader and still fences fore
       canonicalReady,
     };
     await closeOpenClawAgentDatabaseByPathAsync(database.path);
-    // A reader worker starts without the writer's process-local validation metadata.
     releaseOpenClawAgentDatabaseReadValidation([{ path: database.path }]);
     expect(getOpenClawAgentDatabaseValidationForTransfer(database)).toBeUndefined();
     const request = {
@@ -211,7 +302,9 @@ it("distinguishes maintenance reads over the same branch without exposing their 
         {
           store: {
             incremental: false,
-            writes: new Map([["key", { value: "synthetic-value", networkContent: true }]]),
+            writes: new Map([
+              [null, new Map([["key", { value: "synthetic-value", networkContent: true }]])],
+            ]),
           },
         },
       ],
@@ -417,7 +510,6 @@ it.for([
       const { path } = opened;
       const database = { agentId: opened.agentId, path };
       const { sessionKey } = scope;
-      // The registered handler must use its real retained read-only scope, not a host writer.
       await closeOpenClawAgentDatabaseByPathAsync(path);
       const request: SessionTranscriptWorkerInput = {
         kind: "session-entry-list",
@@ -433,8 +525,6 @@ it.for([
       };
       const opens = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
       const countOpens = () => opens.mock.calls.filter(([filename]) => filename === path).length;
-      // Foreign commits must be visible on the next read without a scheduled turn.
-      // Native SQLite and the retained reader remain real.
       vi.useFakeTimers({ toFake: ["setImmediate"] });
       let pending: Promise<unknown> | undefined;
       try {
@@ -446,7 +536,6 @@ it.for([
         pending = worker.read(request);
         await expect(racePromiseWithAbortSignal(pending, signal)).resolves.toMatchObject(expected);
         expect(countOpens()).toBe(1);
-        // A raw native peer reproduces a different worker/process: no local schema publication.
         {
           using writer = new (nodeSqlite.requireNodeSqlite().DatabaseSync)(path);
           writer.exec(sql);
@@ -462,7 +551,6 @@ it.for([
         } else {
           expect(result).toMatchObject(expected);
         }
-        // The same retained reader handles the changed file.
         expect(countOpens()).toBe(1);
         if (!error) {
           const receipt = getOpenClawAgentDatabaseValidationForTransfer(database);

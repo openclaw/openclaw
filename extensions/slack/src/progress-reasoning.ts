@@ -1,39 +1,16 @@
 import type { ChannelProgressDraftLine } from "openclaw/plugin-sdk/channel-outbound";
 
-/**
- * Streamed reasoning rendered as native task cards: fixed-size segments, one
- * task row each, so the whole thought stays readable in the plan block
- * instead of one compacted narration line.
- */
-
-/**
- * Reasoning text per card in UTF-16 units, the unit of our 250-unit title cap
- * in `progress-blocks.ts`. With the 3-unit lane prefix a card stays within
- * it, so no segment is ever truncated, emoji and all. The cap is our choice,
- * under the 256 characters Slack documents per `task_update` title
- * (https://docs.slack.dev/reference/methods/chat.appendStream/); the API does
- * not enforce that figure.
- */
 const SLACK_REASONING_CARD_CHARS = 240;
 const SLACK_REASONING_CARD_LINE_ID_PREFIX = "reasoning:";
 const SLACK_REASONING_CARD_TEXT_PREFIX = "🧠 ";
-/** Plan title of a message whose think continues on the next message. */
 export const SLACK_REASONING_ROLLED_TITLE = "Thinking, continued below";
-/** Running plan title of a continuation message. */
 export const SLACK_REASONING_CONTINUED_TITLE = "Thinking, continued";
 
 export type SlackReasoningCardLine = ChannelProgressDraftLine & { id: string };
 
 export type SlackReasoningCardState = {
-  /** Segments closed by a tool call or the end of a reasoning phase. */
   sealed: string[];
-  /** Reasoning text of the phase still streaming. */
   open: string;
-  /**
-   * Leading part of `open` already sealed by a message rollover. The merge
-   * keeps accumulating the whole phase (cumulative snapshots would otherwise
-   * restart it), so only text after this prefix forms new cards.
-   */
   openSealedPrefix: string;
   toolCalls: number;
 };
@@ -50,12 +27,6 @@ function normalizeReasoningText(text: string): string {
   return text.replace(/\s+/gu, " ").trim();
 }
 
-/**
- * Splits reasoning into segments of at most `maxChars` UTF-16 units, never
- * splitting a code point, cutting at the last space in the second half of
- * each window. Cuts depend only on the text before them, so segments already
- * shown never change as the text grows.
- */
 function segmentReasoningText(text: string, maxChars = SLACK_REASONING_CARD_CHARS): string[] {
   const chars = Array.from(normalizeReasoningText(text));
   return segmentReasoningChars(chars, maxChars).map((segment) =>
@@ -63,7 +34,6 @@ function segmentReasoningText(text: string, maxChars = SLACK_REASONING_CARD_CHAR
   );
 }
 
-/** Windows (code-point indexes) of each segment of an already normalized text, sized in UTF-16 units. */
 function segmentReasoningChars(
   chars: readonly string[],
   maxChars: number,
@@ -92,7 +62,6 @@ function segmentReasoningChars(
     }
     segments.push({ start, end: cut });
     start = cut;
-    // Windows start on a word so a boundary cut cannot shift the next segment by one.
     while (chars[start] === " ") {
       start += 1;
     }
@@ -103,7 +72,6 @@ function segmentReasoningChars(
   return segments;
 }
 
-// Code points of the normalized open text and where the unsealed part begins.
 function resolveOpenReasoningWindow(state: SlackReasoningCardState): {
   chars: string[];
   start: number;
@@ -120,26 +88,17 @@ function resolveOpenReasoningWindow(state: SlackReasoningCardState): {
   return { chars, start };
 }
 
-/** Open text not yet sealed by a rollover. */
 function resolveOpenReasoningText(state: SlackReasoningCardState): string {
   const { chars, start } = resolveOpenReasoningWindow(state);
   return chars.slice(start).join("").trim();
 }
 
-/** Closes the open phase: a tool call or the end of reasoning starts new cards afterwards. */
 export function sealSlackReasoningCards(state: SlackReasoningCardState): void {
   state.sealed.push(...segmentReasoningText(resolveOpenReasoningText(state)));
   state.open = "";
   state.openSealedPrefix = "";
 }
 
-/**
- * Closes the cards through `throughCard` (1-based, across the turn) without
- * closing the phase: the message they are on is finished. Cards after it and
- * text streamed later stay open and continue on the next message, while the
- * compositor keeps merging the same phase. Segments are cut where they were,
- * because a cut depends only on the text before it.
- */
 export function rolloverSlackReasoningCards(
   state: SlackReasoningCardState,
   throughCard: number,
@@ -173,11 +132,6 @@ function reasoningCardLine(id: string, text: string, done: boolean): SlackReason
   };
 }
 
-/**
- * Card rows for the current reasoning state. Every segment but the newest is
- * complete. Ids number the segments across the whole turn; the stream
- * pipeline decides which message each card lands on.
- */
 export function planSlackReasoningCards(state: SlackReasoningCardState): SlackReasoningCardLine[] {
   const openSegments = segmentReasoningText(resolveOpenReasoningText(state));
   const segments = [...state.sealed, ...openSegments];

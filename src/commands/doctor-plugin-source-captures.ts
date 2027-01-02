@@ -13,10 +13,6 @@ import { formatBytes } from "./doctor-disk-space.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import { inspectDoctorTemporaryDirectories } from "./doctor/shared/temporary-directories.js";
 
-/**
- * Read-only: whether `noteLegacyPluginSourceCaptures(env, true)` would remove anything. It runs
- * the same inspections without custody; an incomplete inspection is undecidable.
- */
 export async function checkLegacyPluginSourceCapturesPending(
   env: NodeJS.ProcessEnv,
 ): Promise<DoctorMaintenancePending> {

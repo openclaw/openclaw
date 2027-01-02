@@ -6,7 +6,6 @@ import type { GatewayClientOptions, GatewayClientRequestOptions } from "./client
 import { GATEWAY_EVENTS } from "./events.js";
 import { isGatewayTransportError } from "./transport-error.js";
 
-// Reuse the call owner fixture without growing its oversized test file or duplicating mocks.
 export function registerGatewayCallDeadlineTests(
   makeHello: () => HelloOk,
   setup: () => {
@@ -24,6 +23,41 @@ export function registerGatewayCallDeadlineTests(
     client: () => GatewayClientOptions | null;
   },
 ): void {
+  it.each([false, true])(
+    "counts preparation against a startup deadline but not the reply (hello in time: %s)",
+    async (inTime) => {
+      const harness = setup();
+      vi.useFakeTimers();
+      const startedAt = Date.now();
+      const reply = createDeferred<unknown>();
+      harness.setRequest(() => reply.promise);
+      let settledAt: number | undefined;
+      const result = harness
+        .call({
+          method: "agent",
+          timeoutMs: null,
+          startupDeadlineMs: startedAt + 3_000,
+          beforeDeviceIdentityLoad: async () => {
+            const prepared = createDeferred();
+            setTimeout(() => prepared.resolve(), 1_000);
+            await prepared.promise;
+          },
+        })
+        .catch((error: unknown) => error)
+        .finally(() => (settledAt = Date.now() - startedAt));
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(harness.startCalls()).toBe(1);
+      if (inTime) {
+        harness.client()?.onHelloOk?.(makeHello());
+      }
+      await vi.advanceTimersByTimeAsync(27_500);
+      expect(settledAt).toBe(inTime ? undefined : 3_000);
+      reply.resolve({ ok: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(isGatewayTransportError(await result)).toBe(!inTime);
+    },
+  );
+
   it.each(["legacy", "streaming", "stalled"] as const)(
     "waits only for accepted inference with output on this request: %s",
     async (mode) => {
@@ -100,7 +134,6 @@ export function registerGatewayCallDeadlineTests(
       const dispatched = mode !== "silent";
       expect(request).toHaveBeenCalledTimes(dispatched ? 1 : 0);
       await vi.advanceTimersByTimeAsync(1);
-      // Hello must not renew the budget. Deadline failure joins teardown before settling.
       expect(stop).toHaveBeenCalledOnce();
       expect(settled).toBe(false);
       expect(vi.getTimerCount()).toBe(0);

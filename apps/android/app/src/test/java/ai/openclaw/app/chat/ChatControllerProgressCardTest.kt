@@ -9,11 +9,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -70,6 +72,54 @@ class ChatControllerProgressCardTest {
     markdown: String = "Working",
     steps: String = "[]",
   ): String = """{"card":{"sessionKey":"$sessionKey","revision":$revision,"updatedAt":$updatedAt,"markdown":"$markdown","steps":$steps}}"""
+
+  @Test
+  fun refreshingAndClearingThePlanFollowTheSavedRevision() =
+    runTest {
+      val (controller, gateway) = startRun(progressCardAdvertised = true)
+
+      fun publish(revision: Int) {
+        gateway.respondWith("progressCard.get", cardResponse(revision = revision))
+        controller.handleGatewayEvent("progressCard.changed", changedEvent("agent:main:main", "$revision"))
+        runCurrent()
+      }
+
+      fun sent(method: String) = gateway.calls.filter { it.method == method }.map { chatControllerTestJson.parseToJsonElement(requireNotNull(it.paramsJson)).jsonObject }
+      publish(1)
+      val original = requireNotNull(controller.progressCard.value)
+      gateway.respondWith("progressCard.refresh", """{"runId":"refresh","status":"accepted","revision":1}""")
+      controller.requestProgressCardRefresh()
+      controller.requestProgressCardRefresh()
+      runCurrent()
+      assertEquals(1, sent("progressCard.refresh").size)
+      assertTrue(controller.progressCardRefreshing.value)
+      publish(2)
+      assertFalse(controller.progressCardRefreshing.value)
+
+      controller.requestProgressCardRefresh()
+      advanceTimeBy(120_001)
+      assertFalse(controller.progressCardRefreshing.value)
+      controller.requestProgressCardRefresh()
+      runCurrent()
+      val keys = sent("progressCard.refresh").map { it.getValue("idempotencyKey").jsonPrimitive.content }
+      assertEquals("An unanswered refresh repeats its own request", keys[1], keys[2])
+
+      gateway.respondWith("progressCard.put", """{"card":null}""")
+      gateway.respondWith("progressCard.get", """{"card":null}""")
+      controller.clearSavedProgressCard(original)
+      runCurrent()
+      assertTrue(sent("progressCard.put").isEmpty())
+      controller.clearSavedProgressCard(requireNotNull(controller.progressCard.value))
+      runCurrent()
+      assertEquals(
+        "2",
+        sent("progressCard.put")
+          .single()
+          .getValue("expectedRevision")
+          .jsonPrimitive.content,
+      )
+      assertNull(controller.progressCard.value)
+    }
 
   @Test
   fun deniedProgressRefreshClearsOnlyTheCurrentOwner() =
@@ -501,7 +551,7 @@ class ChatControllerProgressCardTest {
         cardResponse(
           markdown = "Inspecting",
           steps =
-            """[{"step":"Done","status":"completed"},{"step":"Now","status":"in_progress"},{"step":"Bad","status":"unknown"},{"status":"pending"}]""",
+            """[{"step":"Done","status":"completed"},{"step":"Now","status":"in_progress"},{"step":"Also now","status":"in_progress"},{"step":"Bad","status":"unknown"},{"status":"pending"}]""",
         ),
       )
       val controller = newController(gateway)
@@ -518,6 +568,7 @@ class ChatControllerProgressCardTest {
             listOf(
               ChatPlanStep("Done", ChatPlanStepStatus.Completed),
               ChatPlanStep("Now", ChatPlanStepStatus.InProgress),
+              ChatPlanStep("Also now", ChatPlanStepStatus.InProgress),
             ),
         ),
         controller.progressCard.value,
@@ -642,7 +693,7 @@ class ChatControllerProgressCardTest {
   fun runTerminalAndStreamErrorPreserveCard() =
     runTest {
       val gateway = ScriptedGateway(chatControllerTestJson)
-      gateway.respondWith("progressCard.get", cardResponse())
+      gateway.respondWith("progressCard.get", cardResponse(steps = """[{"step":"Compare deployment notes","status":"in_progress"}]"""))
       gateway.respondWith("chat.history", historyResponse("session-1", emptyList()))
       gateway.respondChatSend(status = "started")
       val controller = newController(gateway)
@@ -663,6 +714,39 @@ class ChatControllerProgressCardTest {
       )
       runCurrent()
       assertEquals(1, controller.progressCard.value?.revision)
+      val savedCard = requireNotNull(controller.progressCard.value)
+      val idleFields = """"permissionMode":null,"permissionModePending":false,"hasActiveRun":false,"activeRunIds":[]"""
+      for (nested in listOf(false, true)) {
+        controller.handleGatewayEvent(
+          "sessions.changed",
+          """{"reason":"swarm","session":{"key":"main","agentId":"main",$idleFields,"hasActiveSubagentRun":true,"subagentRunState":"active"}}""",
+        )
+        val active = controller.sessions.value.single { it.key == "main" }
+        assertEquals(true, active.hasActiveSubagentRun)
+        val partialEvents =
+          listOf(
+            "sessions.changed" to """{"reason":"patch","session":{"key":"main","agentId":"main","label":"Working"}}""",
+            "sessions.changed" to """{"reason":"patch","key":"main","agentId":"main","permissionMode":null}""",
+            "session.message" to """{"session":{"key":"main","agentId":"main",$idleFields}}""",
+          )
+        for ((event, payload) in partialEvents) {
+          controller.handleGatewayEvent(event, payload)
+          val partial = controller.sessions.value.single { it.key == "main" }
+          assertEquals(true, partial.hasActiveSubagentRun)
+          assertEquals("active", partial.subagentRunState)
+        }
+        val snapshot =
+          if (nested) {
+            """{"reason":"swarm","sessionKey":"main","agentId":"main",$idleFields,"session":{"key":"main","agentId":"main","permissionModePending":false,"hasActiveRun":false,"activeRunIds":[]}}"""
+          } else {
+            """{"reason":"swarm","sessionKey":"main","agentId":"main",$idleFields}"""
+          }
+        controller.handleGatewayEvent("sessions.changed", snapshot)
+        val settled = controller.sessions.value.single { it.key == "main" }
+        assertNull(settled.hasActiveSubagentRun)
+        assertNull(settled.subagentRunState)
+        assertEquals(savedCard, controller.progressCard.value)
+      }
     }
 
   @Test

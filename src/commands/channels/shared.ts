@@ -2,7 +2,9 @@ import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-t
 import { hasConfiguredUnavailableCredentialStatus } from "../../channels/account-snapshot-fields.js";
 import type { ChannelId } from "../../channels/plugins/types.public.js";
 import { resolveCommandConfigWithSecrets } from "../../cli/command-config-resolution.js";
+import { formatRecoveryCommand } from "../../cli/command-format.js";
 import { getChannelsCommandSecretTargetIds } from "../../cli/command-secret-targets.js";
+import { getSelectedCliProfile } from "../../cli/profile.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { DEFAULT_ACCOUNT_ID } from "../../routing/session-key.js";
 import type { RuntimeEnv } from "../../runtime.js";
@@ -10,12 +12,16 @@ import { requireValidConfig } from "../config-validation.js";
 
 export type ChatChannel = ChannelId;
 
-export const NO_CONFIGURED_CHAT_CHANNELS_LINE =
-  "- no configured chat channels (run `openclaw channels list --all` to see installable channels)";
+export function formatNoConfiguredChatChannelsLine(): string {
+  const command = formatRecoveryCommand("openclaw channels list --all", {
+    OPENCLAW_PROFILE: getSelectedCliProfile(),
+    OPENCLAW_CONTAINER_HINT: process.env.OPENCLAW_CONTAINER_HINT,
+  });
+  return `- no configured chat channels (run \`${command}\` to see installable channels)`;
+}
 
 export { requireValidConfigForWrite } from "../config-validation.js";
 
-/** Load valid channel command config with read-only secret resolution applied. */
 export async function requireValidChannelConfig(
   runtime: RuntimeEnv,
 ): Promise<OpenClawConfig | null> {
@@ -49,7 +55,6 @@ export function formatChannelAccountLabel(params: {
   return `${styledChannel} ${styledAccount}`;
 }
 
-/** Append canonical state fragments and genuine runtime failures for account output. */
 export function appendEnabledConfiguredLinkedBits(
   bits: string[],
   account: Record<string, unknown>,
@@ -90,7 +95,6 @@ export function appendModeBit(bits: string[], account: Record<string, unknown>) 
   }
 }
 
-/** Append credential source fragments, preserving unavailable-secret state. */
 export function appendTokenSourceBits(bits: string[], account: Record<string, unknown>) {
   const appendSourceBit = (label: string, sourceKey: string, statusKey: string) => {
     const source = account[sourceKey];

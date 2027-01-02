@@ -40,8 +40,6 @@ suite.define(() => {
           },
         ],
       });
-      // Native downloads bypass Playwright routing. Keep preview and download on
-      // one real same-origin endpoint, proxying the unchanged production UI.
       const server = await reserveTestPortListener({
         offsets: [0],
         createListener: () =>

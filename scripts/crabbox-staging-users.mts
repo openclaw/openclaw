@@ -11,8 +11,6 @@ function relevantDiagnostics(output: Buffer, roots: string[]): boolean {
   if (!isUtf8(output)) {
     return true;
   }
-  // lsof checks every mount, including inaccessible mounts outside +D. Only
-  // discard that exact warning when it cannot cover any part of staging.
   const fold = (path: string) => (process.platform === "darwin" ? path.toLowerCase() : path);
   const contains = (parent: string, child: string) =>
     parent === child || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
@@ -50,8 +48,6 @@ function inspectUsers(output: string, ignoredIdentities: Set<string>): UserVerif
     if (file.device === undefined || file.inode === undefined) {
       return false;
     }
-    // Device/inode fields avoid lsof's locale-dependent pathname escaping.
-    // Only this process's exact held lock is exempt; other files remain users.
     if (pid !== process.pid || !ignoredIdentities.has(file.device + ":" + file.inode)) {
       users.add(pid!);
     }
@@ -201,8 +197,6 @@ export async function verifyNoStagingUsers(params: {
       if (code === 1 && stdoutBytes === 0) {
         continue;
       }
-      // +D exits 1 when any searched file has no users, even if other files
-      // produced valid records. Actual scan errors also emit stderr, checked above.
       if ((code !== 0 && code !== 1) || stdoutBytes === 0) {
         return { ok: false, reason: "lsof did not complete a valid staging-user inspection." };
       }

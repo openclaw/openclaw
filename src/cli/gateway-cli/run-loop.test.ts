@@ -157,7 +157,6 @@ describe("runGatewayLoop", () => {
             ok: true,
             value: { outcome: "scheduled" },
           });
-          // Audit/history/response work remains in the admitted handler after acceptance.
           await Promise.resolve();
           expect(gatewayWorkAdmissionActual.getActiveGatewayRootWorkCount()).toBe(1);
           expect(mocks.hostedStopExecute).not.toHaveBeenCalled();
@@ -580,7 +579,7 @@ describe("runGatewayLoop", () => {
         await expect(exited).resolves.toBe(1);
         expect(completeBoot).toHaveBeenCalledWith({
           outcome: "forced_stop",
-          reason: "gateway.restart_startup_request_timeout",
+          reason: "restart (SIGUSR2: update.run); gateway.restart_startup_request_timeout",
         });
         expect(close).toHaveBeenCalledExactlyOnceWith({
           retainSharedState: true,
@@ -644,7 +643,6 @@ describe("runGatewayLoop", () => {
           captureSignal(stopSignal)();
           await flush();
           expect(signal.aborted).toBe(true);
-          // A duplicate signal cannot bypass the already admitted cleanup join.
           captureSignal(stopSignal)();
           if (scenario === "repaired-systemd") {
             await vi.advanceTimersByTimeAsync(2_999);
@@ -657,7 +655,7 @@ describe("runGatewayLoop", () => {
             expect(await settled).toEqual([{ status: "rejected", reason: cleanupFailure }]);
             expect(completeBoot).toHaveBeenCalledExactlyOnceWith({
               outcome: "forced_stop",
-              reason: "gateway.stop_close_failed",
+              reason: "stop (SIGINT); gateway.stop_close_failed",
             });
           } else {
             await expect(exited).resolves.toBe(0);
@@ -895,7 +893,6 @@ describe("runGatewayLoop", () => {
           captureSignal("SIGUSR2")();
           await waitForCalls(close, 1);
           captureSignal(stopSignal)();
-          // A repeated stop stays a no-op for the shutdown that is already exiting.
           captureSignal(stopSignal)();
           closing.resolve();
           await testLoop.waitForLoopCondition(

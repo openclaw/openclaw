@@ -25,14 +25,12 @@ beforeEach(() => {
   const reader = createResidentSessionRowReader();
   sessionRows = reader;
   onTestFinished(() => reader.dispose());
-  // Every read reaches the handler's SQL overview, never a cached snapshot.
   const uncached = vi
     .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
     .mockImplementation((snapshot) => snapshot.load());
   onTestFinished(() => uncached.mockRestore());
 });
 
-/** One numeric column of a SQLite row. */
 function numberOf(row: unknown, column: string): number {
   const value = isRecord(row) ? row[column] : undefined;
   if (typeof value !== "number") {
@@ -67,11 +65,8 @@ async function overviewTotals() {
 
 type Scenario = {
   db: OpenClawAgentDatabase["db"];
-  /** Rewrites the transcript without its last `count` events; the generation rotates. */
   dropLastEvents: (count: number) => void;
-  /** Appends one assistant turn and adds its tokens to the expected total. */
   turn: (tokens: number, cost?: number) => Promise<void>;
-  /** Tokens of every event the transcript holds: the event-level truth. */
   expected: () => number;
   sourceId: () => number;
   quiesce: () => Promise<unknown>;
@@ -92,9 +87,7 @@ async function withScenario(label: string, run: (scenario: Scenario) => Promise<
       let at = Date.now() - 3_600_000;
       await upsertSessionEntryCore(scope, { sessionId, updatedAt: at });
       const { db } = openOpenClawAgentDatabase({ agentId: "main" });
-      // A live store: an earlier usage refresh has already created the usage tables.
       ensureSessionUsageTables(db);
-      // The truth re-parses every committed event, independent of the usage tables.
       const expected = () =>
         readTranscriptEventRows({ db }, sessionId).reduce((sum, row) => {
           const event: unknown = JSON.parse(row.eventJson);
@@ -137,7 +130,6 @@ async function withScenario(label: string, run: (scenario: Scenario) => Promise<
   });
 }
 
-/** Rows and `applied_seq` of a source, to restore later as if a build without the write-through appended since. */
 function snapshotSource(db: Scenario["db"], sourceId: number) {
   db.exec(`DROP TABLE IF EXISTS temp.snap_quarters; DROP TABLE IF EXISTS temp.snap_models;
     DROP TABLE IF EXISTS temp.snap_tools; DROP TABLE IF EXISTS temp.snap_source;
@@ -156,6 +148,98 @@ function snapshotSource(db: Scenario["db"], sourceId: number) {
         WHERE source_id = ${sourceId};`);
 }
 
+function copySource(
+  db: Scenario["db"],
+  sourceId: number,
+  copy: { key: string; sessionId: string; familyKey: string | null },
+) {
+  const copyId = numberOf(
+    db
+      .prepare(
+        `INSERT INTO session_usage_sources (rollup_key, session_id, family_key,
+           pricing_fingerprint, rollup_updated_at, checkpoint_generation, applied_seq)
+         SELECT ?, ?, ?, pricing_fingerprint, rollup_updated_at, checkpoint_generation, applied_seq
+         FROM session_usage_sources WHERE source_id = ? RETURNING source_id`,
+      )
+      .get(copy.key, copy.sessionId, copy.familyKey, sourceId),
+    "source_id",
+  );
+  db.exec(`CREATE TEMP TABLE copied AS SELECT * FROM session_usage_quarters WHERE source_id = ${sourceId};
+    UPDATE temp.copied SET source_id = ${copyId};
+    INSERT INTO session_usage_quarters SELECT * FROM temp.copied;
+    DROP TABLE temp.copied;`);
+}
+
+it("keeps usage for live and deleted chats after the state folder moves", async () => {
+  await withScenario("tables-moved", async ({ db, turn, sourceId, quiesce }) => {
+    await turn(100);
+    const source = sourceId();
+    const custom = "sqlite:main:custom-chat:/custom/store.sqlite";
+    copySource(db, source, {
+      key: "sqlite:main:deleted-chat:/old/openclaw-agent.sqlite",
+      sessionId: "deleted-chat",
+      familyKey: "agent:main:deleted-chat",
+    });
+    copySource(db, source, { key: custom, sessionId: "custom-chat", familyKey: null });
+    db.prepare("UPDATE session_usage_sources SET rollup_key = ? WHERE source_id = ?").run(
+      "sqlite:main:tables-moved-session:/old/openclaw-agent.sqlite",
+      source,
+    );
+    expect((await overviewTotals()).totalTokens).toBe(200);
+    await quiesce();
+    await turn(50);
+    expect((await overviewTotals()).totalTokens).toBe(250);
+    expect(
+      db
+        .prepare("SELECT rollup_key FROM session_usage_sources WHERE session_id = 'custom-chat'")
+        .get(),
+    ).toEqual({ rollup_key: custom });
+  });
+});
+
+it("stops counting a chat twice when an earlier refresh stored it under both folders", async () => {
+  vi.mocked(usageResultCache.loadSessionsUsageSnapshotCached).mockRestore();
+  await withScenario("tables-doubled", async ({ db, turn, sourceId }) => {
+    await turn(100);
+    copySource(db, sourceId(), {
+      key: "sqlite:main:tables-doubled-session:/old/openclaw-agent.sqlite",
+      sessionId: "tables-doubled-session",
+      familyKey: "agent:main:dashboard:tables-doubled-session",
+    });
+    expect((await overviewTotals()).totalTokens).toBe(200);
+    await refreshUsage({
+      config: getRuntimeConfig(),
+      agentId: "main",
+      waitForRefresh: true,
+      sessionFiles: [],
+    });
+    expect((await overviewTotals()).totalTokens).toBe(100);
+  });
+});
+
+it("keeps the newer count of a deleted chat that was shortened after the move", async () => {
+  await withScenario("tables-shortened", async ({ db, turn, sourceId, quiesce }) => {
+    await turn(100);
+    const source = sourceId();
+    const { path: databasePath } = openOpenClawAgentDatabase({ agentId: "main" });
+    const deleted = { sessionId: "shortened-chat", familyKey: "agent:main:shortened-chat" };
+    const old = "sqlite:main:shortened-chat:/old/openclaw-agent.sqlite";
+    copySource(db, source, { ...deleted, key: `sqlite:main:shortened-chat:${databasePath}` });
+    copySource(db, source, { ...deleted, key: old });
+    db.prepare(
+      `UPDATE session_usage_sources SET applied_seq = applied_seq + 100,
+         checkpoint_generation = 'before-shortening', rollup_updated_at = rollup_updated_at - 1
+       WHERE rollup_key = ?`,
+    ).run(old);
+    db.prepare(
+      `UPDATE session_usage_quarters SET total_tokens = 900
+       WHERE source_id = (SELECT source_id FROM session_usage_sources WHERE rollup_key = ?)`,
+    ).run(old);
+    await quiesce();
+    expect((await overviewTotals()).totalTokens).toBe(200);
+  });
+});
+
 it("counts a new session from its first event, before any refresh", async () => {
   await withScenario("tables-new", async ({ turn, expected, quiesce }) => {
     await turn(100);
@@ -170,7 +254,6 @@ it("never marks a session's earlier history as counted when its source is missin
   await withScenario("tables-history", async ({ db, turn, expected, sourceId, quiesce }) => {
     await turn(100);
     await turn(200);
-    // History without a source: what an upgraded store holds before its first refresh.
     db.prepare("DELETE FROM session_usage_sources WHERE source_id = ?").run(sourceId());
     await turn(400);
     const applied = numberOf(
@@ -199,7 +282,6 @@ it("repairs a tail an older build appended without counting it", async () => {
     await turn(200);
     await turn(300);
     restore();
-    // The older build's events are missing from the rows; stored rows still count.
     expect((await overviewTotals()).totalTokens).toBe(100);
     await quiesce();
     expect((await overviewTotals()).totalTokens).toBe(expected());
@@ -229,7 +311,6 @@ it("recounts a rewritten transcript once", async () => {
     await turn(200);
     dropLastEvents(1);
     await turn(40);
-    // The stored rows still hold the dropped turn: the reply must not read fresh.
     expect((await overviewReply()).cacheStatus?.status).not.toBe("fresh");
     await quiesce();
     expect((await overviewTotals()).totalTokens).toBe(expected());
@@ -243,12 +324,10 @@ it("chains appends that race a tail repair, and never counts an event twice", as
     const restore = snapshotSource(db, sourceId());
     await turn(200);
     restore();
-    // An append while the chain is broken commits without its usage.
     await turn(300);
     expect((await overviewTotals()).totalTokens).toBe(100);
     repairTranscriptUsageTailInTransaction(db, sourceId());
     expect((await overviewTotals()).totalTokens).toBe(600);
-    // The next append chains onto the repaired source.
     await turn(400);
     expect((await overviewTotals()).totalTokens).toBe(expected());
     expect(expected()).toBe(1000);
@@ -262,7 +341,6 @@ it("retries a tail repair after a timeout without double counting", async () => 
     await turn(200);
     await turn(300);
     restore();
-    // A worker timeout ends the transaction after the repair counted the tail.
     expect(() =>
       runSqliteImmediateTransactionSync(db, () => {
         repairTranscriptUsageTailInTransaction(db, sourceId());

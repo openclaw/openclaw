@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import {
@@ -40,7 +40,7 @@ beforeAll(() => {
   fixturesRoot = tempDirs.make("pnpm-runner-");
   const launchers = {
     "js/pnpm.cjs": "console.log('pnpm');\n",
-    "shell/pnpm": '#!/bin/sh\nprintf "%s\\n" "$@"\n',
+    "shell/pnpm": '#!/bin/sh\nprintf "%s\\n" "$PWD" "$FOO" "$@"\n',
     "parent/pnpm": "#!/usr/bin/env node\n",
     "corepack/corepack": "#!/bin/sh\nexit 0\n",
     "windows/corepack.cmd": "@exit /b 0\r\n",
@@ -69,14 +69,21 @@ it.each(["exe", "cjs"])("executes pnpm.%s through the correct Windows interprete
 });
 
 posixIt("executes a shell npm_execpath with its own interpreter", () => {
+  const cwd = realpathSync(fixturesRoot);
+  const env = { FOO: "bar" };
   const spec = createPnpmRunnerSpawnSpec({
+    cwd,
+    env,
+    detached: true,
     npmExecPath: path.join(fixturesRoot, "shell/pnpm"),
     pnpmArgs: ["literal & argument"],
     stdio: "pipe",
   });
+  expect(spec.options.detached).toBe(true);
+  expect(createPnpmRunnerSpawnSpec({ pnpmArgs }).options.stdio).toBe("inherit");
   const result = spawnSync(spec.command, spec.args, { ...spec.options, encoding: "utf8" });
   expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toBe("literal & argument\n");
+  expect(result.stdout).toBe(`${cwd}\nbar\nliteral & argument\n`);
 });
 
 it("wraps an explicit pnpm.cmd path via cmd.exe on Windows", () => {
@@ -119,6 +126,31 @@ posixIt("preserves native PATH selection for trailing empty segments", () => {
   expect(wrapped).toMatchObject({ status: 7, stdout: expectedOutput, stderr: "" });
 });
 
+posixIt("lets the filesystem resolve a symlink before a parent segment on PATH", () => {
+  const child = path.join(fixturesRoot, "shell", "child");
+  mkdirSync(child);
+  symlinkSync(child, path.join(fixturesRoot, "active"));
+  for (const [cwd, entry] of [
+    [fixturesRoot, "active/.."],
+    [fixturesRoot, `${fixturesRoot}/active/..`],
+    [path.relative(process.cwd(), fixturesRoot), "active/.."],
+  ] as const) {
+    const env = { PATH: entry };
+    const spec = createPnpmRunnerSpawnSpec({
+      cwd,
+      env,
+      npmExecPath: "",
+      pnpmArgs,
+      stdio: "pipe",
+    });
+    const wrapped = spawnSync(spec.command, spec.args, { ...spec.options, encoding: "utf8" });
+    expect(wrapped.status).toBe(0);
+    expect(wrapped.stdout).toContain("vitest");
+    expect(path.isAbsolute(spec.command)).toBe(true);
+    expect(spec.command).toContain("/active/../pnpm");
+  }
+});
+
 posixIt("uses Corepack when pnpm is not directly available on PATH", () => {
   expectRunner(
     {
@@ -157,20 +189,4 @@ it("uses Corepack on Windows when no pnpm shim is available", () => {
     },
     buildCmdExeCommandLine(path.join(tempDir, "corepack.cmd"), ["pnpm", ...pnpmArgs]),
   );
-});
-
-it("builds a shared spawn spec with inherited stdio and env overrides", () => {
-  const env = { PATH: "/custom/bin", FOO: "bar" };
-  const options = { cwd: "/repo", detached: true, env };
-  const spec = createPnpmRunnerSpawnSpec({
-    ...options,
-    npmExecPath: "",
-    pnpmArgs,
-    platform: "linux",
-  });
-  expect(spec).toEqual({
-    command: "pnpm",
-    args: ["exec", "vitest", "run"],
-    options: { ...options, stdio: "inherit", shell: false, windowsVerbatimArguments: undefined },
-  });
 });

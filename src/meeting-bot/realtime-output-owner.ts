@@ -8,16 +8,12 @@ const AUDIO_DELTA_EVENTS = new Set([
   "response.audio.delta",
   "response.output_audio.delta",
 ]);
-// Providers can stream far ahead of playback; keep that unplayed audio bounded.
 const OUTPUT_MAX_PENDING_MS = 120_000;
 const OUTPUT_MAX_PENDING_FRAMES = 6_000;
 const OUTPUT_MAX_WRITE_MS = 500;
-// A full pacat pipe can hold a healthy write for about 2 s. Recover only after
-// 5 s without progress and more than 2 s of unplayed audio.
 const OUTPUT_STALL_MS = 5_000;
 const OUTPUT_STALL_PENDING_MS = 2_000;
 
-/** Serializes native playback writes and fences queued audio across interruption. */
 export function createMeetingRealtimeOutputQueue(params: {
   transport: MeetingRealtimeAudioTransport;
   bytesPerMs: number;
@@ -124,7 +120,6 @@ export function createMeetingRealtimeOutputQueue(params: {
         }
         writePhase = "writing";
         writeStartedAt = performance.now();
-        // A finished provider cannot trigger another enqueue to detect stuck playback.
         stallTimer = setTimeout(() => {
           if (isStalled()) {
             params.onStall();
@@ -132,7 +127,6 @@ export function createMeetingRealtimeOutputQueue(params: {
         }, OUTPUT_STALL_MS);
         await params.transport.writeOutput(audio);
         if (!stopped && next.generation === generation) {
-          // Native write completion admits audio to playback; it does not mean it was heard.
           playableUntilMs = Math.max(performance.now(), playableUntilMs);
           for (const entry of batch) {
             playableUntilMs += entry.audio.byteLength / params.bytesPerMs;
@@ -183,7 +177,6 @@ export function createMeetingRealtimeOutputQueue(params: {
       return true;
     },
     invalidate(): void {
-      // A node command can complete after a clear; clear once more before new writes.
       clearAfterActive ||= writePhase === "writing";
       reset();
     },

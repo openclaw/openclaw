@@ -9,7 +9,6 @@ import {
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { parseSessionLabel, SESSION_LABEL_MAX_LENGTH } from "../sessions/session-label.js";
 
-/** Applies display-metadata patch fields onto the next entry; returns an error message on invalid input. */
 export function applySessionsPatchDisplayMetadata(params: {
   patch: SessionsPatchParams;
   next: InternalSessionEntry;
@@ -26,7 +25,6 @@ export function applySessionsPatchDisplayMetadata(params: {
       if (!parsed.ok) {
         return parsed.error;
       }
-      // Device names are presentation metadata, not unique custom-label claims.
       if (field === "label" && params.isLabelInUse(parsed.label)) {
         return `label already in use: ${parsed.label}`;
       }
@@ -57,7 +55,6 @@ export function applySessionsPatchDisplayMetadata(params: {
   if (patch.category === null) {
     delete next.category;
   } else if (patch.category !== undefined) {
-    // Categories are shared organization buckets, so duplicates are expected (unlike labels).
     const trimmed = normalizeOptionalString(patch.category) ?? "";
     if (!trimmed) {
       return "invalid category: empty";

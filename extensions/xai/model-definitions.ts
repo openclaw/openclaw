@@ -1,9 +1,15 @@
+import { buildManifestModelProviderConfig } from "openclaw/plugin-sdk/provider-model-metadata";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   asOptionalRecord,
   normalizeOptionalLowercaseString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { isXaiFrontierModelId, normalizeXaiModelId } from "./model-id.js";
+import {
+  isXaiFrontierModelId,
+  normalizeXaiModelId,
+  resolveXaiIdReasoningEfforts,
+  XAI_GROK_5_BETA,
+} from "./model-id.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 export const XAI_BASE_URL = manifest.modelCatalog.providers.xai.baseUrl;
@@ -16,7 +22,6 @@ export const XAI_IMAGE_MODELS = [
 export const XAI_DEFAULT_CONTEXT_WINDOW = 1_000_000;
 export const XAI_DEFAULT_MAX_TOKENS = 64_000;
 export const XAI_DEFAULT_MODEL_ID = "grok-4.7";
-/** Models outside the manifest carry no price until the manifest lists them. */
 export const XAI_UNKNOWN_MODEL_COST = {
   input: 0,
   output: 0,
@@ -24,23 +29,39 @@ export const XAI_UNKNOWN_MODEL_COST = {
   cacheWrite: 0,
 } satisfies ModelDefinitionConfig["cost"];
 
-type XaiModelInput = ModelDefinitionConfig["input"][number];
+const XAI_MODEL_CATALOG = buildManifestModelProviderConfig({
+  providerId: "xai",
+  catalog: manifest.modelCatalog.providers.xai,
+}).models;
 
-function isXaiModelInput(value: string): value is XaiModelInput {
-  return value === "text" || value === "image" || value === "video" || value === "audio";
-}
+export const XAI_GROK_5_DEFINITION: ModelDefinitionConfig = {
+  id: XAI_GROK_5_BETA,
+  name: "Grok 5 Beta",
+  reasoning: true,
+  input: ["text", "image"],
+  cost: {
+    input: 1,
+    output: 3,
+    cacheRead: 0.1,
+    cacheWrite: 0,
+    tieredPricing: [
+      { range: [0, 256000], input: 1, output: 3, cacheRead: 0.1, cacheWrite: 0 },
+      { range: [256000], input: 2, output: 6, cacheRead: 0.2, cacheWrite: 0 },
+    ],
+  },
+  contextWindow: 576000,
+  maxTokens: 128000,
+  compat: {
+    thinkingLevels: resolveXaiIdReasoningEfforts(XAI_GROK_5_BETA),
+    defaultThinkingLevel: "medium",
+  },
+};
 
-function toXaiModelDefinition(model: (typeof manifest.modelCatalog.providers.xai.models)[number]) {
-  return { ...model, input: model.input.filter(isXaiModelInput) } satisfies ModelDefinitionConfig;
-}
-
-// The manifest is the one curated xAI model list; discovery only adds or prunes around it.
-const XAI_MODEL_CATALOG: ModelDefinitionConfig[] =
-  manifest.modelCatalog.providers.xai.models.map(toXaiModelDefinition);
-
-/** Curated pricing and supported-family capabilities share one lookup owner. */
 export function resolveXaiCatalogEntry(modelId: string): ModelDefinitionConfig | undefined {
   const normalized = normalizeXaiCatalogModelId(modelId);
+  if (normalized === XAI_GROK_5_BETA) {
+    return XAI_GROK_5_DEFINITION;
+  }
   const entry = XAI_MODEL_CATALOG.find((model) => model.id.toLowerCase() === normalized);
   if (entry) {
     return entry;

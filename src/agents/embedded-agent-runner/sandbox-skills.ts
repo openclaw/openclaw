@@ -1,11 +1,10 @@
-/**
- * Sandboxed runs must build prompt-facing skill entries from readable in-sandbox
- * copies instead of reusing host-path snapshots.
- */
 import path from "node:path";
 import { isPathRelativeEscape } from "@openclaw/fs-safe/path";
 import { indexFirstByKey } from "../../shared/dedupe-by-key.js";
-import { MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS } from "../../shared/sandbox-workspace-paths.js";
+import {
+  MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS,
+  resolveAgentWorkdirSandboxSkillsRoot,
+} from "../../shared/sandbox-workspace-paths.js";
 import { resolveExplicitSkillSelectionFileHost } from "../../skills/discovery/skill-command-provenance.js";
 import { projectSkillsPromptCatalog } from "../../skills/loading/skill-prompt-catalog.js";
 import { prepareSkillReadIndex } from "../../skills/runtime/skill-read-index.js";
@@ -25,11 +24,14 @@ type SandboxSkillRuntimeContext = Pick<SandboxContext, "enabled"> &
   Partial<
     Pick<
       SandboxContext,
+      | "backendId"
       | "skillsEligibility"
       | "skillsWorkspaceDir"
       | "containerWorkdir"
       | "workspaceAccess"
       | "skillUsagePaths"
+      | "skillsSelectionBound"
+      | "skillsPending"
       | "readOnlyResourceMounts"
     >
   >;
@@ -101,8 +103,6 @@ export function mapSandboxSkillEntriesForPrompt(params: {
 
 export function resolveSandboxSkillRuntimeInputs(params: {
   sandbox?: SandboxSkillRuntimeContext | null;
-  // Fallback skill discovery anchors to the configured agent workspace so
-  // snapshot and fallback paths agree.
   skillsAnchorWorkspace: string;
   skillsSnapshot?: SkillSnapshot;
 }): {
@@ -112,6 +112,9 @@ export function resolveSandboxSkillRuntimeInputs(params: {
   skillsSnapshot?: SkillSnapshot;
   skillsWorkspaceDir: string;
   workspaceOnly: boolean;
+  selectedSkills?: Pick<SkillEntry["skill"], "name" | "filePath">[];
+  skillOverrides?: SkillSnapshot["skillOverrides"];
+  skillsPending?: string;
 } {
   if (params.sandbox?.enabled === true) {
     const skillsWorkspaceDir = params.sandbox.skillsWorkspaceDir ?? params.skillsAnchorWorkspace;
@@ -123,7 +126,14 @@ export function resolveSandboxSkillRuntimeInputs(params: {
             params.sandbox.containerWorkdir,
             ...MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS,
           )
-        : (params.sandbox.containerWorkdir ?? skillsWorkspaceDir);
+        : ((params.sandbox.backendId === "docker" || params.sandbox.backendId === "podman"
+            ? resolveAgentWorkdirSandboxSkillsRoot({
+                workspaceAccess: params.sandbox.workspaceAccess,
+                workdir: params.sandbox.containerWorkdir,
+              })
+            : undefined) ??
+          params.sandbox.containerWorkdir ??
+          skillsWorkspaceDir);
     const delivered = resolveSessionSkillResourceCatalog(params.sandbox.readOnlyResourceMounts);
     if (delivered) {
       return {
@@ -141,11 +151,16 @@ export function resolveSandboxSkillRuntimeInputs(params: {
     const skillUsagePaths = params.sandbox.skillUsagePaths?.map((entry) => {
       const sourceSkill = sourceReadPathBySkillName.get(entry.skillName);
       const catalogSkill = snapshot?.skills.find((skill) => skill.name === entry.skillName);
-      const sourceReadPath = sourceSkill
-        ? resolveSkillReadPath(sourceSkill)
-        : catalogSkill && catalogSkill.gatewayFilePath === undefined
-          ? resolveSkillReadPath({ name: entry.skillName, filePath: entry.skillFile }, "workspace")
-          : undefined;
+      const sourceReadPath = entry.sourceRevision
+        ? undefined
+        : sourceSkill
+          ? resolveSkillReadPath(sourceSkill)
+          : catalogSkill && catalogSkill.gatewayFilePath === undefined
+            ? resolveSkillReadPath(
+                { name: entry.skillName, filePath: entry.skillFile },
+                "workspace",
+              )
+            : undefined;
       return {
         ...entry,
         readPath:
@@ -159,7 +174,6 @@ export function resolveSandboxSkillRuntimeInputs(params: {
         ...(sourceReadPath && sourceReadPath !== entry.skillFile ? { sourceReadPath } : {}),
       };
     });
-    // An explicit empty snapshot excludes instructions; it has no host paths to remap.
     let selectedSnapshot =
       params.skillsSnapshot &&
       !params.skillsSnapshot.prompt.trim() &&
@@ -167,6 +181,7 @@ export function resolveSandboxSkillRuntimeInputs(params: {
         ? params.skillsSnapshot
         : undefined;
     if (
+      !params.sandbox.skillsSelectionBound &&
       snapshot &&
       (snapshot.librarySelections?.length || (snapshot.discoverySkills && skillUsagePaths?.length))
     ) {
@@ -185,14 +200,12 @@ export function resolveSandboxSkillRuntimeInputs(params: {
       const resolvedSkills = snapshot.resolvedSkills
         ?.filter((skill) => snapshot.librarySelections?.length || usageBySkillName.has(skill.name))
         .map(mapSkill);
-      // Discovery cannot advertise host resources absent from this sandbox's delivery.
       const discoverySkills = snapshot.discoverySkills
         ?.filter((skill) => usageBySkillName.has(skill.name))
         .map(mapSkill);
       if (!resolvedSkills) {
         throw new Error("Selected skill snapshot must be hydrated before sandbox delivery.");
       }
-      // Keep the producer's bounded catalog; only delivered entries move into the sandbox.
       const prompt = projectSkillsPromptCatalog(snapshot.prompt, resolvedSkills);
       selectedSnapshot = { ...snapshot, resolvedSkills, discoverySkills, prompt };
       prepareSkillReadIndex(selectedSnapshot);
@@ -202,8 +215,19 @@ export function resolveSandboxSkillRuntimeInputs(params: {
         ? { skillsEligibility: params.sandbox.skillsEligibility }
         : {}),
       ...(skillUsagePaths ? { skillUsagePaths } : {}),
+      ...(params.sandbox.skillsPending ? { skillsPending: params.sandbox.skillsPending } : {}),
       skillsPromptWorkspaceDir,
       skillsSnapshot: selectedSnapshot,
+      ...(params.sandbox.skillsSelectionBound
+        ? {
+            skillsSnapshot: undefined,
+            skillOverrides: snapshot?.skillOverrides,
+            selectedSkills: (params.sandbox.skillUsagePaths ?? []).map((usage) => ({
+              name: usage.skillName,
+              filePath: usage.readPath,
+            })),
+          }
+        : {}),
       skillsWorkspaceDir,
       workspaceOnly: true,
     };
@@ -217,7 +241,6 @@ export function resolveSandboxSkillRuntimeInputs(params: {
   };
 }
 
-/** Rewrites host-generated explicit skill references to the prepared runtime's exact copies. */
 export function remapSkillReferencePaths(
   text: string,
   paths?: readonly Pick<SkillUsagePath, "skillFile" | "readPath" | "sourceReadPath">[],

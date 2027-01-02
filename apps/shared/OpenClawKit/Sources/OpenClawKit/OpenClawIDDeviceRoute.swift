@@ -1,24 +1,39 @@
 import Foundation
 
-/// Why an owner or member device cannot re-verify its claw before a dial.
-public enum OpenClawIDDeviceRouteError: Error, Sendable, Equatable {
-    /// No node key is listed and the Discovery session has ended: sign in again.
+public enum OpenClawIDDeviceRouteError: LocalizedError, Sendable, Equatable {
+    /// The person's sign-in ended and only a new sign-in restores it.
     case signInRequired
-    /// Local trust data is unavailable; this is not evidence of remote removal.
+    /// The saved sign-in could not be renewed right now; a later check retries it.
+    case renewalUnavailable
+    /// This device has no saved verification for the claw.
     case trustUnavailable
+
+    public var errorDescription: String? {
+        switch self {
+        case .signInRequired:
+            "Your OpenClaw ID sign-in has ended. Sign in again to reconnect to your claw."
+        case .renewalUnavailable:
+            "OpenClaw ID can't be reached right now. OpenClaw keeps trying and reconnects when it can."
+        case .trustUnavailable:
+            "This device's saved connection to your claw is incomplete. Set up the connection again."
+        }
+    }
 }
 
-/// Re-verifies an owner or member device's claw before each dial, pinned to the root it enrolled
-/// with. The descriptor and snapshot come from the device's node key (accountless node auth)
-/// while a node is listed, else from the person's Discovery session.
 public enum OpenClawIDDeviceRoute {
+    /// A Discovery session with this many seconds or fewer left is not used to re-read the claw.
+    public static let minimumSessionLifetime: Int64 = 60
+
+    /// Verifies the claw for this device. A node signs the descriptor read itself; otherwise
+    /// `session` is asked for the person's Discovery session, which it may renew first. It throws
+    /// when the session can't be had right now; nil means the sign-in ended.
     public static func refresh(
         hostname: String,
         discoveryOrigin: URL,
         peer: OpenClawIDNodeIdentity,
         admission: OpenClawIDAdmission,
         node: OpenClawIDNodeIdentity?,
-        session: OpenClawIDDiscoverySession?,
+        session: () async throws -> OpenClawIDDiscoverySession?,
         store: any OpenClawIDNodeTrustStore,
         http: any OpenClawIDNodeEnrollmentHTTP = OpenClawIDNodeEnrollmentURLSession(),
         now: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) }) async throws
@@ -26,6 +41,10 @@ public enum OpenClawIDDeviceRoute {
     {
         guard let previous = try await store.load(hostname: hostname) else {
             throw OpenClawIDDeviceRouteError.trustUnavailable
+        }
+        func gone(_ body: Data) throws -> Never {
+            throw try OpenClawIDRetirementError.retired(.verify(
+                response: body, hostname: hostname, discoveryOrigin: discoveryOrigin, previous: previous))
         }
         var response: Data?
         if let node {
@@ -38,17 +57,18 @@ public enum OpenClawIDDeviceRoute {
                         identity: node, method: "GET", path: path, body: Data(), now: now()),
                     forHTTPHeaderField: "openclaw-signature")
                 let result = try await http.send(request)
+                if result.status == 410 { try gone(result.body) }
                 if (200...299).contains(result.status) { response = result.body }
             }
         }
         if response == nil {
-            guard let session, session.expiresAt > now() + 60 else { throw OpenClawIDDeviceRouteError.signInRequired }
+            guard let session = try await session(),
+                  session.expiresAt > now() + Self.minimumSessionLifetime
+            else { throw OpenClawIDDeviceRouteError.signInRequired }
             do {
                 response = try await OpenClawIDDiscoveryAccount(origin: discoveryOrigin, http: http, now: now)
-                    .descriptorAndSnapshot(session, clawID: previous.clawID)
+                    .descriptorAndSnapshot(session, clawID: previous.clawID, gone: gone)
             } catch OpenClawIDNodeEnrollmentError.discoveryRejected(404) where admission == .member {
-                // Discovery hides a claw from an account that no longer belongs to it: removing a
-                // member's last device removes the member.
                 throw OpenClawIDNodeEnrollmentError.notAdmitted
             }
         }

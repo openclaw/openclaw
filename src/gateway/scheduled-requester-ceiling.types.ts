@@ -1,6 +1,13 @@
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 
-/** A profile requester's live role; it caps a scheduled run's system calls, never attributes them. */
+export type ScheduledRequesterAccess = Readonly<
+  Pick<
+    AdmittedRunOperatorAuthority,
+    "profileId" | "scopes" | "gatewayAccessGrant" | "rolePolicy" | "modelPolicy"
+  >
+>;
+
 export type ScheduledRequesterCeiling = Readonly<{
   profileId: string;
   scopes: readonly string[];

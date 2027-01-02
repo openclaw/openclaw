@@ -122,7 +122,6 @@ defineDiscordVoiceTests(
         await emitFinalRealtimeUserTranscript(sibling.bridgeParams, "guest question");
         expect(agentCommandArgsAt(2)).toMatchObject({ runContext: { senderId: "u-guest" } });
         expect(agentCommandArgsAt(2).message).toContain("guest question");
-        // The room notice is already speaking on the surviving lane; its answer queues behind it.
         sibling.bridgeParams.onEvent?.({ direction: "server", type: "response.created" });
         sibling.bridgeParams.onResponseDone?.({ status: "completed" });
         expectUserMessageIncludes("sibling remains usable");
@@ -157,7 +156,6 @@ defineDiscordVoiceTests(
         const fresh = lastRealtimeBridge();
         agentCommandMock.mockResolvedValueOnce({ payloads: [{ text: "fresh answer" }] });
         await emitFinalRealtimeUserTranscript(fresh.bridgeParams, "fresh question");
-        // The solo speaker's failure notice reconnected this lane and speaks first.
         expect(fresh.session.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
           expect.stringContaining("Please try speaking again"),
         );
@@ -617,7 +615,7 @@ defineDiscordVoiceTests(
             : await createJoinedBidiFixture(config);
 
         expect(resolveRealtimeVoiceAgentContextInstructionsMock).toHaveBeenCalledWith({
-          config: {},
+          config: { plugins: { enabled: false } },
           agentId: "main",
           sessionKey: "agent:main:discord:channel:1001",
           files,

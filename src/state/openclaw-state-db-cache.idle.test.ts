@@ -124,7 +124,6 @@ it.each([
       expect(vi.getTimerCount()).toBeGreaterThan(0);
       cache.closeOpenClawStateDatabaseByPath(pathname);
       expect(database.db.isOpen).toBe(false);
-      // Schema admission's released heartbeat still owns its asynchronous close deadline.
       await Promise.all(heartbeatStops);
     } else {
       await database.walMaintenance.stop();

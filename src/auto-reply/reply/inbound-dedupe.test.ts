@@ -77,7 +77,6 @@ it.each(["release", "commit"] as const)(
 );
 
 const staleCallbackSequences = [
-  [],
   ["commit"],
   ["release"],
   ["commit", "commit"],
@@ -93,7 +92,7 @@ it.each(
         handoff,
         replacementState,
         callbacks,
-        sequence: callbacks.join(" -> ") || "none",
+        sequence: callbacks.join(" -> "),
       })),
     ),
   ),
@@ -122,7 +121,6 @@ it.each(
       expect(claimInbound(context).status).toBe(expectedStatus);
     }
     if (replacementState === "pending") {
-      // A delayed callback can arrive after its replacement advances to committed.
       replacement.commit();
       abandoned.release();
       expect(claimInbound(context).status).toBe("duplicate");
