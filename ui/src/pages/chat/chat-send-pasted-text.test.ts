@@ -302,15 +302,16 @@ it.each(["before", "after", "cancel", "cancel during restore"] as const)(
     await handleSendChat(source);
     const stored = captureDurableChatAttachments(source.chatAttachments);
     expect(stored).not.toBeNull();
-    const durable = (stored ?? []).map(({ blob, ...metadata }) => {
+    const durable = (stored ?? []).map((attachment) => {
+      const blob = attachment.blob;
       if (!(blob instanceof Blob)) {
         throw new Error("Expected browser Blob capture");
       }
-      return { ...metadata, blob };
+      return Object.assign({}, attachment, { blob });
     });
     reloadChatDocumentStorage(source.chatAttachments);
     const restored = await hydrateDurableComposerAttachments(durable);
-    const restoring = createDeferred<void>();
+    const restoring = createDeferred();
     const cancelled = order === "cancel" || order === "cancel during restore";
     const host = Object.assign(
       makeChatHost({
