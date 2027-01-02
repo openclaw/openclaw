@@ -96,6 +96,10 @@
       "label": "Auto-Recall",
       "help": "Automatically inject relevant memories into context"
     },
+    "ownerOnly": {
+      "label": "Owner Only",
+      "help": "Recall and forget stored memories only on turns from the owner's direct chats. This does not limit who can read the replies: anyone who can read one of those chats sees the memories used in it. Turn this on if the bot is in group chats or other people can message it. After saving, stop the Gateway and start it again: until then, other people can still get stored memories. Off by default."
+    },
     "captureMaxChars": {
       "label": "Capture Max Chars",
       "help": "Maximum text length accepted by memory_store and eligible for auto-capture",
@@ -153,6 +157,7 @@
       "order": 40,
       "properties": [
         "autoRecall",
+        "ownerOnly",
         "recallMaxChars"
       ]
     }
@@ -191,6 +196,9 @@
         "type": "boolean"
       },
       "autoRecall": {
+        "type": "boolean"
+      },
+      "ownerOnly": {
         "type": "boolean"
       },
       "captureMaxChars": {

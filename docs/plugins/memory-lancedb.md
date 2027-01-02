@@ -65,7 +65,9 @@ When `memory-lancedb` owns the memory slot, Doctor, `openclaw memory status`, an
 the Control UI Memory overview report it as the memory provider. It answers the
 Gateway methods `memory.status`, `memory.search` with `version: 2`, and
 `memory.get`. Operators and owner-private sessions can read that agent's memories.
-Other sessions receive no stored hits.
+Other sessions receive no stored hits. The plugin's own tools and
+automatic recall follow that rule only with `ownerOnly` on; see
+[Who can use stored memories](#who-can-use-stored-memories).
 
 The Control UI Memories tab cannot search or open LanceDB memories. Use
 `memory_recall`, `openclaw ltm`, or the Gateway methods instead.
@@ -80,6 +82,90 @@ Status does not test the embedding service.
 
 If embedding credentials are unavailable, inspect the Gateway log, resolve the
 secret-provider failure, run `openclaw secrets reload`, and retry memory search.
+
+## Who can use stored memories
+
+By default, an agent's stored memories are open to its group chats, channels, and
+direct chats with anyone. People there can get your memories in a reply and can
+have the agent delete them.
+
+Turn on `ownerOnly` if your bot is in group chats or channels, or if anyone but
+you can message it:
+
+```bash
+openclaw config set plugins.entries.memory-lancedb.config.ownerOnly true
+```
+
+With it on, `memory_recall`, `memory_forget`, and automatic recall work only on
+turns the Gateway gives an owner-private memory audience for that agent: the
+owner's own turns in direct chats, the sessions spawned from them, and scheduled
+runs linked to one of them. The owner is whoever `commands.ownerAllowFrom` lists,
+plus Control UI and local WebChat clients with `operator.admin`. A channel's
+`allowFrom` or a pairing approval lets someone talk to the agent but does not
+make them the owner.
+
+`ownerOnly` limits which turns can use stored memories, not who can read the
+replies. Your turn in a dashboard chat counts as an owner's direct chat even if
+other people can read that session. They can see any stored memory the agent uses
+in a reply there, and the reply stays in the session's history for later turns,
+including theirs. The session's [sharing settings](/concepts/multi-user) decide
+who can read it.
+
+Set an owner before you turn it on, or your own channel chats are refused too. If
+none is configured yet, you can
+[make a sender the first owner](/channels/pairing#approve-from-the-cli) when you
+approve their pairing request. `openclaw doctor` warns when no owner is
+configured.
+
+Every other turn is refused: group chats and channels (including the owner's own
+messages there), messages from anyone else in a direct chat, and sessions with no
+chat, such as unlinked scheduled jobs, hook runs, Gateway `tools.invoke` calls,
+and `openclaw agent --session-key` runs on a key that names no chat. The tools
+return a refusal that names the reason and the next step, and automatic recall
+skips the turn before its prompt reaches the embedding provider. Each turn's
+access is fixed when its tools are prepared, from the audience the Gateway gave
+that turn.
+
+`ownerOnly` does not limit saving. `memory_store` works wherever the turn's tool
+policy allows it, and automatic capture also needs `autoCapture`. Neither saves
+from incognito sessions. A turn that cannot recall gets the same receipt whether
+the text is new or already stored. Operators can still list and search the store
+with `openclaw ltm`.
+
+After you turn `ownerOnly` on, stop the Gateway and start it again. Until then,
+other people can still get stored memories: the automatic reload waits for running
+turns, and an older OpenClaw version can repeat an Active Memory summary made
+before the change. A restart that keeps the same process does not clear that
+summary. Then send `/new` in shared chats that already used stored memories,
+because their history still contains them. With `gateway.reload.mode: "off"`, the
+setting does nothing until you restart the Gateway.
+
+Plugin versions without this setting have no owner-only protection. If you go
+back to one, guests can recall and delete stored memories again. Remove the
+setting before you install that version, because it will not install while the
+setting is saved, even as `false`.
+
+If you remove the setting while the Gateway is running, the protection ends
+without a restart. To keep guests out, stop the Gateway first and keep it stopped
+until LanceDB is disabled:
+
+1. Stop the Gateway. If you use OpenClaw.app, quit it first, because it can start
+   the Gateway again. Then run `openclaw gateway stop`, or use whatever else runs
+   your Gateway. Continue only when `openclaw gateway status` shows a failed
+   connectivity check and no running service.
+2. Run `openclaw config unset plugins.entries.memory-lancedb.config.ownerOnly`.
+3. Install the older version. Do not let the install start the Gateway.
+4. Run `openclaw plugins disable memory-lancedb`.
+5. Start the Gateway again, or reopen OpenClaw.app.
+
+Disabling LanceDB turns memory off for you too, and keeps the plugin's settings
+and stored memories.
+
+If the older version is already installed and the Gateway will not start, do
+step 1 first, so the Gateway cannot start again with LanceDB on. Then delete
+`ownerOnly` from `openclaw.json` by hand and continue with step 4. Do not use
+`openclaw doctor --fix` for this: it can turn the plugin off and remove all its
+settings.
 
 ## Embedding config
 

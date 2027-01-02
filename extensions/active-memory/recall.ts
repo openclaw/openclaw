@@ -91,7 +91,6 @@ type ActiveRecallParams = {
   abortSignal?: AbortSignal;
   runId?: string;
   authorityFingerprint: string;
-  memorySlot?: string;
   activeProjectKeys?: string[];
   memoryAudience?: Parameters<
     OpenClawPluginApi["runtime"]["agent"]["runEmbeddedAgent"]
@@ -145,7 +144,7 @@ async function resolveActiveRecall(
         query: params.query,
         authorityFingerprint: params.authorityFingerprint,
         memoryAudience: params.memoryAudience,
-        memorySlot: params.memorySlot,
+        memoryConfig: [params.runtimeConfig.plugins, params.runtimeConfig.memory],
         activeProjectKeys: params.activeProjectKeys,
         modelProviderId: resolvedModelRef?.provider,
         modelId: resolvedModelRef?.model,
@@ -436,7 +435,7 @@ export async function maybeResolveActiveRecall(
     query: params.requestKey ?? params.query,
     authorityFingerprint: params.authorityFingerprint,
     memoryAudience: params.memoryAudience,
-    memorySlot: params.memorySlot,
+    memoryConfig: [params.runtimeConfig.plugins, params.runtimeConfig.memory],
     activeProjectKeys: params.activeProjectKeys,
     modelProviderId: model?.provider,
     modelId: model?.model,

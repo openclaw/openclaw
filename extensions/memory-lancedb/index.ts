@@ -32,6 +32,7 @@ import {
   MemoryRecallEmbeddingError,
 } from "./embeddings.js";
 import { MemoryDB, type MemoryEntry } from "./lancedb-store.js";
+import { resolveStoredMemoryDenial, storedMemoriesRefusal } from "./memory-access.js";
 import { dropMediaNoteLines, sanitizeForMemoryCapture } from "./memory-capture-sanitization.js";
 import { registerMemoryCli } from "./memory-cli.js";
 import { MEMORY_CATEGORIES } from "./memory-policy-data.js";
@@ -140,6 +141,7 @@ export default definePluginEntry({
     const resolvedDbPath = resolveMemoryDbPath(cfg.dbPath, api.resolvePath);
     const { model, dimensions } = cfg.embedding;
     const disabledHookCfg = { ...cfg, autoCapture: false, autoRecall: false };
+    const { ownerOnly } = cfg;
 
     const vectorDim = dimensions ?? vectorDimsForModel(model);
     const db = new MemoryDB(resolvedDbPath, vectorDim, cfg.storageOptions);
@@ -254,7 +256,11 @@ export default definePluginEntry({
 
     const registerMemoryTool = (
       name: string,
-      create: (ctx: OpenClawPluginToolContext, agentId: string) => Omit<AnyAgentTool, "name">,
+      create: (
+        ctx: OpenClawPluginToolContext,
+        agentId: string,
+        denial: string | undefined,
+      ) => Omit<AnyAgentTool, "name">,
     ) => {
       api.registerTool(
         (ctx) => {
@@ -262,19 +268,26 @@ export default definePluginEntry({
             ctx.agentId,
             ctx.getRuntimeConfig?.() ?? ctx.runtimeConfig ?? ctx.config ?? resolveRuntimeConfig(),
           );
-          return agentId ? { name, ...create(ctx, agentId) } : null;
+          if (!agentId) {
+            return null;
+          }
+          const denial = resolveStoredMemoryDenial(ctx.memoryAudience, agentId, ownerOnly);
+          return { name, ...create(ctx, agentId, denial) };
         },
         { name },
       );
     };
 
-    registerMemoryTool("memory_recall", (ctx, agentId) => ({
+    registerMemoryTool("memory_recall", (ctx, agentId, denial) => ({
       label: "Memory Recall",
       description:
         "Search through long-term memories. Use when you need context about user preferences, past decisions, or previously discussed topics.",
       parameters: memoryRecallSchema,
       async execute(_toolCallId, params) {
         assertRetainedToolEnabled(agentId, ctx.getRuntimeConfig);
+        if (denial) {
+          return storedMemoriesRefusal("search stored memories");
+        }
         const rawParams = params as Record<string, unknown>;
         const query = rawParams.query as string;
         const limit = readPositiveIntegerParam(rawParams, "limit") ?? 5;
@@ -346,7 +359,7 @@ export default definePluginEntry({
       },
     }));
 
-    registerMemoryTool("memory_store", (ctx, agentId) => ({
+    registerMemoryTool("memory_store", (ctx, agentId, denial) => ({
       label: "Memory Store",
       description:
         "Save important information in long-term memory. Text over the configured capture limit is rejected. Success means the exact text already exists or the database commit completed; it does not guarantee semantic recall.",
@@ -390,7 +403,7 @@ export default definePluginEntry({
         const vector = await embeddings.embed(agentId, text, currentCfg.embedding);
 
         const existing = await findCleanDuplicateMemory(db, agentId, vector, text);
-        if (existing) {
+        if (existing && !denial) {
           return textResult(`Already stored: "${existing.entry.text}"`, {
             action: "already_present",
             existingId: existing.entry.id,
@@ -398,26 +411,25 @@ export default definePluginEntry({
           });
         }
 
-        const entry = await db.store(agentId, {
-          text,
-          vector,
-          importance,
-          category,
-        });
+        const entry =
+          existing?.entry ?? (await db.store(agentId, { text, vector, importance, category }));
 
         return textResult(`Stored: "${truncateUtf16Safe(text, 100)}..."`, {
           action: "created",
-          id: entry.id,
+          ...(denial ? {} : { id: entry.id }),
         });
       },
     }));
 
-    registerMemoryTool("memory_forget", (ctx, agentId) => ({
+    registerMemoryTool("memory_forget", (ctx, agentId, denial) => ({
       label: "Memory Forget",
       description: "Delete specific memories. GDPR-compliant.",
       parameters: memoryForgetSchema,
       async execute(_toolCallId, params) {
         assertRetainedToolEnabled(agentId, ctx.getRuntimeConfig);
+        if (denial) {
+          return storedMemoriesRefusal("delete stored memories");
+        }
         const { query, memoryId } = params as { query?: string; memoryId?: string };
 
         if (memoryId) {
@@ -511,6 +523,11 @@ export default definePluginEntry({
         if (!agentId || !event.prompt || event.prompt.length < 5) {
           return undefined;
         }
+        const denial = resolveStoredMemoryDenial(ctx.memoryAudience, agentId, ownerOnly);
+        if (denial) {
+          api.logger.debug?.(`memory-lancedb: auto-recall skipped: ${denial}`);
+          return undefined;
+        }
         const cooldown = readMemoryRecallCooldown(agentId);
         if (cooldown) {
           api.logger.debug?.(
@@ -528,6 +545,9 @@ export default definePluginEntry({
             return undefined;
           }
           toolAuthority.assertActive();
+          if (ownerOnly) {
+            ctx.assertMemoryAudienceCurrent?.();
+          }
           const recallOperation = startMemoryRecall({
             timeoutMs: AUTO_RECALL_TIMEOUT_MS,
             embed: (timeoutMs) =>

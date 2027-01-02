@@ -145,7 +145,7 @@ export function buildCacheKey(params: {
   query: string;
   authorityFingerprint: string;
   memoryAudience?: MemoryAudience;
-  memorySlot?: string;
+  memoryConfig?: unknown;
   activeProjectKeys?: string[];
   modelProviderId?: string;
   modelId?: string;
@@ -159,7 +159,7 @@ export function buildCacheKey(params: {
         query: params.query,
         authorityFingerprint: params.authorityFingerprint,
         memoryAudience: buildMemoryAudienceCacheIdentity(params.memoryAudience),
-        memorySlot: params.memorySlot,
+        memoryConfig: params.memoryConfig,
         activeProjectKeys: params.activeProjectKeys?.toSorted() ?? [],
         modelProviderId: params.modelProviderId,
         modelId: params.modelId,

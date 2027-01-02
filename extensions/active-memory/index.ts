@@ -584,7 +584,6 @@ export default definePluginEntry({
               abortSignal: deadlineController.signal,
               runId: ctx.runId,
               authorityFingerprint: toolAuthority.fingerprint,
-              memorySlot: memorySlot ?? undefined,
               activeProjectKeys: ctx.activeProjectKeys,
               memoryAudience: ctx.memoryAudience,
               assertMemoryAudienceCurrent: ctx.assertMemoryAudienceCurrent,
