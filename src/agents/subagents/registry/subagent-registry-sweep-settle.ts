@@ -123,6 +123,18 @@ export async function settleUnreachableYieldedSubagentRun(params: {
     continuation?.state === "continuable" && !(retired && entry.expectsCompletionMessage === true)
       ? await resolveSupersedingFollowup(entry)
       : undefined;
+  const restoredWaits =
+    fromPreviousProcess && !entry.collect && !entry.waitForMessage
+      ? [
+          ...getSubagentRunsForChildSession(
+            entry.childSessionKey,
+            resolveSubagentChildAgentId(entry),
+          ),
+        ].filter((run) => isYieldedSubagentRun(run) && !run.collect && !run.waitForMessage)
+      : [];
+  if (!supersededBy && findLatestRequesterFollowup(entry, restoredWaits)) {
+    return false;
+  }
   if (
     !supersededBy &&
     continuation?.state === "continuable" &&
@@ -142,11 +154,7 @@ export async function settleUnreachableYieldedSubagentRun(params: {
     };
   }
   if (supersededBy) {
-    if (getHeldSubagentReply(entry) === undefined) {
-      return settleAnsweredWait(params);
-    }
-    await completeSilently(params, "sweeper-superseded-wait");
-    return true;
+    return settleSupersededWait(params);
   }
   const childAgentId = resolveSubagentChildAgentId(entry);
   if (
@@ -162,6 +170,16 @@ export async function settleUnreachableYieldedSubagentRun(params: {
   }
   if (continuation?.state !== "unreachable") {
     return false;
+  }
+  for (const wait of restoredWaits) {
+    if (
+      !(
+        subagentRuns.isCompletionAuthorityRetired(wait) && wait.expectsCompletionMessage === true
+      ) &&
+      findLatestRequesterFollowup(wait, [entry])
+    ) {
+      await settleSupersededWait({ ...params, runId: wait.runId, entry: wait });
+    }
   }
   subagentRegistryLog.warn("Settling unreachable yielded subagent", {
     runId,
@@ -214,6 +232,16 @@ export async function settleUnreachableYieldedSubagentRun(params: {
       });
     }
   }
+  return true;
+}
+
+async function settleSupersededWait(
+  params: Parameters<typeof settleUnreachableYieldedSubagentRun>[0],
+): Promise<boolean> {
+  if (getHeldSubagentReply(params.entry) === undefined) {
+    return settleAnsweredWait(params);
+  }
+  await completeSilently(params, "sweeper-superseded-wait");
   return true;
 }
 

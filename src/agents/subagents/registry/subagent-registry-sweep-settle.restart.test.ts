@@ -30,6 +30,68 @@ const SUBAGENT_RESTART_INTERRUPTED_ERROR =
 const PROCESS_STARTED_AT = 1_800_000_000_000;
 const NOW = PROCESS_STARTED_AT + 60_000;
 
+it.each([false, true])(
+  "retires a superseded paused follow-up only after restart (%s)",
+  (restarted) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+      const child = {
+        childSessionKey: "agent:main:subagent:paused-followup",
+        childAgentId: "main",
+        childSessionIdentity: { sessionId: "paused-followup", lifecycleRevision: "rev-1" },
+      };
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: child.childSessionKey },
+        { ...child.childSessionIdentity, updatedAt: NOW },
+      );
+      const runs = ["waiting", "followup", "latest"].map((runId, index) =>
+        restoredRunningRow({ ...child, runId, generation: index + 1 }),
+      );
+      for (const run of runs) {
+        markSubagentRunPausedAfterYield({ entry: run, endedAt: PROCESS_STARTED_AT - 5_000 });
+        run.execution.lifecycleGeneration = restarted
+          ? "previous-gateway"
+          : getAgentEventLifecycleGeneration();
+      }
+      const complete = vi.fn<Parameters<typeof settleUnreachableYieldedSubagentRun>[0]["complete"]>(
+        async (request) => {
+          const current = subagentRuns.get(request.runId)!;
+          subagentRuns.set(request.runId, {
+            ...current,
+            pauseReason: undefined,
+            execution: { ...current.execution, outcome: request.outcome },
+          });
+        },
+      );
+      const detachRequester = vi.fn(async () => {});
+      for (const run of runs.toReversed()) {
+        await settleUnreachableYieldedSubagentRun({
+          runId: run.runId,
+          entry: subagentRuns.get(run.runId)!,
+          complete,
+          detachRequester,
+          processStartedAt: PROCESS_STARTED_AT,
+        });
+      }
+      expect(
+        complete.mock.calls.map(([request]) => [
+          request.runId,
+          request.outcome.status,
+          request.sendFarewell,
+        ]),
+      ).toEqual(
+        restarted
+          ? [
+              ["waiting", "ok", false],
+              ["followup", "ok", false],
+              ["latest", "error", true],
+            ]
+          : [],
+      );
+      expect(detachRequester).toHaveBeenCalledTimes(restarted ? 2 : 0);
+    }),
+);
+
 function restoredRunningRow(overrides: Partial<SubagentRunRecord> = {}) {
   const entry = createSubagentRunRecord({
     runId: "restart-interrupted-run",
