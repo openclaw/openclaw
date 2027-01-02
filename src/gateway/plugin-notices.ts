@@ -53,6 +53,10 @@ function dueNotice(
   );
 }
 
+export type GatewayPluginNotifications = PluginNotifications & {
+  announceNotices: () => Promise<void>;
+};
+
 export function createPluginNotices(options: {
   readSources: () =>
     | { plugins: readonly PluginNoticeSource[]; installedIds: readonly string[] }

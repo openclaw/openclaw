@@ -95,6 +95,7 @@ export async function startGatewayPostAttachRuntime(params: {
   getCronService?: () => PluginServiceCronHost | null | undefined;
   onChannelsStarted?: () => void;
   onPluginServices?: (pluginServices: PluginServicesHandle | null) => void;
+  onPluginServicesStarted?: () => void;
   onPostReadySidecars: (...sidecars: GatewayPostReadySidecarHandle[]) => void;
   onGatewayLifetimeSidecars: (...sidecars: GatewayPostReadySidecarHandle[]) => void;
   unregisterConnectionDependentSidecar: (sidecar: GatewayPostReadySidecarHandle) => void;
@@ -363,6 +364,7 @@ export async function startGatewayPostAttachRuntime(params: {
                   logChannels: params.logChannels,
                   startupTrace: params.startupTrace,
                   onPluginServices: params.onPluginServices,
+                  onPluginServicesStarted: params.onPluginServicesStarted,
                   onPostReadySidecars: params.onPostReadySidecars,
                   shouldCreatePostReadySidecars: () => params.isClosing?.() !== true,
                   shouldStartPluginServices: () =>

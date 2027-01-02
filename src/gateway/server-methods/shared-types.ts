@@ -205,7 +205,7 @@ type GatewayKernelContext = {
   sessionObserver?: SessionObserverService;
   sessionActivitySummaries?: import("../session-activity-summaries.js").SessionActivitySummaryService;
   mentionInbox?: MentionInbox;
-  pluginNotifications?: import("../plugin-notifications.js").PluginNotifications;
+  pluginNotifications?: import("../plugin-notices.js").GatewayPluginNotifications;
   resolveTerminalLaunchPolicy: (agentId?: string) => TerminalLaunchResolution;
   isTerminalEnabled: () => boolean;
   execApprovalManager?: ExecApprovalManager;

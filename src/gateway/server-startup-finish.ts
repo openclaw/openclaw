@@ -378,6 +378,8 @@ export async function finishGatewayStartup(params: {
           onChannelsStarted: releaseStartupAccountStarts,
           onPluginServices: (pluginServices) =>
             kernel.pluginRuntimeGeneration.setServices(pluginServices),
+          onPluginServicesStarted: () =>
+            void gatewayRequestContext.pluginNotifications?.announceNotices(),
           onPostReadySidecars: registerPostReadySidecars,
           onGatewayLifetimeSidecars: registerGatewayLifetimeSidecars,
           trackStartupWork,

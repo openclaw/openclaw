@@ -269,6 +269,7 @@ export async function createPluginReloadRecoveryFixture(
     },
     clients: new Set(),
     broadcast: vi.fn(),
+    pluginNotifications: { announceNotices: vi.fn() },
   } as unknown as Parameters<typeof reloadGatewayPlugins>[0]["runtime"];
   cleanups.push(async () => {
     await scheduler.stop();

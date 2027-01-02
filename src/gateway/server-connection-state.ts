@@ -234,7 +234,6 @@ export function createGatewayConnectionState(params: {
     onBroadcast: (event, payload, opts) => {
       if (event === "plugins.changed" || event === "plugins.controlUi.changed") {
         pluginNotifications.refreshViews();
-        void pluginNotices.announce();
       }
       return notifications.handleEvent(
         event,
@@ -422,6 +421,7 @@ export function createGatewayConnectionState(params: {
     mentionInbox,
     pluginNotifications: {
       ...pluginNotifications,
+      announceNotices: pluginNotices.announce,
       dispose: async () => {
         await Promise.all([pluginNotices.dispose(), pluginNotifications.dispose()]);
       },

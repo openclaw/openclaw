@@ -305,6 +305,7 @@ async function verifyInstalledPackageRetention(
       },
       clients: new Set(),
       broadcast: vi.fn(),
+      pluginNotifications: { announceNotices: vi.fn() },
     } as unknown as Parameters<typeof reloadGatewayPlugins>[0]["runtime"];
     const probe = async (id: string, serviceCalls = { starts: 1, stops: 0 }) => {
       const method = `${id}.probe`;

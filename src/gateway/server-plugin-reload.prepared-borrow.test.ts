@@ -159,6 +159,7 @@ async function createPublishedPluginFixture(
     },
     clients: new Set(),
     broadcast: vi.fn(),
+    pluginNotifications: { announceNotices: vi.fn() },
   } as unknown as Parameters<typeof reloadGatewayPlugins>[0]["runtime"];
 
   const reloadOptions: Parameters<typeof reloadGatewayPlugins>[0] = {
