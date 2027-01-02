@@ -3,7 +3,7 @@ summary: "Local versus remote control, the node browser proxy, and hosted CDP pr
 title: "Remote and hosted browsers"
 read_when:
   - The browser runs on a different machine from the Gateway
-  - You are attaching to Browserless, Browserbase, or Notte
+  - You are attaching to Browserless, Browserbase, Browser Use, or Notte
   - You need the accepted CDP URL shapes
 ---
 
