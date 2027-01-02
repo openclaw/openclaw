@@ -1117,7 +1117,9 @@ export async function syncWorkspaceSkills(params: {
         let result = deliveriesByPathAndRevision.get(key);
         if (!result) {
           result = await deliver(choice);
-          deliveriesByPathAndRevision.set(key, result);
+          if (result !== "failed") {
+            deliveriesByPathAndRevision.set(key, result);
+          }
         }
         if (typeof result === "object" && "created" in result) {
           if (generation?.destination === path.basename(path.dirname(usage.readPath))) {
