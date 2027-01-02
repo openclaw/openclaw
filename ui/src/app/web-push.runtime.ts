@@ -12,8 +12,6 @@ import { showToast } from "../lib/toast.ts";
 import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import { openClawIdDocumentConfig } from "./openclaw-id-document.ts";
-import { requestQuestionGateway } from "./question-prompt-client.ts";
-import { isQuestionNotFoundError } from "./question-prompt.ts";
 import { readWebPushAccess, type WebPushAccess } from "./web-push-access.ts";
 
 const SW_READY_TIMEOUT = 10_000;
@@ -219,63 +217,31 @@ export function createWebPushCapabilityRuntime(params: {
   let scope = Promise.withResolvers<void>();
   let agentSelections: WebPushCapabilityPatch["agentSelections"];
   const reconcileQuestionNotifications = (resolvedId?: string) => {
-    const client = params.gateway.snapshot.client;
-    if (!client || params.gateway.snapshot.phase !== "connected") {
+    const client = connectedClient;
+    if (!client) {
       return;
     }
     const admitted = scope;
     void (async () => {
       const registration = await navigator.serviceWorker.getRegistration();
-      const notifications = ((await registration?.getNotifications()) ?? []).flatMap(
-        (notification) => {
-          const data = notification.data;
-          if (
-            !isRecord(data) ||
-            data.ordinaryQuestion !== true ||
-            typeof data.url !== "string" ||
-            typeof data.gatewayId !== "string" ||
-            !data.gatewayId
-          ) {
-            return [];
-          }
-          const encodedId = /^ask\/([^/?#]+)(?:#.*)?$/u.exec(data.url)?.[1];
-          if (!encodedId) {
-            return [];
-          }
-          try {
-            const id = decodeURIComponent(encodedId);
-            return resolvedId !== undefined && resolvedId !== id
-              ? []
-              : [{ notification, id, gatewayId: data.gatewayId }];
-          } catch {
-            return [];
-          }
-        },
-      );
-      if (notifications.length === 0) {
+      const notifications = (await registration?.getNotifications()) ?? [];
+      if (
+        !notifications.some(
+          (notification) =>
+            isRecord(notification.data) && notification.data.ordinaryQuestion === true,
+        )
+      ) {
         return;
       }
-      const subscription = await registration?.pushManager?.getSubscription();
-      if (!subscription) {
-        return;
-      }
-      const owner = await getWebPushPreferences(client, subscription);
-      await Promise.all(
-        notifications.map(async ({ notification, id, gatewayId }) => {
-          if (owner.gatewayId !== gatewayId) {
-            return;
-          }
-          const resolved =
-            resolvedId !== undefined ||
-            (await requestQuestionGateway(client, "question.get", { id }).then(
-              (result) => result.question.status !== "pending",
-              isQuestionNotFoundError,
-            ));
-          if (resolved && !disposed && admitted === scope) {
-            notification.close();
-          }
-        }),
-      );
+      const { reconcileQuestionAlerts } = await import("./web-push-question-notifications.ts");
+      await reconcileQuestionAlerts({
+        client,
+        registration,
+        notifications,
+        resolvedId,
+        readPreferences: (subscription) => getWebPushPreferences(client, subscription),
+        isCurrent: () => !disposed && admitted === scope,
+      });
     })().catch(() => {});
   };
   const onQuestionNotification = (event: MessageEvent<unknown>) => {
