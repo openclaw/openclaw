@@ -310,7 +310,7 @@ async function ensureSandboxContainerLifecycle<T>(
         plan: mountPlan,
         mounts: state.mounts,
       });
-      if (params.temporarySkills && (mounts !== "match" || (!running && hashMismatch))) {
+      if (params.temporarySkills && (mounts !== "match" || hashMismatch)) {
         const changed = mounts !== "match" ? "mounts" : "config";
         const recovery = params.temporarySkills.sourceInaccessible
           ? "The reusable skills directory is inaccessible. Check its ownership and restore write access to the original source before retrying."

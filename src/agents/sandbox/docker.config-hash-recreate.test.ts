@@ -882,9 +882,14 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     spawnState.mounts = JSON.stringify([mount(workspaceDir, "/workspace")]);
     spawnState.tmpfs = { "/tmp": "size=32m" };
     cfg.docker.tmpfs = ["/tmp:size=64m"];
+    await expect(
+      ensure({ temporarySkills: await prepareTemporarySkills(syncSkills) }),
+    ).rejects.toThrow(/Sandbox config changed.*running.*agent#recover-a-retained-container/);
+    expect(syncSkills).toHaveBeenCalledOnce();
+    expect(calls("rm")).toHaveLength(0);
+    cfg.docker.tmpfs = ["/tmp:size=32m"];
     await ensure({ temporarySkills: await prepareTemporarySkills(syncSkills) });
     expect(syncSkills).toHaveBeenCalledTimes(2);
-    cfg.docker.tmpfs = ["/tmp:size=32m"];
     spawnState.mounts = JSON.stringify([
       mount(workspaceDir, "/workspace"),
       mount("/data", "/alias"),

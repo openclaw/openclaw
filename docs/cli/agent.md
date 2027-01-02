@@ -246,13 +246,21 @@ This requires a known local daemon and no sandbox browser. If your workspace or 
 
 #### Recover a retained container
 
-If you see `Sandbox mounts changed`, inspect the container on the same Docker daemon. The temporary registry may already be gone, so `openclaw sandbox recreate` can miss it. Set `container_name` to the name in the error.
+If you see `Sandbox mounts changed` or `Sandbox config changed`, inspect the container on the same Docker daemon. The temporary registry may already be gone, so `openclaw sandbox recreate` can miss it. Set `container_name` to the name in the error.
 
 ```bash
-docker inspect --type container --format '{{.Id}} {{index .Config.Labels "openclaw.sandbox"}} {{json .Mounts}}' "$container_name"
+docker inspect --type container --format '{{.Id}} {{.State.Status}} {{index .Config.Labels "openclaw.sandbox"}} {{json .Mounts}}' "$container_name"
 ```
 
 Confirm the sandbox label is `1`, the workspace source is yours, and the mount at `<workdir>/.openclaw/sandbox-skills/skills` is read-only. The default workdir is `/workspace`. Check its **source** on the Docker host. If you cannot verify the container and its mounts, leave it in place.
+
+- **Changed configuration, including network or root filesystem settings.** A matching skills source does not guarantee the requested isolation. OpenClaw leaves the old container in place and refuses the new run. Set `verified_id` to the full ID from the inspection above. If the container is running, wait for it to be idle, save files on temporary mounts, then run `docker stop "$verified_id"`. If it is already stopped, leave it stopped. You can copy files from its writable layer without starting it. Set `file_in_container` to a needed file and `backup_dir` to an empty directory on the host.
+
+  ```bash
+  docker cp "$verified_id:$file_in_container" "$backup_dir/"
+  ```
+
+  Repeat for each file you need. Verify your backups before proceeding. Removal discards the writable layer. Once you can discard it, run `docker rm "$verified_id"` and retry the original command with your current settings. Docker creates a new container.
 
 - **Existing source without write access.** Keep the container running. Restore the CLI user's read, write, and search access to the original directory and its lock-file parent. For example, if you own the generated `skills` directory and only its owner write bit was lost, set `skills_source` to that verified path and run `chmod u+w "$skills_source"`. Leave the Docker mount read-only. Retry the original command.
 - **Deleted reusable source.** A running container can still see the deleted directory even if the path exists again. Once idle, save any files on temporary mounts such as `/tmp`. Set `verified_id` to the full inspected ID, run `docker stop "$verified_id"`, and retry the same command with unchanged settings. Docker rebinds the source on start and keeps the container's writable layer.
