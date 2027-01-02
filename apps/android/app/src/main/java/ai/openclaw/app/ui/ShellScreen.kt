@@ -25,7 +25,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.window.layout.DisplayFeature
 import kotlinx.coroutines.launch
@@ -75,6 +77,11 @@ fun ShellScreen(
       }
       val closeSidebar: () -> Unit = {
         if (!permanentSidebar) drawerScope.launch { sidebarDrawerState.close() }
+      }
+      val focusManager = LocalFocusManager.current
+      LaunchedEffect(sidebarDrawerState) {
+        snapshotFlow { with(sidebarDrawerState) { if (isAnimationRunning) targetValue else currentValue } }
+          .collect { if (it == DrawerValue.Open) focusManager.clearFocus() }
       }
       val openChat: () -> Unit = {
         commandOpen = false
