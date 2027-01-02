@@ -103,6 +103,10 @@ export function ApprovalsPage() {
     revision();
     return state;
   };
+  const connecting = () => {
+    const snapshot = view().gatewaySource?.snapshot;
+    return snapshot?.phase === "connecting" && !snapshot.offlineStable;
+  };
   const historyItems = createMemo(() => view().items);
   const formatResolvedAt = createMemo(
     () => {
@@ -418,7 +422,7 @@ export function ApprovalsPage() {
       />
       <SettingsWorkspace>
         <SettingsPage wide>
-          {!view().connected ? (
+          {!view().connected && !connecting() ? (
             <InlineAlert tone="warning" role="status">
               {t("approvalHistory.offline")}
             </InlineAlert>
@@ -446,7 +450,11 @@ export function ApprovalsPage() {
                 <Loading on={requestGeneration()} fallback={<StandingGrantsEmpty loaded={false} />}>
                   {readGrants()}
                   {view().grants.length === 0 ? (
-                    <StandingGrantsEmpty loaded={view().grantsLoaded} />
+                    connecting() && !view().grantsLoaded ? (
+                      <SettingsEmpty message={t("common.loading")} />
+                    ) : (
+                      <StandingGrantsEmpty loaded={view().grantsLoaded} />
+                    )
                   ) : (
                     <ul class="standing-grants" aria-labelledby="standing-grants-title">
                       <For each={view().grants} keyed={(grant) => grant.grantId}>
@@ -475,9 +483,11 @@ export function ApprovalsPage() {
                   {!historyItems()?.length ? (
                     <SettingsEmpty
                       message={t(
-                        view().error || !historyItems()
-                          ? "approvalHistory.unknown"
-                          : "approvalHistory.empty",
+                        connecting() && !historyItems()
+                          ? "common.loading"
+                          : view().error || !historyItems()
+                            ? "approvalHistory.unknown"
+                            : "approvalHistory.empty",
                       )}
                     />
                   ) : (

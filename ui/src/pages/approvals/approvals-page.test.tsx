@@ -61,11 +61,13 @@ const terminal = (id: string, resolvedAtMs: number): ApprovalHistoryResult["item
 });
 
 function createPage({
+  phase = "connected",
   history = emptyHistory,
   hello,
   grants = () => Promise.resolve({ grants: [] }),
   revoke,
 }: {
+  phase?: ApplicationGatewaySnapshot["phase"];
   history?: (method: string, params?: unknown) => unknown;
   hello?: ApplicationGatewaySnapshot["hello"];
   grants?: () => unknown;
@@ -79,7 +81,7 @@ function createPage({
         : history(method, params),
   );
   const initial = createApplicationGateway({
-    phase: "connected",
+    phase,
     client: createTestGatewayClient(request),
     ...(hello ? { hello } : {}),
   } as ApplicationGatewaySnapshot);
@@ -288,6 +290,14 @@ it("keeps history and grants through a blip without allowing offline actions", a
   p.updateGateway({ client: createTestGatewayClient(p.request), phase: "reconnecting" });
   expect(p.page.textContent).not.toContain("echo fresh");
   expect(p.page.textContent).not.toContain("Retained automation");
+});
+
+it("offers reconnection only once the initial connection has stalled", () => {
+  const p = createPage({ phase: "connecting" });
+  expect(p.page.textContent).toContain("Loading…");
+  expect(p.page.textContent).not.toContain("Reconnect to load approval history.");
+  p.updateGateway({ offlineStable: true });
+  expect(p.page.textContent).toContain("Reconnect to load approval history.");
 });
 
 it("keeps a confirmed empty history while a resolved approval refreshes it", async () => {
