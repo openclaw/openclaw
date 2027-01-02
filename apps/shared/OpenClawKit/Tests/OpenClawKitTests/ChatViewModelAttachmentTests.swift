@@ -1003,4 +1003,69 @@ final class ChatViewModelAttachmentTests: XCTestCase {
         XCTAssertTrue(viewModel.attachments.allSatisfy { $0.preview != nil && $0.data == processed })
         XCTAssertTrue(viewModel.errorText?.contains("batch-4.jpg") == true)
     }
+
+    @MainActor
+    func testOrderedConcurrentBatchAdvancesPastSkippedAndDeferredAndBoundsWindow() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Test 1: Removed tile at index 0 inside loadAttachments(urls:) must not stall surviving files.
+        let jpeg = try makeChatAttachmentJPEG(width: 400, height: 300)
+        let urls = try (0..<3).map { index -> URL in
+            let url = dir.appendingPathComponent("keep-\(index).jpg")
+            try jpeg.write(to: url)
+            return url
+        }
+        let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: AttachmentProcessingTransport())
+        defer { viewModel.detachTransport() }
+        // A non-nil preparation ID absent from preparingAttachments models a tile removed before its worker starts.
+        let preps: [UUID?] = [UUID(), nil, nil]
+        await viewModel.loadAttachments(urls: urls, preparations: preps)
+        XCTAssertEqual(viewModel.attachments.map(\.fileName), ["keep-1.jpg", "keep-2.jpg"])
+
+        // Test 2: Scheduler advances past deferred/skipped indices in order and caps launch window when index 0 blocks.
+        var launched: [Int] = []
+        var committed: [String] = []
+        let (releaseStream, releaseGate) = AsyncStream<Void>.makeStream()
+        let (startedStream, startedGate) = AsyncStream<Void>.makeStream()
+        let task = Task { @MainActor in
+            await OpenClawChatViewModel.runOrderedConcurrentBatch(
+                count: 6,
+                maxWindow: 3,
+                shouldContinue: { true },
+                step: { index -> OpenClawChatViewModel.OrderedAttachmentStep<Int> in
+                    if index == 1 { return .deferSequential }
+                    if index == 2 { return .skip }
+                    launched.append(index)
+                    return .run {
+                        if index == 0 {
+                            startedGate.yield()
+                            startedGate.finish()
+                            for await _ in releaseStream {
+                                break
+                            }
+                        }
+                        return index
+                    }
+                },
+                commit: { index, outcome in
+                    switch outcome {
+                    case .skipped: committed.append("skip-\(index)")
+                    case .deferred: committed.append("defer-\(index)")
+                    case let .value(val): committed.append("val-\(val)")
+                    }
+                })
+        }
+        for await _ in startedStream {
+            break
+        }
+        // With maxWindow == 3 and index 0 blocked, indices 3..5 must not launch before index 0 commits.
+        XCTAssertEqual(launched, [0])
+        releaseGate.yield()
+        releaseGate.finish()
+        await task.value
+        XCTAssertEqual(launched, [0, 3, 4, 5])
+        XCTAssertEqual(committed, ["val-0", "defer-1", "skip-2", "val-3", "val-4", "val-5"])
+    }
 }

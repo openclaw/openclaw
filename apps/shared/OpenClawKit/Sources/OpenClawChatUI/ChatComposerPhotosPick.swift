@@ -35,11 +35,7 @@ private struct OpenClawPickerTransferUnavailable: LocalizedError {
 @MainActor
 struct OpenClawPhotosPick {
     enum PreparedImage: Sendable {
-        case ready(data: Data, previewPixels: CGImage?, fileName: String)
-        case empty(fileName: String)
-        case tooLarge(fileName: String)
-        case unsupported(fileName: String)
-        case processFailed(fileName: String, error: Error)
+        case image(OpenClawChatViewModel.PreparedImageOutcome)
         case transferFailed(Error)
     }
 
@@ -53,8 +49,8 @@ struct OpenClawPhotosPick {
     }
 
     func load(owner: OpenClawChatAttachmentCaptureOwner) async {
-        do {
-            if self.isVideo {
+        if self.isVideo {
+            do {
                 guard let transfer = try await item.loadTransferable(type: OpenClawVideoTransfer.self)
                 else { throw OpenClawPickerTransferUnavailable() }
                 defer { try? FileManager.default.removeItem(at: transfer.url) }
@@ -67,25 +63,16 @@ struct OpenClawPhotosPick {
                     mimeType: metadata.mimeType,
                     expectedSession: owner.session,
                     preparation: self.preparation)
-            } else {
-                guard let data = try await item.loadTransferable(type: Data.self)
-                else { throw OpenClawPickerTransferUnavailable() }
-                let metadata = OpenClawChatPickerAttachmentMetadata.resolve(contentType: self.type)
-                await owner.viewModel.addImageAttachment(
-                    data: data,
-                    fileName: "\(self.baseName).\(metadata.fileExtension)",
-                    mimeType: metadata.mimeType,
-                    for: owner.session,
-                    preparation: self.preparation)
+            } catch {
+                self.reportTransferFailure(error, owner: owner)
             }
-        } catch {
-            guard owner.viewModel.isCurrentSession(owner.session) else { return }
-            chatUILogger.error("photo pick failed: \(error.localizedDescription, privacy: .public)")
-            owner.viewModel.reportAttachmentFailure(
-                String(localized: "Couldn’t load this attachment. Try again."),
-                preparation: self.preparation,
-                transient: true)
+            return
         }
+        owner.viewModel.beginAttachmentStaging()
+        defer { owner.viewModel.endAttachmentStaging() }
+        let limits = await owner.viewModel.transport.attachmentLimits() ?? .legacyClientFallback
+        let prepared = await Self.prepareImage(item: self.item, type: self.type, baseName: self.baseName)
+        self.commitPreparedImage(prepared, limits: limits, owner: owner)
     }
 
     nonisolated static func prepareImage(
@@ -98,19 +85,11 @@ struct OpenClawPhotosPick {
         do {
             guard let data = try await item.loadTransferable(type: Data.self)
             else { return .transferFailed(OpenClawPickerTransferUnavailable()) }
-            guard !data.isEmpty else { return .empty(fileName: fileName) }
-            if data.count > OpenClawChatViewModel.maxImageSourceBytes {
-                return .tooLarge(fileName: fileName)
-            }
             let uti = UTType(mimeType: metadata.mimeType) ?? .data
-            guard uti.conforms(to: .image) else { return .unsupported(fileName: fileName) }
-            do {
-                let result = try ChatImageProcessor.processForUploadWithImage(data: data)
-                let previewPixels = ChatMediaImageDecoder.composerPreviewPixels(from: result.image)
-                return .ready(data: result.data, previewPixels: previewPixels, fileName: fileName)
-            } catch {
-                return .processFailed(fileName: fileName, error: error)
-            }
+            return .image(OpenClawChatViewModel.prepareImagePayload(
+                data: data,
+                fileName: fileName,
+                contentType: uti))
         } catch {
             return .transferFailed(error)
         }
@@ -121,42 +100,25 @@ struct OpenClawPhotosPick {
         limits: GatewayAttachmentLimits,
         owner: OpenClawChatAttachmentCaptureOwner)
     {
-        guard owner.viewModel.isCurrentSession(owner.session),
-              !owner.viewModel.isAttachmentPreparationRemoved(self.preparation)
-        else { return }
         switch prepared {
-        case let .ready(data, previewPixels, fileName):
-            owner.viewModel.commitPreparedImageAttachment(
-                data: data,
-                previewPixels: previewPixels,
-                fileName: fileName,
+        case let .image(outcome):
+            owner.viewModel.commitPreparedImage(
+                outcome,
                 limits: limits,
-                for: owner.session,
-                preparation: self.preparation)
-        case let .empty(fileName):
-            owner.viewModel.reportAttachmentFailure(
-                OpenClawChatViewModel.couldNotAttachMessage(fileName, preparation: self.preparation),
-                preparation: self.preparation,
-                transient: true)
-        case let .tooLarge(fileName):
-            owner.viewModel.reportAttachmentFailure(
-                OpenClawChatViewModel.tooLargeMessage(fileName, preparation: self.preparation),
-                preparation: self.preparation)
-        case let .unsupported(fileName):
-            owner.viewModel.reportAttachmentFailure(
-                OpenClawChatViewModel.unsupportedImageMessage(fileName),
-                preparation: self.preparation)
-        case let .processFailed(fileName, error):
-            owner.viewModel.reportAttachmentFailure(
-                OpenClawChatViewModel.imageProcessingMessage(error, fileName: fileName),
+                expectedSession: owner.session,
                 preparation: self.preparation)
         case let .transferFailed(error):
-            chatUILogger.error("photo pick failed: \(error.localizedDescription, privacy: .public)")
-            owner.viewModel.reportAttachmentFailure(
-                String(localized: "Couldn’t load this attachment. Try again."),
-                preparation: self.preparation,
-                transient: true)
+            self.reportTransferFailure(error, owner: owner)
         }
+    }
+
+    private func reportTransferFailure(_ error: Error, owner: OpenClawChatAttachmentCaptureOwner) {
+        guard owner.viewModel.isCurrentSession(owner.session) else { return }
+        chatUILogger.error("photo pick failed: \(error.localizedDescription, privacy: .public)")
+        owner.viewModel.reportAttachmentFailure(
+            String(localized: "Couldn’t load this attachment. Try again."),
+            preparation: self.preparation,
+            transient: true)
     }
 }
 #endif

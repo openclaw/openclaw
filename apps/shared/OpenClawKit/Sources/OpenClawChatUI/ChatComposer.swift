@@ -1842,80 +1842,33 @@ extension OpenClawChatComposer {
             return pick
         }
         viewModel.runAttachmentPreparation(picks.map(\.preparation)) { @MainActor in
-            if picks.count <= 1 {
-                for pick in picks {
-                    guard self.viewModel === viewModel, viewModel.isCurrentSession(owner.session) else { break }
-                    guard !viewModel.isAttachmentPreparationRemoved(pick.preparation) else { continue }
-                    await pick.load(owner: owner)
-                }
-            } else {
-                let limits = await viewModel.transport.attachmentLimits() ?? .legacyClientFallback
-                let maxConcurrent = min(picks.count, OpenClawChatViewModel.maxConcurrentAttachmentPreparations)
-                await withTaskGroup(of: (Int, OpenClawPhotosPick.PreparedImage?).self) { group in
-                    var nextToLaunch = 0
-                    var nextToCommit = 0
-                    var ready: [Int: OpenClawPhotosPick.PreparedImage?] = [:]
-
-                    @MainActor func enqueueNext() {
-                        while nextToLaunch < picks.count {
-                            let index = nextToLaunch
-                            nextToLaunch += 1
-                            let pick = picks[index]
-                            if pick.isVideo || viewModel.isAttachmentPreparationRemoved(pick.preparation) {
-                                ready[index] = nil
-                                continue
-                            }
-                            let item = pick.item
-                            let type = pick.type
-                            let baseName = pick.baseName
-                            group.addTask(priority: .userInitiated) {
-                                let prepared = await OpenClawPhotosPick.prepareImage(
-                                    item: item, type: type, baseName: baseName)
-                                return (index, prepared)
-                            }
-                            return
-                        }
+            let limits = await viewModel.transport.attachmentLimits() ?? .legacyClientFallback
+            await OpenClawChatViewModel.runOrderedConcurrentBatch(
+                count: picks.count,
+                shouldContinue: { self.viewModel === viewModel && viewModel.isCurrentSession(owner.session) },
+                step: { index -> OpenClawChatViewModel.OrderedAttachmentStep<OpenClawPhotosPick.PreparedImage> in
+                    let pick = picks[index]
+                    if viewModel.isAttachmentPreparationRemoved(pick.preparation) { return .skip }
+                    if pick.isVideo { return .deferSequential }
+                    let item = pick.item
+                    let type = pick.type
+                    let baseName = pick.baseName
+                    return .run {
+                        await OpenClawPhotosPick.prepareImage(item: item, type: type, baseName: baseName)
                     }
-
-                    @MainActor func drainReady() async -> Bool {
-                        while let entry = ready.removeValue(forKey: nextToCommit) {
-                            let index = nextToCommit
-                            nextToCommit += 1
-                            guard self.viewModel === viewModel, viewModel.isCurrentSession(owner.session) else {
-                                return false
-                            }
-                            let pick = picks[index]
-                            guard !viewModel.isAttachmentPreparationRemoved(pick.preparation) else { continue }
-                            if pick.isVideo {
-                                await pick.load(owner: owner)
-                            } else if let prepared = entry {
-                                pick.commitPreparedImage(prepared, limits: limits, owner: owner)
-                            }
-                        }
-                        return self.viewModel === viewModel && viewModel.isCurrentSession(owner.session)
-                    }
-
-                    for _ in 0..<maxConcurrent {
-                        enqueueNext()
-                    }
-                    if await !drainReady() {
-                        group.cancelAll()
+                },
+                commit: { index, outcome in
+                    let pick = picks[index]
+                    guard !viewModel.isAttachmentPreparationRemoved(pick.preparation) else { return }
+                    switch outcome {
+                    case .skipped:
                         return
+                    case .deferred:
+                        await pick.load(owner: owner)
+                    case let .value(prepared):
+                        pick.commitPreparedImage(prepared, limits: limits, owner: owner)
                     }
-                    for await (index, prepared) in group {
-                        ready[index] = prepared
-                        if await !drainReady() {
-                            group.cancelAll()
-                            return
-                        }
-                        enqueueNext()
-                        if await !drainReady() {
-                            group.cancelAll()
-                            return
-                        }
-                    }
-                }
-            }
+                })
             self.pickerItems = []
         }
     }
