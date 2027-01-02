@@ -321,56 +321,99 @@ describe("cron standing grant mint", () => {
     expect(readGrantRows(databaseOptions) ?? []).toEqual([]);
   });
 
-  it.each(["revoked", "already renewed", "default agent changed"])(
-    "preserves the grants on a renewal conflict: %s",
-    async (change) => {
-      const databaseOptions = createDatabaseOptions();
-      const revision = seedCronJob(databaseOptions, cronJob({ agentId: undefined }));
-      await mintGrant({ databaseOptions, jobConfigRevision: revision });
-      const [source] = await listCronStandingGrants({ databaseOptions });
-      const grantId = source!.grantId;
-      const operationBinding = buildCronExecOperationBinding({
-        command: "echo standing",
-        cwd: "/work",
-        env: undefined,
-        loginOperation: "a".repeat(64),
+  it.each([
+    "revoked",
+    "already renewed",
+    "default agent changed",
+    "replacement expired",
+    "replacement revoked",
+  ])("checks renewal eligibility before preview and at settlement: %s", async (change) => {
+    const databaseOptions = createDatabaseOptions();
+    const revision = seedCronJob(databaseOptions, cronJob({ agentId: undefined }));
+    await mintGrant({ databaseOptions, jobConfigRevision: revision });
+    const [source] = await listCronStandingGrants({ databaseOptions });
+    const grantId = source!.grantId;
+    const operationBinding = buildCronExecOperationBinding({
+      command: "echo standing",
+      cwd: "/work",
+      env: undefined,
+      loginOperation: "a".repeat(64),
+    });
+    const defaultAgentId = change === "default agent changed" ? "other" : "main";
+    const decision = (id: string) => ({
+      ...deviceDecision(id, "allow-always", "reviewer", NOW_MS + 2_000, databaseOptions),
+      standingGrant: {
+        kind: "cron" as const,
+        agentId: "main",
+        cronJobId: "job-1",
+        jobConfigRevision: revision,
+        operationBinding,
+        renewal: {
+          grantId,
+          defaultAgentId,
+          mintedByApprovalId: "approval-1",
+          operationBinding: OPERATION_BINDING,
+        },
+        expiresAtMs: null,
+      },
+    });
+    await insertOperatorApproval({ approval: approval("review"), databaseOptions });
+    const preview = () =>
+      validateCronStandingGrant({
+        databaseOptions,
+        renewGrantId: grantId,
+        defaultAgentId,
+        replacementBinding: operationBinding,
       });
-      const resolve = (id: string) =>
-        resolveOperatorApproval({
-          ...deviceDecision(id, "allow-always", "reviewer", NOW_MS + 2_000, databaseOptions),
-          standingGrant: {
-            kind: "cron",
-            agentId: "main",
-            cronJobId: "job-1",
-            jobConfigRevision: revision,
-            operationBinding,
-            renewal: {
-              grantId,
-              defaultAgentId: change === "default agent changed" ? "other" : "main",
-              mintedByApprovalId: "approval-1",
-              operationBinding: OPERATION_BINDING,
-            },
-            expiresAtMs: null,
-          },
-        });
-      await insertOperatorApproval({ approval: approval("review"), databaseOptions });
-      if (change === "revoked") {
-        await revokeCronStandingGrant({ grantId, revokedBy: "reviewer", databaseOptions });
-      } else if (change === "already renewed") {
-        await insertOperatorApproval({ approval: approval("second"), databaseOptions });
-        expect((await resolve("second")).outcome).toBe("resolved");
-        expect((await consume({ databaseOptions, revision, operationBinding })).outcome).toBe(
-          "consumed",
-        );
+    if (change === "revoked") {
+      await revokeCronStandingGrant({ grantId, revokedBy: "reviewer", databaseOptions });
+    } else if (change === "already renewed") {
+      await insertOperatorApproval({ approval: approval("second"), databaseOptions });
+      expect((await resolveOperatorApproval(decision("second"))).outcome).toBe("resolved");
+      expect((await consume({ databaseOptions, revision, operationBinding })).outcome).toBe(
+        "consumed",
+      );
+    } else if (change === "replacement expired" || change === "replacement revoked") {
+      const expiry = NOW_MS + 2_000;
+      await mintGrant({
+        databaseOptions,
+        jobConfigRevision: revision,
+        approvalId: "short",
+        operationBinding,
+        expiresAtMs: expiry,
+      });
+      if (change === "replacement expired") {
+        expect((await preview()).outcome).toBe("consumed");
+        const clock = vi.spyOn(Date, "now").mockReturnValue(expiry - 1);
+        expect(
+          resolveOperatorApprovalNative({ ...decision("review"), nowMs: expiry - 1 }).outcome,
+        ).toBe("decision-not-allowed");
+        clock.mockReturnValue(expiry);
+        expect(resolveOperatorApprovalNative(decision("review")).outcome).toBe("resolved");
+        clock.mockRestore();
+        expect(await listCronStandingGrants({ databaseOptions })).toEqual([
+          expect.objectContaining({ mintedByApprovalId: "review", operationBinding, useCount: 0 }),
+          source,
+        ]);
+        return;
       }
-      const before = await listCronStandingGrants({ databaseOptions });
-      expect(await resolve("review")).toMatchObject({
-        outcome: "decision-not-allowed",
-        record: { status: "pending" },
+      const replacement = (await listCronStandingGrants({ databaseOptions })).find(
+        (g) => g.mintedByApprovalId === "short",
+      );
+      await revokeCronStandingGrant({
+        grantId: replacement!.grantId,
+        revokedBy: "reviewer",
+        databaseOptions,
       });
-      expect(await listCronStandingGrants({ databaseOptions })).toEqual(before);
-    },
-  );
+    }
+    const before = await listCronStandingGrants({ databaseOptions });
+    expect((await preview()).outcome).not.toBe("consumed");
+    expect(await resolveOperatorApproval(decision("review"))).toMatchObject({
+      outcome: "decision-not-allowed",
+      record: { status: "pending" },
+    });
+    expect(await listCronStandingGrants({ databaseOptions })).toEqual(before);
+  });
 
   it.each([null, NOW_MS + 1_000 + THIRTY_DAYS_MS])(
     "mints a scoped grant with frozen expiry %s in the resolution transaction",

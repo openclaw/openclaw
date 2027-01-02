@@ -248,6 +248,28 @@ export function lookupCronStandingGrantInDatabase(
     if (grant.expires_at_ms !== null && grant.expires_at_ms <= nowMs) {
       return { outcome: "expired" };
     }
+    if (renewal && params.replacementBinding !== undefined) {
+      const conflict = executeSqliteQueryTakeFirstSync(
+        db,
+        stateDb
+          .selectFrom(STANDING_GRANT_TABLE)
+          .select("grant_id")
+          .where("agent_id", "=", grant.agent_id)
+          .where("cron_job_id", "=", grant.cron_job_id)
+          .where("operation_binding", "=", params.replacementBinding)
+          .where((eb) =>
+            eb.or([
+              eb("revoked_at_ms", "is not", null),
+              eb("expires_at_ms", "is", null),
+              eb("expires_at_ms", ">", nowMs),
+            ]),
+          )
+          .limit(1),
+      );
+      if (conflict) {
+        return { outcome: "no-grant" };
+      }
+    }
     const jobRows = executeSqliteQuerySync(
       db,
       stateDb.selectFrom("cron_jobs").selectAll().where("job_id", "=", grant.cron_job_id).limit(2),
@@ -379,31 +401,21 @@ export function canRenewCronStandingGrantLocked(
   }
   const current = lookupCronStandingGrantInDatabase(
     db,
-    { renewGrantId: renewal.grantId, defaultAgentId: renewal.defaultAgentId },
+    {
+      renewGrantId: renewal.grantId,
+      defaultAgentId: renewal.defaultAgentId,
+      replacementBinding: grant.operationBinding,
+    },
     false,
   );
-  if (
-    current.outcome !== "consumed" ||
-    current.grant.agentId !== grant.agentId ||
-    current.grant.cronJobId !== grant.cronJobId ||
-    current.grant.jobConfigRevision !== grant.jobConfigRevision ||
-    current.grant.mintedByApprovalId !== renewal.mintedByApprovalId ||
-    current.grant.operationBinding !== renewal.operationBinding
-  ) {
-    return false;
-  }
-  const stateDb = getNodeSqliteKysely<StandingGrantDatabase>(db);
-  const existing = executeSqliteQueryTakeFirstSync(
-    db,
-    stateDb
-      .selectFrom(STANDING_GRANT_TABLE)
-      .select("grant_id")
-      .where("agent_id", "=", grant.agentId)
-      .where("cron_job_id", "=", grant.cronJobId)
-      .where("operation_binding", "=", grant.operationBinding)
-      .limit(1),
+  return (
+    current.outcome === "consumed" &&
+    current.grant.agentId === grant.agentId &&
+    current.grant.cronJobId === grant.cronJobId &&
+    current.grant.jobConfigRevision === grant.jobConfigRevision &&
+    current.grant.mintedByApprovalId === renewal.mintedByApprovalId &&
+    current.grant.operationBinding === renewal.operationBinding
   );
-  return !existing;
 }
 
 export function consumeCronStandingGrantInDatabase(

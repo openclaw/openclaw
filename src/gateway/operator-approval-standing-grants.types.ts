@@ -21,7 +21,7 @@ export type CronStandingGrantUseInput = CronStandingGrantMintSpec & {
 
 export type CronStandingGrantLookupInput =
   | CronStandingGrantUseInput
-  | { renewGrantId: string; defaultAgentId?: string };
+  | { renewGrantId: string; defaultAgentId?: string; replacementBinding?: string };
 
 export type CronStandingGrantRecord = CronStandingGrantMintSpec & {
   grantId: string;

@@ -39,11 +39,12 @@ export async function prepareLoginGrantRenewal(
   if (process.platform === "win32") {
     return undefined;
   }
-  const current = await validateCronStandingGrant({
+  const source = {
     renewGrantId: grantId,
     defaultAgentId: tryResolveAmbientOwnerAgentId(config),
     assertCurrent,
-  });
+  };
+  const current = await validateCronStandingGrant(source);
   if (current.outcome !== "consumed") {
     return undefined;
   }
@@ -140,6 +141,19 @@ export async function prepareLoginGrantRenewal(
   if (persistence.kind === "one-shot") {
     return undefined;
   }
+  const cronOperationBinding = buildCronExecOperationBinding({
+    command,
+    cwd,
+    env: undefined,
+    loginOperation: login.operation,
+  });
+  const eligible = await validateCronStandingGrant({
+    ...source,
+    replacementBinding: cronOperationBinding,
+  });
+  if (eligible.outcome !== "consumed") {
+    return undefined;
+  }
   const expiresInDays = resolveGrantExpiryDaysConfig(config);
   const request: ExecApprovalRequestPayload = {
     host: "gateway",
@@ -161,12 +175,7 @@ export async function prepareLoginGrantRenewal(
       jobConfigRevision,
       renewal: { grantId, mintedByApprovalId, operationBinding },
     },
-    cronOperationBinding: buildCronExecOperationBinding({
-      command,
-      cwd,
-      env: undefined,
-      loginOperation: login.operation,
-    }),
+    cronOperationBinding,
   };
   request.allowedDecisions = resolveExecApprovalRequestAllowedDecisions(request);
   return request;
