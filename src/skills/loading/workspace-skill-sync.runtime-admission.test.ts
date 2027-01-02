@@ -733,11 +733,14 @@ it("keeps a released remote helper until the guest can run the replacement", asy
   const runShellCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>();
   const prepare = vi.fn(async () => {});
   const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>();
+  const publish = vi
+    .fn<NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["publish"]>>()
+    .mockResolvedValue(undefined);
   const backend = {
     ...guest("managed-guest"),
     id: "managed",
     runShellCommand,
-    skillRuntimeTransport: { prepare, runCommand },
+    skillRuntimeTransport: { prepare, runCommand, publish },
   };
   const sync = () => syncWorkspaceSkills({ ...f.syncOptions(), readOnlyTarget: false });
   await sync();
@@ -759,9 +762,23 @@ it("keeps a released remote helper until the guest can run the replacement", asy
   expect(f.pending).not.toHaveBeenCalled();
   expect(prepare).toHaveBeenCalledBefore(runCommand);
   expect(runShellCommand).not.toHaveBeenCalled();
+  expect(publish.mock.calls[0]?.[0].destination).toBe(path.basename(path.dirname(readPath)));
+  expect(publish.mock.calls[0]?.[0].files.map((file) => file.path)).toContain("helper.py");
   runCommand.mockResolvedValue(installedNodeProbe());
+  publish.mockRejectedValueOnce(new Error("remote destination has other files"));
+  expect(await sync()).toEqual([]);
+  expect(f.pending).toHaveBeenCalledWith(expect.stringContaining("remote workspace"), "demo");
+  expect(await fs.readFile(helper, "utf8")).toBeTruthy();
+  f.pending.mockClear();
   const [current] = await sync();
   expect(current?.sourceRevision).toBe(f.revision);
+  const delivered = publish.mock.calls.at(-1)![0];
+  expect(delivered.destination).toBe(path.basename(path.dirname(current!.readPath)));
+  expect(delivered.destination).toBe(publish.mock.calls[1]![0].destination);
+  expect(delivered.files.find((file) => file.path === "SKILL.md")?.bytes).toEqual(
+    await fs.readFile(current!.readPath),
+  );
+  expect(f.pending).not.toHaveBeenCalled();
   expect(await fs.readFile(current!.readPath, "utf8")).toContain("'/usr/bin/node'");
   await fs.access(helper);
   expect(runShellCommand).not.toHaveBeenCalled();

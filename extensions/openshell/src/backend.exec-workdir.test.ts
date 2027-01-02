@@ -957,19 +957,123 @@ it.skipIf(process.platform === "win32").each([true, false])(
   },
 );
 
-it("preserves non-materialized workspaces when selecting a runtime", async () => {
-  const workspaceDir = await createWorkspace();
-  const skillsWorkspaceDir = await createWorkspace("skills");
-  for (const options of [
-    { mode: "remote", workspaceAccess: "ro", skillsWorkspaceDir },
-    { mode: "remote", workspaceAccess: "none", skillsWorkspaceDir },
-    { workspaceAccess: "rw" },
-  ] as const) {
-    const backend = await createBackend("agent:unmanaged", workspaceDir, options);
-    expect(backend.skillRuntimeTransport).toBeUndefined();
-  }
+it("leaves unmanaged workspaces alone when selecting a runtime", async () => {
+  const backend = await createBackend("agent:unmanaged", await createWorkspace(), {
+    workspaceAccess: "rw",
+  });
+  expect(backend.skillRuntimeTransport).toBeUndefined();
   expectNoRemoteWork();
 });
+
+it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
+  "delivers only the selected helper after seeding a %s remote workspace",
+  async (workspaceAccess) => {
+    const signal = new AbortController().signal;
+    const workspaceDir = await createWorkspace();
+    await writeFiles(workspaceDir, { "seed.txt": "original", "bin/runner": "workspace" });
+    const guest = await connectProbeGuest();
+    const create = () =>
+      createBackend("agent:remote-publish-" + workspaceAccess, workspaceDir, {
+        mode: "remote",
+        workspaceAccess,
+        skillsWorkspaceDir: workspaceDir,
+      });
+    const first = await create();
+    const second = await create();
+    const f = first.skillRuntimeTransport!;
+    const g = second.skillRuntimeTransport!;
+    for (const transport of [f, g]) {
+      await transport.prepare();
+      expect(
+        (await transport.runCommand({ script: 'cat "$1/bin/runner"' }, ["bin"])).stdout.toString(),
+      ).toBe("workspace");
+    }
+    await writeFiles(guest, { "seed.txt": "guest edits", "skills/ordinary/file": "keep" });
+    await writeFiles(workspaceDir, { "unrelated.txt": "not part of selection" });
+    const file = (path: string, contents: string, executable = false) => {
+      const bytes = Buffer.from(contents);
+      return { path, bytes, sha256: createHash("sha256").update(bytes).digest("hex"), executable };
+    };
+    const request = {
+      destination: "demo-v1",
+      signal,
+      files: [
+        file("SKILL.md", "approved"),
+        file("scripts/demo's command", "#!/bin/sh\nprintf working", true),
+      ],
+    };
+    await Promise.all([f.publish!(request), g.publish!(request)]);
+    const dir = path.join(guest, "skills", "demo-v1");
+    await withExec(first, async () => {
+      expect(await fs.readFile(path.join(dir, "SKILL.md"), "utf8")).toBe("approved");
+      expect(execFileSync(path.join(dir, "scripts/demo's command"), { encoding: "utf8" })).toBe(
+        "working",
+      );
+      expect(await fs.readFile(path.join(guest, "skills/ordinary/file"), "utf8")).toBe("keep");
+      expect(await fs.readFile(path.join(guest, "seed.txt"), "utf8")).toBe("guest edits");
+      await expect(fs.stat(path.join(guest, "unrelated.txt"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    });
+    expect(
+      seedUploadCalls().filter(([p]) => path.basename(p.args.at(-2)) === "seed.txt"),
+    ).toHaveLength(1);
+    await fs.writeFile(path.join(dir, "SKILL.md"), "locally changed");
+    await expect(g.publish!(request)).rejects.toThrow();
+    expect(await fs.readFile(path.join(dir, "SKILL.md"), "utf8")).toBe("locally changed");
+    await expect(
+      f.publish!({ ...request, destination: "demo-v2", signal: AbortSignal.abort() }),
+    ).rejects.toThrow();
+    await expect(
+      f.publish!({
+        ...request,
+        destination: "demo-v3",
+        files: [{ ...request.files[0]!, sha256: "0".repeat(64) }],
+      }),
+    ).rejects.toThrow();
+    expect((await fs.readdir(path.join(guest, "skills"))).toSorted()).toEqual([
+      "demo-v1",
+      "ordinary",
+    ]);
+  },
+);
+
+it.runIf(process.platform === "linux")(
+  "does not follow a populated guest's skills link or reset its workspace",
+  async ({ signal }) => {
+    const workspaceDir = await createWorkspace();
+    await writeFiles(workspaceDir, { "unrelated.txt": "host" });
+    const guest = await connectProbeGuest();
+    const elsewhere = await createWorkspace("unrelated");
+    await fs.symlink(elsewhere, path.join(guest, "skills"), "dir");
+    const backend = await createBackend("agent:remote-link", workspaceDir, {
+      mode: "remote",
+      workspaceAccess: "none",
+      skillsWorkspaceDir: workspaceDir,
+    });
+    const transport = backend.skillRuntimeTransport!;
+    await transport.prepare();
+    await transport.runCommand({ script: "true" });
+    const bytes = Buffer.from("private");
+    await expect(
+      transport.publish!({
+        destination: "demo",
+        signal,
+        files: [
+          {
+            path: "SKILL.md",
+            bytes,
+            executable: false,
+            sha256: createHash("sha256").update(bytes).digest("hex"),
+          },
+        ],
+      }),
+    ).rejects.toThrow();
+    expect(seedUploadCalls()).toHaveLength(0);
+    expect(await fs.readdir(elsewhere)).toEqual([]);
+    expect((await fs.lstat(path.join(guest, "skills"))).isSymbolicLink()).toBe(true);
+  },
+);
 
 it("refreshes materialized skills once per handle, not between remote operations", async () => {
   const skillsWorkspaceDir = await createWorkspace("remote-skills");

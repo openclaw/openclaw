@@ -73,6 +73,16 @@ export type SandboxBackendHandle = {
       params: SandboxBackendCommandParams,
       lookupPaths?: readonly string[],
     ) => Promise<SandboxBackendCommandResult>;
+    publish?: (params: {
+      destination: string;
+      files: readonly {
+        path: string;
+        bytes: Uint8Array;
+        sha256: string;
+        executable: boolean;
+      }[];
+      signal: AbortSignal;
+    }) => Promise<void>;
   };
   buildExecSpec(params: {
     command: string;

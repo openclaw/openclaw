@@ -769,10 +769,7 @@ class OpenShellSandboxBackendImpl {
       runRemoteShellScript,
     };
     const { cfg, skillsWorkspaceDir } = this.params.createParams;
-    if (
-      skillsWorkspaceDir &&
-      (cfg.workspaceAccess === "rw" || this.params.execContext.config.mode === "mirror")
-    ) {
+    if (skillsWorkspaceDir) {
       handle.skillRuntimeTransport = {
         prepare: (signal) =>
           this.runRuntimeProbeOperation(() => this.ensureSandboxCreated(), signal),
@@ -787,6 +784,10 @@ class OpenShellSandboxBackendImpl {
             });
           }, command.signal),
       };
+      if (cfg.workspaceAccess !== "rw" && this.params.execContext.config.mode === "remote") {
+        handle.skillRuntimeTransport.publish = (params) =>
+          this.runRuntimeProbeOperation(() => this.publishRemoteSkill(params), params.signal);
+      }
     }
     this.handle = handle;
     return handle;
@@ -859,6 +860,90 @@ class OpenShellSandboxBackendImpl {
           ),
       },
     };
+  }
+
+  private async publishRemoteSkill({
+    destination,
+    files,
+    signal,
+  }: Parameters<
+    NonNullable<NonNullable<OpenShellSandboxBackend["skillRuntimeTransport"]>["publish"]>
+  >[0]) {
+    const root = path.posix.join(this.params.remoteWorkspaceDir, "skills");
+    const target = path.posix.join(root, destination);
+    if (
+      !destination ||
+      destination === "." ||
+      destination === ".." ||
+      path.posix.basename(destination) !== destination ||
+      this.resolveRemoteTarget(target).root !==
+        normalizeRemotePath(this.params.remoteWorkspaceDir) ||
+      isOpenShellRemotePathInside(target, this.params.remoteAgentWorkspaceDir)
+    ) {
+      throw new Error("OpenShell skill destination escapes the workspace");
+    }
+    // Remote mode seeds once, before qualification. Only add the selected tree
+    // after that seed. The rest of the workspace belongs to the guest.
+    const run = async (lines: string[]) => {
+      signal.throwIfAborted();
+      const result = await this.runRemoteShellScriptInternal({
+        script: `${ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT}\ncd "$1"\nexec /bin/sh -eu -s -- "$5"`,
+        args: [root, this.params.remoteWorkspaceDir, "0", "0", "./" + destination],
+        stdin: lines.join("\n") + "\n",
+        signal,
+      });
+      return result.stdout.toString("utf8");
+    };
+    const verify = [
+      "verify() (",
+      'cd "$1"',
+      "invalid=$(find . ! -type d ! -type f -print -quit)",
+      'test -z "$invalid"',
+      `test "$(find . -type f -print | wc -l)" -eq ${files.length}`,
+      ...files.flatMap((file) => {
+        const name = shellEscape("./" + file.path);
+        return [
+          `test -f ${name}`,
+          `test ${file.executable ? "" : "! "}-x ${name}`,
+          `actual=$(sha256sum < ${name})`,
+          `test "\${actual%% *}" = ${shellEscape(file.sha256)}`,
+        ];
+      }),
+      ")",
+    ];
+    const existing = await run([
+      ...verify,
+      'test ! -L "$1"',
+      'if test -e "$1"; then verify "$1"; printf verified; else printf missing; fi',
+    ]);
+    if (existing === "verified") {
+      return;
+    }
+    if (existing !== "missing") {
+      throw new Error("OpenShell did not confirm the remote skill state");
+    }
+    const published = await run([
+      ...verify,
+      "umask 077",
+      "stage=$(mktemp -d ./.openclaw-skill.XXXXXXXX)",
+      "trap 'rm -rf -- \"$stage\"' EXIT",
+      ...files.flatMap((file) => {
+        const name = '"$stage"/' + shellEscape(file.path);
+        return [
+          'mkdir -p "$stage"/' + shellEscape(path.posix.dirname(file.path)),
+          `printf %s '${Buffer.from(file.bytes).toString("base64")}' | base64 -d > ${name}`,
+          ...(file.executable ? [`chmod 700 ${name}`] : []),
+        ];
+      }),
+      'verify "$stage"',
+      'mv -nT -- "$stage" "$1"',
+      'test ! -d "$stage"',
+      "trap - EXIT",
+      "printf verified",
+    ]);
+    if (published !== "verified") {
+      throw new Error("OpenShell did not confirm remote skill publication");
+    }
   }
 
   private async prepareRuntimeProbe(lookupPaths: readonly string[], signal?: AbortSignal) {

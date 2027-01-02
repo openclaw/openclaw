@@ -1444,6 +1444,41 @@ export async function syncWorkspaceSkills(params: {
       survivingPlans.push({ destinationPath, entry });
     }
     if (params.sandboxRuntime) {
+      const publish = params.sandboxRuntime.backend?.skillRuntimeTransport?.publish;
+      if (publish) {
+        // A remote workspace can outlive its host snapshot. Bind the selection
+        // only after the remote owner accepts those same verified bytes.
+        for (const [identity, usage] of retainedUsage) {
+          const folder = path.dirname(usage.readPath);
+          const expected = selectedRuntime.get(identity)?.revision ?? usage.sourceRevision;
+          try {
+            const bundle = prepareSkillBundle(await readSkillBundleTree(folder));
+            assertCurrent?.();
+            if (bundle.revision !== expected) {
+              throw new Error("The selected sandbox skill changed before delivery.");
+            }
+            const { signal } = createSkillRuntimeBudget(params.sandboxRuntime.signal);
+            await publish({ destination: path.basename(folder), files: bundle.files, signal });
+            signal.throwIfAborted();
+          } catch (error) {
+            assertCurrent?.();
+            params.sandboxRuntime.signal?.throwIfAborted();
+            if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
+              throw error;
+            }
+            retainedUsage.delete(identity);
+            runtimePending.set(
+              usage.skillName,
+              "Could not verify the selected skill in the remote workspace. Check storage, permissions and existing skill contents before retrying.",
+            );
+            skillsLogger.warn("Remote sandbox skill publication failed", {
+              skill: usage.skillName,
+              error,
+            });
+          }
+          assertCurrent?.();
+        }
+      }
       for (const { entry, identity, destinationPath } of plans) {
         if (runtimeSources.has(entry)) {
           recordSelection(
@@ -1573,7 +1608,9 @@ export async function syncWorkspaceSkills(params: {
       if (replacements.length) {
         sandboxRuntime?.onQualified?.(
           replacements.filter(
-            (row) => selectedRuntime.get(row.identity)?.destination === row.destination,
+            (row) =>
+              retainedUsage.has(row.identity) &&
+              selectedRuntime.get(row.identity)?.destination === row.destination,
           ),
         );
       }
