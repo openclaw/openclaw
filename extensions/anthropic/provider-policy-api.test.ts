@@ -106,6 +106,48 @@ describe("anthropic provider policy public artifact", () => {
     ).toBe("short");
   });
 
+  it("seeds only omitted API-key cache params from the generated config default", async () => {
+    vi.resetModules();
+    vi.doMock("./model-profiles/api-key-cache.generated.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./model-profiles/api-key-cache.generated.js")>()),
+      ANTHROPIC_API_KEY_PROFILE_DEFAULTS: { cache: { retention: "none" } },
+    }));
+    try {
+      const { applyConfigDefaults: apply } = await import("./provider-policy-api.js");
+      const primary = "anthropic/claude-opus-5-5";
+      const bedrock = "amazon-bedrock/us.anthropic.claude-sonnet-4-6";
+      const explicit = "anthropic/claude-sonnet-5";
+      const unrelated = "amazon-bedrock/amazon.nova-pro-v1:0";
+      const defaults = {
+        model: { primary },
+        models: {
+          [bedrock]: { params: { temperature: 0 } },
+          [explicit]: { params: { cacheRetention: "long" } },
+          [unrelated]: {},
+        },
+      };
+      const config = { agents: { defaults } };
+      const env = { ANTHROPIC_API_KEY: "fixture", OPENCLAW_CACHE_RETENTION: "long" };
+      const seeded = apply({ config, env });
+      expect(seeded.agents?.defaults?.models).toEqual({
+        [primary]: { params: { cacheRetention: "none" } },
+        [bedrock]: { params: { temperature: 0, cacheRetention: "none" } },
+        [explicit]: { params: { cacheRetention: "long" } },
+        "anthropic/claude-sonnet-5-6": { params: { cacheRetention: "none" } },
+        "anthropic/claude-sonnet-5-5": { params: { cacheRetention: "none" } },
+        "anthropic/claude-sonnet-4-6": { params: { cacheRetention: "none" } },
+        [unrelated]: {},
+      });
+      expect(apply({ config: seeded, env })).toBe(seeded);
+      const oauth = apply({ config, env: { ...env, ANTHROPIC_OAUTH_TOKEN: "fixture" } });
+      expect(oauth.agents?.defaults?.models).toBe(defaults.models);
+      expect(defaults.models[bedrock].params).toEqual({ temperature: 0 });
+    } finally {
+      vi.doUnmock("./model-profiles/api-key-cache.generated.js");
+      vi.resetModules();
+    }
+  });
+
   const modelProfileId = "openclaw/anthropic-opus-sonnet-5";
   const opus55Default = {
     modelProfileId: "openclaw/anthropic-opus-5-5",
@@ -211,16 +253,38 @@ describe("anthropic provider policy public artifact", () => {
     },
   );
 
-  it.each(["opus", "sonnet"])("keeps the bare %s alias on Claude 5.5", (family) => {
-    const input = {
-      provider: "anthropic",
-      agentRuntime: "openclaw",
-      modelProfileDefaultThinkingLevel: "low" as const,
-    };
-    expect(resolveThinkingProfile({ ...input, modelId: family })).toStrictEqual(
-      resolveThinkingProfile({ ...input, modelId: `claude-${family}-5-5` }),
-    );
-  });
+  it.each([
+    ["opus-5", undefined, "5", true],
+    ["opus", undefined, "5-6", true],
+    ["sonnet", undefined, "5-6", false],
+    ["sonnet-5", "claude-opus-5", "5", false],
+    ["opus", "claude-sonnet-5-6", "5-6", false],
+  ] as const)(
+    "retains cohort intent and admits family intent only on an eligible %s route",
+    (modelId, canonicalModelId, release, acceptsOpus) => {
+      const input = {
+        provider: "anthropic",
+        agentRuntime: "openclaw",
+        modelId,
+        ...(canonicalModelId ? { params: { canonicalModelId } } : {}),
+      };
+      const native = resolveThinkingProfile(input);
+      const expected = { ...native, requestedDefaultLevel: "low" };
+      const profileInput = { ...input, modelProfileDefaultThinkingLevel: "low" as const };
+      expect(
+        resolveThinkingProfile({
+          ...profileInput,
+          modelProfileId: `openclaw/anthropic-opus-sonnet-${release}`,
+        }),
+      ).toStrictEqual(expected);
+      expect(
+        resolveThinkingProfile({
+          ...profileInput,
+          modelProfileId: `openclaw/anthropic-opus-${release}`,
+        }),
+      ).toStrictEqual(acceptsOpus ? expected : native);
+    },
+  );
 
   it.each(["https://api.anthropic.com", "https://proxy.example/v1", undefined])(
     "uses the prepared Opus 5.5 default without changing its ladder (%s)",
@@ -277,6 +341,41 @@ describe("anthropic provider policy public artifact", () => {
   });
 
   it.each([
+    { disabledThinking: true, xhighEffort: true, defaultLevel: "off" },
+    { disabledThinking: true, xhighEffort: false, defaultLevel: "adaptive" },
+    { disabledThinking: false, xhighEffort: true, defaultLevel: "adaptive" },
+  ])(
+    "uses the listed Opus 4.8 capabilities (disabled=$disabledThinking, xhigh=$xhighEffort)",
+    ({ disabledThinking, xhighEffort, defaultLevel }) => {
+      const profile = resolveThinkingProfile({
+        provider: "anthropic",
+        agentRuntime: "openclaw",
+        modelId: "deployment",
+        params: {
+          canonicalModelId: "anthropic/claude-opus-4-8",
+          claudeCapabilities: {
+            adaptiveThinking: true,
+            disabledThinking,
+            xhighEffort,
+            maxEffort: true,
+          },
+        },
+        ...opus55Default,
+      });
+      expect(profile?.defaultLevel).toBe(defaultLevel);
+      expect(profile).not.toHaveProperty("requestedDefaultLevel");
+      expect(profile?.levels.some(({ id }) => id === "off")).toBe(disabledThinking);
+      expect(profile?.levels.some(({ id }) => id === "xhigh")).toBe(
+        disabledThinking && xhighEffort,
+      );
+    },
+  );
+
+  it.each([
+    ["anthropic", "openclaw", "claude-opus-4-6", "adaptive"],
+    ["anthropic", "openclaw", "claude-opus-4-7", "off"],
+    ["anthropic", "openclaw", "claude-opus-4-8", "off"],
+    ["anthropic", "claude-cli", "claude-opus-4-8", "off"],
     ["anthropic", "openclaw", "claude-opus-5", "high"],
     ["anthropic", "openclaw", "claude-sonnet-5", "high"],
     ["anthropic", "openclaw", "claude-opus-5-1", "high"],

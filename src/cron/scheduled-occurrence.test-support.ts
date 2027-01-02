@@ -6,7 +6,7 @@ export const TEST_SCHEDULED_EXECUTION: MintedScheduledExecution = {
     { id: "test-job", sessionTarget: "isolated", payload: { kind: "agentTurn", message: "test" } },
     {
       trigger: "cron",
-      occurrence: { runId: "test-run", executionRevision: "" },
+      occurrence: { runId: "test-run" },
       agentId: "main",
       runSessionKey: "agent:main:cron:test-job",
       agentMainSessionKey: "agent:main:main",
@@ -19,6 +19,7 @@ export const TEST_SCHEDULED_EXECUTION: MintedScheduledExecution = {
 };
 
 export const TEST_SCHEDULED_OCCURRENCE: ScheduledOccurrence = {
+  admitRequester: async () => {},
   mint: async () => TEST_SCHEDULED_EXECUTION,
   release() {},
 };

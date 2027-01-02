@@ -2,7 +2,7 @@ import type { ActivityUsageResult } from "../../../../src/shared/usage-types.js"
 
 type CreatorUsage = NonNullable<ActivityUsageResult["aggregates"]["byCreator"]>[number];
 
-export type PersonUsageDay = {
+type PersonUsageDay = {
   date: string;
   tokens: number;
   sessions: number;
@@ -43,24 +43,28 @@ export function findPersonUsage(
   result: ActivityUsageResult,
   personId: string,
   dates: readonly string[],
-): { creator: CreatorUsage | undefined } | null {
+): { creator: CreatorUsage | undefined; incomplete: boolean; progressKey: string } | null {
   const creators = result.aggregates.byCreator;
-  if (
-    result.partial ||
-    (result.cacheStatus && result.cacheStatus.status !== "fresh") ||
-    result.startDate !== dates[0] ||
-    result.endDate !== dates.at(-1) ||
-    !creators
-  ) {
+  if (result.startDate !== dates[0] || result.endDate !== dates.at(-1) || !creators) {
     return null;
   }
   const creator = creators.find(
     (row) => row.actor?.identity?.type === "profile" && row.actor.identity.id === personId,
   );
-  if (creator && (!creator.daily || !creator.sessionActivity)) {
+  if (
+    creator ? !creator.daily || !creator.sessionActivity : result.partial?.reason === "time-budget"
+  ) {
     return null;
   }
-  return { creator };
+  const incomplete =
+    result.partial?.reason !== "time-budget" &&
+    Boolean(result.partial || (result.cacheStatus && result.cacheStatus.status !== "fresh"));
+  const tokens = creator?.daily?.reduce((sum, day) => sum + day.totalTokens, 0) ?? 0;
+  const sessions =
+    creator?.sessionActivity?.reduce((sum, entry) => sum + entry.sessionCount, 0) ?? 0;
+  const cache = result.cacheStatus;
+  const progressKey = [cache?.cachedFiles, cache?.pendingFiles, tokens, sessions].join(":");
+  return { creator, incomplete, progressKey };
 }
 
 export function projectPersonUsage(
@@ -99,7 +103,7 @@ export function projectPersonUsage(
   };
 }
 
-export type UsageCurve = {
+type UsageCurve = {
   line: string;
   area: string;
   /** Per day: x as a fraction of the width, y as a fraction of the height. */

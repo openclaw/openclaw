@@ -27,6 +27,7 @@ import type { JsonValue } from "./protocol.js";
 import type { CodexAttemptRuntime } from "./run-attempt-runtime.js";
 import type { CodexAttemptTools } from "./run-attempt-tool-setup.js";
 import type { CodexContextEngineThreadBootstrapProjection } from "./thread-context-engine.js";
+import type { CodexStartOrResumeThreadParams } from "./thread-lifecycle-types.js";
 import {
   buildDeveloperInstructions,
   resolveCodexOpenClawBaseInstructions,
@@ -103,6 +104,7 @@ export async function prepareCodexAttemptContext(
   };
   const hookContext = {
     runId: params.runId,
+    ...(params.jobId ? { jobId: params.jobId } : {}),
     config: params.config,
     agentId: sessionAgentId,
     sessionKey: contextSessionKey,
@@ -180,6 +182,11 @@ export async function prepareCodexAttemptContext(
     sessionKey: contextSessionKey,
     sessionAgentId,
     tools: toolBridge.availableSpecs,
+    nativeFileTools: runtime.nativeToolSurfaceEnabled
+      ? hookContext.readOnly
+        ? ["read"]
+        : ["read", "apply_patch"]
+      : [],
     ringZeroActive:
       isHostScopedAgentToolActive("openclaw") &&
       isSystemAgentOnlyCodexDynamicToolAllowlist(runtimeParams.toolsAllow),
@@ -195,6 +202,7 @@ export async function prepareCodexAttemptContext(
   const refreshableInstructions =
     joinPresentSections(
       skillsInstructions,
+      workspaceBootstrapContext.sharedAgentsInstructions,
       workspaceBootstrapContext.sharedPersonaInstructions,
       workspaceBootstrapContext.memoryInstructions,
       workspaceBootstrapContext.sessionProjectGuidance,
@@ -245,7 +253,7 @@ export async function prepareCodexAttemptContext(
       | JsonValue[]
       | ((assertCurrent: () => void) => Promise<JsonValue[]>)
       | undefined;
-    historyDeltaItems: JsonValue[] | undefined;
+    historyDeltaItems: CodexStartOrResumeThreadParams["historyDeltaItems"];
     noEngineContinuityProjectionApplied: boolean;
   } = {
     promptText: params.prompt,

@@ -1,10 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import {
   clearTestEmbeddedRun,
   createEmbeddedRunHandle,
   registerTestEmbeddedRun,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import * as sessionInventory from "../../config/sessions/session-entry-read-runtime.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -38,7 +38,7 @@ it("hands only deleted agent sessions to browser cleanup after their producers s
       { sessionKey: "agent:doomed:idle", entry: { sessionId: "doomed-idle", updatedAt: 1 } },
       { sessionKey: "agent:keeper:live", entry: { sessionId: "keeper-live", updatedAt: 1 } },
     ]);
-    const cancelled = createDeferred();
+    const cancelled = createTestCheckpoint();
     const producer = createEmbeddedRunHandle({
       runId: "doomed-producer",
       abort: () => cancelled.resolve(),
@@ -46,11 +46,7 @@ it("hands only deleted agent sessions to browser cleanup after their producers s
     registerTestEmbeddedRun("doomed-active", producer, "legacy", undefined, "doomed");
     const draining = drainAgentDeletionRuns("doomed", cfg, createDirectChatContext(), () => {});
     try {
-      await awaitGateBeforeSettlement(
-        cancelled.promise,
-        draining,
-        "deletion never cancelled its active producer",
-      );
+      await cancelled.waitBefore(draining, "deletion never cancelled its active producer");
       expect(browserSurface.closeTrackedBrowserTabsForSessions).not.toHaveBeenCalled();
       clearTestEmbeddedRun("doomed-active", producer);
       await expect(draining).resolves.toBeUndefined();

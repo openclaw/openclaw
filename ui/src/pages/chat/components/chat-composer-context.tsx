@@ -1,21 +1,21 @@
-import { Show, createMemo, createSignal } from "solid-js";
+import { Show, createMemo, createSignal, lazy } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { formatCompactTokenCount } from "../../../lib/format.ts";
 import { isMonitoredAuthProvider, providerUsageForAccount } from "../../../lib/model-auth.ts";
-import type {
-  ProviderQuotaGroup,
-  ProviderQuotaSelection,
-} from "../../../lib/provider-quota-summary.ts";
+import type { ProviderQuotaGroup } from "../../../lib/provider-quota-summary.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import {
   getContextNoticeViewModel,
-  latestAssistantProvider,
   type ContextNoticeProps,
 } from "./chat-composer-context-model.ts";
-import { ChatComposerContextPanel } from "./chat-composer-context-panel.tsx";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { createChatPickerOverlay } from "./chat-picker-overlay.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
+
+export const ChatComposerContextPanel = lazy(() => import("./chat-composer-context-panel.tsx"), {
+  export: "ComposerContextDetails",
+});
 
 const RING_RADIUS = 6.5;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
@@ -30,9 +30,7 @@ export function ContextNotice(props: ContextNoticeProps) {
     ),
   );
   const providers = createMemo(() => {
-    const currentProvider = (
-      props.session?.modelProvider?.trim() || latestAssistantProvider(props.messages)
-    )?.toLowerCase();
+    const currentProvider = props.session?.modelProvider?.trim().toLowerCase();
     return currentProvider
       ? (props.providerUsage?.modelAuthStatusResult?.providers ?? []).filter((provider) =>
           [provider.provider, provider.usage?.providerId].some(
@@ -41,61 +39,54 @@ export function ContextNotice(props: ContextNoticeProps) {
         )
       : [];
   });
-  const hasSubscription = createMemo(() =>
-    providers().some((provider) =>
-      provider.profiles.some((profile) => profile.type === "oauth" || profile.type === "token"),
-    ),
-  );
-  const quota = createMemo<ProviderQuotaSelection>(() => {
-    const available = providers().filter(
-      (provider) => isMonitoredAuthProvider(provider) && provider.usage,
-    );
-    if (available.length === 0) {
-      return { status: "unavailable" };
-    }
-    const profileId =
-      props.accountSelection?.kind === "automatic"
-        ? undefined
-        : props.accountSelection?.authProfileId;
-    const selected = available.filter((provider) => providerUsageForAccount(provider, profileId));
-    const provider = selected[0];
-    const usage = provider?.usage;
-    if (
-      !provider ||
-      !usage ||
-      selected.some((candidate) => candidate.usage?.providerId !== usage.providerId)
-    ) {
-      return { status: "unknown" };
-    }
-    const windows = usage.windows ?? [];
-    const budgets: ProviderQuotaGroup["budgets"] = (usage.billing ?? []).flatMap((entry) => {
-      if (
-        entry.type !== "budget" ||
-        !Number.isFinite(entry.used) ||
-        !Number.isFinite(entry.limit) ||
-        entry.used < 0 ||
-        entry.limit <= 0
-      ) {
-        return [];
+  const quota = createMemo(
+    () => {
+      const available = providers().filter(
+        (provider) => isMonitoredAuthProvider(provider) && provider.usage,
+      );
+      if (available.length === 0) {
+        return null;
       }
-      return [entry];
-    });
-    if (windows.length === 0 && budgets.length === 0) {
-      return { status: "unavailable" };
-    }
-    return {
-      status: "known",
-      group: {
-        providers: [provider.provider],
-        displayName: provider.displayName,
-        plan: usage.plan,
-        accountEmail: usage.accountEmail,
-        windows,
-        budgets,
-      },
-    };
-  });
-  const currentGroup = () => quota().group;
+      const profileId =
+        props.accountSelection?.kind === "automatic"
+          ? undefined
+          : props.accountSelection?.authProfileId;
+      const selected = available.filter((provider) => providerUsageForAccount(provider, profileId));
+      const provider = selected[0];
+      const usage = provider?.usage;
+      if (
+        !provider ||
+        !usage ||
+        selected.some((candidate) => candidate.usage?.providerId !== usage.providerId)
+      ) {
+        return "unknown" as const;
+      }
+      const windows = usage.windows ?? [];
+      const budgets: ProviderQuotaGroup["budgets"] = (usage.billing ?? []).flatMap((entry) => {
+        if (
+          entry.type !== "budget" ||
+          !Number.isFinite(entry.used) ||
+          !Number.isFinite(entry.limit) ||
+          entry.used < 0 ||
+          entry.limit <= 0
+        ) {
+          return [];
+        }
+        return [entry];
+      });
+      if (windows.length === 0 && budgets.length === 0) {
+        return null;
+      }
+      return { provider, usage, windows, budgets };
+    },
+    { lazy: true },
+  );
+  const canOpenContext = () =>
+    Boolean(
+      props.onOpenContext &&
+      props.session &&
+      (model() || props.session.totalTokens != null || props.messages?.length),
+    );
   const summary = createMemo(() => {
     const context = model();
     return context
@@ -104,7 +95,7 @@ export function ContextNotice(props: ContextNoticeProps) {
           limit: formatCompactTokenCount(context.limit),
           pct: `${context.approximate ? "~" : ""}${context.pct}`,
         })
-      : t("chat.usageRemaining");
+      : t(canOpenContext() ? "chat.composer.contextUsage.title" : "chat.usageRemaining");
   });
   const tooltip = () => {
     const context = model();
@@ -120,7 +111,7 @@ export function ContextNotice(props: ContextNoticeProps) {
   };
   const dashOffset = () => RING_CIRCUMFERENCE * (1 - (model()?.pct ?? 0) / 100);
   return (
-    <Show when={Boolean(model() || quota().status !== "unavailable")}>
+    <Show when={Boolean(model() || quota() || canOpenContext())}>
       {(_visible) => {
         const [open, setOpen] = createSignal(false);
         const [visited, setVisited] = createSignal(false);
@@ -159,15 +150,23 @@ export function ContextNotice(props: ContextNoticeProps) {
                   height="16"
                   aria-hidden="true"
                 >
-                  <circle class="context-ring__track" cx="8" cy="8" r={RING_RADIUS} />
                   <circle
-                    class="context-ring__fill"
+                    class="context-ring__track"
                     cx="8"
                     cy="8"
                     r={RING_RADIUS}
-                    stroke-dasharray={RING_CIRCUMFERENCE.toFixed(2)}
-                    stroke-dashoffset={dashOffset().toFixed(2)}
+                    stroke-dasharray={!model() && canOpenContext() ? "2 2" : undefined}
                   />
+                  <Show when={model()}>
+                    <circle
+                      class="context-ring__fill"
+                      cx="8"
+                      cy="8"
+                      r={RING_RADIUS}
+                      stroke-dasharray={RING_CIRCUMFERENCE.toFixed(2)}
+                      stroke-dashoffset={dashOffset().toFixed(2)}
+                    />
+                  </Show>
                 </svg>
               </summary>
               <div
@@ -177,15 +176,27 @@ export function ContextNotice(props: ContextNoticeProps) {
                 popover="manual"
               >
                 <Show when={visited()}>
-                  <ChatComposerContextPanel
-                    {...props}
-                    model={model()}
-                    currentGroup={currentGroup()}
-                    quotaUnknown={quota().status === "unknown"}
-                    hasSubscription={hasSubscription()}
-                    open={open()}
-                    onOpenContext={props.onOpenContext ? openContext : undefined}
-                  />
+                  <section
+                    class="context-usage__popover"
+                    aria-label={t("chat.composer.contextUsage.title")}
+                  >
+                    <ChatLazyBoundary
+                      fallback={
+                        <p class="context-usage__stats" role="status">
+                          {t("common.loading")}
+                        </p>
+                      }
+                    >
+                      <ChatComposerContextPanel
+                        {...props}
+                        model={model()}
+                        providers={providers()}
+                        quota={quota()}
+                        open={open()}
+                        onOpenContext={canOpenContext() ? openContext : undefined}
+                      />
+                    </ChatLazyBoundary>
+                  </section>
                 </Show>
               </div>
             </details>

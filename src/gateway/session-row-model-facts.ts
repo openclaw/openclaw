@@ -16,6 +16,7 @@ import {
 } from "../infra/agent-run-registry.js";
 import { resolveRuntimeCliBackends } from "../plugins/cli-backends.runtime.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { isAcpSessionKey } from "../sessions/session-key-utils.js";
 import { formatAgentRuntimeLabel } from "../shared/agent-runtime-display.js";
 import { normalizeSessionSearchLiteral } from "../shared/session-search-text.js";
 import { resolveActiveFallbackState } from "../status/fallback-notice-state.js";
@@ -54,6 +55,8 @@ type ModelSearchRow = Pick<
     };
   };
 };
+
+type ModelSearchRuns = SessionListRowContext["subagentRuns"]["inputs"];
 
 type ModelSearchFields = {
   ref: (provider?: string, model?: string) => boolean;
@@ -104,12 +107,24 @@ function visitModelSearchRow(row: ModelSearchRow, fields: ModelSearchFields): bo
   const runtime = source.thinkingProjection.agentRuntime;
   return (
     fields.ref(source.selectedModel?.provider, source.selectedModel?.model) &&
-    fields.ref(source.rowModelIdentity.provider, source.rowModelIdentity.model) &&
+    (!source.selectedModel ||
+      fields.ref(source.rowModelIdentity.provider, source.rowModelIdentity.model)) &&
     fields.runtime(runtime.id) &&
     (!("fallback" in runtime) ||
       typeof runtime.fallback !== "string" ||
       fields.label(formatAgentRuntimeLabel({ id: runtime.id, fallback: runtime.fallback })))
   );
+}
+
+function visitModelSearchRuns(inputs: ModelSearchRuns, fields: ModelSearchFields): boolean {
+  for (const runs of [inputs.runs.values(), inputs.inMemoryRuns]) {
+    for (const run of runs) {
+      if (!fields.ref(undefined, run.model)) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 export function prepareSessionRowModelSearch(
@@ -231,14 +246,7 @@ export function prepareSessionRowModelSearch(
       catalogModel(model);
     }
   }
-  for (const runs of [
-    params.rowContext.subagentRuns.inputs.runs.values(),
-    params.rowContext.subagentRuns.inputs.inMemoryRuns,
-  ]) {
-    for (const run of runs) {
-      ref(undefined, run.model);
-    }
-  }
+  visitModelSearchRuns(params.rowContext.subagentRuns.inputs, collect);
   const inputRefs = refs;
   refs = new Map(Array.from(inputRefs, ([provider, ids]) => [provider, new Set(ids)]));
   for (const snapshot of metadata) {
@@ -325,6 +333,7 @@ export function prepareSessionRowModelSearch(
   return Object.assign(match, {
     coversRow: (row: ModelSearchRow) =>
       agents.has(row.agentId) && visitModelSearchRow(row, covered),
+    coversRuns: (inputs: ModelSearchRuns) => visitModelSearchRuns(inputs, covered),
   });
 }
 
@@ -380,6 +389,7 @@ export function readSessionRowModelFacts(
     sessionKey: key,
     source,
     agentId,
+    acpOwned: isAcpSessionKey(key),
     rowContext,
     preparedRuntimeOwnership: params.preparedRuntimeOwnership,
     allowPluginNormalization: !lightweight,
@@ -393,9 +403,12 @@ export function readSessionRowModelFacts(
     preparedAcpMeta: params.preparedAcpMeta,
   };
   if (!selectedModel) {
+    const acpModel = isAcpSessionKey(key)
+      ? params.preparedAcpMeta?.runtimeOptions?.model?.trim()
+      : undefined;
     return {
       selectedModel,
-      rowModelIdentity: NO_ROW_MODEL_IDENTITY,
+      rowModelIdentity: acpModel ? { model: acpModel } : NO_ROW_MODEL_IDENTITY,
       thinkingProjection:
         purpose === "search"
           ? resolveGatewaySessionUnconfiguredRuntimeProjection(runtimeInput)

@@ -16,13 +16,20 @@ import {
 import type { SubagentAnnounceDeliveryResult } from "../announce/subagent-announce-dispatch.js";
 import type { SubagentRunOutcome } from "../subagent-run-outcome.types.js";
 import { resolveSubagentChildSessionOwner } from "./subagent-child-session-owner.js";
-import { ensureDeliveryState, recordRequesterHandoff } from "./subagent-delivery-state.js";
+import {
+  ensureDeliveryState,
+  recordPrivateConsumption,
+  recordRequesterHandoff,
+} from "./subagent-delivery-state.js";
 import { capFrozenResultText } from "./subagent-registry-helpers.js";
 import type {
   SubagentLifecycleCommonContext,
   SubagentLifecycleOptions,
 } from "./subagent-registry-lifecycle-context.js";
-import { getCurrentSubagentRunOwner } from "./subagent-registry-memory.js";
+import {
+  getCurrentSubagentRunOwner,
+  getSubagentRequesterRunCandidates,
+} from "./subagent-registry-memory.js";
 import { resolveYieldedRunContinuation } from "./subagent-registry-run-pause.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield, hasRequesterTurn } from "./subagent-requester-turn-custody.js";
@@ -64,15 +71,17 @@ export const recordAnnounceDeliveryResult = (
     deliveryState.deliveredAt =
       typeof delivery.deliveredAt === "number" ? delivery.deliveredAt : Date.now();
     deliveryState.lastDropReason = undefined;
+    recordPrivateConsumption(entry, delivery.requesterVisibleFinalDelivered);
     const requesterTurnRunId = entry.requesterTurnRunId?.trim();
     if (
       delivery.path === "direct" &&
       delivery.requesterVisibleFinalDelivered &&
       requesterTurnRunId
     ) {
-      const siblings = [...runs.values()].filter(
+      const siblings = [
+        ...getSubagentRequesterRunCandidates(runs, entry.requesterSessionKey),
+      ].filter(
         (sibling) =>
-          sibling.requesterSessionKey === entry.requesterSessionKey &&
           hasRequesterTurn(sibling, requesterTurnRunId) &&
           sibling.expectsCompletionMessage === true,
       );

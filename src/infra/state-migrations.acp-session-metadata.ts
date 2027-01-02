@@ -237,7 +237,11 @@ async function migrateLegacyAcpSessionMetadataPass(
   for (const target of targets) {
     const sourcePath = safeStatSync(target.storePath)?.isFile()
       ? target.storePath
-      : resolveDeferredPluginSessionStoreSource({ target, env });
+      : resolveDeferredPluginSessionStoreSource({
+          target,
+          env,
+          declared: declaredAgentIds.has(normalizeAgentId(target.agentId)),
+        });
     if (!sourcePath) {
       continue;
     }

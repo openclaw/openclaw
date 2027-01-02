@@ -323,10 +323,12 @@ type CreateTelegramIngressMonitorParams = {
   getConfig: () => OpenClawConfig;
   accountId: string;
   botInfo?: TelegramBotInfo;
+  nativeCommandNames?: ReadonlyMap<string, string>;
   adoptionStallTimeoutMs?: number;
   pollIntervalMs?: number;
   dispatch: TelegramIngressDrainDispatch;
   onDurableAdmission?: (update: unknown, context: { isNew: boolean }) => void | Promise<void>;
+  onAdmissionFailure?: (update: unknown) => void;
   onLog?: (message: string) => void;
   onError?: (error: unknown) => void;
   abortSignal?: AbortSignal;
@@ -522,6 +524,7 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
       resolveNonRetryableFailure: resolveTelegramIngressNonRetryableFailure,
       shouldSupersedePending: createShouldSupersedeTelegramSpooledPending({
         getConfig: params.getConfig,
+        nativeCommandNames: params.nativeCommandNames,
         accountId: params.accountId,
         ...(params.botInfo?.username ? { botUsername: params.botInfo.username } : {}),
       }),
@@ -543,6 +546,7 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
     admissionMode: "while-running",
     createStoppedError: () => new Error("Telegram ingress monitor is stopped."),
     ...(params.onDurableAdmission ? { onDurableAdmission: params.onDurableAdmission } : {}),
+    ...(params.onAdmissionFailure ? { onAdmissionFailure: params.onAdmissionFailure } : {}),
     ...(params.onError ? { onError: params.onError } : {}),
   });
 }

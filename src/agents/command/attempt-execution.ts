@@ -7,25 +7,22 @@ import {
 } from "../../auto-reply/reply/source-turn-id.js";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import {
-  injectTimestamp,
-  timestampOptsFromConfig,
-} from "../../gateway/server-methods/agent-timestamp.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
 import { captureReplyMessageJoinObservation } from "../../sessions/session-controller.message-join-observation.js";
-import { resolveUserPath } from "../../utils.js";
-import { readRunOperatorAuthority } from "../admitted-run-context.js";
+import { isExactToolGrant } from "../../shared/tool-grant.js";
+import { readRunExecutionGrant } from "../admitted-run-context.js";
+import { narrowToolsAllowToSenderCeiling } from "../agent-command-execution-identity.js";
 import { resizeExecApprovalContinuationPrompt } from "../bash-tools.exec-approval-output.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../bootstrap-budget.js";
+import { resolveCliBackendConfig } from "../cli-backends.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
 } from "../cli-execution-auth.js";
 import { isClaudeCliProvider } from "../cli-output-records.js";
-import { hasCliLiveSession } from "../cli-runner/cli-live-session-registry.js";
 import { buildCliMcpDelegationCapabilityBinding } from "../cli-runner/mcp-grant-context.js";
 import { resolveCliRuntimeToolsAllow } from "../cli-runner/tool-policy.js";
 import {
@@ -40,6 +37,7 @@ import {
 } from "../cli-session.js";
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import { resolveConversationToolPolicies } from "../conversation-tool-policy-pipeline.js";
+import { injectTimestamp, timestampOptsFromConfig } from "../date-time.js";
 import { isFallbackAttempt, resolveDelegationCapability } from "../delegation-capability.js";
 import { withAdmittedCliCandidate } from "../embedded-agent-runner/run-entry-cli.js";
 import { mergeForcedEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
@@ -70,7 +68,6 @@ import {
 import {
   buildClaudeCliFallbackContextPrelude,
   resolveCompletionToolPolicy,
-  claudeCliSessionTranscriptHasContent,
   resolveFallbackRetryPrompt,
   rebaseExecApprovalContinuationPromptRange,
 } from "./attempt-execution.helpers.js";
@@ -205,22 +202,33 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     sessionAgentId: params.sessionAgentId,
     sessionEntry: params.sessionEntry,
   });
-  const { completionRetainsRequesterTools, runtimeToolsAllow, disableTools, cliMcpReplay } =
-    resolveCompletionToolPolicy({
-      run: params,
-      trustedSubagentAnnounceHandoff,
-      isSubagentAnnounceHandoff,
-      isRawModelRun,
-      isCliExecutionProvider,
-      cliExecutionProvider,
-      completionNeedsMessageDelivery,
-    });
-  const cliRuntimeToolsAllow = mergeForcedEmbeddedAttemptToolsAllow(runtimeToolsAllow, {
-    forceToolNames:
-      params.opts.swarmCollector && params.opts.swarmOutputSchema
-        ? ["structured_output"]
-        : undefined,
+  const {
+    completionRetainsRequesterTools,
+    runtimeToolsAllow: completionToolsAllow,
+    disableTools,
+    cliMcpReplay,
+  } = resolveCompletionToolPolicy({
+    run: params,
+    trustedSubagentAnnounceHandoff,
+    isSubagentAnnounceHandoff,
+    isRawModelRun,
+    isCliExecutionProvider,
+    cliExecutionProvider,
+    completionNeedsMessageDelivery,
   });
+  // CLI backends run their own tools, so every sender ceiling holds to the read-only allowlist.
+  const runtimeToolsAllow =
+    isCliExecutionProvider && readRunExecutionGrant(params)?.permissionCeiling
+      ? narrowToolsAllowToSenderCeiling(completionToolsAllow)
+      : completionToolsAllow;
+  const cliRuntimeToolsAllow = isExactToolGrant(runtimeToolsAllow)
+    ? runtimeToolsAllow
+    : mergeForcedEmbeddedAttemptToolsAllow(runtimeToolsAllow, {
+        forceToolNames:
+          params.opts.swarmCollector && params.opts.swarmOutputSchema
+            ? ["structured_output"]
+            : undefined,
+      });
   if (params.fallbackRuntimeState && params.fallbackRuntimeState.originRuntime === undefined) {
     params.fallbackRuntimeState.originRuntime =
       !isRawModelRun && isCliExecutionProvider ? "cli" : "embedded";
@@ -334,7 +342,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             })
           : authProfileId;
         const diagnosticOwner = params.deferredLifecycle?.handoffToCli();
-        const cliProcessCwd = params.cwd ? resolveUserPath(params.cwd) : params.workspaceDir;
         const cliContinuationBody = params.opts.execApprovalContinuationPromptRange
           ? resizeExecApprovalContinuationPrompt({
               prompt: params.body,
@@ -397,31 +404,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
           });
           return applyBindingUpdate(cleared);
         };
-        const prepareCliSessionBinding = async () => {
-          if (!isClaudeCliProvider(cliExecutionProvider) || !cliSessionBinding?.sessionId) {
-            return;
-          }
-          if (
-            hasCliLiveSession({
-              backendId: cliExecutionProvider,
-              agentId: params.sessionAgentId,
-              sessionId: params.sessionId,
-              sessionKey: params.sessionKey,
-            }) ||
-            (await claudeCliSessionTranscriptHasContent({
-              sessionId: cliSessionBinding.sessionId,
-              workspaceDir: cliProcessCwd,
-            }))
-          ) {
-            return;
-          }
-
-          log.warn(
-            `cli session reset: provider=${sanitizeForLog(cliExecutionProvider)} reason=transcript-missing sessionKey=${params.sessionKey ?? params.sessionId}`,
-          );
-
-          await clearCliBinding();
-        };
         const mediaTaskIdsBefore = getGeneratedMediaTaskIdsForSessionKey(
           params.sessionKey,
           params.sessionAgentId,
@@ -432,7 +414,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             mediaTaskIdsBefore,
             params.sessionAgentId,
           );
-        await prepareCliSessionBinding();
         const { internalEvents, runtimeContextFragments: supplementalContext } = params.opts;
         let result: EmbeddedAgentRunResult;
         try {
@@ -448,6 +429,15 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
                   },
                 }
               : undefined;
+          const publishStart = publishCliStartOnExecution(params, assertSettlementCurrent);
+          const backend = resolveCliBackendConfig(cliExecutionProvider, params.cfg, {
+            agentId: params.sessionAgentId,
+          })?.config;
+          const waitsForLiveSlot =
+            sessionEntry?.execHost !== "node" &&
+            backend?.liveSession &&
+            backend.input === "stdin" &&
+            backend.output === "jsonl";
           result = await runCliAgent({
             ...buildCommonCommandRunParams(params, {
               disableTools,
@@ -469,7 +459,12 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
               ? params.opts.trustedInternalHandoff
               : undefined,
             abortSignal: params.deferredLifecycle?.signal ?? params.opts.abortSignal,
-            onExecutionStarted: publishCliStartOnExecution(params, assertSettlementCurrent),
+            onExecutionStarted: waitsForLiveSlot ? assertSettlementCurrent : publishStart,
+            onCommandStart: waitsForLiveSlot ? publishStart : undefined,
+            getFallbackQueueDeadlineAtMs:
+              params.isFinalFallbackAttempt === false
+                ? params.opts.getQueueDeadlineAtMs
+                : undefined,
             cronCreatorCallerOrigin: params.opts.cronCreatorAuthorityCapability?.callerOrigin,
             requireExplicitMessageTarget:
               params.opts.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey),
@@ -477,12 +472,16 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             cliSessionBindingFacts: params.opts.cliSessionBindingFacts,
             cliSessionId: cliSessionBinding?.sessionId,
             cliSessionBinding,
+            onMissingCliSessionTranscript: async (sessionId) => {
+              await clearCliBinding(sessionId);
+            },
             forkCliSessionOnResume: cliSessionBinding?.forkNextResume === true,
             persistStoppedFirstCliSession: params.preserveCliSessionBinding
               ? undefined
-              : (binding) =>
+              : (binding, options) =>
                   turn.persistStoppedFirstSession({
                     binding,
+                    replacesInvalidatedSessionId: options?.replacesInvalidatedSessionId,
                     expectedSession: sessionEntry,
                     sessionStore: params.sessionStore,
                   }),
@@ -505,6 +504,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             images: params.opts.images,
             imageOrder: params.opts.imageOrder,
             ...buildCommandAttemptToolContext(params),
+            currentInboundEventKind: params.runContext.currentInboundEventKind,
             toolBindings: params.opts.toolBindings,
             currentChannelId:
               params.runContext.currentChannelId ??
@@ -613,19 +613,22 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     ...buildCommandAttemptToolContext(params),
     messageTo: params.opts.replyTo ?? params.opts.to,
     hasRepliedRef: params.runContext.hasRepliedRef,
-    permissionMode: params.sessionEntry?.permissionMode,
-    sessionRoot:
-      readRunOperatorAuthority(params)?.participationCeiling?.source?.root ??
-      params.sessionEntry?.sessionRoot,
     blindPrompt: params.sessionEntry?.blindPrompt,
     ...(params.pluginGeneration ? { pluginGeneration: params.pluginGeneration } : {}),
     agentHarnessId: isRawModelRun ? undefined : resolveSessionPinnedHarnessId(params.sessionEntry),
-    modelSelectionLocked: !isRawModelRun && params.sessionEntry?.modelSelectionLocked === true,
+    modelSelectionLocked:
+      !isRawModelRun &&
+      (params.modelSelectionLocked === true || params.sessionEntry?.modelSelectionLocked === true),
     agentHarnessRuntimeOverride: embeddedAgentHarnessOverride,
     agentHarnessRuntimePreparationHint:
       agentHarnessPolicy.runtimeSource !== "implicit" ? agentHarnessPolicy.runtime : undefined,
     prompt: effectivePrompt,
     transcriptPrompt: continuationTranscriptBody,
+    clientConversation:
+      params.suppressPromptPersistenceOnRetry ||
+      (!params.isFallbackRetry && effectivePrompt === params.opts.message)
+        ? params.opts.clientConversation
+        : undefined,
     images: shouldForwardImagesToEmbedded ? params.opts.images : undefined,
     imageOrder: shouldForwardImagesToEmbedded ? params.opts.imageOrder : undefined,
     clientTools: params.opts.clientTools,
@@ -635,6 +638,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     resolvedModelSelection: params.resolvedModelSelection,
     preparedModelProfile: params.preparedModelProfile,
     modelThinkingCapability: params.modelThinkingCapability,
+    requestedThinkLevel: params.plan?.requestedThinkLevel,
     modelFallbacksOverride: params.modelFallbacksOverride,
     authProfileId,
     authProfileIdSource: authProfileId ? harnessAuthSelection.authProfileIdSource : undefined,

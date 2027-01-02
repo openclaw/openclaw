@@ -4,6 +4,7 @@ import type { ActiveMediaModel } from "../../packages/media-understanding-common
 import {
   applyAttachmentMarkerBudget,
   type AttachmentContextBlock,
+  formatAudioTranscriptForDisplay,
   formatAudioTranscripts,
   formatMediaUnderstandingBody,
   renderMediaAttachmentDisposition,
@@ -15,6 +16,7 @@ import type {
 } from "../../packages/media-understanding-common/src/types.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import type { MsgContext } from "../auto-reply/templating.js";
+import { isTranscriptCommand, markTranscriptCommand } from "../auto-reply/transcript-command.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
 import { normalizeMediaFacts } from "../media/media-facts.js";
@@ -32,6 +34,8 @@ import { buildProviderRegistry, normalizeMediaAttachments, runCapability } from 
 
 export type ApplyMediaUnderstandingResult = {
   extractedFileImages: ExtractedFileImage[];
+  titleSource?: string;
+  renderMediaBody?: (body: string) => string;
   enableLocalPathSelfServe?: (
     contexts: MsgContext[],
     stagedPaths?: ReadonlyMap<number, string>,
@@ -59,10 +63,15 @@ export async function applyMediaUnderstanding(params: {
   deliveredImageIndexes?: ReadonlySet<number>;
 }): Promise<ApplyMediaUnderstandingResult> {
   const { ctx, cfg } = params;
-  const commandCandidates = [ctx.CommandBody, ctx.RawBody, ctx.Body];
-  const originalUserText = commandCandidates
-    .map((value) => normalizeOptionalString(value))
-    .find(Boolean);
+  // Body can carry channel history. Use it only when the channel supplied no separate user text;
+  // an empty RawBody or CommandBody means the sender typed nothing.
+  const senderText =
+    normalizeOptionalString(ctx.CommandBody) ?? normalizeOptionalString(ctx.RawBody);
+  const originalUserText =
+    senderText ??
+    ((ctx.CommandBody ?? ctx.RawBody) === undefined
+      ? normalizeOptionalString(ctx.Body)
+      : undefined);
 
   const media = normalizeMediaFacts(ctx.media);
   const attachments = normalizeMediaAttachments(ctx);
@@ -176,27 +185,76 @@ export async function applyMediaUnderstanding(params: {
       ctx.MediaUnderstandingDecisions = [...(ctx.MediaUnderstandingDecisions ?? []), ...decisions];
     }
 
+    const audioOutputs = outputs.filter((output) => output.kind === "audio.transcription");
+    let titleSource: string | undefined;
+    const prepared = ctx.MediaUnderstandingTranscriptText;
+    const preflight = prepared === undefined ? ctx.Transcript?.trim() : undefined;
+    if (audioOutputs.length > 0 || preflight) {
+      if (senderText) {
+        // Preflight can project normalized speech into CommandBody while the raw caption stays empty.
+        markTranscriptCommand(
+          ctx,
+          preflight && ctx.RawBody !== undefined
+            ? !ctx.RawBody.trim()
+            : isTranscriptCommand(ctx, senderText),
+        );
+      }
+      const quoted =
+        preflight &&
+        attachments.some(
+          (attachment) =>
+            attachment.alreadyTranscribed &&
+            resolveAttachmentKind(attachment) === "audio" &&
+            media[attachment.index]?.source === "quote",
+        );
+      const currentAudio = audioOutputs.filter(
+        (output) =>
+          audioAttachmentIndexes.has(output.attachmentIndex) &&
+          media[output.attachmentIndex]?.source !== "quote",
+      );
+      const current = formatAudioTranscripts(currentAudio);
+      titleSource = (quoted ? undefined : preflight) || currentAudio[0]?.text.trim();
+      ctx.MediaUnderstandingTranscriptText = [
+        prepared,
+        formatAudioTranscriptForDisplay({
+          caption: prepared ? undefined : (ctx.rawText ?? ctx.RawBody ?? ctx.CommandBody),
+          transcript: [quoted ? undefined : preflight, current].filter(Boolean).join("\n\n"),
+        }),
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+    }
     if (outputs.length > 0) {
-      const audioOutputs = outputs.filter((output) => output.kind === "audio.transcription");
       if (audioOutputs.length > 0) {
         const transcript = formatAudioTranscripts(audioOutputs);
         ctx.Transcript = transcript;
-        if (originalUserText) {
-          ctx.CommandBody = originalUserText;
-          ctx.RawBody = originalUserText;
-        } else {
-          ctx.CommandBody = transcript;
-          ctx.RawBody = transcript;
+        // Real STT outputs only; the synthetic too-small placeholder is not a transcription.
+        if (audioAttachmentIndexes.size > 0) {
+          const facts = normalizeMediaFacts(ctx.media);
+          for (const index of audioAttachmentIndexes) {
+            const fact = facts[index];
+            if (fact) {
+              fact.transcribed = true;
+            }
+          }
+          ctx.media = facts;
         }
-        const audioCfg = cfg.tools?.media?.audio;
-        const echoTranscript = formatAudioTranscripts(
-          audioOutputs.filter((output) => media[output.attachmentIndex]?.source !== "quote"),
+        const senderOutputs = audioOutputs.filter(
+          (output) => media[output.attachmentIndex]?.source !== "quote",
         );
-        if (audioCfg?.echoTranscript && echoTranscript) {
+        const senderTranscript =
+          senderOutputs.length > 0 ? formatAudioTranscripts(senderOutputs) : "";
+        if (originalUserText == null && senderTranscript) {
+          markTranscriptCommand(ctx, true);
+        }
+        ctx.CommandBody = originalUserText ?? senderTranscript;
+        ctx.RawBody = originalUserText ?? senderTranscript;
+        const audioCfg = cfg.tools?.media?.audio;
+        if (audioCfg?.echoTranscript && senderTranscript) {
           await sendTranscriptEcho({
             ctx,
             cfg,
-            transcript: echoTranscript,
+            transcript: senderTranscript,
             format: audioCfg.echoFormat ?? DEFAULT_ECHO_TRANSCRIPT_FORMAT,
           });
         }
@@ -208,7 +266,7 @@ export async function applyMediaUnderstanding(params: {
     }
     const fileContext =
       params.processingMode === "audio-only"
-        ? { blocks: [], images: [], localPathSelfServeUpgrades: [] }
+        ? { blocks: [], images: [], extractedTexts: [], localPathSelfServeUpgrades: [] }
         : await extractFileContext({
             attachments,
             cache,
@@ -222,6 +280,17 @@ export async function applyMediaUnderstanding(params: {
               ? () => assertMediaExecutionCurrent(params.execution)
               : undefined,
           });
+    titleSource ||=
+      outputs
+        .find(
+          (output) =>
+            output.kind !== "audio.transcription" &&
+            media[output.attachmentIndex]?.source !== "quote",
+        )
+        ?.text.trim() ||
+      fileContext.extractedTexts
+        .find((file) => media[file.attachmentIndex]?.source !== "quote" && file.text.trim())
+        ?.text.trim();
     const processedCapabilities = new Set(decisions.map((decision) => decision.capability));
     const markerDecisions = ctx.MediaUnderstandingDecisions ?? [];
     const deliveredImageIndexes = params.deliveredImageIndexes;
@@ -257,6 +326,7 @@ export async function applyMediaUnderstanding(params: {
       return text ? [{ text, consumesMarkerBudget: true }] : [];
     });
     const contextBlocks = applyAttachmentMarkerBudget([...fileContext.blocks, ...mediaMarkers]);
+    let renderMediaBody: ApplyMediaUnderstandingResult["renderMediaBody"];
     if (outputs.length > 0 || contextBlocks.length > 0) {
       const fileSuffix = contextBlocks.length > 0 ? contextBlocks.join("\n\n").trim() : undefined;
       const enrich = (body?: string, suffix = fileSuffix) => {
@@ -267,10 +337,11 @@ export async function applyMediaUnderstanding(params: {
         const base = typeof formatted === "string" ? formatted.trim() : "";
         return base ? `${base}\n\n${suffix}`.trim() : suffix;
       };
+      renderMediaBody = enrich;
       const agentBody = ctx.agentText ?? ctx.BodyForAgent ?? ctx.Body;
-      if (mediaMarkers.length > 0) {
+      if (mediaMarkers.length > 0 && ctx.MediaUnderstandingTranscriptText === undefined) {
         ctx.MediaUnderstandingTranscriptText = enrich(
-          ctx.MediaUnderstandingTranscriptText ?? agentBody,
+          agentBody,
           applyAttachmentMarkerBudget(fileContext.blocks).join("\n\n"),
         );
       }
@@ -281,6 +352,8 @@ export async function applyMediaUnderstanding(params: {
 
     return {
       extractedFileImages: fileContext.images,
+      titleSource,
+      renderMediaBody,
       ...(fileContext.localPathSelfServeUpgrades.length > 0
         ? {
             enableLocalPathSelfServe: (

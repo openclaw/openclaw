@@ -67,8 +67,7 @@ export function prepareProviderManifestModelDefaults(params: {
   const bundled = params.origin === "bundled";
   if (
     (!bundled &&
-      (providerCatalogEntry !== undefined ||
-        (params.origin !== "global" && params.origin !== "config") ||
+      ((params.origin !== "global" && params.origin !== "config") ||
         !params.officialProviders?.length)) ||
     !modelCatalog?.providers ||
     (providerCatalogEntry === undefined
@@ -81,13 +80,15 @@ export function prepareProviderManifestModelDefaults(params: {
   const selected = associations.filter((entry) => {
     if (
       entry.pluginId !== params.pluginId ||
-      entry.providerCatalogEntry !== providerCatalogEntry ||
+      (bundled || providerCatalogEntry === undefined
+        ? entry.providerCatalogEntry
+        : entry.packagedProviderCatalogEntry) !== providerCatalogEntry ||
       (!bundled && !params.officialProviders?.includes(entry.provider))
     ) {
       return false;
     }
     const models = modelCatalog.providers?.[entry.provider]?.models;
-    if (providerCatalogEntry !== undefined) {
+    if (bundled && providerCatalogEntry !== undefined) {
       return models?.some((model) => model.id === entry.model);
     }
     const rows = models?.filter((model) => model.id === entry.model);

@@ -389,7 +389,6 @@ async function finalizeLineInboundContext<Event extends MessageEvent | PostbackE
       GroupSubject: params.source.isGroup
         ? (groupName ?? params.source.groupId ?? params.source.roomId)
         : undefined,
-      GroupSystemPrompt: normalizeOptionalString(groupConfig?.systemPrompt),
     },
   });
 

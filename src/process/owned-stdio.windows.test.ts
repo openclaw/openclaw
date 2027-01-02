@@ -296,6 +296,25 @@ it.each<[JobPhase, boolean]>([
   }
 });
 
+it("hands off argv only after the Job launcher is ready and before sending the command", async () => {
+  const handoff = vi.fn();
+  const supervisor = createProcessSupervisor();
+  const run = await supervisor.spawn({
+    mode: "child",
+    ...fixture,
+    input: "",
+    prepareInput: handoff,
+    onInputSubmitted: vi.fn(),
+  });
+  observeJob();
+  finishRoot();
+  await run.wait();
+  await supervisor.shutdown();
+  expect(native.spawn).toHaveBeenCalledBefore(handoff);
+  expect(handoff).toHaveBeenCalledBefore(stub.sendMock);
+  expect(stub.sendMock.mock.calls[0]?.[0]).toMatchObject({ args: ["fixture"] });
+});
+
 it.each([
   ["owned", "ENOENT", "spawn missing-command"],
   ["scheduled", "ENOENT", "spawn missing-command"],

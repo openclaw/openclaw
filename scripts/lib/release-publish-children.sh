@@ -647,8 +647,9 @@ wait_for_run_background() {
   local expected_sha="$3"
   local result_file="$4"
   local approve_environments="${5:-true}"
+  local wait_for_terminal="${6:-false}"
   (
-    if wait_for_run "${workflow}" "${run_id}" "${expected_sha}" "" "${approve_environments}"; then
+    if wait_for_run "${workflow}" "${run_id}" "${expected_sha}" "" "${approve_environments}" "${wait_for_terminal}"; then
       printf 'success\n' > "${result_file}"
     else
       printf 'failure\n' > "${result_file}"
@@ -906,6 +907,15 @@ assert_initial_release_body() {
   fi
 }
 
+assert_release_snapshot_unchanged() {
+  local current_state
+  current_state="$(gh_read release view "${RELEASE_TAG}" --repo "$GITHUB_REPOSITORY" --json isDraft,body)" || return 1
+  if [[ "$current_state" != "$1" ]]; then
+    echo "Release body or draft state changed; reconcile the current release before editing notes." >&2
+    return 1
+  fi
+}
+
 create_or_update_github_release() {
   local existing_body existing_body_file existing_state release_version title latest_arg prerelease_arg
   verify_release_tag_target
@@ -939,6 +949,7 @@ create_or_update_github_release() {
     fi
 
     verify_release_tag_target || return 1
+    assert_release_snapshot_unchanged "${existing_state}" || return 1
     gh release edit "${RELEASE_TAG}" --repo "$GITHUB_REPOSITORY" \
       --title "${title}" \
       --notes-file "${prepared_release_notes_file}" \
@@ -1199,7 +1210,7 @@ NODE
 release_evidence_zip_trees_match() {
   local source_path="$1"
   local existing_path="$2"
-  python3 "${GITHUB_WORKSPACE}/.release-harness/scripts/compare-release-evidence-zip.py" \
+  node "${GITHUB_WORKSPACE}/.release-harness/scripts/compare-release-evidence-zip.mjs" \
     "${source_path}" "${existing_path}"
 }
 
@@ -1304,6 +1315,7 @@ upload_release_evidence_assets() {
 
 wait_for_core_npm_visibility() {
   local version="${RELEASE_TAG#v}" selector="${RELEASE_NPM_DIST_TAG}" started=$SECONDS
+  local tarball="https://registry.npmjs.org/openclaw/-/openclaw-${version}.tgz" status
   local deadline=$((SECONDS + ${RELEASE_NPM_VISIBILITY_TIMEOUT_SECONDS:-3600})) document state last_state=""
   while true; do
     state="registry unavailable"
@@ -1312,8 +1324,20 @@ wait_for_core_npm_visibility() {
       state="$(jq -cr --arg version "$version" --arg selector "$selector" \
         '{versionVisible: (.versions[$version] != null), selectorVersion: (."dist-tags"[$selector] // null)}' <<< "$document" 2>/dev/null)" || state="invalid registry document"
       if jq -e --arg version "$version" '.versionVisible == true and .selectorVersion == $version' <<< "$state" >/dev/null 2>&1; then
-        echo "- npm registry: openclaw@${version} visible under ${selector} after $((SECONDS - started))s" >> "$GITHUB_STEP_SUMMARY"
-        return 0
+        # The packument can lead the public tarball. Probe the install URL without replaying the write.
+        if status="$(curl -sS --connect-timeout 10 --max-time 60 --range 0-0 \
+          -H 'Cache-Control: no-cache' --output /dev/null --write-out '%{http_code}' "$tarball")"; then
+          case "$status" in
+            200|206)
+              echo "- npm registry: openclaw@${version} visible under ${selector}, tarball readable after $((SECONDS - started))s" >> "$GITHUB_STEP_SUMMARY"
+              return 0
+              ;;
+            404|408|425|429|5??) state="metadata visible, tarball HTTP ${status}" ;;
+            *) echo "Unexpected tarball HTTP ${status} for ${tarball}" >&2; return 1 ;;
+          esac
+        else
+          state="metadata visible, tarball unavailable"
+        fi
       fi
     fi
     if [[ "$state" != "$last_state" ]]; then
@@ -1326,54 +1350,6 @@ wait_for_core_npm_visibility() {
     fi
     sleep 15
   done
-}
-
-sync_npm_beta_floor() {
-  [[ "${RELEASE_NPM_DIST_TAG}" == latest ]] || return 0
-  local repo="${RELEASE_LEDGER_REPOSITORY:-openclaw/releases}" response run_id run_url reason
-  local started=$SECONDS last_progress=$SECONDS last_status="" status
-  local deadline=$((SECONDS + ${RELEASE_NPM_DIST_TAG_SYNC_TIMEOUT_SECONDS:-3000}))
-  local manual="run gh workflow run openclaw-npm-dist-tags.yml --repo ${RELEASE_LEDGER_REPOSITORY:-openclaw/releases} --ref main -f mode=sync_beta_to_stable before verification"
-  reason="release-ledger token unavailable"
-  if [[ -n "${RELEASE_LEDGER_TOKEN:-}" ]]; then
-    reason="release-ledger dispatch failed"
-    if response="$(GH_TOKEN="$RELEASE_LEDGER_TOKEN" gh api --method POST \
-      -H 'X-GitHub-Api-Version: 2026-03-10' "repos/${repo}/actions/workflows/openclaw-npm-dist-tags.yml/dispatches" \
-      --input - <<< '{"ref":"main","inputs":{"mode":"sync_beta_to_stable"}}')" &&
-      run_id="$(jq -er '.workflow_run_id | tostring | select(test("^[1-9][0-9]*$"))' <<< "$response")"; then
-      run_url="https://github.com/${repo}/actions/runs/${run_id}"
-      while true; do
-        if ! response="$(GH_TOKEN="$RELEASE_LEDGER_TOKEN" gh_read --accepted-run api "repos/${repo}/actions/runs/${run_id}")"; then
-          reason="could not confirm the accepted sync run's status (${run_url}); inspect that run before resuming publication"
-          echo "::error::npm beta floor: ${reason}" >&2
-          echo "- npm beta floor: ${reason}" >> "$GITHUB_STEP_SUMMARY"
-          return 1
-        fi
-        status="$(jq -r '.status' <<< "$response")"
-        if [[ "$status" != "$last_status" ]] || (( SECONDS - last_progress >= 300 )); then
-          echo "npm beta floor sync: ${run_url} status=${status} elapsed=$((SECONDS - started))s" >&2
-          last_status="$status" last_progress=$SECONDS
-        fi
-        if [[ "$status" == completed ]]; then
-          if [[ "$(jq -r '.conclusion' <<< "$response")" == success ]]; then
-            echo "- npm beta floor: synced (${run_url})" >> "$GITHUB_STEP_SUMMARY"
-            return 0
-          fi
-          reason="sync concluded $(jq -r '.conclusion' <<< "$response") (${run_url})"
-          break
-        fi
-        if (( SECONDS >= deadline )); then
-          reason="parent's own sync run is still in progress (${run_url}); status=${status} after $((SECONDS - started))s; verification was not judged against it. Inspect that run before resuming publication"
-          echo "::error::npm beta floor: ${reason}" >&2
-          echo "- npm beta floor: ${reason}" >> "$GITHUB_STEP_SUMMARY"
-          return 1
-        fi
-        sleep 15
-      done
-    fi
-  fi
-  echo "::warning::npm beta floor: ${reason}; ${manual}" >&2
-  echo "- npm beta floor: ${reason}; ${manual}" >> "$GITHUB_STEP_SUMMARY"
 }
 
 verify_published_release() {
@@ -1510,9 +1486,12 @@ NODE
 
 append_release_proof_to_github_release() {
   local release_version proof_file notes_file metadata_file evidence_path tarball integrity telegram_line clawhub_line android_line
-  local current_body
-  current_body="$(gh_read release view "${RELEASE_TAG}" --repo "$GITHUB_REPOSITORY" --json body --jq '.body')" || return 1
-  assert_initial_release_body "${current_body}" || return 1
+  local existing_state existing_body_file
+  existing_state="$(gh_read release view "${RELEASE_TAG}" --repo "$GITHUB_REPOSITORY" --json isDraft,body)" || return 1
+  existing_body_file="${RUNNER_TEMP}/release-notes-before-proof.md"
+  printf '%s' "$existing_state" | jq -er '.body | strings' > "$existing_body_file" || return 1
+  assert_initial_release_body "$(cat "$existing_body_file")" || return 1
+  canonical_release_body_matches "$existing_body_file" || return 1
 
   release_version="${RELEASE_TAG#v}"
   proof_file="${RUNNER_TEMP}/release-verification.md"
@@ -1593,9 +1572,8 @@ NODE
   render_github_release_notes "${notes_file}" "${proof_file}" "${metadata_file}"
 
 
-  current_body="$(gh_read release view "${RELEASE_TAG}" --repo "$GITHUB_REPOSITORY" --json body --jq '.body')" || return 1
-  assert_initial_release_body "${current_body}" || return 1
   verify_release_tag_target || return 1
+  assert_release_snapshot_unchanged "${existing_state}" || return 1
   gh release edit "${RELEASE_TAG}" --repo "$GITHUB_REPOSITORY" --notes-file "${notes_file}"
   if jq -e '.verificationIncluded == true' "${metadata_file}" >/dev/null; then
     echo "- Release proof: appended to GitHub release" >> "$GITHUB_STEP_SUMMARY"

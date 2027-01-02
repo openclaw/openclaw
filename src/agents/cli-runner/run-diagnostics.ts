@@ -13,15 +13,20 @@ import {
 import { resolveDiagnosticModelContentCapturePolicy } from "../../infra/diagnostic-llm-content.js";
 import {
   createChildDiagnosticTraceContext,
+  createDiagnosticTraceContext,
   createDiagnosticTraceContextFromActiveScope,
   freezeDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
+import { hasDiagnosticTracePropagationConsumer } from "../../infra/diagnostic-trace-propagation.js";
+import { isHostGeneratedInputProvenance } from "../../sessions/input-provenance.js";
+import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.identity.js";
 import { resolveDiagnosticModelResponse } from "../diagnostic-model-response.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import { isSignalTimeoutReason, isTimeoutError } from "../failover-error.js";
 import { subscribeAgentCommentaryDiagnostics } from "../harness/commentary-diagnostics.js";
+import { emitHarnessRunStarted } from "../harness/run-diagnostics.js";
 import type { RunCliAgentParams } from "./types.js";
 
 type ClaudeCliRunPhase = DiagnosticHarnessRunErrorEvent["phase"];
@@ -37,6 +42,8 @@ type ClaudeCliRunDiagnosticParams = Pick<
   RunCliAgentParams,
   | "abortSignal"
   | "agentId"
+  | "inputProvenance"
+  | "replyOperation"
   | "messageChannel"
   | "messageProvider"
   | "model"
@@ -47,6 +54,26 @@ type ClaudeCliRunDiagnosticParams = Pick<
   | "trigger"
   | "isolatedCompletionPurpose"
 >;
+
+function createHarnessTrace(params: ClaudeCliRunDiagnosticParams) {
+  const { replyOperation, inputProvenance } = params;
+  if (
+    (params.isolatedCompletionPurpose ?? params.trigger) === "user" &&
+    replyOperation &&
+    !inputProvenance?.sourceTool &&
+    !isHostGeneratedInputProvenance(inputProvenance) &&
+    hasDiagnosticTracePropagationConsumer()
+  ) {
+    const claim = getSessionControllerEntryForOperation(replyOperation).mailbox?.claim;
+    const input = claim?.operation === replyOperation ? claim.inputs.at(-1) : undefined;
+    if (input) {
+      return input.diagnosticTrace
+        ? createChildDiagnosticTraceContext(input.diagnosticTrace)
+        : createDiagnosticTraceContext();
+    }
+  }
+  return createDiagnosticTraceContextFromActiveScope();
+}
 
 function diagnosticBase(params: ClaudeCliRunDiagnosticParams, trace: DiagnosticTraceContext) {
   const channel = params.messageChannel ?? params.messageProvider;
@@ -68,7 +95,7 @@ export async function runClaudeCliAgentTurnWithDiagnostics(
   params: ClaudeCliRunDiagnosticParams,
   run: (lifecycle: ClaudeCliRunDiagnosticLifecycle) => Promise<EmbeddedAgentRunResult>,
 ): Promise<EmbeddedAgentRunResult> {
-  const harnessTrace = freezeDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope());
+  const harnessTrace = freezeDiagnosticTraceContext(createHarnessTrace(params));
   const runTrace = freezeDiagnosticTraceContext(createChildDiagnosticTraceContext(harnessTrace));
   const harnessBase = {
     ...diagnosticBase(params, harnessTrace),
@@ -128,10 +155,7 @@ export async function runClaudeCliAgentTurnWithDiagnostics(
     },
   };
 
-  emitTrustedDiagnosticEvent({
-    type: "harness.run.started",
-    ...harnessBase,
-  });
+  emitHarnessRunStarted(harnessBase);
   emitTrustedDiagnosticEvent({
     type: "run.started",
     ...runBase,
@@ -149,6 +173,12 @@ export async function runClaudeCliAgentTurnWithDiagnostics(
             : "completed";
     const resultErrorMessage = result.meta.error?.message;
     const runErrorMessage = runOutcome === "error" ? resultErrorMessage : undefined;
+    const harnessOutcome =
+      result.meta.timeoutPhase !== undefined
+        ? "timed_out"
+        : runOutcome === "blocked"
+          ? "error"
+          : runOutcome;
     emitTrustedDiagnosticEventWithPrivateData(
       {
         type: "run.completed",
@@ -167,12 +197,10 @@ export async function runClaudeCliAgentTurnWithDiagnostics(
         type: "harness.run.completed",
         ...harnessBase,
         durationMs: Date.now() - startedAt,
-        outcome:
-          result.meta.timeoutPhase !== undefined
-            ? "timed_out"
-            : runOutcome === "blocked"
-              ? "error"
-              : runOutcome,
+        outcome: harnessOutcome,
+        ...(harnessOutcome === "error"
+          ? { errorCategory: runOutcome === "blocked" ? "hook_block" : result.meta.error?.kind }
+          : {}),
         ...(result.meta.yielded !== undefined ? { yieldDetected: result.meta.yielded } : {}),
       },
       completionPrivateData(

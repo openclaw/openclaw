@@ -111,6 +111,8 @@ export type TestChatPane = HTMLElement &
     ) => ChatPageHost["sidebarLayout"];
     connectedClient: GatewayBrowserClient | null;
     applyGatewaySnapshot: (snapshot: ApplicationContext["gateway"]["snapshot"]) => void;
+    onHeaderVersionsOpenChange: (open: boolean, close?: () => void) => void;
+    setPaneSessionKey: (sessionKey: string) => string | null;
     catalogLoadGeneration: number;
     continueCatalogSession: ChatPaneRuntime["continueCatalogSession"];
     forkFromMessage: (entryId: string) => Promise<void>;
@@ -142,9 +144,11 @@ export type TestChatPane = HTMLElement &
     handleTranscriptHistoryIntent: (event: Event) => void;
     historyAutoLoadBlocked: boolean;
     historyReaderIntent: boolean;
-    transcriptScrollTop: number | null;
+    transcriptEndDistance: number | null;
     evaluateHistoryEdge: (beforeInitialReveal?: boolean) => boolean | void;
+    reconcileHistoryAfterRender: () => void;
     loadCatalogSession: ChatPaneRuntime["loadCatalogSession"];
+    downloadCatalogAttachment: ChatPaneRuntime["downloadCatalogAttachment"];
     prependUniqueCatalogMessages: (messages: unknown[]) => unknown[];
     loadOlderMessages: (readerIntent?: boolean) => Promise<boolean>;
     resetOlderMessagesViewport: () => void;

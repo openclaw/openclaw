@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createRebindableDirectoryAlias } from "../test-utils/symlink-rebind-race.js";
 import { createApplyPatchTool } from "./apply-patch.js";
 import { applyPatch, createMemoryPatchSandbox } from "./apply-patch.test-support.js";
+import { writeHostFile } from "./host-file-write.js";
 import { isHostRootEscapeError } from "./sandbox-paths.js";
 import { resolveSandboxFileMutationQueueKey } from "./sandbox/file-mutation-identity.js";
 import { createSandboxFsBridgeFromResolver } from "./test-helpers/host-sandbox-fs-bridge.js";
@@ -68,6 +69,48 @@ async function expectMissingPath(operation: Promise<unknown>) {
 }
 
 describe("applyPatch", () => {
+  it.each([
+    { name: "launch.cmd", content: "@echo off\n+echo ready", envelope: "\n" },
+    { name: "launch.BAT", content: "@echo off\n+echo ready", envelope: "\r\n" },
+    { name: "legacy.cmd", content: "@echo off\recho ready", envelope: "\n" },
+  ])("creates $name with CMD-compatible line endings", async ({ name, content, envelope }) => {
+    const dir = makeDir();
+    const input = buildAddFilePatch(name, content).replace(/\n/g, envelope);
+
+    await createApplyPatchTool({ cwd: dir }).execute("create-batch", { input });
+
+    expect(await fs.readFile(path.join(dir, name), "utf8")).toBe("@echo off\r\necho ready\r\n");
+  });
+
+  it("keeps new batch line endings through a later update in the same sandbox patch", async () => {
+    const memory = createMemoryPatchSandbox();
+    await applyPatch(
+      `*** Begin Patch
+*** Add File: launch.cmd
++@echo off
++echo before
+*** Update File: launch.cmd
+@@
+-echo before
++echo after
+*** End Patch`,
+      memory.options,
+    );
+
+    expect(memory.files.get("/sandbox/launch.cmd")).toBe("@echo off\r\necho after\r\n");
+  });
+
+  it("preserves existing LF batch content when updating and moving", async () => {
+    const memory = createMemoryPatchSandbox({ "source.cmd": "@echo off\necho before\n" });
+    await applyPatch(
+      buildUpdatePatch("source.cmd", "-echo before\n+echo after", "dest.bat"),
+      memory.options,
+    );
+
+    expect(memory.files.get("/sandbox/dest.bat")).toBe("@echo off\necho after\n");
+    expect(memory.files.has("/sandbox/source.cmd")).toBe(false);
+  });
+
   it.each([
     { name: "empty", input: "", message: "Provide a patch input." },
     { name: "syntax", input: "bad patch", message: "The first line of the patch" },
@@ -211,6 +254,35 @@ describe("applyPatch", () => {
     expect(memory.files.has("/sandbox/source.txt")).toBe(false);
     expect(result.details.summary.modified).toEqual(["dest.txt"]);
   });
+
+  it.runIf(process.platform !== "win32").each([false, true])(
+    "keeps moved scripts executable and writable within destination defaults (workspaceOnly=%s)",
+    async (workspaceOnly) => {
+      const { dir, file } = await makeFile("#!/bin/sh\necho old\n", "old.sh");
+      await fs.chmod(file, 0o550);
+      const patch = [
+        "*** Begin Patch",
+        "*** Update File: old.sh",
+        "*** Move to: nested/new.sh",
+        "@@",
+        "-echo old",
+        "+echo moved",
+        "*** Update File: nested/new.sh",
+        "@@",
+        "-echo moved",
+        "+echo final",
+        "*** End Patch",
+      ].join("\n");
+
+      await applyPatch(patch, { cwd: dir, workspaceOnly });
+
+      const moved = path.join(dir, "nested/new.sh");
+      const defaultMode = workspaceOnly ? 0o600 : 0o666 & ~process.umask();
+      expect((await fs.stat(moved)).mode & 0o777).toBe(defaultMode | 0o110);
+      await expect(fs.readFile(moved, "utf8")).resolves.toBe("#!/bin/sh\necho final\n");
+      await expectMissingPath(fs.stat(file));
+    },
+  );
 
   it.each(["./source.txt", "/sandbox/./source.txt", "/sandbox//source.txt"])(
     "updates in place when legacy bridge move target %s names the source file",
@@ -572,6 +644,41 @@ describe("applyPatch through directory aliases", () => {
 describe("apply_patch unrestricted host writes", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("publishes a new host file with its original mode and preserves it on an add collision", async () => {
+    const dir = makeDir();
+    const target = path.join(dir, "created.txt");
+    await writeHostFile(target, "original 世界\n");
+    await expect(fs.readFile(target, "utf8")).resolves.toBe("original 世界\n");
+    if (process.platform !== "win32") {
+      expect((await fs.stat(target)).mode & 0o777).toBe(0o666 & ~process.umask());
+    }
+
+    await expect(
+      applyPatch(buildAddFilePatch(target, "replacement"), { cwd: dir, workspaceOnly: false }),
+    ).rejects.toThrow(/the file already exists/);
+    await expect(fs.readFile(target, "utf8")).resolves.toBe("original 世界\n");
+    await expect(fs.readdir(dir)).resolves.toEqual(["created.txt"]);
+  });
+
+  it("leaves no file or staging artifact when host create authority is refused", async () => {
+    const dir = makeDir();
+    const refused = new Error("Host-create authority changed");
+    let prepared = 0;
+    await expect(
+      writeHostFile(path.join(dir, "refused.txt"), "unpublished", undefined, async () => {
+        if (++prepared === 1) {
+          return { assertCurrent: () => {} };
+        }
+        return {
+          assertCurrent() {
+            throw refused;
+          },
+        };
+      }),
+    ).rejects.toBe(refused);
+    await expect(fs.readdir(dir)).resolves.toEqual([]);
   });
 
   function failWrites(filePath: string, originalByteLength: number, phase: "prefix" | "extension") {

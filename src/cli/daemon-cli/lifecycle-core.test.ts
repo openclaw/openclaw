@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
 import { GatewayRestartPreparationError } from "../../infra/restart-intent-error.js";
+import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { expectNoCalls, expectPartialCall } from "./lifecycle-assertions.test-support.js";
@@ -260,6 +261,29 @@ it("rejects unsupported-platform start before not-loaded recovery", async () => 
   });
 });
 
+it("suggests the selected node host when systemd is unavailable", async () => {
+  missingService();
+  mockProcessPlatform("linux");
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  vi.spyOn(
+    await import("../../daemon/systemd.js"),
+    "isSystemdUserServiceAvailable",
+  ).mockResolvedValue(false);
+  vi.spyOn(await import("../../infra/wsl.js"), "isWSL").mockResolvedValue(false);
+
+  await expect(start({ serviceNoun: "Node" })).rejects.toThrow("__exit__:1");
+
+  const { hintItems } = readJsonLog();
+  expect(hintItems).toContainEqual({
+    kind: "systemd-unavailable",
+    text: expect.stringContaining("run the node host under your supervisor"),
+  });
+  expect(hintItems).toContainEqual({
+    kind: "container-foreground",
+    text: expect.stringContaining("openclaw --profile work node run"),
+  });
+});
+
 it("fails restart with the container hint when no service is installed", async () => {
   missingService();
   const hasInstalledDefinition = vi.fn(async () => false);
@@ -402,6 +426,34 @@ it("skips drift warning when disabled", async () => {
   expectNoCalls(loadConfig, service.readCommand, writeGatewayRestartIntentSync);
   const payload = readJsonLog();
   expect(payload.warnings).toBeUndefined();
+});
+
+it.each([
+  { status: "running", state: "active", subState: "running" },
+  { status: "unknown", state: "activating", subState: "auto-restart" },
+])("stops a disabled systemd unit in $subState before unmanaged recovery", async (runtime) => {
+  mockProcessPlatform("linux");
+  service.isLoaded.mockResolvedValue(false);
+  service.readRuntime.mockResolvedValue(runtime);
+  const onNotLoaded = vi.fn(async () => null);
+
+  await runServiceStop({ ...createServiceRunArgs(), onNotLoaded });
+
+  expect(service.stop).toHaveBeenCalledOnce();
+  expect(onNotLoaded).not.toHaveBeenCalled();
+  expect(readJsonLog()).toMatchObject({ result: "stopped", service: { loaded: false } });
+});
+
+it("does not fall back after uncertain systemd runtime inspection cleanup", async () => {
+  mockProcessPlatform("linux");
+  service.isLoaded.mockResolvedValue(false);
+  service.readRuntime.mockRejectedValue(new CommandProcessCleanupError());
+  const onNotLoaded = vi.fn(async () => null);
+
+  await expect(runServiceStop({ ...createServiceRunArgs(), onNotLoaded })).rejects.toThrow(
+    "__exit__:1",
+  );
+  expectNoCalls(service.stop, onNotLoaded);
 });
 
 it("runs a requested managed stop even when the service is not loaded", async () => {

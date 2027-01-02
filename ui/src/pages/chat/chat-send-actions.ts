@@ -1,6 +1,11 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { readChatAppContext } from "../../../../packages/gateway-protocol/src/chat-app-context.js";
+import type { SessionsPatchParams } from "../../../../packages/gateway-protocol/src/schema/sessions-patch.js";
+import { readChatWorkContext } from "../../../../src/chat/work-context.js";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
+import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-system-notice.ts";
 import {
   chatQueueMovableSegments,
   compareChatQueueOrder,
@@ -8,84 +13,157 @@ import {
   reorderChatQueueItems,
 } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
-import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
+import { parseSlashCommand } from "../../lib/chat/commands.ts";
+import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
+import { hasValidQueuedRoutingSessionKey } from "../../lib/chat/outbox-store-codec.ts";
+import { formatUiError } from "../../lib/format-error.ts";
+import { showToast } from "../../lib/toast.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
+  getAcceptedChatRevision,
+  chatHistoryRequests,
+  getChatHistoryLoadState,
   isExpiredIncognitoSession,
   isInitialChatHistoryUnavailable,
   setChatError,
 } from "./chat-history-state.ts";
-import type { QueuedChatSendOptions } from "./chat-outbox-drain.ts";
+import { chatOutboxItemMatchesPane } from "./chat-outbox-owner.projection.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
-import { mutateChatPendingInput } from "./chat-pending-inputs.ts";
+import type { ChatRetryIntent } from "./chat-outbox-readiness.ts";
+import { getChatPendingInputs, requestPendingInputPage } from "./chat-pending-inputs.ts";
+import type { ChatPendingInputView } from "./chat-pending-inputs.types.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import {
-  parkedChatQueueRows,
-  resumeParkedChatQueueItem,
-  setChatQueuePaused,
-} from "./chat-queue-pause.ts";
-import { readQueuedMessageById, removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
+  locateVisibleQueuedMessage,
+  readQueuedMessageById,
+  updateQueuedMessage,
+} from "./chat-queue.ts";
+import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
-import { deliverChatQueueItem } from "./chat-send-delivery.ts";
-import { canSendVolatileQueueItem, reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
-import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
+import { chatSendJoinsRun } from "./chat-send-queue-state.ts";
+import { handleSendChat } from "./chat-send-submit.ts";
+import { chatOfflineQueueStorageError, chatSendAdmissionHoldReason } from "./chat-send-support.ts";
 import {
+  activeQueuedMessageEdit,
+  beginQueuedMessageEdit,
+  cancelQueuedMessageEdit,
   isQueuedMessageBeingEdited,
+  QUEUED_MESSAGE_EDIT_COMMAND_ERROR,
   QUEUED_MESSAGE_RETRY_CONFLICT_ERROR,
   QUEUED_MESSAGE_REORDER_CONFLICT_ERROR,
   QUEUED_MESSAGE_STEER_CONFLICT_ERROR,
+  type QueuedMessageEdit,
 } from "./queued-message-edit.ts";
+import { isChatStopCommand } from "./run-lifecycle.ts";
 
 export { flushChatQueueForEvent, resumeStoredChatOutboxes } from "./chat-outbox-resume.ts";
 
 registerChatGoalsEnglish();
+registerChatSystemNoticeEnglish();
 
-function hasAttemptedChatDelivery(entry: ChatQueueItem): boolean {
-  return Boolean(
-    entry.sendRunId &&
-    !entry.localCommandName &&
-    ((entry.sendAttempts ?? 0) > 0 || entry.sendRequestStartedAtMs !== undefined),
-  );
+function queueActionBlocked(host: ChatHost, manual: boolean): boolean {
+  if (chatProviderReviewRow(host)?.providerReview) {
+    return true;
+  }
+  if (!isInitialChatHistoryUnavailable(host)) {
+    return false;
+  }
+  if (manual) {
+    const history = getChatHistoryLoadState(host);
+    if (history.phase === "failed") {
+      setChatError(host, history.message);
+    } else {
+      const requests = chatHistoryRequests(host);
+      const notice = (requests.queueNotice ??= new AbortController());
+      showToast({
+        severity: "info",
+        message: t("chat.pendingInputs.historyPending"),
+        signal: notice.signal,
+      });
+    }
+  }
+  return true;
 }
 
-const resetRetryState = (
-  entry: ChatQueueItem,
-  sendState: ChatQueueItem["sendState"],
-  reviewedSessionId?: string,
-): ChatQueueItem => {
-  const renewAdmission =
-    !reviewedSessionId &&
-    entry.sendState === "failed" &&
-    !entry.attachmentStorageError &&
-    entry.queueMode !== "steer" &&
-    !entry.intent;
-  const attempted = !renewAdmission && hasAttemptedChatDelivery(entry);
-  return {
-    ...entry,
-    sendAttempts: attempted ? entry.sendAttempts : 0,
-    sendError: entry.sendState === "failed" ? entry.sendError : undefined,
-    sendRequestStartedAtMs: attempted ? entry.sendRequestStartedAtMs : undefined,
-    sendRunId: renewAdmission ? generateUUID() : entry.sendRunId,
-    sessionId: renewAdmission ? undefined : (entry.sessionId ?? reviewedSessionId),
-    sendState,
-  };
-};
-
 export async function steerQueuedChatMessage(host: ChatHost, id: string): Promise<void> {
-  if (id.startsWith("pending-input:")) {
-    return mutateChatPendingInput(host, {
-      kind: "steer-queued",
-      inputId: id.slice("pending-input:".length),
-    });
-  }
-  if (chatProviderReviewRow(host)?.providerReview || isInitialChatHistoryUnavailable(host)) {
+  if (queueActionBlocked(host, true)) {
     return;
   }
-  if (readQueuedMessageById(host, id)?.intent) {
+  if (id.startsWith("pending-input:")) {
+    const view = getChatPendingInputs(host);
+    const inputId = id.slice("pending-input:".length);
+    const input = view?.queuedInputs.find(
+      (item) => item.id === inputId && item.queued && !item.steerNow && item.state === "queued",
+    );
+    if (
+      !host.connected ||
+      !host.client ||
+      !view?.sessionId ||
+      !input?.runId ||
+      view.cancelling?.has(inputId)
+    ) {
+      return;
+    }
+    setChatError(host, null);
+    view.steerErrors?.delete(input.id);
+    const current = captureChatConnectionOwner(host, false);
+    const client = host.client;
+    const steering: typeof input = {
+      ...input,
+      queued: undefined,
+      steerOutcome: undefined,
+      steerNow: { status: "blocked", tools: [] },
+    };
+    const show = (previous: typeof input, next: typeof input) => {
+      view.queuedInputs = view.queuedInputs.map((item) => (item === previous ? next : item));
+      chatRunPresentation(host).publish();
+    };
+    show(input, steering);
+    let steerError: unknown;
+    let failed = false;
+    const result = await client
+      .request("chat.steerNow", {
+        sessionKey: view.sessionKey,
+        agentId: view.agentId,
+        sessionId: view.sessionId,
+        runId: input.runId,
+        retryQueued: true,
+      })
+      .catch((error: unknown) => {
+        failed = true;
+        steerError = error;
+        return undefined;
+      });
+    if (failed) {
+      const disconnected = !host.connected || !client.connected;
+      const reason = disconnected
+        ? t("chat.pendingInputs.steerUnconfirmed")
+        : formatUiError(steerError);
+      view.steerErrors ??= new Map();
+      view.steerErrors.set(input.id, reason);
+      show(steering, input);
+      if (!current() || getChatPendingInputs(host) !== view) {
+        return;
+      }
+      setChatError(host, reason);
+      if (disconnected) {
+        return;
+      }
+      await requestPendingInputPage(host, view.before, "refresh");
+      return;
+    }
+    if (!current() || getChatPendingInputs(host) !== view) {
+      return;
+    }
+    await requestPendingInputPage(host, view.before, result ? "after-steer" : "refresh");
+    return;
+  }
+  const source = locateVisibleQueuedMessage(host, id);
+  if (!source || !hasValidQueuedRoutingSessionKey(source.item, source.scope)) {
+    return;
+  }
+  if (source.item.intent) {
     setChatError(host, t("chat.goals.admissionImmutable"));
     return;
   }
@@ -93,31 +171,180 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
     setChatError(host, QUEUED_MESSAGE_STEER_CONFLICT_ERROR);
     return;
   }
-  const item = updateQueuedMessage(host, id, (entry) => ({ ...entry, queueMode: "steer" }));
+  const previous = source.item;
+  const joining = Boolean(
+    host.connected && host.client && chatSendJoinsRun(host, previous.sendRunId, true),
+  );
+  const item = updateQueuedMessage(host, id, (entry) => ({
+    ...entry,
+    queueMode: "steer",
+    ...(joining
+      ? {
+          waitingForInjection: true,
+          sendRunId: entry.sendRunId ?? entry.pendingRunId ?? generateUUID(),
+          sendError: undefined,
+        }
+      : {}),
+  }));
   if (!item) {
     setChatError(host, chatOfflineQueueStorageError());
     return;
   }
   await retryQueuedChatMessage(host, id, { source: "user" });
+  const remaining = readQueuedMessageById(host, id);
+  if (
+    joining &&
+    remaining?.waitingForInjection &&
+    remaining.sendState !== "submitting" &&
+    remaining.sendState !== "sending"
+  ) {
+    updateQueuedMessage(host, id, (entry) => ({
+      ...entry,
+      waitingForInjection: undefined,
+      ...(entry.sendState === previous.sendState && !entry.sendError
+        ? { queueMode: previous.queueMode }
+        : {}),
+    }));
+  }
 }
 
 type ChatQueueMoveResult = "moved" | "rejected" | "noop";
 
-export function resumeChatQueue(host: ChatHost): void {
-  setChatQueuePaused(host, false);
-  void flushChatQueueForEvent(host);
+export async function patchGatewayQueue(
+  host: ChatHost,
+  view: ChatPendingInputView,
+  patch: Pick<SessionsPatchParams, "queuePausedAt" | "queueOrder">,
+): Promise<void> {
+  const { client } = host;
+  if (!client || !host.connected) {
+    return;
+  }
+  const current = captureChatConnectionOwner(host, false);
+  setChatError(host, null);
+  try {
+    await client.request("sessions.patch", {
+      key: view.sessionKey,
+      ...(view.agentId ? { agentId: view.agentId } : {}),
+      ...(view.sessionId ? { expectedSessionId: view.sessionId } : {}),
+      ...patch,
+    });
+  } catch (error) {
+    if (current() && host.sessionKey === view.sessionKey) {
+      setChatError(host, formatUiError(error));
+    }
+  }
+  if (current() && getChatPendingInputs(host) === view) {
+    await requestPendingInputPage(host, view.before, "refresh");
+  }
 }
 
-export function clearChatQueue(host: ChatHost): void {
-  const parked = parkedChatQueueRows(host);
-  for (const item of host.chatQueue) {
-    if (
-      parked?.has(item.id) &&
-      !isQueuedMessageBeingEdited(host, item.id) &&
-      removeQueuedMessage(host, item.id, { discard: true }) === "rejected"
-    ) {
-      setChatError(host, chatOfflineQueueStorageError());
-    }
+const QUEUE_ORDER_MAX = 100;
+
+const hasWholeGatewayQueue = (view: ChatPendingInputView) =>
+  view.queueBefore === undefined || view.queuedInputs.length >= view.queuedCount;
+
+function movableGatewayInputs(view: ChatPendingInputView) {
+  return view.queuedInputs
+    .filter((input) => input.queued && input.runId && input.order !== undefined)
+    .toSorted((left, right) => left.order! - right.order!);
+}
+
+function moveGatewayQueuedMessage(
+  host: ChatHost,
+  id: string,
+  targetId: string,
+): ChatQueueMoveResult {
+  const view = getChatPendingInputs(host);
+  const rows = view && hasWholeGatewayQueue(view) ? movableGatewayInputs(view) : [];
+  const from = rows.findIndex((input) => `pending-input:${input.id}` === id);
+  const to = rows.findIndex((input) => `pending-input:${input.id}` === targetId);
+  const count = Math.max(from, to) + 1;
+  if (
+    !view ||
+    !host.client ||
+    !host.connected ||
+    from < 0 ||
+    to < 0 ||
+    from === to ||
+    count > QUEUE_ORDER_MAX
+  ) {
+    return "noop";
+  }
+  const orders = rows.map((input) => input.order);
+  rows.splice(to, 0, ...rows.splice(from, 1));
+  const moved = new Map(rows.map((input, index) => [input.id, orders[index]]));
+  view.queuedInputs = view.queuedInputs.map((input) =>
+    moved.has(input.id) ? { ...input, order: moved.get(input.id) } : input,
+  );
+  chatRunPresentation(host).publish();
+  void patchGatewayQueue(host, view, {
+    queueOrder: rows.slice(0, count).flatMap((input) => input.runId ?? []),
+  });
+  return "moved";
+}
+
+export function editGatewayQueuedMessage(host: ChatHost, id: string) {
+  const input = getChatPendingInputs(host)?.queuedInputs.find(
+    (item) => `pending-input:${item.id}` === id && item.queued && item.runId,
+  );
+  if (!input) {
+    return "unavailable";
+  }
+  const { displayMarkdown, humanMentions, normalizedMessage } = prepareChatMessageRender(
+    input.message,
+  );
+  const metadata = asNullableRecord(asNullableRecord(input.message)?.["__openclaw"]);
+  const replyTarget = normalizedMessage.replyTarget;
+  return beginQueuedMessageEdit(host, id, {
+    replyToId: replyTarget?.kind === "id" ? replyTarget.id : undefined,
+    workContext: readChatWorkContext(asNullableRecord(metadata?.workContext)?.snapshot),
+    appContext: readChatAppContext(metadata?.appContext),
+    id,
+    text: displayMarkdown ?? "",
+    mentions: humanMentions,
+    createdAt: input.acceptedAt,
+    orderKey: input.order,
+    pendingRunId: input.runId,
+  });
+}
+
+export async function submitGatewayQueuedMessageEdit(
+  host: ChatHost,
+  edit: QueuedMessageEdit,
+): Promise<void> {
+  if (parseSlashCommand(edit.draftText) || isChatStopCommand(edit.draftText)) {
+    setChatError(host, QUEUED_MESSAGE_EDIT_COMMAND_ERROR);
+    return;
+  }
+  const view = getChatPendingInputs(host);
+  const { replyToId, workContext, appContext, pendingRunId } = edit.source;
+  if (
+    !view ||
+    !pendingRunId ||
+    !host.connected ||
+    !edit.draftText.trim() ||
+    chatSendAdmissionHoldReason(host, view.sessionKey, view.agentId)
+  ) {
+    return;
+  }
+  setChatError(host, null);
+  const sent = await handleSendChat(host, edit.draftText, {
+    attachmentsOverride: [],
+    mentionsOverride: edit.mentions,
+    replyTargetOverride: replyToId
+      ? { messageId: replyToId, sourceMessageId: replyToId, text: "" }
+      : null,
+    contextOverride: { workContext, appContext },
+    followUpMode: "queue",
+    replacesQueued: pendingRunId,
+    onOutboxAdmitted: () => {
+      if (activeQueuedMessageEdit(host)?.id === edit.id) {
+        cancelQueuedMessageEdit(host);
+      }
+    },
+  });
+  if (!sent) {
+    await requestPendingInputPage(host, view.before, "refresh");
   }
 }
 
@@ -126,6 +353,9 @@ export function moveQueuedChatMessage(
   id: string,
   targetId: string,
 ): ChatQueueMoveResult {
+  if (id.startsWith("pending-input:")) {
+    return moveGatewayQueuedMessage(host, id, targetId);
+  }
   const owner = chatOutboxOwner(host);
   const located = owner.locate(host, id);
   if (!located || !isMovableChatQueueItem(located.item)) {
@@ -135,7 +365,11 @@ export function moveQueuedChatMessage(
     setChatError(host, QUEUED_MESSAGE_REORDER_CONFLICT_ERROR);
     return "rejected";
   }
-  const scope = owner.snapshot(host, located.scope);
+  const snapshot = owner.snapshot(host, located.scope);
+  // Foreground reorder uses its rendered membership; inactive captured scopes retain their own queue.
+  const scope = chatOutboxItemMatchesPane(host, located.scope, located.item)
+    ? snapshot.filter((item) => chatOutboxItemMatchesPane(host, located.scope, item))
+    : snapshot;
   const offeredSegment = chatQueueMovableSegments(scope).find((rows) =>
     rows.some((row) => row.id === id),
   );
@@ -187,26 +421,16 @@ export function moveQueuedChatMessage(
   return "moved";
 }
 
-export async function retryQueuedChatMessage(
-  host: ChatHost,
-  id: string,
-  intent: { source: "user" } | { source: "automatic"; canDispatch: () => boolean },
-) {
+export async function retryQueuedChatMessage(host: ChatHost, id: string, intent: ChatRetryIntent) {
   const userInitiated = intent.source === "user";
   const canDispatch = userInitiated ? undefined : intent.canDispatch;
-  if (
-    chatProviderReviewRow(host)?.providerReview ||
-    isInitialChatHistoryUnavailable(host) ||
-    (canDispatch && !canDispatch())
-  ) {
+  if (queueActionBlocked(host, userInitiated) || (canDispatch && !canDispatch())) {
     return;
   }
   const item = host.chatQueue.find((entry) => entry.id === id);
   if (isExpiredIncognitoSession(host, item?.sessionKey ?? host.sessionKey)) {
     return;
   }
-  const retriesFailedDelivery = item?.sendState === "failed" && !item.localCommandName;
-  const retriesAttempted = item !== undefined && hasAttemptedChatDelivery(item);
   if (isQueuedMessageBeingEdited(host, id)) {
     setChatError(host, QUEUED_MESSAGE_RETRY_CONFLICT_ERROR);
     return;
@@ -221,106 +445,20 @@ export async function retryQueuedChatMessage(
   ) {
     return;
   }
-  const owner = chatOutboxOwner(host);
-  const located = owner.locate(host, item.id);
-  if (!located) {
-    return;
-  }
-  if (!userInitiated && parkedChatQueueRows(host, located.scope)?.has(id)) {
-    return;
-  }
-  const needsReviewedBinding =
-    retriesAttempted &&
-    !item.sessionId &&
-    !item.intent &&
-    (item.sendState === "held" || Boolean(item.attachmentStorageError));
-  const reviewedSessionId =
-    needsReviewedBinding &&
-    visibleSessionMatches(host, located.scope.sessionKey, located.scope.agentId)
-      ? host.currentSessionId?.trim()
-      : undefined;
-  if (needsReviewedBinding && !reviewedSessionId) {
-    return;
-  }
-  if (!located.durable) {
-    const wasVolatile = chatOutboxOwner(host).hasVolatile(host, item.id);
-    const admission = {
-      ...captureChatOutboxAdmission(host, located.scope.sessionKey, located.scope.agentId),
-      scope: located.scope,
-    };
-    if (chatOutboxOwner(host).admit(host, admission, item) !== "admitted") {
-      if (
-        wasVolatile &&
-        !item.localCommandName &&
-        item.sendRunId &&
-        (item.sendState === "failed" || item.sendState === "held") &&
-        canSendVolatileQueueItem(host, item)
-      ) {
-        const retry = chatOutboxOwner(host).change(host, id, (entry) =>
-          resetRetryState(entry, undefined, reviewedSessionId),
-        );
-        if (!retry) {
-          setChatError(host, chatOfflineQueueStorageError());
-          return;
-        }
-        if (userInitiated) {
-          resumeParkedChatQueueItem(host, located.scope, id);
-        }
-        await deliverChatQueueItem(host, retry, {
-          routingSessionKey: retry.sessionKey ?? host.sessionKey,
-          storageMode: "memory",
-          canDispatch,
-        });
-        return;
-      }
-      setChatError(host, chatOfflineQueueStorageError());
-      return;
-    }
-  }
-  const retry = updateQueuedMessage(host, id, (entry) =>
-    resetRetryState(entry, reconnectSafeQueuedSendState(host), reviewedSessionId),
-  );
-  if (!retry) {
-    setChatError(host, chatOfflineQueueStorageError());
-    return;
-  }
-  const retried = owner.locate(host, retry.id);
-  if (!retried?.durable) {
-    setChatError(host, chatOfflineQueueStorageError());
-    return;
-  }
-  const outbox = retried.scope;
-  if (userInitiated) {
-    resumeParkedChatQueueItem(host, outbox, id);
-  }
-  const explicitAdmission = retry.queueMode || retriesFailedDelivery || retriesAttempted;
-  const options: QueuedChatSendOptions | undefined = explicitAdmission
-    ? {
-        routingSessionKey: host.sessionKey,
-        canDispatch,
-        ...(retriesFailedDelivery ? { allowActiveRunSend: true } : {}),
-      }
-    : undefined;
   const connectionIsCurrent = captureChatConnectionOwner(host);
-  const { scheduleStoredChatOutboxDrain, chatOutboxDrainDependencies } = await retryControlUiImport(
-    () => import("./chat-send-delivery.runtime.ts"),
+  const { sessions, sessionKey } = host;
+  const history = getChatHistoryLoadState(host);
+  const review = {
+    sessionId: host.currentSessionId,
+    lifecycleRevision: getAcceptedChatRevision(host),
+    required:
+      host.chatMessages.length > 0 || history.phase === "failed" || history.phase === "committed",
+    loading: host.chatLoading,
+  };
+  const [{ retryChatDelivery }] = await retryControlUiImport(() =>
+    Promise.all([import("./chat-outbox-readiness.ts"), import("./chat-send-delivery.runtime.ts")]),
   );
-  if (!connectionIsCurrent() || (canDispatch && !canDispatch())) {
-    return;
-  }
-  const drain = scheduleStoredChatOutboxDrain(
-    host,
-    outbox,
-    chatOutboxDrainDependencies,
-    explicitAdmission ? retry.id : undefined,
-    options,
-  );
-  if (host.chatSending && host.chatSendingScopeKey === storedChatOutboxScopeKey(outbox)) {
-    void drain;
-    return;
-  }
-  await drain;
-  if (!host.chatRunId) {
-    void flushChatQueueForEvent(host);
+  if (connectionIsCurrent() && host.sessions === sessions && host.sessionKey === sessionKey) {
+    await retryChatDelivery(host, item, review, intent);
   }
 }

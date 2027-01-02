@@ -21,7 +21,6 @@ import {
   SettingsPage,
   SettingsPageHeader,
   SettingsSection,
-  SettingsLoadingSkeleton,
   LearnMoreLink,
 } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
@@ -45,12 +44,21 @@ const APPROVAL_HISTORY_PAGE_SIZE = 50;
 const APPROVAL_HISTORY_REQUIRED_SCOPE = "operator.approvals";
 const APPROVALS_DOCS_URL = "https://docs.openclaw.ai/tools/exec-approvals";
 
-function StandingGrantsEmpty(props: { loaded: boolean }) {
+function ApprovalEmpty(props: { loaded: boolean; loading?: boolean; history?: boolean }) {
+  const empty = () => t(props.history ? "approvalHistory.empty" : "standingGrants.empty");
   return (
     <SettingsEmpty
       message={
-        <span class="standing-grants-empty" data-empty-message={t("standingGrants.empty")}>
-          <span>{t(props.loaded ? "standingGrants.empty" : "approvalHistory.unknown")}</span>
+        <span class="approval-empty" data-empty-message={empty()}>
+          <span
+            role={props.loading ? "status" : undefined}
+            aria-busy={props.loading ? "true" : undefined}
+            aria-label={props.loading && props.history ? t("approvalHistory.loading") : undefined}
+          >
+            {props.loaded
+              ? empty()
+              : t(props.loading ? "common.loading" : "approvalHistory.unknown")}
+          </span>
         </span>
       }
     />
@@ -70,7 +78,7 @@ export function ApprovalsPage() {
     revocations: Map<string, string | null>;
     nextCursor: string | null;
     loadKind: "reset" | "more" | null;
-    error: string | null;
+    error: { kind: "reset" | "more"; message: string } | null;
     connected: boolean;
     approvalsAccess: boolean;
     client: GatewayBrowserClient | null;
@@ -102,6 +110,10 @@ export function ApprovalsPage() {
   const view = () => {
     revision();
     return state;
+  };
+  const connecting = () => {
+    const snapshot = view().gatewaySource?.snapshot;
+    return snapshot?.phase === "connecting" && !snapshot.lastError;
   };
   const historyItems = createMemo(() => view().items);
   const formatResolvedAt = createMemo(
@@ -151,6 +163,10 @@ export function ApprovalsPage() {
     return null;
   };
   const loadingMore = () => isPending(historyRead) && view().loadKind === "more";
+  const historyError = (kind: "reset" | "more") => {
+    const error = view().error;
+    return error?.kind === kind ? error.message : null;
+  };
   let stopEvents: (() => void) | undefined;
   useGatewayPage({
     getGateway: () => context.gateway,
@@ -259,7 +275,8 @@ export function ApprovalsPage() {
     if (reset) {
       state.historyRefreshPending = false;
     }
-    state.loadKind = reset ? "reset" : "more";
+    const kind = reset ? "reset" : "more";
+    state.loadKind = kind;
     state.error = null;
     publish();
     const isCurrent = () => isCurrentRequest(client, gateway, generation);
@@ -290,7 +307,7 @@ export function ApprovalsPage() {
         state.hasLoaded = true;
       } catch (error) {
         if (isCurrent()) {
-          state.error = formatUiError(error);
+          state.error = { kind, message: formatUiError(error) };
           state.hasLoaded = true;
         }
       } finally {
@@ -413,7 +430,7 @@ export function ApprovalsPage() {
       />
       <SettingsWorkspace>
         <SettingsPage wide>
-          {!view().connected ? (
+          {!view().connected && !connecting() ? (
             <InlineAlert tone="warning" role="status">
               {t("approvalHistory.offline")}
             </InlineAlert>
@@ -426,7 +443,7 @@ export function ApprovalsPage() {
           ) : null}
           {view().approvalsAccess ? (
             <ApprovalErrorNotice
-              error={view().error}
+              error={historyError("reset")}
               onRetry={() => void loadPage(true)}
               retryDisabled={!view().connected}
             />
@@ -438,10 +455,13 @@ export function ApprovalsPage() {
                 description={t("standingGrants.description")}
                 notice={<ApprovalErrorNotice error={view().grantsError} />}
               >
-                <Loading on={requestGeneration()} fallback={<StandingGrantsEmpty loaded={false} />}>
+                <Loading
+                  on={requestGeneration()}
+                  fallback={<ApprovalEmpty loaded={false} loading />}
+                >
                   {readGrants()}
                   {view().grants.length === 0 ? (
-                    <StandingGrantsEmpty loaded={view().grantsLoaded} />
+                    <ApprovalEmpty loaded={view().grantsLoaded} loading={connecting()} />
                   ) : (
                     <ul class="standing-grants" aria-labelledby="standing-grants-title">
                       <For each={view().grants} keyed={(grant) => grant.grantId}>
@@ -464,16 +484,14 @@ export function ApprovalsPage() {
               >
                 <Loading
                   on={historyLoadingKey()}
-                  fallback={<SettingsLoadingSkeleton label={t("approvalHistory.loading")} />}
+                  fallback={<ApprovalEmpty history loaded={false} loading />}
                 >
                   {readHistory()}
                   {!historyItems()?.length ? (
-                    <SettingsEmpty
-                      message={t(
-                        view().error || !historyItems()
-                          ? "approvalHistory.unknown"
-                          : "approvalHistory.empty",
-                      )}
+                    <ApprovalEmpty
+                      history
+                      loaded={Boolean(historyItems()) && !view().error}
+                      loading={connecting() && !historyItems()}
                     />
                   ) : (
                     <ul
@@ -492,23 +510,30 @@ export function ApprovalsPage() {
                       </For>
                     </ul>
                   )}
-                  <div class="data-table-pagination">
-                    <div class="data-table-pagination__info">{t("approvalHistory.retention")}</div>
-                    <div class="data-table-pagination__controls">
-                      {view().nextCursor ? (
+                  {view().nextCursor ? (
+                    <div class="data-table-pagination">
+                      <div class="data-table-pagination__controls">
+                        {historyError("more") ? (
+                          <InlineAlert tone="danger" compact>
+                            {historyError("more")}
+                          </InlineAlert>
+                        ) : null}
                         <button
+                          style={{ flex: "none" }}
                           disabled={!view().connected || loadingMore()}
                           onClick={() => void loadPage(false)}
                         >
                           {t(
                             loadingMore()
                               ? "approvalHistory.loadingMore"
-                              : "approvalHistory.loadMore",
+                              : historyError("more")
+                                ? "common.retry"
+                                : "approvalHistory.loadMore",
                           )}
                         </button>
-                      ) : null}
+                      </div>
                     </div>
-                  </div>
+                  ) : null}
                 </Loading>
               </SettingsSection>
             </>

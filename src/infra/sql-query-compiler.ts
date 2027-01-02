@@ -10,14 +10,11 @@ import {
 
 const templateFragments = (fragments: TemplateStringsArray, _value: unknown) => fragments;
 export const sqliteStringSetFragments = templateFragments`(SELECT value FROM json_each(${0}))`;
+export const sqliteNumberSetFragments = templateFragments`(SELECT value FROM json_each(${0}))`;
 export const sqliteStringSetEntriesFragments = templateFragments`json_each(${0})`;
 
-function postgresStringArray(node: OperationNode): string | undefined {
-  if (
-    !RawNode.is(node) ||
-    node.sqlFragments !== sqliteStringSetFragments ||
-    node.parameters.length !== 1
-  ) {
+function unwrapSingleRawParameter(node: OperationNode): OperationNode | undefined {
+  if (!RawNode.is(node) || node.parameters.length !== 1) {
     return undefined;
   }
   let parameter = node.parameters[0]!;
@@ -29,7 +26,27 @@ function postgresStringArray(node: OperationNode): string | undefined {
   ) {
     parameter = parameter.parameters[0]!;
   }
-  if (!ValueNode.is(parameter) || parameter.immediate || typeof parameter.value !== "string") {
+  return parameter;
+}
+
+function postgresTypedArray(
+  node: OperationNode,
+): { literal: string; pgType: "text[]" | "bigint[]" } | undefined {
+  if (!RawNode.is(node)) {
+    return undefined;
+  }
+  const isString = node.sqlFragments === sqliteStringSetFragments;
+  const isNumber = node.sqlFragments === sqliteNumberSetFragments;
+  if (!isString && !isNumber) {
+    return undefined;
+  }
+  const parameter = unwrapSingleRawParameter(node);
+  if (
+    !parameter ||
+    !ValueNode.is(parameter) ||
+    parameter.immediate ||
+    typeof parameter.value !== "string"
+  ) {
     return undefined;
   }
   let values: unknown;
@@ -38,21 +55,36 @@ function postgresStringArray(node: OperationNode): string | undefined {
   } catch {
     return undefined;
   }
-  if (!Array.isArray(values) || !values.every((value) => typeof value === "string")) {
+  if (!Array.isArray(values)) {
     return undefined;
   }
-  return `{${values.map((value) => `"${value.replace(/["\\]/g, "\\$&")}"`).join(",")}}`;
+  if (isString) {
+    if (!values.every((value) => typeof value === "string")) {
+      return undefined;
+    }
+    return {
+      literal: `{${values.map((value) => `"${value.replace(/["\\]/g, "\\$&")}"`).join(",")}}`,
+      pgType: "text[]",
+    };
+  }
+  if (!values.every((value) => typeof value === "number" && Number.isSafeInteger(value))) {
+    return undefined;
+  }
+  return {
+    literal: `{${values.join(",")}}`,
+    pgType: "bigint[]",
+  };
 }
 
 export class OpenClawPostgresQueryCompiler extends PostgresQueryCompiler {
   protected override visitBinaryOperation(node: BinaryOperationNode): void {
     if (OperatorNode.is(node.operator) && node.operator.operator === "in") {
-      const array = postgresStringArray(node.rightOperand);
+      const array = postgresTypedArray(node.rightOperand);
       if (array !== undefined) {
         this.visitNode(node.leftOperand);
         this.append(" = ANY(");
-        this.appendValue(array);
-        this.append("::text[])");
+        this.appendValue(array.literal);
+        this.append(`::${array.pgType})`);
         return;
       }
     }
@@ -60,19 +92,25 @@ export class OpenClawPostgresQueryCompiler extends PostgresQueryCompiler {
   }
 
   protected override visitRaw(node: RawNode): void {
-    const values = node.sqlFragments === sqliteStringSetFragments;
-    if (!values && node.sqlFragments !== sqliteStringSetEntriesFragments) {
+    const isStringValues = node.sqlFragments === sqliteStringSetFragments;
+    const isNumberValues = node.sqlFragments === sqliteNumberSetFragments;
+    const isStringEntries = node.sqlFragments === sqliteStringSetEntriesFragments;
+    if (!isStringValues && !isNumberValues && !isStringEntries) {
       super.visitRaw(node);
       return;
     }
     this.append(
-      values
+      isStringValues
         ? "(SELECT value FROM json_array_elements_text("
-        : "(SELECT ordinality - 1 AS key, value FROM json_array_elements_text(",
+        : isNumberValues
+          ? "(SELECT value::bigint FROM json_array_elements_text("
+          : "(SELECT ordinality - 1 AS key, value FROM json_array_elements_text(",
     );
     this.compileList(node.parameters);
     this.append(
-      values ? "::json) AS value)" : "::json) WITH ORDINALITY AS entries(value, ordinality))",
+      isStringValues || isNumberValues
+        ? "::json) AS value)"
+        : "::json) WITH ORDINALITY AS entries(value, ordinality))",
     );
   }
 }

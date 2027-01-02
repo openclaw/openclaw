@@ -164,7 +164,7 @@ it.each([false, true])("handles Command-Comma only with Shift: %s", (shiftKey) =
   document.dispatchEvent(event);
   expect(event.defaultPrevented).toBe(shiftKey);
   if (shiftKey) {
-    expect(navigate).toHaveBeenCalledWith("appearance", undefined);
+    expect(navigate).toHaveBeenCalledWith("profile", undefined);
   } else {
     expect(navigate).not.toHaveBeenCalled();
   }

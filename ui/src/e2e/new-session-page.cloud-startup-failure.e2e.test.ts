@@ -186,6 +186,7 @@ suite.define(() => {
           ...startupResponses(sessionKey),
           "sessions.describe": { session },
           "chat.history": {
+            sessionId: `session:${sessionKey}`,
             messages: [],
             sessionInfo: { ...session, hasActiveRun: false, status: "done" },
           },
@@ -339,7 +340,7 @@ suite.define(() => {
         sessionId: `session:${sessionKey}`,
         placement: { state: "active", environmentId: "worker-retry" },
       });
-      const initial = await gateway.waitForRequest("chat.send");
+      const initial = await gateway.waitForRequest("chat.send", { after: 0 });
       expect(initial).toMatchObject({
         params: {
           sessionKey,
@@ -353,14 +354,19 @@ suite.define(() => {
       if (disconnect || coldScope) {
         expect(await chatComposer.inputValue()).toBe(disconnect ? "" : "later ordinary turn");
         if (disconnect) {
-          expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+          const follower = await gateway.waitForRequest("chat.send", { after: 1 });
+          expect(follower.params).toMatchObject({
+            sessionKey,
+            sessionId: `session:${sessionKey}`,
+            expectedSessionId: `session:${sessionKey}`,
+            message: "later ordinary turn",
+            queueMode: "followup",
+          });
           await gateway.emitChatFinal({
             sessionKey,
             runId: requireString(requireRecord(initial.params).idempotencyKey, "initial run id"),
             text: "Initial turn finished.",
           });
-          const follower = await gateway.waitForRequest("chat.send", { after: 1 });
-          expect(follower.params).toMatchObject({ sessionKey, message: "later ordinary turn" });
           expect(await gateway.getRequests("chat.send")).toHaveLength(2);
         } else {
           expect(await gateway.getRequests("chat.send")).toHaveLength(1);

@@ -1,7 +1,10 @@
 import { throwIfSettledRejected } from "../../infra/error-graph-internal.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
-import type { SessionPendingInputOwner } from "./session-pending-input-owner.types.js";
+import type {
+  SessionPendingInputOwner,
+  SessionPendingInputTransactionOwner,
+} from "./session-pending-input-owner.types.js";
 import type { SessionPendingInputReceipt } from "./session-pending-input-receipt.types.js";
 import { parseSessionPendingInputMessage } from "./session-pending-input-value.js";
 import type {
@@ -27,28 +30,21 @@ export function bindPendingInputMentionInvitation(
 export function hydratePendingInputWorkerOwner(
   facts: SessionPendingInputWorkerFacts,
   assertCurrent: () => void,
-): SessionPendingInputOwner {
-  const hydrate = (current: SessionPendingInputWorkerFacts): SessionPendingInputOwner => ({
+): SessionPendingInputTransactionOwner {
+  const hydrate = (
+    current: SessionPendingInputWorkerFacts,
+  ): SessionPendingInputTransactionOwner => ({
     ...current,
     workerDatabasePath: current.databasePath,
     sources: current.sources?.map(hydrate),
     assertCurrent,
     assertReadCurrent: assertCurrent,
-    finish: () => {
-      throw new Error("Worker custody cannot finish its host owner");
-    },
-    release: () => {
-      throw new Error("Worker custody cannot release its host owner");
-    },
-    relinquish: () => {
-      throw new Error("Worker custody cannot relinquish its host owner");
-    },
   });
   return hydrate(facts);
 }
 
 export function copySessionPendingInputWorkerFacts(
-  owner: SessionPendingInputOwner,
+  owner: SessionPendingInputTransactionOwner,
 ): SessionPendingInputWorkerFacts {
   return {
     agentId: owner.agentId,
@@ -61,6 +57,8 @@ export function copySessionPendingInputWorkerFacts(
     idempotencyKey: owner.idempotencyKey,
     lifecycleGeneration: owner.lifecycleGeneration,
     messageJson: owner.messageJson,
+    deferredChatRecovery: owner.deferredChatRecovery,
+    redeliveredMedia: owner.redeliveredMedia,
     mentionInvitation: owner.mentionInvitation,
     preparedAuthority:
       owner.authority || owner.sources?.some((source) => source.authority) ? true : undefined,
@@ -69,8 +67,8 @@ export function copySessionPendingInputWorkerFacts(
 }
 
 export function publishConsumedSessionPendingInputSources(
-  owner: SessionPendingInputOwner | undefined,
-  sources: readonly SessionPendingInputOwner[],
+  owner: SessionPendingInputTransactionOwner | undefined,
+  sources: readonly SessionPendingInputTransactionOwner[],
   consumedInputIds?: ReadonlySet<string>,
 ): void {
   for (const source of sources) {
@@ -85,7 +83,7 @@ export function publishConsumedSessionPendingInputSources(
 }
 
 export function publishSessionPendingInputWorkerReceipt(
-  owner: SessionPendingInputOwner,
+  owner: SessionPendingInputTransactionOwner,
   receipt: SessionPendingInputWorkerReceipt,
 ): void {
   owner.transcriptInputId = receipt.transcriptInputId;
@@ -99,7 +97,7 @@ export function publishSessionPendingInputWorkerReceipt(
 export async function collectForeignLiveSessionPendingInputEntries(
   params: {
     readLiveOwners: () => Iterable<SessionPendingInputOwner>;
-    currentOwner: SessionPendingInputOwner | undefined;
+    currentOwner: SessionPendingInputTransactionOwner | undefined;
     assertActive: (owner: SessionPendingInputOwner) => void;
   },
   scope: { databasePath: string; sessionId: string; sessionKey: string },
@@ -113,7 +111,7 @@ export async function collectForeignLiveSessionPendingInputEntries(
     owner.sessionKey === scope.sessionKey;
   const sources = [...params.readLiveOwners()];
   for (const source of sources) {
-    if (!eligible(source.promotedOwner ?? source)) {
+    if (source.awaitsCommittedReply || !eligible(source.promotedOwner ?? source)) {
       continue;
     }
     try {
@@ -136,50 +134,38 @@ export async function collectForeignLiveSessionPendingInputEntries(
   return entries;
 }
 
+function visitPendingInputSources(
+  sources: readonly SessionPendingInputOwner[],
+  verb: "finish" | "release" | "relinquish",
+  visit: (source: SessionPendingInputOwner) => void,
+): void {
+  const failures: unknown[] = [];
+  for (const source of sources) {
+    try {
+      visit(source);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length) {
+    throw new AggregateError(failures, `Failed to ${verb} collected input custody`);
+  }
+}
+
 export function finishPendingInputSources(
   sources: readonly SessionPendingInputOwner[],
   disposition: "cancelled" | "interrupted",
   endCause: SessionPendingInputEndCause,
 ): void {
-  const failures: unknown[] = [];
-  for (const source of sources) {
-    try {
-      source.finish(disposition, endCause);
-    } catch (error) {
-      failures.push(error);
-    }
-  }
-  if (failures.length) {
-    throw new AggregateError(failures, "Failed to finish collected input custody");
-  }
+  visitPendingInputSources(sources, "finish", (source) => source.finish(disposition, endCause));
 }
 
 export function releasePendingInputSources(sources: readonly SessionPendingInputOwner[]): void {
-  const failures: unknown[] = [];
-  for (const source of sources) {
-    try {
-      source.release();
-    } catch (error) {
-      failures.push(error);
-    }
-  }
-  if (failures.length) {
-    throw new AggregateError(failures, "Failed to release collected input custody");
-  }
+  visitPendingInputSources(sources, "release", (source) => source.release());
 }
 
 export function relinquishPendingInputSources(sources: readonly SessionPendingInputOwner[]): void {
-  const failures: unknown[] = [];
-  for (const source of sources) {
-    try {
-      source.relinquish();
-    } catch (error) {
-      failures.push(error);
-    }
-  }
-  if (failures.length) {
-    throw new AggregateError(failures, "Failed to relinquish collected input custody");
-  }
+  visitPendingInputSources(sources, "relinquish", (source) => source.relinquish());
 }
 
 export async function settlePendingInputReceipts(

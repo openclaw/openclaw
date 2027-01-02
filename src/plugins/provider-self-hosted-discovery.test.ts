@@ -163,7 +163,14 @@ describe("discoverOpenAICompatibleLocalModels raw discovery", () => {
       guarded(
         Response.json({
           data: [
+            { id: "compact-chat", active: true, enabled: false, parameterCount: 70_000_000_000 },
             { id: "compact-chat", name: "Compact Chat", parameterCount: 4_000_000_000 },
+            {
+              id: "compact-chat",
+              archived: false,
+              deprecated: true,
+              parameterCount: 1_000_000_000,
+            },
             { id: "alias", name: "Qwen3 4B" },
             { id: "invalid", parameterCount: 0 },
           ],
@@ -182,6 +189,46 @@ describe("discoverOpenAICompatibleLocalModels raw discovery", () => {
       { id: "invalid", name: "invalid", parameterCount: undefined },
     ]);
   });
+
+  it.each([false, true])(
+    "keeps the selected chat row separate from the raw listing (reversed: %s)",
+    async (reverse) => {
+      const id = "shared";
+      const chat = { id, model_type: "llm", max_model_len: 8_192, parameterCount: 4_000_000_000 };
+      const rows = [
+        { ...chat, archived: true, max_model_len: 1_024 },
+        { ...chat, enabled: false, max_model_len: 2_048 },
+        { ...chat, model_type: "embedding", max_model_len: 32_768 },
+        { id, max_model_len: 4_096 },
+        chat,
+        { ...chat, max_model_len: 16_384, parameterCount: 70_000_000_000 },
+        { id: "ranker", model_type: "reranking" },
+        { id: "ranker" },
+      ];
+      const data = reverse ? rows.toReversed() : rows;
+      fetchWithSsrFGuardMock
+        .mockResolvedValueOnce(guarded(Response.json({ data })))
+        .mockResolvedValueOnce(guarded(Response.json({ n_ctx: 4096 })));
+      const result = await discoverOpenAICompatibleLocalModels(rawDiscovery);
+      expect(result.kind).toBe("success");
+      if (result.kind !== "success") {
+        return;
+      }
+      expect(result.rows.map((row) => row.model)).toEqual(data);
+      expect(fetchWithSsrFGuardMock).toHaveBeenCalledTimes(2);
+      expect(result.catalogRows).toHaveLength(2);
+      const selected = result.catalogRows.find((row) => row.id === id);
+      expect(selected).toMatchObject({
+        chat: true,
+        servingTokens: 8_192,
+        props: { n_ctx: 4096 },
+        model: { model_type: "llm" },
+      });
+      expect(selected?.model).not.toHaveProperty("parameterCount");
+      expect(result.catalogRows.find((row) => row.id === "ranker")?.chat).toBe(false);
+      expect(result.rows.filter((row) => row.props).map((row) => row.model)).toEqual([chat]);
+    },
+  );
 
   it("preserves health and falls back from root /models to /v1/models", async () => {
     fetchWithSsrFGuardMock
@@ -563,39 +610,52 @@ describe("self-hosted model listing outcomes", () => {
     expect(listings).toEqual(["success", "success", "http-error"]);
   });
 
+  function registerListingProvider({ id, label, defaultBaseUrl }: (typeof providers)[number]) {
+    return registerSingleProviderPlugin(
+      defineSelfHostedOpenAICompatibleProvider({
+        id,
+        label,
+        hint: "fixture",
+        groupHint: "fixture",
+        defaultBaseUrl,
+        apiKeyEnvVar: "FIXTURE_SELF_HOSTED_API_KEY",
+        modelPlaceholder: "model",
+      }),
+    );
+  }
+
+  function listingFixture(
+    id: string,
+    provider: Awaited<ReturnType<typeof registerListingProvider>>,
+  ) {
+    const auth = {
+      authStore: { version: 1 as const, profiles: {} },
+      authModes: { [id]: "api_key" as const },
+      providerAuthLabels: new Map(),
+      credentials: { [id]: { type: "api_key" as const, key: apiKey } },
+    };
+    const runCatalog = () =>
+      runProviderCatalog({
+        provider,
+        config: {},
+        env: {},
+        resolveProviderApiKey: () => ({ apiKey }),
+        resolveProviderAuth: () => ({
+          apiKey,
+          discoveryApiKey: undefined,
+          mode: "api_key" as const,
+          source: "env" as const,
+        }),
+      });
+    return { auth, runCatalog };
+  }
+
   it.each(providers)(
     "$id keeps the last good rows when a refresh listing fails",
-    async ({ id, label, defaultBaseUrl }) => {
-      const provider = await registerSingleProviderPlugin(
-        defineSelfHostedOpenAICompatibleProvider({
-          id,
-          label,
-          hint: "fixture",
-          groupHint: "fixture",
-          defaultBaseUrl,
-          apiKeyEnvVar: "FIXTURE_SELF_HOSTED_API_KEY",
-          modelPlaceholder: "model",
-        }),
-      );
-      const auth = {
-        authStore: { version: 1 as const, profiles: {} },
-        authModes: { [id]: "api_key" as const },
-        providerAuthLabels: new Map(),
-        credentials: { [id]: { type: "api_key" as const, key: apiKey } },
-      };
-      const runCatalog = () =>
-        runProviderCatalog({
-          provider,
-          config: {},
-          env: {},
-          resolveProviderApiKey: () => ({ apiKey }),
-          resolveProviderAuth: () => ({
-            apiKey,
-            discoveryApiKey: undefined,
-            mode: "api_key" as const,
-            source: "env" as const,
-          }),
-        });
+    async (fixture) => {
+      const { id } = fixture;
+      const provider = await registerListingProvider(fixture);
+      const { auth, runCatalog } = listingFixture(id, provider);
       const publish = (
         result: Awaited<ReturnType<typeof runCatalog>>,
         inventory: Parameters<typeof prepareModelCatalogPublication>[2],
@@ -627,35 +687,28 @@ describe("self-hosted model listing outcomes", () => {
       const accepted = publish(listed, undefined);
       expect(accepted.catalog.entries.map((entry) => entry.id)).toEqual(["model-a", "model-b"]);
 
-      fetchWithSsrFGuardMock.mockResolvedValueOnce(guarded(new Response(null, { status: 503 })));
-      const failedListing = await runCatalog();
-      const published = publish(failedListing, { ...accepted, providers: new Map() });
+      for (const failure of [
+        new Response(null, { status: 503 }),
+        Response.json({ data: [null, {}, { id: " " }] }),
+        Response.json({ data: [{ model_name: "not-a-canonical-id" }] }),
+      ]) {
+        fetchWithSsrFGuardMock.mockResolvedValueOnce(guarded(failure));
+        const published = publish(await runCatalog(), { ...accepted, providers: new Map() });
 
-      expect(published.catalog.entries.map((entry) => entry.id)).toEqual(["model-a", "model-b"]);
-      expect(published.catalog.providerOutcomes).toEqual([{ provider: id, status: "unavailable" }]);
+        expect(published.catalog.entries).toEqual(accepted.catalog.entries);
+        expect(published.catalog.providerOutcomes).toEqual([
+          { provider: id, status: "unavailable" },
+        ]);
+      }
     },
   );
 
   it.each(providers)(
     "$id lets an answered empty listing replace the previous rows",
-    async ({ id, label, defaultBaseUrl }) => {
-      const provider = await registerSingleProviderPlugin(
-        defineSelfHostedOpenAICompatibleProvider({
-          id,
-          label,
-          hint: "fixture",
-          groupHint: "fixture",
-          defaultBaseUrl,
-          apiKeyEnvVar: "FIXTURE_SELF_HOSTED_API_KEY",
-          modelPlaceholder: "model",
-        }),
-      );
-      const auth = {
-        authStore: { version: 1 as const, profiles: {} },
-        authModes: { [id]: "api_key" as const },
-        providerAuthLabels: new Map(),
-        credentials: { [id]: { type: "api_key" as const, key: apiKey } },
-      };
+    async (fixture) => {
+      const { id } = fixture;
+      const provider = await registerListingProvider(fixture);
+      const { auth, runCatalog } = listingFixture(id, provider);
       const accepted = prepareModelCatalogPublication(
         {
           entries: ["model-a", "model-b"].map((modelId) => ({
@@ -673,18 +726,7 @@ describe("self-hosted model listing outcomes", () => {
       );
 
       fetchWithSsrFGuardMock.mockResolvedValueOnce(guarded(Response.json({ data: [] })));
-      const empty = await runProviderCatalog({
-        provider,
-        config: {},
-        env: {},
-        resolveProviderApiKey: () => ({ apiKey }),
-        resolveProviderAuth: () => ({
-          apiKey,
-          discoveryApiKey: undefined,
-          mode: "api_key" as const,
-          source: "env" as const,
-        }),
-      });
+      const empty = await runCatalog();
       expect(empty?.outcomes).toEqual([{ provider: id, status: "ready" }]);
       const published = prepareModelCatalogPublication(
         {
@@ -702,4 +744,50 @@ describe("self-hosted model listing outcomes", () => {
       expect(published.providerOutcomes).toEqual([{ provider: id, status: "ready" }]);
     },
   );
+
+  it("preserves advertised audio and explicit audio denials on arbitrary self-hosted deployments", async () => {
+    const provider = await registerSingleProviderPlugin(
+      defineSelfHostedOpenAICompatibleProvider({
+        id: "vllm",
+        label: "vLLM",
+        hint: "fixture",
+        groupHint: "fixture",
+        defaultBaseUrl: "http://127.0.0.1:8000/v1",
+        apiKeyEnvVar: "VLLM_API_KEY",
+        modelPlaceholder: "model",
+      }),
+    );
+    fetchWithSsrFGuardMock.mockResolvedValueOnce(
+      guarded(
+        Response.json({
+          data: [
+            { id: "local-voice", input_modalities: ["text", "audio"] },
+            {
+              id: "local-denied",
+              input_modalities: ["text", "audio"],
+              capabilities: { audio_input: { supported: false } },
+            },
+          ],
+        }),
+      ),
+    );
+    const result = await runProviderCatalog({
+      provider,
+      config: {},
+      env: {},
+      resolveProviderApiKey: () => ({ apiKey: "vllm-local" }),
+      resolveProviderAuth: () => ({
+        apiKey: "vllm-local",
+        discoveryApiKey: undefined,
+        mode: "api_key" as const,
+        source: "env" as const,
+      }),
+    });
+    const models = result && "provider" in result ? (result.provider.models ?? []) : [];
+    const byId = new Map(models.map((model) => [model.id, model]));
+    expect(byId.get("local-voice")?.input).toEqual(["text", "audio"]);
+    expect(byId.get("local-voice")?.inference).toBeUndefined();
+    expect(byId.get("local-denied")?.input).toEqual(["text"]);
+    expect(byId.get("local-denied")?.inference).toEqual({ chat: true, audioInput: false });
+  });
 });

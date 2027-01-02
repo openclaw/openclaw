@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { resolveTestGitCommits } from "../.github/actions/git-owner/test-prerequisites.mjs";
 import {
   getChangedPathFacts as getHarnessChangedPathFacts,
+  isConfigurableTimeoutSource,
   isTestFileTarget,
 } from "./lib/changed-path-facts.mjs";
 import { blacksmithRunnerLabel } from "./lib/ci-blacksmith-capacity.mjs";
@@ -19,6 +20,7 @@ import { resolveSkillsPythonTargets } from "./lib/ci-skills-python-plan.mjs";
 import { resolveCiTestAuditConfig } from "./lib/ci-test-observations.mjs";
 import { resolveReleaseContextIdentity } from "./lib/release-context.mjs";
 import { classifyReleaseTrain, parseReleaseVersion } from "./lib/release-version.mjs";
+import { SCHEMA_READER_FLOOR_WATCHED_GLOBS } from "./lib/schema-reader-floor-files.mjs";
 
 const fromTarget = (specifier) => pathToFileURL(path.resolve(process.cwd(), specifier)).href;
 const escapeSummaryHtml = (value) =>
@@ -157,15 +159,16 @@ const createPluginContractTestShards =
           task: "contracts-plugins",
         },
       ];
+const fullBoat = process.env.OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND === "boat";
+const nodeTestIncludes = (shard) => [
+  ...(shard.includePatterns ?? []),
+  ...(shard.groups ?? []).flatMap((group) => group.includePatterns ?? []),
+];
 const createMatrix = (include) => ({
   include: include.map((row) => {
-    const capacity =
-      process.env.OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND === "boat"
-        ? resolveBoatNodeTestCapacity(row.runner, row.check_name, undefined, [
-            ...(row.includePatterns ?? []),
-            ...(row.groups ?? []).flatMap((group) => group.includePatterns ?? []),
-          ])
-        : undefined;
+    const capacity = fullBoat
+      ? resolveBoatNodeTestCapacity(row.runner, row.check_name, undefined, nodeTestIncludes(row))
+      : undefined;
     if (capacity) {
       return { ...row, runner: capacity.runner, runner_label: capacity.runner };
     }
@@ -302,10 +305,9 @@ const nativeGeneratedOnly =
   (
     await import(fromTarget("./scripts/lib/ci-native-generated-scope.mjs"))
   ).isNativeGeneratedOnlyChange(changedPaths);
+const docsOrDataOnly = docsOnly || nodeDataOnly || nativeGeneratedOnly;
 const runNode =
-  !nodeDataOnly &&
-  !nativeGeneratedOnly &&
-  ((scopeEnabled(process.env.OPENCLAW_CI_RUN_NODE) && !docsOnly) || toolingOwnerChange);
+  !docsOrDataOnly && (scopeEnabled(process.env.OPENCLAW_CI_RUN_NODE) || toolingOwnerChange);
 const runNodeFastOnly =
   runNode &&
   !runtimePullRequest &&
@@ -478,7 +480,10 @@ let runWindows =
   !runNodeFastOnly &&
   isCanonicalRepository;
 const runSkillsPython =
-  scopeEnabled(process.env.OPENCLAW_CI_RUN_SKILLS_PYTHON) && !docsOnly && !releaseFastLane;
+  parseCiEnvFlag(process.env.OPENCLAW_CI_HAS_SKILLS_PYTHON_TESTS) &&
+  scopeEnabled(process.env.OPENCLAW_CI_RUN_SKILLS_PYTHON) &&
+  !docsOnly &&
+  !releaseFastLane;
 const runControlUiI18n =
   scopeEnabled(process.env.OPENCLAW_CI_RUN_CONTROL_UI_I18N) && !docsOnly && !releaseFastLane;
 let runUiTests =
@@ -510,8 +515,9 @@ const includeReleaseOnlyUiTests =
     compatibilityTarget ||
     changedPaths === null);
 const compactUiE2e = supportsUiE2eProjects && !includeReleaseOnlyUiTests;
+// Full coverage needs ten Control UI shards to stay below the step deadline.
 let uiE2eJobCount = compactUiE2e
-  ? 10
+  ? 11
   : supportsUiE2eProjects
     ? 13
     : usesHostedRunnerProfile
@@ -572,14 +578,23 @@ const androidBenchmarkChanged =
   );
 const supportsFormatCheck = targetWorkflow.split("pnpm format:check").length - 1 >= 2;
 const runFormatCheck = !frozenTarget || supportsFormatCheck;
-let runBaselineRatchets = runNode && !frozenTarget && !releaseFastLane;
-const checksFastCoreTasks = runBaselineRatchets
-  ? ["startup-corpus", "coercion-helpers"].map((task) => ({
-      check_name: `checks-fast-${task}`,
-      runtime: "node",
-      task,
-    }))
-  : [];
+const currentCheckProfile = !frozenTarget && !releaseFastLane;
+const runBaselineRatchets =
+  currentCheckProfile &&
+  (runNode
+    ? (proposedCheckScope?.baselineRatchets ?? true)
+    : ordinaryPullRequest &&
+      !docsOrDataOnly &&
+      proposedCheckScope?.baselineRatchets === true &&
+      changedPaths?.some(isConfigurableTimeoutSource) === true);
+const checksFastCoreTasks =
+  runNode && currentCheckProfile
+    ? ["startup-corpus", "coercion-helpers"].map((task) => ({
+        check_name: `checks-fast-${task}`,
+        runtime: "node",
+        task,
+      }))
+    : [];
 if (runNodeFull && !releaseFastLane) {
   checksFastCoreTasks.push(
     { check_name: "checks-fast-bundled-protocol", runtime: "node", task: "bundled-protocol" },
@@ -648,12 +663,19 @@ process.env.OPENCLAW_CI_TEST_RUNTIME_POLICY = testRuntimeMode;
 const nodeSelectionMode = process.env.OPENCLAW_CI_NODE_SELECTION === "full" ? "full" : "aggressive";
 const nodeSelectionReasons = [];
 let selectedTestTargets;
+let nodeVolumeBaseline;
 const nodeVolumeContext =
   runtimePullRequest && changedPaths !== null
     ? Object.freeze({
         revision: checkoutRevision,
         runtimePolicy: testRuntimeMode,
-        fullPlan: (requestedConfig) => createFullNodeTestPlan({ requestedConfig }),
+        fullPlan: (requestedConfig) => {
+          nodeVolumeBaseline ??=
+            typeof nodeTestPlan.createNodeTestVolumeBaseline === "function"
+              ? nodeTestPlan.createNodeTestVolumeBaseline(fullNodeTestPlanOptions())
+              : (config) => createFullNodeTestPlan({ requestedConfig: config });
+          return nodeVolumeBaseline(requestedConfig);
+        },
         environment: Object.freeze({ ...process.env }),
         eligibility: Object.freeze({
           changedPaths: Object.freeze([...changedPaths]),
@@ -688,6 +710,7 @@ if (runtimePullRequest && runNodeFull) {
     },
   });
 }
+const selectedOwnerTestTargets = selectedTestTargets;
 const selectUiE2eFamily = (family) =>
   fullUiPullRequest ||
   (!docsOnly &&
@@ -944,8 +967,8 @@ const compactPlanMode = !isCanonicalRepository
       ? "push"
       : undefined;
 const nodeMatrixLimit = mainValidation ? 77 : compactPlanMode === "pull-request" ? 130 : 70;
-function createFullNodeTestPlan({ workerShardCount = 0, requestedConfig } = {}) {
-  return createNodeTestPlan({
+function fullNodeTestPlanOptions({ workerShardCount = 0, requestedConfig } = {}) {
+  return {
     ...(requestedConfig ? { requestedConfig } : {}),
     includeProofTests: runProofTier,
     includeReleaseOnlyPluginShards: false,
@@ -965,7 +988,10 @@ function createFullNodeTestPlan({ workerShardCount = 0, requestedConfig } = {}) 
         ? undefined
         : nodeMatrixLimit - workerShardCount,
     runnerBackend: nodeRunnerBackend,
-  });
+  };
+}
+function createFullNodeTestPlan(options = {}) {
+  return createNodeTestPlan(fullNodeTestPlanOptions(options));
 }
 let changedNodeTestShards = null;
 /** @type {string | undefined} */
@@ -1043,7 +1069,9 @@ if (runCheckPlan && proposedCheckScope?.types) {
         !file.includes("\\") &&
         ((sourceOnlyFallback && facts.surface === "docs") ||
           (extensionLintMode === "affected" &&
-            (testPlannerInputs.has(file) || (facts.isRootTestSource && isTestFileTarget(file)))) ||
+            (testPlannerInputs.has(file) ||
+              (file.endsWith(".json") && compilerPaths.includes(file)) ||
+              (facts.isRootTestSource && isTestFileTarget(file)))) ||
           (["source", "package", "ui", "extension"].includes(facts.surface) &&
             (sourceOnlyFallback || (facts.isTestOnly && facts.isChangedLaneTest))))
       );
@@ -1079,9 +1107,18 @@ const compactExtensionLint =
 const extensionLintRows = compactExtensionLint
   ? [1, 2, 3].map((stripe) => ({ stripe, stripe_count: 3 }))
   : [1, 2, 3, 4, 5, 6].map((stripe) => ({ stripe }));
-const coreTypeRows = (frozenTarget ? [1, 2] : [1, 2, 3, 4, 5]).map((stripe) => ({ stripe }));
+const coreTypeScript = "scripts/run-tsgo-core-test-shards.mts";
+const frozenRunner =
+  frozenTarget &&
+  usesHostedRunnerProfile &&
+  targetWorkflow.includes("hosted-runner-profile-contract-v1") &&
+  existsSync(coreTypeScript)
+    ? readFileSync(coreTypeScript, "utf8")
+    : "";
+const pairCoreTypeStripes =
+  frozenTarget && !(frozenRunner.includes("--stripe") && frozenRunner.includes("--root-stripe"));
+const coreTypeRows = (pairCoreTypeStripes ? [1, 2] : [1, 2, 3, 4, 5]).map((stripe) => ({ stripe }));
 if (proposedCheckScope) {
-  runBaselineRatchets &&= proposedCheckScope.baselineRatchets;
   for (let index = checksFastCoreTasks.length - 1; index >= 0; index--) {
     if (
       !proposedCheckScope.fastTasks.includes(checksFastCoreTasks[index].task) &&
@@ -1160,6 +1197,17 @@ if (
   throw new Error("PostgreSQL conformance test ownership must be a function");
 }
 const { isPostgresConformanceTestTarget } = postgresConformancePlan;
+const privateReloadGraphClear =
+  ordinaryPullRequest &&
+  !releaseGate &&
+  !fullUiPullRequest &&
+  typeof isPostgresConformanceTestTarget === "function" &&
+  Array.isArray(selectedOwnerTestTargets) &&
+  selectedOwnerTestTargets.length > 0 &&
+  selectedOwnerTestTargets.every(
+    (file) =>
+      typeof file === "string" && isTestFileTarget(file) && !isPostgresConformanceTestTarget(file),
+  );
 const postgresConformancePaths = [
   "package.json",
   "pnpm-lock.yaml",
@@ -1279,6 +1327,12 @@ const runPostgresConformance =
       (changedPaths === null ||
         changedPaths.some(
           (file) =>
+            !(
+              privateReloadGraphClear &&
+              (file === "src/gateway/server.plugin-reload-product-fixture.test-support.ts" ||
+                file ===
+                  "src/gateway/server.plugin-reload-send-continuation.product.test-support.ts")
+            ) &&
             !changedNodeTestPlan.isCiDocumentationPath?.(file) &&
             (isPostgresConformanceTestTarget?.(file) ||
               postgresConformancePaths.some(
@@ -1289,56 +1343,13 @@ const runPostgresConformance =
                     isTestFileTarget(pattern)),
               )),
         ))));
-const schemaReaderFloorPaths = [
-  "src/state/openclaw-agent-schema.sql",
-  "src/state/openclaw-state-schema.sql",
-  "src/state/openclaw-schema-versions.ts",
-  "src/state/openclaw-agent-db-engine.ts",
-  "src/state/openclaw-agent-member-access-schema.ts",
-  "src/state/openclaw-state-db-engine.ts",
-  "src/state/postgres-schema.generated/**",
-  "src/state/openclaw-agent-db-schema-compatibility.ts",
-  "src/state/openclaw-agent-db-additive-columns.ts",
-  "src/state/openclaw-state-schema-compatibility.ts",
-  "src/state/openclaw-state-db-additive-columns.ts",
-  "src/state/openclaw-state-db-contract.ts",
-  "src/infra/sqlite-additive-column.ts",
-  "src/infra/sqlite-schema-catalog*.ts",
-  "src/infra/sqlite-schema-contract*.ts",
-  "src/infra/sqlite-schema-fingerprint.ts",
-  "src/infra/sqlite-schema-issues.ts",
-  "src/infra/sqlite-schema-sql.ts",
-  "scripts/check-schema-reader-floor.mts",
-  "scripts/lib/schema-reader-floor.mts",
-  "scripts/lib/schema-reader-floor-files.mjs",
-  "scripts/lib/sqlite-schema-catalog.mts",
-  "scripts/lib/typecheck-inert.mts",
-  "scripts/lib/native-typescript.mts",
-  "scripts/lib/ts-guard-utils.mts",
-  "src/infra/database-engine/schema-floor.ts",
-  "src/infra/database-engine/adapters.ts",
-  "src/infra/database-engine/port.worker.ts",
-  "src/infra/database-engine/port-descriptor.ts",
-  "src/infra/database-engine/agent-port-descriptor.ts",
-  "src/infra/database-engine/agent-port-floor.ts",
-  "src/state/openclaw-agent-postgres-migrations.ts",
-  "src/state/openclaw-agent-db-session-migrations.ts",
-  "src/infra/state-migrations.agent-database-plan.ts",
-  "src/state/state-upgrade-databases.ts",
-  "src/state/openclaw-agent-schema-history.ts",
-  "src/state/openclaw-agent-db-metadata.ts",
-  "src/state/openclaw-agent-db-metadata-write.ts",
-  "src/state/openclaw-agent-db-schema-helpers.ts",
-  "src/state/openclaw-agent-db-schema.ts",
-  "src/state/openclaw-state-schema-publication.ts",
-];
 const runSchemaReaderFloor =
   existsSync("scripts/check-schema-reader-floor.mts") &&
   eventName === "pull_request" &&
   !docsOnly &&
   (changedPaths === null ||
     changedPaths.some((file) =>
-      schemaReaderFloorPaths.some((pattern) => matchesGlob(file, pattern)),
+      SCHEMA_READER_FLOOR_WATCHED_GLOBS.some((pattern) => matchesGlob(file, pattern)),
     ));
 const runBuildArtifacts =
   runBuiltSourceVerifiers ||
@@ -1352,6 +1363,18 @@ const runBuildArtifacts =
       runDiscordComponentProof ||
       runGatewayWatch ||
       selectedTuiPty));
+const shareDockerPackage =
+  ordinaryPullRequest &&
+  isCanonicalRepository &&
+  process.env.OPENCLAW_CI_HEAD_REPOSITORY === process.env.OPENCLAW_CI_REPOSITORY &&
+  process.env.GITHUB_RUN_ATTEMPT === "1" &&
+  /^[0-9a-f]{40}$/u.test(checkoutRevision) &&
+  checkoutRevision === process.env.GITHUB_SHA &&
+  !frozenTarget &&
+  !compatibilityTarget &&
+  runBuildArtifacts &&
+  dockerSeedLanes.length > 0 &&
+  publishedDriverUpdate;
 const reuseBrowserExtensionBuild =
   runBrowserExtensionE2e && runBuildArtifacts && !frozenTarget && !compatibilityTarget;
 const reuseControlUiI18nSetup =
@@ -1424,8 +1447,22 @@ const targetNodeTestShards = compatibilityTarget
     })
   : rawNodeTestShards;
 const nodeTestGroupsCodecPath = "./scripts/lib/ci-node-test-groups-codec.mts";
+const frozenUiPlanPath = "./scripts/lib/ci-ui-test-plan.mts";
+const frozenRealGatewayPlan =
+  runUiRealGateway &&
+  frozenTarget &&
+  !releaseGate &&
+  !compatibilityTarget &&
+  existsSync("test/vitest/vitest.ui-e2e-prebuilt.config.ts") &&
+  existsSync(nodeTestGroupsCodecPath) &&
+  existsSync(frozenUiPlanPath)
+    ? await import(fromTarget(frozenUiPlanPath))
+    : null;
+const realGatewayGroups =
+  uiTestGroups?.e2e ?? frozenRealGatewayPlan?.createUiTestShardGroups?.().e2e;
 const nodeTestGroupsCodec =
-  (targetNodeTestShards.length > 0 || uiTestGroups !== null) && existsSync(nodeTestGroupsCodecPath)
+  (targetNodeTestShards.length > 0 || uiTestGroups !== null || realGatewayGroups) &&
+  existsSync(nodeTestGroupsCodecPath)
     ? await importTargetPlan(nodeTestGroupsCodecPath)
     : null;
 const encodeNodeTestGroups = (groups) => {
@@ -1443,15 +1480,17 @@ if (
 ) {
   throw new Error("Current PR CI requires target-owned real-Gateway groups");
 }
+const realGatewayPlan = frozenRealGatewayPlan ?? uiTestPlan;
 const plannedUiRealGatewayShards =
   runUiRealGateway &&
-  uiTestGroups &&
-  (!frozenTarget || releaseGate) &&
-  typeof uiTestPlan.createUiRealGatewayTestShards === "function"
-    ? uiTestPlan.createUiRealGatewayTestShards(
-        uiTestGroups.e2e,
+  realGatewayGroups &&
+  typeof realGatewayPlan.createUiRealGatewayTestShards === "function"
+    ? realGatewayPlan.createUiRealGatewayTestShards(
+        realGatewayGroups,
         process.env,
-        releaseGate ||
+        mainValidation ||
+          releaseGate ||
+          frozenTarget ||
           (workflowEventName === "workflow_dispatch" &&
             process.env.OPENCLAW_CI_TARGET_CONTEXT_TARGET === "true")
           ? 3
@@ -1572,6 +1611,11 @@ const nodeTestShards = targetNodeTestShards
         shard,
         [
           "test/scripts/bun-standalone-codegen.test.ts",
+          "test/scripts/checkout-diff-index-measure.test.ts",
+          "test/scripts/local-workspace-btrfs-probes.test.ts",
+          "test/scripts/projection-write-cost.test.ts",
+          "test/scripts/sandbox-container-burst-measure.test.ts",
+          "test/scripts/sandbox-tmpfs-retention-measure.test.ts",
           "src/infra/update-retained-runtime-imports.process.test.ts",
           "src/agents/worktrees/filesystem-native.test.ts",
           "src/process/terminal-pty-node.test.ts",
@@ -1611,19 +1655,20 @@ const nodeTestShards = targetNodeTestShards
         targetVolumes = encodeNodeTestGroups(shard.targetVolumes);
       }
     } catch {}
+    // The compiler needs a larger machine on Boat. Hosted runners already have
+    // 16 GiB, so that Boat-only floor must not consume an ordinary CI start.
     let capacity =
-      process.env.OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND === "boat" ||
+      fullBoat ||
       (remainingBoatNodeJobs > 0 &&
         !shard.requiresDist &&
-        ![
-          ...(shard.includePatterns ?? []),
-          ...(shard.targets ?? []),
-          ...(shard.groups ?? []).flatMap((group) => group.includePatterns ?? []),
-        ].includes(BOAT_HOSTED_PREPARED_WORKSPACE))
-        ? resolveBoatNodeTestCapacity(shard.runner, shard.checkName, minTotalMemoryBytes, [
-            ...(shard.includePatterns ?? []),
-            ...(shard.groups ?? []).flatMap((group) => group.includePatterns ?? []),
-          ])
+        !shard.targets?.includes(BOAT_HOSTED_PREPARED_WORKSPACE) &&
+        !nodeTestIncludes(shard).includes(BOAT_HOSTED_PREPARED_WORKSPACE))
+        ? resolveBoatNodeTestCapacity(
+            shard.runner,
+            shard.checkName,
+            minTotalMemoryBytes,
+            fullBoat ? nodeTestIncludes(shard) : undefined,
+          )
         : undefined;
     if (capacity && nodeRunnerBackend === "github") {
       capacity =
@@ -1674,15 +1719,19 @@ const nodeTestShards = targetNodeTestShards
       cpu_budget: capacity?.cpuBudget ?? shard.cpuBudget,
       predicted_seconds: shard.predictedTestSeconds ?? shard.predictedSeconds,
       targets: shard.targets,
-      requires_go: shardRequiresTests(shard, ["test/scripts/docs-i18n.test.ts"], (plan) => {
-        if (
-          plan.configs?.length &&
-          plan.configs.every((config) => knownToolingConfigs.has(config))
-        ) {
-          return plan.configs.includes(goToolingConfig);
-        }
-        return (plan.shard_name ?? plan.shardName).startsWith("core-tooling");
-      }),
+      requires_go: shardRequiresTests(
+        shard,
+        ["test/scripts/docs-i18n.test.ts", "test/scripts/install-smoke-candidate-payload.test.ts"],
+        (plan) => {
+          if (
+            plan.configs?.length &&
+            plan.configs.every((config) => knownToolingConfigs.has(config))
+          ) {
+            return plan.configs.includes(goToolingConfig);
+          }
+          return (plan.shard_name ?? plan.shardName).startsWith("core-tooling");
+        },
+      ),
       requires_ripgrep: shardRequiresTests(
         shard,
         [
@@ -1691,10 +1740,12 @@ const nodeTestShards = targetNodeTestShards
           "src/agents/sessions/tools/grep.byte-path.test.ts",
           "src/agents/filesystem-tools-output-contract.test.ts",
           "test/scripts/check-database-worker-ratchet.test.ts",
+          "test/scripts/shrink-ratchet.test.ts",
           "test/scripts/pr-baseline-publication.test.ts",
           "test/scripts/pr-baseline-signing.test.ts",
           "test/scripts/pr-baseline-successor.test.ts",
           "test/scripts/pr-correction-continuation.test.ts",
+          "test/scripts/pr-orphan-refs.test.ts",
         ],
         (plan) =>
           ["agentic-agents-support", "agentic-agents-core-runtime"].includes(
@@ -1710,6 +1761,11 @@ const nodeTestShards = targetNodeTestShards
         shard,
         ["src/agents/code-mode-node.test.ts"],
         (plan) => plan.configs?.includes("test/vitest/vitest.agents-core.config.ts") ?? false,
+      ),
+      requires_7zip: shardRequiresTests(
+        shard,
+        ["test/scripts/mantis-request-proof.test.ts"],
+        (plan) => plan.configs?.includes(goToolingConfig) ?? false,
       ),
       requires_sandbox_image: shardRequiresTests(
         shard,
@@ -1729,6 +1785,7 @@ const nodeTestShards = targetNodeTestShards
         "requires_ripgrep",
         "requires_native_secret_service",
         "requires_strace",
+        "requires_7zip",
         "requires_sandbox_image",
       ]) {
         if (row[key] === false) {
@@ -1814,6 +1871,34 @@ if (
   }
 }
 const nodeTestNonDistShards = nodeTestShards.filter((shard) => !shard.requires_dist);
+const nodeTestNonDistMatrix = createMatrix(nodeTestNonDistShards);
+const workerSeedRunner = "blacksmith-8vcpu-ubuntu-2404";
+const workerSeedRows =
+  workflowEventName === "workflow_dispatch" &&
+  ciQualification &&
+  isCanonicalRepository &&
+  process.env.GITHUB_RUN_ATTEMPT === "1" &&
+  /^[0-9a-f]{40}$/u.test(checkoutRevision) &&
+  checkoutRevision === workflowRevision &&
+  !frozenTarget &&
+  !compatibilityTarget
+    ? nodeTestNonDistMatrix.include.filter(
+        (row) =>
+          (row.runner_label ?? row.runner) === workerSeedRunner &&
+          (row.worker_cache_preset ?? "full") === "full" &&
+          row.pretest_build_mode == null &&
+          (row.node_version == null || row.node_version === "24.x") &&
+          !["checks-node-compact-large-9", "checks-node-compact-large-5"].includes(
+            row.base_check_name ?? row.check_name,
+          ),
+      )
+    : [];
+const runNodeWorkerSeed = workerSeedRows.length >= 12;
+if (runNodeWorkerSeed) {
+  workerSeedRows.forEach((row) => {
+    row.shared_worker_seed = true;
+  });
+}
 if (compactPlanMode && nodeTestNonDistShards.length > nodeMatrixLimit) {
   throw new Error(
     `Canonical ${eventName} Node matrix has ${nodeTestNonDistShards.length} jobs, exceeding limit ${nodeMatrixLimit}`,
@@ -1982,7 +2067,23 @@ const manifest = {
   docs_only: docsOnly,
   docs_changed: docsChanged,
   run_node: runNode,
+  run_node_worker_seed: runNodeWorkerSeed,
+  node_shared_matrix: {
+    include: nodeTestNonDistMatrix.include.filter((row) => row.shared_worker_seed),
+  },
+  node_worker_seed_matrix: {
+    include: runNodeWorkerSeed
+      ? [
+          {
+            check_name: "prepare-shared-full-workers",
+            runner: workerSeedRunner,
+            runner_label: workerSeedRunner,
+          },
+        ]
+      : [],
+  },
   run_docker_seed_e2e: dockerSeedLanes.length > 0,
+  share_docker_package: shareDockerPackage,
   docker_seed_lanes: dockerSeedLanes.join(" "),
   run_published_driver_update: publishedDriverUpdate,
   run_macos: runMacos,
@@ -2030,8 +2131,12 @@ const manifest = {
   channel_contracts_matrix: createContractMatrix(channelContractShards, "contracts-channels"),
   run_checks: runNodeFull,
   source_channel_test_env_json: JSON.stringify(sourceChannelTestEnv),
-  run_checks_node_core_nondist: nodeTestNonDistShards.length > 0,
-  checks_node_core_nondist_matrix: createMatrix(nodeTestNonDistShards),
+  run_checks_node_core_nondist: nodeTestNonDistMatrix.include.some(
+    (row) => !row.shared_worker_seed,
+  ),
+  checks_node_core_nondist_matrix: {
+    include: nodeTestNonDistMatrix.include.filter((row) => !row.shared_worker_seed),
+  },
   node_test_group_pools_json: JSON.stringify(nodeTestGroupPools),
   run_checks_node_core_dist: runNodeCoreDist,
   run_check: runCheck,
@@ -2071,6 +2176,7 @@ const manifest = {
     : "",
   check_matrix: createMatrix(runCheck ? checkTasks : []),
   core_type_matrix: createMatrix(coreTypeRows),
+  pair_core_type_stripes: pairCoreTypeStripes,
   lint_core_matrix: createMatrix(coreLintRows),
   lint_extension_matrix: createMatrix(extensionLintRows),
   central_lint_selection_json: "",
@@ -2134,9 +2240,9 @@ const manifest = {
   ),
   run_native_i18n: runNativeI18n,
   run_skills_python_job: runSkillsPython,
-  skills_python_targets_json: resolveSkillsPythonTargets(changedPaths, {
-    full: !ordinaryPullRequest || frozenTarget,
-  }),
+  skills_python_targets_json: runSkillsPython
+    ? resolveSkillsPythonTargets(changedPaths, { full: !ordinaryPullRequest || frozenTarget })
+    : [],
   run_checks_windows: runWindows,
   checks_windows_matrix: createMatrix(windowsShards),
   run_macos_node: runMacosNode,

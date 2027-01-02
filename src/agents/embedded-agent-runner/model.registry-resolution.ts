@@ -41,7 +41,10 @@ type ExplicitModelResolution =
   | { kind: "suppressed" | "unavailable"; error?: string };
 
 export function normalizeConfiguredProviderModel(
-  params: Parameters<typeof applyConfiguredProviderOverrides>[0] & { agentDir?: string },
+  params: Parameters<typeof applyConfiguredProviderOverrides>[0] & {
+    agentDir?: string;
+    selectedInlineModel?: InlineModelEntry;
+  },
 ): Model | undefined {
   const prepared =
     !params.runtimeHooks || params.runtimeHooks === resolveRuntimeHooks()
@@ -56,11 +59,19 @@ export function normalizeConfiguredProviderModel(
           },
         }
       : params;
-  const model = applyConfiguredProviderOverrides(prepared);
+  let configuredCompat = params.selectedInlineModel?.compat;
+  const model = applyConfiguredProviderOverrides({
+    ...prepared,
+    onSelectedModel: (row) => {
+      if (!params.selectedInlineModel) {
+        configuredCompat = row.compat;
+      }
+    },
+  });
   if (!model) {
     return undefined;
   }
-  const resolved = normalizeResolvedModel({ ...prepared, model });
+  const resolved = normalizeResolvedModel({ ...prepared, model, configuredCompat });
   const servingWindow = effectiveModelServingContextWindow(resolved);
   return servingWindow !== undefined &&
     resolved.maxTokens !== undefined &&
@@ -103,10 +114,11 @@ export function resolveExplicitModelWithRegistry(params: {
   const inlineModel = inlineMatch?.api ? inlineMatch : undefined;
   const registryModel = params.preparedCatalogModel ?? modelRegistry.find(provider, modelId);
   const staticCatalogModel = inlineModel ? params.getStaticCatalogModel?.() : undefined;
-  const catalogModel =
+  const inlineRegistryModel =
     inlineModel && registryModel && modelTransportRoutesMatch(registryModel, inlineModel)
       ? registryModel
-      : staticCatalogModel;
+      : undefined;
+  const catalogModel = inlineRegistryModel ?? staticCatalogModel;
   const discoveredModel = inlineModel
     ? {
         ...mergeCatalogInlineModel(catalogModel, inlineModel as Model),
@@ -126,7 +138,9 @@ export function resolveExplicitModelWithRegistry(params: {
     providerConfig,
     providerMetadataOwners,
     preferDiscoveredTransport: Boolean(inlineModel),
-    staticCatalogModel: catalogModel,
+    selectedInlineModel: inlineModel,
+    inlineRegistryModel,
+    staticCatalogModel,
   });
   if (!model) {
     return undefined;

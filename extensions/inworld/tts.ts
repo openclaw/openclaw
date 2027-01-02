@@ -6,6 +6,9 @@ import { INWORLD_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const DEFAULT_INWORLD_BASE_URL = "https://api.inworld.ai";
 export const DEFAULT_INWORLD_VOICE_ID = INWORLD_SPEECH_DEFAULTS.voice;
+export const DEFAULT_INWORLD_AUDIO_ENCODING = ({ mp3: "MP3", opus: "OGG_OPUS" } as const)[
+  INWORLD_SPEECH_DEFAULTS.outputFormat
+];
 export const DEFAULT_INWORLD_MODEL_ID = "inworld-tts-1.5-max";
 
 const INWORLD_UPSTREAM_IDLE_TIMEOUT_MS = 30_000;
@@ -29,10 +32,12 @@ async function readInworldErrorBodySnippet(response: Response): Promise<string> 
   }
 
   const collapsed = buffer.toString("utf8").replace(/\s+/g, " ").trim();
-  if (collapsed.length > INWORLD_ERROR_BODY_MAX_CHARS) {
-    return `${truncateUtf16Safe(collapsed, INWORLD_ERROR_BODY_MAX_CHARS)}…`;
+  const { redactSensitiveText } = await import("openclaw/plugin-sdk/security-runtime");
+  const redacted = redactSensitiveText(collapsed, { mode: "tools" });
+  if (redacted.length > INWORLD_ERROR_BODY_MAX_CHARS) {
+    return `${truncateUtf16Safe(redacted, INWORLD_ERROR_BODY_MAX_CHARS)}…`;
   }
-  return collapsed;
+  return redacted;
 }
 
 export const INWORLD_TTS_MODELS = [
@@ -75,7 +80,7 @@ function ssrfPolicyFromInworldBaseUrl(baseUrl: string): SsrFPolicy | undefined {
 }
 
 async function requestInworldText<T>(
-  params: { apiKey: string; baseUrl?: string; timeoutMs?: number },
+  params: { apiKey: string; baseUrl?: string; timeoutMs?: number; signal?: AbortSignal },
   request: { kind: "tts"; body: string } | { kind: "voices" },
   maxAudioBytes: number,
   parse: (body: string) => T,
@@ -96,6 +101,7 @@ async function requestInworldText<T>(
       ...(request.kind === "tts" ? { body: request.body } : {}),
     },
     timeoutMs: isTts ? params.timeoutMs : (params.timeoutMs ?? INWORLD_UPSTREAM_IDLE_TIMEOUT_MS),
+    signal: params.signal,
     policy: ssrfPolicyFromInworldBaseUrl(baseUrl),
     auditContext: isTts ? "inworld-tts" : "inworld-voices",
   });
@@ -129,6 +135,7 @@ export async function inworldTTS(params: {
   temperature?: number;
   deliveryMode?: InworldDeliveryMode;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<Buffer> {
   const { canonicalizeBase64, MAX_AUDIO_BYTES } = await import("openclaw/plugin-sdk/media-runtime");
   const modelId = params.modelId ?? DEFAULT_INWORLD_MODEL_ID;
@@ -137,7 +144,7 @@ export async function inworldTTS(params: {
     voiceId: params.voiceId ?? DEFAULT_INWORLD_VOICE_ID,
     modelId,
     audioConfig: {
-      audioEncoding: params.audioEncoding ?? "MP3",
+      audioEncoding: params.audioEncoding ?? DEFAULT_INWORLD_AUDIO_ENCODING,
       ...(params.sampleRateHertz && { sampleRateHertz: params.sampleRateHertz }),
       ...(params.speakingRate != null && { speakingRate: params.speakingRate }),
     },

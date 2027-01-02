@@ -10,7 +10,10 @@ import {
   resolveAnthropicThinkingEffort,
   supportsClaudeAdaptiveThinking,
 } from "../providers/anthropic-model-contract.js";
-import { adjustMaxTokensForThinking } from "../providers/simple-options.js";
+import {
+  adjustMaxTokensForThinking,
+  resolvePositiveModelMaxTokens,
+} from "../providers/simple-options.js";
 import { copyProviderAcceptanceObserver } from "./transport-stream-shared.js";
 
 const ANTHROPIC_MESSAGES_DEFAULT_MAX_TOKENS = 4_096;
@@ -61,7 +64,7 @@ export function resolveAnthropicMessagesMaxTokens(params: {
 export function resolveAnthropicTransportOptions(
   model: Model<"anthropic-messages">,
   options: AnthropicTransportOptions | undefined,
-  apiKey: string,
+  apiKey?: string,
 ): AnthropicTransportOptions {
   const baseMaxTokens = resolveAnthropicMessagesMaxTokens({
     modelContextWindow: model.contextWindow,
@@ -130,8 +133,9 @@ export function applyAnthropicThinkingOptions(
   }
   const adjusted = adjustMaxTokensForThinking(
     resolved.maxTokens,
-    (managed ? resolvePositiveAnthropicTokenLimit(model.maxTokens) : model.maxTokens) ??
-      resolved.maxTokens,
+    (managed
+      ? resolvePositiveAnthropicTokenLimit(model.maxTokens)
+      : resolvePositiveModelMaxTokens(model.maxTokens)) ?? resolved.maxTokens,
     managed && reasoning === "max" ? "high" : reasoning,
     options?.thinkingBudgets,
   );

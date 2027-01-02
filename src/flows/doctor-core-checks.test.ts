@@ -2,12 +2,14 @@ import { promises as fs } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { skill } from "../cli/skills-cli.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretProviderConfig } from "../config/types.secrets.js";
 import { withSecureTestNodeCommand } from "../secrets/test-node-command.test-support.js";
 import type { SecurityAuditFinding } from "../security/audit.types.js";
 import type { SkillStatusEntry } from "../skills/discovery/status.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { CORE_HEALTH_CHECKS, createCoreHealthChecks } from "./doctor-core-checks.js";
 import type { HealthCheck, HealthFinding } from "./health-checks.js";
 
@@ -93,6 +95,85 @@ describe("CORE_HEALTH_CHECKS", () => {
     tmp = undefined;
   });
 
+  it.each(["work", "default"])(
+    "keeps the checked profile in Gateway mode repairs (%s)",
+    async (profile) => {
+      const check = getCheck(CORE_HEALTH_CHECKS, "core/doctor/gateway-config");
+      const findings = await withEnvAsync(
+        { OPENCLAW_PROFILE: "other", OPENCLAW_CONTAINER_HINT: "other-container" },
+        () => check.detect({ ...context({}), env: { OPENCLAW_PROFILE: profile } }),
+      );
+      const commands = [...(findings[0]?.fixHint?.matchAll(/`([^`]+)`/g) ?? [])].map(
+        (match) => match[1],
+      );
+      expect(commands).toEqual([
+        `openclaw --profile ${profile} configure`,
+        `openclaw --profile ${profile} config set gateway.mode local`,
+      ]);
+    },
+  );
+
+  it.each([
+    [
+      { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined },
+      "openclaw config set gateway.auth.mode token",
+    ],
+    [
+      { OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: undefined },
+      "openclaw --profile default config set gateway.auth.mode token",
+    ],
+    [
+      { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined },
+      "openclaw --profile work config set gateway.auth.mode token",
+    ],
+    [
+      { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: "demo" },
+      "openclaw --container demo config set gateway.auth.mode token",
+    ],
+  ])(
+    "scopes the gateway.auth.mode hint to the active CLI context for %j",
+    async (env, setCommand) => {
+      const check = getCheck(CORE_HEALTH_CHECKS, "core/doctor/gateway-config");
+      const cfg: OpenClawConfig = {
+        gateway: { mode: "local", auth: { token: "t0k3n", password: "p4ss" } },
+      };
+      const findings = await withEnvAsync(
+        { OPENCLAW_PROFILE: "other", OPENCLAW_CONTAINER_HINT: "other-container" },
+        () => check.detect({ ...context(cfg), env }),
+      );
+      expectFinding(findings, {
+        path: "gateway.auth.mode",
+        fixHint: expect.stringContaining(`Set an explicit mode: ${setCommand} or`),
+      });
+    },
+  );
+
+  it.each(["work", "default"])("keeps --profile %s in the Windows owner hint", async (profile) => {
+    const check = getCheck(CORE_HEALTH_CHECKS, "core/doctor/command-owner");
+    const findings = await withEnvAsync(
+      { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: undefined, MSYSTEM: undefined },
+      () => withMockedPlatform("win32", () => check.detect(context({}))),
+    );
+    expectFinding(findings, {
+      fixHint: expect.stringContaining(
+        `openclaw --profile ${profile} config set commands.ownerAllowFrom "['telegram:123456789']"`,
+      ),
+    });
+  });
+
+  it.each([
+    { bins: ["convert"], anyBins: [], env: [] },
+    { bins: [], anyBins: ["ffmpeg", "avconv"], env: [] },
+    { bins: ["convert"], anyBins: [], env: ["IMAGE_HOST"] },
+  ])("does not suggest automatic repair for missing skill tools: %j", async (requirements) => {
+    const missing = { ...requirements, os: [], config: [] };
+    mocks.detectUnavailableSkills.mockResolvedValue([skill("media", { eligible: false, missing })]);
+    const check = getCheck(createCoreHealthChecks(), "core/doctor/skills-readiness");
+    const [finding] = await check.detect({ ...context({}), cwd: process.cwd() });
+    expect(finding?.fixHint).toContain("locally");
+    expect(finding?.fixHint).not.toContain("doctor --fix");
+  });
+
   it("does not discover unavailable skills without an unambiguous workspace", async () => {
     const check = getCheck(createCoreHealthChecks(), "core/doctor/skills-readiness");
     expect(check).toMatchObject({ defaultEnabled: false, repair: expect.any(Function) });
@@ -101,6 +182,43 @@ describe("CORE_HEALTH_CHECKS", () => {
     ).resolves.toEqual([]);
     expect(mocks.detectUnavailableSkills).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [{ OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined }, "openclaw doctor --fix"],
+    [
+      { OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: undefined },
+      "openclaw --profile default doctor --fix",
+    ],
+    [
+      { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined },
+      "openclaw --profile work doctor --fix",
+    ],
+    [
+      { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: "demo" },
+      "openclaw --container demo doctor --fix",
+    ],
+  ])(
+    "scopes the unavailable-skills hint to the active CLI context for %j",
+    async (env, doctorCommand) => {
+      mocks.detectUnavailableSkills.mockResolvedValue([
+        skill("demo-skill", {
+          eligible: false,
+          missing: { bins: [], anyBins: [], env: ["IMAGE_HOST"], config: [], os: [] },
+        }),
+      ]);
+      const check = getCheck(createCoreHealthChecks(), "core/doctor/skills-readiness");
+      const findings = await withEnvAsync(
+        { OPENCLAW_PROFILE: "other", OPENCLAW_CONTAINER_HINT: "other-container" },
+        () => check.detect({ ...context({}), env, cwd: "/tmp/openclaw-test-workspace" }),
+      );
+      expectFinding(findings, {
+        checkId: "core/doctor/skills-readiness",
+        fixHint: expect.stringContaining(
+          `Install/configure the missing requirement, or run ${doctorCommand} to disable unused unavailable skills.`,
+        ),
+      });
+    },
+  );
   it("keeps one structured security condition as one health finding", async () => {
     mocks.collectSecurityWarnings.mockResolvedValue([
       {

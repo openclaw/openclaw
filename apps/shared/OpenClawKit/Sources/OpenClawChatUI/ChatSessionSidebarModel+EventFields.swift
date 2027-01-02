@@ -34,6 +34,7 @@ extension ChatSessionSidebarModel {
         merge("incognito", \.incognito)
         merge("archivedBy", \.archivedBy)
         merge("archiveReason", \.archiveReason)
+        merge("archivedWithParent", \.archivedWithParent)
         merge("projectId", \.projectId)
         merge("workspaceDir", \.workspaceDir)
         merge("spawnedWorkspaceDir", \.spawnedWorkspaceDir)
@@ -80,6 +81,8 @@ extension ChatSessionSidebarModel {
         merge("createdAt", \.createdAt)
         merge("createdActor", \.createdActor)
         merge("createdVia", \.createdVia)
+        merge("createdSurface", \.createdSurface)
+        merge("sidebarRoot", \.sidebarRoot)
         merge("updatedAt", \.updatedAt)
         merge("lastReadAt", \.lastReadAt)
         merge("markedUnreadAt", \.markedUnreadAt)
@@ -93,6 +96,9 @@ extension ChatSessionSidebarModel {
         merge("lastRunError", \.lastRunError)
         merge("hasActiveRun", \.hasActiveRun)
         merge("activeRunIds", \.activeRunIds)
+        merge("lastRunId", \.lastRunId)
+        merge("backgroundProcessCount", \.backgroundProcessCount)
+        merge("yieldWaitReasons", \.yieldWaitReasons)
         merge("hasActiveSubagentRun", \.hasActiveSubagentRun)
         merge("subagentRunState", \.subagentRunState)
         merge("swarmGroupId", \.swarmGroupId)
@@ -131,10 +137,12 @@ extension ChatSessionSidebarModel {
             merged.thinkingLevels = nil
             merged.thinkingOptions = nil
             merged.thinkingDefault = nil
+            merged.effectiveThinkingLevel = nil
         }
         merge("thinkingLevels", \.thinkingLevels)
         merge("thinkingOptions", \.thinkingOptions)
         merge("thinkingDefault", \.thinkingDefault)
+        merge("effectiveThinkingLevel", \.effectiveThinkingLevel)
         return merged
     }
 }

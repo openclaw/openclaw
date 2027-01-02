@@ -61,7 +61,7 @@ type TestPluginsPage = HTMLElement & {
   readonly updateComplete: Promise<boolean>;
 };
 
-export type RuntimeConfigTestState = {
+type RuntimeConfigTestState = {
   connected?: boolean;
   configFormDirty: boolean;
   lastError: string | null;

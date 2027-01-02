@@ -117,6 +117,7 @@ it.each(ownerChanges)(
     try {
       await waitForFast(() => expect(authButton(page, "selected-provider")).not.toBeNull());
       authButton(page, "selected-provider")!.click();
+      await import("../../components/wizard-step-controls.tsx");
       await waitForElement(page, "#model-setup-wizard-text-input");
       await answerWizard(page, "synthetic-provider-key");
       await answerStarted.promise;
@@ -146,13 +147,13 @@ it.each(ownerChanges)(
       }
       const replacement = current();
       const requestOffset = replacement.request.mock.calls.length;
+      let admitted = replacement;
       const sent = (match: string | RegExp) =>
-        replacement.request.mock.calls
-          .slice(requestOffset)
-          .filter(([method]) =>
-            typeof match === "string" ? method === match : match.test(method),
-          );
-      mockRequests(replacement.request, {
+        [
+          ...replacement.request.mock.calls.slice(requestOffset),
+          ...(admitted === replacement ? [] : admitted.request.mock.calls),
+        ].filter(([method]) => (typeof match === "string" ? method === match : match.test(method)));
+      const replacementResponses = {
         ...sharedResponses,
         "wizard.next": () =>
           runningStep({
@@ -160,7 +161,8 @@ it.each(ownerChanges)(
             type: "confirm",
             message: "Review selected provider",
           }),
-      });
+      };
+      mockRequests(replacement.request, replacementResponses);
       const reconnectedHello = hello(
         change.includes("authenticated owner change") ? "synthetic-owner-b" : undefined,
       );
@@ -173,6 +175,16 @@ it.each(ownerChanges)(
         replacementReceipt = receipt;
       }
       replacement.testOptions.onHello?.(reconnectedHello);
+      const startsOver =
+        authorityLost ||
+        change.includes("authenticated owner change") ||
+        change === "authenticated scope missing";
+      expect(current() !== replacement).toBe(startsOver);
+      if (startsOver) {
+        admitted = current();
+        mockRequests(admitted.request, replacementResponses);
+        admitted.testOptions.onHello?.(reconnectedHello);
+      }
       expect(gateway.connectionRevision).toBe(
         originalRevision + (change === "token change" ? 1 : 0),
       );
@@ -202,7 +214,7 @@ it.each(ownerChanges)(
         ).toHaveLength(0),
       );
       if (authorityLost) {
-        replacement.testOptions.onHello?.(hello());
+        admitted.testOptions.onHello?.(hello());
         await waitForElement(page, ".model-setup__recovery");
         expect(page.querySelector(".model-setup__dialogs openclaw-modal-dialog")).toBeNull();
         expect(sent(/^wizard\./u)).toHaveLength(0);

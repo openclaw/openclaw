@@ -31,6 +31,7 @@ import {
   canSplitSessionView,
   runSessionNavigationAction,
 } from "../lib/sessions/session-menu-navigation.ts";
+import { canPromoteSidebarSession } from "../lib/sessions/sidebar-placement.ts";
 import { showToast } from "../lib/toast.ts";
 import { shareAgentAsTemplate } from "../pages/templates/creator-owner.ts";
 import { canCreateTemplateDraft } from "../pages/templates/draft-navigation.ts";
@@ -38,6 +39,7 @@ import {
   pluginSessionMenuActions,
   runControlUiPluginAction,
 } from "../plugins/control-ui-actions.ts";
+import type { AgentCreateDraft } from "./agent-create-dialog.tsx";
 import { renderSidebarAgentMenu as SidebarAgentMenu } from "./app-sidebar-agent-menu.tsx";
 import { renderSidebarAutomationsFilterMenuForMenus } from "./app-sidebar-automations-filter.tsx";
 import { SidebarDropdown, renderSidebarMenuAction } from "./app-sidebar-dropdown.tsx";
@@ -52,7 +54,8 @@ import {
 } from "./app-sidebar-session-menu-renderers.tsx";
 import "../styles/sidebar-menus.css";
 import { canRetryGatewayStatus } from "./gateway-status.ts";
-import { sessionMenuReasons } from "./session-menu-access.ts";
+import { markableHiddenRuns, sessionMenuReasons } from "./session-menu-access.ts";
+import { moveSessionFromMenu } from "./session-menu-move.ts";
 import { SessionMenu, type SessionMenuAction } from "./session-menu-solid.tsx";
 import {
   createNestedSession,
@@ -60,7 +63,7 @@ import {
   runSessionAction,
   runBatchSessionAction,
 } from "./session-organizer-menu.runtime.ts";
-import { moveSessionFromMenu, sessionMenuPlacementAction } from "./session-placement-action.ts";
+import { sessionMenuPlacementAction } from "./session-placement-action.ts";
 import { resolveAgentMenuSessionKey } from "./sidebar-agent-menu-session-key.ts";
 import { isUpdateAttentionForced } from "./sidebar-attention-dismissals.ts";
 import { isReleaseUpdateAvailable } from "./sidebar-attention-update.ts";
@@ -72,13 +75,15 @@ import type { MenuEntry } from "./solid/menu.tsx";
 export { SidebarCatalogMenu as CatalogSessionMenu } from "./app-sidebar-catalog-menu.runtime.tsx";
 export { createSessionMenuWork } from "./session-menu-work.ts";
 
-const OpenClawIdIdentityMenu = lazy(() => import("./openclaw-id/identity-menu.tsx"), {
+export const OpenClawIdIdentityMenu = lazy(() => import("./openclaw-id/identity-menu.tsx"), {
   export: "OpenClawIdIdentityMenu",
 });
 
 const AgentCreateDialog = lazy(() => import("./agent-create-dialog.tsx"), {
   export: "AgentCreateDialog",
 });
+
+const agentDrafts = new WeakMap<SidebarMenus, AgentCreateDraft>();
 
 registerAgentCreationEnglish();
 
@@ -273,19 +278,30 @@ function renderSidebarMenus(
         <Loading>
           <AgentCreateDialog
             context={context}
+            draft={agentDrafts.get(menus)}
             onBrowseTemplates={
               (view.enabledRouteIds?.includes("templates") ?? true)
                 ? () => {
+                    agentDrafts.delete(menus);
                     projected.closeAgentCreateDialog();
                     view.onNavigate?.("templates");
                   }
                 : undefined
             }
-            onCancel={() => projected.closeAgentCreateDialog()}
+            onCancel={() => {
+              agentDrafts.delete(menus);
+              projected.closeAgentCreateDialog();
+            }}
             onCreate={(identity) => {
               projected.closeAgentCreateDialog();
+              agentDrafts.delete(menus);
               void retryControlUiImport(() => import("../app/create-agent.ts"))
-                .then(({ createApplicationAgent }) => createApplicationAgent(context, identity))
+                .then(({ createApplicationAgent }) =>
+                  createApplicationAgent(context, identity, (error) => {
+                    agentDrafts.set(menus, { ...identity, error });
+                    projected.openAgentCreateDialog();
+                  }),
+                )
                 .catch((error: unknown) =>
                   showToast({
                     severity: "error",
@@ -408,7 +424,7 @@ function renderSidebarMenus(
         const deleteAllowed = createMemo(() => canDeleteSessionRows(rows(), mainKey()));
         const allUnread = createMemo(() =>
           rows().every(
-            (row) => row.unread || (row.subagentSummary?.unreadHiddenRuns?.length ?? 0) > 0,
+            (row) => row.unread || markableHiddenRuns(context()?.gateway.snapshot, row).length > 0,
           ),
         );
         const allArchived = createMemo(() => rows().every((row) => row.archived === true));
@@ -466,8 +482,9 @@ function renderSidebarMenus(
                 context()?.agents.state.agentsList,
               ),
               target: { key: session().key, agentId: session().agentId },
+              row: currentPlacementSession(),
               sessionId: session().sessionId ?? null,
-              isChild: session().isChild,
+              isChild: canPromoteSidebarSession(session()),
               pinned: view.sessionOrganizer.isPersonalSessionPin(session().key),
               pinnable: session().pinnable,
               unread: allUnread(),
@@ -537,7 +554,12 @@ function renderSidebarMenus(
             onAction={(action: SessionMenuAction) => {
               const actionContext = context();
               const actionSignal = pluginActionSignal();
-              const batch = batchRows();
+              const batch =
+                batchRows() ??
+                (action.kind === "toggle-unread" &&
+                session().subagentSummary?.unreadHiddenRuns?.length
+                  ? [session()]
+                  : null);
               if (batch) {
                 void runBatchSessionAction(view.sessionOrganizer, action, batch, allUnread());
                 return;

@@ -36,16 +36,21 @@ type PersistedSessionCapabilityEntry = Pick<
   | "subagentRole"
   | "subagentControlScope"
   | "spawnedBy"
+  | "$creatorSession"
+  | "forkSource"
   | "completionOwnerSessionKey"
   | "inheritedToolPolicyVersion"
   | "inheritedToolPolicySource"
+  | "inheritedToolPolicyScope"
   | "inheritedToolAllow"
   | "inheritedToolDeny"
   | "delegatedToolPolicy"
 >;
 export type SessionCapabilityEntry = {
   [Key in keyof PersistedSessionCapabilityEntry]?: unknown;
-} & { clientCapabilities?: string[] };
+} & { clientCapabilities?: string[] } & Partial<
+    Pick<SessionEntry, "delivery" | "groupChannel" | "space">
+  >;
 
 export type SessionCapabilityLookup = {
   authoritative?: true;
@@ -176,9 +181,12 @@ const capabilityFields = [
   "subagentRole",
   "subagentControlScope",
   "spawnedBy",
+  "$creatorSession",
+  "forkSource",
   "completionOwnerSessionKey",
   "inheritedToolPolicyVersion",
   "inheritedToolPolicySource",
+  "inheritedToolPolicyScope",
   "inheritedToolAllow",
   "inheritedToolDeny",
   "delegatedToolPolicy",
@@ -194,6 +202,15 @@ function recordCapabilityRead(
       entry && capabilityFields.map((field) => ({ field, value: structuredClone(entry[field]) })),
   });
   return entry;
+}
+
+/** True for a read that needs worker preparation while no prepared read is active to supply it. */
+export function isUnpreparedSessionCapabilityRead(error: unknown): boolean {
+  return (
+    error instanceof SessionCapabilityReadRequired &&
+    !preparedReads.getStore() &&
+    !legacyReader.getStore()
+  );
 }
 
 class SessionCapabilityReadRequired extends Error {

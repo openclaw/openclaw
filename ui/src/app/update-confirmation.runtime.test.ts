@@ -462,12 +462,16 @@ it.each([
 it("keeps the server success report visible across restart until the operator closes it", async () => {
   const stream = createProgressStream();
   const { settled } = startUpdate({ watchUpdateProgress: stream.watchUpdateProgress });
-  await getRenderedModalDialog(document.body);
+  const { dialog } = await getRenderedModalDialog(document.body);
+  const title = () => dialog.getAttribute("aria-label");
+  expect(title()).toBe("Update and restart?");
   findButton("Update and restart").click();
+  await waitForSolid(() => expect(title()).toBe("Updating OpenClaw"));
   const restarting = createUpdateRunFixture({ phase: "restarting" });
   await stream.push({ run: restarting, busy: true, connected: false });
   const view = document.body.querySelector("openclaw-update-run-view")!;
   await waitForSolid(() => expect(view.textContent).toContain("Gateway restarting…"));
+  expect(title()).toBe("Updating OpenClaw");
   await stream.push({
     run: createUpdateRunFixture({
       phase: "finished",
@@ -477,6 +481,7 @@ it("keeps the server success report visible across restart until the operator cl
     }),
   });
   flush();
+  expect(title()).toBe("Updated OpenClaw");
   expect(document.body.querySelector("openclaw-modal-dialog")).not.toBeNull();
   expect(view.querySelector(".update-run-view__report")?.textContent).toContain(
     "OpenClaw updated to 2026.9.2",
@@ -702,7 +707,7 @@ it.each(["close", "retire"] as const)(
       expect(modal.querySelector(".update-run-view")).toBe(report);
       expect(report?.textContent).toContain("Gateway restarting…");
       expect(findButton("Checking status…")).toBe(check);
-      expect(modal.textContent).toContain("Reconnect to the Gateway");
+      expect(modal.textContent).toContain("The Gateway is disconnected.");
 
       if (exit === "close") {
         findButton("Close").click();
@@ -789,6 +794,20 @@ it.each([
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("does not call a finished repair an update", async () => {
+  const run = createUpdateRunFixture({
+    status: "succeeded",
+    phase: "finished",
+    finishedAtMs: 4_000,
+    steps: [{ step: "repairing", status: "completed" }],
+  });
+  const { settled } = startUpdate({ existingRun: run });
+  const { dialog } = await getRenderedModalDialog(document.body);
+  expect(dialog.getAttribute("aria-label")).toBe("Update progress");
+  findButton("Close").click();
+  await settled;
 });
 
 it.each([
@@ -981,7 +1000,7 @@ it.each([
       harness.update({ phase: "connecting", client: null });
       await flushMicrotasks();
       expect(findButton("Check status").disabled).toBe(true);
-      expect(modal.textContent).toContain("Reconnect to the Gateway");
+      expect(modal.textContent).toContain("The Gateway is disconnected.");
       if (status === "failed") {
         expect(findButton("Retry update").disabled).toBe(true);
       }

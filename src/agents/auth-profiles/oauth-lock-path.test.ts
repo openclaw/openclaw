@@ -52,7 +52,6 @@ describe("resolveOAuthRefreshLockPath", () => {
       OPENCLAW_STATE_DIR: path.join(stateDir, "second"),
     });
 
-    expect(first).not.toBe(second);
     expect(path.dirname(first)).toBe(path.join(stateDir, "first", "locks", "oauth-refresh"));
     expect(path.dirname(second)).toBe(path.join(stateDir, "second", "locks", "oauth-refresh"));
   });

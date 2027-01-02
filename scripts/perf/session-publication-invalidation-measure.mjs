@@ -26,18 +26,18 @@ assert([50, 200].includes(count));
 assert(Number.isSafeInteger(iterations) && iterations > 0 && iterations % 200 === 0);
 assert(globalThis.gc && Number.isFinite(getHeapStatistics().total_allocated_bytes));
 const sources = new Map(
-  ["session-row-publication.ts", "session-list-view-cache.ts", "session-row-identity.ts"].map(
-    (name) => {
-      const url = new URL(`../../src/gateway/${name}`, import.meta.url);
-      return [
-        url.href,
-        readFileSync(
-          values["baseline-dir"] ? path.join(values["baseline-dir"], name) : url,
-          "utf8",
-        ),
-      ];
-    },
-  ),
+  [
+    "session-row-publication.ts",
+    "session-list-view-cache.ts",
+    "session-row-identity.ts",
+    "session-row-serialization.ts",
+  ].map((name) => {
+    const url = new URL(`../../src/gateway/${name}`, import.meta.url);
+    return [
+      url.href,
+      readFileSync(values["baseline-dir"] ? path.join(values["baseline-dir"], name) : url, "utf8"),
+    ];
+  }),
 );
 const hook = registerHooks({
   load(url, context, next) {
@@ -59,9 +59,11 @@ const { sessionRowFactEncodingBytes } =
 const { serializedJsonArrayBytes } = await import("../../src/gateway/serialized-json.js");
 hook.deregister();
 const factsListeners = [],
+  membershipListeners = [],
   selectionListeners = [];
 const projection = {
   state: { cfg: {}, revision: {}, rowContext: {} },
+  onMembershipChange: (listener) => membershipListeners.push(listener),
   onSelectionChange: (listener) => selectionListeners.push(listener),
   onFactsChange: (listener) => factsListeners.push(listener),
 };
@@ -194,6 +196,16 @@ for (let i = 0; i < count; i++) {
 }
 globalThis.gc();
 const retainedHeapDelta = process.memoryUsage().heapUsed - heapBefore;
+const registrationPages = values.sharing
+  ? undefined
+  : Array.from({ length: 1_000 }, (_, index) => Object.freeze(pages[index % count].slice()));
+const registration =
+  registrationPages &&
+  measure(() => {
+    for (const page of registrationPages) {
+      registerSerializedSessionRowArray(page);
+    }
+  });
 console.log(
   JSON.stringify({
     node: process.version,
@@ -214,6 +226,8 @@ console.log(
     cold,
     invalidation,
     replay,
+    registrationPages: registrationPages?.length,
+    registration,
     retainedHeapDelta,
   }),
 );

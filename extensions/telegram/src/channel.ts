@@ -25,7 +25,7 @@ import { createChannelDirectoryAdapter } from "openclaw/plugin-sdk/directory-run
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { channelBlockedPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
-import { resolveAgentRoute, type RoutePeer } from "openclaw/plugin-sdk/routing";
+import { normalizeAgentId, resolveAgentRoute, type RoutePeer } from "openclaw/plugin-sdk/routing";
 import {
   createComputedAccountStatusAdapter,
   createDefaultChannelRuntimeState,
@@ -58,10 +58,12 @@ import {
   writeCachedTelegramBotInfo,
 } from "./bot-info-cache.js";
 import type { TelegramBotInfo } from "./bot-info.js";
+import { telegramBotSettings } from "./bot-settings-adapter.js";
 import { buildTelegramRoutingTarget } from "./bot/helpers.js";
 import { telegramMessageActions } from "./channel-actions.js";
 import {
   buildTelegramCommandsListChannelData,
+  buildTelegramSkillsListChannelData,
   buildTelegramModelBrowseChannelData,
   buildTelegramModelsAddProviderChannelData,
   buildTelegramModelsListChannelData,
@@ -83,6 +85,7 @@ import { buildTelegramExecApprovalPendingPayload } from "./exec-approval-forward
 import { shouldSuppressLocalTelegramExecApprovalPrompt } from "./exec-approvals.js";
 import {
   resolveTelegramGroupRequireMention,
+  resolveTelegramGroupSystemPrompt,
   resolveTelegramGroupToolPolicy,
 } from "./group-policy.js";
 import * as monitorModule from "./monitor.js";
@@ -94,7 +97,6 @@ import * as probeModule from "./probe.js";
 import { telegramDurableFinalPolicy } from "./prompt-context-projection.js";
 import { resolveTelegramStartupProbeTimeoutMs } from "./request-timeouts.js";
 import { getTelegramRuntime } from "./runtime.js";
-import { telegramSecurityAdapter } from "./security.js";
 import { loadTelegramSendModule } from "./send-runtime.js";
 import {
   resolveTelegramSessionConversation,
@@ -111,6 +113,7 @@ import {
   telegramDirectMessaging,
 } from "./targets.js";
 import { telegramThreadBindingSupport } from "./thread-bindings-channel.js";
+import { resolveTelegramSendThreadSpec } from "./thread-spec.js";
 import {
   buildTelegramThreadingToolContext,
   matchesTelegramToolContextTarget,
@@ -122,11 +125,13 @@ import {
   formatTelegramDeliveryTarget,
   resolveTelegramConversationRef,
   resolveTelegramDeliveryTarget,
-  resolveTelegramTargetThread,
 } from "./topic-conversation.js";
 
 const loadTelegramUpdateOffsetRuntime = createLazyRuntimeModule(
   () => import("../update-offset-runtime-api.js"),
+);
+const loadTelegramConversationRoute = createLazyRuntimeModule(
+  () => import("./conversation-route.js"),
 );
 
 async function deleteStartupBotInfoCache(accountId: string): Promise<void> {
@@ -278,6 +283,7 @@ export const telegramPlugin = createChatChannelPlugin({
       nativeCommandsAutoEnabled: true,
       nativeSkillsAutoEnabled: true,
       buildCommandsListChannelData: buildTelegramCommandsListChannelData,
+      buildSkillsListChannelData: buildTelegramSkillsListChannelData,
       buildModelsMenuChannelData: buildTelegramModelsProviderChannelData,
       buildModelsProviderChannelData: buildTelegramModelsProviderChannelData,
       buildModelsAddProviderChannelData: buildTelegramModelsAddProviderChannelData,
@@ -285,7 +291,6 @@ export const telegramPlugin = createChatChannelPlugin({
       buildModelBrowseChannelData: buildTelegramModelBrowseChannelData,
     },
     doctor: telegramDoctor,
-    security: telegramSecurityAdapter,
     allowlist: buildDmGroupAccountAllowlistAdapter({
       channelId: "telegram",
       resolveAccount: resolveTelegramAccount,
@@ -372,6 +377,7 @@ export const telegramPlugin = createChatChannelPlugin({
     groups: {
       resolveRequireMention: resolveTelegramGroupRequireMention,
       resolveToolPolicy: resolveTelegramGroupToolPolicy,
+      resolveSystemPrompt: resolveTelegramGroupSystemPrompt,
     },
     agentPrompt: telegramAgentPrompt,
     messaging: {
@@ -413,13 +419,18 @@ export const telegramPlugin = createChatChannelPlugin({
         }
         return withoutProvider;
       },
-      resolveOutboundSessionRoute: (params) => {
+      resolveOutboundSessionRoute: async (params) => {
         const parsed = parseTelegramTarget(params.target);
         const chatId = parsed.chatId.trim();
         if (!chatId) {
           return null;
         }
-        const thread = resolveTelegramTargetThread(parsed, parseTelegramThreadId(params.threadId));
+        const thread = resolveTelegramSendThreadSpec({
+          targetMessageThreadId: parsed.messageThreadId,
+          targetDirectMessagesTopicId: parsed.directMessagesTopicId,
+          messageThreadId: parseTelegramThreadId(params.threadId),
+          chatType: parsed.chatType,
+        }) ?? { scope: "none" as const };
         const resolvedThreadId = thread.id;
         const topicScope = thread.scope === "none" ? "forum" : thread.scope;
         const conversationId = buildTelegramConversationId({ chatId, thread });
@@ -453,6 +464,29 @@ export const telegramPlugin = createChatChannelPlugin({
               : `telegram:${conversationId}`,
           ...(isGroup && resolvedThreadId !== undefined ? { threadId: resolvedThreadId } : {}),
         });
+        if (isGroup && resolvedThreadId !== undefined && topicScope === "forum") {
+          const { inspectTelegramConversationRouteAsync } = await loadTelegramConversationRoute();
+          const continued = await inspectTelegramConversationRouteAsync({
+            cfg: params.cfg,
+            accountId,
+            chatId,
+            isGroup: true,
+            threadSpec: thread,
+          });
+          if (
+            continued.bindingMode.kind === "runtime-bound" &&
+            continued.runtimeBinding?.targetKind === "session" &&
+            normalizeAgentId(continued.route.agentId) === normalizeAgentId(params.agentId)
+          ) {
+            return {
+              ...baseRoute,
+              sessionKey: continued.route.sessionKey,
+              baseSessionKey: continued.route.sessionKey,
+              recipientSessionExact: true,
+              sessionKeySource: "conversation-binding" as const,
+            };
+          }
+        }
         if (isGroup) {
           return baseRoute;
         }
@@ -595,6 +629,7 @@ export const telegramPlugin = createChatChannelPlugin({
       listGroups: async (params) => listTelegramDirectoryGroupsFromConfig(params),
     }),
     actions: telegramMessageActions,
+    botSettings: telegramBotSettings,
     message: telegramMessageAdapter,
     status: createComputedAccountStatusAdapter<ResolvedTelegramAccount, TelegramProbe>({
       defaultRuntime: createDefaultChannelRuntimeState(DEFAULT_ACCOUNT_ID),
@@ -725,8 +760,9 @@ export const telegramPlugin = createChatChannelPlugin({
               (await readCachedTelegramBotInfo({ accountId: account.accountId, botToken: token }))
                 ?.botInfo,
           );
-          if (botInfo) {
-            telegramBotLabel = ` (@${botInfo.username})`;
+          const username = botInfo?.username?.trim();
+          if (username) {
+            telegramBotLabel = ` (@${username})`;
           }
         };
         try {
@@ -841,7 +877,6 @@ export const telegramPlugin = createChatChannelPlugin({
       },
     },
   },
-  security: telegramSecurityAdapter,
   threading: {
     matchesToolContextTarget: matchesTelegramToolContextTarget,
     resolveReplyToMode: ({ cfg, accountId }) =>

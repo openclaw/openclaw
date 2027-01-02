@@ -52,55 +52,37 @@ describe("isKnownInternalHookEventKey", () => {
 });
 
 describe("isAgentBootstrapEvent", () => {
-  it.each([
-    {
-      name: "returns true for agent:bootstrap events with expected context",
-      event: {
-        type: "agent",
-        action: "bootstrap",
-        sessionKey: "test-session",
-        context: {
-          workspaceDir: "/tmp",
-          bootstrapFiles: [],
-        } satisfies AgentBootstrapHookContext,
-        timestamp: new Date(0),
-        messages: [],
-      },
-      expected: true,
-    },
-  ] satisfies Array<{
-    name: string;
-    event: InternalHookEvent;
-    expected: boolean;
-  }>)("$name", async ({ event, expected }) => {
+  const event: InternalHookEvent = {
+    type: "agent",
+    action: "bootstrap",
+    sessionKey: "test-session",
+    context: {
+      workspaceDir: "/tmp",
+      bootstrapFiles: [],
+    } satisfies AgentBootstrapHookContext,
+    timestamp: new Date(0),
+    messages: [],
+  };
+  it("returns true for agent:bootstrap events with expected context", async () => {
     const { isAgentBootstrapEvent } = await import("./internal-hook-types.js");
-    expect(isAgentBootstrapEvent(event)).toBe(expected);
+    expect(isAgentBootstrapEvent(event)).toBe(true);
   });
 });
 
 describe("isGatewayStartupEvent", () => {
-  it.each([
-    {
-      name: "returns true for gateway:startup events with expected context",
-      event: {
-        type: "gateway",
-        action: "startup",
-        sessionKey: "gateway:startup",
-        context: {
-          cfg: {},
-        } satisfies GatewayStartupHookEvent["context"],
-        timestamp: new Date(0),
-        messages: [],
-      },
-      expected: true,
-    },
-  ] satisfies Array<{
-    name: string;
-    event: InternalHookEvent;
-    expected: boolean;
-  }>)("$name", async ({ event, expected }) => {
+  const event: InternalHookEvent = {
+    type: "gateway",
+    action: "startup",
+    sessionKey: "gateway:startup",
+    context: {
+      cfg: {},
+    } satisfies GatewayStartupHookEvent["context"],
+    timestamp: new Date(0),
+    messages: [],
+  };
+  it("returns true for gateway:startup events with expected context", async () => {
     const { isGatewayStartupEvent } = await import("./internal-hook-types.js");
-    expect(isGatewayStartupEvent(event)).toBe(expected);
+    expect(isGatewayStartupEvent(event)).toBe(true);
   });
 });
 

@@ -1,7 +1,5 @@
-import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { parseAgentProfileV2Yaml } from "agentprofiles";
 import { expect, it } from "vitest";
 import {
   assembleModelCatalogBundle,
@@ -32,9 +30,11 @@ const ids = [flashId, "deepseek-v4-pro", "deepseek-v4-flash-vision-exp", "deepse
 const expectedProfiles = new Map([
   [flashId, "openclaw/deepseek-v4-flash"],
   ["deepseek-v4-pro", "openclaw/deepseek-v4-pro"],
+  ["deepseek-v4-flash-vision-exp", "openclaw/deepseek-v4-flash-vision-exp"],
+  ["deepseek-flash", "openclaw/deepseek-flash"],
 ]);
 
-it("publishes the actual YAML default as unmarked catalog values", async () => {
+it("publishes all four DeepSeek defaults as unmarked catalog values", async () => {
   await using cache = createPluginCache();
   await withPluginCache(cache, async () => {
     const loaded = loadPluginManifest(pluginRoot);
@@ -43,17 +43,11 @@ it("publishes the actual YAML default as unmarked catalog values", async () => {
     }
     const manifest = loaded.manifest;
     const catalog = expectDefined(manifest.modelCatalog?.providers?.deepseek, "DeepSeek catalog");
-    const yaml = parseAgentProfileV2Yaml(
-      fs.readFileSync(
-        path.join(repoRoot, "extensions/deepseek/model-profiles/v4-flash.yml"),
-        "utf8",
-      ),
-    );
-    expect(yaml.spec.common?.behavior?.chat?.defaults?.reasoning?.level).toBe("high");
     expect(PROVIDER_MANIFEST_MODEL_DEFAULTS).toContainEqual({
       profileId: "openclaw/deepseek-v4-flash",
       pluginId: "deepseek",
       providerCatalogEntry: "./provider-discovery.ts",
+      packagedProviderCatalogEntry: "./dist/provider-discovery.js",
       provider: "deepseek",
       model: flashId,
       defaultThinkingLevel: "high",
@@ -205,11 +199,11 @@ it("carries the admitted source through the registered catalog to generic thinki
         "account",
       );
       expect(account).toHaveLength(3);
-      const profileId = expectedProfiles.get(modelId);
+      const profileId = expectDefined(expectedProfiles.get(modelId), modelId);
       const admitted = defaults.models.find((entry) => entry.id === modelId);
       const [source] = captureProfileDefaultSources([admitted?.compat]);
       expect(row.compat?.defaultThinkingLevel).toBe("high");
-      expect(hasProfileDefaultOrigin(row.compat)).toBe(profileId !== undefined);
+      expect(hasProfileDefaultOrigin(row.compat)).toBe(true);
       expect(captureProfileDefaultSources([row.compat])[0]).toBe(source);
       for (const id of previews) {
         const preview = expectDefined(
@@ -226,16 +220,14 @@ it("carries the admitted source through the registered catalog to generic thinki
         expect(exact.compat?.defaultThinkingLevel).toBe("high");
         expect(captureProfileDefaultSources([exact.compat])[0]).toBe(source);
       }
-      if (!profileId) {
-        continue;
-      }
       expect(source).toStrictEqual({
         profileId,
         pluginId: "deepseek",
         providerCatalogEntry: "./provider-discovery.ts",
+        packagedProviderCatalogEntry: "./dist/provider-discovery.js",
         provider: "deepseek",
         model: modelId,
-        ...(modelId === "deepseek-v4-pro" ? { scope: "catalog" } : {}),
+        ...(modelId === flashId ? {} : { scope: "catalog" }),
         defaultThinkingLevel: "high",
       });
       const selection = resolveThinkingSelectionForModel({

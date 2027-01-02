@@ -85,6 +85,7 @@ export default {
   rerank: "Rerank",
   senseaudio: "SenseAudio",
   sglang: "SGLang",
+  stencil: "omp pass",
   stepfun: "StepFun",
   "stepfun-plan": "StepFun Step Plan",
   subq: "SubQ",
@@ -104,3 +105,4 @@ export default {
   "xiaomi-token-plan": "Xiaomi MiMo Token Plan",
   zai: "Z.AI",
 };
+export const discoveryOnlyModelRefs: readonly string[] = ["xai/grok-5-beta"];

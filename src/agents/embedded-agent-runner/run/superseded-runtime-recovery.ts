@@ -12,10 +12,13 @@ import {
 } from "../../prepared-model-runtime.errors.js";
 import {
   buildAttemptReplayMetadata,
-  hasAsyncActivity,
   resolveCurrentAttemptAssistant,
 } from "./attempt-terminal-evidence.js";
-import { resolveSettledToolBatchEvidence } from "./incomplete-turn-recovery.js";
+import {
+  resolveSettledToolBatchEvidence,
+  settledReplyStopReason,
+  settledToolsAllowContinuation,
+} from "./incomplete-turn-recovery.js";
 import { readSubscriptionCompletionEvidence } from "./subscription-completion-evidence.js";
 import {
   isEmbeddedRunTerminalInterrupted,
@@ -41,6 +44,8 @@ export function canRecoverSupersededPreparedRuntimeAttempt(input: {
   modelRun?: boolean;
   promptMode?: string;
   supersededRetries: number;
+  reply: Parameters<typeof settledReplyStopReason>[0];
+  replyOperation?: EmbeddedRunAttemptParams["replyOperation"];
 }): boolean {
   const {
     externalAbort,
@@ -56,6 +61,7 @@ export function canRecoverSupersededPreparedRuntimeAttempt(input: {
 
   return (
     supersededPreparedRuntime &&
+    (Boolean(promptError) || !settledReplyStopReason(input.reply, input.replyOperation)) &&
     input.supersededRetries < MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES &&
     !externalAbort &&
     !input.signalOwnedInterruption &&
@@ -78,7 +84,10 @@ export function canRecoverSupersededPreparedRuntimeAttempt(input: {
 }
 
 export function shouldDeferHooksForSupersededPreparedRuntime(input: {
-  attempt: Pick<EmbeddedRunAttemptParams, "abortSignal" | "modelRun" | "promptMode">;
+  attempt: Pick<
+    EmbeddedRunAttemptParams,
+    "abortSignal" | "modelRun" | "promptMode" | "runId" | "replyOperation"
+  >;
   terminal: AgentRunAttemptTerminal;
   currentAttemptAssistant: EmbeddedRunAttemptResult["currentAttemptAssistant"];
   currentAttemptCompletedAssistant: EmbeddedRunAttemptResult["currentAttemptCompletedAssistant"];
@@ -109,35 +118,30 @@ export function shouldDeferHooksForSupersededPreparedRuntime(input: {
   });
   const evidence = readSubscriptionCompletionEvidence(input.subscription);
   const currentReplay = buildAttemptReplayMetadata(evidence);
-  const itemLifecycle = input.subscription.getItemLifecycle();
-  const settledEvidence = resolveSettledToolBatchEvidence({
-    terminal: input.terminal,
-    assistantTexts: [],
-    messagesSnapshot: input.messagesSnapshot,
-    toolMetas: evidence.toolMetas,
-    itemLifecycle,
-    didSendViaMessagingTool: evidence.didSendViaMessagingTool,
-    messagingToolSentTexts: evidence.messagingToolSentTexts,
-    messagingToolSentMediaUrls: evidence.messagingToolSentMediaUrls,
-    messagingToolSentTargets: evidence.messagingToolSentTargets,
-    didDeliverSourceReplyViaMessageTool: false,
-    didSendDeterministicApprovalPrompt: input.subscription.didSendDeterministicApprovalPrompt(),
-    replayMetadata: currentReplay,
-  });
-  const toolsAllowContinuation =
-    !settledEvidence.intentionalTermination &&
-    !hasAsyncActivity(evidence.toolMetas) &&
-    !input.subscription.didSendDeterministicApprovalPrompt();
+  const settledEvidence = resolveSettledToolBatchEvidence(
+    {
+      ...evidence,
+      terminal: input.terminal,
+      currentAttemptAssistant: attemptAssistant,
+      messagesSnapshot: input.messagesSnapshot,
+      didDeliverSourceReplyViaMessageTool: false,
+      replayMetadata: currentReplay,
+    },
+    { run: input.attempt },
+  );
+  const toolsAllowContinuation = settledToolsAllowContinuation(evidence, settledEvidence);
 
   return canRecoverSupersededPreparedRuntimeAttempt({
     terminal: input.terminal,
+    reply: evidence,
+    replyOperation: input.attempt.replyOperation,
     terminalInterrupted: isEmbeddedRunTerminalInterrupted(terminalState.outcome),
     signalOwnedInterruption: terminalState.signalOwnedInterruption,
     attemptAssistant,
     currentAttemptReplaySafe: currentReplay.replaySafe && !currentReplay.hadPotentialSideEffects,
     allToolsProvenSettled: settledEvidence.allToolsProvenSettled,
     toolsAllowContinuation,
-    activeItemCount: itemLifecycle.activeCount,
+    activeItemCount: evidence.itemLifecycle.activeCount,
     pluginHarnessOwnsTransport: false,
     yieldDetected: input.yieldDetected,
     hasClientToolCalls: input.hasClientToolCalls,

@@ -14,6 +14,8 @@ import type { ToolOutcomeObserver } from "./tool-outcome-observation.js";
 
 export type HookContext = {
   awaitSessionDiffBaseline?: () => Promise<void>;
+  /** Tools outside the sandbox can read the project folder, so they wait until it has every change. */
+  settleSandboxWorkspace?: () => Promise<void>;
   watchdogAttempt?: SessionControllerWatchdogAttempt;
   getRunAbortDeadlineAtMs?: () => number | undefined;
   agentId?: string;
@@ -27,6 +29,10 @@ export type HookContext = {
   runId?: string;
   trigger?: string;
   approvalReviewerDeviceId?: string;
+  requestOperatorHookApproval?: (
+    request: Record<string, unknown>,
+    timeoutMs: number,
+  ) => Promise<PluginApprovalResponse>;
   trace?: DiagnosticTraceContext;
   channelId?: string;
   requester?: PluginHookToolRequesterContext;
@@ -60,6 +66,14 @@ export type HookContext = {
 };
 
 export type BeforeToolCallFailureDisposition = "blocked" | DiagnosticToolTerminalReason;
+
+export type PluginApprovalResponse = {
+  id?: string;
+  decision?: unknown;
+  deliveryRoute?: string;
+  terminalReason?: string;
+  expiresAtMs?: number;
+};
 
 type PluginApprovalRequest = NonNullable<PluginHookBeforeToolCallResult["requireApproval"]>;
 

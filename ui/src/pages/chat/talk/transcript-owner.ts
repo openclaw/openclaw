@@ -214,6 +214,7 @@ export type ClientVoiceSessionOwner = {
 };
 
 export type DetachedVoiceSession = {
+  items?: ClientVoiceTranscriptQueue;
   voiceSessionId: string;
   generation?: number;
   transcriptQueue: BoundedSerialQueue;

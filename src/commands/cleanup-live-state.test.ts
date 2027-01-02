@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { tryResolveConfiguredAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import {
   assertNoUnmigratedWorkspaceState,
@@ -21,6 +22,7 @@ import {
   readWorkspaceStateSnapshot,
 } from "../agents/workspace-state-store.js";
 import { registerMaintenanceCommands } from "../cli/program/register.maintenance.js";
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import { resolveSessionColdArchiveDirectory } from "../config/sessions/paths.js";
@@ -42,12 +44,22 @@ import {
 } from "../config/sessions/session-cold-storage.test-support.js";
 import * as sessionTargetPaths from "../config/sessions/session-sqlite-target-paths.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { quoteCmdScriptArg } from "../daemon/cmd-argv.js";
+import {
+  buildLaunchAgentEnvironmentWrapper,
+  LAUNCH_AGENT_ENV_FILE_HEADER,
+} from "../daemon/launchd-env-wrapper.js";
+import * as launchdExec from "../daemon/launchd-exec.js";
+import * as launchdPlist from "../daemon/launchd-plist.js";
+import * as launchdRuntime from "../daemon/launchd-runtime.js";
+import { macosAppCliScripts } from "../daemon/macos-app-cli-scripts.js";
 import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { mockSystemAccountHome } from "../daemon/service.test-helpers.js";
 import { resolveClientCredentialStorePath } from "../infra/client-credential-paths.js";
 import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { resolveUserPath, withUserPathBaseDirectory } from "../infra/home-dir.js";
+import { encodeWindowsLauncherScript } from "../infra/windows-launcher-encoding.js";
 import { isFileLoggingSuppressed, withoutFileLogging } from "../logging/state.js";
 import { discoverOpenClawPlugins } from "../plugins/discovery.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
@@ -69,13 +81,16 @@ import {
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { shortenHomeInString } from "../utils.js";
 import { resolveCleanupPlanForDryRun } from "./cleanup-plan.js";
+import { pauseRemovalAt } from "./cleanup-removal.test-support.js";
 import * as cleanupUtils from "./cleanup-utils.js";
+import { MACOS_APP_INSTALL_OWNER_MARKER } from "./test-runtime-config-helpers.js";
 
 const gatewayService = vi.hoisted(() => ({
   notLoadedText: "is not installed",
@@ -101,10 +116,14 @@ const { uninstallCommand } = await import("./uninstall.js");
 
 const liveOwners = new Set<ChildProcess>();
 const testStates = new Set<OpenClawTestState>();
+const pendingCleanups = new Map<Promise<void>, () => void>();
 
 async function stopLiveStateOwner(child: ChildProcess): Promise<void> {
   liveOwners.delete(child);
   if (child.exitCode !== null || child.signalCode !== null) {
+    if (child.exitCode !== 0 || child.signalCode !== null) {
+      throw new Error("live cleanup child did not release and exit normally");
+    }
     return;
   }
   child.send?.("close");
@@ -114,17 +133,25 @@ async function stopLiveStateOwner(child: ChildProcess): Promise<void> {
   } finally {
     clearTimeout(forceKill);
   }
+  if (child.exitCode !== 0 || child.signalCode !== null) {
+    throw new Error("live cleanup child did not release and exit normally");
+  }
 }
 
 afterEach(async () => {
-  const results = await Promise.allSettled([
-    ...[...liveOwners].map((child) => stopLiveStateOwner(child)),
-    ...[...testStates].map((state) => state.cleanup()),
-  ]);
+  // A failed assertion can strand reset inside a filesystem spy. Drain it
+  // before stopping the contender, restoring spies or deleting test state.
+  for (const resume of pendingCleanups.values()) {
+    resume();
+  }
+  const results = await Promise.allSettled(pendingCleanups.keys());
+  pendingCleanups.clear();
+  results.push(...(await Promise.allSettled([...liveOwners].map(stopLiveStateOwner))));
   liveOwners.clear();
+  vi.restoreAllMocks();
+  results.push(...(await Promise.allSettled([...testStates].map((state) => state.cleanup()))));
   testStates.clear();
   configState.isNixMode = false;
-  vi.restoreAllMocks();
   vi.clearAllMocks();
   const failures = results.filter((result) => result.status === "rejected");
   if (failures.length > 0) {
@@ -135,22 +162,47 @@ afterEach(async () => {
   }
 });
 
-async function startLiveStateOwner(state: OpenClawTestState): Promise<ChildProcess> {
+async function startLiveStateOwner(
+  state: OpenClawTestState,
+  role: "owner" | "contender" = "owner",
+): Promise<ChildProcess> {
   const lockModuleUrl = pathToFileURL(path.resolve("src/infra/gateway-lock.ts")).href;
   const script = `
     import path from "node:path";
     import { DatabaseSync } from "node:sqlite";
-    const { acquireGatewayLock } = await import(${JSON.stringify(lockModuleUrl)});
-    const lock = await acquireGatewayLock({ allowInTests: true, env: process.env, port: 18789 });
-    if (!lock) throw new Error("live owner did not acquire the Gateway lock");
-    const databasePath = path.join(process.env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite");
-    const database = new DatabaseSync(databasePath);
-    database.exec("PRAGMA journal_mode = WAL; CREATE TABLE live_owner (value TEXT); INSERT INTO live_owner VALUES ('held');");
+    const { acquireGatewayLock, isGatewayLifecycleContentionError } = await import(${JSON.stringify(lockModuleUrl)});
+    const contender = process.argv.at(-1) === "contender";
+    const acquire = () => acquireGatewayLock({
+      allowInTests: true, env: process.env, port: 18789,
+      ...(contender ? { timeoutMs: 250, pollIntervalMs: 25 } : {}),
+    });
+    let lock, database;
+    if (!contender) {
+      lock = await acquire();
+      if (!lock) throw new Error("live owner did not acquire the Gateway lock");
+      const databasePath = path.join(process.env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite");
+      database = new DatabaseSync(databasePath);
+      database.exec("PRAGMA journal_mode = WAL; CREATE TABLE live_owner (value TEXT); INSERT INTO live_owner VALUES ('held');");
+    }
     process.send?.("ready");
     process.on("message", async (message) => {
+      if (message === "acquire") {
+        let acquired;
+        try {
+          acquired = await acquire();
+        } catch (error) {
+          if (!isGatewayLifecycleContentionError(error)) throw error;
+          process.send?.({ acquired: false, name: error.name });
+          return;
+        }
+        if (!acquired) throw new Error("contender did not get an ownership result");
+        await acquired.release();
+        process.send?.({ acquired: true });
+        return;
+      }
       if (message !== "close") return;
-      database.close();
-      await lock.release().catch(() => undefined);
+      database?.close();
+      await lock?.release();
       process.exit(0);
     });
     setInterval(() => {}, 1_000);
@@ -161,7 +213,16 @@ async function startLiveStateOwner(state: OpenClawTestState): Promise<ChildProce
   }
   const child = spawn(
     process.execPath,
-    ["--import", "tsx", "--input-type=module", "--eval", script, "openclaw", "gateway"],
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "--eval",
+      script,
+      "openclaw",
+      "gateway",
+      ...(role === "contender" ? [role] : []),
+    ],
     { cwd: path.resolve("."), env, stdio: ["ignore", "ignore", "pipe", "ipc"] },
   );
   liveOwners.add(child);
@@ -194,11 +255,20 @@ async function makeState(env?: NodeJS.ProcessEnv) {
   return state;
 }
 
-async function makeSelectedWorkspace() {
-  const state = await makeState();
+async function makeSelectedWorkspace(env?: NodeJS.ProcessEnv) {
+  const state = await makeState(env);
   const workspace = state.path("selected-workspace");
   await fs.mkdir(workspace);
   return { state, workspace };
+}
+
+function writeWorkspacePair(state: OpenClawTestState, main: string, other: string) {
+  return state.writeConfig({
+    agents: {
+      ownership: "explicit",
+      entries: { main: { workspace: main }, other: { workspace: other } },
+    },
+  });
 }
 
 function readCoreConfigSnapshot() {
@@ -487,6 +557,406 @@ function runCleanup(
     ? uninstallCommand(runtime, { ...options, ...(all ? { all: true } : { state: true }) })
     : resetCommand(runtime, { ...options, scope: "full" });
 }
+
+it.for([
+  ["reset", true],
+  ["state-only uninstall", true],
+  ["full uninstall", true],
+  ["reset", false],
+  ["state-only uninstall", false],
+  ["full uninstall", false],
+] as const)(
+  "keeps managed installations for retained cleanup scopes (%s, terminal shim: %s)",
+  async ([scope, hasShim]) => {
+    const state = await makeState();
+    const windows = process.platform === "win32";
+    const directory = windows ? "terminal-cli" : "bin";
+    const executable = windows ? "openclaw.cmd" : "openclaw";
+    const pkg = windows ? "npm/node_modules/openclaw" : "npm/lib/node_modules/openclaw";
+    await state.writeJson(`${pkg}/package.json`, { name: "openclaw" });
+    const entry = await state.writeText(`${pkg}/dist/index.js`, "cli");
+    const node = await state.writeText(`tools/Node^!/node${windows ? ".exe" : ""}`, "runtime");
+    const launcher = state.statePath(`${directory}/${executable}`);
+    const script = windows
+      ? "@echo off\r\n@rem OpenClaw managed terminal CLI\r\nsetlocal DisableDelayedExpansion\r\n" +
+        `${[node, entry].map((arg) => quoteCmdScriptArg(arg, { delayedExpansion: false })).join(" ")} %*\r\n`
+      : `#!/bin/sh\n# OpenClaw managed terminal CLI\nexec ${[node, entry].map(quoteCliArg).join(" ")} "$@"\n`;
+    const content = windows
+      ? encodeWindowsLauncherScript({ format: "cmd", content: script })
+      : Buffer.from(script);
+    if (hasShim) {
+      await state.writeText(`${directory}/${executable}`, "");
+      await fs.writeFile(launcher, content);
+    }
+    const other = await state.writeText(`${directory}/unrelated`, "remove");
+    const otherRuntime = await state.writeText("tools/Node^!/unrelated", "remove");
+
+    await runCleanup(scope !== "reset", quietRuntime(), scope === "full uninstall");
+
+    const keepsTerminal = windows || (process.platform === "linux" && scope !== "full uninstall");
+    if (!hasShim || !keepsTerminal) {
+      for (const file of [launcher, node]) {
+        await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    } else {
+      expect(await fs.readFile(launcher)).toEqual(content);
+      expect(await fs.readFile(node, "utf8")).toBe("runtime");
+    }
+    if (keepsTerminal || (process.platform === "darwin" && scope !== "full uninstall")) {
+      expect(await fs.readFile(entry, "utf8")).toBe("cli");
+    } else {
+      await expect(fs.stat(entry)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    for (const file of [state.configPath, other, otherRuntime]) {
+      await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32").for(["reset", "uninstall"] as const)(
+  "keeps the install-cli.sh launcher and private Node installation through full %s",
+  async (command) => {
+    const state = await makeState();
+    const runtime = "tools/node-v24.24.0";
+    const pkg = `${runtime}/lib/node_modules/openclaw`;
+    const launcher = await state.writeText("bin/openclaw", "launcher");
+    await state.writeText(`${runtime}/bin/node`, "node");
+    await state.writeJson(`${pkg}/package.json`, { name: "openclaw" });
+    const entry = await state.writeText(`${pkg}/dist/entry.js`, "cli");
+    await fs.symlink(state.statePath(runtime), state.statePath("tools/node"));
+    const other = await state.writeText("tools/other", "remove");
+
+    if (command === "uninstall") {
+      await uninstallCommand(quietRuntime(), {
+        service: true,
+        state: true,
+        workspace: true,
+        yes: true,
+        nonInteractive: true,
+      });
+    } else {
+      await runCleanup(false, quietRuntime());
+    }
+
+    expect(await fs.readFile(launcher, "utf8")).toBe("launcher");
+    expect(await fs.readFile(state.statePath("tools/node/bin/node"), "utf8")).toBe("node");
+    expect(await fs.readFile(entry, "utf8")).toBe("cli");
+    await expect(fs.stat(other)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
+it.runIf(process.platform === "linux").for([
+  ["symlink loop", "full uninstall"],
+  ["file", "state-only uninstall"],
+  ["file", "reset"],
+] as const)("removes state with a %s at bin during %s", async ([bin, scope]) => {
+  const state = await makeState();
+  const runtime = "tools/node-v24.24.0";
+  await state.writeJson(`${runtime}/lib/node_modules/openclaw/package.json`, { name: "openclaw" });
+  await fs.symlink(state.statePath(runtime), state.statePath("tools/node"));
+  if (bin === "symlink loop") {
+    await fs.symlink("bin", state.statePath("bin"));
+  } else {
+    await state.writeText("bin", "remove");
+  }
+
+  await runCleanup(scope !== "reset", quietRuntime(), scope === "full uninstall");
+
+  await expect(fs.lstat(state.stateDir)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.skipIf(process.platform === "win32")(
+  "keeps installed Gateway files during macOS state uninstall and the app CLI through full reset",
+  async () => {
+    mockSystemAccountHome();
+    const label = "ai.openclaw.gateway";
+    const state = await createOpenClawTestState({
+      layout: "home",
+      scenario: "minimal",
+      env: { OPENCLAW_PROFILE: undefined, OPENCLAW_LAUNCHD_LABEL: undefined },
+    });
+    testStates.add(state);
+    const plist = path.join(state.home, "Library", "LaunchAgents", `${label}.plist`);
+    const dir = path.join(state.stateDir, "service-env");
+    const env = path.join(dir, `${label}.env`);
+    const wrapper = path.join(dir, `${label}-env-wrapper.sh`);
+    await fs.mkdir(path.dirname(plist), { recursive: true });
+    await fs.mkdir(dir);
+    await fs.writeFile(plist, "installed");
+    const custom = path.join(dir, "my-wrapper.sh");
+    const programArguments = ["/bin/sh", wrapper, env, custom, "gateway"];
+    vi.spyOn(launchdExec, "execLaunchctl").mockResolvedValue({
+      code: 113,
+      stdout: "",
+      stderr: "Could not find service",
+      termination: "exit",
+    });
+    const metadata = vi.spyOn(launchdPlist, "decodeLaunchdPlistMetadata");
+    const definition = {
+      Label: label,
+      WorkingDirectory: state.stateDir,
+      ProgramArguments: programArguments,
+      EnvironmentVariables: {
+        HOME: state.home,
+        OPENCLAW_STATE_DIR: state.stateDir,
+        OPENCLAW_CONFIG_PATH: state.configPath,
+        OPENCLAW_SERVICE_MARKER: "openclaw",
+        OPENCLAW_SERVICE_KIND: "gateway",
+      },
+    };
+    metadata.mockResolvedValue(definition);
+    const wrapperEnv = `export OPENCLAW_WRAPPER='${custom}'\n`;
+    await fs.writeFile(env, `${LAUNCH_AGENT_ENV_FILE_HEADER}\n${wrapperEnv}`);
+    await fs.writeFile(wrapper, buildLaunchAgentEnvironmentWrapper());
+    await fs.writeFile(custom, '#!/bin/sh\nexec openclaw "$@"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(dir, "old.env"), "unused");
+    const files = [plist, env, wrapper, custom];
+    const before = await readFiles(files);
+    using _ = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    await runCleanup(true, quietRuntime());
+    expect(await readFiles(files)).toEqual(before);
+    expect(await fs.readdir(dir)).toHaveLength(3);
+    await expect(fs.stat(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+
+    metadata.mockResolvedValueOnce({ ...definition, ProgramArguments: ["openclaw", "gateway"] });
+    vi.spyOn(launchdRuntime, "readLoadedLaunchAgentState").mockResolvedValueOnce({
+      installed: true,
+      running: false,
+      env: state.env,
+      command: null,
+      loadState: { status: "loaded" },
+      launchAgent: {
+        target: `gui/501/${label}`,
+        sourcePath: plist,
+        program: "/bin/sh",
+        programArguments,
+        environment: definition.EnvironmentVariables,
+      },
+    });
+    await runCleanup(true, quietRuntime());
+    expect(await readFiles(files)).toEqual(before);
+
+    const actual =
+      await vi.importActual<typeof import("../daemon/service.js")>("../daemon/service.js");
+    vi.mocked(resolveGatewayService).mockReturnValueOnce(actual.resolveGatewayService());
+    await uninstallCommand(createNonExitingRuntime(), {
+      service: true,
+      yes: true,
+      nonInteractive: true,
+    });
+    await expect(fs.stat(plist)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readdir(dir)).toEqual(["my-wrapper.sh"]);
+
+    const npmRoot = "npm/lib/node_modules/openclaw";
+    await state.writeJson(`${npmRoot}/package.json`, { name: "openclaw" });
+    const entry = await state.writeText(`${npmRoot}/dist/index.js`, "gateway");
+    const executable = await state.writeText(`${npmRoot}/openclaw.mjs`, "cli");
+    const link = state.statePath("npm", "bin", "openclaw");
+    await fs.mkdir(path.dirname(link));
+    await fs.symlink(executable, link);
+    await runCleanup(true, quietRuntime());
+    expect(await fs.readFile(link, "utf8")).toBe("cli");
+    expect(await fs.readFile(entry, "utf8")).toBe("gateway");
+
+    const cli = macosAppCliScripts(state.stateDir, "default");
+    const command = await state.writeText("bin/openclaw", cli.script);
+    await fs.chmod(command, 0o755);
+    await fs.mkdir(state.statePath("runtime", "build"), { recursive: true });
+    await fs.symlink("build", state.statePath("runtime", "current"));
+    await fs.mkdir(cli.packageRoot, { recursive: true });
+    const owner = path.join(cli.packageRoot, "openclaw-install-owner.json");
+    await fs.writeFile(owner, MACOS_APP_INSTALL_OWNER_MARKER);
+    await runCleanup(true, quietRuntime());
+    expect(await fs.readFile(command, "utf8")).toBe(cli.script);
+    expect(await fs.readFile(owner, "utf8")).toBe(MACOS_APP_INSTALL_OWNER_MARKER);
+
+    await fs.mkdir(dir, { recursive: true });
+    await Promise.all(files.map((file, index) => fs.writeFile(file, before[index]!)));
+    await runCleanup(false, quietRuntime());
+    expect(await fs.readFile(command, "utf8")).toBe(cli.script);
+    expect(await fs.readFile(owner, "utf8")).toBe(MACOS_APP_INSTALL_OWNER_MARKER);
+    await expect(fs.stat(env)).rejects.toMatchObject({ code: "ENOENT" });
+    await fs.unlink(plist);
+
+    const { writeLauncher } = await import("../update/launcher.js");
+    const prefix = state.statePath("git-install");
+    const release = path.join(prefix, "releases", "current", "openclaw");
+    await fs.mkdir(release, { recursive: true });
+    await fs.symlink(release, path.join(prefix, "openclaw"));
+    const launcher = await writeLauncher(prefix);
+    await fs.unlink(command);
+    await runCleanup(true, quietRuntime());
+    expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(await fs.realpath(release));
+    await fs.access(launcher);
+  },
+);
+
+it.runIf(process.platform === "linux").for([
+  ["state-only uninstall", true, true],
+  ["reset", true, true],
+  ["full uninstall", true, true],
+  ["state-only uninstall", false, true],
+  ["state-only uninstall", false, false],
+  ["malformed receipt", true, true],
+] as const)(
+  "retains the selected release without a terminal shim during %s (managed: %s, slot: %s)",
+  async ([scope, managed, validSlot]) => {
+    const state = await makeState();
+    const { writeLauncher } = await import("../update/launcher.js");
+    const prefix = state.statePath("git-install");
+    const release = path.join(prefix, "releases", "current", "openclaw");
+    const entry = await state.writeText(
+      "git-install/releases/current/openclaw/dist/index.js",
+      "gateway",
+    );
+    await fs.symlink(release, path.join(prefix, "openclaw"));
+    const launcher = await writeLauncher(prefix);
+    if (!managed) {
+      await fs.writeFile(launcher, "unmanaged");
+    }
+    if (!validSlot) {
+      await fs.unlink(path.join(prefix, "openclaw"));
+      await fs.writeFile(path.join(prefix, "releases", ".trial"), "invalid");
+    }
+    const contents = await fs.readFile(launcher);
+    const other = await state.writeText("remove-state", "remove");
+    if (scope === "malformed receipt") {
+      const receipt = path.join(prefix, "releases", ".trial");
+      await fs.mkdir(receipt);
+      await expect(runCleanup(true, quietRuntime())).rejects.toThrow();
+      expect(await fs.readFile(other, "utf8")).toBe("remove");
+      await fs.rmdir(receipt);
+      await fs.writeFile(receipt, "{");
+    }
+    await runCleanup(scope !== "reset", quietRuntime(), scope === "full uninstall");
+
+    if (managed && scope !== "full uninstall") {
+      expect(await fs.readFile(launcher)).toEqual(contents);
+      expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(await fs.realpath(release));
+      expect(await fs.readFile(entry, "utf8")).toBe("gateway");
+    } else {
+      await expect(fs.lstat(prefix)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    for (const file of [state.configPath, other, path.join(prefix, "releases", ".trial")]) {
+      await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  },
+);
+
+it
+  .runIf(process.platform === "linux")
+  .for(["first-attempt", "expired", "attempts", "restoring"] as const)(
+  "reaches the previous Gateway after state cleanup removes %s recovery data",
+  async (phase) => {
+    const state = await createOpenClawTestState({
+      layout: "home",
+      scenario: "minimal",
+      applyEnv: true,
+    });
+    testStates.add(state);
+    const { writeLauncher, TRIAL_BUDGET_MS } = await import("../update/launcher.js");
+    const { createTrialPending, writeTrial } = await import("../update/store.js");
+    const { beginStateUpgradeRestore, publishStateUpgradeRestore } =
+      await import("../state/state-upgrade-restore.js");
+    const prefix = state.statePath("git-install");
+    const target = "releases/current/openclaw";
+    const entry = [
+      'console.log("retained gateway");',
+      'process.send({ type: "openclaw.usage-error", exitCode: 78 }, () => process.exit(78));',
+    ].join("\n");
+    for (const release of [target, "releases/previous/openclaw"]) {
+      await state.writeText("git-install/" + release + "/package.json", '{"name":"openclaw"}');
+      await state.writeText(
+        "git-install/" + release + "/dist/index.js",
+        release === target ? 'throw new Error("failed candidate");' : entry,
+      );
+    }
+    await fs.symlink(target, path.join(prefix, "openclaw"));
+    const launcher = await writeLauncher(prefix);
+    const pending = await createTrialPending(
+      {
+        runId: "cleanup-recovery",
+        target,
+        previous: "releases/previous/openclaw",
+        version: "1.0.0",
+      },
+      prefix,
+    );
+    const trial = {
+      ...pending,
+      phase: "trial" as const,
+      attempts: phase === "attempts" ? 2 : 1,
+      createdAt: phase === "expired" ? Date.now() - TRIAL_BUDGET_MS - 1 : Date.now(),
+    };
+    await writeTrial(trial, prefix);
+    const restore = await beginStateUpgradeRestore(state.env, trial);
+    if (!restore) {
+      throw new Error("Expected trial recovery capture");
+    }
+    await publishStateUpgradeRestore(restore, {
+      targets: [{ path: state.configPath, engine: "file" }],
+      config: {},
+    });
+    const published = await beginStateUpgradeRestore(state.env, trial);
+    const image = published?.existing?.files.find(
+      ({ live }) => live === state.configPath,
+    )?.preimage;
+    if (!image) {
+      throw new Error("Expected published config recovery image");
+    }
+    expect(await fs.readFile(image, "utf8")).toBe(await fs.readFile(state.configPath, "utf8"));
+    if (phase === "restoring") {
+      await writeTrial(
+        {
+          ...trial,
+          phase,
+          outcome: { status: "rolled-back", reason: "candidate stopped", at: Date.now() },
+        },
+        prefix,
+      );
+    }
+
+    if (phase === "restoring") {
+      const receipt = path.join(prefix, "releases", ".trial");
+      const before = await fs.readFile(receipt, "utf8");
+      const runtime = quietRuntime();
+      await withEnvAsync({ OPENCLAW_OAUTH_DIR: state.home }, async () => {
+        await expect(runCleanup(true, runtime)).rejects.toThrow();
+      });
+      expect(await fs.readlink(path.join(prefix, "openclaw"))).toBe(target);
+      expect(await fs.readFile(receipt, "utf8")).toBe(before);
+    }
+
+    await uninstallCommand(quietRuntime(), {
+      state: true,
+      yes: true,
+      nonInteractive: true,
+      dryRun: true,
+    });
+    expect(await fs.readlink(path.join(prefix, "openclaw"))).toBe(target);
+    expect(await fs.readFile(image, "utf8")).toBe(await fs.readFile(state.configPath, "utf8"));
+
+    await runCleanup(true, quietRuntime());
+
+    const started = spawnSync(resolveTestNodeExecPath(), [launcher, "gateway"], {
+      env: state.env,
+      encoding: "utf8",
+      timeout: 5_000,
+    });
+    expect(started.error).toBeUndefined();
+    expect(started.status, started.stderr).toBe(78);
+    expect(started.stdout).toContain("retained gateway");
+    const removed = [
+      state.configPath,
+      path.join(prefix, "releases", ".trial"),
+      restore.file,
+      image,
+    ];
+    for (const file of removed) {
+      await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  },
+);
 
 async function readFiles(paths: readonly string[]): Promise<Buffer[]> {
   return Promise.all(paths.map((filePath) => fs.readFile(filePath)));
@@ -923,11 +1393,9 @@ it("refuses a home-relative provider shared by different Gateway and CLI homes",
 it.for(["outside", "inside"] as const)(
   "retries workspace removal after pinning the same Gateway file (%s)",
   async (layout) => {
-    const state = await makeState();
-    const workspace = state.path("selected-workspace");
+    const { state, workspace } = await makeSelectedWorkspace();
     const gatewayHome = layout === "inside" ? workspace : state.path("gateway-home");
     const cliHome = state.path("cli-home");
-    await fs.mkdir(workspace);
     await fs.mkdir(gatewayHome, { recursive: true });
     await fs.mkdir(cliHome);
     const credential = path.join(gatewayHome, "secrets.json");
@@ -1004,10 +1472,8 @@ it.for([
 ] as const)(
   "refuses authored provider $field substitutions ($value, include=$include)",
   async ({ field, value, include }) => {
-    const state = await makeState();
-    const workspace = state.path("selected-workspace");
+    const { state, workspace } = await makeSelectedWorkspace();
     const prefix = state.path("provider-prefix");
-    await fs.mkdir(workspace);
     await fs.mkdir(prefix);
     const credential = path.join(workspace, "private.json");
     await fs.writeFile(credential, "retained credential bytes");
@@ -1066,10 +1532,8 @@ it.for([
 );
 
 it("preserves escaped literal provider paths from included authored configuration", async () => {
-  const state = await makeState();
-  const workspace = state.path("selected-workspace");
+  const { state, workspace } = await makeSelectedWorkspace();
   const directory = state.path("literal-provider");
-  await fs.mkdir(workspace);
   await fs.mkdir(directory);
   const credential = path.join(directory, "${CLEANUP_LITERAL}");
   await fs.writeFile(credential, "literal filename credential");
@@ -1505,10 +1969,8 @@ it("refuses a home-relative agent directory from a different cleanup home", asyn
 it.skipIf(process.platform === "win32")(
   "retains an orphan from a fixed family whose owner is not configured",
   async () => {
-    const state = await makeState();
-    const workspace = state.path("selected-workspace");
+    const { state, workspace } = await makeSelectedWorkspace();
     const directory = state.path("shared-session-family");
-    await fs.mkdir(workspace);
     await fs.mkdir(directory);
     const retained = path.join(workspace, "retained-sidecar");
     const orphan = path.join(directory, "history.retired.7.sqlite-wal");
@@ -1684,10 +2146,10 @@ it.skipIf(process.platform === "win32").for([
 ] as const)(
   "retains $scope declarations from a $location plugin without its runtime",
   async ({ location, scope }) => {
-    const state = await makeState({ OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1" });
-    const workspace = state.path("selected-workspace");
+    const { state, workspace } = await makeSelectedWorkspace({
+      OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+    });
     const shared = state.path("shared-workspace");
-    await fs.mkdir(workspace);
     await fs.mkdir(shared);
     const retained = path.join(workspace, "retained-data");
     const notes = path.join(workspace, "MEMORY.md");
@@ -1800,12 +2262,10 @@ it.skipIf(process.platform === "win32").for([
 it.skipIf(process.platform === "win32").for(["workspace", "tracked"] as const)(
   "uses fresh retained discovery with a persisted index and %s plugin",
   async (kind) => {
-    const state = await makeState({
+    const { state, workspace } = await makeSelectedWorkspace({
       OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
       OPENCLAW_DEV_SOURCE_ROOT: undefined,
     });
-    const workspace = state.path("selected-workspace");
-    await fs.mkdir(workspace);
     const retained = path.join(workspace, "plugin-data");
     await fs.writeFile(retained, "retained plugin bytes");
     const resource = state.statePath("retention-owner", "data");
@@ -1878,11 +2338,9 @@ it.skipIf(process.platform === "win32").for(["implicit", "runtime"] as const)(
       context.skip("Root bypasses directory access permissions.");
       return;
     }
-    const state = await makeState(
+    const { state, workspace } = await makeSelectedWorkspace(
       kind === "runtime" ? { OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1" } : undefined,
     );
-    const workspace = state.path("selected-workspace");
-    await fs.mkdir(workspace);
     const retained = path.join(workspace, "plugin-data");
     await fs.writeFile(retained, "retained implicit plugin bytes");
     const { plugin, resource } = await linkRetainedPluginData(state, retained);
@@ -2020,13 +2478,11 @@ it.skipIf(process.platform === "win32")(
 it.runIf(process.platform === "win32")(
   "preserves mixed-case Windows environment lookups during retained plugin discovery",
   async () => {
-    const state = await makeState({
+    const { state, workspace } = await makeSelectedWorkspace({
       OPENCLAW_BUNDLED_PLUGINS_DIR: undefined,
       OPENCLAW_DISABLE_BUNDLED_PLUGINS: "0",
       OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
     });
-    const workspace = state.path("selected-workspace");
-    await fs.mkdir(workspace);
     const retained = path.join(workspace, "plugin-state");
     await fs.writeFile(retained, "retained Windows plugin data");
     const resource = state.statePath("retention-owner");
@@ -2132,13 +2588,11 @@ it.skipIf(process.platform === "win32").for(["directory", "ancestor"] as const)(
 it.skipIf(process.platform === "win32")(
   "uses the private preview environment for retained plugin inventory",
   async () => {
-    const state = await makeState({
+    const { state, workspace } = await makeSelectedWorkspace({
       OPENCLAW_BUNDLED_PLUGINS_DIR: undefined,
       OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
       OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
     });
-    const workspace = state.path("selected-workspace");
-    await fs.mkdir(workspace);
     const retained = path.join(workspace, "plugin-state");
     await fs.writeFile(retained, "retained plugin bytes");
     const { plugin, resource } = await linkRetainedPluginData(state, retained);
@@ -2212,19 +2666,12 @@ it.skipIf(process.platform === "win32")(
 it.skipIf(process.platform === "win32").for(["load", "workspace"] as const)(
   "refuses environment-dependent plugin discovery via %s before removing retained bytes",
   async (selector) => {
-    const state = await makeState();
-    const workspace = state.path("selected-workspace");
+    const { state, workspace } = await makeSelectedWorkspace();
     const gatewayWorkspace = state.path("gateway-workspace");
-    await fs.mkdir(workspace);
     await fs.mkdir(gatewayWorkspace);
     const retained = path.join(workspace, "plugin-state");
     await fs.writeFile(retained, "retained plugin bytes");
-    await fs.mkdir(path.join(state.stateDir, "retention-owner"));
-    await fs.symlink(retained, path.join(state.stateDir, "retention-owner", "data"));
-    const plugin = await writeRetainedResourcePlugin(state, {
-      scope: "state",
-      relativePath: "retention-owner/data",
-    });
+    const { plugin } = await linkRetainedPluginData(state, retained);
     const gatewayPlugin = path.join(gatewayWorkspace, ".openclaw", "extensions", "retention-owner");
     await fs.mkdir(path.dirname(gatewayPlugin), { recursive: true });
     await fs.rename(plugin, gatewayPlugin);
@@ -2354,10 +2801,8 @@ it("removes regenerable plugin data without treating an unrelated invalid manife
 it.skipIf(process.platform === "win32").for([false, true])(
   "limits unresolved plugin-resource refusal to the selected removal (inside=%s)",
   async (inside) => {
-    const state = await makeState();
-    const workspace = state.path("selected-workspace");
+    const { state, workspace } = await makeSelectedWorkspace();
     const outside = state.path("retained-owner");
-    await fs.mkdir(workspace);
     await fs.mkdir(outside);
     const marker = path.join(workspace, "MEMORY.md");
     await fs.writeFile(marker, "selected workspace notes");
@@ -2571,6 +3016,63 @@ it.each([
       await expect(fs.access(state.stateDir)).rejects.toMatchObject({ code: "ENOENT" });
     }
     await expect(fs.access(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
+it.each(["config", "credentials"] as const)(
+  "holds session-scope ownership through %s removal",
+  async (target) => {
+    const state = await makeState({ OPENCLAW_OAUTH_DIR: undefined });
+    state.envVars.XDG_CACHE_HOME = state.path("cache");
+    state.applyEnv();
+    state.env.XDG_CACHE_HOME = state.envVars.XDG_CACHE_HOME;
+    await state.writeConfig({ agents: { entries: { main: { workspace: state.workspaceDir } } } });
+    await state.writeText("credentials/synthetic.txt", "synthetic credential");
+    const { session } = await seedClosedSession(
+      state,
+      "agent:main:reset-ownership",
+      "reset-ownership",
+    );
+    const contender = await startLiveStateOwner(state, "contender");
+    const requestOwnership = async () => {
+      const reply = Promise.race([
+        once(contender, "message").then(([message]) => message),
+        once(contender, "exit").then(([code, signal]) => {
+          throw new Error(`ownership contender exited before replying (${code ?? signal})`);
+        }),
+      ]);
+      contender.send("acquire");
+      return reply;
+    };
+    const credentials = state.statePath("credentials");
+    const pathname = target === "config" ? state.configPath : credentials;
+    const pause = pauseRemovalAt(pathname, target === "config" ? "unlink" : "rm");
+    const cleanup = resetCommand(quietRuntime(), {
+      scope: "config+creds+sessions",
+      yes: true,
+      nonInteractive: true,
+    });
+    pendingCleanups.set(cleanup, pause.resume);
+    await awaitGateBeforeSettlement(
+      pause.started,
+      cleanup,
+      "reset did not reach the selected removal boundary",
+    );
+
+    await expect(fs.access(pathname)).resolves.toBeUndefined();
+    await expect(requestOwnership()).resolves.toMatchObject({
+      acquired: false,
+      name: "GatewayLockError",
+    });
+
+    pause.resume();
+    await expect(cleanup).resolves.toBeUndefined();
+    pendingCleanups.delete(cleanup);
+    await expect(fs.access(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.access(credentials)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(requestOwnership()).resolves.toEqual({ acquired: true });
+    await stopLiveStateOwner(contender);
+    expect(loadSessionEntry(session)).toBeUndefined();
   },
 );
 
@@ -2955,12 +3457,7 @@ it("removes both distinct case-sensitive workspace entries", async (context) => 
     await fs.writeFile(path.join(workspace, "MEMORY.md"), "Distinct workspace notes");
     await mergeWorkspaceSetupState(workspace, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
   }
-  await state.writeConfig({
-    agents: {
-      ownership: "explicit",
-      entries: { main: { workspace: upper }, other: { workspace: lower } },
-    },
-  });
+  await writeWorkspacePair(state, upper, lower);
 
   await uninstallWorkspaces();
 
@@ -2983,12 +3480,7 @@ it("settles both workspace identities when selected directories overlap", async 
       true,
     );
   }
-  await state.writeConfig({
-    agents: {
-      ownership: "explicit",
-      entries: { main: { workspace: parent }, other: { workspace: child } },
-    },
-  });
+  await writeWorkspacePair(state, parent, child);
   await uninstallWorkspaces();
   await expect(fs.lstat(parent)).rejects.toMatchObject({ code: "ENOENT" });
   for (const workspace of [parent, child]) {
@@ -3048,15 +3540,7 @@ it.runIf(process.platform !== "win32").each(["requested", "canonical"] as const)
     await fs.symlink(parent, alias, "dir");
     await fs.writeFile(path.join(home, "MEMORY.md"), "keep home");
     await fs.writeFile(path.join(other, "MEMORY.md"), "keep batch");
-    await state.writeConfig({
-      agents: {
-        ownership: "explicit",
-        entries: {
-          main: { workspace: other },
-          other: { workspace: spelling === "requested" ? requested : home },
-        },
-      },
-    });
+    await writeWorkspacePair(state, other, spelling === "requested" ? requested : home);
     const config = await fs.readFile(state.configPath);
 
     await withEnvAsync({ OPENCLAW_HOME: requested }, async () => {
@@ -3306,15 +3790,7 @@ it.runIf(process.platform !== "win32").for([
     const markers = await writeAliasLegacyMarkers(state, alias);
     const finalClaim = `${finalTarget}.attested`;
     await fs.writeFile(finalClaim, "openclaw-workspace-attestation:v1\n");
-    await state.writeConfig({
-      agents: {
-        ownership: "explicit",
-        entries: {
-          main: { workspace: leafFirst ? alias : parent },
-          other: { workspace: leafFirst ? parent : alias },
-        },
-      },
-    });
+    await writeWorkspacePair(state, leafFirst ? alias : parent, leafFirst ? parent : alias);
     const rm = fs.rm;
     const removal = vi.spyOn(fs, "rm").mockImplementation(async (entry, options) => {
       if (failParent && entry === parent) {
@@ -3363,12 +3839,7 @@ it.runIf(process.platform !== "win32").each([false, true])(
     const canonicalClaims = [`${child}.attested`, `${child}.attested.doctor-importing`];
     const retained = await readFiles(canonicalClaims);
     const lexicalClaims = markers.filter((candidate) => !candidate.startsWith(first));
-    await state.writeConfig({
-      agents: {
-        ownership: "explicit",
-        entries: { main: { workspace: first }, other: { workspace: second } },
-      },
-    });
+    await writeWorkspacePair(state, first, second);
     const rm = fs.rm;
     const removal = vi.spyOn(fs, "rm").mockImplementation(async (entry, options) => {
       if (failFirst && entry === first) {
@@ -3426,12 +3897,7 @@ it.runIf(process.platform === "win32")(
       ...(await writeAliasLegacyMarkers(state, workspace)),
       ...(await writeAliasLegacyMarkers(state, equivalent)),
     ];
-    await state.writeConfig({
-      agents: {
-        ownership: "explicit",
-        entries: { main: { workspace }, other: { workspace: equivalent } },
-      },
-    });
+    await writeWorkspacePair(state, workspace, equivalent);
     const removals = vi.spyOn(fs, "rm");
 
     await uninstallWorkspaces();
@@ -3464,15 +3930,7 @@ it.runIf(process.platform !== "win32").each([false, true])(
     const markers = await writeAliasLegacyMarkers(state, alias);
     const targetMarker = `${target}.attested`;
     await fs.writeFile(targetMarker, "openclaw-workspace-attestation:v1\n");
-    await state.writeConfig({
-      agents: {
-        ownership: "explicit",
-        entries: {
-          main: { workspace: linkFirst ? alias : target },
-          other: { workspace: linkFirst ? target : alias },
-        },
-      },
-    });
+    await writeWorkspacePair(state, linkFirst ? alias : target, linkFirst ? target : alias);
     const rm = fs.rm;
     const removal = vi.spyOn(fs, "rm").mockImplementation(async (entry, options) => {
       if (entry === target) {
@@ -3632,15 +4090,7 @@ it.runIf(process.platform !== "win32").each([false, true])(
     await mergeWorkspaceSetupState(alias, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
     const legacyMarkers = await writeAliasLegacyMarkers(state, alias);
     const before = await readWorkspaceStateSnapshot(target, { readOnly: true });
-    await state.writeConfig({
-      agents: {
-        ownership: "explicit",
-        entries: {
-          main: { workspace: linkFirst ? alias : container },
-          other: { workspace: linkFirst ? container : alias },
-        },
-      },
-    });
+    await writeWorkspacePair(state, linkFirst ? alias : container, linkFirst ? container : alias);
     await uninstallWorkspaces();
     await expect(fs.lstat(container)).rejects.toMatchObject({ code: "ENOENT" });
     for (const marker of legacyMarkers) {
@@ -3668,15 +4118,7 @@ it.runIf(process.platform !== "win32").each([
     await fs.mkdir(target, { recursive: true });
     await fs.symlink(target, alias, "dir");
     await mergeWorkspaceSetupState(alias, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
-    await state.writeConfig({
-      agents: {
-        ownership: "explicit",
-        entries: {
-          main: { workspace: linkFirst ? alias : parent },
-          other: { workspace: linkFirst ? parent : alias },
-        },
-      },
-    });
+    await writeWorkspacePair(state, linkFirst ? alias : parent, linkFirst ? parent : alias);
     await uninstallWorkspaces();
     await expect(fs.lstat(parent)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.lstat(alias)).rejects.toMatchObject({ code: "ENOENT" });
@@ -3703,15 +4145,7 @@ it.runIf(process.platform !== "win32").each([false, true])(
     await fs.symlink(parent, alias, "dir");
     const requestedChild = path.join(alias, "child");
     await mergeWorkspaceSetupState(child, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
-    await state.writeConfig({
-      agents: {
-        ownership: "explicit",
-        entries: {
-          main: { workspace: selectedContainer },
-          other: { workspace: requestedChild },
-        },
-      },
-    });
+    await writeWorkspacePair(state, selectedContainer, requestedChild);
     const sibling = `${child}.attested`;
     const claim = `${sibling}.doctor-importing`;
     for (const marker of [sibling, claim]) {
@@ -3792,15 +4226,7 @@ it.runIf(process.platform !== "win32")(
     await fs.mkdir(replacement);
     await fs.symlink(second, first, "dir");
     await fs.symlink(first, second, "dir");
-    await state.writeConfig({
-      agents: {
-        ownership: "explicit",
-        entries: {
-          main: { workspace: first },
-          other: { workspace: second },
-        },
-      },
-    });
+    await writeWorkspacePair(state, first, second);
     const config = await fs.readFile(state.configPath);
     const remove = fs.rm;
     vi.spyOn(fs, "rm").mockImplementation(async (target, options) => {

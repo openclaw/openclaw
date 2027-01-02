@@ -1,6 +1,6 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.sqlite-entry.js";
 import { createContext as createGatewayContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
@@ -13,14 +13,20 @@ import {
   tryClaimSessionControllerTask,
   type SessionControllerInput,
 } from "../../../sessions/session-controller.mailbox.js";
-import { bindSessionControllerEntryTarget } from "../../../sessions/session-controller.state.js";
+import {
+  bindSessionControllerEntryTarget,
+  markReplyOperationExecutionStarted,
+} from "../../../sessions/session-controller.state.js";
 import { resetSessionControllerStateForTest } from "../../../sessions/session-lifecycle-admission.test-support.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { createAgentDatabaseStartupObservation } from "../../../state/agent-database-startup-observation.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import * as announce from "../../announce-idempotency.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { reserveSubagentCompletionControllerSource as reserveCompletion } from "../announce/subagent-announce-controller-source.js";
+import { captureExecRequestSubagentSelection } from "./subagent-control-scope.js";
 import {
+  getCarriedSubagentReply,
   hasSubagentControllerInput as hasInput,
   retireSubagentControllerInputs as retireInputs,
 } from "./subagent-controller-inputs.js";
@@ -159,6 +165,28 @@ it.each(["default", "custom", "memory"] as const)(
   },
 );
 
+it("carries a command question until the requester starts reading it", () => {
+  const question = "Which branch?";
+  const entry = child({
+    pauseReason: "sessions_yield",
+    requesterSettleWake: { ...pendingWake(["child-a"]), pauseNotice: { acknowledgment: question } },
+  });
+  expect(getCarriedSubagentReply(entry)).toBe(question);
+  const input = reserve("subagent-completion:child-a:4");
+  expect(hasInput(entry)).toBe(true);
+  const operation = {} as NonNullable<NonNullable<SessionControllerInput["claim"]>["operation"]>;
+  input.claim = { operation } as NonNullable<SessionControllerInput["claim"]>;
+  try {
+    expect(getCarriedSubagentReply(entry)).toBe(question);
+    markReplyOperationExecutionStarted(operation);
+    expect(getCarriedSubagentReply(entry)).toBe("");
+  } finally {
+    input.claim = undefined;
+  }
+  expect(getCarriedSubagentReply({ ...entry, waitForMessage: true })).toBe("");
+  expect(getCarriedSubagentReply({ ...entry, pauseReason: undefined })).toBe("");
+});
+
 it("lets a restart resume claim the requester ahead of a competing child completion", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const sessionKey = "agent:main:main";
@@ -190,6 +218,45 @@ it("lets a restart resume claim the requester ahead of a competing child complet
       inputs.push(expectDefined(await completion, "Child completion reservation"));
     }
   });
+});
+
+it("derives one announcement ID per batch during selection and none during retirement", () => {
+  const ids = ["child-".repeat(48), "sibling"] as const;
+  for (const runId of [ids[0], "other", ids[1]]) {
+    subagentRuns.set(
+      runId,
+      child({
+        runId,
+        childSessionKey: `agent:main:subagent:${runId}`,
+        requesterStorePath: undefined,
+        requesterSettleWake: pendingWake(runId === "other" ? [runId] : [...ids]),
+      }),
+    );
+  }
+  const key = `requester-settle:main:global:${ids.join(",")}:yield-4`;
+  const other = reserve("requester-settle:main:global:other:yield-4");
+  const exact = reserve(key);
+  const requesterTurnRunId = announce.buildAnnounceIdempotencyKey(key);
+  using derive = vi.spyOn(announce, "buildAnnounceIdempotencyKey");
+  const { runs } = captureExecRequestSubagentSelection({
+    cfg: {},
+    controller: {
+      controllerSessionKey: requesterKey,
+      controllerAgentId: "main",
+      callerSessionKey: requesterKey,
+      callerIsSubagent: false,
+      controlScope: "children",
+    },
+    requesterTurnRunId,
+    owners: [],
+  });
+  expect(runs.map((run) => run.runId)).toEqual(ids);
+  expect(derive).toHaveBeenCalledTimes(2);
+  derive.mockClear();
+  runs.forEach(retireInputs);
+  expect(exact.abortSignal.aborted).toBe(true);
+  expect(other.abortSignal.aborted).toBe(false);
+  expect(derive).not.toHaveBeenCalled();
 });
 
 const batchIds = ["child-a", "child-b", "child-c"];

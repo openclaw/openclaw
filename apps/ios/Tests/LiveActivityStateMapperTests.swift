@@ -1,5 +1,5 @@
 import Foundation
-import OpenClawChatUI
+@testable import OpenClawChatUI
 import Testing
 @testable import OpenClaw
 
@@ -163,6 +163,38 @@ struct LiveActivityStateMapperTests {
         #expect(legacy.badge == "A")
         #expect(legacy.updatedAt == Date(timeIntervalSinceReferenceDate: 123))
         #expect(OpenClawActivityPresentation(state: legacy, isStale: true).compactMark == .offline)
+    }
+
+    @MainActor
+    @Test func `the caption is the chat's given name and otherwise the agent`() async throws {
+        let app = NodeAppModel()
+        defer { app.voiceWake.stop() }
+        app.enterScreenshotFixtureMode()
+        app.chatPresentation.sync(appModel: app)
+        let model = try #require(app.chatPresentation.viewModel)
+        defer { model.detachTransport() }
+        let key = "agent:main:ios-00000000-0000-4000-8000-000000000001"
+        model.switchSession(to: key)
+        await model.bootstrapTask?.value
+        model.sessions = [OpenClawChatSessionEntry(key: key, sessionId: "session")]
+
+        func caption() throws -> String {
+            let input = try #require(LiveActivityCoordinator.turnInput(appModel: app))
+            return LiveActivityStateMapper.caption(turn: input.turn, identity: Self.identity)
+        }
+        let untitled = try caption()
+        #expect(untitled == "Molty")
+        model.sessions[0].autoLabel = "Fix login redirect"
+        let titled = try caption()
+        #expect(titled == "Fix login redirect")
+        model.sessions[0].autoLabel = nil
+        model.sessions[0].derivedTitle = "Plan a picnic for Saturday"
+        let transcriptTitled = try caption()
+        #expect(transcriptTitled == "Molty")
+        model.sessions[0].derivedTitle = nil
+        model.sessions[0].subject = "Weekend hikers"
+        let subjectTitled = try caption()
+        #expect(subjectTitled == "Molty")
     }
 
     @Test func `a turn without a step yet is thinking`() throws {
@@ -525,6 +557,14 @@ struct LiveActivityStateMapperTests {
         #expect(!LiveActivityManager.shouldAlert(from: .approval, to: .approval))
         #expect(!LiveActivityManager.shouldAlert(from: .thinking, to: .working))
         #expect(!LiveActivityManager.shouldAlert(from: .working, to: .offline))
+    }
+
+    @MainActor
+    @Test func `a reply alerts only when iOS notification sounds are enabled`() throws {
+        let terminal = try #require(Self.completedTracker().terminal)
+        let state = LiveActivityStateMapper.terminalState(terminal)
+        #expect(LiveActivityManager.alert(for: state, soundSetting: .disabled) == nil)
+        #expect(LiveActivityManager.alert(for: state, soundSetting: .enabled)?.sound == .default)
     }
 
     @Test func `voice sample buffer quantizes clamps and stays bounded`() {

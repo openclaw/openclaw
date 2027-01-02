@@ -5,10 +5,11 @@ import { Option, type Command } from "commander";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { resolveCronCompletionStatus } from "../../cron/completion-status.js";
 import type { CronRunLogEntry } from "../../cron/run-log-types.js";
+import { isGatewayTransportTimeoutError } from "../../gateway/transport-error.js";
 import { danger } from "../../globals.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
-import { formatCliCommand } from "../command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../command-format.js";
 import { ExpectedCliError } from "../expected-cli-error.js";
 import type { GatewayRpcOpts } from "../gateway-rpc.js";
 import { addGatewayClientOptions, callGatewayFromCli } from "../gateway-rpc.js";
@@ -78,13 +79,21 @@ async function waitForCronRunCompletion(params: {
       configuredTimeoutMs === undefined ? remainingMs : Math.min(configuredTimeoutMs, remainingMs);
     hasPolled = true;
     const pollOpts = { ...params.opts, timeout: String(pollTimeoutMs) };
-    const page = (await callGatewayFromCli("cron.runs", pollOpts, {
-      id: params.jobId,
-      runId: params.runId,
-      limit: 1,
-    })) as { entries?: CronRunLogEntry[] };
+    let entry: CronRunLogEntry | undefined;
+    try {
+      const page = (await callGatewayFromCli("cron.runs", pollOpts, {
+        id: params.jobId,
+        runId: params.runId,
+        limit: 1,
+      })) as { entries?: CronRunLogEntry[] };
+      entry = page.entries?.[0];
+    } catch (error) {
+      if (pollTimeoutMs === remainingMs && isGatewayTransportTimeoutError(error)) {
+        break;
+      }
+      throw error;
+    }
     params.signal?.throwIfAborted();
-    const entry = page.entries?.[0];
     if (entry?.status === "ok" || entry?.status === "error" || entry?.status === "skipped") {
       return entry;
     }
@@ -98,12 +107,16 @@ async function waitForCronRunCompletion(params: {
   }
   const message = `timed out waiting for cron run ${params.runId}`;
   const historyCommand = formatCliCommand("openclaw automations runs");
+  const options = (["url", "port", "token", "password"] as const)
+    .filter((name) => params.opts[name]?.trim())
+    .map((name) => `--${name}`);
+  const reminder = options.length ? ` Reuse the same Gateway options: ${options.join(", ")}.` : "";
   throw new ExpectedCliError({
     message,
     machineOutput: message,
     humanOutput: danger(
       "OpenClaw stopped waiting, but didn’t cancel the automation run.\n" +
-        `To check the result on the same Gateway, use \`${historyCommand}\` with the automation ID and \`--run-id ${sanitizeTerminalText(params.runId)}\`.`,
+        `To check the result on the same Gateway, use \`${historyCommand}\` with the automation ID and \`--run-id ${sanitizeTerminalText(params.runId)}\`.${reminder}`,
     ),
   });
 }
@@ -133,7 +146,7 @@ export function registerCronSimpleCommands(cron: Command) {
             printCronJson(res);
             if (name === "disable" && process.stderr.isTTY) {
               process.stderr.write(
-                `Note: 'openclaw cron list' hides disabled jobs by default. Use 'openclaw cron list --all' to see this job, or 'openclaw cron enable <id>' to re-enable it.\n`,
+                `Note: '${formatRecoveryCommand("openclaw cron list")}' hides disabled jobs by default. Use '${formatRecoveryCommand("openclaw cron list --all")}' to see this job, or '${formatRecoveryCommand("openclaw cron enable <id>")}' to re-enable it.\n`,
               );
             }
             if (method === "cron.update") {
@@ -165,7 +178,8 @@ export function registerCronSimpleCommands(cron: Command) {
             printCronJson(enrichCronJsonWithStatus(job));
             return;
           }
-          printCronShow(job, defaultRuntime, { deliveryPreview });
+          const schedulerDisabled = await warnIfCronSchedulerDisabled(opts);
+          printCronShow(job, defaultRuntime, { deliveryPreview, schedulerDisabled });
         } catch (err) {
           handleCronCliError(err);
         }

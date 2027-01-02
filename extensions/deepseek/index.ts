@@ -54,7 +54,8 @@ export default defineSingleProviderPluginEntry({
       dropReasoningFromHistory: false,
     }),
     ...buildProviderToolCompatFamilyHooks("deepseek"),
-    wrapStreamFn: (ctx) => createDeepSeekV4ThinkingWrapper(ctx.streamFn, ctx.thinkingLevel),
+    resolveRequestOutputTokens: (_model, _options, transportLimit) => transportLimit,
+    wrapStreamFn: (ctx) => createDeepSeekV4ThinkingWrapper(ctx.streamFn, ctx.thinkingLevel, ctx),
     isModernModelRef: ({ modelId }) => isDeepSeekV4ModelId(modelId),
     resolveUsageAuth: (ctx) => resolveProviderUsageApiKeyAuth(ctx, [ctx.env.DEEPSEEK_API_KEY]),
     fetchUsageSnapshot: async (ctx) =>

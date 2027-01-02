@@ -5,10 +5,15 @@ import type { ModelsProbeResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { resolveAgentModelPrimary } from "../../lib/agents/display.ts";
-import { currentConfigObject } from "../../lib/config/config-state-model.ts";
+import {
+  currentConfigObject,
+  resolveEditableSnapshotConfig,
+} from "../../lib/config/config-state-model.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
+import { modelAuthEventInvalidates } from "../../lib/model-auth-request-state.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
+import { modelCatalogEventInvalidation } from "../../lib/model-catalog-cache.ts";
 import * as modelCatalog from "../../lib/model-catalog-store.ts";
 import {
   projectGateway,
@@ -21,6 +26,7 @@ import { observeState } from "../../lib/reactive/observe-state.ts";
 import { showToast } from "../../lib/toast.ts";
 import { navigateToAgent } from "../agents/route-navigation.ts";
 import { UsageRefreshPolicy } from "../usage/refresh-policy.ts";
+import type { AccountUsageScope } from "./account-usage.tsx";
 import { createModelProviderConfigActions } from "./config-actions.ts";
 import { createModelProviderMutationPresentation } from "./config-mutation-presentation.ts";
 import {
@@ -55,7 +61,8 @@ export function createModelProviders(
   inputs: { readonly routeData?: ModelProvidersRouteData; readonly loaderPending?: boolean },
 ) {
   const [providerQuery, setProviderQuery] = createSignal("");
-  const [addProviderOpen, setAddProviderOpen] = createSignal(false);
+  const [credentialEpoch, setCredentialEpoch] = createSignal(0);
+  const [credentialRevisions, setCredentialRevisions] = createSignal(new Map<string, number>());
   const runtimeConfig = projectRuntimeConfig(context.runtimeConfig);
   const agents = projectAgents(context.agents);
   const gatewayState = projectGateway(context.gateway);
@@ -70,7 +77,7 @@ export function createModelProviders(
     keyDraft: "",
     profileOrders: {},
     profileNamePreviews: {},
-    addProviderId: "",
+    addProvider: null,
     addProviderKey: "",
     addStartChat: null,
     defaultsDraft: null,
@@ -119,6 +126,7 @@ export function createModelProviders(
   });
   const supplemental = new ModelProviderSupplementalLoader(notify, {
     isCoreLoading: () => loaderPending,
+    getAgentId: () => state.selectedAgentId,
     getGateway: () => gateway,
     getData: () => state.data,
     getDataClient: () => dataClient,
@@ -144,6 +152,7 @@ export function createModelProviders(
         resetConnectionState();
       } else if (change.connectionChanged && !change.identityChanged) {
         mutations.retire();
+        configActions.resetVerification();
         state.busy = {};
         installedAgents.reset({ preserveVisibleData: true });
       }
@@ -154,6 +163,9 @@ export function createModelProviders(
         if ((profilesVisible && !allowed) || (readAccess && !canRead)) {
           gateway.invalidate();
           invalidateRequests();
+          if (!canRead) {
+            discovery.reset();
+          }
           resetConnectionState();
         }
         profilesVisible = allowed;
@@ -229,8 +241,11 @@ export function createModelProviders(
     setProbeResult,
     getConfig: () => context.runtimeConfig,
   });
+  const canBrowse = () =>
+    canMutate() ||
+    (gateway.connected && readAccess && !profilesVisible && Boolean(state.selectedAgentId));
   const discovery = createModelProviderDiscovery({
-    canOpen: canMutate,
+    canOpen: canBrowse,
     getOwner: () => ({
       client: context.gateway.snapshot.client,
       agentId: context.settingsAgentSelection.state.selectedId,
@@ -245,6 +260,25 @@ export function createModelProviders(
       }
     },
   });
+  function openApiKey(provider: string, profileId?: string) {
+    state.addProvider = { provider, profileId };
+    state.addProviderKey = "";
+    state.addStartChat = null;
+    setMessage("add", null);
+  }
+  function invalidateAccountReadings(profileIds: readonly string[]) {
+    if (profileIds.length === 0) {
+      return;
+    }
+    setCredentialRevisions((revisions) => {
+      const updated = new Map(revisions);
+      for (const id of profileIds) {
+        updated.set(id, (revisions.get(id) ?? 0) + 1);
+      }
+      return updated;
+    });
+  }
+
   const login = createModelProviderLogin({
     getScope: () => {
       projection.read();
@@ -261,15 +295,18 @@ export function createModelProviders(
       };
     },
     canStart: canMutate,
-    onApiKey: (provider) => {
-      state.addProviderId = provider;
-      state.addProviderKey = "";
-      state.addStartChat = null;
-      setAddProviderOpen(true);
-      setMessage("add", null);
-    },
+    onDiscover: () => discovery.open(inputs.routeData?.firstRun === true),
+    onApiKey: openApiKey,
     canContinue: () => mutationBlockedReason() === null,
-    refresh: (providerId) => refresh("replacement", providerId),
+    refresh: (providerId) => {
+      const cards = presentation().cards;
+      supplemental.retireAccountUsage(cards, { providerId });
+      const provider = cards.find((card) => card.id === providerId);
+      if (provider) {
+        invalidateAccountReadings(provider.profiles.map((profile) => profile.profileId));
+      }
+      return refresh("replacement", providerId);
+    },
   });
   let previousRouteData: ModelProvidersRouteData | undefined;
 
@@ -340,15 +377,32 @@ export function createModelProviders(
         return;
       }
       syncConfig();
+      if (
+        pendingConnection?.connectProfile &&
+        (pendingConnection.agentId !== state.selectedAgentId ||
+          !gateway.isRouteDataCurrent(pendingConnection))
+      ) {
+        pendingConnection = null;
+      }
       const connect = connectAction(
         pendingConnection,
         login,
         catalogSearch,
         state.data?.authStatus,
+        openApiKey,
+        () => discovery.open(inputs.routeData?.firstRun === true),
       );
       if (connect && state.data && canMutate() && !core.loading) {
         pendingConnection = null;
         connect();
+        const { search, hash } = context.router.getState().location;
+        const query = new URLSearchParams(search);
+        if (query.get("connect") === "1" && query.has("provider")) {
+          query.delete("connect");
+          query.delete("connectProfile");
+          query.delete("connectAgent");
+          context.replace("model-providers", { search: `?${query}`, hash });
+        }
       }
       if (pendingCredentialInvalidation && !loginBusy) {
         void refresh("replacement");
@@ -356,7 +410,15 @@ export function createModelProviders(
     },
   );
   function syncConfig() {
-    if (!context.runtimeConfig.state.configSnapshot && !context.runtimeConfig.state.configLoading) {
+    const { configSnapshot, configLoading, configForm } = context.runtimeConfig.state;
+    if (!configLoading && !configSnapshot) {
+      void context.runtimeConfig.ensureDisplayLoaded().catch(() => undefined);
+    } else if (
+      !configLoading &&
+      !configForm &&
+      configSnapshot &&
+      !resolveEditableSnapshotConfig(configSnapshot)
+    ) {
       void context.runtimeConfig.ensureLoaded().catch(() => undefined);
     }
     profileActions.flushPendingOrders();
@@ -364,7 +426,7 @@ export function createModelProviders(
   onSettled(() => {
     connected = true;
     gateway.connect();
-    void context.runtimeConfig.ensureLoaded().catch(() => undefined);
+    syncConfig();
     let location = context.router.getState().location;
     const syncAgent = () => {
       discovery.synchronize();
@@ -379,7 +441,14 @@ export function createModelProviders(
           location = next.location;
         }
       }),
-      modelCatalog.subscribeModelCatalogChanges(context.gateway, () => {
+      context.gateway.subscribeEvents((event) => {
+        const agentId = state.selectedAgentId;
+        if (modelAuthEventInvalidates(event, agentId)) {
+          supplemental.retireAccountUsage(presentation().cards);
+          setCredentialEpoch((epoch) => epoch + 1);
+        } else if (!modelCatalogEventInvalidation(event, { agentId })) {
+          return;
+        }
         if (login.busy) {
           pendingCredentialInvalidation = true;
         } else {
@@ -473,16 +542,17 @@ export function createModelProviders(
 
   function resetAgentScopeState() {
     mutations.retire();
+    configActions.resetVerification();
     pendingCredentialInvalidation = false;
     login.reset();
     state.busy = {};
     state.messages = {};
     state.probeResults = {};
+    setCredentialRevisions(new Map());
     closeKeyEditor();
     profileActions.cancelLogout();
     profileActions.resetOrders();
-    setAddProviderOpen(false);
-    state.addProviderId = "";
+    state.addProvider = null;
     state.addProviderKey = "";
     state.addStartChat = null;
   }
@@ -554,9 +624,12 @@ export function createModelProviders(
     clearProbe: profileActions.clearProbe,
     setProbeResult,
     refresh: () => refresh("replacement"),
+    onKeySaved: (id) => {
+      supplemental.retireAccountUsage(presentation().cards, { profileId: id });
+      invalidateAccountReadings([id]);
+    },
     setBusy,
     setMessage,
-    setAddProviderOpen,
   });
   const { closeKeyEditor, mutateApiKey, saveDefaults } = configActions;
 
@@ -638,17 +711,27 @@ export function createModelProviders(
       void saveDefaults(field);
     };
     const advertised = isGatewayMethodAdvertised(gatewaySnapshot, "models.probe");
-    const usageAvailable = isGatewayMethodAdvertised(gatewaySnapshot, "codex.accountUsage");
+    const usageClient = !mutationBlockedReason() && gatewaySnapshot.client;
+    const usageScope = { agentId: state.selectedAgentId, revision: state.accountUsageRevision };
     const props = {
       providerQuery: providerQuery(),
-      accountUsage:
-        !mutationBlockedReason() && usageAvailable && gatewaySnapshot.client
-          ? {
-              client: gatewaySnapshot.client,
-              agentId: state.selectedAgentId,
-              revision: state.accountUsageRevision,
-            }
-          : null,
+      accountUsage: (
+        method: AccountUsageScope["method"],
+        profileId: string,
+      ): AccountUsageScope | undefined => {
+        if (
+          !usageClient ||
+          (method === "codex.accountUsage" && !isGatewayMethodAdvertised(gatewaySnapshot, method))
+        ) {
+          return undefined;
+        }
+        return {
+          ...usageScope,
+          client: usageClient,
+          method,
+          credentialRevision: credentialEpoch() + (credentialRevisions().get(profileId) ?? 0),
+        };
+      },
       connected: gatewaySnapshot.phase === "connected",
       loading: state.data === null && !rosterError && !noSelectableAgents,
       refreshing: core.loading,
@@ -677,9 +760,14 @@ export function createModelProviders(
       keyDraft: state.keyDraft,
       profileOrders: state.profileOrders,
       profileNamePreviews: state.profileNamePreviews,
-      addProviderOpen: addProviderOpen(),
-      addProviderId: state.addProviderId,
+      addProviderOpen: state.addProvider !== null,
+      addProviderId: state.addProvider?.provider ?? "",
+      ...(state.addProvider?.profileId && { addProviderProfileId: state.addProvider.profileId }),
       addProviderKey: state.addProviderKey,
+      ...(state.addProvider?.retry && {
+        onRetryAddedKey: configActions.retryAddedKey,
+        retryProbeOnly: !state.addProvider.retry.activate,
+      }),
       onRefresh: () =>
         void (rosterError
           ? context.agents.refreshList()
@@ -694,8 +782,8 @@ export function createModelProviders(
       },
       onCloseKeyEditor: () => closeKeyEditor(),
       onKeyDraftChange: (value: string) => (state.keyDraft = value),
-      onSaveKey: (provider: string, configKey: string) =>
-        void mutateApiKey(provider, configKey, state.keyDraft.trim()),
+      onSaveKey: (provider: string, configKey: string, profileId?: string) =>
+        void mutateApiKey(provider, configKey, state.keyDraft.trim(), profileId),
       onProbe: (cardId: string, providerName: string, providers: string[]) =>
         void profileActions.probe(cardId, providerName, providers),
       onRequestLogout: (pending: Parameters<typeof profileActions.requestLogout>[0]) =>
@@ -708,7 +796,7 @@ export function createModelProviders(
       onCatalogRetry: () => retryCatalog(),
       onDiscover: () => {
         setMessage("connection", null);
-        discovery.open();
+        discovery.open(inputs.routeData?.firstRun === true);
       },
       catalogSearchRef: (element: HTMLInputElement) => {
         catalogSearch = element;
@@ -718,14 +806,26 @@ export function createModelProviders(
     return {
       props,
       cards,
+      initialConfigLoading:
+        context.runtimeConfig.state.configLoading && !context.runtimeConfig.state.configSnapshot,
       installedAgentsAvailable: installedAgents.available(),
       loginMessage: state.messages.connection ?? login.loginMessage,
       discovery: {
+        canBrowse: canBrowse(),
+        browseOnly: !profilesVisible,
         agentLabel,
-        credentialChoices:
-          data.authStatus?.providerCapabilities?.flatMap(
-            (provider) => provider.loginOptions?.map((option) => option.id) ?? [],
-          ) ?? [],
+        get credentialChoices() {
+          return (
+            data.authStatus?.providerCapabilities?.flatMap(
+              (provider) =>
+                provider.loginOptions?.map((option) =>
+                  option.kind === "secret" && option.requiresSetup
+                    ? decodeURIComponent(option.id.slice(option.id.indexOf("/") + 1))
+                    : option.id,
+                ) ?? [],
+            ) ?? []
+          );
+        },
       },
     };
   }
@@ -735,6 +835,7 @@ export function createModelProviders(
     installedAgents,
     discovery,
     login,
+    keyWizard: configActions.keyWizard,
     mutations,
     logoutSaving: mutations.logoutSaving,
     retryCatalog,

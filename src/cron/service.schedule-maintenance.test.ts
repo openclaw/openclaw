@@ -10,6 +10,7 @@ import {
   setupCronServiceSuite,
   writeCronStoreSnapshot,
 } from "./service.test-harness.js";
+import { needsCronTimerMaintenance } from "./service/jobs-scheduling.js";
 import { recomputeNextRunsForMaintenance } from "./service/jobs-scheduling.test-support.js";
 import { loadCronJobsStore } from "./store.js";
 import type { CronJob } from "./types.js";
@@ -49,6 +50,54 @@ it("schedules loaded every jobs without backfilling anchorMs", () => {
     { nowMs: startedAt, recomputeExpired: true, changed: true },
   );
   expect(job.schedule).toEqual({ kind: "every", everyMs: 60_000 });
+});
+
+it.each([12, 14])("realigns a saved %i:17 slot to the host's 13:17", (hour) => {
+  const local = (h: number) => new Date(2026, 0, 15, h, 17).getTime();
+  checkMaintenance(
+    {
+      schedule: { kind: "cron", expr: "17 13 * * *" },
+      sessionTarget: "isolated",
+      payload: { kind: "agentTurn", message: "daily" },
+      state: { nextRunAtMs: local(hour) },
+    },
+    local(13),
+    { nowMs: local(11), changed: true },
+  );
+});
+
+it.each(["pacedNextRunAtMs", "startupCatchupAtMs", "forcePreservedNextRunAtMs"] as const)(
+  "skips maintenance for a host-local deadline matching %s",
+  (marker) => {
+    const nextRunAtMs = now + 30_000;
+    const job = cronTestJob({
+      id: marker,
+      schedule: { kind: "cron", expr: "17 13 * * *" },
+      sessionTarget: "isolated",
+      payload: { kind: "agentTurn", message: "daily" },
+      state: { nextRunAtMs, [marker]: nextRunAtMs },
+    });
+    expect(needsCronTimerMaintenance(job, now)).toBe(false);
+  },
+);
+
+it("preserves a provider reset beyond ordinary backoff on a host-local schedule", () => {
+  const local = (minute: number) => new Date(2026, 0, 15, 9, minute).getTime();
+  checkMaintenance(
+    {
+      schedule: { kind: "cron", expr: "0 9 * * *", staggerMs: 0 },
+      sessionTarget: "isolated",
+      payload: { kind: "agentTurn", message: "daily" },
+      state: {
+        lastRunAtMs: local(0),
+        lastRunStatus: "error",
+        consecutiveErrors: 1,
+        nextRunAtMs: local(45),
+      },
+    },
+    local(45),
+    { nowMs: local(1) },
+  );
 });
 
 it.each([

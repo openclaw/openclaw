@@ -4,12 +4,9 @@ import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
 
-/// Where the model sheet can go: a provider's models, the accounts page, or one provider's account.
 enum ChatModelPickerRoute: Hashable {
-    case provider(String)
     case accounts
     case account(String)
-    case effort
 }
 
 /// The sign-in flow of one model sheet. It takes the connection the first time the accounts page opens and
@@ -36,6 +33,7 @@ final class ChatModelAccountsOwner {
             return
         }
         let model = ChatModelSignInModel(context: context) { await viewModel.refreshModelSignIn() }
+        model.onSignedIn = { [weak viewModel] provider in viewModel?.resolveSignInFailure(provider: provider) }
         self.phase = .ready(model)
         await model.refresh()
     }
@@ -480,11 +478,7 @@ private struct ChatModelSignInStepSection: View {
         switch self.model.outcome {
         case .stopped:
             // The step may be gone on the server; start the same sign-in over.
-            {
-                let attempt = self.model.attempt
-                await self.model.cancel()
-                if let attempt { await self.model.start(attempt) }
-            }
+            { await self.model.restart() }
         case .cancelUnconfirmed:
             { await self.model.cancel() }
         default:
@@ -780,6 +774,8 @@ enum ChatModelAccountsCopy {
         case .startFailed: String(localized: "Couldn’t start signing in.")
         case let .ended(status, error):
             status == "cancelled" ? nil : error?.trimmedNonEmpty ?? String(localized: "Sign-in didn’t finish.")
+        case .unconfirmed:
+            String(localized: "Couldn’t confirm the last sign-in. If something’s missing, sign in again.")
         case .endedStatusUnknown: String(localized: "Sign-in ended, but OpenClaw couldn’t check the account.")
         default: nil
         }

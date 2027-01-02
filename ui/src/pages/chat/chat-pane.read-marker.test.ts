@@ -10,6 +10,7 @@ import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { withSessionMutationOperations } from "../../lib/sessions/session-mutation-operations.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { setChatHistoryLoad } from "./chat-history-state.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
@@ -127,9 +128,7 @@ describe("chat pane read markers", () => {
     expect(patch).toHaveBeenCalledOnce();
 
     rejected.reject(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "sessions.patch unavailable during gateway restart",
+      gatewayRequestError("UNAVAILABLE", "sessions.patch unavailable during gateway restart", {
         retryable: true,
         retryAfterMs: 1_000,
         details: { reason: "gateway-restarting" },
@@ -262,6 +261,23 @@ describe("chat pane read markers", () => {
       { unread: false },
       { agentId: "main", expectedMarkedUnreadAt: null },
     );
+  });
+
+  it.each([
+    { name: "without any read time", times: {}, patches: 1 },
+    { name: "without any activity", times: { lastActivityAt: undefined }, patches: 0 },
+    { name: "with a creation time", times: { createdAt: 1 }, patches: 0 },
+    { name: "with a read time", times: { lastReadAt: 1 }, patches: 0 },
+  ])("saves the first read of a chat $name $patches times", async ({ times, patches }) => {
+    const { pane, patch } = createReadMarkerPane({});
+    const row = unreadRow({ unread: false, lastActivityAt: 20, ...times });
+
+    pane.markSessionRead(row);
+    await Promise.resolve();
+    pane.markSessionRead(row);
+    pane.markSessionRead({ ...row, lastReadAt: 30 });
+
+    expect(patch).toHaveBeenCalledTimes(patches);
   });
 
   it("retries the read patch after a null (unsent) resolution", async () => {

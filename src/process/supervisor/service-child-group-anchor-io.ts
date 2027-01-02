@@ -2,8 +2,10 @@ import { closeSync } from "node:fs";
 import type { Socket } from "node:net";
 import { PassThrough, pipeline, type Readable, type Writable } from "node:stream";
 import { finished } from "node:stream/promises";
+import { EXIT_STDIO_MAX_DRAIN_MS } from "../child-process.js";
 import { releaseProcessStdin } from "../release-stdin.js";
 import type { SpawnStdioEntry } from "../spawn-secret-input.js";
+import { ROOT_EXIT_OUTPUT_GRACE_MS } from "./cancellation-policy.js";
 import type { ServiceChildStart } from "./service-child-protocol.js";
 import { reserveStdioEntry, setStdioEntry } from "./service-child-stdio.js";
 
@@ -36,11 +38,31 @@ export function delay(ms: number, retainOwner = false): Promise<void> {
   });
 }
 
+const OUTPUT_DRAIN_POLL_MS = 25;
+
+export type CommandOutputRelay = {
+  isDraining: () => boolean;
+  release: () => Promise<void>;
+};
+
+export async function waitForCommandOutput(
+  relays: CommandOutputRelay[],
+  settled: Promise<unknown>,
+): Promise<void> {
+  const deadline = performance.now() + EXIT_STDIO_MAX_DRAIN_MS;
+  const completed = settled.then(() => true);
+  const settledWithin = (ms: number) => Promise.race([completed, delay(ms).then(() => false)]);
+  let done = await settledWithin(ROOT_EXIT_OUTPUT_GRACE_MS);
+  while (!done && performance.now() < deadline && relays.some((relay) => relay.isDraining())) {
+    done = await settledWithin(OUTPUT_DRAIN_POLL_MS);
+  }
+}
+
 export function relayCommandOutput(
   source: Readable,
   destination: Writable,
   settled: () => void,
-): () => Promise<void> {
+): CommandOutputRelay {
   const relay = new PassThrough();
   let released = false;
   source.once("error", (error) => relay.destroy(error));
@@ -51,13 +73,23 @@ export function relayCommandOutput(
   });
   pipeline(relay, destination, settled);
   source.pipe(relay);
-  return async () => {
-    released = true;
-    source.unpipe(relay);
-    relay.end();
-    const drained = finished(source, { cleanup: true }).catch(() => undefined);
-    source.resume();
-    await drained;
+  let lastReadAt = Number.NEGATIVE_INFINITY;
+  source.on("data", () => {
+    lastReadAt = performance.now();
+  });
+  return {
+    isDraining: () =>
+      relay.writableNeedDrain ||
+      source.readableLength > 0 ||
+      performance.now() - lastReadAt < OUTPUT_DRAIN_POLL_MS,
+    release: async () => {
+      released = true;
+      source.unpipe(relay);
+      relay.end();
+      const drained = finished(source, { cleanup: true }).catch(() => undefined);
+      source.resume();
+      await drained;
+    },
   };
 }
 

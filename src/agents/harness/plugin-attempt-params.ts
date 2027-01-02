@@ -1,8 +1,11 @@
 import type { ProviderModelRef as ModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import { createExactToolMatcher, type ToolGrantOptions } from "../../shared/tool-grant.js";
 import { isHostScopedAgentToolActive } from "../agent-tools.ring-zero-context.js";
-import { appendCurrentInboundContext } from "../embedded-agent-runner/run/runtime-context-prompt.js";
 import { buildAgentInternalEventContext } from "../internal-events.js";
-import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
+import {
+  appendCurrentInboundContext,
+  projectRuntimeContextFragments,
+} from "../internal-runtime-context.js";
 import {
   unwrapModelHeaderSentinelsForProviderEgress,
   unwrapSecretSentinelsForProviderEgress,
@@ -18,7 +21,7 @@ import { assertPluginHarnessConversationToolPolicySupport } from "./support.js";
 import type { AgentHarnessImplementation } from "./types.js";
 
 export async function preparePluginHarnessParams<
-  T extends import("./types.js").AgentHarnessAttemptParamsV3,
+  T extends import("./types.js").AgentHarnessAttemptParamsV3 & ToolGrantOptions,
 >(
   params: T,
   harness: AgentHarnessImplementation,
@@ -29,6 +32,7 @@ export async function preparePluginHarnessParams<
   setToolPolicyScope?: (
     scope: "conversation" | "turn" | undefined,
     sessionEventSteerEligible?: boolean,
+    childToolPolicyScope?: "conversation" | "restricted-conversation",
   ) => void,
   setToolPolicies?: (policies: ResolvedPluginHarnessToolPolicies) => void,
 ): Promise<T> {
@@ -45,7 +49,7 @@ export async function preparePluginHarnessParams<
       ? params
       : { ...params, model, resolvedApiKey, currentInboundContext };
   const policies = await preparePluginHarnessToolPolicies(
-    preparedParams,
+    { ...preparedParams, agentHarnessId: harness.id },
     harness.conversationToolPolicySupport === "exact"
       ? harness.conversationToolPolicySafeDenyTools
       : undefined,
@@ -77,9 +81,21 @@ export async function preparePluginHarnessParams<
     effectiveParams.pluginHarnessToolPolicyScope === "conversation" &&
       effectiveParams.toolsAllow === policyParams.toolsAllow &&
       policies.sessionEventSteerEligible,
+    harness.id !== "codex" ||
+      effectiveParams.pluginHarnessToolPolicyScope !== "conversation" ||
+      effectiveParams.requireWorkspaceOnly === true ||
+      effectiveParams.delegationCapability === "host_only" ||
+      effectiveParams.delegationCapability === "report_only" ||
+      effectiveParams.trigger === "memory"
+      ? undefined
+      : policies.toolPolicyRestricted
+        ? "restricted-conversation"
+        : "conversation",
   );
   setInputAttachmentReadAllowed(
-    isRuntimeToolAllowed("read", effectiveParams.toolsAllow) &&
+    (effectiveParams.exactToolGrant
+      ? createExactToolMatcher(effectiveParams.exactToolGrant)("read")
+      : isRuntimeToolAllowed("read", effectiveParams.toolsAllow)) &&
       isRuntimeToolAllowed("read", effectiveParams.toolExecutionAllow) &&
       isToolAllowedByPolicies("read", [
         policies.senderPolicy,
@@ -108,7 +124,7 @@ function foldRuntimeEventContext(
 }
 
 function applyPluginHarnessDenyAllToolPolicy<
-  T extends import("./types.js").AgentHarnessAttemptParamsV3,
+  T extends import("./types.js").AgentHarnessAttemptParamsV3 & ToolGrantOptions,
 >(params: T, policies: ResolvedPluginHarnessToolPolicies): T {
   if (isHostScopedAgentToolActive("openclaw") && isSystemAgentOnlyAllowlist(params.toolsAllow)) {
     return params;
@@ -120,6 +136,7 @@ function applyPluginHarnessDenyAllToolPolicy<
   return {
     ...params,
     toolsAllow: [],
+    exactToolGrant: undefined,
     extraSystemPrompt: appendPluginHarnessToolPolicyPrompt(params.extraSystemPrompt, prompt),
   };
 }

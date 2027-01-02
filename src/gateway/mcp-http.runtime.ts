@@ -39,6 +39,7 @@ import {
   readToolAllowlistIntersection,
   toolPolicyRestrictsTools,
 } from "../agents/tool-policy.js";
+import { listsFixedToolSet } from "../agents/tool-search-config.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { getInProcessGatewayToolContext } from "../agents/tools/in-process-gateway.js";
 import { hasSessionControlAuthority } from "../agents/tools/sessions-operator-authority.js";
@@ -46,7 +47,9 @@ import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { createExactToolMatcher, exactToolGrant } from "../shared/tool-grant.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
+import type { SkillEnv } from "../skills/runtime/env-overrides.js";
 import type { SkillSnapshot } from "../skills/types.js";
 import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
 import {
@@ -86,6 +89,7 @@ type McpLoopbackScopeParams = {
   authProfileStoreAgentDir?: string;
   skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
   skillsSnapshot?: SkillSnapshot;
+  skillEnv?: SkillEnv;
   bundledTools?: readonly AnyAgentTool[];
   defaultMediatedToolNames?: readonly string[];
   preparedSandbox?: SandboxContext;
@@ -371,12 +375,15 @@ async function constructMcpLoopbackTools(
         }
       : {}),
     toolsAllow,
-    disablePluginTools: toolsAllow?.length === 0 && !readToolAllowlistIntersection(toolsAllow),
+    disablePluginTools:
+      toolsAllow?.length === 0 &&
+      (readToolAllowlistIntersection(toolsAllow) ?? [toolsAllow]).some((cap) => cap.length === 0),
     cfg: params.cfg,
     authProfileStore: params.authProfileStore,
     onYield: params.onYield,
     skillLibraryAuthoring: params.skillLibraryAuthoring,
     skillsSnapshot: params.skillsSnapshot,
+    skillEnv: params.skillEnv,
     bundledTools: params.bundledTools,
     nativeCronCreatorToolAllowlist: context.nativeCronCreatorToolAllowlist ?? undefined,
     agentDir: params.authProfileStoreAgentDir,
@@ -400,7 +407,7 @@ async function constructMcpLoopbackTools(
   const permissionTools = scoped.permissionTools ?? scoped.tools;
   const allowedTools = resolveAllowedLoopbackHandles(permissionTools, toolsAllow, mode);
   const tools =
-    params.admittedRunContext && toolsAllow?.length
+    params.admittedRunContext && toolsAllow?.length && listsFixedToolSet(context.sessionKey)
       ? permissionTools.map((tool) => {
           const allowed = allowedTools.get(tool);
           if (allowed) {
@@ -479,10 +486,12 @@ function resolveAllowedLoopbackHandles(
   const toolOf = ([, tool]: Entry) => tool;
   const withTool = ([source]: Entry, tool: McpLoopbackTool): Entry => [source, tool];
   if (mode === "exact") {
-    const allowed = new Set(toolsAllow.map(normalizeConcreteToolName).filter(Boolean));
     return new Map(
-      filterToolEntries(entries, toolOf, withTool, (name) =>
-        allowed.has(normalizeConcreteToolName(name)),
+      filterToolEntries(
+        entries,
+        toolOf,
+        withTool,
+        createExactToolMatcher(exactToolGrant(toolsAllow)),
       ),
     );
   }

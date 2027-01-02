@@ -130,3 +130,33 @@ it.each([false, true])(
     expect(defaults).toEqual(before);
   },
 );
+
+it("takes input transcription from the conversation profile when resumption is enabled", async () => {
+  vi.doMock("./model-profiles/realtime-conversation.generated.js", async (importOriginal) => {
+    const actual =
+      await importOriginal<typeof import("./model-profiles/realtime-conversation.generated.js")>();
+    return {
+      ...actual,
+      XAI_REALTIME_CONVERSATION_DEFAULTS: {
+        ...actual.XAI_REALTIME_CONVERSATION_DEFAULTS,
+        inputTranscriptionModel: "alternate-transcriber",
+      },
+    };
+  });
+  const { buildXaiRealtimeVoiceProvider } = await import("./realtime-voice-provider.js");
+  const bridge = buildXaiRealtimeVoiceProvider().createBridge({
+    providerConfig: { apiKey: "xai-test", sessionResumption: true }, // pragma: allowlist secret
+    onAudio: vi.fn(),
+    onClearAudio: vi.fn(),
+  });
+  try {
+    const socket = await openRealtimeBridge(bridge);
+    const update = parseSent(socket).find(({ type }) => type === "session.update");
+    expect(update?.session).toMatchObject({
+      resumption: { enabled: true },
+      audio: { input: { transcription: { model: "alternate-transcriber" } } },
+    });
+  } finally {
+    await bridge.close();
+  }
+});

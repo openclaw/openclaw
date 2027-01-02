@@ -38,7 +38,8 @@ import {
 } from "./approval-native-gates.js";
 import { getSlackListenerWriteClient } from "./client.js";
 import { normalizeSlackApproverId } from "./exec-approvals.js";
-import { SLACK_EDIT_TEXT_MAX_BYTES } from "./limits.js";
+import { SLACK_EDIT_TEXT_MAX_BYTES, SLACK_TEXT_LIMIT } from "./limits.js";
+import { escapeSlackMrkdwn } from "./monitor/mrkdwn.js";
 import { resolveSlackReplyBlocks } from "./reply-blocks.js";
 import { sendMessageSlack } from "./send.js";
 import { setSlackSessionStatus } from "./session-status.js";
@@ -103,12 +104,11 @@ function resolveHandlerContext(params: ChannelApprovalCapabilityHandlerContext):
   return { accountId, context };
 }
 
-function buildSlackCodeBlock(text: string): string {
-  let fence = "```";
-  while (text.includes(fence)) {
-    fence += "`";
-  }
-  return `${fence}\n${text}\n${fence}`;
+// Slack mrkdwn has no longer fences: any three backticks open or close a code block, and `&`, `<`,
+// `>` still form entities and `<…|…>` tokens that show only part of their text. Escape them and
+// split backtick runs with a zero-width space so the whole text stays one literal block.
+function escapeSlackCodeText(text: string): string {
+  return escapeSlackMrkdwn(text).replace(/``(?=`)/g, "``\u200b");
 }
 
 function formatSlackApprover(resolvedBy?: string | null): string | null {
@@ -117,7 +117,7 @@ function formatSlackApprover(resolvedBy?: string | null): string | null {
     return `<@${normalized}>`;
   }
   const trimmed = normalizeOptionalString(resolvedBy);
-  return trimmed ? trimmed : null;
+  return trimmed ? escapeSlackMrkdwn(trimmed) : null;
 }
 
 function buildSlackMetadataContextBlock(lines: readonly string[]): SlackBlock | undefined {
@@ -153,7 +153,7 @@ const APPROVAL_TEXT_LIMIT = 2600;
 
 function buildSlackApprovalPayload(
   input: SlackApprovalRenderInput,
-  reviewUrl?: string,
+  cfg?: Parameters<typeof resolveExecApprovalReviewUrl>[0],
 ): SlackPendingDelivery {
   const { phase, view } = input;
   const isPlugin = view.approvalKind === "plugin";
@@ -165,7 +165,9 @@ function buildSlackApprovalPayload(
     heading = `*${approvalName} approval required*`;
     description =
       view.approvalKind === "plugin"
-        ? (normalizeOptionalString(view.description) ?? "A plugin action needs your approval.")
+        ? escapeSlackMrkdwn(
+            normalizeOptionalString(view.description) ?? "A plugin action needs your approval.",
+          )
         : isSystemAgent
           ? "An OpenClaw change needs your approval."
           : "A command needs your approval.";
@@ -184,23 +186,38 @@ function buildSlackApprovalPayload(
     : view.metadata;
   const bodyLabel = isPlugin ? "*Request*" : isSystemAgent ? "*Change*" : "*Command*";
   const bodyText = isPlugin ? view.title : view.commandText;
-  const renderBody = (text: string) => (isPlugin ? text : buildSlackCodeBlock(text));
+  const escapeBody = isPlugin ? escapeSlackMrkdwn : escapeSlackCodeText;
+  const renderBody = (escaped: string) => (isPlugin ? escaped : `\`\`\`\n${escaped}\n\`\`\``);
   const includeMetadata = isPlugin || phase === "pending";
   const metadataLines = includeMetadata
-    ? metadata.map(({ label, value }) => `*${label}:* ${value}`)
+    ? metadata.map(({ label, value }) => `*${label}:* ${escapeSlackMrkdwn(value)}`)
     : [];
-  const text = [heading, description, "", bodyLabel, renderBody(bodyText), ...metadataLines].join(
-    "\n",
-  );
+  const truncateBody = (max: number) =>
+    phase === "pending" && !isPlugin
+      ? truncateExecApprovalCommand(bodyText, max)
+      : truncateSlackText(bodyText, max, "preserve");
+  // Escaping lengthens the text; shorten the cut until the escaped body fits `max`.
+  const escapeBodyWithin = (max: number) => {
+    let cut = truncateBody(max);
+    let escaped = escapeBody(cut);
+    while (escaped.length > max) {
+      cut = truncateBody(Math.floor((cut.length * max) / escaped.length));
+      escaped = escapeBody(cut);
+    }
+    return { cut, escaped };
+  };
+  const textBeforeBody = [heading, description, "", bodyLabel].join("\n");
+  // Slack keeps the first SLACK_TEXT_LIMIT characters of the message text; fit the body there.
+  const fallbackBody = escapeBodyWithin(
+    Math.max(0, SLACK_TEXT_LIMIT - textBeforeBody.length - "\n```\n\n```".length),
+  ).escaped;
+  const text = [textBeforeBody, renderBody(fallbackBody), ...metadataLines].join("\n");
 
   const headerDescription =
     isPlugin && phase === "pending"
       ? truncateSlackText(description, APPROVAL_TEXT_LIMIT, "preserve")
       : description;
-  const bodyPreview =
-    phase === "pending" && view.approvalKind === "exec"
-      ? truncateExecApprovalCommand(bodyText, APPROVAL_TEXT_LIMIT)
-      : truncateSlackText(bodyText, APPROVAL_TEXT_LIMIT, "preserve");
+  const { cut: bodyCut, escaped: bodyPreview } = escapeBodyWithin(APPROVAL_TEXT_LIMIT);
   const blocks: SlackBlock[] = [
     buildSlackApprovalSection(
       `${heading}\n${headerDescription}`,
@@ -213,6 +230,10 @@ function buildSlackApprovalPayload(
     blocks.push(metadataBlock);
   }
   if (phase === "pending") {
+    const reviewUrl =
+      cfg && !isPlugin && bodyCut !== bodyText
+        ? resolveExecApprovalReviewUrl(cfg, view.approvalId)
+        : undefined;
     if (reviewUrl) {
       blocks.push(buildSlackApprovalSection(`<${reviewUrl}|Review in OpenClaw>`));
     }
@@ -259,12 +280,7 @@ export const slackApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdap
   },
   presentation: {
     buildPendingPayload: ({ cfg, view }) =>
-      buildSlackApprovalPayload(
-        { phase: "pending", view },
-        view.approvalKind === "exec" && view.commandText.length > APPROVAL_TEXT_LIMIT
-          ? resolveExecApprovalReviewUrl(cfg, view.approvalId)
-          : undefined,
-      ),
+      buildSlackApprovalPayload({ phase: "pending", view }, cfg),
     buildResolvedResult: ({ view }) => ({
       kind: "update",
       payload: buildSlackApprovalPayload({ phase: "resolved", view }),

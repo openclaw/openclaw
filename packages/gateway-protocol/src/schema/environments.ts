@@ -1,6 +1,7 @@
 import { Type, type Static } from "typebox";
 import { NODE_WORKER_CAPACITY_MAX } from "../worker-capacity.js";
 import { closedObject } from "./closed-object.js";
+import { NodeUpdateStatusSchema } from "./nodes.js";
 import { NonEmptyString } from "./primitives.js";
 
 export {
@@ -187,6 +188,8 @@ function createEnvironmentSummaryProperties() {
     desktop: Type.Optional(Type.Boolean()),
     desktopAvailability: Type.Optional(DesktopAvailabilitySchema),
     issues: Type.Optional(Type.Array(RuntimeTargetIssueSchema, { minItems: 1, maxItems: 8 })),
+    updateSupported: Type.Optional(Type.Literal(true)),
+    updateStatus: Type.Optional(NodeUpdateStatusSchema),
     worker: Type.Optional(WorkerEnvironmentMetadataSchema),
     preparation: Type.Optional(
       closedObject({
@@ -224,6 +227,7 @@ export const EnvironmentSummarySchema = closedObject({
 });
 
 export const EnvironmentsListParamsSchema = closedObject({
+  agentId: Type.Optional(NonEmptyString),
   runtimeId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
   projection: Type.Optional(Type.Literal("profiles")),
   includeProfiles: Type.Optional(Type.Boolean()),
@@ -285,9 +289,19 @@ export const SuggestedWorkerProfileSummarySchema = closedObject({
   providerDisplayId: Type.Optional(
     Type.String({ pattern: "^[a-z][a-z0-9-]{0,63}(?![\\s\\S])", maxLength: 64 }),
   ),
+  machines: Type.Optional(WorkerMachineOptionsSchema),
+  operatingSystems: Type.Optional(
+    Type.Array(WorkerOperatingSystemSchema, { minItems: 1, maxItems: 8 }),
+  ),
+  unavailableReason: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+  checking: Type.Optional(Type.Boolean()),
 });
 
-export const EnvironmentsAdoptSuggestedProfileParamsSchema = closedObject({});
+export const EnvironmentsAdoptSuggestedProfileParamsSchema = closedObject({
+  id: Type.Optional(NonEmptyString),
+  os: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+  machine: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+});
 export const EnvironmentsAdoptSuggestedProfileResultSchema = closedObject({
   profile: WorkerEnvironmentProfileSummarySchema,
 });
@@ -306,6 +320,10 @@ export const EnvironmentsListResultSchema = closedObject({
   profiles: Type.Optional(Type.Array(WorkerEnvironmentProfileSummarySchema)),
   dispatchableProfileIds: Type.Optional(Type.Array(NonEmptyString, { uniqueItems: true })),
   suggestedProfile: Type.Optional(SuggestedWorkerProfileSummarySchema),
+  suggestedProfiles: Type.Optional(
+    Type.Array(SuggestedWorkerProfileSummarySchema, { maxItems: 64 }),
+  ),
+  suggestedProfilesChecking: Type.Optional(Type.Boolean()),
   preparedPool: Type.Optional(
     closedObject({
       maxTotal: Type.Integer({ minimum: 0 }),

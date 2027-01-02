@@ -39,6 +39,7 @@ import type {
 } from "./pending-final-delivery-types.js";
 import type {
   SessionCreatedActor,
+  SessionCreatorSource,
   SessionActor,
   SessionCreatedVia,
   SessionEntryProvenance,
@@ -90,6 +91,8 @@ export type SessionOrigin = {
   avatar?: string;
   accountId?: string;
   threadId?: string | number;
+  threadParentId?: string;
+  policyChannel?: string;
 };
 
 export type SessionDeliveryState =
@@ -149,6 +152,10 @@ export type SessionIdleSummary = {
   /** When the prompt cache it was made on expires; a return before then keeps the full history. */
   expiresAt: number;
   endedAt: number;
+  /** Whether its memory notes are still due. Absent on rows from releases that stored it first. */
+  notesOwed?: boolean;
+  /** The transcript holds this summary; it stays here until its notes are saved. */
+  applied?: true;
   result: { summary: string; firstKeptEntryId: string; tokensBefore: number; details?: unknown };
 };
 
@@ -266,8 +273,11 @@ type SessionEntryCore = SessionEntryProvenance &
     archivedAt?: number;
     archivedBy?: SessionActor;
     archiveReason?: SessionEntryArchiveReason;
+    $archivedWithParentAt?: number;
     pinnedAt?: number;
     sidebarRoot?: boolean;
+    $sidebarParentKey?: string;
+    $reportsToParent?: string;
     snoozedUntil?: number;
     snoozedAt?: number;
     lastReadAt?: number;
@@ -298,6 +308,7 @@ type SessionEntryCore = SessionEntryProvenance &
     parentSessionLifecycleRevision?: string;
     createdVia?: SessionCreatedVia;
     createdIndependently?: true;
+    readonly $creatorSession?: Readonly<SessionCreatorSource>;
     createdSurface?: SessionRow["createdSurface"];
     createdActor?: SessionCreatedActor;
     sandbox?: "required";
@@ -314,6 +325,7 @@ type SessionEntryCore = SessionEntryProvenance &
     blindPrompt?: true;
     inheritedToolPolicyVersion?: 1;
     inheritedToolPolicySource?: "sender";
+    inheritedToolPolicyScope?: "conversation" | "restricted-conversation";
     delegatedOperatorSource?: QueuedOperatorRecoverySource;
     inheritedToolDeny?: string[];
     inheritedTelegramPostingRestrictions?: readonly TelegramPostingRestriction[];
@@ -342,6 +354,9 @@ type SessionEntryCore = SessionEntryProvenance &
     suppressErrorNotice?: boolean;
     abortCutoffMessageSid?: string;
     abortCutoffTimestamp?: number;
+    queuePausedAt?: number;
+    queuePausedFor?: Record<string, number>;
+    queueOrder?: string[];
     chatType?: SessionChatType;
     contextWindow?: string;
     thinkingLevel?: string;
@@ -416,6 +431,8 @@ type SessionEntryCore = SessionEntryProvenance &
     estimatedCostUsd?: number;
     cacheRead?: number;
     cacheWrite?: number;
+    /** Input and cache writes from calls without a cache read measurement. */
+    cacheUnmeasuredInput?: number;
     modelProvider?: string;
     model?: string;
     modelSelectionLocked?: boolean;
@@ -476,6 +493,13 @@ export type SessionProfileInvolvement = {
   lastMention?: { generation: string; sequence: number; timestamp: number };
 };
 
+/** Room identity only: never resolved permissions or a sender. */
+export type SessionConversationScope = {
+  channel: string;
+  kind: "group" | "channel";
+  id: string;
+};
+
 export type SessionScheduledMemoryParent = {
   sessionKey: string;
   sessionId: string;
@@ -483,7 +507,29 @@ export type SessionScheduledMemoryParent = {
   senderIsOwner: boolean;
 };
 
-export type InternalSessionEntryCore = SessionEntryCore & {
+export type SessionParticipantToolGrant = {
+  profileId: string;
+  tool: string;
+  grantedBy: string;
+  grantedAt: number;
+};
+
+export type SessionParticipantToolGrants = {
+  sessionId: string;
+  grants: SessionParticipantToolGrant[];
+};
+
+/** Fork lineage as stored. Public entries carry only the SessionEntry fields. */
+export type InternalSessionForkSource = NonNullable<SessionEntryCore["forkSource"]> & {
+  /**
+   * Room a Gateway fork belongs to, recorded once when the fork is created. Scheduled runs it
+   * owns apply that room's tool policy, as they do in the room's own session.
+   */
+  conversationScope?: SessionConversationScope;
+};
+
+export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
+  forkSource?: InternalSessionForkSource;
   pendingFirstRunWelcome?: {
     locale: import("../../shared/control-ui-locale.js").Locale;
     agentName: string;
@@ -509,6 +555,7 @@ export type InternalSessionEntryCore = SessionEntryCore & {
   profileInvolvement?: { key: string; profiles: Record<string, SessionProfileInvolvement> };
   cliHistoryBoundary?: import("./cli-history-boundary.js").CliHistoryBoundary;
   publicShare?: { id: string; sessionId: string; createdAt: number };
+  participantToolGrants?: SessionParticipantToolGrants;
   lifecycleRunId?: string;
   lifecycleRestartScope?: string;
   lastRunId?: string;
@@ -524,10 +571,16 @@ export type InternalSessionEntryCore = SessionEntryCore & {
   sessionDiffBaselineCapture?: import("./session-diff-baseline-capture.js").SessionDiffBaselineCapture;
   resumeAfterRestart?: {
     sourceRunId?: string;
+    traceparent?: string;
     directChat?: true;
     admittedSource?: QueuedOperatorRecoverySource;
-    memoryImport?: import("../../agents/knowledge-scribe-scope.js").MemoryScribeSelection;
+    memoryImport?: {
+      kind: "memory";
+      sources: (import("../../agents/knowledge-scribe-scope.js").MemoryScribeSource | "dreams")[];
+    };
     operatorSource?: QueuedOperatorRecoverySource;
+    sourcePolicy?: unknown;
+    route?: DeliveryContext & { replyToId?: string };
     scope?: string;
   };
   operatorSources?: Record<
@@ -668,6 +721,7 @@ function mergeSessionEntryWithPolicy(
   }
   next.createdSurface = existing.createdSurface;
   next.createdIndependently = existing.createdIndependently;
+  next.$creatorSession = existing.$creatorSession;
   if (existing.createdActor !== undefined) {
     next.createdActor = existing.createdActor;
   }

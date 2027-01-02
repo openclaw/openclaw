@@ -11,8 +11,10 @@ import {
 import {
   collectPluginSourceEntries,
   collectTopLevelPublicSurfaceEntries,
+  normalizePackageEntry,
   pluginRuntimeExtension,
   resolvePluginRuntimeFormat,
+  toPackageRuntimeEntry,
 } from "./bundled-plugin-build-entries.mjs";
 import { assertRealOutputRoot } from "./output-root-guard.mjs";
 import { createPluginInventoryModuleRefsPlugin } from "./plugin-inventory-module-refs.mts";
@@ -199,15 +201,6 @@ function isPublishablePluginPackage(packageJson: PluginPackageJson) {
     packageJson.openclaw?.release?.publishToNpm === true ||
     packageJson.openclaw?.release?.publishToClawHub === true
   );
-}
-
-function normalizePackageEntry(value: unknown) {
-  return typeof value === "string" ? value.trim().replaceAll("\\", "/") : "";
-}
-
-export function toPackageRuntimeEntry(entry: string, runtimeFormat: RuntimeBuildFormat = "esm") {
-  const normalized = normalizePackageEntry(entry).replace(/^\.\//u, "");
-  return `./dist/${normalized.replace(/\.[^.]+$/u, pluginRuntimeExtension(runtimeFormat))}`;
 }
 
 function collectExternalDependencyNames(packageJson: PluginPackageJson) {
@@ -658,6 +651,7 @@ export function createPluginNpmRuntimeBuildOptions(
     ...Object.keys(bundledSdkImports),
     ...Object.keys(bundledSdkExports),
   ]);
+  const neverBundle = createNeverBundleDependencyMatcher(plan.packageJson, bundledSdkSpecifiers);
   const privateWorkers = Object.entries(plan.entry).filter(([name]) =>
     Object.hasOwn(standaloneRuntimeProcessBuildEntries, `extensions/${plan.pluginDir}/${name}`),
   );
@@ -673,8 +667,8 @@ export function createPluginNpmRuntimeBuildOptions(
         dts: false,
         alias: bundledSdkImports,
         deps: {
-          alwaysBundle: (id) => bundledSdkSpecifiers.has(id),
-          neverBundle: createNeverBundleDependencyMatcher(plan.packageJson, bundledSdkSpecifiers),
+          alwaysBundle: (id) => !neverBundle(id),
+          neverBundle,
         },
         entry,
         plugins: [

@@ -4,6 +4,7 @@ import { isPathInside } from "@openclaw/fs-safe/path";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Logger as TsLogger } from "tslog";
+import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { hasInternalDiagnosticEventInterest } from "../infra/diagnostic-event-listener-presence.js";
 import {
@@ -16,12 +17,14 @@ import {
   normalizeDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
+import { getActivePropagatedDiagnosticTraceContext } from "../infra/diagnostic-trace-propagation.js";
 import { expandHomePrefix } from "../infra/home-dir.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { DEFAULT_POSIX_TMP_ROOT } from "../infra/tmp-openclaw-dir.js";
 import { readParsedField } from "../utils/string-readers.js";
 import { invalidateLoggingConfigCache, readLoggingConfig } from "./config.js";
+import { flushConsoleStdioTransport } from "./console-stdio-transport.js";
 import { resolveEnvLogLevelOverride } from "./env-log-level.js";
 import { type LogLevel, isLogLevelEnabled, levelToMinLevel, normalizeLogLevel } from "./levels.js";
 import {
@@ -33,7 +36,12 @@ import { canUseNodeFs, formatLocalDate, LOG_PREFIX, LOG_SUFFIX } from "./log-fil
 import { serializeFileLogRecord, type FileLogMessagePart } from "./logger-file-message.js";
 import { fileLogTransport } from "./logger-file-transport.js";
 import { redactSecrets, redactSensitiveText } from "./redact.js";
-import { APPLIED_LOGGING_CONFIG_UNOWNED, isFileLoggingSuppressed, loggingState } from "./state.js";
+import {
+  APPLIED_LOGGING_CONFIG_UNOWNED,
+  isFileLoggingToStateSuppressed,
+  isFileLoggingSuppressed,
+  loggingState,
+} from "./state.js";
 import { formatTimestamp } from "./timestamps.js";
 import type { LoggerSettings } from "./types.js";
 export type { LoggerSettings } from "./types.js";
@@ -244,6 +252,15 @@ function resolveLogTraceContext(
     }
   }
   const activeTrace = getActiveDiagnosticTraceContext();
+  if (activeTrace?.httpRequest) {
+    const exported = getActivePropagatedDiagnosticTraceContext();
+    if (exported?.spanId) {
+      return {
+        trace: { ...exported, parentSpanId: activeTrace.parentSpanId },
+        trustedTraceContext: true,
+      };
+    }
+  }
   return activeTrace
     ? { trace: activeTrace, trustedTraceContext: true }
     : { trustedTraceContext: false };
@@ -282,7 +299,10 @@ function prepareFileLogRecord(logObj: TsLogRecord): {
       ...(agentId ? { agent_id: agentId } : {}),
       ...(sessionId ? { session_id: sessionId } : {}),
       ...(channel ? { channel } : {}),
-      ...trace,
+      ...(trace && { traceId: trace.traceId }),
+      ...(trace?.spanId && { spanId: trace.spanId }),
+      ...(trace?.parentSpanId && { parentSpanId: trace.parentSpanId }),
+      ...(trace?.traceFlags && { traceFlags: trace.traceFlags }),
     },
     messageParts,
   };
@@ -462,12 +482,6 @@ export async function getResolvedLoggerFileTarget(): Promise<{ file: string; rol
   return { file: await fileLogTransport.resolveTarget(target), rolling: target.rolling };
 }
 
-export function getExistingLoggerFileTarget(): { file: string; rolling: boolean } | undefined {
-  const target = getRuntimeFileTarget(getRuntimeSettings());
-  const file = fileLogTransport.resolveExistingTarget(target);
-  return file === undefined ? undefined : { file, rolling: target.rolling };
-}
-
 function getRuntimeSettings(): ResolvedRuntimeSettings {
   const settings =
     (loggingState.cachedSettings as ResolvedRuntimeSettings | null) ?? resolveSettings();
@@ -538,6 +552,13 @@ function buildLogger(): TsLogger<LogObj> {
         }
         const settings = getRuntimeSettings();
         if (settings.level === "silent" || settings.fileRetired) {
+          return;
+        }
+        if (
+          settings.defaultRoot &&
+          !settings.target &&
+          isFileLoggingToStateSuppressed(resolveStateDir())
+        ) {
           return;
         }
         const targetPreparation = getRuntimeFileTarget(settings);
@@ -642,6 +663,7 @@ export async function getResolvedLoggerSettings(): Promise<LoggerResolvedSetting
 
 export async function flushLogger(): Promise<void> {
   await fileLogTransport.flush();
+  await flushConsoleStdioTransport();
 }
 
 export async function retireFileLogForStateRemoval(

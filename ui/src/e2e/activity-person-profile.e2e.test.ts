@@ -20,6 +20,7 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { captureUiProof, chatSessionListResponse } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { installNativeWebChrome } from "./native-nav.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Activity person profile",
@@ -475,6 +476,132 @@ async function capture(page: Page, name: string) {
 }
 
 suite.define(() => {
+  it("returns from a profile to the filtered Activity list without reloading", () =>
+    suite.withPage(
+      { locale: "en-US", viewport: { width: 1280, height: 540 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, null, "dark");
+        const feed = page.locator(".activity-feed__main");
+        const search = page.locator(".activity-feed__toolbar .sessions-search__input");
+        await page.locator(".activity-feed__period-trigger").click();
+        await page.locator('[data-value="15d"]').click();
+        await search.fill("design");
+        const list = {
+          pathname: "/activity",
+          routeId: "activity",
+          search: "?time=15d&q=design",
+        } as const;
+        await waitForControlUiRoute(page, list);
+        await feed.evaluate((element) => {
+          element.scrollTop = 110;
+        });
+        const offset = () => feed.evaluate((element) => element.scrollTop);
+        await expect.poll(offset).toBe(110);
+        const origin = await page.evaluate(() => performance.timeOrigin);
+        const people = page.locator(".activity-feed__people-trigger");
+        await people.click();
+        await page.locator(`[data-activity-person="${maya.id}"]`).click();
+        const back = page.locator(".activity-profile__crumb a");
+        await back.waitFor();
+        expect.soft(await offset()).toBe(0);
+        expect.soft(await back.getAttribute("href")).toBe(list.pathname + list.search);
+        const recent = { includePeople: true, search: "design" };
+        await gateway.deferNext("sessions.list", recent);
+        await back.press("Enter");
+        await people.waitFor();
+        expect(await page.evaluate(() => performance.timeOrigin)).toBe(origin);
+        await waitForControlUiRoute(page, list);
+        await gateway.waitForRequest("sessions.list", { match: recent });
+        await feed.locator(".activity-feed__day + .activity-feed__loading").waitFor();
+        expect(await offset()).toBe(110);
+        await gateway.resolveDeferred(
+          "sessions.list",
+          chatSessionListResponse(fixture(Date.now()).sessions),
+        );
+        await feed.locator('[data-activity-session="agent:scout:labels"]').waitFor();
+        await expect.poll(offset).toBe(110);
+        expect(await search.inputValue()).toBe("design");
+        expect(await people.evaluate((element) => element === document.activeElement)).toBe(true);
+        await page.goBack();
+        await back.waitFor();
+        const running = { activeOnly: true, search: "design" };
+        const after = await gateway.deferNext("sessions.list", running);
+        await page.goForward();
+        await waitForControlUiRoute(page, list);
+        await gateway.waitForRequest("sessions.list", { after, match: running });
+        await feed.locator('[data-activity-session="agent:scout:labels"]').waitFor();
+        await expect.poll(offset).toBe(110);
+        const extra = {
+          key: "agent:main:older-design",
+          label: "Older design project",
+          kind: "direct" as const,
+          updatedAt: Date.now() - 20 * DAY,
+          hasActiveRun: true,
+        };
+        await gateway.resolveDeferred("sessions.list", chatSessionListResponse([extra]));
+        await expect
+          .poll(() => feed.locator(`[data-activity-session="${extra.key}"]`).count())
+          .toBe(1);
+      },
+    ));
+
+  it("returns from a profile without losing scroll when Recent alone is too short", () =>
+    suite.withPage(
+      { locale: "en-US", viewport: { width: 1280, height: 540 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, null, "light");
+        const feed = page.locator(".activity-feed__main");
+        const offset = () => feed.evaluate((element) => element.scrollTop);
+        await feed.evaluate((element) => {
+          element.scrollTop = 160;
+        });
+        await expect.poll(offset).toBe(160);
+        await page.locator(".activity-feed__people-trigger").click();
+        await page.locator(`[data-activity-person="${maya.id}"]`).click();
+        const back = page.locator(".activity-profile__crumb a");
+        await back.waitFor();
+        const recent = { source: "activity", includePeople: true };
+        const running = { source: "activity", activeOnly: true };
+        const after = await gateway.deferNext("sessions.list", recent);
+        await gateway.deferNext("sessions.list", running);
+        await back.click();
+        await gateway.waitForRequest("sessions.list", { after, match: recent });
+        const rows = fixture(Date.now()).sessions;
+        await gateway.resolveDeferred("sessions.list", chatSessionListResponse(rows.slice(-1)), {
+          match: recent,
+        });
+        await feed.locator("[data-activity-session]").first().waitFor();
+        expect.soft(await offset()).toBe(160);
+        const active = rows
+          .slice(0, -1)
+          .map((row) => Object.assign({}, row, { hasActiveRun: true }));
+        await gateway.resolveDeferred("sessions.list", chatSessionListResponse(active), {
+          match: running,
+        });
+        await expect.poll(() => feed.locator("[data-activity-session]").count()).toBe(rows.length);
+        expect(await offset()).toBe(160);
+      },
+    ));
+
+  it("returns from a profile to the outer Activity scroller in landscape", () =>
+    suite.withPage({ locale: "en-US", viewport: { width: 844, height: 390 } }, async ({ page }) => {
+      await openProfile(page, null, "dark");
+      const scroller = page.locator("main.content");
+      const offset = () => scroller.evaluate((element) => element.scrollTop);
+      await scroller.evaluate((element) => {
+        element.scrollTop = 32;
+      });
+      await page.locator(".activity-feed__people-trigger").click();
+      await expect.poll(offset).toBe(32);
+      await page.locator(`[data-activity-person="${maya.id}"]`).click();
+      const back = page.locator(".activity-profile__crumb a");
+      await back.waitFor();
+      expect.soft(await offset()).toBe(0);
+      await back.click();
+      await page.locator(".activity-feed__people-trigger").waitFor();
+      await expect.poll(offset).toBe(32);
+    }));
+
   it.each([null, maya.id])("scrolls from the bottom edge with person filter %s", (personId) =>
     suite.withPage(
       { locale: "en-US", viewport: { width: 1200, height: 600 } },
@@ -497,7 +624,6 @@ suite.define(() => {
         const activity = page.locator("openclaw-activity-page");
         expect(await activity.locator(".page-title").textContent()).toBe("Activity");
         expect(await activity.locator(".page-subtitle").isVisible()).toBe(false);
-        expect(await activity.locator(".activity-pulse").count()).toBe(0);
         expect(await activity.locator(".activity-feed__people-trigger").textContent()).toBe(
           "All sessions",
         );
@@ -889,6 +1015,18 @@ suite.define(() => {
       },
     ));
 
+  it("starts the profile color at the bottom edge of the macOS title bar", () =>
+    suite.withPage(
+      { locale: "en-US", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        await installNativeWebChrome(page);
+        await openProfile(page, maya.id, "light");
+        const top = async (selector: string) => (await page.locator(selector).boundingBox())!.y;
+        await expect.poll(() => top(".activity-profile__wash")).toBe(40);
+        expect(await top(".activity-profile__crumb a")).toBeGreaterThanOrEqual(40);
+      },
+    ));
+
   it("aligns Activity search and session groups with the person profile", () =>
     suite.withPage(
       { locale: "en-US", viewport: { width: 1500, height: 900 } },
@@ -1029,6 +1167,72 @@ suite.define(() => {
       },
     ),
   );
+
+  it("shows partial usage immediately, updates past three ticks, and stops when stalled", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const { usage } = fixture(Date.now());
+        const reply = (id: string, tokens: number, sessions: number, pendingFiles: number) => ({
+          ...usage,
+          aggregates: {
+            ...usage.aggregates,
+            byCreator: usage.aggregates.byCreator!.map((row) =>
+              row.actor?.identity?.id === id
+                ? Object.assign({}, row, {
+                    daily: [{ date: usage.endDate, totalTokens: tokens }],
+                    sessionActivity: [{ dates: [usage.endDate], sessionCount: sessions }],
+                  })
+                : row,
+            ),
+          },
+          cacheStatus: {
+            status: pendingFiles > 0 ? "refreshing" : "fresh",
+            cachedFiles: 10 - pendingFiles,
+            pendingFiles,
+            staleFiles: 0,
+          },
+        });
+        const gateway = await openProfile(page, null, "light");
+        await page.clock.install();
+        await gateway.setMethodResponse("sessions.usage", reply(priya.id, 484_500, 4, 4));
+        await page.locator(".activity-feed__people-trigger").click();
+        await page.locator(`[data-activity-person="${priya.id}"]`).click();
+        await page.locator(".activity-profile__curve-line").waitFor();
+        const summary = page.locator(".activity-profile__usage-summary");
+        const status = page.locator(".activity-profile__usage-status");
+        await expect.poll(() => summary.textContent()).toContain("484.5k tokens");
+        await expect.poll(() => status.textContent()).toContain("Updating…");
+        expect(await gateway.getRequests("sessions.usage")).toHaveLength(1);
+        for (let step = 1; step <= 4; step += 1) {
+          await gateway.setMethodResponse(
+            "sessions.usage",
+            reply(priya.id, 484_500 + step * 7_500, 4 + step, 4 - step),
+          );
+          await page.clock.runFor(5_000);
+          await gateway.waitForRequest("sessions.usage", { after: step });
+        }
+        await expect.poll(() => summary.textContent()).toContain("514.5k tokens");
+        await expect.poll(() => status.count()).toBe(0);
+        await page.locator(".activity-profile__crumb a").click();
+        await gateway.setMethodResponse("sessions.usage", reply(maya.id, 120_000, 3, 1));
+        const beforeStalled = (await gateway.getRequests("sessions.usage")).length;
+        await page.locator(".activity-feed__people-trigger").click();
+        await page.locator(`[data-activity-person="${maya.id}"]`).click();
+        await expect.poll(() => summary.textContent()).toContain("120k tokens");
+        await status.waitFor();
+        const whileUpdating = await summary.boundingBox();
+        for (let tick = 1; tick <= 2; tick += 1) {
+          await page.clock.runFor(5_000);
+          await gateway.waitForRequest("sessions.usage", { after: beforeStalled + tick });
+        }
+        await expect.poll(() => status.count()).toBe(0);
+        expect(await summary.boundingBox()).toEqual(whileUpdating);
+        const stopped = (await gateway.getRequests("sessions.usage")).length;
+        await page.clock.runFor(10_000);
+        expect(await gateway.getRequests("sessions.usage")).toHaveLength(stopped);
+      },
+    ));
 
   async function resetWithPendingThumbnails(
     page: Page,
@@ -1199,7 +1403,6 @@ suite.define(() => {
         expect(media).toEqual([
           `/api/chat/media/outgoing/${encodeURIComponent(key)}/badge-attachment/thumbnail?mediaTicket=ticket-1&v=5&width=480`,
         ]);
-        expect(media.some((url) => url.includes("/full"))).toBe(false);
       },
     ));
 

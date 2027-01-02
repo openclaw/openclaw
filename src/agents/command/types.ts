@@ -1,4 +1,5 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
+import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { ConfiguredAcpTarget } from "../../acp/persistent-bindings.types.js";
 import type { AgentInternalEvent } from "../../agents/internal-events.js";
 import type { SpawnedRunMetadata } from "../../agents/spawned-context.js";
@@ -9,6 +10,7 @@ import type {
 } from "../../auto-reply/get-reply-options.types.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { ChannelOutboundTargetMode } from "../../channels/plugins/types.public.js";
+import type { ConversationEntry } from "../../gateway/agent-prompt.js";
 import type { CronCreatorAuthorityCapability } from "../../gateway/cron-creator-authority-grant.types.js";
 import type { GatewayUiCommandTarget } from "../../gateway/ui-command-target.types.js";
 import type { ImageContent as LlmImageContent } from "../../llm/types.js";
@@ -20,6 +22,7 @@ import type { CommandLaneConfiguration } from "../../process/lanes.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import type { UserTurnInput } from "../../sessions/user-turn-input.types.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import type { ToolGrant } from "../../shared/tool-grant.js";
 import type { ExecApprovalContinuationPromptRange } from "../bash-tools.exec-approval-output.js";
 import type { ExecElevatedDefaults } from "../bash-tools.exec-types.js";
 import type { BootstrapContextRunKind } from "../bootstrap-mode.js";
@@ -35,9 +38,11 @@ import type { AgentStreamParams, ClientToolDefinition } from "./shared-types.js"
 export type ImageContent = Pick<LlmImageContent, "type" | "data" | "mimeType">;
 
 export type AgentRunContext = {
+  currentInboundEventKind?: "user_request";
   messageChannel?: string;
   accountId?: string;
   groupId?: string | null;
+  groupParentId?: string;
   groupChannel?: string | null;
   groupSpace?: string | null;
   currentChannelId?: string;
@@ -56,6 +61,7 @@ export type AgentRunContext = {
 
 export type AgentCommandOpts = {
   message: string;
+  clientConversation?: ConversationEntry[];
   transcriptMessage?: string;
   transcriptMedia?: UserTurnInput["media"];
   images?: ImageContent[];
@@ -98,7 +104,9 @@ export type AgentCommandOpts = {
   senderIsOwner?: boolean;
   gitContributorProfileId?: string;
   allowModelOverride?: boolean;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
+  /** Mode of a restricted session that sent this request; the run calls tools within it. */
+  senderPermissionMode?: SessionPermissionMode;
   deferWorkspaceBootstrap?: true;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
   trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
@@ -118,12 +126,14 @@ export type AgentCommandOpts = {
   assertTurnAdmissionCurrent?: () => void;
   operatorAuthority?: import("../admitted-run-context.js").AdmittedRunOperatorAuthority;
   requesterOrigin?: RequesterOrigin;
+  toolPolicyCeilingOrigin?: RequesterOrigin;
   runtimePolicySessionKey?: string;
   lane?: string;
   swarmExecutionLane?: CommandLaneConfiguration;
   runId?: string;
   lifecycleGeneration?: string;
   onExecutionStarted?: () => unknown;
+  getQueueDeadlineAtMs?: () => number | undefined;
   extraSystemPrompt?: string;
   extraSystemPromptTurnContext?: { start: number; text: string };
   silentReplyPromptMode?: SilentReplyPromptMode;
@@ -189,6 +199,7 @@ export type AgentCommandOpts = {
 };
 
 export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
+  clientConversation: undefined,
   clientCaps: undefined,
   gatewayUiCommandTarget: undefined,
   toolBindings: undefined,
@@ -202,6 +213,7 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
   assertTurnAdmissionCurrent: undefined,
   operatorAuthority: undefined,
   requesterOrigin: undefined,
+  toolPolicyCeilingOrigin: undefined,
   runtimePolicySessionKey: undefined,
   privateCompletion: undefined,
   extraSystemPromptTurnContext: undefined,
@@ -209,6 +221,7 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
   skillLibraryAuthoring: undefined,
   cronCreatorAuthorityCapability: undefined,
   messageActionTurnCapability: undefined,
+  getQueueDeadlineAtMs: undefined,
   onAdmittedRunContext: undefined,
   onPostAdmittedRunContext: undefined,
   beforeTerminalDelivery: undefined,
@@ -220,19 +233,14 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
   normalizeThinkingLevelOverride: undefined,
 } as const satisfies Partial<AgentCommandOpts>;
 
-type AgentCommandGatewayOnlyKey = Exclude<
-  keyof typeof AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS,
-  "senderIsOwner"
->;
-
 export type AgentCommandIngressOpts = Omit<
   AgentCommandOpts,
-  AgentCommandGatewayOnlyKey | "senderIsOwner" | "allowModelOverride"
+  keyof typeof AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS | "allowModelOverride" | "toolsAllow"
 > & {
   /** @deprecated Public and named-channel ingress ignore this claim; trusted channel-less plugins may use it. */
   senderIsOwner?: boolean;
   allowModelOverride: boolean;
+  toolsAllow?: string[];
 };
 
-export type AgentCommandGatewayIngressOpts = AgentCommandIngressOpts &
-  Pick<AgentCommandOpts, AgentCommandGatewayOnlyKey>;
+export type AgentCommandGatewayIngressOpts = AgentCommandOpts & { allowModelOverride: boolean };

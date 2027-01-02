@@ -1,6 +1,8 @@
+import { getGroupThreadDeliverySession } from "openclaw/plugin-sdk/channel-inbound";
 import {
   buildCanonicalSentMessageHookContext,
   createInternalHookEvent,
+  deriveInboundMessageHookContext,
   fireAndForgetHook,
   toInternalMessageSentContext,
   toPluginMessageContext,
@@ -8,6 +10,26 @@ import {
   triggerInternalHook,
 } from "openclaw/plugin-sdk/hook-runtime";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
+import { copyReplyPayloadMetadata, type ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
+import type { FinalizedMsgContext } from "openclaw/plugin-sdk/reply-runtime";
+
+export async function filterTelegramQuestionContext(
+  payload: ReplyPayload,
+  ctx: FinalizedMsgContext,
+  runId: string | undefined,
+): Promise<ReplyPayload | null> {
+  const hookRunner = getGlobalHookRunner();
+  if (!hookRunner?.hasHooks("reply_payload_sending")) {
+    return payload;
+  }
+  const canonical = deriveInboundMessageHookContext(ctx);
+  const sessionKey = getGroupThreadDeliverySession()?.sessionKey ?? canonical.sessionKey;
+  const result = await hookRunner.runReplyPayloadSending(
+    { payload, kind: "tool", channel: ctx.Surface ?? ctx.Provider, sessionKey, runId },
+    { ...toPluginMessageContext(canonical), sessionKey, runId },
+  );
+  return result?.cancel ? null : copyReplyPayloadMetadata(payload, result?.payload ?? payload);
+}
 
 type EmitMessageSentHookParams = {
   sessionKeyForInternalHooks?: string;

@@ -7,9 +7,16 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import {
+  applyProviderManifestModelDefaults,
+  type ProviderCatalogContext,
+} from "openclaw/plugin-sdk/provider-catalog-shared";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
-import { buildProviderReplayFamilyHooks } from "openclaw/plugin-sdk/provider-model-shared";
+import {
+  buildProviderReplayFamilyHooks,
+  type ModelProviderConfig,
+} from "openclaw/plugin-sdk/provider-model-shared";
 import { defaultToolStreamExtraParams } from "openclaw/plugin-sdk/provider-stream-shared";
 import {
   buildUsageHttpErrorSnapshot,
@@ -36,12 +43,14 @@ import {
   createLazyXaiVideoGenerationProvider,
 } from "./lazy-capability-provider-factories.js";
 import { normalizeNativeXaiModelId } from "./model-compat.js";
+import { XAI_GROK_5_BETA } from "./model-id.js";
 import { applyXaiConfig, XAI_DEFAULT_MODEL_REF } from "./onboard.js";
 import {
   buildLiveXaiOAuthProvider,
   buildLiveXaiProvider,
   buildXaiProvider,
   isXaiGrokProxyBaseUrl,
+  XAI_MODELS_CACHE_TTL_MS,
 } from "./provider-catalog.js";
 import { isXaiProviderId } from "./provider-id.js";
 import { isModernXaiModel, resolveXaiForwardCompatModel } from "./provider-models.js";
@@ -334,6 +343,21 @@ function createLazyXSearchTool(ctx: OpenClawPluginToolContext) {
   });
 }
 
+function xaiCatalogResult(provider: ModelProviderConfig, ctx: ProviderCatalogContext) {
+  const models = ctx.manifestModelDefaults?.models.filter(({ id }) => {
+    const rows = provider.models.filter((row) => row.id === id);
+    const [row] = rows;
+    return (
+      rows.length === 1 &&
+      row?.inference?.chat !== false &&
+      Boolean(row?.compat?.thinkingLevels?.length)
+    );
+  });
+  return {
+    provider: models?.length ? applyProviderManifestModelDefaults(provider, { models }) : provider,
+  };
+}
+
 export default defineSingleProviderPluginEntry({
   id: "xai",
   name: "xAI Plugin",
@@ -404,14 +428,32 @@ export default defineSingleProviderPluginEntry({
         return await runLiveProviderCatalog({
           providerId: PROVIDER_ID,
           profileId: selectedAuth.profileId,
-          run: async () => ({
-            provider: selectedAuth.oauth
+          run: async () => {
+            const provider = selectedAuth.oauth
               ? await buildLiveXaiOAuthProvider({
                   discoveryApiKey: apiKey,
                   authMode: selectedAuth.mode === "token" ? "token" : "oauth",
                 })
-              : await buildLiveXaiProvider(selectedAuth),
-          }),
+              : await buildLiveXaiProvider(selectedAuth);
+            const listedModelIds = provider.models
+              .filter((model) => model.inference?.chat !== false)
+              .map((model) => model.id);
+            return {
+              ...xaiCatalogResult(provider, ctx),
+              outcomes: [
+                {
+                  provider: PROVIDER_ID,
+                  profileId: selectedAuth.profileId,
+                  status: "ready",
+                  listingScope: "discovery-only",
+                  ...(listedModelIds.includes(XAI_GROK_5_BETA)
+                    ? { listingValidUntil: Date.now() + XAI_MODELS_CACHE_TTL_MS }
+                    : {}),
+                  listedModelIds,
+                },
+              ],
+            };
+          },
         });
       },
       staticRun: async (ctx) => {
@@ -423,7 +465,7 @@ export default defineSingleProviderPluginEntry({
                 isXaiGrokProxyBaseUrl(ctx.config.models?.providers?.[PROVIDER_ID]?.baseUrl)
               ? "token"
               : undefined;
-        return { provider: buildXaiProvider("openai-responses", authMode) };
+        return xaiCatalogResult(buildXaiProvider("openai-responses", authMode), ctx);
       },
     },
     ...buildProviderReplayFamilyHooks({ family: "openai-compatible" }),

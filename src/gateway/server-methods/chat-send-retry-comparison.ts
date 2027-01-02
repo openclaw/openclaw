@@ -5,7 +5,7 @@ import { compareSessionActiveSteerInput } from "../../config/sessions/session-ac
 import type { SessionPendingInputEndCause } from "../../config/sessions/session-pending-input-end-cause.types.js";
 import { SessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
-import type { NormalizedChatSendRequest } from "./chat-send-request.js";
+import { isSameChatSendRequest, type NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { LoadedChatSendSession } from "./chat-send-session.js";
 import type { RespondFn } from "./types.js";
 
@@ -80,7 +80,9 @@ export function respondRecordedChatSend(
     respond(
       false,
       { runId, status: "error", summary },
-      errorShape(ErrorCodes.UNAVAILABLE, summary),
+      errorShape(ErrorCodes.UNAVAILABLE, summary, {
+        details: comparison.completion.activeSteer ? undefined : { reason: "chat-input-failed" },
+      }),
       meta,
     );
     return;
@@ -93,10 +95,25 @@ export function respondRecordedChatSend(
   respond(true, payload, undefined, meta);
 }
 
+export function matchesChatSendRetryComparison(
+  session: ComparisonSession,
+  comparison: ChatSendRetryComparison,
+) {
+  return (
+    comparison.agentId === session.agentId &&
+    comparison.storePath === session.storePath &&
+    comparison.sessionKey === session.sessionKey &&
+    comparison.sessionId === session.entry?.sessionId &&
+    comparison.lifecycleRevision === session.entry?.lifecycleRevision &&
+    comparison.clientRunId === session.clientRunId
+  );
+}
+
 export function compareChatSendSubmittedInput(
   request: Pick<
     NormalizedChatSendRequest,
     | "requestIdentity"
+    | "unnamedRequestIdentity"
     | "rawMessage"
     | "mentions"
     | "workContext"
@@ -109,13 +126,7 @@ export function compareChatSendSubmittedInput(
 ) {
   if (
     (!comparison && session.entry?.sessionId) ||
-    (comparison &&
-      (comparison.agentId !== session.agentId ||
-        comparison.storePath !== session.storePath ||
-        comparison.sessionKey !== session.sessionKey ||
-        comparison.sessionId !== session.entry?.sessionId ||
-        comparison.lifecycleRevision !== session.entry?.lifecycleRevision ||
-        comparison.clientRunId !== session.clientRunId))
+    (comparison && !matchesChatSendRetryComparison(session, comparison))
   ) {
     throw new SessionTranscriptProjectionUnavailableError(
       session.entry?.sessionId ?? comparison?.sessionId ?? session.clientRunId,
@@ -144,7 +155,7 @@ export function compareChatSendSubmittedInput(
   }
   const storedIdentity = submitted["__openclaw"]?.chatRequestIdentity;
   if (typeof storedIdentity === "string") {
-    return storedIdentity !== request.requestIdentity;
+    return !isSameChatSendRequest(request, storedIdentity);
   }
   const storedMentions = submitted["__openclaw"]?.humanMentions;
   const storedContext = submitted["__openclaw"]?.workContext;

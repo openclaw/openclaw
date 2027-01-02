@@ -6,13 +6,23 @@ import {
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   assertOkOrThrowHttpError,
+  createProviderHttpError,
   createProviderOperationDeadline,
+  createProviderOperationTimeoutError,
+  extractProviderRequestId,
+  formatProviderHttpErrorMessage,
+  inspectTlsCertificateError,
   pollProviderOperation,
   postJsonResponse,
+  ProviderHttpError,
   readProviderJsonObjectResponse,
   resolveProviderOperationTimeoutMs,
   waitProviderOperationPollInterval,
 } from "openclaw/plugin-sdk/provider-http";
+import {
+  isTransientNetworkError,
+  parseRetryAfterHeaderSeconds,
+} from "openclaw/plugin-sdk/retry-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   normalizeVideoGenerationDuration,
@@ -22,7 +32,11 @@ import {
   type VideoGenerationSourceAsset,
 } from "openclaw/plugin-sdk/video-generation";
 import { resolveOpenRouterGenerationRequestContext } from "./generation-request-context.js";
-import { fetchOpenRouterVideoGet, resolveOpenRouterVideoUrl } from "./video-http.js";
+import {
+  fetchOpenRouterVideoGet,
+  resolveOpenRouterVideoUrl,
+  usesOpenRouterVideoAuth,
+} from "./video-http.js";
 import { resolveOpenRouterVideoModelCapabilities } from "./video-model-catalog.js";
 
 export { listOpenRouterVideoModelCatalog } from "./video-model-catalog.js";
@@ -116,6 +130,18 @@ function isOpenRouterVideoJobComplete(
   throw new Error(OPENROUTER_VIDEO_MALFORMED_RESPONSE);
 }
 
+class OversizedOpenRouterVideoStatusError extends Error {}
+
+function createOpenRouterVideoStatusError(response: Response, label: string): ProviderHttpError {
+  const { headers, status } = response;
+  const requestId = extractProviderRequestId(response);
+  const retryAfterSeconds = parseRetryAfterHeaderSeconds(headers.get("retry-after"));
+  return new ProviderHttpError(
+    formatProviderHttpErrorMessage({ label, status, requestId, statusPrefix: "HTTP " }),
+    { status, requestId, retryAfterMs: retryAfterSeconds && Math.ceil(retryAfterSeconds * 1_000) },
+  );
+}
+
 export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvider {
   const createModeCapabilities = () => ({
     maxVideos: 1,
@@ -146,6 +172,7 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
         enabled: true,
         maxVideos,
         maxInputImages: 4,
+        supportedImageRoles: ["first_frame", "last_frame", "reference_image"],
         ...imageToVideoCapabilities,
       },
       videoToVideo: {
@@ -192,6 +219,11 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
           frameImages.push({ ...toImagePart(image), frame_type: frameType });
           frameTypes.add(frameType);
           continue;
+        }
+        if (role === "first_frame" || role === "last_frame") {
+          throw new Error(
+            `OpenRouter already has a ${role} image. Supply one image for each frame.`,
+          );
         }
         inputReferences.push(toImagePart(image));
       }
@@ -274,6 +306,7 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
       if (!jobId || !pollingUrl) {
         throw new Error("OpenRouter video generation response missing job details");
       }
+      deadline.label = `OpenRouter video generation job ${jobId}`;
       let completed = submitted;
       if (!submitted.status || !isOpenRouterVideoJobComplete(submitted)) {
         const pollDeadline = createProviderOperationDeadline({
@@ -281,44 +314,97 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
             deadline,
             defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
           }),
-          label: "OpenRouter video generation",
+          label: deadline.label,
         });
+        let lastFailure: unknown;
         completed = await pollProviderOperation({
+          deadline: pollDeadline,
           maxAttempts: MAX_POLL_ATTEMPTS,
-          timeoutMessage: "OpenRouter video generation did not finish in time",
-          wait: () =>
-            waitProviderOperationPollInterval({
+          timeoutMessage: `${deadline.label} did not finish in time`,
+          wait: async () => {
+            const retryAfterMs =
+              (lastFailure instanceof ProviderHttpError && lastFailure.retryAfterMs) || 0;
+            const pollIntervalMs = Math.max(POLL_INTERVAL_MS, retryAfterMs);
+            const remainingMs = resolveProviderOperationTimeoutMs({
               deadline: pollDeadline,
-              pollIntervalMs: POLL_INTERVAL_MS,
-            }),
+              defaultTimeoutMs: pollIntervalMs + 1,
+            });
+            if (remainingMs <= retryAfterMs) {
+              throw new Error(
+                `Stopped checking ${deadline.label}: OpenRouter asked to wait ${retryAfterMs / 1_000}s before the next check, but checking ends in ${remainingMs / 1_000}s. The job may still finish; look it up at OpenRouter by its ID.`,
+              );
+            }
+            await waitProviderOperationPollInterval({ deadline: pollDeadline, pollIntervalMs });
+            if (remainingMs <= pollIntervalMs) {
+              throw createProviderOperationTimeoutError(pollDeadline);
+            }
+          },
           read: async () => {
-            const { response: pollResponse, release: releasePoll } = await fetchOpenRouterVideoGet({
+            const stillPending = { ...submitted, status: "pending" };
+            const timeoutMs = resolveProviderOperationTimeoutMs({
+              deadline: pollDeadline,
+              defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+            });
+            lastFailure = undefined;
+            const poll = await fetchOpenRouterVideoGet({
               url: pollingUrl,
               baseUrl,
               headers,
-              timeoutMs: resolveProviderOperationTimeoutMs({
-                deadline: pollDeadline,
-                defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
-              }),
+              timeoutMs,
               allowPrivateNetwork,
               dispatcherPolicy,
               auditContext: "openrouter-video-status",
+            }).catch((error: unknown) => {
+              if (inspectTlsCertificateError(error) || !isTransientNetworkError(error)) {
+                throw error;
+              }
+              lastFailure = error;
+              return undefined;
             });
+            if (!poll) {
+              return stillPending;
+            }
+            const { response: pollResponse, release: releasePoll } = poll;
             try {
-              await assertOkOrThrowHttpError(
+              if (!pollResponse.ok) {
+                const label = `OpenRouter video status request failed for job ${jobId}`;
+                const failure = createOpenRouterVideoStatusError(pollResponse, label);
+                const { status } = failure;
+                if (status === 408 || status === 429 || status >= 500) {
+                  lastFailure = failure;
+                  return stillPending;
+                }
+                throw await createProviderHttpError(pollResponse, label, {
+                  statusPrefix: "HTTP ",
+                }).catch(() => failure);
+              }
+              const payload = await readProviderJsonObjectResponse(
                 pollResponse,
-                "OpenRouter video status request failed",
-              );
-              return readOpenRouterVideoResponse(
-                await readProviderJsonObjectResponse(pollResponse, "OpenRouter video generation", {
-                  malformedResponseError: OPENROUTER_VIDEO_MALFORMED_RESPONSE,
-                }),
-              );
+                "OpenRouter video generation",
+                {
+                  onOverflow: ({ maxBytes }) =>
+                    new OversizedOpenRouterVideoStatusError(
+                      `OpenRouter video generation: JSON response exceeds ${maxBytes} bytes`,
+                    ),
+                },
+              ).catch((error: unknown) => {
+                if (error instanceof OversizedOpenRouterVideoStatusError) {
+                  throw error;
+                }
+                lastFailure = error;
+                return undefined;
+              });
+              return payload ? readOpenRouterVideoResponse(payload) : stillPending;
             } finally {
               await releasePoll();
             }
           },
           isComplete: isOpenRouterVideoJobComplete,
+        }).catch((error: unknown) => {
+          if (lastFailure && error instanceof Error) {
+            error.cause ??= lastFailure;
+          }
+          throw error;
         });
       }
       const completedJobId = completed.id ?? jobId;
@@ -329,9 +415,6 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
           `videos/${encodeURIComponent(completedJobId)}/content?index=0`,
           baseUrl,
         );
-      const deliveryProtocol = unsignedUrl ? URL.parse(unsignedUrl)?.protocol : undefined;
-      const deliveryUrl =
-        deliveryProtocol === "https:" || deliveryProtocol === "http:" ? unsignedUrl : undefined;
       const downloadTimeoutMs = resolveProviderOperationTimeoutMs({
         deadline,
         defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
@@ -357,7 +440,8 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
           label: "OpenRouter generated video download",
           maxBytes,
           validateBinaryResponse: true,
-          overflowUrl: deliveryUrl,
+          overflowUrl:
+            unsignedUrl && !usesOpenRouterVideoAuth(unsignedUrl, baseUrl) ? unsignedUrl : undefined,
           readOptions: { chunkTimeoutMs: 0 },
         });
       } finally {

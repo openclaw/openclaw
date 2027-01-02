@@ -15,10 +15,10 @@ function Lines(props: { widths: number[] }) {
   );
 }
 
-export function ChatConversationLoading(props: { route: boolean }) {
+export function ChatConversationLoading() {
   return (
     <div
-      class={["chat-conversation-loading", { "chat-conversation-loading--delayed": !props.route }]}
+      class="chat-conversation-loading"
       role="status"
       aria-busy="true"
       aria-label={t("chat.thread.loading")}

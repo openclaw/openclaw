@@ -4,8 +4,21 @@ import {
   requireFirstPostJsonRecordRequest,
 } from "openclaw/plugin-sdk/provider-http-test-mocks";
 import type { SpeechSynthesisRequest } from "openclaw/plugin-sdk/speech-core";
+import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createSpeechDirectivePolicy } from "../test-support/speech-directive-policy.test-support.js";
+
+const profileFormat = vi.hoisted(() => vi.fn<() => "opus" | undefined>());
+vi.mock("./model-profiles/speech.generated.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
+  return {
+    ...actual,
+    get GOOGLE_SPEECH_DEFAULTS() {
+      const defaults = actual.GOOGLE_SPEECH_DEFAULTS;
+      return { ...defaults, outputFormat: profileFormat() ?? defaults.outputFormat };
+    },
+  };
+});
 
 const transcode = vi.hoisted(() =>
   vi.fn<typeof import("openclaw/plugin-sdk/media-runtime").transcodeAudioBufferToOpus>(),
@@ -145,9 +158,11 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs();
   transcode.mockReset();
+  profileFormat.mockReset();
 });
 afterAll(() => {
   vi.doUnmock("openclaw/plugin-sdk/media-runtime");
+  vi.doUnmock("./model-profiles/speech.generated.js");
   vi.resetModules();
 });
 
@@ -245,6 +260,43 @@ it("keeps the default voice across Opus and telephony delivery", async () => {
   });
   expect(recorded().body).toEqual(legacyBody("hello", "Kore"));
   expect(post).toHaveBeenCalledOnce();
+});
+
+it.each([LEGACY, MODEL])("applies an Opus playback profile after decoding %s", async (model) => {
+  const providerConfig = config({ model });
+  const reference = await synthesize({ providerConfig });
+  const body = recorded().body;
+  expect(reference.audioBuffer.subarray(44)).toEqual(PCM);
+  expect(transcode).not.toHaveBeenCalled();
+  profileFormat.mockReturnValue("opus");
+  const audioBuffer = Buffer.from("converted");
+  for (const target of ["audio-file", "voice-note"] as const) {
+    post.mockClear();
+    transcode.mockClear().mockResolvedValueOnce(audioBuffer);
+    expect(await synthesize({ providerConfig, target })).toEqual({
+      audioBuffer,
+      outputFormat: "opus",
+      fileExtension: ".opus",
+      voiceCompatible: target === "voice-note",
+    });
+    expect(transcode).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        inputExtension: "wav",
+        audioBuffer: reference.audioBuffer,
+        timeoutMs: 10_000,
+      }),
+    );
+    expect(post).toHaveBeenCalledOnce();
+    expect(recorded().body).toEqual(body);
+  }
+  transcode.mockClear();
+  expect(await synthesize({ providerConfig, target: "telephony" })).toEqual(reference);
+  expect(await telephony({ providerConfig })).toEqual({
+    audioBuffer: PCM,
+    outputFormat: "pcm",
+    sampleRate: 24_000,
+  });
+  expect(transcode).not.toHaveBeenCalled();
 });
 
 it("preserves prototype-like model IDs through synthesis", async () => {
@@ -400,16 +452,50 @@ it("synthesizes Opus voice notes with GEMINI_API_KEY and the configured base URL
   });
 });
 
-it("reuses the configured model-provider key without auth profiles", async () => {
-  const cfg = googleConfig({
-    apiKey: "model-provider-google-key",
-    baseUrl: "https://generativelanguage.googleapis.com",
-  });
-  const context = { cfg, providerConfig: {}, timeoutMs: 1 };
-  expect(await provider.isConfiguredAsync?.(context)).toBe(true);
-  await synthesize({ cfg, providerConfig: {} });
-  expect(recorded().headers).toMatchObject({ "x-goog-api-key": "model-provider-google-key" });
-});
+it.each(["literal", "profile", "different-route"])(
+  "resolves the Models %s key for speech",
+  async (source) => {
+    await withOpenClawTestState({}, async (state) => {
+      const cfg = googleConfig({
+        apiKey: source === "literal" ? "model-provider-google-key" : "google:selected",
+        baseUrl: "https://generativelanguage.googleapis.com",
+      });
+      await state.writeConfig(cfg);
+      if (source !== "literal") {
+        await state.writeAuthProfiles(
+          {
+            version: 1,
+            profiles: {
+              "google:selected": {
+                type: "api_key",
+                provider: "google",
+                key: "model-provider-google-key",
+              },
+            },
+          },
+          "speaker",
+        );
+      }
+      const context = {
+        cfg,
+        providerConfig: {},
+        agentDir: state.agentDir("speaker"),
+        timeoutMs: 1,
+      };
+      expect(await provider.isConfiguredAsync?.(context)).toBe(true);
+      await synthesize({
+        ...context,
+        ...(source === "different-route"
+          ? { providerConfig: { baseUrl: "https://generativelanguage.googleapis.com/other" } }
+          : {}),
+      });
+      expect(recorded().headers).toMatchObject({
+        "x-goog-api-key":
+          source === "different-route" ? "google:selected" : "model-provider-google-key",
+      });
+    });
+  },
+);
 
 it("returns telephony PCM with per-call voice, model and profile overrides", async () => {
   const result = await telephony({

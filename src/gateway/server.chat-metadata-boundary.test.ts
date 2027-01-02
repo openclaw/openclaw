@@ -1,11 +1,7 @@
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { waitForGatewayStartup } from "../../test/helpers/gateway-startup.js";
 import { createDeferred } from "../../test/helpers/promise.js";
-import {
-  clearConfigCache,
-  clearRuntimeConfigSnapshot,
-  getRuntimeConfig,
-} from "../config/config.js";
+import { clearRuntimeConfigSnapshot, getRuntimeConfig } from "../config/config.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { writeGatewayConfig as writeConfig } from "./test-helpers.config-runtime.js";
 import {
@@ -47,7 +43,6 @@ afterAll(async () => {
     await gateway.server.close();
     gateway.envSnapshot.restore();
   }
-  clearConfigCache();
   minimalGatewayEnv?.restore();
 });
 
@@ -92,7 +87,6 @@ async function expectModels(
 
 async function writeGatewayConfig(config: Record<string, unknown>, resetRuntime = false) {
   await writeConfig(config);
-  clearConfigCache();
   if (resetRuntime) {
     clearRuntimeConfigSnapshot();
   }
@@ -117,7 +111,9 @@ test("metadata RPCs recover from retryable startup and preserve owner isolation 
         error: {
           code: "UNAVAILABLE",
           retryable: true,
+          retryAfterMs: 500,
           message: expect.stringContaining("starting"),
+          details: { reason: "startup-sidecars", method },
         },
       });
     }

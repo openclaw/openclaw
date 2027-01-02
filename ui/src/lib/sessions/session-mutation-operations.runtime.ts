@@ -4,7 +4,9 @@ import type {
   SessionsPatchManyResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { SESSION_ARCHIVE_REQUEST_OPTIONS } from "../../../../src/shared/session-archive-timeout.ts";
+import type { GatewaySessionRow } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
+import { registerSessionRecoveryEnglish } from "../../i18n/locales/en-session-recovery.ts";
 import { formatUiError } from "../format-error.ts";
 import { showToast } from "../toast.ts";
 import {
@@ -12,12 +14,14 @@ import {
   type SessionCreateParams,
   type SessionCreateRequestOptions,
 } from "./create.ts";
-import type {
-  SessionPatch,
-  SessionPatchOptions,
-  SessionPatchResult,
-  SessionPatchRoute,
+import {
+  changesSessionPlacement,
+  type SessionPatch,
+  type SessionPatchOptions,
+  type SessionPatchResult,
+  type SessionPatchRoute,
 } from "./patch.ts";
+import { expectedPlacement, isPlacementExpectation } from "./placement-guards.ts";
 import { projectSessionArchiveFields } from "./session-archive-state.ts";
 import { resolveSessionCreateParams } from "./session-create-params.ts";
 import { releaseSessionPatchPreview, type SessionPatchPreview } from "./session-deferred-patch.ts";
@@ -34,7 +38,7 @@ import {
   resolvePendingConversation,
 } from "./session-pending-rows.ts";
 import type { SessionPermissionClaim } from "./session-permission-projection.ts";
-import { requestSessionPatch } from "./session-requests.ts";
+import { buildSessionRequestParams, requestSessionPatch } from "./session-requests.ts";
 import type { createSessionRowLocalPatch } from "./session-row-local-patch.ts";
 import type {
   SessionConnectionScope,
@@ -43,6 +47,8 @@ import type {
   SessionRequestClient,
 } from "./session-types.ts";
 
+registerSessionRecoveryEnglish();
+
 export function isRejectedSessionMutation(error: unknown): boolean {
   return (
     error instanceof GatewayProtocolRequestError &&
@@ -50,6 +56,105 @@ export function isRejectedSessionMutation(error: unknown): boolean {
       error.gatewayCode === ErrorCodes.FORBIDDEN ||
       error.gatewayCode === ErrorCodes.APPROVAL_NOT_FOUND)
   );
+}
+
+function holdsPlacement(
+  row: GatewaySessionRow,
+  patch: { category?: string | null; sidebarParentKey?: string | null; sidebarRoot?: boolean },
+) {
+  return (
+    (patch.category === undefined || (row.category ?? null) === (patch.category?.trim() || null)) &&
+    (patch.sidebarParentKey === undefined ||
+      (row.sidebarParentKey ?? null) === patch.sidebarParentKey) &&
+    (patch.sidebarRoot === undefined || (row.sidebarRoot === true) === patch.sidebarRoot)
+  );
+}
+
+async function readPlacementForRetry(
+  client: SessionRequestClient,
+  key: string,
+  patch: SessionPatch,
+  options: SessionPatchOptions,
+  before: GatewaySessionRow | undefined,
+  lost: unknown,
+) {
+  const { session } = await client.request<{ session?: GatewaySessionRow | null }>(
+    "sessions.describe",
+    buildSessionRequestParams(key, options.agentId),
+  );
+  const saved = Boolean(session && holdsPlacement(session, patch));
+  const unchanged =
+    session &&
+    before &&
+    session.sessionId === before.sessionId &&
+    Boolean(session.sidebarParentHidden) === Boolean(before.sidebarParentHidden) &&
+    (!before.sidebarParentHidden || session.updatedAt === before.updatedAt) &&
+    holdsPlacement(session, {
+      category: before.category ?? null,
+      sidebarParentKey: before.sidebarParentKey ?? null,
+      sidebarRoot: before.sidebarRoot === true,
+    });
+  if (!session || (!saved && !unchanged)) {
+    throw lost;
+  }
+  const current = expectedPlacement(session);
+  return { saved, patch: saved ? { ...patch, ...current } : { ...current, ...patch } };
+}
+
+function finishPlacementAfterReconnect(
+  host: SessionMutationsHost,
+  key: string,
+  patch: SessionPatch,
+  options: SessionPatchOptions,
+  owner: {
+    placementBefore: GatewaySessionRow | undefined;
+    ownsPlacement: () => boolean;
+    resendPlacement: (patch: SessionPatch) => Promise<SessionPatchResult | null>;
+  },
+  lost: unknown,
+): void {
+  const before = owner.placementBefore;
+  const agentId = before?.agentId ?? options.agentId ?? "";
+  const fail = (error: unknown) =>
+    showToast({
+      severity: "error",
+      message: t("connection.sessionMoveFailed", { error: formatUiError(error) }),
+    });
+  const queued = host.defer({
+    key: `sessions.patch:${agentId}:${key}:${Object.keys(patch).toSorted().join(",")}`,
+    group: `sessions.lifecycle:${agentId}:${key}`,
+    run: async (client) => {
+      if (!owner.ownsPlacement()) {
+        return;
+      }
+      let resend: SessionPatch;
+      try {
+        const retry = await readPlacementForRetry(client, key, patch, options, before, lost);
+        if (!owner.ownsPlacement()) {
+          return;
+        }
+        resend = retry.patch;
+      } catch (error) {
+        if (!owner.ownsPlacement()) {
+          return;
+        }
+        if (host.snapshot().phase === "connected" || isRejectedSessionMutation(error)) {
+          fail(error);
+        } else {
+          finishPlacementAfterReconnect(host, key, patch, options, owner, lost);
+        }
+        return;
+      }
+      try {
+        await owner.resendPlacement(resend);
+      } catch (error) {
+        showToast({ severity: "error", message: formatUiError(error) });
+      }
+    },
+  });
+  if (!queued) {
+    fail(lost);
+  }
 }
 
 export async function reconcileConfirmedSessionConnection(
@@ -97,7 +202,8 @@ export type SessionPlacement = {
 function createRootPreviews(host: SessionMutationsHost, placement: SessionPlacement) {
   const pending = new Map<string, { sessionId: string; uncertain: boolean }>();
   placement.rowPatches.push({
-    hasPending: () => pending.size > 0,
+    hasPending: (identity?: string) =>
+      identity === undefined ? pending.size > 0 : pending.has(identity),
     applyRow: (row) => row,
     clear: () => pending.clear(),
     observe(row, names, identity) {
@@ -114,6 +220,8 @@ function createRootPreviews(host: SessionMutationsHost, placement: SessionPlacem
     },
   });
   return {
+    /** Every fact preview() reads besides the row. */
+    facts: () => [...pending].map(([identity, entry]) => `root\0${identity}\0${entry.sessionId}`),
     preview(row: import("../../api/types.ts").GatewaySessionRow) {
       if (!pending.size) {
         return false;
@@ -161,6 +269,9 @@ export async function runSessionPatch(
     ownsSettingsPatch: () => boolean;
     placement: SessionPlacement;
     releaseUncertainCategory: () => void;
+    ownsPlacement: () => boolean;
+    placementBefore: GatewaySessionRow | undefined;
+    resendPlacement: (patch: SessionPatch) => Promise<SessionPatchResult | null>;
     patchRowLocal: ReturnType<typeof createSessionRowLocalPatch>;
   },
 ): Promise<SessionPatchResult | null> {
@@ -204,16 +315,15 @@ export async function runSessionPatch(
       })
       .catch((error: unknown) => report(formatUiError(error)));
   };
-  const reportUncertainPlacement = (error: unknown, agentId?: string | null): Error => {
+  const reportFailedPlacement = (error: unknown, agentId?: string | null): Error => {
     void host.reconcileMutation(agentId).catch(() => undefined);
-    const uncertainty = new Error(
-      t("connection.sessionMoveUncertain", { error: formatUiError(error) }),
-    );
-    host.publish({ ...host.readState(), error: uncertainty.message }, "operation");
-    return uncertainty;
+    const failure = new Error(t("connection.sessionMoveFailed", { error: formatUiError(error) }));
+    host.publish({ ...host.readState(), error: failure.message }, "operation");
+    return failure;
   };
   let rowPatchConfirmed = false;
   let writeConfirmed = false;
+  let savedPlacement = false;
   let permissionProjection: SessionPermissionClaim | undefined;
   let finishPreview: ((uncertain: boolean) => void) | undefined;
   const settleOptimisticPatch = (completed: boolean) => {
@@ -248,7 +358,9 @@ export async function runSessionPatch(
       pendingTarget &&
       options.expectedSessionId === pendingTarget.sessionId &&
       patchParams.sidebarRoot === true &&
-      Object.keys(patchParams).length === 1
+      Object.keys(patchParams).every(
+        (field) => field === "sidebarRoot" || isPlacementExpectation(field),
+      )
     ) {
       const roots = (owner.placement.roots ??= createRootPreviews(host, owner.placement));
       finishPreview = roots.start(pendingTarget);
@@ -261,14 +373,39 @@ export async function runSessionPatch(
       );
     }
     const confirmFields = pendingTarget ? host.capturePatchFields(pendingTarget) : undefined;
-    const result = await requestSessionPatch(
-      scope.client,
-      key,
-      patchParams,
+    const requestOptions =
       hasSettingsPatch && pendingTarget
         ? { ...options, expectedSessionId: pendingTarget.sessionId }
-        : options,
-    );
+        : options;
+    const request = requestSessionPatch(scope.client, key, patchParams, requestOptions);
+    const result = await (changesSessionPlacement(patchParams)
+      ? request.catch(async (error: unknown) => {
+          if (
+            isRejectedSessionMutation(error) ||
+            !host.connection.isCurrent(scope) ||
+            !owner.ownsPlacement()
+          ) {
+            throw error;
+          }
+          const retry = await readPlacementForRetry(
+            scope.client,
+            key,
+            patchParams,
+            options,
+            owner.placementBefore,
+            error,
+          );
+          if (!owner.ownsPlacement()) {
+            throw error;
+          }
+          return requestSessionPatch(scope.client, key, retry.patch, requestOptions).catch(
+            (retryError: unknown) => {
+              savedPlacement = retry.saved;
+              throw retryError;
+            },
+          );
+        })
+      : request);
     writeConfirmed = true;
     if (!host.connection.isCurrent(scope)) {
       settleOptimisticPatch(false);
@@ -287,9 +424,6 @@ export async function runSessionPatch(
       const confirm = confirmFields ?? host.capturePatchFields(pendingTarget);
       const readCutoff = host.readRevision();
       const rowFields = projectSessionPatchRowFields(patchParams, result);
-      if (options.previewSidebarRoot && result.entry.sidebarRoot === true) {
-        rowFields.push({ sidebarRoot: true });
-      }
       for (const fields of rowFields) {
         confirm({
           key: pendingTarget.key,
@@ -325,7 +459,9 @@ export async function runSessionPatch(
     }
     if (
       patchParams.category !== undefined &&
-      Object.keys(patchParams).every((name) => name === "category" || name === "pinned")
+      Object.keys(patchParams).every(
+        (name) => name === "category" || name === "pinned" || isPlacementExpectation(name),
+      )
     ) {
       settleOptimisticPatch(true);
       if (!options.deferListRefresh) {
@@ -362,9 +498,8 @@ export async function runSessionPatch(
       : result;
   } catch (error) {
     const uncertainPlacement =
-      (patchParams.category !== undefined || options.previewSidebarRoot === true) &&
-      !writeConfirmed &&
-      !isRejectedSessionMutation(error);
+      changesSessionPlacement(patchParams) && !writeConfirmed && !isRejectedSessionMutation(error);
+    const superseded = !owner.ownsPlacement();
     if (uncertainPlacement) {
       finishPreview?.(true);
       finishPreview = undefined;
@@ -383,10 +518,17 @@ export async function runSessionPatch(
       settleOptimisticPatch(writeConfirmed);
     }
     if (!host.connection.isCurrent(scope)) {
+      if (uncertainPlacement && !superseded) {
+        finishPlacementAfterReconnect(host, key, patchParams, options, owner, error);
+      }
+      return null;
+    }
+    if (uncertainPlacement && (superseded || savedPlacement)) {
+      void host.reconcileMutation(options.agentId).catch(() => undefined);
       return null;
     }
     if (uncertainPlacement) {
-      throw reportUncertainPlacement(error, options.agentId);
+      throw reportFailedPlacement(error, options.agentId);
     }
     if (options.ownsModelOverride?.() !== false && !settingsTargetWasReplaced()) {
       host.publish({ ...host.readState(), error: formatUiError(error) }, "operation");

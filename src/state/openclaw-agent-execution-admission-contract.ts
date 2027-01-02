@@ -10,6 +10,7 @@ import type { AgentDatabaseRegistryChange } from "./openclaw-agent-db-contract.j
 export type AgentDatabaseGenerationClaim = {
   readonly identity: string;
   readonly incarnation: string;
+  readonly postgresWriter?: number;
   readonly authority: SqliteWorkerExecutionAuthority;
   assertCurrent(): void;
 };
@@ -22,8 +23,8 @@ export type AgentDatabaseRequestExecutionSource = {
   createAdmission(params: {
     attachment: {
       kind: "agent-execution";
+      transcriptStorage?: "v1" | "v2";
       startupJournal: boolean;
-      startupIntegrityRequired: boolean;
       readCustody?: readonly SessionStoreReadCustody[];
       workspaceEvidence?: readonly WorkspaceFilesystemEvidence[];
     };
@@ -37,6 +38,6 @@ export type OpenClawAgentDatabaseAdmissionExecution = {
   readonly agentId: string;
   readonly path: string;
   assertCurrent(): void;
-  captureGenerationClaim(): AgentDatabaseGenerationClaim;
+  captureGenerationClaim(previous?: AgentDatabaseGenerationClaim): AgentDatabaseGenerationClaim;
   prepare(source: AgentDatabaseRequestExecutionSource, signal?: AbortSignal): Promise<void>;
 };

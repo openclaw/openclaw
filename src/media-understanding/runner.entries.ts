@@ -58,6 +58,7 @@ import {
   assertMediaExecutionCurrent,
   executeProviderRequest,
   resolveAudioModelBearerEntry,
+  resolveMediaRequestHeaders,
   type ResolveModelBearerToken,
   resolveProviderExecutionAuth,
   resolveProviderRequestContext,
@@ -74,7 +75,7 @@ import {
 import { isTranscriptArtifactText } from "./transcription-text.js";
 import type { AudioTranscriptionRequest } from "./types.js";
 
-function trimOutput(text: string, maxChars?: number): string {
+export function trimOutput(text: string, maxChars?: number): string {
   const trimmed = text.trim();
   if (!maxChars || trimmed.length <= maxChars) {
     return trimmed;
@@ -91,8 +92,12 @@ function resolveProviderQuery(
 ): ProviderQuery | undefined {
   const { providerId, config, entry } = params;
   const query: ProviderQuery = {};
-  const layers = [config?.providerOptions?.[providerId], entry.providerOptions?.[providerId]];
-  for (const options of layers) {
+  for (const layer of [config, entry]) {
+    const language = layer?.language?.trim();
+    if (providerId === "deepgram" && language && language !== "auto") {
+      delete query.language;
+    }
+    const options = layer?.providerOptions?.[providerId];
     if (!options) {
       continue;
     }
@@ -225,7 +230,7 @@ export async function runProviderEntry(params: {
   if (params.secretOwnerId) {
     assertSecretOwnerAvailable("capability", params.secretOwnerId);
   }
-  const { maxBytes, maxChars, timeoutMs, prompt, hasConfiguredPrompt } =
+  const { maxBytes, maxChars, timeoutMs, prompt, hasExplicitPrompt } =
     resolveEntryRunOptions(params);
 
   const sectionRequest = params.config?.request;
@@ -236,16 +241,21 @@ export async function runProviderEntry(params: {
     const entryHeaders = new Set(
       Object.keys(entry.request?.headers ?? {}).map((name) => name.toLowerCase()),
     );
-    const headerNames = Object.keys(sectionRequest.headers ?? {}).filter(
-      (name) => !entryHeaders.has(name.toLowerCase()),
-    );
+    const headerNames = Object.keys(
+      resolveMediaRequestHeaders(
+        entry.request?.auth ?? sectionRequest.auth,
+        sectionRequest.headers,
+      ) ?? {},
+    ).filter((name) => !entryHeaders.has(name.toLowerCase()));
     const useBearer = !entry.request?.auth && sectionRequest.auth?.mode === "authorization-bearer";
+    const useHeader = !entry.request?.auth && sectionRequest.auth?.mode === "header";
     return {
       ...params.config,
       request: await params.request.resolveModelRequest(
         { request: sectionRequest },
         headerNames,
         useBearer,
+        useHeader,
       ),
     };
   };
@@ -302,7 +312,7 @@ export async function runProviderEntry(params: {
       mime: optimizedMedia.mime,
       model: modelId,
       provider: requestProviderId,
-      prompt: params.request?.prompt ?? prompt,
+      prompt,
       timeoutMs,
       signal: params.execution?.signal,
       profile: entry.profile,
@@ -334,6 +344,23 @@ export async function runProviderEntry(params: {
   }
 
   const fetchFn = resolveProxyFetchFromEnv();
+  const resolveEntryRequest = async () =>
+    params.request?.resolveModelRequest && entry.request
+      ? {
+          ...entry,
+          request: await params.request.resolveModelRequest(
+            entry,
+            Object.keys(
+              resolveMediaRequestHeaders(
+                entry.request.auth ?? sectionRequest?.auth,
+                entry.request.headers,
+              ) ?? {},
+            ),
+            capability !== "audio" && entry.request.auth?.mode === "authorization-bearer",
+            entry.request.auth?.mode === "header",
+          ),
+        }
+      : entry;
 
   if (capability === "audio") {
     if (!provider.transcribeAudio && !provider.transcribeAudioWithContext) {
@@ -347,20 +374,9 @@ export async function runProviderEntry(params: {
     });
     assertMinAudioSize({ size: media.size, attachmentIndex: params.attachmentIndex });
     const audioLanguage = params.request?.language ?? entry.language ?? params.config?.language;
-    const audioPrompt = params.request?.prompt ?? (hasConfiguredPrompt ? prompt : undefined);
-    const resolvedEntry =
-      params.request?.resolveModelRequest && entry.request
-        ? {
-            ...entry,
-            request: await params.request.resolveModelRequest(
-              entry,
-              Object.keys(entry.request.headers ?? {}),
-              false,
-            ),
-          }
-        : entry;
+    const audioPrompt = hasExplicitPrompt ? prompt : undefined;
     const { requestEntry, authEntry } = await resolveAudioModelBearerEntry(
-      resolvedEntry,
+      await resolveEntryRequest(),
       params.configuredModelIndex,
       params.request?.resolveModelBearerToken,
     );
@@ -472,14 +488,10 @@ export async function runProviderEntry(params: {
       `Video attachment ${params.attachmentIndex + 1} base64 payload ${estimatedBase64Bytes} exceeds ${maxBase64Bytes}`,
     );
   }
-  const auth = await resolveProviderExecutionAuth({
-    ...params,
-    providerId,
-    provider,
-  });
   const { baseUrl, headers, request } = resolveProviderRequestContext({
     ...params,
     config: await resolveSectionRequest(),
+    entry: await resolveEntryRequest(),
     providerId,
   });
   const model =
@@ -492,6 +504,12 @@ export async function runProviderEntry(params: {
       providerRegistry: params.providerRegistry,
     }) ||
     entry.model;
+  const auth = await resolveProviderExecutionAuth({
+    ...params,
+    providerId,
+    provider,
+    modelId: model,
+  });
   const result = await executeProviderRequest(
     providerId,
     auth,
@@ -598,7 +616,7 @@ export async function runCliEntry(
       MediaDir: path.dirname(mediaPath),
       OutputDir: outputDir,
       OutputBase: outputBase,
-      Prompt: params.request?.prompt ?? prompt,
+      Prompt: prompt,
       ...(capability === "audio" && language ? { Language: language } : {}),
       MaxChars: maxChars,
     };

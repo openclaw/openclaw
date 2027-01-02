@@ -3,11 +3,6 @@ kind: AgentProfile
 metadata:
   namespace: openclaw
   name: xai-realtime-conversation
-  sources:
-    - uri: https://github.com/openclaw/openclaw/blob/93ed1ed07dcef725a2b5197204098efe704c8aa9/extensions/xai/realtime-voice-config.ts
-      revision: 93ed1ed07dcef725a2b5197204098efe704c8aa9
-    - uri: https://github.com/openclaw/openclaw/blob/93ed1ed07dcef725a2b5197204098efe704c8aa9/extensions/xai/realtime-voice-protocol.ts
-      revision: 93ed1ed07dcef725a2b5197204098efe704c8aa9
 extends: openclaw/base
 appliesTo:
   providers: [xai]
@@ -20,6 +15,7 @@ spec:
       realtime:
         mode: conversation
         voice: eve
+        inputTranscriptionModel: grok-transcribe
         turnDetection:
           mode: server-vad
           threshold: 0.85

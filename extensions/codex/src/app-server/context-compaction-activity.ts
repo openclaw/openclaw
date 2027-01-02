@@ -74,6 +74,7 @@ export async function persistCodexContextCompactionActivity(params: {
       update: {
         message: appended.message,
         messageId: appended.messageId,
+        ...(appended.anchor ? { anchor: appended.anchor } : {}),
         ...(params.runId ? { runId: params.runId } : {}),
       },
     });

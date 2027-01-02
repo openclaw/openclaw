@@ -5,11 +5,13 @@ import { expect, it, vi } from "vitest";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js";
+import { GatewaySessionRowEvents } from "../api/gateway-session-row-events.ts";
 import {
   waitForControlUiGatewayReady,
   waitForControlUiGatewayReconnecting,
 } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { selectChatModel } from "../test-helpers/select-picker-e2e.ts";
 import { startScrollInferenceFixture } from "./chat-collaborator-scroll.real-gateway.test-support.ts";
 import { exactButton, requireString } from "./chat-flow.test-support.ts";
@@ -37,10 +39,14 @@ type Frame = {
   type?: string;
   id?: string;
   method?: string;
+  event?: string;
   ok?: boolean;
   params?: Record<string, unknown>;
   payload?: HistoryPayload & {
     initialHistory?: { ok?: boolean; payload?: HistoryPayload };
+    sessionKey?: string;
+    phase?: string;
+    session?: { unread?: boolean; lastReadAt?: number };
   };
 };
 
@@ -109,8 +115,11 @@ async function controlBrowserLink(page: Page, interruptModelChange = false) {
       await gate.promise;
     }
     const server = socket.connectToServer();
+    const observedFrames = new ControlUiWebSocketFrames();
+    const sessionRows = new GatewaySessionRowEvents();
     current = { socket, server };
     socket.onMessage((message) => {
+      observedFrames.sent(message);
       const frame: Frame = JSON.parse(message.toString());
       if (interruptModelChange && frame.method === "sessions.patch" && frame.params?.model) {
         modelPatchId = frame.id;
@@ -119,8 +128,14 @@ async function controlBrowserLink(page: Page, interruptModelChange = false) {
       server.send(message);
     });
     server.onMessage((message) => {
-      const frame: Frame = JSON.parse(message.toString());
-      received.push({ ...frame, connection });
+      const observed = observedFrames.received(message);
+      if (!observed?.complete) {
+        socket.send(message);
+        return;
+      }
+      const frame: Frame = JSON.parse(observed.text);
+      const { event } = sessionRows.project({ ...frame, event: frame.event ?? "" });
+      received.push({ ...event, connection });
       if (!frame.id || frame.id !== modelPatchId) {
         socket.send(message);
       }
@@ -134,6 +149,7 @@ async function controlBrowserLink(page: Page, interruptModelChange = false) {
       : undefined;
   return {
     sent,
+    received,
     response,
     modelChangeAcknowledged: () => response(modelPatchId)?.ok,
     get connections() {
@@ -155,7 +171,14 @@ async function controlBrowserLink(page: Page, interruptModelChange = false) {
 
 suite.define(() => {
   it("reconstructs one streamed turn after browser socket loss, then aborts and follows up cleanly", async () => {
-    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+    const mobile = { ...createControlUiE2eContextOptions(), viewport: { width: 390, height: 844 } };
+    await suite.withPage(mobile, async ({ page }) => {
+      for (let index = 0; index < 100; index++) {
+        await client.request("sessions.create", {
+          key: `agent:main:drawer-${index}`,
+          label: `Drawer fixture ${index}`,
+        });
+      }
       await client.request("sessions.create", {
         key: sessionKey,
         agentId: "main",
@@ -290,6 +313,79 @@ suite.define(() => {
       );
       await assistant(followUpReply).waitFor();
 
+      const canonical = () =>
+        sent.filter(
+          ({ method, params }) =>
+            method === "sessions.list" &&
+            params?.rowMode === "sidebar" &&
+            params.source === "sidebar" &&
+            params.agentId === "main" &&
+            !params.ownerId &&
+            !params.involvingMe &&
+            !params.spawnedBy &&
+            !params.archived,
+        );
+      console.info(
+        "closed drawer reads",
+        canonical().map(({ connection, id, params }) => {
+          const payload = response(id)?.payload;
+          return {
+            connection,
+            conditional: typeof params?.ifRowsRevision === "string",
+            responseJsonBytes: payload ? Buffer.byteLength(JSON.stringify(payload)) : null,
+            unchanged: payload && "rowsUnchanged" in payload && payload.rowsUnchanged === true,
+            delta: payload && "rowsDelta" in payload,
+          };
+        }),
+      );
+      await expect
+        .poll(
+          async () => {
+            const { session } = await client.request<{
+              session?: { unread?: boolean; lastReadAt?: number };
+            }>("sessions.describe", { key: sessionKey });
+            const changes = link.received.filter(
+              ({ connection, event, payload }) =>
+                connection === 2 &&
+                event === "sessions.changed" &&
+                payload?.sessionKey === sessionKey,
+            );
+            return {
+              lifecycle: changes.findLast(({ payload }) =>
+                ["start", "end"].includes(payload?.phase ?? ""),
+              )?.payload?.phase,
+              unread: session?.unread,
+              browserHasRead: changes.some(
+                ({ payload }) =>
+                  payload?.session?.unread === false &&
+                  payload.session.lastReadAt === session?.lastReadAt,
+              ),
+            };
+          },
+          {
+            timeout: 15_000,
+            message: "follow-up turn read in the browser before the drawer opens",
+          },
+        )
+        .toEqual({ lifecycle: "end", unread: false, browserHasRead: true });
+      expect(
+        canonical().map(({ connection }) => connection),
+        "canonical reads on boot and authenticated reconnect with the drawer closed",
+      ).toEqual([]);
+      const openDrawer = exactButton(page, "Expand sidebar");
+      await openDrawer.click();
+      const drawer = page.getByRole("dialog", { name: "Navigation", exact: true });
+      await drawer.locator("[data-session-key]").first().waitFor();
+      await expect.poll(() => response(canonical()[0]?.id)).toMatchObject(ack);
+      const closeDrawer = async () => {
+        await page.locator(".shell-nav-backdrop").click({ position: { x: 388, y: 420 } });
+        await drawer.waitFor({ state: "hidden" });
+      };
+      await closeDrawer();
+      await openDrawer.click();
+      await drawer.locator("[data-session-key]").first().waitFor();
+      expect(canonical()).toHaveLength(1);
+      await closeDrawer();
       await page.reload();
       await waitForControlUiGatewayReady(page);
       await assistant(followUpReply).waitFor();
@@ -310,6 +406,10 @@ suite.define(() => {
         { assistant: true, user: false, text: expect.stringContaining(followUpReply) },
       ]);
       expect(groups.at(-1)?.text).not.toContain(offlineTail);
+      expect(canonical()).toHaveLength(1);
+      await page.setViewportSize({ width: 1280, height: 844 });
+      await expect.poll(() => response(canonical()[1]?.id)).toMatchObject(ack);
+      expect(canonical()).toHaveLength(2);
       const transcript = groups.flatMap((row) => (row.assistant ? [row.text] : [])).join("\n");
       expect(occurrences(transcript, followUpReply)).toBe(1);
       expect([aborts().length, provider.requests() - firstTurn.index + 1]).toEqual([1, 2]);
@@ -386,6 +486,8 @@ suite.define(() => {
           await expect.poll(provider.requests, { timeout: 15_000 }).toBe(original.index);
           await original.append(partial);
           await assistant(partial).waitFor();
+          await link.disconnect();
+          await waitForControlUiGatewayReconnecting(page);
           await composer.fill(sibling);
           await exactButton(page, "Queue message").click();
           const row = pane.locator(".chat-queue__item", { hasText: sibling });
@@ -396,19 +498,17 @@ suite.define(() => {
             "active turn",
           );
           await capture("queued", row, stop);
-          await link.disconnect();
-          await waitForControlUiGatewayReconnecting(page);
-          await stop.click();
+          await stop.press("Enter");
           const paused = pane.getByText("Queue paused", { exact: true });
           await paused.waitFor();
-          expect(requests("chat.abort")).toHaveLength(0);
+          expect(requests("sessions.abort")).toHaveLength(0);
           await capture("offline", paused);
           link.reconnect();
           await waitForControlUiGatewayReady(page);
           await expect
-            .poll(() => requests("chat.abort")[0]?.params)
-            .toMatchObject({ sessionKey: key, runId, userInitiated: true });
-          await expect.poll(() => link.response(requests("chat.abort")[0]?.id)?.ok).toBe(true);
+            .poll(() => requests("sessions.abort")[0]?.params)
+            .toEqual({ key, runId, pauseQueued: true, userInitiated: true });
+          await expect.poll(() => link.response(requests("sessions.abort")[0]?.id)?.ok).toBe(true);
           await stop.waitFor({ state: "hidden" });
           await paused.waitFor();
           await row.waitFor();
@@ -437,10 +537,10 @@ suite.define(() => {
           await waitForControlUiGatewayReady(page);
           await assistant(last).waitFor();
           expect(prompts()).toEqual([active, selected, sibling]);
-          expect(requests("sessions.abort")).toHaveLength(0);
+          expect(requests("chat.abort")).toHaveLength(0);
           expect(provider.failures).toEqual([]);
           const summary = {
-            aborts: requests("chat.abort").length,
+            aborts: requests("sessions.abort").length,
             sends: prompts().length,
             providerCalls: provider.requests() - original.index + 1,
             partialCopies: await assistant(partial).count(),
@@ -461,7 +561,7 @@ suite.define(() => {
           await capture("complete", assistant(last));
           if (dir) {
             const rpc = link.sent
-              .filter(({ method }) => method === "chat.send" || method === "chat.abort")
+              .filter(({ method }) => method === "chat.send" || method === "sessions.abort")
               .map(({ method, connection, params, id }) => ({
                 method,
                 connection,
@@ -476,6 +576,13 @@ suite.define(() => {
           console.info("[proof:chat/stop-reconnect]", JSON.stringify(summary));
         } finally {
           link.reconnect();
+        }
+      },
+      async ({ page, context }) => {
+        const video = page.video();
+        await suite.closeBrowserContext(context);
+        if (dir) {
+          await video?.saveAs(path.join(dir, "stop-reconnect.webm"));
         }
       },
     );

@@ -2,6 +2,9 @@ import { createSignal, type ComponentProps } from "solid-js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { subagentCompletionMessage } from "../../../../src/shared/subagent-completion.js";
+import type { HumanMention } from "../../lib/chat/chat-types.ts";
+import { isApplePlatform } from "../../lib/keyboard-shortcut-contract.ts";
+import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import {
@@ -9,9 +12,14 @@ import {
   renderComposerInto,
   resetComposerFixture,
 } from "./chat-composer.test-support.ts";
+import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { buildPendingInputQueueItems } from "./chat-pending-inputs.ts";
+import { enqueueChatMessage, updateQueuedMessage } from "./chat-queue.ts";
 import { renderChatQueueSolid as ChatQueue } from "./components/chat-composer-queue.tsx";
 import "../../test-helpers/load-styles.ts";
+import "../../styles/chat/composer-queue.css";
+
+const historyModifier = isApplePlatform() ? "Meta" : "Control";
 
 function drawQueue(
   editingId: string | null = null,
@@ -19,6 +27,7 @@ function drawQueue(
 ) {
   const [editing, setEditing] = createSignal(editingId);
   const onEdit = vi.fn((id: string) => setEditing(id));
+  const onEditChange = vi.fn();
   const { container } = mountSolid(() => (
     <ChatQueue
       queue={[
@@ -26,7 +35,7 @@ function drawQueue(
         { id: "second", text: "Second queued prompt", createdAt: 2, sendState: "waiting-idle" },
       ]}
       {...overrides}
-      queuedEdit={{ editingId: editing(), onEdit, onCancel: () => setEditing(null) }}
+      queuedEdit={{ editingId: editing(), onEdit, onEditChange, onCancel: () => setEditing(null) }}
       onQueueRemove={vi.fn()}
     />
   ));
@@ -70,11 +79,11 @@ it("keeps a focused draft independent of queued prompts while still announcing n
   flush();
   expect(props.draft).toBe("axb");
   expect(visits).toBe(0);
-  const last = { ...items[2]!, sendState: "waiting-model" as const, sendRunId: "run" };
+  const last = { ...items[2]!, sendState: "sending" as const, sendRunId: "run" };
   const updated = { ...props, queue: [...items.slice(0, 2), last] };
   const announcement = container.querySelector(".agent-chat__run-status-announcement")!;
   renderComposerInto(container, updated);
-  expect(announcement.textContent).toBe("Preparing model");
+  expect(announcement.textContent).toBe("Sending message");
   renderComposerInto(container, {
     ...updated,
     runStatus: { phase: "done", sessionKey: "main", runId: "run", occurredAt: 1 },
@@ -84,12 +93,149 @@ it("keeps a focused draft independent of queued prompts while still announcing n
   expect(input.selectionStart).toBe(2);
 });
 
+it("distinguishes stopped messages from later follow-ups as the queue changes", async () => {
+  const first = {
+    id: "first",
+    text: "Earlier follow-up",
+    createdAt: 1,
+    sendState: "waiting-idle" as const,
+  };
+  const second = {
+    id: "second",
+    text: "New follow-up",
+    createdAt: 2,
+    sendState: "waiting-idle" as const,
+  };
+  const { container, props } = renderComposerFixture({
+    queue: [first],
+    pausedQueueIds: new Set([first.id]),
+    onQueueResume: vi.fn(),
+    onQueueClear: vi.fn(),
+  });
+  document.body.append(container);
+  onTestFinished(() => resetComposerFixture());
+  const earlier = page.elementLocator(container).getByText(first.text, { exact: true });
+  const row = (id: string) => container.querySelector(`[data-chat-queue-item="${id}"]`);
+  const state = (id: string) => row(id)?.querySelector(".chat-queue__state")?.textContent;
+  await expect.element(earlier).toBeVisible();
+  await expect.poll(() => state(first.id)).toBe("Paused");
+
+  renderComposerInto(container, { ...props, queue: [first, second] });
+  await expect.element(page.getByText("1 paused", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Resume paused", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Clear paused messages", exact: true }))
+    .toHaveTextContent("Clear paused");
+  expect(state(first.id)).toBe("Paused");
+  expect(state(second.id)).toBe("Queued");
+
+  renderComposerInto(container, { ...props, queue: [second] });
+  await expect.element(earlier).not.toBeInTheDocument();
+  expect(container.querySelector(".chat-queue__paused")).toBeNull();
+  expect(state(second.id)).toBeUndefined();
+
+  const attention = (["failed", "held"] as const).map((sendState, index) => ({
+    id: sendState,
+    text: `Follow-up needing attention ${index}`,
+    createdAt: index + 3,
+    sendState,
+  }));
+  const steer = { ...first, id: "steer", text: "Steered follow-up", queueMode: "steer" as const };
+  const pausedProps = {
+    ...props,
+    queue: [second, ...attention, steer],
+    pausedQueueIds: new Set([second.id, ...attention.map((item) => item.id), steer.id]),
+  };
+  renderComposerInto(container, pausedProps);
+  await expect.poll(() => state(second.id)).toBe("Paused");
+  expect(row("failed")?.querySelector(".chat-queue__badge")?.textContent).toBe("Failed");
+  expect(row("held")?.querySelector(".chat-queue__badge")?.textContent).toBe("Needs review");
+  expect(row("steer")?.querySelector(".chat-queue__badge")).toBeNull();
+  for (const item of pausedProps.queue) {
+    expect(state(item.id)).toBe("Paused");
+  }
+
+  renderComposerInto(container, { ...pausedProps, offline: true });
+  await expect.poll(() => row(second.id)?.textContent).toContain("Waiting for reconnect");
+  expect(state(second.id)).toBe("Paused");
+});
+
+it("keeps paused messages resumable until the session cannot accept them", async () => {
+  const pending = Promise.withResolvers<void>();
+  const onQueueResume = vi.fn().mockReturnValueOnce(pending.promise);
+  const queue = [
+    {
+      id: "first",
+      text: "Add the open questions.",
+      createdAt: 1,
+      sendState: "waiting-idle" as const,
+    },
+  ];
+  const { container, props } = renderComposerFixture({
+    queue,
+    pausedQueueIds: new Set(["first"]),
+    canAbort: true,
+    onAbort: vi.fn(),
+    submitDisabledReason: "session history read timed out",
+    onQueueResume,
+    onQueueSteer: vi.fn(),
+  });
+  document.body.append(container);
+  onTestFinished(() => resetComposerFixture());
+  const resume = page.getByRole("button", { name: "Resume", exact: true });
+  await expect.element(resume).toBeVisible();
+  const height = () => container.querySelector(".chat-queue")?.clientHeight;
+  const pausedHeight = height();
+  await resume.click();
+  expect(onQueueResume).toHaveBeenCalledOnce();
+  renderComposerInto(container, { ...props, pausedQueueIds: new Set() });
+  const resuming = page.getByText("Resuming queue…", { exact: true });
+  await expect.element(resuming).toBeVisible();
+  expect(height()).toBe(pausedHeight);
+  pending.resolve();
+  await expect.element(resuming).not.toBeInTheDocument();
+  renderComposerInto(container, props);
+  const steer = page.getByRole("button", { name: "Steer queued message", exact: true });
+  await expect.element(steer).toBeDisabled();
+  steer.element().focus();
+  await expect
+    .element(page.getByRole("tooltip").getByText("session history read timed out"))
+    .toBeVisible();
+
+  renderComposerInto(container, { ...props, connected: false, offline: true });
+  await expect.element(page.getByText("Waiting for reconnect", { exact: true })).toBeVisible();
+  await resume.click();
+  expect(onQueueResume).toHaveBeenCalledTimes(2);
+
+  renderComposerInto(container, {
+    ...props,
+    canSend: false,
+    disabledReason: "Sending is off for this session",
+  });
+  await expect.element(resume).toBeDisabled();
+  await expect
+    .poll(() => container.querySelector(".chat-queue__paused-reason")?.textContent)
+    .toBe("Sending is off for this session");
+
+  renderComposerInto(container, {
+    ...props,
+    canSend: false,
+    providerPaused: true,
+  });
+  await expect.element(resume).toBeDisabled();
+  await expect
+    .element(page.getByText("Review the provider’s findings to resume", { exact: true }))
+    .toBeVisible();
+});
+
 it("uses the current composer send shortcut when editing a paused queued message", async () => {
   const onEditSubmit = vi.fn();
   const onEditChange = vi.fn();
   const { container, props } = renderComposerFixture({
     sendShortcut: "modifier-enter",
-    queuePaused: true,
+    pausedQueueIds: new Set(["queued"]),
     queue: [{ id: "queued", text: "Queued follow-up", createdAt: 1 }],
     queuedEdit: {
       editingId: "queued",
@@ -105,7 +251,7 @@ it("uses the current composer send shortcut when editing a paused queued message
   await expect.element(editor).toHaveFocus();
   await userEvent.keyboard("{Enter}Second line");
   await expect.element(editor).toHaveValue("Queued follow-up\nSecond line");
-  expect(onEditChange).toHaveBeenLastCalledWith("Queued follow-up\nSecond line");
+  expect(onEditChange).toHaveBeenLastCalledWith("Queued follow-up\nSecond line", []);
   expect(onEditSubmit).not.toHaveBeenCalled();
 
   await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
@@ -119,6 +265,132 @@ it("uses the current composer send shortcut when editing a paused queued message
   renderComposerInto(container, { ...props, sendShortcut: "enter" });
   await userEvent.keyboard("{Enter}");
   expect(onEditSubmit).toHaveBeenCalledTimes(3);
+});
+
+const alex = { profileId: "alex", start: 0, end: 5 };
+
+it("pauses a failed message edit when a participant changes from Send to Suggest", async () => {
+  const { pane, state } = createTestChatPane();
+  const snapshot = pane.context.gateway.snapshot;
+  snapshot.hello = {
+    type: "hello-ok",
+    protocol: 3,
+    auth: { role: "operator", scopes: ["operator.write"] },
+    features: { methods: ["chat.send", "session.suggestions.add", "session.suggestions.list"] },
+  };
+  const setAccess = (invitedAccess: "send" | "suggest") => {
+    state.sessionsResult = sessionsResult([
+      { key: state.sessionKey, kind: "direct", sharingRole: "member", invitedAccess },
+    ]);
+    return pane.render().layout!.primary.chat;
+  };
+  const item = enqueueChatMessage(state, "@Alex review this")!;
+  updateQueuedMessage(state, item.id, (row) => ({
+    ...row,
+    sendState: "failed",
+    sendAttempts: 0,
+    sendSubmittedAtMs: 1,
+    mentions: [alex],
+  }));
+  state.chatMessage = "A separate draft";
+  const send = vi.spyOn(state, "handleSendChat");
+  setAccess("send").failedMessageEdit!.onEdit(item.id, "transcript");
+  const { container, props } = renderComposerFixture();
+  document.body.append(container);
+  onTestFinished(() => resetComposerFixture());
+  const draw = (access: "send" | "suggest") => {
+    const chat = setAccess(access);
+    renderComposerInto(container, {
+      ...props,
+      queue: chat.queue,
+      queuedEdit: chat.queuedEdit,
+      draft: chat.draft,
+      canSend: chat.canSend,
+      suggestionComposer: chat.suggestionComposer,
+      connected: chat.connected,
+      disabledReason: chat.disabledReason,
+    });
+    flush();
+    return chat;
+  };
+  draw("send");
+  expect(state.chatQueuedEdit?.id).toBe(item.id);
+  const editor = page.getByRole("textbox", { name: "Edit queued message" });
+  const remove = page.getByRole("button", { name: "Remove mention" });
+  const submit = page.elementLocator(
+    container.querySelector<HTMLButtonElement>(".chat-queue__edit-submit")!,
+  );
+  const cancel = page.getByRole("button", { name: "Cancel editing and keep the queued message" });
+  await expect.element(editor).toBeEnabled();
+  await expect.element(remove).toBeEnabled();
+  await expect.element(submit).toBeEnabled();
+  expect(draw("suggest")).toMatchObject({ canSend: true, suggestionComposer: true });
+  await expect.element(editor).toBeDisabled();
+  await expect.element(editor).toHaveValue("@Alex review this");
+  await expect.element(remove).toBeDisabled();
+  await expect.element(submit).toBeDisabled();
+  await expect.element(page.getByText("You can’t send messages in this session")).toBeVisible();
+  await expect.element(cancel).toBeEnabled();
+  await cancel.click();
+  expect(state.chatQueuedEdit).toBeNull();
+  expect(state.chatMessage).toBe("A separate draft");
+  expect(send).not.toHaveBeenCalled();
+});
+const undo = () => userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+
+async function editQueuedMention() {
+  const [draft, setDraft] = createSignal({
+    text: "@Alex please review this",
+    mentions: [alex] as readonly HumanMention[],
+  });
+  const onEditChange = vi.fn((text: string, mentions: readonly HumanMention[] = []) =>
+    setDraft({ text, mentions }),
+  );
+  const { container } = mountSolid(() => (
+    <ChatQueue
+      queue={[{ id: "queued", text: "@Alex please review this", createdAt: 1, mentions: [alex] }]}
+      queuedEdit={{
+        editingId: "queued",
+        editingText: draft().text,
+        editingMentions: draft().mentions,
+        onEditChange,
+        onCancel: vi.fn(),
+      }}
+      onQueueRemove={vi.fn()}
+    />
+  ));
+  const editor = page.getByRole("textbox", { name: "Edit queued message", exact: true });
+  await expect.element(editor).toHaveFocus();
+  container.querySelector<HTMLTextAreaElement>(".chat-queue__edit-input")!.setSelectionRange(1, 5);
+  return { editor, onEditChange };
+}
+
+it("brings back a queued mention when undo restores its deleted name", async () => {
+  const { editor, onEditChange } = await editQueuedMention();
+  await userEvent.keyboard("{Backspace}");
+  await expect.element(editor).toHaveValue("@ please review this");
+  expect(onEditChange).toHaveBeenLastCalledWith("@ please review this", []);
+
+  await undo();
+  await expect.element(editor).toHaveValue("@Alex please review this");
+  expect(onEditChange).toHaveBeenLastCalledWith("@Alex please review this", [alex]);
+  await expect.element(page.getByRole("button", { name: "Remove mention" })).toBeVisible();
+});
+
+it("restores the mention of the step being undone when the name was pasted back as text", async () => {
+  const { editor, onEditChange } = await editQueuedMention();
+  await userEvent.copy();
+  await userEvent.keyboard("{Backspace}");
+  await userEvent.paste();
+  await expect.element(editor).toHaveValue("@Alex please review this");
+  expect(onEditChange).toHaveBeenLastCalledWith("@Alex please review this", []);
+
+  await undo();
+  await expect.element(editor).toHaveValue("@ please review this");
+  expect(onEditChange).toHaveBeenLastCalledWith("@ please review this", []);
+  await undo();
+  await expect.element(editor).toHaveValue("@Alex please review this");
+  expect(onEditChange).toHaveBeenLastCalledWith("@Alex please review this", [alex]);
 });
 
 describe("queued message action menu", () => {

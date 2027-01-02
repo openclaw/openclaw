@@ -10,6 +10,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { dispatchGroupThread } from "../group-thread-dispatch.js";
 import type { MsgContext } from "../templating.js";
 import { withFastReplyConfig } from "./get-reply-fast-path.test-support.js";
 import {
@@ -22,6 +23,8 @@ import {
   registerGetReplyRuntimeOverrides,
 } from "./get-reply.test-fixtures.js";
 import { loadGetReplyModuleForTest } from "./get-reply.test-loader.js";
+import { finalizeInboundContext } from "./inbound-context.js";
+import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { createReplySessionEntryHandle } from "./session-entry-handle.js";
 import "./get-reply.test-mocks.js";
 
@@ -215,6 +218,70 @@ async function runLocalPathSelfServeCase(params: {
 describe("getReplyFromConfig message hooks", () => {
   beforeEach(resetMocks);
 
+  it.each(["prepared", "missing", "canceled"])(
+    "observes only original Discord broadcast media once: %s",
+    async (mode) => {
+      const onMediaTitleSource = vi.fn();
+      const controller = new AbortController();
+      const turns: string[] = [];
+      const callbacks: unknown[] = [];
+      const cfg: OpenClawConfig = {
+        agents: { entries: { alice: {}, bob: {} } },
+        broadcast: {
+          "discord:channel-1": { agents: ["alice", "bob"], maxRounds: 2, maxTurns: 4 },
+        },
+      };
+      mocks.applyMediaUnderstanding.mockImplementation(async ({ ctx }) => {
+        const initial = ctx.MessageSid === "physical-1";
+        if (mode === "canceled") {
+          controller.abort();
+        }
+        return {
+          extractedFileImages: [],
+          titleSource: initial ? (mode === "missing" ? undefined : "Launch planning") : "Digest",
+        };
+      });
+      const result = await dispatchGroupThread(
+        {
+          cfg,
+          ctx: finalizeInboundContext(
+            buildCtx({
+              Provider: "discord",
+              Surface: "discord",
+              OriginatingChannel: "discord",
+              OriginatingTo: "discord:channel:channel-1",
+              NativeChannelId: "channel-1",
+              MessageSid: "physical-1",
+              SessionKey: "agent:alice:discord:channel:channel-1",
+            }),
+          ),
+          dispatcher: createReplyDispatcher({ deliver: async () => undefined }),
+          replyOptions: { onMediaTitleSource, abortSignal: controller.signal },
+        },
+        async (turn) => {
+          turns.push(turn.ctx.MessageSid ?? "");
+          callbacks.push(turn.replyOptions?.onMediaTitleSource);
+          await reply(turn.ctx, cfg, turn.replyOptions);
+          turn.dispatcher.sendFinalReply({ text: "A participant reply" });
+          return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+        },
+      );
+      expect(result).toBeDefined();
+      expect(turns.slice(0, 2)).toEqual(["physical-1", "physical-1"]);
+      expect(callbacks.every((callback) => callback === undefined)).toBe(true);
+      expect(mocks.applyMediaUnderstanding).toHaveBeenCalledTimes(turns.length);
+      if (mode !== "canceled") {
+        expect(turns).toHaveLength(4);
+        expect(result?.counts.final).toBe(4);
+      }
+      if (mode === "prepared") {
+        expect(onMediaTitleSource).toHaveBeenCalledExactlyOnceWith("Launch planning");
+      } else {
+        expect(onMediaTitleSource).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it.each([
     ["claude-cli", "audio/ogg", "audio-and-files"],
     ["codex", "text/plain", "files-only"],
@@ -230,9 +297,11 @@ describe("getReplyFromConfig message hooks", () => {
         ? "Pasted diagnostic: synthetic connection refused"
         : "voice transcript";
     mocks.resolveReplySessionPreprocessingState.mockReturnValueOnce(preprocessingState);
+    const onMediaTitleSource = vi.fn();
     mocks.applyMediaUnderstanding.mockImplementationOnce(async ({ ctx }) => {
       ctx.agentText = preparedText;
       ctx.BodyForAgent = preparedText;
+      return { extractedFileImages: [], titleSource: preparedText };
     });
     await reply(
       buildCtx({
@@ -245,7 +314,9 @@ describe("getReplyFromConfig message hooks", () => {
         ],
       }),
       mime === "audio/ogg" ? { tools: { media: { audio: { enabled: true } } } } : {},
+      { onMediaTitleSource },
     );
+    expect(onMediaTitleSource).toHaveBeenCalledExactlyOnceWith(preparedText);
     expect(mocks.applyMediaUnderstanding).toHaveBeenCalledWith(
       expect.objectContaining({ processingMode: mode }),
     );
@@ -288,6 +359,23 @@ describe("getReplyFromConfig message hooks", () => {
       expect(stageMedia).toHaveBeenCalledWith(expect.objectContaining({ agentId: "main" }));
     },
   );
+
+  it("offers only the already-staged document at its original index alongside a native recording", async () => {
+    const stagedPath = "media/inbound/report.docx";
+    const enable = await runLocalPathSelfServeCase({
+      ctx: {
+        ...sandboxDocumentCtx,
+        media: [
+          { path: "/managed/clip.wav", contentType: "audio/wav", nativeAudio: true },
+          { path: stagedPath, workspaceDir: "/tmp/workspace" },
+        ],
+      },
+      cfg: sandboxDocumentConfig,
+      runtimePolicySessionKey: sandboxDocumentPolicyKey,
+    });
+    expect(stageMedia).not.toHaveBeenCalled();
+    expect(enable).toHaveBeenCalledWith(expect.any(Array), new Map([[1, stagedPath]]));
+  });
 
   it("promotes a remote document staged before media understanding", async () => {
     const remotePath = "/remote/report.docx";
@@ -460,12 +548,28 @@ describe("getReplyFromConfig message hooks", () => {
     expect(mocks.applyMediaUnderstanding).not.toHaveBeenCalled();
   });
 
+  it("does not publish a title source when canceled during media understanding", async () => {
+    const controller = new AbortController();
+    const onMediaTitleSource = vi.fn();
+    mocks.applyMediaUnderstanding.mockImplementationOnce(async () => {
+      controller.abort();
+      return { extractedFileImages: [], titleSource: "Canceled transcript" };
+    });
+    await expect(
+      reply(buildCtx(), {}, { abortSignal: controller.signal, onMediaTitleSource }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(mocks.applyMediaUnderstanding).toHaveBeenCalledTimes(1);
+    expect(onMediaTitleSource).not.toHaveBeenCalled();
+  });
+
   it("continues dispatching when media understanding fails before reply routing", async () => {
     mocks.applyMediaUnderstanding.mockRejectedValueOnce(
       new Error("Cannot find module '/tmp/openclaw/dist/media-understanding/apply.runtime-old.js'"),
     );
 
-    expect(await reply(buildCtx())).toEqual({ text: "ok" });
+    const onMediaTitleSource = vi.fn();
+    expect(await reply(buildCtx(), {}, { onMediaTitleSource })).toEqual({ text: "ok" });
+    expect(onMediaTitleSource).not.toHaveBeenCalled();
     expectCalls(1, mocks.applyMediaUnderstanding, ...sessionAndDirectives);
     expect(mocks.createInternalHookEvent).toHaveBeenCalledExactlyOnceWith(
       "message",

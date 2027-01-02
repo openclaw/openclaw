@@ -17,6 +17,7 @@ import { runSqliteDeferredTransactionSync } from "../infra/sqlite-transaction.js
 import { hasLegacyCronRunLogs } from "../infra/state-legacy-cron-presence.js";
 import { hasUpdateDoctorMigrationCapture } from "../infra/update-doctor-migration-context.js";
 import { readAgentDatabaseLeaseProvenance } from "./openclaw-agent-db-lease-provenance.js";
+import { WITHDRAWN_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   getStateRuntimeSchemaAdmission,
   publishStateRuntimeSchemaAdmission,
@@ -36,14 +37,14 @@ import {
 import {
   findMissingLazyStateStartupColumn,
   STATE_RUNTIME_SCHEMA_COMPATIBILITY,
+  allowWithdrawnStateIndex,
 } from "./openclaw-state-schema-compatibility.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
-import { reuseStateStartupVerification } from "./openclaw-state-startup-verification.js";
 
 export async function needsOpenClawStateDatabaseSchemaRepair(
   pathname: string,
   scope: "automatic" | "doctor" = "automatic",
-  integrityCheck: "quick" | "full" = "quick",
+  integrityCheck?: "quick" | "full",
 ): Promise<boolean> {
   if (!hasUpdateDoctorMigrationCapture()) {
     return inspectStateSchemaRepair(pathname, pathname, scope, integrityCheck);
@@ -75,7 +76,7 @@ function inspectStateSchemaRepair(
   pathname: string,
   location: string,
   scope: "automatic" | "doctor",
-  integrityCheck: "quick" | "full",
+  integrityCheck: "quick" | "full" | undefined,
 ): boolean {
   let database: DatabaseSync | undefined;
   try {
@@ -87,11 +88,12 @@ function inspectStateSchemaRepair(
     assertSupportedStateSchemaVersion(database, pathname);
     const needsRepair =
       readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION ||
+      readStateSchemaContentVersion(database) === WITHDRAWN_STATE_SCHEMA_VERSION ||
       hasLegacyCronRunLogs(database) ||
       (scope === "doctor" && hasHistoricalImageReserveSnapshots(database));
     if (!needsRepair) {
       assertCurrentStateRuntimeSchema(database, pathname);
-      if (scope === "doctor") {
+      if (scope === "doctor" && integrityCheck) {
         assertSqliteIntegrity(database, pathname, { check: integrityCheck });
       }
     }
@@ -120,7 +122,10 @@ export function assertCurrentStateRuntimeSchema(
     database,
     pathname,
     OPENCLAW_STATE_SCHEMA_SQL,
-    STATE_RUNTIME_SCHEMA_COMPATIBILITY,
+    allowWithdrawnStateIndex(
+      readStateSchemaContentVersion(database),
+      STATE_RUNTIME_SCHEMA_COMPATIBILITY,
+    ),
     readTable,
   );
 }
@@ -140,14 +145,17 @@ export function isOpenClawStateSchemaFastPathEligible(
   if (admitted) {
     return admitted.startupReady;
   }
-  reuseStateStartupVerification(database, pathname);
   let publishIntegrity: (() => void) | undefined;
   const eligible = withSqlitePostCommitPublications(database, () =>
     runSqliteDeferredTransactionSync(
       database,
       () => {
         const userVersion = assertSupportedStateSchemaVersion(database, pathname);
-        if (readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION) {
+        const contentVersion = readStateSchemaContentVersion(database);
+        if (
+          contentVersion < OPENCLAW_STATE_SCHEMA_VERSION ||
+          contentVersion === WITHDRAWN_STATE_SCHEMA_VERSION
+        ) {
           return false;
         }
         const schemaVersion = readSqliteSchemaCookie(database);
@@ -166,7 +174,6 @@ export function isOpenClawStateSchemaFastPathEligible(
         if (!liveGatewayOwner) {
           publishIntegrity = assertOpenClawStateRuntimeIntegrity(
             database,
-            pathname,
             { schemaVersion, userVersion },
             integrity,
           );

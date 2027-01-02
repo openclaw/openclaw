@@ -38,7 +38,7 @@ import type {
   InitialSessionTranscriptWriter,
   SessionTranscriptWriterFence,
 } from "./session-transcript-writer.types.js";
-import type { InternalSessionEntry } from "./types.js";
+import type { InternalSessionEntry, SessionIdleSummary } from "./types.js";
 
 type MetadataTarget = Omit<SessionTranscriptWriteScope, "env"> & SessionTranscriptRuntimeTarget;
 
@@ -170,6 +170,7 @@ export type SessionMetadataOperations = SessionMaintenanceOperations &
         scope: MetadataTarget;
         event: Omit<SessionMessageEntry, "message"> | string;
         initialModel?: ModelChangeEntry;
+        idleSummary?: SessionIdleSummary;
         message?: {
           messageJson: string;
           cwd: string;
@@ -201,10 +202,6 @@ export type SessionMetadataOperations = SessionMaintenanceOperations &
           OpenClawStateWorkerErrorPayload | undefined
         >;
       };
-    };
-    "session.metadata.mutation": {
-      input: { scope: MetadataTarget };
-      output: number | null;
     };
   };
 

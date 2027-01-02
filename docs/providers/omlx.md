@@ -24,8 +24,7 @@ omlx serve --model-dir ~/models
 
 Download a supported MLX chat model and an embedding model into your model
 directory. See the [oMLX installation and model guide](https://github.com/jundot/omlx#install)
-for the macOS app, source installation, and models. Native custom kernels are
-optional for some models and require full Xcode when built locally.
+for the macOS app, source installation, and models.
 
 Check the models exposed by the running server:
 
@@ -33,8 +32,8 @@ Check the models exposed by the running server:
 curl http://127.0.0.1:8000/v1/models
 ```
 
-Use the exact `id` values returned by this endpoint. A model alias configured
-in oMLX is also an API-visible ID; it may differ from the download directory.
+Use the exact `id` values returned by this endpoint. An `id` can be an alias you set
+in oMLX, not the download directory name.
 
 ### Connect OpenClaw
 
@@ -42,18 +41,13 @@ in oMLX is also an API-visible ID; it may differ from the download directory.
 openclaw models auth login --provider omlx
 ```
 
-Confirm the server URL, leave the API key blank for a local server with
-authentication disabled, and choose a chat model. Alternatively, run
-`openclaw onboard` and choose **oMLX**. Guided setup detects the running local
-server and discovers models through `/v1/models`.
+Confirm the server URL and choose a chat model. Leave the API key blank if the
+server does not require one. You can also run `openclaw onboard` and choose
+**oMLX**.
 
-Entering a new key replaces saved request authentication, including custom
-headers. An explicitly blank key disables authentication. In noninteractive
-setup, omit `--custom-api-key` to reuse the saved connection, or pass
-`--custom-api-key ""` to clear its authentication.
-
-The server's model list can include chat, embedding, and audio models. Choose a
-chat model for conversations and configure the embedding model separately below.
+A new key replaces the saved authentication, including custom headers. In
+non-interactive setup, omit `--custom-api-key` to reuse the saved connection, or
+pass `--custom-api-key ""` to clear it.
 
 Chat model references use the `omlx/` prefix:
 
@@ -69,24 +63,15 @@ After changing a model’s context window in oMLX, run:
 openclaw models list --refresh --provider omlx --json
 ```
 
-Use `contextTokens` when listed: it is the effective budget. A configured
-`contextWindow` can still show a higher native ceiling. Refresh does not edit
-configuration. New connections discover limits from the server; explicit
-`models.mode: "replace"` keeps a fixed inventory instead.
-
-Older versions copied discovered rows into `models.providers.omlx.models`. A
-saved limit is indistinguishable from one you set yourself. Refresh respects a
-lower serving limit and can recover up to the saved ceiling. To follow a server
-increase **above** that ceiling, remove just the copied `contextWindow` from the
-affected row. Keep any intentional `contextTokens` or `maxTokens` limits. If the
-entire row was generated and you want discovery to choose the output budget as
-well, remove that row, leaving the provider connection intact.
+`contextTokens` shows the limit OpenClaw uses. If you raised the limit in oMLX but
+OpenClaw still uses the old one, remove `contextWindow` from that model in
+`models.providers.omlx.models`. Older OpenClaw versions saved it there. Keep any
+`contextTokens` or `maxTokens` limits you set yourself.
 
 ## Memory embeddings
 
-Choose an embedding model served by oMLX, then set its exact API-visible ID in
-`memory.search.model`. The chat model and embedding model are separate choices;
-a chat model cannot produce memory embeddings.
+Set `memory.search.model` to the exact ID of an embedding model. A chat model cannot
+produce embeddings.
 
 ```json5
 {
@@ -99,16 +84,12 @@ a chat model cannot produce memory embeddings.
 }
 ```
 
-If an existing index uses the generic `openai-compatible` provider, keep that
-provider, URL, model, and current credentials for the first search after upgrading.
-A successful search migrates a compatible legacy cache identity without rebuilding
-or embedding your notes again. You can then rotate declared request-auth
-credentials without invalidating the index. `memory status` is read-only and does
-not perform this migration.
+If your index uses the `openai-compatible` provider, run one search with the same
+provider, URL, model, and credentials after you upgrade. You can then change the
+credentials without rebuilding the index.
 
-Switching from `openai-compatible` to the named `omlx` provider changes the index
-identity and requires a rebuild, even when both use the same server and model.
-After switching embedding providers or models, rebuild the index and verify it:
+If you switch to `omlx`, or change the embedding model, rebuild the index and check
+it:
 
 ```bash
 openclaw memory index --force
@@ -116,14 +97,10 @@ openclaw memory status --deep
 openclaw memory search "a fact from your notes"
 ```
 
-oMLX owns model loading. OpenClaw sends embedding requests to `/v1/embeddings`
-and does not install models or call oMLX management endpoints.
-
 ## Server URL and authentication
 
-The default endpoint needs no configuration. To use a different port or host,
-set `models.providers.omlx.baseUrl`. Both chat and memory embeddings use this
-provider configuration:
+To use a different port or host, set `models.providers.omlx.baseUrl`. Chat and
+memory embeddings both use it:
 
 ```json5
 {
@@ -139,12 +116,10 @@ provider configuration:
 }
 ```
 
-Keep `/v1` on the base URL. For authenticated chat, set `OMLX_API_KEY` in the
-Gateway environment or configure `models.providers.omlx.apiKey`. Embeddings
-reuse the provider connection saved by setup. For an authenticated memory-only
-setup, set `memory.search.remote.apiKey`, for example to `"${OMLX_API_KEY}"`;
-the environment variable alone does not configure memory authentication.
-No real key is required when authentication is disabled on a local server.
+Keep `/v1` on the base URL. For an authenticated server, set `OMLX_API_KEY` in the
+Gateway environment or configure `models.providers.omlx.apiKey`. If you use oMLX only
+for memory, set `memory.search.remote.apiKey`, for example to `"${OMLX_API_KEY}"`;
+the environment variable alone is not enough.
 
 ## Non-interactive onboarding
 
@@ -165,20 +140,10 @@ Configure the embedding model separately under `memory.search`.
 
 ### Image input
 
-For an image-capable model, append `--custom-image-input` to the onboarding
-command above. This saves `input: ["text", "image"]` for the selected
-`--custom-model-id`, allowing `openclaw infer model run --local --file` to send
-images to it. Use `--custom-text-input` instead to explicitly mark that model
-text-only; do not pass both flags.
-
-oMLX's `model_type: "vlm"` can also identify text-only models that use its
-mlx-vlm engine, so OpenClaw does not infer image support from that value or the
-model name. Choose image input only when the served model actually supports it.
-
-The flags change only the selected model's input capabilities. Existing model
-settings and other rows are preserved, and a new override does not pin discovered
-token limits. Refresh and later setup without either flag keep your explicit
-choice. With neither flag nor a saved override, discovery behavior is unchanged.
+For an image-capable model, add `--custom-image-input` to the command above. For a
+text-only model, add `--custom-text-input`. Do not pass both. OpenClaw cannot detect
+image support from oMLX's `vlm` model type, so choose image input only when the model
+supports it. Later setup runs keep your choice.
 
 ## Troubleshooting
 
