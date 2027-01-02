@@ -978,10 +978,7 @@ describe("worktree Git maintenance", () => {
     },
   );
 
-  it("applies the ordinary retry before a promisor failure can replace it", async () => {
-    const repo = await initRepo(tempDirs.make("worktree-pack-retry-order-"));
-    const ordinary = await addPackGroup(repo, ["local-a", "local-b"], false);
-    await register(repo, "pack-retry-order", { branch: "main" });
+  function failFirstTwoPackVerifications() {
     const execute = gitExec.executeGitCommand;
     const attempts: string[][] = [];
     vi.spyOn(gitExec, "executeGitCommand").mockImplementation((cwd, args, options) => {
@@ -996,6 +993,63 @@ describe("worktree Git maintenance", () => {
       }
       return execute(cwd, args, options);
     });
+    return attempts;
+  }
+
+  async function startRejectedPackVerification() {
+    const { repo, objects } = await packedRepo("pack-verify-churn", ["item-a", "item-b", "item-c"]);
+    const original = await packNames(repo);
+    const attempts = failFirstTwoPackVerifications();
+    const maintain = createWorktreeGitMaintenance(env);
+    const now = Date.now() - 180 * 60_000;
+    const clock = vi.spyOn(Date, "now");
+    const pass = async (minutes: number) => {
+      clock.mockReturnValue(now + minutes * 60_000);
+      return (await maintenancePass(maintain)).gitMaintenance?.stage;
+    };
+    expect(await pass(0)).toBe("throttled");
+    expect(attempts[0]).toEqual(original);
+    return { repo, objects, original, attempts, pass };
+  }
+
+  it("keeps an exhausted pack verification deferred when an unrelated pack arrives", async () => {
+    const { repo, objects, original, attempts, pass } = await startRejectedPackVerification();
+    expect(await pass(15)).toBe("throttled");
+    expect(await pass(30)).toBe("completed");
+    expect(attempts[1]).toHaveLength(2);
+
+    const other = await addPackGroup(repo, ["x".repeat(128 * 1024)], false);
+    const retained = await packNames(repo);
+    expect(await pass(90)).toBe("completed");
+    expect(attempts).toHaveLength(2);
+    expect(await packNames(repo)).toEqual(retained);
+
+    const added = await addPackGroup(repo, ["item-d"], false);
+    expect(await pass(150)).toBe("completed");
+    expect(attempts).toHaveLength(3);
+    expect(attempts[2]).toEqual([...original, `${added.packs[0]}.pack`].toSorted());
+    expect(await objectTypes(repo, [...objects, ...other.objects, ...added.objects])).toBe(
+      "blob\nblob\nblob\nblob\nblob",
+    );
+  });
+
+  it("admits a changed full batch after a smaller verification retry fails", async () => {
+    const { repo, objects, original, attempts, pass } = await startRejectedPackVerification();
+    const added = await addPackGroup(repo, ["item-d"], false);
+    expect(await pass(15)).toBe("throttled");
+    expect(attempts[1]).toHaveLength(2);
+    expect(await pass(30)).toBe("completed");
+    expect(attempts).toHaveLength(2);
+    expect(await pass(90)).toBe("completed");
+    expect(attempts[2]).toEqual([...original, `${added.packs[0]}.pack`].toSorted());
+    expect(await objectTypes(repo, [...objects, ...added.objects])).toBe("blob\nblob\nblob\nblob");
+  });
+
+  it("applies the ordinary retry before a promisor failure can replace it", async () => {
+    const repo = await initRepo(tempDirs.make("worktree-pack-retry-order-"));
+    const ordinary = await addPackGroup(repo, ["local-a", "local-b"], false);
+    await register(repo, "pack-retry-order", { branch: "main" });
+    const attempts = failFirstTwoPackVerifications();
     const maintain = createWorktreeGitMaintenance(env);
     const now = Date.now() - 30 * 60_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
