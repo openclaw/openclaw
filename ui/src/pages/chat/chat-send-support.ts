@@ -6,6 +6,7 @@ import type { RetainedChatSubmission } from "../../app/chat-submissions.ts";
 import { t } from "../../i18n/index.ts";
 import { formatChatSelectionQuote } from "../../lib/chat/chat-selection-quote.ts";
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { parseSlashCommand } from "../../lib/chat/commands.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
@@ -81,10 +82,11 @@ export function formatChatQueueAdmissionError(
 
 export function isChatResetCommand(text: string) {
   const normalized = text.replace(/[^\P{Cc}\P{ASCII}\t\n\r]/gu, "").trim();
+  const parsed = parseSlashCommand(normalized);
   return (
     !text.includes("\0") &&
-    /^\/(?:new|reset)(?=[\s:]|$)/i.test(normalized) &&
-    !/^\/reset[^\S\n]*:?\s*soft(?:\s|$)/i.test(normalized)
+    (parsed?.command.key === "new" ||
+      (parsed?.command.key === "reset" && !/^\/reset[^\S\n]*:?\s*soft(?:\s|$)/i.test(normalized)))
   );
 }
 
