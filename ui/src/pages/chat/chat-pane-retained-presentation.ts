@@ -22,7 +22,6 @@ import {
 } from "./chat-details-outputs-binding.ts";
 import { refreshChatBranches, retireChatBranchRequests } from "./chat-history-branches.ts";
 import {
-  chatHistoryRequests,
   getAcceptedChatHistorySession,
   getChatHistoryLoadState,
   isInitialChatHistoryUnavailable,
@@ -308,10 +307,17 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
   };
   private retainedProgressCard: RetainedProgressCard | undefined;
 
+  protected hasProgressAccess(state: ChatPageHost): boolean {
+    return (
+      state.client?.recoveryScopeReady !== false && Boolean(getAcceptedChatHistorySession(state))
+    );
+  }
+
   protected get detailsProgressCardPresentation(): RetainedProgressCard | null {
     const state = this.state;
     if (
       !state ||
+      !this.hasProgressAccess(state) ||
       !this.presented ||
       this.isCurrentSessionArchived(state) ||
       parseCatalogSessionKey(state.sessionKey)
@@ -328,8 +334,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     const previous = this.retainedProgressCard;
     if (
       previous &&
-      (!chatHistoryRequests(state).acceptedHistory ||
-        previous.gatewayScope !== gatewayScope ||
+      (previous.gatewayScope !== gatewayScope ||
         previous.client !== state.client ||
         previous.sessionKey !== state.sessionKey ||
         previous.sessionId !== state.currentSessionId ||

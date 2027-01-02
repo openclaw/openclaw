@@ -361,7 +361,8 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
                 }
               : undefined,
             progressCard:
-              this.cachedSessionStatePending() && this.cachedSessionState()?.archived
+              !this.hasProgressAccess(state) ||
+              (this.cachedSessionStatePending() && this.cachedSessionState()?.archived)
                 ? null
                 : (detailsProgress?.card ??
                   (this.detailsProgressCardInitialLoading ? cached?.snapshot.progressCard : null)),

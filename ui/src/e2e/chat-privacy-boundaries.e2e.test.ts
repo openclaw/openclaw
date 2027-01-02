@@ -4,11 +4,13 @@ import { expect, it } from "vitest";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   controlUiSessionUrl,
+  defaultControlUiFeatureMethods,
   createControlUiMockBootstrapConfig,
   installControlUiMockBootstrapDocument,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
+import { openChatTaskProgress } from "./chat-details.test-support.ts";
 import { polledClipboard, twoFrames } from "./chat-presentation.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import {
@@ -115,9 +117,22 @@ async function seen(page: Page) {
 }
 
 const denial = "Synthetic access denied";
+const progressStep = "Check opening times";
 async function mountFirstChat(page: Page) {
   const gateway = await installMockGateway(page, {
     sessionKey: first.key,
+    featureMethods: [...defaultControlUiFeatureMethods, "progressCard.get"],
+    methodResponses: {
+      "progressCard.get": {
+        card: {
+          sessionKey: first.key,
+          revision: 1,
+          updatedAt: 1,
+          markdown: "Verify the sample itinerary",
+          steps: [{ step: progressStep, status: "in_progress" }],
+        },
+      },
+    },
     sessions: [first, second],
     sessionTranscripts: {
       [first.key]: transcript(firstBody),
@@ -477,6 +492,12 @@ suite.define(() => {
       { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
       async ({ page }) => {
         const gateway = await mountFirstChat(page);
+        const progress = await openChatTaskProgress(page);
+        if ((await progress.getAttribute("open")) === null) {
+          await progress.locator("summary").click();
+        }
+        await progress.locator(".task-progress-details__plan").getByText(progressStep).waitFor();
+        await gateway.deferNext("progressCard.get", { sessionKey: first.key });
         const sidebar = page.locator("openclaw-app-sidebar");
         const oldRow = sidebar.locator(`[data-session-key="${first.key}"]`);
         await oldRow.waitFor({ state: "visible" });
@@ -497,6 +518,7 @@ suite.define(() => {
         });
         await gateway.waitForRequest("sessions.list", { after: rosterAfter });
         await twoFrames(page);
+        expect(await page.getByText(progressStep).count()).toBe(0);
         const header = page.locator(".chat-pane-cache__pane--active .chat-pane__header");
         expect(await header.textContent()).not.toContain(first.label);
         expect(await page.title()).not.toContain(first.label);
@@ -518,6 +540,8 @@ suite.define(() => {
           { match: { sessionKey: first.key } },
         );
         await gateway.resolveDeferred("sessions.list");
+        await page.getByText(denial, { exact: false }).first().waitFor();
+        expect(await page.getByText(progressStep).count()).toBe(0);
         await sidebar.locator(`[data-session-key="${second.key}"]`).waitFor({ state: "visible" });
         expect(await sidebar.textContent()).not.toContain(first.label);
         expect(await header.textContent()).not.toContain(first.label);

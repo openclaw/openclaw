@@ -363,9 +363,13 @@ it.each([
     retire(f);
     await pane.updateComplete;
     expect(pane.readProgressCardScope().target).toBeUndefined();
-    expect(pane.chatProps?.progressCard).toEqual(
-      transition === "reconnect" || transition === "disconnect" ? card : null,
-    );
+    expect(pane.chatProps?.progressCard).toBeNull();
+    if (transition === "reconnect" || transition === "disconnect") {
+      expect(f.progress.get({ sessionKey: card.sessionKey })).toEqual(card);
+      f.setState({ connected: true });
+      await loadChatHistory(state, { deferBranches: true });
+      await vi.waitFor(() => expect(pane.chatProps?.progressCard).toEqual(card));
+    }
     expect(request.mock.calls.filter(([method]) => method === "progressCard.get")).toHaveLength(1);
   },
 );

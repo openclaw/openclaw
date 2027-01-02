@@ -1,14 +1,17 @@
 import { expect, it } from "vitest";
 import type { AppSidebarElement } from "../components/app-sidebar.tsx";
+import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-support.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { openChatDetails } from "./chat-details.test-support.ts";
+import { getInitialHistoryRequests } from "./chat-initial-history.test-support.ts";
+import { twoFrames } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Cached composer display reconciliation" });
 
 suite.define(() => {
-  it("keeps cached composer controls visually settled without accepting input before live settings", async () => {
+  it("withholds saved history and keeps composer controls stable as current settings arrive", async () => {
     await suite.withPage(
       { viewport: { width: 1719, height: 1000 }, serviceWorkers: "block" },
       async ({ page }) => {
@@ -88,8 +91,8 @@ suite.define(() => {
             mainKey: "main",
             scope: "per-sender",
           });
-        const releaseAgents = async () => {
-          await gateway.waitForRequest("agents.list");
+        const releaseAgents = async (after = 0) => {
+          await gateway.waitForRequest("agents.list", { after });
           await gateway.resolveDeferred("agents.list");
         };
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
@@ -156,7 +159,49 @@ suite.define(() => {
         const liveAppearance = await appearance();
         const liveStopAppearance = await stopAppearance();
         await expect.poll(() => ring.getAttribute("aria-label")).toContain("14%");
-        await page.addInitScript(() => {
+        const expectWithheld = async () => {
+          await twoFrames(page);
+          expect(await page.getByText(text, { exact: true }).count()).toBe(0);
+          expect(await ring.count()).toBe(0);
+          expect(await stop.count()).toBe(0);
+          expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
+          expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
+          expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        };
+        const holdHistory = async (mode: "reload" | "reconnect" = "reload") => {
+          const reload = mode === "reload";
+          const prior = reload ? 0 : (await getInitialHistoryRequests(gateway, sessionKey)).length;
+          const connect = reload ? 0 : await gateway.deferNext("connect");
+          let agentsAfter = 0;
+          if (reload) {
+            await page.reload();
+          } else {
+            await gateway.deferNext("sessions.describe");
+            await gateway.deferNext("sessions.list");
+            agentsAfter = await gateway.deferNext("agents.list");
+            await gateway.closeLatest(4000, "Reconnecting the same session");
+          }
+          await gateway.waitForRequest("connect", { after: connect });
+          await page
+            .locator(".loading-skeleton, .chat-thread .lazy-view-state--loading")
+            .first()
+            .waitFor();
+          await expectWithheld();
+          await gateway.deferNext("chat.startup", { sessionKey });
+          await gateway.resolveDeferred("connect");
+          await expect
+            .poll(() => getInitialHistoryRequests(gateway, sessionKey))
+            .toHaveLength(prior + 1);
+          await pane.locator(".chat-thread .lazy-view-state--loading").waitFor();
+          await expectWithheld();
+          return agentsAfter;
+        };
+        const admitHistory = async () => {
+          await gateway.resolveDeferred("chat.startup", undefined, { match: { sessionKey } });
+          await page.getByText(text, { exact: true }).waitFor();
+        };
+        const sampleControls = (reload: boolean) => {
           const frames: {
             at: number;
             controls: { selector: string; x: number; width: number; text: string }[];
@@ -164,14 +209,22 @@ suite.define(() => {
           Reflect.set(window, "composerControlFrames", frames);
           let previous = "";
           const sample = () => {
+            if (
+              reload &&
+              !frames.length &&
+              !document.querySelector(".chat-thread .chat-virtual-row")
+            ) {
+              requestAnimationFrame(sample);
+              return;
+            }
             const selectors = [
-              ".agent-chat__composer-trail",
+              ...(reload
+                ? [".agent-chat__composer-trail", ".context-usage", ".agent-chat__composer-actions"]
+                : []),
               ".agent-chat__composer-controls",
-              ".context-usage",
               "[data-chat-model-select]",
               "[data-chat-thinking-select]",
               "[data-chat-permission-select]",
-              ".agent-chat__composer-actions",
             ];
             const controls = selectors.flatMap((selector) => {
               const element = document.querySelector(selector);
@@ -192,7 +245,7 @@ suite.define(() => {
               frames.push({ at: performance.now(), controls });
               previous = signature;
             }
-            if (document.querySelector(".agent-chat__input")) {
+            if (reload && document.querySelector(".agent-chat__input")) {
               const sampledRing = document.querySelector(".context-ring");
               if (!Reflect.has(window, "firstComposerContext")) {
                 Reflect.set(window, "firstComposerContext", {
@@ -206,33 +259,45 @@ suite.define(() => {
             }
           };
           requestAnimationFrame(sample);
-        });
-        await page.reload();
-        await gateway.waitForRequest("connect");
-        await page.getByText(text, { exact: true }).waitFor();
-        expect(
-          await pane.evaluate(
-            (element) => Reflect.get(element, "state").sessions.state.resultCached,
-          ),
-        ).toBe(true);
+        };
+        const expectStableControls = async (count: number) => {
+          const frames = await page.evaluate(async () => {
+            await new Promise(requestAnimationFrame);
+            Reflect.set(window, "composerControlFramesStopped", true);
+            return Reflect.get(window, "composerControlFrames");
+          });
+          expect(frames.length).toBeGreaterThan(0);
+          expect(frames[0].controls).toHaveLength(count);
+          for (const frame of frames) {
+            expect(frame.controls).toHaveLength(frames[0].controls.length);
+            for (const [index, control] of frame.controls.entries()) {
+              expect(
+                Math.abs(control.x - frames[0].controls[index].x),
+                control.selector,
+              ).toBeLessThanOrEqual(1);
+              expect(
+                Math.abs(control.width - frames[0].controls[index].width),
+                control.selector,
+              ).toBeLessThanOrEqual(1);
+              expect(control.text, control.selector).toBe(frames[0].controls[index].text);
+            }
+          }
+        };
+        const freshHistory = "Current history from the Gateway.";
+        const settingsAfter = await holdHistory("reconnect");
+        await gateway.waitForRequest("agents.list", { after: settingsAfter });
+        await page.evaluate(sampleControls, false);
+        const pendingPermissionBox = await permission.boundingBox();
+        expect(pendingPermissionBox).not.toBeNull();
         await pane
           .locator(".agent-chat__input")
           .screenshot({ path: `${suite.artifactDir}/cached-composer.png` });
         expect(await appearance()).toEqual(liveAppearance);
-        expect(
-          await page.evaluate(async () => {
-            await new Promise(requestAnimationFrame);
-            return Reflect.get(window, "firstComposerContext");
-          }),
-        ).toEqual({
-          label: "Session context usage: 14k of 100k (14%)",
-          opacity: "1",
-        });
-        expect(await ring.getAttribute("aria-label")).toContain("14%");
-        expect(await stopAppearance()).toEqual(liveStopAppearance);
-        expect(await stop.isDisabled()).toBe(true);
-        await stop.click({ force: true });
-        expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
+        await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("high");
+        expect(await model.textContent()).toContain("Reasoning example");
+        expect(await model.getAttribute("aria-busy")).toBe("false");
+        expect(await permission.getAttribute("data-chat-select-value")).toBe("");
+        expect(await permission.isDisabled()).toBe(true);
         for (const control of [model, effort, permission]) {
           expect(await control.getAttribute("aria-disabled")).toBe("true");
           expect(await control.getAttribute("aria-description")).toContain("Refreshing");
@@ -244,50 +309,79 @@ suite.define(() => {
           0,
         );
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
-        const freshHistory = "Live history arrived before the session row.";
-        await gateway.setMethodResponse("chat.startup", {
-          sessionId: cached.sessionId,
-          messages: [
-            { role: "assistant", content: text },
-            { role: "assistant", content: freshHistory },
-          ],
-        });
-        await gateway.resolveDeferred("connect");
-        await pane.locator("p").getByText(freshHistory, { exact: true }).waitFor();
+        const messages = [
+          { role: "assistant", content: text },
+          { role: "assistant", content: freshHistory },
+        ];
+        await gateway.resolveDeferred(
+          "chat.startup",
+          { sessionId: cached.sessionId, messages },
+          { match: { sessionKey } },
+        );
+        await expect
+          .poll(() => pane.evaluate((element) => Reflect.get(element, "state").chatMessages))
+          .toContainEqual(expect.objectContaining({ content: freshHistory }));
+        await expectWithheld();
+        expect(await pane.getByText(freshHistory, { exact: true }).count()).toBe(0);
         expect(await permission.getAttribute("data-chat-select-value")).toBe("");
+        expect(await permission.textContent()).toContain("Full access");
         expect(await permission.isDisabled()).toBe(true);
         await releaseSessionRow();
+        await expect.poll(() => permission.isEnabled()).toBe(true);
+        await expect.poll(() => stop.isEnabled()).toBe(true);
+        expect(await stopAppearance()).toEqual(liveStopAppearance);
+        expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
+        expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        expect(await ring.getAttribute("aria-label")).toContain("14%");
+        await gateway.resolveDeferred("sessions.list");
+        await releaseAgents(settingsAfter);
+        await expect.poll(() => permission.isEnabled()).toBe(true);
+        await expect.poll(() => model.getAttribute("aria-disabled")).toBe("false");
+        await expect.poll(() => effort.getAttribute("aria-disabled")).toBe("false");
+        await twoFrames(page);
+        expect(await permission.textContent()).toContain("Full access");
+        expect(await permission.boundingBox()).toEqual(pendingPermissionBox);
+        await expectStableControls(4);
+        await page.addInitScript(sampleControls, true);
+        await holdHistory();
+        expect(
+          await pane.evaluate(
+            (element) => Reflect.get(element, "state").sessions.state.resultCached,
+          ),
+        ).toBe(false);
+        await releaseAgents();
+        await releaseSessionRow();
+        const details = pane.locator(".chat-details--docked[data-open]");
+        await details.waitFor({ state: "attached" });
+        await waitForLayoutSettled(page, ".agent-chat__composer-trail, .chat-details--docked");
+        expect(await page.getByText(text, { exact: true }).count()).toBe(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        await gateway.setHistoryMessages(messages);
+        await admitHistory();
+        await pane.locator("p").getByText(freshHistory, { exact: true }).waitFor();
+        await details.waitFor();
+        expect(
+          await page.evaluate(async () => {
+            await new Promise(requestAnimationFrame);
+            return Reflect.get(window, "firstComposerContext");
+          }),
+        ).toEqual({
+          label: "Session context usage: 14k of 100k (14%)",
+          opacity: "1",
+        });
+        expect(await ring.getAttribute("aria-label")).toContain("14%");
+        expect(await stopAppearance()).toEqual(liveStopAppearance);
+        await gateway.waitForRequest("sessions.list");
         await expect.poll(() => permission.isEnabled()).toBe(true);
         await expect.poll(() => model.getAttribute("aria-disabled")).toBe("false");
         expect(await stop.isEnabled()).toBe(true);
         expect(await permission.textContent()).toContain("Full access");
-        const pendingPermissionBox = await permission.boundingBox();
-        await releaseAgents();
-        await expect.poll(() => permission.textContent()).toContain("Full access");
-        expect(await permission.boundingBox()).toEqual(pendingPermissionBox);
         await flushSnapshot();
         await pane
           .locator(".agent-chat__input")
           .screenshot({ path: `${suite.artifactDir}/live-composer.png` });
-        const frames = await page.evaluate(async () => {
-          await new Promise(requestAnimationFrame);
-          Reflect.set(window, "composerControlFramesStopped", true);
-          return Reflect.get(window, "composerControlFrames");
-        });
-        for (const frame of frames) {
-          expect(frame.controls).toHaveLength(frames[0].controls.length);
-          for (const [index, control] of frame.controls.entries()) {
-            expect(
-              Math.abs(control.x - frames[0].controls[index].x),
-              control.selector,
-            ).toBeLessThanOrEqual(1);
-            expect(
-              Math.abs(control.width - frames[0].controls[index].width),
-              control.selector,
-            ).toBeLessThanOrEqual(1);
-            expect(control.text, control.selector).toBe(frames[0].controls[index].text);
-          }
-        }
+        await expectStableControls(7);
         expect(await appearance()).toEqual(liveAppearance);
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
 
@@ -299,31 +393,11 @@ suite.define(() => {
           permissionMode: "workspace",
           totalTokens: 42_000,
         };
-        await setAgentDefault("guarded");
+        const retainedRing = await ring.elementHandle();
         await gateway.setSessionsListResponse({ sessions: [live] });
         await gateway.setMethodResponse("sessions.describe", { session: live });
-        await gateway.setMethodResponse("chat.startup", {
-          sessionId: live.sessionId,
-          sessionInfo: live,
-          messages: [{ role: "assistant", content: text }],
-        });
-        await page.reload();
-        await gateway.waitForRequest("connect");
-        await page.getByText(text, { exact: true }).waitFor();
-        await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("high");
-        expect(await model.textContent()).toContain("Reasoning example");
-        expect(await model.getAttribute("aria-busy")).toBe("false");
-        expect(await model.getAttribute("aria-disabled")).toBe("true");
-        expect(await effort.getAttribute("aria-disabled")).toBe("true");
-        expect(await permission.getAttribute("data-chat-select-value")).toBe("");
-        expect(await permission.isDisabled()).toBe(true);
-        expect(await ring.getAttribute("aria-label")).toContain("14%");
-        const retainedRing = await ring.elementHandle();
-        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
-        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-
-        await gateway.resolveDeferred("connect");
-        await releaseSessionRow();
+        await gateway.waitForRequest("sessions.list");
+        await gateway.resolveDeferred("sessions.list");
         await expect
           .poll(() => model.getAttribute("data-chat-select-value"))
           .toBe("openai/alternate-example");
@@ -338,7 +412,12 @@ suite.define(() => {
             (element) => element === document.querySelector(".context-ring"),
           ),
         ).toBe(true);
+        await setAgentDefault("guarded");
+        await holdHistory();
         await releaseAgents();
+        await admitHistory();
+        await releaseSessionRow();
+        await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("low");
         expect(await permission.getAttribute("data-chat-select-value")).toBe("workspace");
         await flushSnapshot();
 
@@ -349,46 +428,46 @@ suite.define(() => {
           thinkingLevel: undefined,
           permissionMode: undefined,
         };
-        await gateway.setSessionsListResponse({ sessions: [cleared] });
-        await gateway.setMethodResponse("sessions.describe", { session: cleared });
-        await gateway.setMethodResponse("chat.startup", {
-          sessionId: cleared.sessionId,
-          sessionInfo: cleared,
-          messages: [{ role: "assistant", content: text }],
-        });
-        await page.reload();
-        await gateway.waitForRequest("connect");
-        await page.getByText(text, { exact: true }).waitFor();
+        const offline = async () => {
+          await gateway.setOnline(false);
+          await page.locator(".agent-chat__input--offline").waitFor();
+          await expectWithheld();
+          expect(await permission.isDisabled()).toBe(true);
+        };
+        const reconnect = async () => {
+          const after = await gateway.deferNext("agents.list");
+          await gateway.setOnline(true);
+          await page.getByText(text, { exact: true }).waitFor();
+          await expect.poll(() => permission.isEnabled()).toBe(true);
+          return after;
+        };
+        await offline();
         await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("low");
         expect(await permission.getAttribute("data-chat-select-value")).toBe("workspace");
-        expect(await permission.isDisabled()).toBe(true);
-        await gateway.resolveDeferred("connect");
-        await releaseSessionRow();
+        await gateway.setSessionsListResponse({ sessions: [cleared] });
+        await gateway.setMethodResponse("sessions.describe", { session: cleared });
+        const agentsAfter = await reconnect();
         await expect.poll(() => model.textContent()).toContain("Reasoning example");
         await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("");
         await expect.poll(() => effort.textContent()).toContain("Medium");
         await expect.poll(() => permission.getAttribute("data-chat-select-value")).toBe("");
         await expect.poll(() => permission.isEnabled()).toBe(true);
+        await releaseAgents(agentsAfter);
         await expect.poll(() => permission.textContent()).toContain("Ask me");
-        await releaseAgents();
         await flushSnapshot();
         for (const [next, previousLabel, nextLabel] of [
           ["full", "Ask me", "Full access"],
           [undefined, "Full access", "Default"],
         ] as const) {
+          await offline();
           await setAgentDefault(next);
-          await page.reload();
-          await gateway.waitForRequest("connect");
-          await page.getByText(text, { exact: true }).waitFor();
           await expect.poll(() => permission.textContent()).toContain(previousLabel);
           const retainedPermission = await permission.elementHandle();
           const before = await permission.boundingBox();
-          await gateway.resolveDeferred("connect");
-          await releaseSessionRow();
-          await expect.poll(() => permission.isEnabled()).toBe(true);
+          const after = await reconnect();
           expect(await permission.textContent()).toContain(previousLabel);
           expect(await permission.boundingBox()).toEqual(before);
-          await releaseAgents();
+          await releaseAgents(after);
           await expect.poll(() => permission.textContent()).toContain(nextLabel);
           expect(
             await retainedPermission!.evaluate(
@@ -397,10 +476,12 @@ suite.define(() => {
           ).toBe(true);
           await flushSnapshot();
         }
-        await page.reload();
-        await gateway.waitForRequest("connect");
-        await page.getByText(text, { exact: true }).waitFor();
+        await holdHistory();
+        await releaseAgents();
+        await admitHistory();
         expect(await permission.textContent()).toBe("Default");
+        expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
+        expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
       },
