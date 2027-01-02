@@ -3263,6 +3263,7 @@ src/sessions/session-run-error-presentation.ts
 src/sessions/user-turn-media.ts
 src/shared/channel-read-authority.ts
 src/shared/plugin-inline-view.ts
+src/shared/plugin-notice.ts
 src/shared/tool-approval-reviews.ts
 src/shared/tool-grant.ts
 src/agents/agent-lifecycle-parent-state.ts

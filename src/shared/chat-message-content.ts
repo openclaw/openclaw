@@ -145,7 +145,11 @@ export function resolveSavedAssistantNotice(message: unknown) {
     if (key?.startsWith("restart-sentinel-notice:")) {
       return "restart";
     }
-    return readPluginNoticeData(row, "cron", "system-notice") ? "automation" : undefined;
+    return readPluginNoticeData(row, "cron", "system-notice")
+      ? "automation"
+      : key?.startsWith("skill-workshop-notice:") && key.length > "skill-workshop-notice:".length
+        ? "skill"
+        : undefined;
   }
   if (row.model !== AUTOMATION_RESULT_MODEL || !key) {
     return undefined;

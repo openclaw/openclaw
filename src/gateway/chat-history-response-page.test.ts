@@ -42,6 +42,7 @@ const bounded = {
 const answerReference = { __openclaw: { id: "row-1", reason: "oversized", truncated: true } };
 const deliveryMirror = { provider: "openclaw", model: "delivery-mirror" };
 const idempotencyKey = "restart-sentinel-notice:example:1";
+const skillNoticeKey = "skill-workshop-notice:example";
 const automationResult = { provider: "openclaw", model: "automation-result" };
 const failureKey = "cron-failure-alert:example:1";
 const completionKey = "cron-current-completion:example:1";
@@ -77,6 +78,12 @@ it.each([
     "projected restart notice",
     9216,
     { ...deliveryMirror, __openclaw: { ...entry(3), idempotencyKey } },
+  ],
+  ["Skill Workshop notice", 32, { ...deliveryMirror, idempotencyKey: skillNoticeKey }],
+  [
+    "projected Skill Workshop notice",
+    9216,
+    { ...deliveryMirror, __openclaw: { ...entry(3), idempotencyKey: skillNoticeKey } },
   ],
   ["automation failure alert", 32, { ...automationResult, idempotencyKey: failureKey }],
   [

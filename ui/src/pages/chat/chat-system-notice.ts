@@ -4,7 +4,6 @@ import { resolveSavedAssistantNotice } from "../../../../src/shared/chat-message
 import { readPluginNoticeView } from "../../../../src/shared/plugin-notice.js";
 import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import { readSkillWorkshopChangeNotice } from "../../../../src/shared/skill-workshop-change-notice.js";
-import { isOpenClawDeliveryMirrorAssistantMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
@@ -218,12 +217,7 @@ export function projectChatSystemNotice(
     });
   }
   const noticeKey = raw?.idempotencyKey ?? asRecord(raw?.["__openclaw"])?.idempotencyKey;
-  const legacySkillNotice =
-    isOpenClawDeliveryMirrorAssistantMessage(item.message) &&
-    typeof noticeKey === "string" &&
-    noticeKey.startsWith("skill-workshop-notice:") &&
-    noticeKey.length > "skill-workshop-notice:".length;
-  const skillNoticeMessage = (skillChanges || legacySkillNotice) && readMessage();
+  const skillNoticeMessage = (skillChanges || savedNotice === "skill") && readMessage();
   if (skillNoticeMessage) {
     return notice({
       text: skillChanges ? "" : (extractTextCached(item.message) ?? ""),
