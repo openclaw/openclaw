@@ -579,68 +579,76 @@ describe("subagent announce formatting", () => {
     }
   });
 
-  it("sends complete failure findings and usage privately without waiting for siblings", async () => {
-    setConfigOverride({
-      session: sessionConfig,
-      messages: { groupChat: { visibleReplies: "message_tool" } },
-    });
-    registry.countPendingDescendantRuns.mockImplementation((key) => (key === requesterKey ? 1 : 0));
-    const findings = `${"finding ".repeat(200)}complete-tail`;
-    const outcome = { status: "error", error: "boom" } as const;
-    const child = publishAnnounceRunFixture(
-      makeChildCompletion(requesterKey, "test", findings, {
-        runId: "run-direct-completion",
-        childSessionKey: childKey,
-        execution: { endedAt: 20, outcome },
-      }),
-    );
-    setCompletionSessions();
-    sessionStore[childKey] = session("child-session", {
-      inputTokens: 12,
-      outputTokens: 1000,
-      totalTokens: 197000,
-      totalTokensFresh: true,
-      totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
-    });
-    const call = await deliverCompletion({
-      childRunId: "run-direct-completion",
-      roundOneReply: undefined,
-      terminalReply: child.completion?.terminalReply,
-      outcome,
-    });
-    expect(call.params).toMatchObject({
-      channel: "discord",
-      to: "channel:12345",
-      sessionKey: requesterKey,
-      deliver: false,
-      sourceReplyDeliveryMode: "message_tool_only",
-      message: RUNTIME_EVENT_USER_PROMPT,
-    });
-    expect(call.params?.internalEvents?.[0]).toMatchObject({
-      type: "task_completion",
-      childSessionId: "child-session",
-      taskLabel: "do thing",
-      statusLabel: "failed: boom",
-      result: findings,
-      statsLine: expect.stringMatching(/tokens 1\.0k \(in 12 \/ out 1\.0k\).*context 197\.0k/),
-    });
-    expectInputProvenance(call.params, childKey);
-    expectText(
-      getAgentCallContext(call),
-      [
-        findings,
-        "Keep this internal context private",
-        "if replies there must go through the message tool, send the update with it",
-      ],
-      [
-        SILENT_REPLY_TOKEN,
-        "✅ Subagent",
-        "There are still",
-        "wait for the remaining results",
-        "is delivered to the user",
-      ],
-    );
-  });
+  it.each([
+    ["boom", "failed: boom"],
+    ["Gateway stopped", "interrupted by Gateway restart"],
+  ])(
+    "sends complete findings and usage of a child that ended with %j privately without waiting for siblings",
+    async (error, statusLabel) => {
+      setConfigOverride({
+        session: sessionConfig,
+        messages: { groupChat: { visibleReplies: "message_tool" } },
+      });
+      registry.countPendingDescendantRuns.mockImplementation((key) =>
+        key === requesterKey ? 1 : 0,
+      );
+      const findings = `${"finding ".repeat(200)}complete-tail`;
+      const outcome = { status: "error", error } as const;
+      const child = publishAnnounceRunFixture(
+        makeChildCompletion(requesterKey, "test", findings, {
+          runId: "run-direct-completion",
+          childSessionKey: childKey,
+          execution: { endedAt: 20, outcome },
+        }),
+      );
+      setCompletionSessions();
+      sessionStore[childKey] = session("child-session", {
+        inputTokens: 12,
+        outputTokens: 1000,
+        totalTokens: 197000,
+        totalTokensFresh: true,
+        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+      });
+      const call = await deliverCompletion({
+        childRunId: "run-direct-completion",
+        roundOneReply: undefined,
+        terminalReply: child.completion?.terminalReply,
+        outcome,
+      });
+      expect(call.params).toMatchObject({
+        channel: "discord",
+        to: "channel:12345",
+        sessionKey: requesterKey,
+        deliver: false,
+        sourceReplyDeliveryMode: "message_tool_only",
+        message: RUNTIME_EVENT_USER_PROMPT,
+      });
+      expect(call.params?.internalEvents?.[0]).toMatchObject({
+        type: "task_completion",
+        childSessionId: "child-session",
+        taskLabel: "do thing",
+        statusLabel,
+        result: findings,
+        statsLine: expect.stringMatching(/tokens 1\.0k \(in 12 \/ out 1\.0k\).*context 197\.0k/),
+      });
+      expectInputProvenance(call.params, childKey);
+      expectText(
+        getAgentCallContext(call),
+        [
+          findings,
+          "Keep this internal context private",
+          "if replies there must go through the message tool, send the update with it",
+        ],
+        [
+          SILENT_REPLY_TOKEN,
+          "✅ Subagent",
+          "There are still",
+          "wait for the remaining results",
+          "is delivered to the user",
+        ],
+      );
+    },
+  );
 
   it("does not duplicate to main channel when two active bound sessions complete from the same requester channel", async () => {
     sessionStore = {

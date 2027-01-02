@@ -65,6 +65,7 @@ import {
   createLazyRuntimeSurface,
 } from "../shared/lazy-runtime.js";
 import { onUserProfilesChanged } from "../state/user-profile-events.js";
+import { isRequestedChatStop } from "./chat-abort-diagnostics.js";
 import {
   bindChatAbortTerminalDispatch,
   captureChatAbortRegistrationGuard,
@@ -210,6 +211,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   const unsubscribePrivateAuditEvents = onAgentAuditEvent(auditRecorder.record);
   const unsubscribeToolAuditEvents = onTrustedToolExecutionEvent(auditRecorder.recordTool);
   const sessionLifecyclePersistence = createSessionLifecyclePersistenceOwner();
+  params.chatRunState.persistSessionAbort = sessionLifecyclePersistence.persistAbort;
   const agentEventDispatches = new Set<Promise<void>>();
   const eventRowOwners = new WeakMap<
     AgentEventRuntimePayload,
@@ -510,7 +512,12 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
           ) {
             presentation.event = evt;
           }
+          const terminalEntry =
+            terminalEntries?.get(evt.runId) ?? terminalEntries?.get(clientRunId);
           const persistence = sessionLifecyclePersistence.observe({
+            stopRequested:
+              evt.data.aborted === true &&
+              isRequestedChatStop(terminalEntry?.adapter.abortDiagnosticReason),
             queuedCancellation:
               terminalEntries?.get(evt.runId)?.adapter.sessionLifecycleState ===
                 "cancelled-while-queued" && evt.data.startedAt === undefined,

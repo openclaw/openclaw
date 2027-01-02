@@ -1,27 +1,16 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.CronEditorDraftState
-import ai.openclaw.app.GatewayCronActionState
 import ai.openclaw.app.GatewayCronJobDetail
-import ai.openclaw.app.GatewayCronRunHistoryState
 import ai.openclaw.app.i18n.NativeStringResources
 import ai.openclaw.app.parseGatewayCronJobDetail
 import ai.openclaw.app.ui.design.ClawDesignTheme
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.runtime.State
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.core.os.LocaleListCompat
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -55,93 +44,35 @@ class CronDeletionIdentityTest {
   }
 
   @Test
-  fun confirmationIdentifiesTheAutomationAndCancellationDoesNotDeleteIt() {
+  fun confirmationNamesTheAutomationAndOnlyDeletesOnConfirm() {
     val job = automation("d76e4c30-3d24-4ad2-8d01-fda4eab3b104", "Daily report")
-    val selected = mutableStateOf(job)
-    val deleted = mutableListOf<String>()
-    showPanel(selected, deleted)
+    var deleted = 0
+    var dismissed = 0
+    composeRule.setContent {
+      ClawDesignTheme { CronDeleteDialog(job, running = false, nameRepeats = true, gatewayName = "Studio", onDelete = { deleted++ }, onDismiss = { dismissed++ }) }
+    }
 
-    openConfirmation()
-    inDialog(job.name).assertIsDisplayed()
+    inDialog("Delete Daily report?").assertIsDisplayed()
     inDialog(job.id).assertIsDisplayed()
-    inDialog("This permanently removes the automation and its schedule from the gateway.").assertIsDisplayed()
-    assertEquals(emptyList<String>(), deleted)
-
+    inDialog("This permanently removes the automation and its schedule from Studio.").assertIsDisplayed()
     inDialog("Cancel").performClick()
-    composeRule.waitForIdle()
-    composeRule.onNode(isDialog()).assertDoesNotExist()
-    assertEquals(emptyList<String>(), deleted)
-
-    openConfirmation()
-    inDialog(job.name).assertIsDisplayed()
-    inDialog(job.id).assertIsDisplayed()
+    assertEquals(0 to 1, deleted to dismissed)
     inDialog("Delete").performClick()
-    composeRule.waitForIdle()
-    composeRule.onNode(isDialog()).assertDoesNotExist()
-    assertEquals(listOf(job.id), deleted)
+    assertEquals(1, deleted)
   }
 
   @Test
-  fun changingToAnEquallyNamedAutomationRetiresTheOldConfirmation() {
-    val first = automation("d76e4c30-3d24-4ad2-8d01-fda4eab3b104", "Daily report")
-    val second = automation("7c9b6d8e-0e4c-4a53-b93f-7cf58aac6f76", "Daily report")
-    val selected = mutableStateOf(first)
-    val deleted = mutableListOf<String>()
-    showPanel(selected, deleted)
+  fun aRunningAutomationCannotBeDeleted() {
+    val job = automation("7c9b6d8e-0e4c-4a53-b93f-7cf58aac6f76", "Check links")
+    composeRule.setContent {
+      ClawDesignTheme { CronDeleteDialog(job, running = true, nameRepeats = false, gatewayName = "Studio", onDelete = {}, onDismiss = {}) }
+    }
 
-    openConfirmation()
-    inDialog(first.id).assertIsDisplayed()
-    composeRule.runOnIdle { selected.value = second }
-    composeRule.waitForIdle()
-    composeRule.onNode(isDialog()).assertDoesNotExist()
-    assertEquals(emptyList<String>(), deleted)
-
-    openConfirmation()
-    inDialog(second.name).assertIsDisplayed()
-    inDialog(second.id).assertIsDisplayed()
-    inDialog(first.id).assertDoesNotExist()
-    inDialog("Delete").performClick()
-    composeRule.waitForIdle()
-    composeRule.onNode(isDialog()).assertDoesNotExist()
-    assertEquals(listOf(second.id), deleted)
-  }
-
-  private fun openConfirmation() {
-    val delete = composeRule.onNodeWithText("Delete Automation")
-    delete.performScrollTo()
-    delete.performClick()
-    composeRule.waitForIdle()
-    composeRule.onNode(isDialog()).assertIsDisplayed()
+    inDialog("Check links is running").assertIsDisplayed()
+    inDialog("Delete").assertDoesNotExist()
   }
 
   private fun inDialog(text: String): SemanticsNodeInteraction = composeRule.onNode(hasText(text) and hasAnyAncestor(isDialog()))
-
-  private fun showPanel(
-    selected: State<GatewayCronJobDetail>,
-    deleted: MutableList<String>,
-  ) {
-    composeRule.setContent {
-      val job = selected.value
-      ClawDesignTheme {
-        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-          CronJobManagementPanel(
-            job = job,
-            editorDraft = CronEditorDraftState.from(job),
-            onEditorDraftChange = {},
-            historyState = GatewayCronRunHistoryState.Idle,
-            actionState = GatewayCronActionState.Idle,
-            runPending = false,
-            operatorAdminScopeAvailable = true,
-            onRun = {},
-            onToggleEnabled = {},
-            onSave = {},
-            onRefreshHistory = {},
-            onDelete = { deleted.add(job.id) },
-          )
-        }
-      }
-    }
-  }
 
   private fun automation(
     id: String,

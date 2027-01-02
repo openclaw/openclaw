@@ -1,16 +1,18 @@
 import { createSignal, onSettled } from "solid-js";
 import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
-import type { watchSentMessage } from "./chat-sent-state.runtime.tsx";
+import type { AttributionState } from "./chat-sent-state.runtime.tsx";
 
-export function createSentState(
+export function createAttributionState(
   sent: () => unknown,
-  message: Parameters<typeof watchSentMessage>[1],
+  message: () => unknown,
+  triggerId: () => string | undefined,
 ) {
   const gateway = useOptionalApplication()?.gateway;
-  const [live, setLive] = createSignal<ReturnType<typeof watchSentMessage>>();
+  const [state, publish] = createSignal<AttributionState>();
   onSettled(() => {
-    if (!sent()) {
+    const id = triggerId();
+    if (!sent() && !(id && gateway)) {
       return undefined;
     }
     let disposed = false;
@@ -18,10 +20,7 @@ export function createSentState(
     void retryControlUiImport(() => import("./chat-sent-state.runtime.tsx")).then(
       (runtime) => {
         if (!disposed) {
-          const watched = runtime.watchSentMessage(gateway, message);
-          stop = gateway?.subscribeEvents(watched.onEvent);
-          void watched.read();
-          setLive(watched);
+          stop = runtime.watchAttribution(gateway, message, id, publish);
         }
       },
       () => undefined,
@@ -31,5 +30,8 @@ export function createSentState(
       stop?.();
     };
   });
-  return live;
+  return {
+    live: () => state()?.live,
+    automationName: () => (state()?.jobId === triggerId() ? state()?.name : undefined),
+  };
 }

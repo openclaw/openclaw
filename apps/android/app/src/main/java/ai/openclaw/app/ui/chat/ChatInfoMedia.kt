@@ -51,6 +51,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -252,7 +253,8 @@ internal fun ChatArtifactViewer(
 ) {
   if (item.type != "image") {
     ClawSheet(title = item.title, onDismissRequest = onDismiss) {
-      ChatFileAttachment(item.asContent(), resolverReady = connected, loadMedia = viewModel::loadChatMediaArtifact)
+      val export = rememberChatAttachmentExportUi(viewModel.chatAttachmentExporter, online = connected, reconnect = viewModel::refreshGatewayConnection)
+      CompositionLocalProvider(LocalChatAttachmentExport provides export) { ChatFileAttachment(item.asContent()) }
     }
     return
   }

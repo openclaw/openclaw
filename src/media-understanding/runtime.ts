@@ -1,5 +1,9 @@
 import path from "node:path";
-import { kindFromMime, mimeTypeFromFilePath } from "@openclaw/media-core/mime";
+import {
+  isTextMistakenForMedia,
+  kindFromMime,
+  mimeTypeFromFilePath,
+} from "@openclaw/media-core/mime";
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { isMediaUnderstandingSkipError } from "../../packages/media-understanding-common/src/errors.js";
@@ -187,7 +191,9 @@ async function runFileInScope(
       },
     };
   }
-  const providerRegistry = execution?.providerRegistry ?? buildProviderRegistry(undefined, cfg);
+  let providerRegistry = execution?.providerRegistry;
+  const resolveProviderRegistry = () =>
+    (providerRegistry ??= buildProviderRegistry(undefined, cfg));
   const agentDir =
     params.agentDir ?? (params.agentId ? resolveAgentDir(cfg, params.agentId) : undefined);
   const cache = createMediaAttachmentCache(attachments, {
@@ -201,10 +207,15 @@ async function runFileInScope(
       params.capability === "image" &&
       attachment?.path &&
       !attachment.mime &&
-      !path.extname(attachment.path) &&
+      !mimeTypeFromFilePath(attachment.path) &&
       resolveScopeDecision({ scope: config.scope, ctx }) !== "deny"
     ) {
-      const entries = resolveModelEntries({ cfg, capability: "image", config, providerRegistry });
+      const entries = resolveModelEntries({
+        cfg,
+        capability: "image",
+        config,
+        providerRegistry: resolveProviderRegistry(),
+      });
       const maxBytes = entries.length
         ? Math.max(
             ...entries.map(({ entry }) =>
@@ -219,7 +230,11 @@ async function runFileInScope(
           timeoutMs: resolveMediaRuntimeTimeoutMs(params.timeoutMs),
           signal: execution?.signal,
         });
-        if (media.classification.class === "image") {
+        if (
+          media.classification.class === "image" &&
+          media.mime &&
+          !isTextMistakenForMedia(media.buffer, media.mime)
+        ) {
           attachment.mime = media.mime;
         }
       } catch (error) {
@@ -238,7 +253,7 @@ async function runFileInScope(
       ...(params.agentId ? { agentId: params.agentId } : {}),
       ...(agentDir ? { agentDir } : {}),
       ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
-      providerRegistry,
+      providerRegistry: resolveProviderRegistry,
       config,
       activeModel: params.activeModel,
       request: { ...request, timeoutMs: params.timeoutMs },

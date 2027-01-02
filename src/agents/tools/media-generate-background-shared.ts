@@ -24,6 +24,7 @@ import {
   getAgentRunLifecycleGeneration,
   registerAgentRunContext,
 } from "../../infra/agent-run-registry.js";
+import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureGatewayContextResolver } from "../../plugins/runtime/gateway-context-binding.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -68,6 +69,7 @@ import {
 import {
   hasMediaGenerationCustodyObligation,
   retainBlockedMediaCompletion,
+  retainFailedMediaNotice,
   wakeMediaGenerationTaskCompletion,
   type MediaGenerationCompletionWakeOutcome,
   type MediaGenerationTaskHandle,
@@ -486,6 +488,13 @@ export function scheduleMediaGenerationTaskCompletion(params: {
         }
       } catch (wakeError) {
         reportFailure(`${params.toolName} failure wake failed`, { error: wakeError });
+        if (isOperatorAuthorityUnavailable(wakeError)) {
+          try {
+            await retainFailedMediaNotice(params.handle, params.toolName);
+          } catch (retainError) {
+            reportFailure(`${params.toolName} failure notice failed`, { error: retainError });
+          }
+        }
       }
       params.lifecycle.failTaskRun({ handle: params.handle });
       return;

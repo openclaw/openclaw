@@ -26,12 +26,11 @@ import { findAdvancingChatInput } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import "./chat-outbox-readiness.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
+import { clearChatQueue, resumeChatQueue } from "./chat-queue-controls.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
 import {
-  clearChatQueue,
   flushChatQueueForEvent,
-  resumeChatQueue,
   retryQueuedChatMessage,
   steerQueuedChatMessage,
 } from "./chat-send-actions.ts";
@@ -111,7 +110,7 @@ it.each(["unchanged", "stopped", "replaced"] as const)(
       sendAttempts: 1,
       sendRunId: "rejected-initial",
     });
-    onTestFinished(() => setChatQueuePaused(host, false));
+    onTestFinished(() => void setChatQueuePaused(host, false));
     prepareInitialTurnHandoff(host.sessionKey, item, Promise.resolve(true));
     expect(admitInitialTurnHandoff(host, host.sessionKey)).toBe(true);
     try {
@@ -393,7 +392,7 @@ it.each(["before", "after"] as const)(
       },
     });
     onTestFinished(chatOutboxOwner(host).subscribe(host));
-    onTestFinished(() => setChatQueuePaused(host, false));
+    onTestFinished(() => void setChatQueuePaused(host, false));
     await host.sessions.refresh({ agentId: "main", force: true });
     const admission = captureChatOutboxAdmission(host, host.sessionKey);
     for (const [index, text] of ["Meeting notes", "Visible follow-up"].entries()) {

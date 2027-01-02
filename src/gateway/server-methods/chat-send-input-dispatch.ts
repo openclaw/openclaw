@@ -43,10 +43,14 @@ import { readGatewayRequestAdmission } from "../operator-admission.js";
 import {
   captureChatRunRecoveryStart,
   captureOrdinaryOperatorRecoverySource,
+  captureOwnerRelaySource,
   isRecoverableChatInput,
 } from "../operator-run-recovery-source.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../operator-tool-gateway-authority.js";
-import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
+import {
+  isReplayedUserInput,
+  readQueuedChatInputAdmission,
+} from "../queued-chat-input-admission.js";
 import { chatAbortPendingInputEndCause } from "../server-chat-state.js";
 import { deriveGatewaySessionLifecycleSnapshot } from "../session-lifecycle-projection.js";
 import { recordSessionOperatorSource } from "../session-operator-sources.js";
@@ -460,9 +464,16 @@ export async function handleChatSendWithStorage(
       const staged = await withDiagnosticsTimelineObserver(diagnostics.observeSpan, () =>
         userTurnRecorder.stageApproved?.({
           ...pendingAdmission,
+          recoverQueuedInput: queuedInputAdmission?.recoverQueuedInput,
           replacesIdempotencyKey: replaced?.idempotencyKey,
           recoverySource: client?.internal?.agentToolCaller?.workerMessageOwner
-            ? undefined
+            ? systemInputProvenance?.kind === "external_user" &&
+              systemInputProvenance.sourceTool === "sessions_send"
+              ? captureOwnerRelaySource(
+                  admission.operatorAuthority,
+                  client.internal.agentToolCaller,
+                )
+              : undefined
             : captureOrdinaryOperatorRecoverySource(admission.operatorAuthority),
         }),
       );
@@ -634,6 +645,7 @@ export async function handleChatSendWithStorage(
       documentContext: steerDocumentContext,
       userTurnTranscriptRecorder: userTurnRecorder,
       replaceQuestion,
+      replyContext: replyContextFieldsPromise,
       logGateway: context.logGateway,
       assertCurrent:
         req.expectedProfileId === undefined &&
@@ -729,6 +741,9 @@ export async function handleChatSendWithStorage(
           client,
           context,
           sessionMutationCommitGuard: assertInputAdmissionCurrent,
+          replayedUserInput:
+            admission.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui" &&
+            isReplayedUserInput(clientRunId, client),
         },
         grant: admission.operatorAuthority?.grant,
       },

@@ -643,6 +643,56 @@ test.each(["generation", "claim"] as const)(
   },
 );
 
+test.each([1, 2, 3, 4, "cleanup"] as const)(
+  "sessions.delete finishes when the placement is retired meanwhile (after read %s)",
+  async (moment) => {
+    const sessionKey = `discord:group:retired-meanwhile-${moment}`;
+    const sessionId = `sess-retired-meanwhile-${moment}`;
+    await seedSession(sessionKey, sessionId);
+    const { placementStore } = await loadTrackedWorkerEnvironmentStartupState();
+    const claim = await placementStore.claimTurn({
+      sessionId,
+      agentId: "main",
+      sessionKey: await canonicalKey(sessionKey),
+      owner: { kind: "local" },
+      claimId: "finished-claim",
+      runId: "finished-run",
+    });
+    await placementStore.releaseTurn(claim);
+    const { generation } = placementStore.get(sessionId)!;
+    const retire = vi.fn(() =>
+      placementStore.retireSessionPlacementAsync({
+        sessionId,
+        expectedState: "local",
+        expectedGeneration: generation,
+      }),
+    );
+    let reads = 0;
+    if (moment === "cleanup") {
+      bundleMcpRuntimeMocks.disposeSessionMcpRuntime.mockImplementationOnce(retire);
+    }
+
+    const deleted = await placementReq("sessions.delete", sessionKey, {
+      workerSessionPlacementService: {
+        ...placementStore,
+        getManyAsync: async (sessionIds: string[]) => {
+          const placements = await placementStore.getManyAsync(sessionIds);
+          reads += 1;
+          if (reads === moment) {
+            await retire();
+          }
+          return placements;
+        },
+      },
+    });
+
+    expect(retire).toHaveBeenCalledOnce();
+    expect(deleted.ok, JSON.stringify(deleted.error)).toBe(true);
+    expect(await sessionEntry(sessionKey)).toBeUndefined();
+    expect(placementStore.get(sessionId)).toBeUndefined();
+  },
+);
+
 test.each(["worker-turn", "remote-exec"] as const)(
   "sessions.delete safely reclaims an active %s placement before committing deletion",
   async (executionMode) => {

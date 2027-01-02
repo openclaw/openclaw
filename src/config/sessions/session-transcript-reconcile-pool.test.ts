@@ -39,6 +39,17 @@ import {
 } from "./session-transcript-reconcile.js";
 import { useReconcileWorkerObserver } from "./session-transcript-reconcile.test-support.js";
 
+const gatewayYield = vi.hoisted(() => ({ wait: async () => {} }));
+vi.mock("node:timers/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:timers/promises")>();
+  return {
+    ...actual,
+    setImmediate: async (value?: unknown) => {
+      await gatewayYield.wait();
+      return await actual.setImmediate(value);
+    },
+  };
+});
 vi.mock("node:worker_threads", async () =>
   (await import("./session-transcript-reconcile.test-support.js")).createObservedWorkerThreads(),
 );
@@ -239,6 +250,31 @@ it("reconciles a dirty projection while the parent retains serving Gateway owner
   }
 }, 30_000);
 
+it("finishes a rebuild whose cleanup and saves outlast the stall deadline", async () => {
+  const { stateDir, options } = fixture("slow-writes");
+  try {
+    await seed(options, "slow-writes", "still advancing");
+    const { database } = await openDirtyDatabase(options);
+    database.db.exec(`
+      PRAGMA foreign_keys = OFF;
+      WITH RECURSIVE stale(position) AS (
+        SELECT 1000 UNION ALL SELECT position + 1 FROM stale WHERE position < 2099
+      )
+      INSERT INTO session_transcript_active_events (session_id, active_position, event_seq)
+      SELECT 'slow-writes', position, position FROM stale;
+      PRAGMA foreign_keys = ON;
+    `);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    gatewayYield.wait = async () => void (await vi.advanceTimersByTimeAsync(70_000));
+    await expectReconciled(options, 1);
+    expectFts(database, "seed", "still advancing");
+  } finally {
+    gatewayYield.wait = async () => {};
+    vi.useRealTimers();
+    await cleanup(stateDir);
+  }
+}, 30_000);
+
 it.each(["complete", "native-exit"] as const)(
   "drains active and queued reconciliation through %s before retiring its lifecycle",
   async (ending) => {
@@ -318,6 +354,8 @@ it.each(["complete", "native-exit", "pool-timeout", "task-timeout", "stalled-ret
   "joins transcript lease settlement before closing an agent (%s)",
   async (ending) => {
     const { stateDir, env, options } = fixture("agent-close");
+    const stallMs = ending === "task-timeout" ? 60_000 : 180_000;
+    setRuntimeConfigSnapshot({ timeouts: { "sessions.transcript-rebuild-stall": stallMs } });
     const events: string[] = [];
     using recovery = vi
       .spyOn(nativeWorkerRecovery, "requestGatewayNativeWorkerRecovery")
@@ -388,7 +426,7 @@ it.each(["complete", "native-exit", "pool-timeout", "task-timeout", "stalled-ret
           terminate.mockReturnValue(retirement.promise);
         }
         expect(terminate).not.toHaveBeenCalled();
-        await vi.advanceTimersByTimeAsync(180_000);
+        await vi.advanceTimersByTimeAsync(stallMs);
         expect(terminate).toHaveBeenCalledOnce();
         expect(recovery).not.toHaveBeenCalled();
         if (ending === "stalled-retirement") {

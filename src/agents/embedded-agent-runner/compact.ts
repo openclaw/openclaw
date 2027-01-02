@@ -638,6 +638,7 @@ export async function compactEmbeddedAgentSessionDirect(
         failure.reason
           ? {
               reason: failure.reason,
+              provider: failure.provider,
               status: failure.status,
               code: failure.code,
               rawError: failure.rawError ?? failure.message,

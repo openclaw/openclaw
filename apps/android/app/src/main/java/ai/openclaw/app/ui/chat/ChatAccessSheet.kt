@@ -46,24 +46,25 @@ internal fun ChatAccessSheet(
   opening: ChatModelPickerSession,
   admit: () -> Boolean,
   onDismiss: () -> Unit,
-  onOpenTools: () -> Unit,
+  onOpenTools: (() -> Unit)?,
 ) {
-  val sessions by viewModel.chatSessions.collectAsState()
+  val chat = remember(opening) { viewModel.chatControllerFor(opening.composerOwner) }
+  val sessions by chat.sessions.collectAsState()
   val mainSessionKey by viewModel.mainSessionKey.collectAsState()
   val scopes by viewModel.operatorScopes.collectAsState()
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
   val settingsAvailable by viewModel.chatPermissionSettingsAvailable.collectAsState()
-  val pendingKeys by viewModel.chatPendingSessionSettingsKeys.collectAsState()
+  val pendingKeys by chat.pendingSessionSettingsKeys.collectAsState()
   val catalog by viewModel.chatConnectors.collectAsState()
   val session = sessions.firstOrNull { isActiveSessionChoice(it.key, opening.sessionKey, mainSessionKey) }
   val settling = session?.permissionModePending == true || opening.sessionKey in pendingKeys
   val canChange = settingsAvailable && !session?.sessionId.isNullOrBlank() && connection.isConnected && operatorScopesAllowWrite(scopes) && !settling
-  LaunchedEffect(viewModel, opening) { viewModel.refreshChatConnectors(opening.sessionKey) }
+  LaunchedEffect(viewModel, opening) { if (onOpenTools != null) viewModel.refreshChatConnectors(opening.sessionKey) }
 
   fun canChangeNow(): Boolean {
-    val current = viewModel.chatSessions.value.firstOrNull { isActiveSessionChoice(it.key, opening.sessionKey, viewModel.mainSessionKey.value) }
+    val current = chat.sessions.value.firstOrNull { isActiveSessionChoice(it.key, opening.sessionKey, viewModel.mainSessionKey.value) }
     return admit() && viewModel.chatPermissionSettingsAvailable.value && !current?.sessionId.isNullOrBlank() &&
-      current.permissionModePending != true && opening.sessionKey !in viewModel.chatPendingSessionSettingsKeys.value
+      current.permissionModePending != true && opening.sessionKey !in chat.pendingSessionSettingsKeys.value
   }
 
   ClawSheet(
@@ -91,16 +92,16 @@ internal fun ChatAccessSheet(
         },
       onSelect = { mode ->
         if (canChangeNow() && canSelectChatPermissionMode(mode, operatorScopesAllowAdmin(viewModel.operatorScopes.value))) {
-          viewModel.setChatSessionPermissionMode(opening.sessionKey, mode)
+          chat.setSessionPermissionMode(opening.sessionKey, mode)
           onDismiss()
         }
       },
       onWebSearchChange = { allowed ->
         if (canChangeNow() && operatorScopesAllowAdmin(viewModel.operatorScopes.value)) {
-          viewModel.setChatToolOverrides(opening.sessionKey) { it.withWebSearch(allowed) }
+          chat.updateSessionToolOverrides(opening.sessionKey) { it.withWebSearch(allowed) }
         }
       },
-      onOpenTools = { if (admit()) onOpenTools() },
+      onOpenTools = onOpenTools?.let { open -> { if (admit()) open() } },
     )
   }
 }
@@ -117,7 +118,7 @@ internal fun ColumnScope.ChatAccessContent(
   toolCount: Int?,
   onSelect: (ChatPermissionMode?) -> Unit,
   onWebSearchChange: (Boolean) -> Unit,
-  onOpenTools: () -> Unit,
+  onOpenTools: (() -> Unit)?,
 ) {
   notice?.let {
     ClawStatusStrip(it, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), icon = if (waiting) null else ImageVector.vectorResource(R.drawable.ic_symbol_info))
@@ -164,13 +165,15 @@ internal fun ColumnScope.ChatAccessContent(
     horizontalPadding = 16.dp,
     trailing = { ClawSwitch(webSearchOn, onCheckedChange = null, enabled = webSearchEnabled) },
   )
-  ClawRow(
-    title = nativeString("Tools"),
-    icon = ImageVector.vectorResource(R.drawable.ic_symbol_extension),
-    value = toolCount?.toString(),
-    horizontalPadding = 16.dp,
-    onClick = onOpenTools,
-  )
+  onOpenTools?.let { open ->
+    ClawRow(
+      title = nativeString("Tools"),
+      icon = ImageVector.vectorResource(R.drawable.ic_symbol_extension),
+      value = toolCount?.toString(),
+      horizontalPadding = 16.dp,
+      onClick = open,
+    )
+  }
 }
 
 internal val chatPermissionModes = listOf(null, ChatPermissionMode.ReadOnly, ChatPermissionMode.Guarded, ChatPermissionMode.Workspace, ChatPermissionMode.Full)

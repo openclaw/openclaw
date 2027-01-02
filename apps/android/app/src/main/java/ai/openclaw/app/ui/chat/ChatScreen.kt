@@ -32,6 +32,7 @@ import ai.openclaw.app.chat.connectorAllowed
 import ai.openclaw.app.chat.desktopHandoffQuestion
 import ai.openclaw.app.chat.draftAccess
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
+import ai.openclaw.app.chat.isUnsavedLocalChat
 import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.chat.queuedRenameTitle
 import ai.openclaw.app.chat.resolveChatComposerOwner
@@ -54,10 +55,12 @@ import ai.openclaw.app.ui.FoldAwareMenuItem
 import ai.openclaw.app.ui.ProviderSignInDialog
 import ai.openclaw.app.ui.SessionActions
 import ai.openclaw.app.ui.TabletopPaneBounds
+import ai.openclaw.app.ui.agentPickerState
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.LARGE_FONT_SCALE
 import ai.openclaw.app.ui.findCommandApproval
 import ai.openclaw.app.ui.foldAwareSheet
 import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
@@ -108,6 +111,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
@@ -171,9 +176,9 @@ internal fun ChatScreen(
   onOpenChatInfo: (() -> Unit)? = null,
   onOpenAutomation: (String) -> Unit = {},
   onOpenAgents: () -> Unit = {},
-  onOpenSideChat: (() -> Unit)? = null,
 ) {
   val talkEntry = rememberTalkEntry(viewModel, onOpenConnection = onOpenGatewaySettings)
+  val sideChat by viewModel.sideChat.collectAsState()
   val talkSetupCheck by viewModel.talkSetupCheck.collectAsState()
   val messages by viewModel.chatMessages.collectAsState()
   val displayOptions by viewModel.chatDisplayOptions.collectAsState()
@@ -224,7 +229,7 @@ internal fun ChatScreen(
   val thinkingLevelSelection by viewModel.chatThinkingLevelSelection.collectAsState()
   val streamingAssistant by viewModel.chatStreamingAssistant.collectAsState()
   val refreshingReplies by viewModel.chatRefreshingReplies.collectAsState()
-  val pendingToolCalls by viewModel.chatToolActivities.collectAsState()
+  val toolActivities by viewModel.chatToolActivities.collectAsState()
   val questions by viewModel.chatQuestions.collectAsState()
   val approvalInbox by viewModel.execApprovalInbox.collectAsState()
   val sessions by viewModel.chatSessions.collectAsState()
@@ -282,7 +287,7 @@ internal fun ChatScreen(
   val effectiveGatewayDefaultAgentId =
     resolveGatewayDefaultAgentId(activeGatewayStableId, gatewayDefaultAgentId, gatewayComposerDefaultAgentOwner)
   val sessionAgentId = resolveAgentIdFromMainSessionKey(sessionKey) ?: sessionOwnerAgentId ?: effectiveGatewayDefaultAgentId ?: "main"
-  LaunchedEffect(activeGatewayStableId, sessionKey, selectionGeneration, sessionAgentId, gatewayConnectionDisplay.isConnected) {
+  LaunchedEffect(activeGatewayStableId, sessionKey, selectionGeneration, sessionAgentId, gatewayConnectionDisplay.isConnected, sideChat) {
     talkEntry.onSelectionChanged(gatewayConnectionDisplay.isConnected)
   }
   val composerOwner =
@@ -663,6 +668,12 @@ internal fun ChatScreen(
     // Re-read the ViewModel so a stale click callback cannot beat StateFlow recomposition.
     if (viewModel.chatShareDraftForOwner(owner, mainSessionKey) != null || owner in composerState.sendStates.value) return
     if (!viewModel.isCurrentChatComposerOwner(owner)) return
+    if (!talkActive && composerState.attachments.value[owner].isNullOrEmpty() && viewModel.canOpenSideChat()) {
+      sideChatQuestion(inputDrafts[owner])?.let {
+        viewModel.openSideChat(it)
+        return
+      }
+    }
     val result = viewModel.beginChatComposerSend(owner = owner, thinking = viewModel.chatThinkingLevel.value, followUpMode = mode)
     sendMessageTooLong = result == ChatComposerSendStartResult.MessageTooLong
     sendCheckpointFull = result == ChatComposerSendStartResult.CheckpointFull
@@ -737,9 +748,23 @@ internal fun ChatScreen(
     inputDrafts[composerOwner] = merged
   }
 
+  val editorFocus = remember { mutableStateOf(false) }
+  val keyboardController = LocalSoftwareKeyboardController.current
+  var lastSentId by remember(composerOwner) { mutableStateOf<String?>(null) }
   LaunchedEffect(composerOwner, pendingSendAdmissionIds) {
+    pendingSendAdmissionIds.lastOrNull()?.let { lastSentId = it }
     pendingSendAdmissionIds.forEach { admissionId ->
       viewModel.acknowledgeChatComposerSendAdmission(composerOwner, admissionId)
+    }
+  }
+  LaunchedEffect(lastSentId, outboxItems, admittingMessageId) {
+    val id = lastSentId ?: return@LaunchedEffect
+    val status = outboxItems.firstOrNull { it.id == id }?.status
+    if (id == admittingMessageId || status == ChatOutboxStatus.Sending) return@LaunchedEffect
+    lastSentId = null
+    val accepted = status?.isPending != false
+    if (accepted && editorFocus.value && inputDrafts[composerOwner].isEmpty() && composerState.attachments.value[composerOwner].isNullOrEmpty()) {
+      keyboardController?.hide()
     }
   }
 
@@ -772,6 +797,24 @@ internal fun ChatScreen(
     }
   }
 
+  sideChat?.let { opened ->
+    LaunchedEffect(opened, selectionGeneration) {
+      dictationController.cancel()
+      if (opened.parentSelectionGeneration != selectionGeneration) viewModel.closeSideChat(opened)
+    }
+    ChatSideChatSheet(
+      viewModel = viewModel,
+      sideChat = opened,
+      talkActive = talkActive,
+      talkStarting = talkEntry.starting,
+      onToggleTalk = { if (talkActive) viewModel.setTalkModeEnabled(false) else talkEntry.start() },
+      onSignIn = { provider ->
+        viewModel.closeSideChat(opened)
+        openProviderSignIn(provider, returnToPicker = false)
+      },
+      onDismiss = { viewModel.closeSideChat(opened) },
+    )
+  }
   val findIcon = ImageVector.vectorResource(R.drawable.ic_symbol_search)
   val newChatIcon = ImageVector.vectorResource(R.drawable.ic_symbol_edit_square)
   val sideChatIcon = ImageVector.vectorResource(R.drawable.ic_symbol_forum)
@@ -844,7 +887,7 @@ internal fun ChatScreen(
           buildList {
             add(item("new-chat", nativeString("New chat"), newChatIcon, enabled = newChatEnabled) { startNewChat(false) })
             add(item("find", nativeString("Find in chat"), findIcon) { findQuery = "" })
-            onOpenSideChat?.let { add(item("side-chat", nativeString("Side Chat"), sideChatIcon, action = it)) }
+            if (composerOwnerReady && !talkActive && viewModel.canOpenSideChat()) add(item("side-chat", nativeString("Side Chat"), sideChatIcon) { viewModel.openSideChat() })
             add(item("dashboard", nativeString("Dashboard"), dashboardIcon) { onOpenDashboard(sessionKey) })
             if (browserTabs.isNotEmpty() && composerOwnerReady) add(item("browser", nativeString("Browser"), browserIcon) { openBrowserTab = browserTabs.first() })
             if (activeSession != null) add(item("share", nativeString("Share chat"), shareIcon) { sharingPage = ChatSharingPage.Invite })
@@ -968,6 +1011,7 @@ internal fun ChatScreen(
     errorText?.takeIf { it.isNotBlank() && (connectionNotice == ChatOfflineNoticeKind.None || !it.contains("not connected", ignoreCase = true)) }?.let { error ->
       ChatNotice(
         title = nativeString("Chat needs attention"),
+        actionBelow = LocalDensity.current.fontScale >= LARGE_FONT_SCALE,
         body = if (errorOffersRefresh) error else userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
         trailingContent =
           if (errorOffersRefresh && gatewayConnectionDisplay.isConnected) {
@@ -996,6 +1040,7 @@ internal fun ChatScreen(
       }
     }
   }
+  val newChatAgents = remember(gatewayAgents, activeAgentId) { agentPickerState(gatewayAgents, activeAgentId, fallbackToFirst = gatewayAgents.isNotEmpty()) }
   ChatMessageList(
     sessionKey = sessionKey,
     mainSessionKey = mainSessionKey,
@@ -1049,7 +1094,7 @@ internal fun ChatScreen(
     },
     activeRunId = selectedActiveRun.runId,
     activeRunThinking = selectedActiveRun.thinking,
-    pendingToolCalls = pendingToolCalls,
+    pendingToolCalls = toolActivities.forOwner(composerOwner),
     questions = sessionQuestions,
     onReviewConflict = { reviewedConflict = it },
     approvals = approvalRecords,
@@ -1081,7 +1126,14 @@ internal fun ChatScreen(
         desktopPromptOwner = prompt.promptOwner
       }
     },
-    onStarterPrompt = { prompt -> if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts[composerOwner] = prompt },
+    newChat = { modifier ->
+      NewChatAgent(
+        state = newChatAgents,
+        canChange = isUnsavedLocalChat(sessionKey, activeSession),
+        onSelectAgent = viewModel::changeNewChatAgent,
+        modifier = modifier,
+      )
+    },
     onReplyMessage = { target -> if (viewModel.setChatReply(target, composerOwner)) focusComposer(ComposerFocus.End) },
     onReplyInNewChat = viewModel::replyInNewChat.takeIf { newChatEnabled && composerOwnerReady },
     originalRequest = originalRequest,
@@ -1099,6 +1151,7 @@ internal fun ChatScreen(
     resolveInlineWidgetResource = viewModel::resolveInlineWidgetResource,
     inboundMediaBasePath = inboundMediaBasePath,
     embedScriptsAllowed = embedScriptsAllowed,
+    attachmentExport = rememberChatAttachmentExportUi(viewModel.chatAttachmentExporter, online = healthOk, reconnect = viewModel::refreshGatewayConnection),
     loadImageArtifact = viewModel::loadChatImageArtifact,
     loadMediaArtifact = viewModel::loadChatMediaArtifact,
     loadOutboxImagePreview = viewModel::loadChatOutboxImagePreview,
@@ -1263,6 +1316,7 @@ internal fun ChatScreen(
         focusRequest = composerFocus?.takeIf { foreground && chatUnobscured && pickers.none { it.visible != null } },
         onFocusHandled = { composerFocus = null },
         onFocusEnd = { focusComposer(ComposerFocus.End) },
+        editorFocus = editorFocus,
         readValue = { inputDrafts[composerOwner] },
         onValueChange = {
           if (!viewModel.isCurrentChatComposerOwner(composerOwner)) return@ChatComposer
@@ -1747,6 +1801,7 @@ internal fun canStartNewChat(
 internal fun ChatNotice(
   title: String,
   body: String,
+  actionBelow: Boolean = false,
   trailingContent: (@Composable () -> Unit)? = null,
 ) {
   Surface(
@@ -1765,8 +1820,9 @@ internal fun ChatNotice(
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(text = title, style = ClawTheme.type.section, color = ClawTheme.colors.text)
         Text(text = body, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+        if (actionBelow) trailingContent?.invoke()
       }
-      trailingContent?.invoke()
+      if (!actionBelow) trailingContent?.invoke()
     }
   }
 }

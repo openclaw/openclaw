@@ -1,6 +1,10 @@
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
+import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
 import { noteActiveCronJobOperator } from "../cron/active-jobs.js";
-import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
+import {
+  resolveCronJobEffectiveAgentId,
+  tryResolveCronJobEffectiveAgentId,
+} from "../cron/agent-id.js";
 import { checksCronOwnerAtStart, resolveScheduledRequester } from "../cron/execution-context.js";
 import { CronHostRefusalError } from "../cron/host-refusal.js";
 import {
@@ -14,8 +18,17 @@ import {
   isOperatorAuthorityUnavailable,
 } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
-import { admitScheduledHostRequester, assertProfileSignInRemains } from "./operator-admission.js";
-import { OperatorRefusalError } from "./operator-refusal.js";
+import { resolveGatewayOperatorAccessAuthority } from "./operator-access-policy.js";
+import {
+  admitScheduledHostRequester,
+  admitScheduledRequesterGrant,
+  assertProfileSignInRemains,
+} from "./operator-admission.js";
+import {
+  AutomationEditError,
+  isOwnerAccessMissing,
+  OperatorRefusalError,
+} from "./operator-refusal.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
 export async function admitCronHostRun(params: {
@@ -32,6 +45,19 @@ export async function admitCronHostRun(params: {
     params.assertCurrent?.();
   };
   if (params.watcher ? !job.accessSource : !checksCronOwnerAtStart(job)) {
+    const owner = resolveScheduledRequester(job);
+    const agentId =
+      context && tryResolveCronJobEffectiveAgentId(job, context.cron.getDefaultAgentId());
+    if (context && agentId && owner.kind === "profile") {
+      const config = (context.getCommittedRuntimeConfig ?? context.getRuntimeConfig)();
+      try {
+        await admitScheduledRequesterGrant(config, agentId, owner, undefined, null);
+      } catch (error) {
+        if (isOwnerAccessMissing(error)) {
+          throw new CronHostRefusalError(error, false);
+        }
+      }
+    }
     return undefined;
   }
   const sender = job.accessSource?.watcher;
@@ -78,6 +104,45 @@ export async function admitCronHostRun(params: {
       needsOwnerSender && error instanceof OperatorRefusalError,
     );
   }
+}
+
+export async function prepareCronReportRemoval(
+  job: CronStoredJob,
+  context: GatewayRequestContext,
+  assertCaller: () => void,
+  ownsReport: () => boolean,
+) {
+  const readConfig = () => (context.getCommittedRuntimeConfig ?? context.getRuntimeConfig)();
+  const assertCurrent = () => {
+    assertCaller();
+    const current = context.cron.getJob(job.id);
+    const owner = current?.ownerProfileId;
+    const actor = current?.createdActor;
+    const creator = sessionCreatorProfileId(actor);
+    if (
+      !ownsReport() ||
+      (actor?.type !== "agent" && !actor?.delegatedBy) ||
+      current?.scheduledToolPolicy?.mode !== "account" ||
+      current.pendingOwnerProfileId ||
+      current.useTransferredOwnerAccount ||
+      (creator && creator !== GATEWAY_OWNER_PROFILE_ID && creator !== owner)
+    ) {
+      throw new AutomationEditError("owner");
+    }
+    if (owner) {
+      resolveGatewayOperatorAccessAuthority(owner, readConfig());
+    }
+  };
+  assertCurrent();
+  const requester = resolveScheduledRequester(job);
+  if (requester.kind !== "unknown") {
+    const agentId = resolveCronJobEffectiveAgentId(job, context.cron.getDefaultAgentId());
+    await assertRequesterSignIn(requester, context);
+    if (!(await admitScheduledRequesterGrant(readConfig(), agentId, requester))) {
+      throw new AutomationEditError("owner");
+    }
+  }
+  return assertCurrent;
 }
 
 export async function assertCronOwnerSignIn(
