@@ -1,4 +1,4 @@
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDefaultDeps } from "../cli/deps.js";
@@ -8,6 +8,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as isolatedAgent from "../cron/isolated-agent.js";
 import { CronService } from "../cron/service.js";
 import { makeCronStreamSandboxTarget } from "../cron/stream-sandbox.test-support.js";
 import { cronStreamScheduleKey } from "../cron/stream-schedule.js";
@@ -971,33 +972,41 @@ it.each(causes)(
 );
 
 it.each(["command", "agent task"] as const)(
-  "a one-time %s ends when it is refused at its time",
+  "a one-time %s waits when it is refused at its time and runs once afterwards",
   { timeout: 120_000 },
   async (kind) => {
-    await withAutomations(async ({ marker, allow, add, read, now, pass }) => {
+    await withAutomations(async ({ marker, allow, add, read, now, pass, until }) => {
       allow("role-denies");
       const id = await add({
         schedule: { kind: "at", at: new Date(now() + 60_000).toISOString() },
-        payload: kind === "command" ? shell(`echo ran > ${JSON.stringify(marker)}`) : agentTurn,
+        payload: kind === "command" ? shell(`echo ran >> ${JSON.stringify(marker)}`) : agentTurn,
       });
-      await pass(1);
-      const ended = await vi.waitFor(async () => {
-        const job = await read(id);
-        expect(job.state.lastStatus).toBe("error");
-        expect(job.enabled).toBe(false);
-        return job;
-      }, 20_000);
-      expect(ended.state.nextRunAtMs).toBeUndefined();
-      expect(waitingCause(ended)).toBe("role-denies");
+      await pass(20);
+      const waiting = await read(id);
+      expect(waiting).toMatchObject({ enabled: true, state: { lastStatus: "error" } });
+      expect(waiting.state.nextRunAtMs).toBeGreaterThan(now());
+      expect(waitingCause(waiting)).toBe("role-denies");
       expect(observed.alerts).toHaveLength(1);
-
-      allow("allowed");
-      await pass(30);
-      expect(await read(id)).toMatchObject({
-        enabled: false,
-        state: { lastRunAtMs: ended.state.lastRunAtMs },
-      });
       expect(existsSync(marker)).toBe(false);
+
+      const runTurn = vi
+        .spyOn(isolatedAgent, "runCronIsolatedAgentTurn")
+        .mockResolvedValue({ status: "ok" });
+      try {
+        allow("allowed");
+        await until(async () =>
+          expect(await read(id)).toMatchObject({ enabled: false, state: { lastStatus: "ok" } }),
+        );
+        await pass(30);
+        expect((await read(id)).state.nextRunAtMs).toBeUndefined();
+        expect(runTurn).toHaveBeenCalledTimes(kind === "command" ? 0 : 1);
+        if (kind === "command") {
+          expect(readFileSync(marker, "utf8")).toBe("ran\n");
+        }
+        expect(observed.alerts).toHaveLength(1);
+      } finally {
+        runTurn.mockRestore();
+      }
     });
   },
 );
