@@ -1,7 +1,7 @@
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
 
 export const SYNTHETIC_BASE_URL = "https://api.synthetic.new/anthropic";
-export const SYNTHETIC_DEFAULT_MODEL_ID = "hf:MiniMaxAI/MiniMax-M3";
+export const SYNTHETIC_DEFAULT_MODEL_ID = "syn:large:text";
 export const SYNTHETIC_DEFAULT_MODEL_REF = `synthetic/${SYNTHETIC_DEFAULT_MODEL_ID}`;
 const SYNTHETIC_DEFAULT_COST = {
   input: 0,
@@ -13,6 +13,14 @@ const SYNTHETIC_DEFAULT_COST = {
 export const SYNTHETIC_MODEL_CATALOG = [
   {
     id: SYNTHETIC_DEFAULT_MODEL_ID,
+    name: "Synthetic Large Text",
+    reasoning: true,
+    input: ["text", "image"],
+    contextWindow: 524288,
+    maxTokens: 65536,
+  },
+  {
+    id: "hf:MiniMaxAI/MiniMax-M3",
     name: "MiniMax M3",
     reasoning: true,
     input: ["text", "image"],

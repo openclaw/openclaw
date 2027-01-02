@@ -33,6 +33,7 @@
           {
             "id": "deepseek-ai/DeepSeek-R1",
             "name": "DeepSeek R1",
+            "status": "deprecated",
             "reasoning": true,
             "input": ["text"],
             "contextWindow": 131072,

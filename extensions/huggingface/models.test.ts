@@ -6,6 +6,7 @@ import {
   discoverHuggingfaceModels,
   HUGGINGFACE_MODEL_CATALOG,
 } from "./api.js";
+import { HUGGINGFACE_STARTER_MODEL_ID } from "./models.js";
 
 function stubModels(data: unknown[], status = 200) {
   const fetchModels = vi.fn(async () => Response.json({ data }, { status }));
@@ -312,6 +313,23 @@ it("disables tools whenever an available route explicitly rejects them", async (
     ["test/tools", ["text"], 131072, undefined],
     ["test/no-routes", ["text"], 131072, undefined],
   ]);
+});
+
+it("takes the starter's capabilities from the live list once it is loaded", async () => {
+  const id = HUGGINGFACE_STARTER_MODEL_ID;
+  for (const row of [
+    { reasoning: null, architecture: { input_modalities: ["text"] } },
+    { capabilities: { image_input: { supported: false }, thinking: { supported: false } } },
+    { providers: [{ supported_parameters: ["tools"] }] },
+  ]) {
+    stubModels([{ id, ...row }]);
+    const [model] = await discoverHuggingfaceModels("synthetic-key");
+    expect(model).toMatchObject({ id, reasoning: false, input: ["text"] });
+  }
+  expect(HUGGINGFACE_MODEL_CATALOG.find((model) => model.id === id)).toMatchObject({
+    reasoning: true,
+    input: ["text", "image"],
+  });
 });
 
 it("keeps reasoning available for listed bundled router models", async () => {
