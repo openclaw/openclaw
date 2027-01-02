@@ -549,6 +549,7 @@ export async function trySessionsSendActiveRunDelivery(
           config: params.cfg,
         },
       });
+      const ordinarySource = captureOrdinaryOperatorRecoverySource(selection.operatorAuthority);
       const recoverySource = access
         ? undefined
         : params.workerMessageOwner && caller
@@ -557,7 +558,9 @@ export async function trySessionsSendActiveRunDelivery(
               workerMessageOwner: params.workerMessageOwner,
               senderPermissionMode: params.senderPermissionMode,
             })
-          : captureOrdinaryOperatorRecoverySource(selection.operatorAuthority);
+          : ordinarySource && params.senderPermissionMode
+            ? { ...ordinarySource, permissionCeiling: params.senderPermissionMode }
+            : ordinarySource;
       const stored = createDeferredCore<boolean>();
       if (!childReport) {
         recorder.prepareQueuedMessage = async (signal) => {

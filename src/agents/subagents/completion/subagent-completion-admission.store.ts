@@ -392,6 +392,9 @@ async function appendChildStatusNotice(
               ? child.childSessionKey
               : undefined;
           const completions = waiting ? [] : settledCompletions(unresolved.filter(isVisibleChild));
+          if (!waiting && !completions.length) {
+            return undefined;
+          }
           return {
             customType: CHILD_STATUS_NOTICE_CUSTOM_TYPE,
             display: true,

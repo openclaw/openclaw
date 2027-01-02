@@ -415,6 +415,7 @@ function registerTelegramFormatPlugin() {
             resolveSystemPrompt: ({ groupId, accountId }) =>
               groupId === "1222" && accountId === "configured" ? "Configured rule." : undefined,
           },
+          messaging: { inferTargetChatType: () => "direct" },
           agentPrompt: {
             inboundFormattingHints: ({ accountId }) => ({
               text_markup: accountId === "rich" ? "markdown_telegram_rich" : "markdown",
@@ -499,6 +500,40 @@ it.each(["subagent_settle", "subagent_announce"])(
       },
     });
     expect(splitExtraSystemPrompt(opts).persistent).toBe("Configured rule.");
+  },
+);
+
+it.each([
+  { finished: "1222", latest: "1333", expected: "Configured rule." },
+  { finished: "1333", latest: "1222", expected: "" },
+])(
+  "uses the rule of chat $finished for its subagent after $latest wrote",
+  async ({ finished, latest, expected }) => {
+    registerTelegramFormatPlugin();
+    const { opts } = await prepare({
+      opts: {
+        message: "Child finished.",
+        deliver: true,
+        channel: "telegram",
+        to: finished,
+        accountId: "configured",
+        runContext: {
+          messageChannel: "telegram",
+          currentChannelId: finished,
+          accountId: "configured",
+        },
+        inputProvenance: { kind: "inter_session", sourceTool: "subagent_announce" },
+      },
+      sessionKey: "agent:main:main",
+      sessionEntry: {
+        ...telegramConversation,
+        delivery: normalizeSessionDeliveryState({
+          context: { channel: "telegram", to: latest, accountId: "configured" },
+          origin: { provider: "telegram", surface: "telegram", chatType: "direct" },
+        }),
+      },
+    });
+    expect(splitExtraSystemPrompt(opts).persistent).toBe(expected);
   },
 );
 

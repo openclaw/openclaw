@@ -94,8 +94,23 @@ export type ProfileRegistration =
   | ProfileSource
   | readonly [
       exportStem: string,
-      source: Readonly<{ profileFile: `extensions/${string}/model-profiles/${string}.yml` }>,
+      source: Readonly<{
+        profileFile: `extensions/${string}/model-profiles/${string}.yml`;
+        profileName?: never;
+      }>,
       binding: Readonly<{ provider: string; model: string; scope: "catalog" }>,
+    ]
+  | readonly [
+      exportStem: string,
+      source: Readonly<{
+        profileFile: `extensions/${string}/model-profiles/${string}.yml`;
+        profileName: string;
+      }>,
+      binding: Readonly<{
+        provider: string;
+        canonicalModelId: string;
+        defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
+      }>,
     ]
   | readonly [
       exportStem: "ANTHROPIC_SONNET_55" | "ANTHROPIC_OPUS_SONNET_5" | "ANTHROPIC_MYTHOS_5",

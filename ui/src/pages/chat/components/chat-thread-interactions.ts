@@ -41,6 +41,7 @@ import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { resetChatThreadState } from "../chat-thread.ts";
 import type { ChatTranscriptMetadata } from "../chat-transcript-metadata.ts";
 import type { ChatTypingActorView, ChatTypingOverflow } from "../chat-typing-presence.ts";
+import type { PendingSteeringInput } from "../chat-unread-steers.ts";
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
 import type {
   ChatContextHandoff,
@@ -99,6 +100,7 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
       | "onOpenSubagents"
       | "onRetryQueuedMessage"
       | "onDiscardQueuedMessage"
+      | "onSteerNow"
       | "onRewindMessage"
       | "onFocusComposer"
       | "loadFullAssistantMessage"
@@ -185,6 +187,7 @@ export type ChatThreadProps = Omit<
     queue: ChatQueueItem[];
     initialTurnId?: string;
     pendingInputs?: ChatPendingInputsPage["items"];
+    steeringInputs?: readonly PendingSteeringInput[];
     canResend?: boolean;
     chatBubbleMode?: boolean;
     showThinking: boolean;

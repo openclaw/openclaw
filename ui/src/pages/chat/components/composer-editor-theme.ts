@@ -34,12 +34,6 @@ export const composerEditorTheme = EditorView.theme({
     fontWeight: "400",
   },
   "span.chat-composer-link": { cursor: "text" },
-  "button.chat-composer-web-link": {
-    fontFamily: "var(--font-body)",
-    verticalAlign: "text-bottom",
-    "&::before": { content: "none" },
-    "&:is(:hover, :focus-visible)": { background: "var(--github-item-hover-bg)" },
-  },
   ".cm-scroller": {
     fontFamily: "inherit",
     lineHeight: "inherit",
