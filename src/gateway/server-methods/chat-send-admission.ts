@@ -432,7 +432,7 @@ export async function admitChatSend(
           throw new Error(`Session "${sessionKey}" was deleted while starting work. Retry.`);
         }
         if ((request.goalStart || p.queueMode !== "steer") && expectedLeafEntryId !== undefined) {
-          assertExpectedLeafActive(latestSession, expectedLeafEntryId, interruptRecording);
+          assertExpectedLeafActive(latestSession, expectedLeafEntryId);
         }
         if (backingSessionId && latestSessionId !== backingSessionId) {
           throw new Error(
@@ -574,6 +574,7 @@ export async function admitChatSend(
   let capturedOperator: Awaited<ReturnType<typeof prepareChatSendInterruptAdmission>>["operator"];
   let releaseCapturedOperator = () => {};
   let interruptedActiveRun = false;
+  let interruptAfterRecording: (() => boolean) | undefined;
   let retainedRequestConflict: ReturnType<typeof resolveChatSendRequestConflict>;
   try {
     using workPhase = diagnostics?.scope("detail.admission.work");
@@ -722,7 +723,11 @@ export async function admitChatSend(
       isPendingReservationCurrent() &&
       admittedRunAbort.registered
     ) {
-      interruptedActiveRun = preparedInterrupt.interrupt();
+      if (interruptRecording) {
+        interruptAfterRecording = preparedInterrupt.interrupt;
+      } else {
+        interruptedActiveRun = preparedInterrupt.interrupt();
+      }
     }
     if (p.queueMode === "interrupt" || !replyTargets?.target) {
       handler?.takeSessionInterventionDecision?.()?.();
@@ -929,6 +934,7 @@ export async function admitChatSend(
       lifecycleGeneration,
       markInputAccepted: reservation.markInputAccepted,
       interruptedActiveRun,
+      ...(interruptAfterRecording ? { interruptAfterRecording } : {}),
       messageInjectionTarget:
         request.activeSteer || p.queueMode === "steer" || replaceQuestion
           ? replyTargets?.target

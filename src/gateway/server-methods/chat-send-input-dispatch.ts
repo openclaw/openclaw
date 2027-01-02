@@ -142,7 +142,6 @@ export async function handleChatSendWithStorage(
     admittedSessionId,
     chatSendTraceAttributes,
     finishAbortedChatSend,
-    interruptedActiveRun,
     lifecycleGeneration,
     messageInjectionTarget,
     replaceQuestion,
@@ -536,6 +535,9 @@ export async function handleChatSendWithStorage(
         return;
       }
     }
+    const interruptedActiveRun =
+      admission.interruptedActiveRun ||
+      ((stageInput || commitFreshInput) && admission.interruptAfterRecording?.());
     await recordSessionOperatorSource({
       agentId: session.agentId,
       sessionKey,

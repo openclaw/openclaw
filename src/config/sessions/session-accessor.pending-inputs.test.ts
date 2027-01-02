@@ -186,32 +186,16 @@ afterEach(async () => {
   clearRuntimeConfigSnapshot();
 });
 
-it("rejects a recording when a different assistant branch becomes active", async () => {
-  const reply = {
-    role: "assistant",
-    content: "Reply",
-    timestamp: 101,
-    __openclaw: { runId: "turn" },
-  };
-  await appendMessage(scope(), { eventId: "left", message: reply });
-  await appendMessage(scope(), {
-    parentId: null,
-    eventId: "right",
-    message: { ...reply, content: "Other" },
-  });
-  await expect(stage("clip", { recordingLeaf: { leaf: "left", runId: "turn" } })).rejects.toThrow(
-    "active-leaf-changed",
-  );
-});
-
-it("does not send a recording past an injected assistant note", async () => {
+it.each(["branch", "note"])("rejects a recording after a different assistant %s", async (kind) => {
   await append(message("initial"), { eventId: "original" });
+  const reply =
+    kind === "branch" ? { __openclaw: { runId: "turn" } } : { model: "gateway-injected" };
   await appendMessage(scope(), {
-    message: { role: "assistant", model: "gateway-injected", content: "Note", timestamp: 101 },
+    parentId: kind === "branch" ? null : "original",
+    message: { role: "assistant", content: "Other", timestamp: 101, ...reply },
   });
-  await expect(
-    stage("clip", { recordingLeaf: { leaf: "original", runId: "turn" } }),
-  ).rejects.toThrow("active-leaf-changed");
+  const target = { recordingLeaf: { leaf: "original", runId: "turn" } };
+  await expect(stage("clip", target)).rejects.toThrow("active-leaf-changed");
 });
 
 it("checks the original recording leaf on both fresh writes but not an accepted replay", async () => {

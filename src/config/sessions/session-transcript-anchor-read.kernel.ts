@@ -96,10 +96,7 @@ export function readSessionEntryTranscriptFacts(
       transcript: {
         anchors: [],
         ...(selection.activePathEntryId !== undefined
-          ? {
-              onActivePath: selection.activePathEntryId === null,
-              atActiveLeaf: selection.activePathEntryId === null,
-            }
+          ? { onActivePath: selection.activePathEntryId === null }
           : {}),
       },
     };
@@ -316,7 +313,6 @@ export function readSessionTranscriptAnchorFactsInDatabase(
       const activePath =
         selection.activePathEntryId !== undefined && currentProjection
           ? {
-              atActiveLeaf: currentProjection.state.leafEventId === selection.activePathEntryId,
               onActivePath: isOnActivePathInProjection(
                 currentProjection,
                 selection.activePathEntryId,
