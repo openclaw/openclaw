@@ -5,6 +5,7 @@ import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { resolveAgentHarnessPolicy } from "../agents/harness/policy.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection.js";
 import { hasAuthProfileForProvider } from "../agents/tools/model-config.helpers.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import type { SecretInputMode } from "../commands/onboard-types.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -569,20 +570,26 @@ export async function runSearchSetupFlow(
     return await finalizeSelection(applySearchProviderSelection(config, choice));
   }
 
+  const search = config.tools?.web?.search;
+  const saveChoice = search?.enabled === false;
   await prompter.note(
     [
-      `No ${credentialLabel} stored — web_search won't work until a key is available.`,
-      `Get your key at: ${entry.signupUrl}`,
+      `No ${credentialLabel} entered.`,
+      saveChoice
+        ? "Your choice is saved, but web search is still off."
+        : "Your web search provider setting wasn’t changed.",
+      `To add your ${credentialLabel} later, get it at: ${entry.signupUrl}`,
+      `Then run: ${formatCliCommand("openclaw configure --section web")}`,
       "Docs: https://docs.openclaw.ai/tools/web",
     ].join("\n"),
     "Web search",
   );
 
-  return completedSearchSetup(
-    applySearchProviderSelectionConfig(config, entry, {
-      ...config.tools?.web?.search,
-      enabled: false,
-      provider: choice,
-    }),
-  );
+  const selected = applySearchProviderSelectionConfig(config, entry, {
+    ...search,
+    ...(saveChoice ? { provider: choice } : {}),
+  });
+  return saveChoice || selected.tools?.web?.fetch !== config.tools?.web?.fetch
+    ? completedSearchSetup(selected)
+    : { outcome: "kept-current", config, reason: "user-skipped" };
 }
