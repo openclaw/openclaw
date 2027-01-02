@@ -5478,8 +5478,10 @@ describe("chat.send local operator client sender context", () => {
       mockState.sessionEntry = { ...sessionEntry };
       const probe = vi.fn();
       mockState.cronAuthorityProbe = async (_runId, capability) => probe(capability);
-      await createChatRequestFixture().send({
-        idempotencyKey: "child-chat-scheduling",
+      const { context, respond, send } = createChatRequestFixture();
+      const idempotencyKey = `child-chat-scheduling-${sessionKey}`;
+      await send({
+        idempotencyKey,
         sessionKey,
         client: {
           connect: {
@@ -5493,8 +5495,13 @@ describe("chat.send local operator client sender context", () => {
           },
           internal: admittedInternal(scope, { authenticatedControlUi: true }),
         },
-        expectBroadcast: false,
+        waitFor: "none",
       });
+      expect(lastRespondCall(respond)?.[1]).toMatchObject({
+        status: "started",
+        runId: idempotencyKey,
+      });
+      await context.dedupe.waitForResponse(idempotencyKey);
       expect(probe).toHaveBeenCalledWith(
         expect.objectContaining({ callerScopedCreation: true, callerOrigin: { kind: "unknown" } }),
       );
