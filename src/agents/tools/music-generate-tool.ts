@@ -387,6 +387,7 @@ export function createMusicGenerateTool(
                     result,
                     attachments,
                     mediaUrls: savedTracks.map((media) => media.path),
+                    savedMediaPaths: savedTracks.map((media) => media.path),
                     sandbox,
                     maxBytes: resolveGeneratedMediaMaxBytes(request.cfg, "audio"),
                     messages,

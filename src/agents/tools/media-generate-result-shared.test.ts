@@ -72,6 +72,7 @@ async function fixture() {
     result: { provider: "test", model: "test", attempts: [] },
     attachments: [{ type: "image" as const, path: mediaPath }],
     mediaUrls: [mediaPath],
+    savedMediaPaths: [mediaPath],
     maxBytes: 1024,
     details: {},
   };

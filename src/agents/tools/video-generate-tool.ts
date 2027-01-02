@@ -653,6 +653,9 @@ export function createVideoGenerateTool(
                     result,
                     attachments,
                     mediaUrls: allMediaUrls,
+                    savedMediaPaths: deliveredVideos.flatMap((video) =>
+                      "path" in video ? [video.path] : [],
+                    ),
                     sandbox: context.acquireOutputSandbox,
                     maxBytes: mediaMaxBytes,
                     messages: [duration.message, ...geometryMessages],

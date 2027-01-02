@@ -91,6 +91,7 @@ export type MediaGenerationExecutionResult = {
   wakeResult: string;
   attachments?: AgentGeneratedAttachment[];
   mediaUrls?: string[];
+  savedMediaPaths?: string[];
 };
 
 type CreateMediaGenerationTaskRunParams = {
@@ -365,6 +366,7 @@ async function createMediaGenerationTaskRun(
       deliveryQueueContext,
       acceptedOperation: task,
       requesterTranscript,
+      requesterIncognito: entry?.incognito === true,
       requesterSettlement:
         detach && requesterTranscript
           ? captureSessionControllerSettlement({
@@ -541,6 +543,7 @@ export function scheduleMediaGenerationTaskCompletion(params: {
         terminalResult,
         attachments: executed.attachments,
         mediaUrls: executed.mediaUrls,
+        savedMediaPaths: executed.savedMediaPaths,
       });
     } catch (error) {
       reportFailure(`${params.toolName} blocked completion retention failed`, { error });

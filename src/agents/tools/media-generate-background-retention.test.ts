@@ -5,24 +5,35 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
+  appendTranscriptMessage,
   deleteSessionEntryLifecycle,
   loadTranscriptEvents,
   replaceSessionEntry,
   resetSessionEntryLifecycle,
 } from "../../config/sessions/session-accessor.js";
+import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import * as entryReader from "../../config/sessions/session-entry-read-runtime.js";
 import * as transcript from "../../config/sessions/transcript.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  listManagedImageRecordEntries,
+  MANAGED_OUTGOING_ORIGINALS_SUBDIR,
+} from "../../gateway/managed-image-record-store.js";
+import { readSessionHistorySnapshotAsync } from "../../gateway/session-history-state.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import * as sessionDelivery from "../../infra/session-delivery-queue-storage.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { createEmptyPluginMetadataSnapshot } from "../../plugins/plugin-metadata-empty.test-support.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import {
   type OpenClawTestState,
   withOpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
+import { createEmptyPreparedModelRuntimeFixture } from "../embedded-agent-runner/model.fixture.test-support.js";
+import { createEmptyAgentDiscoveryStores } from "../embedded-agent-runner/model.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   hasPendingGeneratedMediaTaskForSessionKey as hasPending,
@@ -33,15 +44,19 @@ import { findDuplicateGuardImageGenerationTaskForSession as findDuplicate } from
 import * as announceDelivery from "../subagents/announce/subagent-announce-delivery.js";
 import { createHostSandboxFsBridge } from "../test-helpers/host-sandbox-fs-bridge.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
+import { createImageGenerateTool } from "./image-generate-tool.js";
 import {
   createMediaGenerationTaskLifecycle,
   scheduleMediaGenerationTaskCompletion,
+  type MediaGenerationExecutionResult,
 } from "./media-generate-background-shared.js";
 import {
   imageGenerationTaskLifecycle,
   runMediaGenerationTask,
 } from "./media-generate-background.js";
 import { buildMediaGenerateToolExecutionResult as buildResult } from "./media-generate-result-shared.js";
+import { createMusicGenerateTool } from "./music-generate-tool.js";
+import { createVideoGenerateTool } from "./video-generate-tool.js";
 
 const sessionKey = "agent:main:media";
 const sessionId = "original";
@@ -85,15 +100,16 @@ function scheduleCompletion(
   >,
 ) {
   const scheduled: Array<() => Promise<void>> = [];
+  const onWakeFailure = vi.fn();
   scheduleMediaGenerationTaskCompletion({
     ...params,
     scheduleBackgroundWork: (work) => scheduled.push(work),
     progressSummary: "Generating image",
     toolName: "image_generate",
-    onWakeFailure: vi.fn(),
+    onWakeFailure,
   });
   expect(scheduled).toHaveLength(1);
-  return scheduled[0]!;
+  return Object.assign(scheduled[0]!, { onWakeFailure });
 }
 
 function deleteRequester(scope: Awaited<ReturnType<typeof requester>>["scope"]) {
@@ -128,6 +144,394 @@ function runTask(
     ...params,
   });
 }
+
+it.each(["nothing", "the first image"] as const)(
+  "shows undelivered generated images in chat history after %s was sent",
+  async (sent) => {
+    await withOpenClawTestState({ prefix: "media-retention-display-" }, async (state) => {
+      const { scope, entry } = await requester(state);
+      vi.spyOn(announceDelivery, "deliverSubagentAnnouncement").mockRejectedValue(
+        new Error("synthetic provider rate limit"),
+      );
+      const png = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=",
+        "base64",
+      );
+      const paths = ["first.png", "second.png"].map((name) => state.statePath("media", name));
+      await fs.mkdir(state.statePath("media"), { recursive: true });
+      await Promise.all(paths.map((file) => fs.writeFile(file, png)));
+      if (sent === "the first image") {
+        await appendTranscriptMessage(
+          { ...scope, sessionId },
+          {
+            eventId: "sent-first",
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text: "Sent the first image." }],
+              openclawDelivery: { mediaUrls: [paths[0]!] },
+              openclawDeliveryMirror: { kind: "message-tool-source-reply", final: true },
+            },
+          },
+        );
+      }
+      const handle = await imageGenerationTaskLifecycle.createTaskRun({
+        sessionKey,
+        requesterAgentId: "main",
+        prompt: "two synthetic lighthouses",
+        requesterOrigin: { channel: "webchat" },
+      });
+      assert(handle);
+      await scheduleCompletion({
+        lifecycle: imageGenerationTaskLifecycle,
+        handle,
+        run: async () => ({
+          ...generated,
+          count: 2,
+          attachments: paths.map((file) => ({
+            type: "image" as const,
+            path: file,
+            mimeType: "image/png",
+          })),
+          savedMediaPaths: paths,
+        }),
+      })();
+
+      const { history } = await readSessionHistorySnapshotAsync({
+        target: { ...scope, sessionId, sessionEntry: entry },
+      });
+      const retained = history.messages.find((message) =>
+        JSON.stringify(message).includes("saved media is retained"),
+      );
+      assert(isRecord(retained) && Array.isArray(retained.content));
+      const images = retained.content.filter((block) => isRecord(block) && block.type === "image");
+      expect(images.map((block) => (isRecord(block) ? block.alt : undefined))).toEqual(
+        sent === "nothing" ? ["first.png", "second.png"] : ["second.png"],
+      );
+      for (const block of images) {
+        expect(block).toMatchObject({
+          url: expect.stringMatching(/^\/api\/chat\/media\/outgoing\//),
+        });
+      }
+      expect(JSON.stringify(retained)).not.toContain(state.stateDir);
+    });
+  },
+);
+
+it.each(["image", "audio", "video"] as const)(
+  "shows only the saved %s files in chat history",
+  async (type) => {
+    await withOpenClawTestState({ prefix: "media-retention-saved-" }, async (state) => {
+      const { scope, entry } = await requester(state);
+      vi.spyOn(announceDelivery, "deliverSubagentAnnouncement").mockRejectedValue(
+        new Error("synthetic provider rate limit"),
+      );
+      const extension = { image: "png", audio: "mp3", video: "mp4" }[type];
+      const mimeType = { image: "image/png", audio: "audio/mpeg", video: "video/mp4" }[type];
+      const [saved, linked, unsaved] = ["saved", "linked", "unsaved"].map((name) =>
+        state.statePath("media", `${name}.${extension}`),
+      ) as [string, string, string];
+      await fs.mkdir(state.statePath("media"), { recursive: true });
+      const bytes =
+        type === "image"
+          ? Buffer.from(
+              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=",
+              "base64",
+            )
+          : Buffer.from("synthetic media");
+      await Promise.all([saved, linked, unsaved].map((file) => fs.writeFile(file, bytes)));
+      const retain = async (
+        attachments: NonNullable<MediaGenerationExecutionResult["attachments"]>,
+        savedMediaPaths: string[],
+      ) => {
+        const handle = await imageGenerationTaskLifecycle.createTaskRun({
+          sessionKey,
+          requesterAgentId: "main",
+          prompt: "synthetic lighthouse",
+          requesterOrigin: { channel: "webchat" },
+        });
+        assert(handle);
+        await scheduleCompletion({
+          lifecycle: imageGenerationTaskLifecycle,
+          handle,
+          run: async () => ({
+            ...generated,
+            count: attachments.length,
+            attachments,
+            savedMediaPaths,
+          }),
+        })();
+        const { history } = await readSessionHistorySnapshotAsync({
+          target: { ...scope, sessionId, sessionEntry: entry },
+        });
+        const message = history.messages.at(-1);
+        assert(isRecord(message) && Array.isArray(message.content));
+        return message.content.filter(isRecord);
+      };
+
+      const mixed = await retain(
+        [
+          { type, path: saved, mimeType },
+          { type, url: linked, mimeType },
+          { type, path: unsaved, mimeType },
+        ],
+        [saved],
+      );
+      const shown = mixed.filter((block) => block.type !== "text");
+      expect(shown).toEqual([
+        expect.objectContaining({
+          type,
+          url: expect.stringMatching(/^\/api\/chat\/media\/outgoing\//),
+          [type === "image" ? "alt" : "fileName"]: `saved.${extension}`,
+        }),
+      ]);
+
+      const linkedOnly = await retain([{ type, url: linked, mimeType }], []);
+      expect(linkedOnly.map((block) => block.type)).toEqual(["text"]);
+      expect(JSON.stringify(linkedOnly)).toContain(`linked.${extension}`);
+    });
+  },
+);
+
+it("asks for a smaller version when a saved image is too large to attach", async () => {
+  await withOpenClawTestState({ prefix: "media-retention-large-" }, async (state) => {
+    const { scope, entry } = await requester(state);
+    vi.spyOn(announceDelivery, "deliverSubagentAnnouncement").mockRejectedValue(
+      new Error("synthetic provider rate limit"),
+    );
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=",
+      "base64",
+    );
+    const [small, large] = ["small.png", "large.png"].map((name) =>
+      state.statePath("media", name),
+    ) as [string, string];
+    await fs.mkdir(state.statePath("media"), { recursive: true });
+    await fs.writeFile(small, png);
+    await fs.writeFile(large, Buffer.concat([png, Buffer.alloc(13 * 1024 * 1024)]));
+    const handle = await imageGenerationTaskLifecycle.createTaskRun({
+      sessionKey,
+      requesterAgentId: "main",
+      prompt: "two synthetic lighthouses",
+      requesterOrigin: { channel: "webchat" },
+    });
+    assert(handle);
+    await scheduleCompletion({
+      lifecycle: imageGenerationTaskLifecycle,
+      handle,
+      run: async () => ({
+        ...generated,
+        count: 2,
+        attachments: [small, large].map((file) => ({
+          type: "image" as const,
+          path: file,
+          mimeType: "image/png",
+        })),
+        savedMediaPaths: [small, large],
+      }),
+    })();
+
+    const { history } = await readSessionHistorySnapshotAsync({
+      target: { ...scope, sessionId, sessionEntry: entry },
+    });
+    const message = history.messages.at(-1);
+    assert(isRecord(message));
+    expect(message.content).toEqual([
+      { type: "text", text: expect.stringContaining("smaller version") },
+      expect.objectContaining({ type: "image", alt: "small.png" }),
+      {
+        type: "attachment_error",
+        attachment: expect.objectContaining({ code: "file-too-large", label: "large.png" }),
+      },
+    ]);
+  });
+});
+
+it("keeps undelivered media from an incognito chat out of durable storage", async () => {
+  await withOpenClawTestState({ prefix: "media-retention-incognito-" }, async (state) => {
+    const { scope } = await requester(state);
+    const key = "agent:main:dashboard:incognito-media";
+    const database = {
+      agentId: "main",
+      path: resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main", env: process.env }),
+    };
+    const owner = memorySessionActorOwners.get(database);
+    const actor = await owner.acquire(
+      { database: owner.identity, sessionKey: key },
+      { assertCurrent() {}, assertReadable() {} },
+    );
+    assert(actor.storage);
+    try {
+      const entry = {
+        sessionId: "incognito-media",
+        updatedAt: Date.now(),
+        incognito: true as const,
+      };
+      await actor.storage.mutate(
+        { type: "session.entry.create", input: { entry } },
+        { assertCurrent() {}, authorize() {} },
+      );
+      vi.spyOn(announceDelivery, "deliverSubagentAnnouncement").mockRejectedValue(
+        new Error("synthetic provider rate limit"),
+      );
+      const saved = state.statePath("media", "private.png");
+      const originals = state.statePath("media", MANAGED_OUTGOING_ORIGINALS_SUBDIR);
+      await fs.mkdir(originals, { recursive: true });
+      await fs.writeFile(
+        saved,
+        Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=",
+          "base64",
+        ),
+      );
+      const handle = await imageGenerationTaskLifecycle.createTaskRun({
+        sessionKey: key,
+        requesterAgentId: "main",
+        prompt: "private synthetic lighthouse",
+        requesterOrigin: { channel: "webchat" },
+      });
+      assert(handle?.requesterTranscript);
+      await scheduleCompletion({
+        lifecycle: imageGenerationTaskLifecycle,
+        handle,
+        run: async () => ({
+          ...generated,
+          attachments: [{ type: "image" as const, path: saved, mimeType: "image/png" }],
+          savedMediaPaths: [saved],
+        }),
+      })();
+
+      const { history } = await readSessionHistorySnapshotAsync({
+        target: { ...scope, sessionKey: key, sessionId: entry.sessionId, sessionEntry: entry },
+      });
+      const message = history.messages.at(-1);
+      assert(isRecord(message) && Array.isArray(message.content));
+      expect(message.content.filter(isRecord).map((block) => block.type)).toEqual(["text"]);
+      expect(JSON.stringify(message)).toContain("private.png");
+      expect(await listManagedImageRecordEntries({})).toEqual([]);
+      expect(await fs.readdir(originals)).toEqual([]);
+    } finally {
+      await actor.release();
+      memorySessionActorOwners.closeDatabase(database);
+    }
+  });
+});
+
+it.each(["image", "music", "video"] as const)(
+  "keeps the saved %s file in chat history when delivery fails",
+  async (kind) => {
+    await withOpenClawTestState({ prefix: "media-retention-tool-" }, async (state) => {
+      const { scope, entry, config } = await requester(state);
+      const cfg: OpenClawConfig = {
+        ...config,
+        agents: {
+          ...config.agents,
+          defaults: { mediaModels: { [kind]: { primary: "synthetic/fixture" } } },
+        },
+      };
+      await configure(state, cfg);
+      vi.spyOn(announceDelivery, "deliverSubagentAnnouncement").mockRejectedValue(
+        new Error("synthetic provider rate limit"),
+      );
+      const provider = {
+        id: "synthetic",
+        defaultModel: "fixture",
+        models: ["fixture"],
+        isConfigured: () => true,
+        capabilities: { generate: {}, edit: { enabled: false } },
+      };
+      const png = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=",
+        "base64",
+      );
+      const mp4 = Buffer.from("000000186674797069736f6d0000020069736f6d6d703431", "hex");
+      const providers = {
+        mediaUnderstandingProviders: [],
+        imageGenerationProviders: [
+          {
+            ...provider,
+            generateImage: async () => ({
+              images: [{ buffer: png, mimeType: "image/png", fileName: "saved.png" }],
+            }),
+          },
+        ],
+        musicGenerationProviders: [
+          {
+            ...provider,
+            generateMusic: async () => ({
+              tracks: [
+                { buffer: Buffer.from("ID3"), mimeType: "audio/mpeg", fileName: "saved.mp3" },
+              ],
+            }),
+          },
+        ],
+        videoGenerationProviders: [
+          {
+            ...provider,
+            generateVideo: async () => ({
+              videos: [
+                { buffer: mp4, mimeType: "video/mp4", fileName: "saved.mp4" },
+                {
+                  url: "https://example.invalid/linked.mp4",
+                  mimeType: "video/mp4",
+                  fileName: "linked.mp4",
+                },
+              ],
+            }),
+          },
+        ],
+      };
+      const append = transcript.appendAssistantMessageToSessionTranscript;
+      const retained = new Promise<void>((resolve, reject) => {
+        vi.spyOn(transcript, "appendAssistantMessageToSessionTranscript").mockImplementation(
+          async (params) => {
+            const result = append(params);
+            result.then(() => resolve(), reject);
+            return await result;
+          },
+        );
+      });
+      const createTool = {
+        image: createImageGenerateTool,
+        music: createMusicGenerateTool,
+        video: createVideoGenerateTool,
+      }[kind];
+      const tool = createTool({
+        config: cfg,
+        agentDir: state.agentDir(),
+        workspaceDir: state.workspaceDir,
+        agentSessionKey: sessionKey,
+        requesterAgentId: "main",
+        requesterOrigin: { channel: "webchat" },
+        preparedModelRuntime: {
+          ...createEmptyPreparedModelRuntimeFixture({
+            agentDir: state.agentDir(),
+            config: cfg,
+            metadataSnapshot: createEmptyPluginMetadataSnapshot(),
+            createStores: createEmptyAgentDiscoveryStores,
+          }),
+          mediaCapabilityProviders: providers,
+        },
+      });
+      assert(tool);
+      await tool.execute("call", { prompt: "synthetic lighthouse" });
+      await retained;
+
+      const { history } = await readSessionHistorySnapshotAsync({
+        target: { ...scope, sessionId, sessionEntry: entry },
+      });
+      const message = history.messages.at(-1);
+      assert(isRecord(message) && Array.isArray(message.content));
+      const shown = message.content.filter((block) => isRecord(block) && block.type !== "text");
+      expect(shown).toEqual([
+        expect.objectContaining({
+          type: kind === "music" ? "audio" : kind,
+          url: expect.stringMatching(/^\/api\/chat\/media\/outgoing\//),
+          [kind === "image" ? "alt" : "fileName"]: expect.stringContaining("saved"),
+        }),
+      ]);
+    });
+  },
+);
 
 it.each([
   "current",
@@ -226,6 +630,9 @@ it.each([
       expect(revokedAtCommit).toBe(true);
     }
     if (requesterState === "current") {
+      expect(complete.onWakeFailure.mock.calls.map(([message]) => message)).not.toContain(
+        "image_generate blocked completion retention failed",
+      );
       await complete();
     }
     vi.restoreAllMocks();
@@ -465,6 +872,7 @@ it.each([
         details: {},
         attachments,
         mediaUrls: attachments.map((attachment) => attachment.path),
+        savedMediaPaths: attachments.map((attachment) => attachment.path),
         sandbox: acquire,
         taskHandle: handle,
       });
