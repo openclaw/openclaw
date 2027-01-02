@@ -9,6 +9,7 @@ import {
 } from "../../packages/markdown-core/src/reasoning-tags.js";
 import type { CliBackendConfig, CliBackendParsedJsonlEvent } from "../plugins/cli-backend.types.js";
 import type {
+  CliJsonlStreamingParserOptions,
   CliOutput,
   CliStreamingDelta,
   CliThinkingDelta,
@@ -294,11 +295,28 @@ function emitClaudeToolResultBlock(
   tracker: ToolUseTracker,
   block: Record<string, unknown>,
   onToolResult: ((delta: CliToolResultDelta) => void) | undefined,
-  nativeResultId?: string,
-  nativeResult?: unknown,
+  record?: {
+    id?: string;
+    webSearch?: unknown;
+    onCheckpoint?: CliJsonlStreamingParserOptions["onNativeToolResultCheckpoint"];
+  },
 ): void {
   const toolCallId = typeof block.tool_use_id === "string" ? block.tool_use_id.trim() : "";
   if (toolCallId) {
+    const started = tracker.startedTools.get(toolCallId);
+    if (
+      record?.onCheckpoint &&
+      record.id &&
+      started?.nativeAssistantId &&
+      typeof block.type === "string"
+    ) {
+      record.onCheckpoint({
+        assistantId: started.nativeAssistantId,
+        resultId: record.id,
+        toolCallId,
+        resultType: block.type,
+      });
+    }
     emitToolResultOnce(
       tracker,
       toolCallId,
@@ -307,9 +325,9 @@ function emitClaudeToolResultBlock(
       block.content,
       onToolResult,
       {
-        nativeResultId,
-        ...(block.is_error !== true && tracker.startedTools.get(toolCallId)?.name === "WebSearch"
-          ? { webSearchResults: readClaudeWebSearchResults(nativeResult) }
+        nativeResultId: block.type === "tool_result" ? record?.id : undefined,
+        ...(block.is_error !== true && started?.name === "WebSearch"
+          ? { webSearchResults: readClaudeWebSearchResults(record?.webSearch) }
           : {}),
       },
     );
@@ -318,6 +336,7 @@ function emitClaudeToolResultBlock(
 
 export function dispatchClaudeCliStreamingToolEvent(params: {
   captureWebSearch?: boolean;
+  onNativeToolResultCheckpoint?: CliJsonlStreamingParserOptions["onNativeToolResultCheckpoint"];
   backend: CliBackendConfig;
   providerId: string;
   parsed: Record<string, unknown>;
@@ -444,15 +463,13 @@ export function dispatchClaudeCliStreamingToolEvent(params: {
       } else if (
         assistant ? isClaudeAssistantToolResultBlockType(block.type) : block.type === "tool_result"
       ) {
-        emitClaudeToolResultBlock(
-          tracker,
-          block,
-          params.onToolResult,
-          !assistant && isClaudeStreamJsonDialect(params)
+        emitClaudeToolResultBlock(tracker, block, params.onToolResult, {
+          id: isClaudeStreamJsonDialect(params)
             ? normalizeOptionalString(params.parsed.uuid)
             : undefined,
-          nativeResult,
-        );
+          webSearch: nativeResult,
+          onCheckpoint: params.onNativeToolResultCheckpoint,
+        });
       }
     }
   }

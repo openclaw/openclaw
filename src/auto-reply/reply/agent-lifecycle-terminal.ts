@@ -22,7 +22,7 @@ import {
   AgentHarnessRuntimeUpdateRequiredError,
 } from "../../agents/harness/errors.js";
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
-import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "../../agents/reply-completion.js";
+import { CUT_OFF_SUMMARY_NOTICE_TEXT, isSilentModelNotice } from "../../agents/reply-completion.js";
 import { AGENT_RUN_RESTART_ABORT_STOP_REASON } from "../../agents/run-termination.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { SessionReplayAdmissionConflictError } from "../../config/sessions/work-start-error.js";
@@ -141,6 +141,10 @@ export function resolveDeferredLifecycleTerminal(
     };
   }
   const { error, stopReason } = result.meta;
+  const notice = error?.notice;
+  if (notice && isSilentModelNotice(notice)) {
+    return { error: notice, metadata: { ...metadata, errorNotice: notice, summaryAsTitle: true } };
+  }
   if (
     selectedError === undefined &&
     stopReason === "length" &&
