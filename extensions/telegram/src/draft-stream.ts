@@ -74,15 +74,17 @@ type LockedFirstPreviewPage = {
 };
 
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/;
-const LIST_OR_INDENTED_LINE_RE = /^(?: {4}|\t| {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]| {0,3}>)/;
+const LIST_OR_QUOTE_LINE_RE = /^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]|^ {0,3}>/;
 
 function findSafeMarkdownLockBoundary(text: string): {
   boundary: number;
   allowBlankLineTail: boolean;
 } | null {
-  let openFence: { char: string; len: number; lineEnd: number } | undefined;
+  let openFence: { char: string; len: number; lineEnd: number; topLevel: boolean } | undefined;
   let lastSafeBlankBoundary = -1;
-  let lastNonBlankLine = "";
+  let inListOrQuote = false;
+  let afterBlankLine = true;
+  let sawTopLevelContent = false;
   let cursor = 0;
 
   while (cursor < text.length) {
@@ -97,19 +99,41 @@ function findSafeMarkdownLockBoundary(text: string): {
         closeMatch[1]!.charAt(0) === openFence.char &&
         closeMatch[1]!.length >= openFence.len
       ) {
+        sawTopLevelContent = openFence.topLevel;
         openFence = undefined;
-        lastNonBlankLine = line;
       }
     } else if (/^[ \t]*$/.test(line)) {
-      if (lastNonBlankLine && !LIST_OR_INDENTED_LINE_RE.test(lastNonBlankLine)) {
+      if (!inListOrQuote && sawTopLevelContent) {
         lastSafeBlankBoundary = lineEnd;
       }
+      afterBlankLine = true;
     } else {
       const openMatch = FENCE_OPEN_RE.exec(line);
       if (openMatch && (openMatch[1]!.charAt(0) !== "`" || !(openMatch[2] ?? "").includes("`"))) {
-        openFence = { char: openMatch[1]!.charAt(0), len: openMatch[1]!.length, lineEnd };
+        const topLevel = !line.startsWith(" ");
+        if (topLevel) {
+          inListOrQuote = false;
+        }
+        openFence = {
+          char: openMatch[1]!.charAt(0),
+          len: openMatch[1]!.length,
+          lineEnd,
+          topLevel,
+        };
+        afterBlankLine = false;
       } else {
-        lastNonBlankLine = line;
+        const isListOrQuote = LIST_OR_QUOTE_LINE_RE.test(line);
+        const isIndented = line.startsWith(" ") || line.startsWith("\t");
+        if (isListOrQuote) {
+          inListOrQuote = true;
+          sawTopLevelContent = false;
+        } else if (afterBlankLine && !isIndented) {
+          inListOrQuote = false;
+          sawTopLevelContent = true;
+        } else if (!inListOrQuote && !isIndented) {
+          sawTopLevelContent = true;
+        }
+        afterBlankLine = false;
       }
     }
 
@@ -117,6 +141,9 @@ function findSafeMarkdownLockBoundary(text: string): {
   }
 
   if (openFence) {
+    if (!openFence.topLevel) {
+      return null;
+    }
     const lastNewline = text.lastIndexOf("\n");
     if (lastNewline + 1 > openFence.lineEnd) {
       return { boundary: lastNewline + 1, allowBlankLineTail: true };
@@ -219,6 +246,7 @@ export function createTelegramDraftStream(params: {
   let requestedUpdates = 0;
   let finalPagePlan: { pages: TelegramTextDeliveryPage[]; nextPageIndex: number } | undefined;
   let lockedFirstPreviewPage: LockedFirstPreviewPage | undefined;
+  let rejectedLockPrefix: string | undefined;
   let supersededPreviews: Array<{ messageId: number; visibleSinceMs?: number }> = [];
   let previewRetryTimer: ReturnType<typeof setTimeout> | undefined;
   let previewTarget = {};
@@ -573,6 +601,7 @@ export function createTelegramDraftStream(params: {
             !/\n[ \t]*\r?\n/.test(planText.slice(lockedFirstPreviewPage.prefix.length)))));
     if (streamState.final) {
       lockedFirstPreviewPage = undefined;
+      rejectedLockPrefix = undefined;
     }
     const planPages = (textToPlan: string) =>
       planTelegramTextDeliveryPages({
@@ -623,19 +652,24 @@ export function createTelegramDraftStream(params: {
             const candidate = findSafeMarkdownLockBoundary(planText);
             if (candidate) {
               const prefix = planText.slice(0, candidate.boundary);
-              const prefixPages = planPages(prefix);
-              if (
-                prefixPages.length > 1 &&
-                prefixPages[1]!.plainText.trim().length > 0 &&
-                prefixPages[0]!.sourceText === firstPage.sourceText
-              ) {
-                lockedFirstPreviewPage = {
-                  prefix,
-                  firstPage,
-                  tableMode: planTableMode,
-                  textMode: "markdown",
-                  allowBlankLineTail: candidate.allowBlankLineTail,
-                };
+              if (prefix !== rejectedLockPrefix) {
+                const prefixPages = planPages(prefix);
+                if (
+                  prefixPages.length > 1 &&
+                  prefixPages[1]!.plainText.trim().length > 0 &&
+                  prefixPages[0]!.sourceText === firstPage.sourceText
+                ) {
+                  lockedFirstPreviewPage = {
+                    prefix,
+                    firstPage,
+                    tableMode: planTableMode,
+                    textMode: "markdown",
+                    allowBlankLineTail: candidate.allowBlankLineTail,
+                  };
+                  rejectedLockPrefix = undefined;
+                } else {
+                  rejectedLockPrefix = prefix;
+                }
               }
             }
           }
@@ -788,6 +822,7 @@ export function createTelegramDraftStream(params: {
     streamVisibleSinceMs = undefined;
     lastSentPreviewKey = "";
     lockedFirstPreviewPage = undefined;
+    rejectedLockPrefix = undefined;
     if (!continueFinalPagination) {
       previewTarget = {};
       endPreviewWork();

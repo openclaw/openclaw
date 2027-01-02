@@ -11,6 +11,7 @@ import { renderTelegramHtmlText, telegramHtmlToPlainTextFallback } from "./forma
 import { liveTelegramStopButtons } from "./native-command-callback-data.js";
 import { renderTelegramProgressDraftPreview } from "./progress-draft-preview.js";
 import { buildTelegramRichMarkdownPlan, type TelegramInputRichMessage } from "./rich-message.js";
+import * as telegramTextDelivery from "./telegram-text-delivery.js";
 
 function floodError(description: string) {
   const retryAfter = Number(/retry after (\d+)/.exec(description)?.[1]);
@@ -1211,28 +1212,36 @@ describe("Telegram preview send authority", () => {
     const api = createMockDraftApi();
     let nextId = 100;
     api.sendMessage.mockImplementation(async () => ({ message_id: nextId++ }));
-    const stream = createDraftStream(api, {
-      maxChars: 120,
-      throttleMs: 250,
-      renderText: (text) => ({ text, markdownSource: { text } }),
-    });
-    const p1 =
-      "Intro with [guide] reference and enough prose to fill the first preview page cleanly.";
-    const p2 = "Second paragraph overflows page one completely with additional detail here.";
-    const p3 = "Third paragraph keeps growing after page one is already full.";
-    await updateAndFlush(stream, `${p1}\n\n${p2}\n\n${p3}`);
-    const editsBeforeTail = api.editMessageText.mock.calls.length;
-    await updateAndFlush(stream, `${p1}\n\n${p2}\n\n${p3}\n\nFourth paragraph appended.`);
-    expect(api.editMessageText.mock.calls.length).toBe(editsBeforeTail);
-    await updateAndFlush(
-      stream,
-      `${p1}\n\n${p2}\n\n${p3}\n\nFourth paragraph appended.\n\n[guide]: https://example.com`,
-    );
-    expect(api.editMessageText.mock.calls.length).toBeGreaterThan(editsBeforeTail);
-    expect(String(api.editMessageText.mock.calls.at(-1)?.[2])).toContain(
-      '<a href="https://example.com">guide</a>',
-    );
-    await stream.stop();
-    expect(api.sendMessage.mock.calls.length).toBeGreaterThan(1);
+    const planSpy = vi.spyOn(telegramTextDelivery, "planTelegramTextDeliveryPages");
+    try {
+      const stream = createDraftStream(api, {
+        maxChars: 120,
+        throttleMs: 250,
+        renderText: (text) => ({ text, markdownSource: { text } }),
+      });
+      const p1 =
+        "Intro with [guide] reference and enough prose to fill the first preview page cleanly.";
+      const p2 = "Second paragraph overflows page one completely with additional detail here.";
+      const p3 = "Third paragraph keeps growing after page one is already full.";
+      await updateAndFlush(stream, `${p1}\n\n${p2}\n\n${p3}`);
+      const plansBeforeTail = planSpy.mock.calls.length;
+      const editsBeforeTail = api.editMessageText.mock.calls.length;
+      await updateAndFlush(stream, `${p1}\n\n${p2}\n\n${p3}\n\nFourth paragraph appended.`);
+      expect(planSpy.mock.calls.length).toBe(plansBeforeTail);
+      expect(api.editMessageText.mock.calls.length).toBe(editsBeforeTail);
+      await updateAndFlush(
+        stream,
+        `${p1}\n\n${p2}\n\n${p3}\n\nFourth paragraph appended.\n\n[guide]: https://example.com`,
+      );
+      expect(planSpy.mock.calls.length).toBeGreaterThan(plansBeforeTail);
+      expect(api.editMessageText.mock.calls.length).toBeGreaterThan(editsBeforeTail);
+      expect(String(api.editMessageText.mock.calls.at(-1)?.[2])).toContain(
+        '<a href="https://example.com">guide</a>',
+      );
+      await stream.stop();
+      expect(api.sendMessage.mock.calls.length).toBeGreaterThan(1);
+    } finally {
+      planSpy.mockRestore();
+    }
   });
 });
