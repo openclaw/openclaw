@@ -668,7 +668,9 @@ export async function prepareEmbeddedAttemptSessionManager(
 
   const bootstrapStartedAt = Date.now();
   await input.withOwnedTranscriptWrite(async () => {
+    recordPrepWait?.("history.context-lock-wait", bootstrapStartedAt);
     await bootstrapHarnessContextEngine({
+      recordPrepWait,
       admittedRunContext: attempt.admittedRunContext,
       hadSessionFile,
       contextEngine: input.activeContextEngine,

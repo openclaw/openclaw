@@ -706,13 +706,17 @@ describe("harness context engine lifecycle", () => {
       runtimeContext: bootstrapRuntimeContext,
       tokenBudget: 2048,
     };
+    const prepStages: string[] = [];
     await bootstrapHarnessContextEngine({
       ...lifecycleParams,
+      recordPrepWait: (name) => prepStages.push(name),
       hadSessionFile: true,
       sessionTarget,
       sessionFile,
       warn: () => {},
     });
+
+    expect(prepStages).toEqual(["history.engine-bootstrap", "history.engine-maintenance"]);
 
     await assembleHarnessContextEngine({
       ...lifecycleParams,

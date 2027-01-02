@@ -138,6 +138,7 @@ function buildHarnessContextEngineRuntimeSettings(
 
 export async function bootstrapHarnessContextEngine(
   params: Omit<HarnessRuntimeSettingsParams, "modelFamily"> & {
+    recordPrepWait?: (name: string, startedAt: number) => void;
     hadSessionFile: boolean;
     sessionId: string;
     sessionKey?: string;
@@ -162,27 +163,37 @@ export async function bootstrapHarnessContextEngine(
       const runtimeSettings = buildHarnessContextEngineRuntimeSettings(params);
       const runtimeContext = preparePreTurnRuntimeContext(params.runtimeContext, params);
       if (typeof params.contextEngine?.bootstrap === "function") {
-        await params.contextEngine.bootstrap({
+        const startedAt = Date.now();
+        try {
+          await params.contextEngine.bootstrap({
+            sessionId: params.sessionId,
+            sessionKey: params.sessionKey,
+            sessionTarget: params.sessionTarget,
+            sessionFile: params.sessionFile,
+            runtimeSettings,
+            runtimeContext,
+          });
+        } finally {
+          params.recordPrepWait?.("history.engine-bootstrap", startedAt);
+        }
+      }
+      const startedAt = Date.now();
+      try {
+        await (params.runMaintenance ?? runHarnessContextEngineMaintenance)({
+          contextEngine: params.contextEngine,
           sessionId: params.sessionId,
           sessionKey: params.sessionKey,
           sessionTarget: params.sessionTarget,
           sessionFile: params.sessionFile,
-          runtimeSettings,
+          reason: "bootstrap",
+          sessionManager: params.sessionManager,
           runtimeContext,
+          runtimeSettings,
+          config: params.config,
         });
+      } finally {
+        params.recordPrepWait?.("history.engine-maintenance", startedAt);
       }
-      await (params.runMaintenance ?? runHarnessContextEngineMaintenance)({
-        contextEngine: params.contextEngine,
-        sessionId: params.sessionId,
-        sessionKey: params.sessionKey,
-        sessionTarget: params.sessionTarget,
-        sessionFile: params.sessionFile,
-        reason: "bootstrap",
-        sessionManager: params.sessionManager,
-        runtimeContext,
-        runtimeSettings,
-        config: params.config,
-      });
     } catch (bootstrapErr) {
       params.warn(`context engine bootstrap failed: ${String(bootstrapErr)}`);
     }
