@@ -496,7 +496,8 @@ export class TelegramRecorder {
         match = button;
       }
     }
-    if (!match || this.#closed || this.#clock() >= deadline) {
+    const started = this.#clock();
+    if (!match || this.#closed || started >= deadline) {
       this.#append(
         "action",
         null,
@@ -509,9 +510,10 @@ export class TelegramRecorder {
         },
         null,
       );
-      return;
+      return started >= deadline || (!match && !this.#closed && expires === deadline)
+        ? "recording-expired"
+        : "failed";
     }
-    const started = this.#clock();
     let response;
     try {
       response = await duringWindow(
@@ -538,7 +540,7 @@ export class TelegramRecorder {
         },
         null,
       );
-      return;
+      return "failed";
     }
     this.#append(
       "action",
@@ -546,6 +548,7 @@ export class TelegramRecorder {
       { ...fields, status: "completed", durationMs: this.#clock() - started },
       toTdJson(response),
     );
+    return "completed";
   }
 
   async #forwardSources(action, file, postForwardSources, known, deadline, signal) {
@@ -885,7 +888,7 @@ export async function recordSelectedChat({
       const { index, action: scheduledAction, files, barriers } = item;
       const due = Math.min(deadline, recorder.startedAt + scheduledAction.atMs);
       await recorder.observeUntil(due, signal);
-      let endScenario = due === deadline;
+      const click = scheduledAction.type === "click";
       try {
         await recorder.waitForBarriers(barriers, deadline, signal);
         signal?.throwIfAborted();
@@ -893,12 +896,8 @@ export async function recordSelectedChat({
         if (closed) {
           throw closed;
         }
-        if (!endScenario && clock() >= deadline) {
-          if (scheduledAction.type !== "click") {
-            throw new Error("Recording deadline passed before the scheduled send");
-          }
-          // Observation-only runs keep the failed click in the timeline.
-          endScenario = replyGated;
+        if (due < deadline && !click && clock() >= deadline) {
+          throw new Error("Recording deadline passed before the scheduled send");
         }
       } catch (error) {
         signal?.throwIfAborted();
@@ -910,7 +909,11 @@ export async function recordSelectedChat({
         ).message;
         break;
       }
-      if (endScenario) {
+      const expired =
+        due === deadline ||
+        (click &&
+          (await recorder.observeClick(scheduledAction, deadline, signal)) === "recording-expired");
+      if (expired) {
         if (replyGated) {
           actionError = recorder.actionFailure(
             index,
@@ -921,8 +924,7 @@ export async function recordSelectedChat({
         }
         break;
       }
-      if (scheduledAction.type === "click") {
-        await recorder.observeClick(scheduledAction, deadline, signal);
+      if (click) {
         continue;
       }
       const { text } = expandText(scheduledAction.text, username, clock);

@@ -1236,51 +1236,78 @@ test("a late restart keeps the failed click in an observation-only recording", a
   assert.equal(existsSync(join(options.root, "action-failure.json")), false);
 });
 
-test("a late restart cannot complete a reply-gated scenario with a pending click", async (t) => {
-  const { options, requests, invoke, add } = nativeFixture(t);
-  let now = startedAt;
-  invoke(() => {
-    add(message(baseId + 1, "answer"));
-    return message(baseId, "question");
+for (const [phase, timeoutMs] of [
+  ["late restart", 75],
+  ["missing button", 75],
+  ["simultaneous deadlines", 50],
+  ["earlier button timeout", 25],
+]) {
+  test(`reply-gated scenario with a pending click at recording expiry, ${phase}`, async (t) => {
+    const { options, requests, invoke, add } = nativeFixture(t);
+    let now = startedAt;
+    invoke(() => {
+      add(message(baseId + 1, "answer"));
+      return message(baseId, "question");
+    });
+    const run = recordSelectedChat({
+      ...options,
+      seconds: 0.1,
+      clock: () => now,
+      actions: [
+        { type: "send", text: "question", awaitReply: { text: "answer" } },
+        { type: "restartGateway" },
+        { ...click, atMs: 50, timeoutMs },
+      ],
+    });
+    await setImmediate();
+    assert.equal(json(join(options.root, "0")).status, "completed");
+    const late = phase === "late restart";
+    const barrier = join(options.root, "1");
+    if (!late) {
+      writeFileSync(barrier, "");
+    }
+    now += 50;
+    add(message(baseId + 2, "pick", late ? { reply_markup: keyboard("bmV3") } : {}));
+    await setImmediate();
+    if (timeoutMs < 50) {
+      now += timeoutMs;
+      add(message(baseId + 3, "no keyboard"));
+      await setImmediate();
+    }
+    now = startedAt + 100;
+    if (late) {
+      writeFileSync(barrier, "");
+    }
+    add(message(baseId + 4, "pick", { reply_markup: keyboard("bmV3") }));
+    const summary = await run;
+    assert.deepEqual(
+      requests.map((request) => request._),
+      ["sendMessage"],
+    );
+    assert.deepEqual(summary.sentMessageIds, [baseId]);
+    assert.equal(summary.recordingComplete, true);
+    assert.deepEqual(json(options.outputPath), summary);
+    if (timeoutMs < 50) {
+      assert.equal(summary.actions.at(-1).actionType, "click");
+      assert.equal(summary.actions.at(-1).status, "failed");
+      assert.equal(summary.actionError, undefined);
+      assert.equal(existsSync(join(options.root, "action-failure.json")), false);
+      return;
+    }
+    assert.match(summary.actionError, /Scenario ended/u);
+    const failure = json(join(options.root, "action-failure.json"));
+    assert.equal(failure.actionIndex, 2);
+    assert.equal(failure.actionType, "awaitReply");
+    assert.equal(failure.error, summary.actionError);
+    assert.equal(failure.sendOutcome, undefined);
+    const { summarizeScenarioCompletion } = await import("./run-mock-sut-user-e2e.mjs");
+    const restart = [{ type: "restartGateway", status: "completed" }];
+    assert.deepEqual(summarizeScenarioCompletion(0, failure, restart), {
+      exitCode: 1,
+      completed: false,
+    });
   });
-  const run = recordSelectedChat({
-    ...options,
-    seconds: 0.1,
-    clock: () => now,
-    actions: [
-      { type: "send", text: "question", awaitReply: { text: "answer" } },
-      { type: "restartGateway" },
-      { ...click, atMs: 50, timeoutMs: 75 },
-    ],
-  });
-  await setImmediate();
-  assert.equal(json(join(options.root, "0")).status, "completed");
-  now += 50;
-  add(message(baseId + 2, "pick", { reply_markup: keyboard("bmV3") }));
-  await setImmediate();
-  now += 51;
-  writeFileSync(join(options.root, "1"), "");
-  const summary = await run;
-  assert.deepEqual(
-    requests.map((request) => request._),
-    ["sendMessage"],
-  );
-  assert.deepEqual(summary.sentMessageIds, [baseId]);
-  assert.equal(summary.recordingComplete, true);
-  assert.match(summary.actionError, /Scenario ended/u);
-  const failure = json(join(options.root, "action-failure.json"));
-  assert.equal(failure.actionIndex, 2);
-  assert.equal(failure.actionType, "awaitReply");
-  assert.equal(failure.error, summary.actionError);
-  assert.equal(failure.sendOutcome, undefined);
-  const { summarizeScenarioCompletion } = await import("./run-mock-sut-user-e2e.mjs");
-  const restart = [{ type: "restartGateway", status: "completed" }];
-  assert.deepEqual(summarizeScenarioCompletion(0, failure, restart), {
-    exitCode: 1,
-    completed: false,
-  });
-  assert.deepEqual(json(options.outputPath), summary);
-});
+}
 
 test("cancelling a parent wait releases the recorder without a late send", async (t) => {
   const { options, requests, invoke } = nativeFixture(t);
