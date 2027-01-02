@@ -244,6 +244,9 @@ describe("shared memory gateway (200k)", () => {
     held.shift()?.();
     await next;
     await settled();
+    await until(() => expect(requests).toContain("notes"));
+    await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
+    await sleep(2_000);
     await waitForSessionMaintenance(key);
     expect(requests.toSorted((left, right) => left.localeCompare(right))).toEqual([
       "answer",
@@ -252,7 +255,6 @@ describe("shared memory gateway (200k)", () => {
       "summary",
     ]);
     expect(compactions(key)).toBe(1);
-    expect(stored(key)?.idleSummary).toBeUndefined();
   }, 180_000);
 
   it("keeps a summary over a restart only after its notes are saved", async () => {

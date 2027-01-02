@@ -45,7 +45,7 @@ export function scheduleOwedNotes(
       sessionKey,
       readConsistency: "latest",
     });
-    if (sessionEntry?.sessionId !== attempt.sessionId || !readOwedNotesSource(sessionEntry)) {
+    if (!sessionEntry || !readOwedNotesSource(sessionEntry)) {
       return;
     }
     const request = await prepareSessionMaintenanceRequest({
