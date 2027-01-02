@@ -271,7 +271,9 @@ describe("native Claude login history on preparation", () => {
         expect(switchedBack.openClawHistoryPrompt).toBeUndefined();
         await switchedBack.preparedBackend.cleanup?.();
       }
-      if (!attest) expect(profile).not.toHaveBeenCalled();
+      if (!attest) {
+        expect(profile).not.toHaveBeenCalled();
+      }
     },
   );
 
