@@ -60,7 +60,10 @@ test.skipIf(process.platform !== "linux").for([
       expect(result.status, result.stderr).toBe(1);
       expect(result.stderr).toContain("Unexpected fixture network removal");
       expect(existsSync(join(root, "lifecycle.json"))).toBe(false);
-      expect(readdirSync(join(root, "runner"))).toEqual([]);
+      const runner = join(root, "runner");
+      const gatewayLog = `${namespace}.raw.log`;
+      expect(readdirSync(runner)).toEqual([gatewayLog]);
+      expect(readFileSync(join(runner, gatewayLog), "utf8")).toBe("");
       return;
     }
     expect(result.status, result.stderr).toBe(0);
