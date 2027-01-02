@@ -173,7 +173,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
           location,
         }),
         preparationError: mediaError,
-        claimReplyToken: () => claimLineReplyToken(readLineReplyEvent(payload)),
+        replyToken: claimLineReplyToken(readLineReplyEvent(payload)),
         reply: async (token, batch) => ({
           ...(await outboundRuntime.replyMessageLine(token, batch, sendOptions)),
           chatId: to,

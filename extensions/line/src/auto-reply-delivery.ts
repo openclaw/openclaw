@@ -104,12 +104,12 @@ export async function deliverLineAutoReply(params: {
     trackingId: lineData.trackingId,
   };
   const mediaMessages: messagingApi.Message[] = [];
-  let deliveryError: Error | undefined;
+  let deliveryError: unknown;
   for (const url of mediaUrls) {
     try {
       mediaMessages.push(await buildLineMediaMessage(url, mediaOpts, to));
     } catch (err) {
-      deliveryError ??= toLineDeliveryError(err);
+      deliveryError ??= err;
     }
   }
 
@@ -139,19 +139,19 @@ export async function deliverLineAutoReply(params: {
     chatId: to,
     messageId: payload.replyToId,
   });
-  const messages = applyLineQuoteToken(ordered, replyQuoteToken, {
+  const pending = applyLineQuoteToken(ordered, replyQuoteToken, {
     chatId: to,
     media: mediaMessages,
     location,
   });
   const options = { cfg: params.cfg, accountId };
-  if (messages.length > 0) {
-    try {
+  try {
+    if (pending.length > 0) {
       await deliverLinePushBatches({
-        messages,
+        messages: pending,
         textLimit,
         preparationError: deliveryError,
-        claimReplyToken: params.claimReplyToken,
+        replyToken: params.claimReplyToken?.(),
         reply: async (token, batch) => ({
           ...(await replyMessageLine(token, batch, options)),
           chatId: to,
@@ -159,10 +159,10 @@ export async function deliverLineAutoReply(params: {
         push: (batch) => pushMessagesLine(to, batch, options),
       });
       visibleReplySent = true;
-    } catch (error) {
-      visibleReplySent = isChannelPartialDeliveryError(error);
-      deliveryError = (!visibleReplySent && deliveryError) || toLineDeliveryError(error);
     }
+  } catch (error) {
+    visibleReplySent = isChannelPartialDeliveryError(error);
+    deliveryError = (!visibleReplySent && deliveryError) || error;
   }
 
   if (deliveryError !== undefined) {

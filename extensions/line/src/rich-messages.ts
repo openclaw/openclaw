@@ -69,16 +69,12 @@ export const lineMessageActions: ChannelMessageActionAdapter = {
         }
       : { actions: [], capabilities: [], schema: null };
   },
-  prepareSendPayload: ({ ctx, to, payload }) => {
-    const messageId = ctx.toolContext?.currentMessageId;
-    return messageId === undefined
-      ? payload
-      : attachLineReplyEvent(payload, {
-          accountId: ctx.accountId ?? resolveDefaultLineAccountId(ctx.cfg),
-          chatId: to,
-          messageId: String(messageId),
-        });
-  },
+  prepareSendPayload: ({ ctx, to, payload }) =>
+    attachLineReplyEvent(payload, {
+      accountId: ctx.accountId ?? resolveDefaultLineAccountId(ctx.cfg),
+      chatId: to,
+      messageId: String(ctx.toolContext?.currentMessageId),
+    }),
 };
 
 const LINE_QUICK_REPLY_LIMIT = 13;

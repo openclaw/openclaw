@@ -415,6 +415,27 @@ describe("a message-tool answer to a LINE event", () => {
     expect(isChannelPartialDeliveryError(failures[0])).toBe(uncertain);
   });
 
+  it("stops the rest of an answer when the send is revoked after the reply", async () => {
+    replyAnswer = { status: 200, body: "not JSON" };
+    const shortCfg: OpenClawConfig = lineConfig({ textChunkLimit: 2 });
+    await runEvent("rt-revoked", async (turn) => {
+      const failure = await lineOutboundAdapter.sendPayload!({
+        cfg: shortCfg,
+        to: USER,
+        text: "p1p2p3p4p5p6",
+        payload: await prepareToolSend(turn, "p1p2p3p4p5p6", { cfg: shortCfg }),
+        assertDirectAdapterHandoff: () => {
+          if (requests.length > 0) {
+            throw new Error("send revoked");
+          }
+        },
+      }).catch((error: unknown) => error);
+      expect(isChannelPartialDeliveryError(failure)).toBe(true);
+    });
+
+    expect(sent()).toEqual([["reply", "rt-revoked", "p1 p2 p3 p4 p5"]]);
+  });
+
   it("keeps a postback's reply token out of the payload core stores", async () => {
     const monitor = await startMonitor();
     try {

@@ -3,7 +3,6 @@ import {
   createAcceptedChannelDeliveryResult,
   createChannelPartialDeliveryError,
   isChannelPartialDeliveryError,
-  type ChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeLineMessage } from "./actions.js";
@@ -48,18 +47,17 @@ function getLineRecoveryText(
 export async function deliverLinePushBatches(params: {
   messages: readonly Message[];
   textLimit: number;
-  preparationError?: Error;
-  claimReplyToken?: () => string | undefined;
+  preparationError?: unknown;
+  replyToken?: string;
   reply?: (replyToken: string, batch: Message[]) => Promise<LineSendResult>;
   push: (batch: Message[]) => Promise<LineSendResult>;
   onAccepted?: (result: LineSendResult) => void | Promise<void>;
 }): Promise<LineSendResult> {
   const accepted: LineSendResult[] = [];
-  const acceptedDelivery = (partial?: ChannelPartialDeliveryError["deliveryResult"]) => {
-    const delivery = createAcceptedChannelDeliveryResult({
-      results: accepted,
-      deliveryResults: partial ? [partial] : undefined,
-    });
+  const evidence: Partial<LineSendResult>[] = [];
+  let firstError: unknown;
+  const acceptedDelivery = () => {
+    const delivery = createAcceptedChannelDeliveryResult({ results: evidence });
     delivery.receipt.parts = delivery.receipt.parts.map((part, index) => ({ ...part, index }));
     return delivery;
   };
@@ -71,9 +69,18 @@ export async function deliverLinePushBatches(params: {
       try {
         result = await send(batch);
       } catch (error) {
+        if (isChannelPartialDeliveryError(error)) {
+          firstError ??= error;
+          const deliveryResults = [error.deliveryResult];
+          evidence.push(createAcceptedChannelDeliveryResult({ deliveryResults }));
+          if (lineReplyFailureAction(error) !== "stop") {
+            continue;
+          }
+        }
         return { error, failedBatch: batch, unattemptedTail: messages.slice(i + batch.length) };
       }
       accepted.push(result);
+      evidence.push(result);
       try {
         await params.onAccepted?.(result);
       } catch (error) {
@@ -83,23 +90,17 @@ export async function deliverLinePushBatches(params: {
     return undefined;
   };
 
-  let uncertainReply: unknown;
   const failure = (error: unknown): unknown => {
-    const partial = isChannelPartialDeliveryError(error) ? error : undefined;
-    const earlier = params.preparationError ?? uncertainReply;
-    return accepted.length > 0 || (partial && earlier)
-      ? createChannelPartialDeliveryError(earlier ?? partial?.cause ?? error, {
-          ...partial?.deliveryResult,
-          ...acceptedDelivery(partial?.deliveryResult),
-        })
-      : (uncertainReply ?? error);
+    const reported = (evidence.length > 0 && params.preparationError) || (firstError ?? error);
+    const partial = isChannelPartialDeliveryError(reported) ? reported : undefined;
+    return evidence.length === 0 || (partial && evidence.length === 1)
+      ? reported
+      : createChannelPartialDeliveryError(partial?.cause ?? reported, acceptedDelivery());
   };
 
   let pending: readonly Message[] = boundLineTextMessages(params.messages, params.textLimit);
-  const { reply } = params;
-  const replyToken = pending.length > 0 ? params.claimReplyToken?.() : undefined;
+  const { reply, replyToken } = params;
   if (reply && replyToken) {
-    const tail = pending.slice(5);
     const failed = await sendBatches(pending.slice(0, 5), (batch) => reply(replyToken, batch));
     const action = failed && lineReplyFailureAction(failed.error);
     if (action === "stop") {
@@ -108,8 +109,8 @@ export async function deliverLinePushBatches(params: {
     if (action === "push") {
       logVerbose(`line: reply token failed, falling back to push: ${String(failed?.error)}`);
     } else {
-      uncertainReply = failed?.error;
-      pending = failed ? getLineRecoveryText(tail, params.textLimit) : tail;
+      firstError ??= failed?.error;
+      pending = pending.slice(5);
     }
   }
 
@@ -127,7 +128,7 @@ export async function deliverLinePushBatches(params: {
     throw failure(((await sendBatches(recovery)) ?? failed).error);
   }
   const last = accepted.at(-1);
-  const incomplete = params.preparationError ?? uncertainReply;
+  const incomplete = firstError ?? params.preparationError;
   if (!last || incomplete) {
     throw failure(incomplete ?? new Error("Message must be non-empty for LINE sends"));
   }
