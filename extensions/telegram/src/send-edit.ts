@@ -13,6 +13,8 @@ import {
   recordOutboundMessageForPromptContext,
   type TelegramOutboundPromptContextMessage,
 } from "./outbound-message-context.js";
+import { measureInputRichBlocks } from "./rich-block-model.js";
+import { TELEGRAM_RICH_MEDIA_LIMIT } from "./rich-block-split.js";
 import {
   buildTelegramRichBlocksPlan,
   buildTelegramRichMarkdownPlan,
@@ -28,6 +30,8 @@ import {
   planTelegramTextDeliveryPages,
 } from "./telegram-text-delivery.js";
 import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
+
+const TELEGRAM_TEXT_EDIT_LIMIT = 4096;
 
 type TelegramEditMessageTextParams = Parameters<TelegramApiContext["api"]["editMessageText"]>[3];
 
@@ -119,16 +123,30 @@ export async function editMessageTelegram(
                 skipEntityDetection: !linkPreviewEnabled,
               })
           : undefined;
-        const page = richPlan?.richMessage.blocks.length
-          ? { ...richPlan, sourceText: richPlan.plainText, sourceTextMode: "markdown" as const }
-          : planTelegramTextDeliveryPages({
-              text: textMode === "html" ? htmlText : text,
-              maxChars: Number.MAX_SAFE_INTEGER,
-              tableMode,
-              richMessages: useRichMessages,
-              skipEntityDetection: !linkPreviewEnabled,
-              ...(textMode === "html" ? { textMode: "html" as const } : {}),
-            })[0];
+        const richMediaCount = measureInputRichBlocks(richPlan?.richMessage.blocks ?? []).media;
+        const richEditExceedsMediaLimit = richMediaCount > TELEGRAM_RICH_MEDIA_LIMIT;
+        if (richEditExceedsMediaLimit) {
+          sendLogger.warn(
+            `telegram editMessage degrade=plain-fallback:rich-media-too-many: ${richMediaCount} media exceeds rich edit limit of ${TELEGRAM_RICH_MEDIA_LIMIT}`,
+          );
+        }
+        const page =
+          richPlan && richEditExceedsMediaLimit
+            ? {
+                plainText: richPlan.plainText,
+                sourceText: richPlan.plainText,
+                sourceTextMode: "markdown" as const,
+              }
+            : richPlan?.richMessage.blocks.length
+              ? { ...richPlan, sourceText: richPlan.plainText, sourceTextMode: "markdown" as const }
+              : planTelegramTextDeliveryPages({
+                  text: textMode === "html" ? htmlText : text,
+                  maxChars: Number.MAX_SAFE_INTEGER,
+                  tableMode,
+                  richMessages: useRichMessages,
+                  skipEntityDetection: !linkPreviewEnabled,
+                  ...(textMode === "html" ? { textMode: "html" as const } : {}),
+                })[0];
         if (!page) {
           throw new Error("telegram editMessage failed: empty text");
         }
@@ -138,13 +156,22 @@ export async function editMessageTelegram(
           warn: (message) => sendLogger.warn(message),
           fallbackLimit: Number.MAX_SAFE_INTEGER,
           sender: {
-            sendPlain: (value, _fallback, label, entities) =>
-              edit(() => {
+            sendPlain: (value, _fallback, label, entities) => {
+              const length = Array.from(value).length;
+              if (length > TELEGRAM_TEXT_EDIT_LIMIT) {
+                return Promise.reject(
+                  new Error(
+                    `telegram editMessage failed: complete plain fallback is ${length} characters, exceeding the ${TELEGRAM_TEXT_EDIT_LIMIT}-character edit limit`,
+                  ),
+                );
+              }
+              return edit(() => {
                 const other = { ...commonTextParams, ...(entities?.length ? { entities } : {}) };
                 return Object.keys(other).length
                   ? api.editMessageText(chatId, messageId, value, other)
                   : api.editMessageText(chatId, messageId, value);
-              }, label),
+              }, label);
+            },
             sendHtml: (value) =>
               edit(() =>
                 api.editMessageText(chatId, messageId, value, {

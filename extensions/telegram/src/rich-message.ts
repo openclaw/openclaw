@@ -10,7 +10,7 @@ import {
 import { splitTelegramRichBlocks } from "./rich-block-split.js";
 import { markdownToTelegramRichBlocks } from "./rich-blocks.js";
 
-export const TELEGRAM_RICH_TEXT_LIMIT = 32_768;
+export { TELEGRAM_RICH_TEXT_LIMIT } from "./rich-block-split.js";
 const TELEGRAM_RICH_BLOCK_LIMIT = 500;
 
 export type TelegramInputRichMessage = Omit<InputRichMessage, "blocks"> & {

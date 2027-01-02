@@ -376,6 +376,294 @@ describe("splitTelegramRichBlocks", () => {
     ).toEqual(children);
   });
 
+  it.each([32_768, 32_767])(
+    "keeps one summary of length %i when photo captions cannot fit beside it",
+    (length) => {
+      const summary = "s".repeat(length);
+      const photos = Array.from({ length: 21 }, (_, index): InputRichBlock => ({
+        type: "photo",
+        photo: { type: "photo", media: `https://example.com/${index + 1}.jpg` },
+        caption: { text: `photo-${index + 1}` },
+      }));
+      const blocks = [...photos, paragraph("abc")];
+      const pages = splitTelegramRichMessageTextChunks({
+        plan: buildTelegramRichBlocksPlan([{ type: "details", summary, blocks }], {
+          skipEntityDetection: true,
+        }),
+        textLimit: 32_768,
+      });
+      const chunks = pages.map((page) => page.richMessage.blocks);
+
+      expectBudget(chunks, "chars", 32_768);
+      expectBudget(chunks, "media", 20);
+      expect(chunks).toEqual([
+        [paragraph(summary)],
+        photos.slice(0, 20),
+        [...photos.slice(20), paragraph("abc")],
+      ]);
+      expect(pages.map((page) => page.plainText).join("\n")).toBe(
+        inputRichBlocksToPlainText([paragraph(summary), ...blocks]),
+      );
+    },
+  );
+
+  it.each([0, 20])(
+    "keeps a list intact when a summary leaves one character (%i photos)",
+    (count) => {
+      const summary = "s".repeat(32_767);
+      const photos = Array.from({ length: count }, (_, index) => ({
+        type: "photo",
+        photo: { type: "photo", media: `https://example.com/${index}.jpg` },
+        caption: { text: "x" },
+      }));
+      const figures = photos
+        .map(
+          ({ photo }) => `<figure><img src="${photo.media}"/><figcaption>x</figcaption></figure>`,
+        )
+        .join("");
+      const plan = buildTelegramRichMarkdownPlan(
+        `<details><summary>${summary}</summary><ul><li>${figures}<p>abc</p></li></ul></details>`,
+        { skipEntityDetection: true },
+      );
+      const pages = splitTelegramRichMessageTextChunks({ plan, textLimit: 32_768 });
+
+      expect(pages).toHaveLength(2);
+      expect(pages.map((page) => page.richMessage.blocks)).toEqual([
+        [paragraph(summary)],
+        [{ type: "list", items: [{ blocks: [...photos, paragraph("abc")] }] }],
+      ]);
+    },
+  );
+
+  it.each([32_649, 32_650])(
+    "uses the remaining Telegram capacity for a list with 20 photos and %i characters",
+    (length) => {
+      const summary = "s".repeat(99);
+      const photos = Array.from({ length: 20 }, (_, index): InputRichBlock => ({
+        type: "photo",
+        photo: { type: "photo", media: `https://example.com/${index}.jpg` },
+        caption: { text: "x" },
+      }));
+      const text = paragraph("a".repeat(length));
+      const wrap = (blocks: InputRichBlock[]): InputRichBlock => ({
+        type: "details",
+        summary,
+        blocks: [{ type: "list", items: [{ blocks }] }],
+      });
+      const chunks = splitTelegramRichBlocks([wrap([...photos, text])], { textLimit: 100 });
+
+      const expected =
+        length === 32_649 ? [[wrap([...photos, text])]] : [[wrap(photos)], [wrap([text])]];
+      expect(chunks.length).toBe(expected.length);
+      expectBudget(chunks, "chars", 32_768);
+      expect(chunks).toEqual(expected);
+    },
+  );
+
+  it.each([2, 3])("preserves closed details around %i complete paragraphs", (count) => {
+    const summary = "s".repeat(17_000);
+    const paragraphs = Array.from({ length: count }, (_, i) => paragraph(String(i).repeat(12_000)));
+    const wrap = (blocks: InputRichBlock[]): InputRichBlock => ({
+      type: "details",
+      summary,
+      blocks,
+    });
+    const chunks = splitTelegramRichBlocks([wrap(paragraphs)], { textLimit: 32_768 });
+
+    expectBudget(chunks, "chars", 32_768);
+    expect(chunks).toEqual(paragraphs.map((part) => [wrap([part])]));
+  });
+
+  it.each([false, true])(
+    "preserves the paragraph in a split list item with two characters left (quoted: %s)",
+    (quoted) => {
+      const photos = Array.from({ length: 21 }, (_, i): InputRichBlock => ({
+        type: "photo",
+        photo: { type: "photo", media: `https://example.com/${i}.jpg` },
+      }));
+      const text = paragraph("a".repeat(1_000));
+      const tail: InputRichBlock = quoted ? { type: "blockquote", blocks: [text] } : text;
+      const section = (blocks: InputRichBlock[]): InputRichBlock => ({
+        type: "details",
+        summary: "s".repeat(1_022),
+        blocks: [{ type: "list", items: [{ blocks }] }],
+      });
+      const pages = splitTelegramRichBlocks([section([...photos, tail])], { textLimit: 1024 });
+      expect(pages.length).toBe(2);
+      expect(pages).toEqual([
+        [section(photos.slice(0, 20))],
+        [section([...photos.slice(20), tail])],
+      ]);
+    },
+  );
+
+  it.each([false, true])("keeps ten captioned photos per closed page (list: %s)", (list) => {
+    const media = Array.from({ length: 21 }, (_, i): InputRichBlock => ({
+      type: "photo",
+      photo: { type: "photo", media: `https://example.com/${i}.jpg` },
+      caption: { text: "x".repeat(260) },
+    }));
+    const section = (blocks: InputRichBlock[]): InputRichBlock => ({
+      type: "details",
+      summary: "s".repeat(30_000),
+      blocks: list ? [{ type: "list", items: [{ blocks }] }] : blocks,
+    });
+    const pages = splitTelegramRichBlocks([section(media)]);
+    expect(pages.length).toBe(3);
+    expect(pages).toEqual([
+      [section(media.slice(0, 10))],
+      [section(media.slice(10, 20))],
+      [section(media.slice(20))],
+    ]);
+  });
+
+  it("preserves six closed pages when each paragraph fits under the summary", () => {
+    const summary = "s".repeat(30_000);
+    const blocks = Array.from({ length: 6 }, (_, index) => paragraph(String(index).repeat(2_000)));
+    const chunks = splitTelegramRichBlocks([{ type: "details", summary, blocks }]);
+    expect(chunks.length).toBe(6);
+    expect(chunks).toEqual(blocks.map((part) => [{ type: "details", summary, blocks: [part] }]));
+  });
+
+  it.each(["collage", "slideshow"] as const)(
+    "charges the %s caption only on the first page inside details",
+    (type) => {
+      const summary = "s".repeat(32_468);
+      const caption = { text: "c".repeat(100) };
+      const photo = (n: number): InputRichBlock => ({
+        type: "photo",
+        photo: { type: "photo", media: `https://example.com/${n}.jpg` },
+        caption: { text: "x".repeat(n) },
+      });
+      const first = photo(100);
+      const last = photo(250);
+      const section = (album: InputRichBlock): InputRichBlock => ({
+        type: "details",
+        summary,
+        blocks: [album],
+      });
+      const pages = splitTelegramRichBlocks([section({ type, blocks: [first, last], caption })]);
+      expect(pages.map((page) => measureInputRichBlocks(page).chars)).toEqual([32_668, 32_718]);
+      expect(pages).toEqual([
+        [section({ type, blocks: [first], caption })],
+        [section({ type, blocks: [last] })],
+      ]);
+    },
+  );
+
+  it("reserves the quote credit only on the last page inside details", () => {
+    const summary = "s".repeat(32_468);
+    const credit = "c".repeat(100);
+    const first = paragraph("a".repeat(250));
+    const last = paragraph("b".repeat(100));
+    const section = (quote: InputRichBlock): InputRichBlock => ({
+      type: "details",
+      summary,
+      blocks: [quote],
+    });
+    const pages = splitTelegramRichBlocks([
+      section({ type: "blockquote", blocks: [first, last], credit }),
+    ]);
+    expect(pages.map((page) => measureInputRichBlocks(page).chars)).toEqual([32_718, 32_668]);
+    expect(pages).toEqual([
+      [section({ type: "blockquote", blocks: [first] })],
+      [section({ type: "blockquote", blocks: [last], credit })],
+    ]);
+  });
+
+  it("preserves closed pages when the summary is longer than twice the body", () => {
+    const summary = "s".repeat(24_000);
+    const first = paragraph("a".repeat(5_000));
+    const last = paragraph("b".repeat(5_000));
+    const wrap = (blocks: InputRichBlock[]): InputRichBlock => ({
+      type: "details",
+      summary,
+      blocks,
+    });
+    expect(splitTelegramRichBlocks([wrap([first, last])])).toEqual([
+      [wrap([first])],
+      [wrap([last])],
+    ]);
+  });
+
+  it.each(["photo", "list"] as const)(
+    "keeps both details pages closed when a %s precedes two paragraphs",
+    (prefix) => {
+      const first: InputRichBlock =
+        prefix === "photo"
+          ? { type: "photo", photo: { type: "photo", media: "https://example.com/1.jpg" } }
+          : { type: "list", items: [{ blocks: [paragraph("x")] }] };
+      const a = paragraph("a".repeat(12_000));
+      const b = paragraph("b".repeat(12_000));
+      const wrap = (blocks: InputRichBlock[]): InputRichBlock => ({
+        type: "details",
+        summary: "s".repeat(17_000),
+        blocks,
+      });
+      const chunks = splitTelegramRichBlocks([wrap([first, a, b])]);
+      expect(chunks.map((page) => measureInputRichBlocks(page).chars)).toEqual([
+        prefix === "photo" ? 29_000 : 29_001,
+        29_000,
+      ]);
+      expect(chunks).toEqual([[wrap([first, a])], [wrap([b])]]);
+    },
+  );
+
+  it("sends a nearly full summary once and uses the last available character", () => {
+    const summary = "s".repeat(32_767);
+    const blocks = Array.from({ length: 100 }, (_, i) => paragraph(String(i % 10)));
+    const pages = splitTelegramRichBlocks([{ type: "details", summary, blocks }]);
+    expect(pages.length).toBe(2);
+    expect(pages).toEqual([[paragraph(summary), paragraph("0")], blocks.slice(1)]);
+  });
+
+  it("keeps a short list whole when a summary leaves only one character", () => {
+    const summary = "s".repeat(32_767);
+    const blocks: InputRichBlock[] = [{ type: "list", items: [{ blocks: [paragraph("ab")] }] }];
+    const pages = splitTelegramRichBlocks([{ type: "details", summary, blocks }]);
+    expect(pages.length).toBe(2);
+    expect(pages).toEqual([[paragraph(summary)], blocks]);
+  });
+
+  it("does not repeat a nearly full summary to split one list item into tiny fragments", () => {
+    const summary = "s".repeat(32_766);
+    const blocks: InputRichBlock[] = [
+      { type: "list", items: [{ blocks: [paragraph("abcdefgh")] }] },
+    ];
+    const pages = splitTelegramRichBlocks([{ type: "details", summary, blocks }]);
+    expect(pages.length).toBe(2);
+    expect(pages).toEqual([[paragraph(summary)], blocks]);
+  });
+
+  it("paginates plain details using the remaining local text budget", () => {
+    const wrap = (text: string): InputRichBlock => ({
+      type: "details",
+      summary: "label",
+      blocks: [paragraph(text)],
+    });
+    expect(splitTelegramRichBlocks([wrap("abcdef")], { textLimit: 8 })).toEqual([
+      [wrap("abc")],
+      [wrap("def")],
+    ]);
+  });
+
+  it("counts outer summaries against Telegram's text limit when the local target is exhausted", () => {
+    const photos = Array.from({ length: 21 }, (_, index): InputRichBlock => ({
+      type: "photo",
+      photo: { type: "photo", media: `https://example.com/${index}.jpg` },
+      caption: { text: "c".repeat(1_000) },
+    }));
+    const wrap = (blocks: InputRichBlock[]): InputRichBlock => ({
+      type: "details",
+      summary: "a".repeat(90),
+      blocks: [{ type: "details", summary: "b".repeat(12_679), blocks }],
+    });
+    const chunks = splitTelegramRichBlocks([wrap(photos)], { textLimit: 100 });
+
+    expectBudget(chunks, "chars", 32_768);
+    expect(chunks).toEqual([[wrap(photos.slice(0, 19))], [wrap(photos.slice(19))]]);
+  });
+
   it("splits table rows and album media without duplicating captions", () => {
     const table: InputRichBlock = {
       type: "table",
@@ -385,7 +673,7 @@ describe("splitTelegramRichBlocks", () => {
     const collage: InputRichBlock = {
       type: "collage",
       caption: { text: "Album caption" },
-      blocks: Array.from({ length: 51 }, (_, index) => ({
+      blocks: Array.from({ length: 21 }, (_, index) => ({
         type: "photo" as const,
         photo: { type: "photo" as const, media: `https://example.com/${index}.jpg` },
       })),
@@ -397,10 +685,59 @@ describe("splitTelegramRichBlocks", () => {
     expectBudget(tableChunks, "blocks", 5);
     expect(tables.flatMap((part) => part.cells)).toEqual(table.cells);
     expect(tables.map((part) => part.caption).filter(Boolean)).toEqual(["Table caption"]);
-    expectBudget(mediaChunks, "media", 50);
+    expectBudget(mediaChunks, "media", 20);
     expect(albums.flatMap((album) => album.blocks)).toEqual(collage.blocks);
     expect(albums.flatMap(({ caption }) => (caption ? [caption.text] : []))).toEqual([
       "Album caption",
+    ]);
+  });
+
+  it("splits a media-heavy list item without losing mixed media, metadata, or its tail", () => {
+    const media: InputRichBlock[] = Array.from({ length: 19 }, (_, index) => ({
+      type: "photo",
+      photo: { type: "photo", media: `https://example.com/${index}.jpg` },
+    }));
+    media.push(
+      { type: "video", video: { type: "video", media: "https://example.com/19.mp4" } },
+      { type: "audio", audio: { type: "audio", media: "https://example.com/20.mp3" } },
+    );
+    const metadata = { value: 7, type: "A", has_checkbox: true, is_checked: true } as const;
+    const tail: InputRichBlock = { type: "paragraph", text: "after media" };
+    const chunks = splitTelegramRichBlocks([
+      { type: "list", items: [{ ...metadata, blocks: [...media, tail] }] },
+    ]);
+    const lists = chunks.flat().filter((block) => block.type === "list");
+
+    expect(chunks.map((chunk) => measureInputRichBlocks(chunk).media)).toEqual([20, 1]);
+    expect(lists.flatMap((list) => list.items).flatMap((item) => item.blocks)).toEqual([
+      ...media,
+      tail,
+    ]);
+    expect(lists.flatMap((list) => list.items).map(({ blocks: _blocks, ...item }) => item)).toEqual(
+      [metadata, metadata],
+    );
+  });
+
+  it("moves a gallery whole to the next rich message and preserves surrounding text order", () => {
+    const photo = (index: number): InputRichBlock => ({
+      type: "photo",
+      photo: { type: "photo", media: `https://example.com/${index}.jpg` },
+    });
+    const leadingPhotos = Array.from({ length: 18 }, (_, index) => photo(index));
+    const slideshow: InputRichBlock = {
+      type: "slideshow",
+      blocks: Array.from({ length: 5 }, (_, index) => photo(index + 18)),
+    };
+    const chunks = splitTelegramRichBlocks([
+      ...leadingPhotos,
+      { type: "paragraph", text: "between albums" },
+      slideshow,
+      { type: "paragraph", text: "after albums" },
+    ]);
+
+    expect(chunks).toEqual([
+      [...leadingPhotos, { type: "paragraph", text: "between albums" }],
+      [slideshow, { type: "paragraph", text: "after albums" }],
     ]);
   });
 });
