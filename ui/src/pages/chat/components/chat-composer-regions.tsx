@@ -28,11 +28,7 @@ export function ComposerQueue(view: { composer: ChatComposerProps; disabledReaso
         }
       >
         <ChatLazyBoundary>
-          <ChatQueue
-            composer={view.composer}
-            disabledReasonId={view.disabledReasonId}
-            recovering={recovering()}
-          />
+          <ChatQueue composer={view.composer} disabledReasonId={view.disabledReasonId} />
         </ChatLazyBoundary>
       </Show>
     </fieldset>

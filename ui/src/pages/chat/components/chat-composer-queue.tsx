@@ -433,7 +433,6 @@ function bindQueueControls(
 
 export function ComposerChatQueue(view: {
   composer: ChatComposerProps;
-  recovering?: boolean;
   disabledReasonId?: string;
 }) {
   const canAct = () =>
@@ -467,9 +466,7 @@ export function ComposerChatQueue(view: {
       hiddenPausedCount={view.composer.hiddenPausedCount}
       onQueueResume={controls().onQueueResume}
       onQueueClear={controls().onQueueClear}
-      queuedEdit={
-        view.recovering && !controls().queuedEdit?.editingId ? undefined : controls().queuedEdit
-      }
+      queuedEdit={controls().queuedEdit}
       sendShortcut={view.composer.sendShortcut}
       onQueueRemove={view.composer.onQueueRemove}
       onQueueCopy={controls().onQueueCopy}
@@ -665,7 +662,7 @@ function ChatQueueItem(rowProps: {
       }}
       onDblClick={(event) => {
         const row = event.currentTarget;
-        if (!canEdit() || !queueDoubleClickEditRows.has(row)) {
+        if (!canEdit() || !queueDoubleClickEditRows.has(row) || row.closest("fieldset:disabled")) {
           return;
         }
         queueDoubleClickEditRows.delete(row);
