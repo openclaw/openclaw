@@ -110,7 +110,7 @@ export function ImageFrame(props: {
       ]}
       style={
         props.model.awaitingSize
-          ? { visibility: "hidden" }
+          ? undefined
           : {
               "--chat-image-width": `${compact() ? Math.max(MIN_CHAT_IMAGE_PREVIEW_WIDTH, dimensions().width) : dimensions().width}px`,
               "--chat-image-ratio": compact()
