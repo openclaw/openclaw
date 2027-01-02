@@ -2134,7 +2134,7 @@ describe("check-workflows", () => {
       ...(stock
         ? ['test -d "$PRE_COMMIT_HOME" || exit 22']
         : [
-            'test -z "$PRE_COMMIT_HOME" && test "$5" = .pre-commit-config.yaml || exit 22',
+            'test -z "$PRE_COMMIT_HOME" && command -p cmp "$5" .pre-commit-config.yaml || exit 22',
             'command -p grep -q "zizmor --offline" "$5" || exit 23',
           ]),
       'test "$SKIP" = "' + (stock ? "" : "actionlint") + '" && test -z "$PREK_BINARY" || exit 22',
@@ -2233,7 +2233,7 @@ describe("check-workflows", () => {
     writeCommand(temp, runner, [
       ...(runner === "python3" ? ['test "$1 $2" = "-m pre_commit" || exit 8', "shift 2"] : []),
       'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
-      'test "$1 $2 $3 $4" = "run --config .pre-commit-config.yaml zizmor" || exit 9',
+      'test "$1 $2 $4" = "run --config zizmor" && command -p cmp "$3" .pre-commit-config.yaml || exit 9',
       ...(runner === "prek" ? ["/bin/cat > files"] : []),
       'echo "$PRE_COMMIT_HOME|$PREK_HOME" >> calls',
       "exit " + status,
@@ -2260,6 +2260,32 @@ describe("check-workflows", () => {
       expect(existsSync(path.join(temp, "post"))).toBe(status === 0);
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "runs the checked bytes when the config changes during runner discovery and fails before postchecks",
+    () => {
+      const { temp, config, configPath } = workflowFixture();
+      const bytes = config.replace("- id: zizmor", "- id: zizmor\n        entry: zizmor --offline");
+      writeFileSync(configPath, bytes);
+      writeCommand(temp, "node", ["echo unexpected > post"]);
+      writeCommand(temp, "pre-commit", [
+        'if [ "$1" = --version ]; then echo "repos: []" > .pre-commit-config.yaml; exit 0; fi',
+        'echo "$3" > config-path',
+        '/bin/cp "$3" selected',
+      ]);
+      const result = spawnSync(testNodeExecPath, [scriptPath], {
+        cwd: temp,
+        encoding: "utf8",
+        env: { PATH: temp, HOME: temp, SKIP: "actionlint" },
+      });
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toContain(".pre-commit-config.yaml changed during the check");
+      expect(readFileSync(path.join(temp, "selected"), "utf8")).toBe(bytes);
+      expect(readFileSync(configPath, "utf8")).toBe("repos: []\n");
+      expect(existsSync(readFileSync(path.join(temp, "config-path"), "utf8").trim())).toBe(false);
+      expect(existsSync(path.join(temp, "post"))).toBe(false);
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "fails when prek closes its input before receiving the workflow list despite exiting zero",

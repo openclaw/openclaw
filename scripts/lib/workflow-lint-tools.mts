@@ -1566,6 +1566,12 @@ export function cachedPreCommitHome(contents: string, plan: PreCommitPlan) {
   return home ? { home, root } : undefined;
 }
 
+function usableHookConfig(file: string, preCommit: boolean) {
+  return preCommit && process.platform === "win32"
+    ? windowsPreCommitConfigFits(process.cwd(), file)
+    : onCheckoutDrive(file);
+}
+
 export function withStockHook<T>(
   contents: string,
   preCommit: PreCommitPlan | undefined,
@@ -1573,10 +1579,6 @@ export function withStockHook<T>(
   warmed = preCommit && cachedPreCommitHome(contents, preCommit),
 ) {
   const bytes = Buffer.from(contents);
-  const usableConfig = (file: string) =>
-    preCommit && process.platform === "win32"
-      ? windowsPreCommitConfigFits(process.cwd(), file)
-      : onCheckoutDrive(file);
   const file = tryToolInstall(() => {
     const root = warmed && onCheckoutDrive(warmed.root) ? warmed.root : privateHookHome();
     return writeHookConfig(root, bytes);
@@ -1586,29 +1588,40 @@ export function withStockHook<T>(
     if (!warmed && preCommit && home && lstatSync(join(home, "db.db"), { throwIfNoEntry: false })) {
       home = stockPreCommitHome(preCommit, home, "allow-install");
     }
-    if (home && file && usableConfig(file)) {
+    if (home && file && usableHookConfig(file, Boolean(preCommit))) {
       return run({ home, file });
     }
-    const parents = process.platform === "win32" ? [tmpdir(), process.cwd()] : [tmpdir()];
-    for (const parent of parents) {
-      const stage = onCheckoutDrive(parent) && tryToolInstall(() => toolStage(parent, "prek"));
-      if (!stage) {
-        continue;
-      }
-      try {
-        const copy =
-          onCheckoutDrive(stage) &&
-          cachePathAllowed(stage, stage) &&
-          tryToolInstall(() => writeHookConfig(stage, bytes, "temporary"));
-        if (copy && usableConfig(copy)) {
-          return run({ home: home ?? stage, file: copy });
-        }
-      } finally {
-        rmSync(stage, { recursive: true, force: true });
-      }
-    }
+    return withTemporaryHookConfig(bytes, preCommit ? "pre-commit" : "prek", (copy) =>
+      run({ home: home ?? dirname(copy), file: copy }),
+    );
   }
   throw new Error("Cannot stage the stock workflow hook in a private directory.");
+}
+
+export function withTemporaryHookConfig<T>(
+  bytes: Buffer,
+  runner: "pre-commit" | "prek",
+  run: (file: string) => T,
+) {
+  const parents = process.platform === "win32" ? [tmpdir(), process.cwd()] : [tmpdir()];
+  for (const parent of parents) {
+    const stage = onCheckoutDrive(parent) && tryToolInstall(() => toolStage(parent, "prek"));
+    if (!stage) {
+      continue;
+    }
+    try {
+      const copy =
+        onCheckoutDrive(stage) &&
+        cachePathAllowed(stage, stage) &&
+        tryToolInstall(() => writeHookConfig(stage, bytes, "temporary"));
+      if (copy && usableHookConfig(copy, runner === "pre-commit")) {
+        return run(copy);
+      }
+    } finally {
+      rmSync(stage, { recursive: true, force: true });
+    }
+  }
+  throw new Error("Cannot stage the workflow hook config in a private directory.");
 }
 
 function* prekHomes(searchWarm: boolean) {

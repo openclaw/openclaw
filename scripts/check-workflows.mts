@@ -27,6 +27,7 @@ import {
   PREK_VERSION,
   stageZizmor,
   withStockHook,
+  withTemporaryHookConfig,
   withPreCommitStage,
   withPrekUmask,
   workflowHookEnv,
@@ -179,7 +180,8 @@ function scalarTag(node: Scalar) {
 }
 
 function readWorkflowConfig() {
-  const document = parseDocument(readFileSync(configPath, "utf8"), {
+  const bytes = readFileSync(configPath);
+  const document = parseDocument(bytes.toString("utf8"), {
     ...hookSchema,
     merge: true,
     uniqueKeys(left, right) {
@@ -206,7 +208,7 @@ function readWorkflowConfig() {
       }
     },
   });
-  return workflowConfig.parse(document.toJS());
+  return { bytes, config: workflowConfig.parse(document.toJS()) };
 }
 const stockHooks = {
   actionlint: { id: "actionlint" },
@@ -224,7 +226,7 @@ const stockHooks = {
 };
 
 function workflowPlan(
-  config: ReturnType<typeof readWorkflowConfig>,
+  { config, bytes }: ReturnType<typeof readWorkflowConfig>,
   tool: HookCache["tool"],
   pinnedRepo: string,
   revision: string,
@@ -267,7 +269,7 @@ function workflowPlan(
     Object.keys(settings).length ||
     !isDeepStrictEqual(matches, [{ repo, rev: revision, hooks: [stockHooks[tool]] }])
   ) {
-    return { kind: "configured" as const, tool };
+    return { kind: "configured" as const, tool, bytes };
   }
   return {
     kind: "stock" as const,
@@ -293,7 +295,12 @@ async function runPlan(plan: WorkflowPlan, inputs: ReturnType<typeof workflowInp
   }
   if (plan.kind === "configured") {
     const before = files.map(workflowDigest);
-    runConfiguredHook(tool, files);
+    runConfiguredHook(tool, files, plan.bytes);
+    if (!readFileSync(configPath).equals(plan.bytes)) {
+      throw new Error(
+        `${configPath} changed during the check. Inspect the configuration and rerun.`,
+      );
+    }
     if (files.some((file, i) => workflowDigest(file) !== before[i])) {
       throw new WorkflowFailure({
         message: `[check-workflows] ${tool} changed workflow files. Inspect the changes and rerun.`,
@@ -489,48 +496,41 @@ function bootstrapPreCommit(
   return staged;
 }
 
-function runConfiguredHook(tool: HookCache["tool"], files: string[]) {
+function runConfiguredHook(tool: HookCache["tool"], files: string[], bytes: Buffer) {
   const env = workflowHookEnv(process.env, "configured");
   const selected = files.length ? files : [WORKFLOW_DIR + "/.no-workflows.yml"];
-  const invoke = ({ command, args }: PreCommitRunner) =>
-    run(command, [...args, "run", "--config", configPath, tool, "--files", ...selected], env);
   const runner = installedPreCommit(env);
-  if (runner) {
-    return invoke(runner);
-  }
-  const local = installedPrek(env);
-  if (!local) {
-    const failure = bootstrapPreCommit(tool, env, invoke);
-    if (failure) {
-      throw failure;
+  const local = runner ? undefined : installedPrek(env);
+  return withTemporaryHookConfig(bytes, local ? "prek" : "pre-commit", (file) => {
+    const invoke = ({ command, args }: PreCommitRunner) =>
+      run(command, [...args, "run", "--config", file, tool, "--files", ...selected], env);
+    if (runner) {
+      return invoke(runner);
     }
-    return;
-  }
-  if (prekSkips.has(tool)) {
+    if (!local) {
+      const failure = bootstrapPreCommit(tool, env, invoke);
+      if (failure) {
+        throw failure;
+      }
+      return;
+    }
+    if (prekSkips.has(tool)) {
+      return runPrek(
+        local,
+        ["list", "--config", file, tool, "--hook-stage", "pre-commit", "--output-format", "json"],
+        { ...env, SKIP: "", PREK_QUIET: "0" },
+        [],
+        tool,
+      );
+    }
     return runPrek(
       local,
-      [
-        "list",
-        "--config",
-        configPath,
-        tool,
-        "--hook-stage",
-        "pre-commit",
-        "--output-format",
-        "json",
-      ],
-      { ...env, SKIP: "", PREK_QUIET: "0" },
-      [],
+      ["run", "--config", file, tool, "--stage", "pre-commit", "--files0-from", "-"],
+      env,
+      selected,
       tool,
     );
-  }
-  return runPrek(
-    local,
-    ["run", "--config", configPath, tool, "--stage", "pre-commit", "--files0-from", "-"],
-    env,
-    selected,
-    tool,
-  );
+  });
 }
 
 type StockPlan = Extract<WorkflowPlan, { kind: "stock" }>;

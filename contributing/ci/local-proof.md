@@ -358,7 +358,8 @@ hook, repeating its ID, using a scanner name as an alias or setting global
 options sends the affected checks to a hook runner. A new remote revision
 also goes through the runner until its manifest has been checked for aliases.
 
-For custom hooks the runner reads the original `.pre-commit-config.yaml`.
+For custom hooks the runner reads a private, byte-for-byte copy of the checked
+`.pre-commit-config.yaml`. Changes to the original during the run fail the check.
 It resolves aliases, stages, language versions and dependencies in configuration
 order. This includes local and third-party hooks selected by the same name.
 The checker passes the candidate workflow paths and the original `SKIP` value.
@@ -377,7 +378,9 @@ stops the check. The standard configuration needs no Python installation.
 To work offline, run the check once with your intended config and runner
 while online. Keep that runner's store at the same path. The checker leaves
 `PRE_COMMIT_HOME` and `PREK_HOME` as you set them. If you leave them unset,
-the runner chooses its default. The runner may load manifests for other
+the runner chooses its default. Use a store only you can write to. Custom
+hooks use the same store and trust settings as a direct invocation of the
+runner. The runner may load manifests for other
 repositories in the same file, including skipped hooks. A store containing
 only the scanner executable can still require a download.
 
