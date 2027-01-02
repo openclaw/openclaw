@@ -201,7 +201,12 @@ export function ExecApprovals(props: ExecApprovalsState) {
           ) : props.error ? (
             <LoadFailure {...props} />
           ) : props.loading ? (
-            <SettingsLoadingSkeleton rows={1} />
+            <div
+              class="device-policy__pending"
+              style={{ "--policy-scopes": props.agents.length + 1 }}
+            >
+              <SettingsLoadingSkeleton rows={1} />
+            </div>
           ) : targetReady() ? (
             <PolicyActionRow description={t("devices.execApprovals.loadHint")}>
               <button class="btn" disabled={!props.connected} onClick={() => props.onLoad()}>

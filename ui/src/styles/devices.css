@@ -234,6 +234,10 @@
   opacity: 1;
 }
 
+.device-policy__pending {
+  min-height: calc(var(--policy-scopes) * 60px);
+}
+
 .device-policy__error {
   display: block;
 }

@@ -87,6 +87,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   let execApprovalsTarget: "gateway" | "node" = "gateway";
   let execApprovalsTargetNodeId: string | null = null;
   let routeDataInitialized = false;
+  let inventoryPresented = false;
   let stopGatewayEvents: (() => void) | undefined;
   let publishData = () => {};
   const pageData = projectMutableSource(
@@ -454,6 +455,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   }
 
   function resetServerState(snapshot: ApplicationGatewaySnapshot) {
+    inventoryPresented = false;
     setEditing(undefined);
     policyActions.retire();
     inventoryActions.retire();
@@ -634,17 +636,20 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     const { state: config, canPatch } = configRead();
     const gatewaySnapshot = gatewayBinding.snapshot ?? context.gateway.snapshot;
     const waitingForInventory =
-      !devices.devicesList &&
+      !devices.devicesList?.paired.length &&
+      !devices.devicesList?.pending.length &&
       devices.nodes.length === 0 &&
       !devices.devicesLoadError &&
       !devices.nodesLoadError &&
-      (devices.devicesLoading ||
+      (devices.nodesLoading ||
+        devices.devicesLoading ||
         (gatewaySnapshot.phase === "connecting" && !gatewaySnapshot.offlineStable));
+    inventoryPresented ||= routeDataInitialized && !waitingForInventory;
     return {
       configRead: policyReads.config,
       execApprovalsRead: policyReads.approvals,
       loading: devices.nodesLoading,
-      initialInventoryReady: routeDataInitialized && !waitingForInventory,
+      initialInventoryReady: inventoryPresented,
       inventoryRead,
       inventoryScope: devices,
       onEditSsh: (machine) => setEditing(machine),
