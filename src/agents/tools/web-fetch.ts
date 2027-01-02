@@ -141,7 +141,15 @@ const WebFetchOutputSchema = Type.Object(
     title: Type.Optional(Type.String()),
     extractMode: stringEnum(EXTRACT_MODES),
     extractor: Type.String(),
-    provider: Type.Optional(Type.String()),
+    externalContent: Type.Object(
+      {
+        untrusted: Type.Literal(true),
+        source: Type.Literal("web_fetch"),
+        wrapped: Type.Literal(true),
+        provider: Type.Optional(Type.String()),
+      },
+      { additionalProperties: false },
+    ),
     truncated: Type.Boolean(),
     length: Type.Integer({ minimum: 0 }),
     rawLength: Type.Integer({ minimum: 0 }),
@@ -411,7 +419,6 @@ async function buildWebFetchPayload(params: {
     ...(title ? { title } : {}),
     extractMode: params.extractMode,
     extractor: boundedExtractor,
-    ...(params.providerId ? { provider: params.providerId } : {}),
     externalContent: {
       untrusted: true,
       source: "web_fetch",
@@ -895,7 +902,6 @@ export function createWebFetchTool(options?: {
         const result = await runWebFetch();
         const {
           extractor: _extractor,
-          provider: _provider,
           externalContent: _externalContent,
           length: _length,
           rawLength: _rawLength,

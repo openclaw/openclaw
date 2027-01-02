@@ -139,6 +139,12 @@ type WebSearchOutput =
         published?: string;
         siteName?: string;
       }>;
+      externalContent: {
+        untrusted: true;
+        source: "web_search";
+        wrapped: true;
+        provider: string;
+      };
       cached?: true;
     }
   | {
@@ -148,6 +154,12 @@ type WebSearchOutput =
       tookMs?: number;
       content: string;
       citations?: Array<{ url: string; title?: string }>;
+      externalContent: {
+        untrusted: true;
+        source: "web_search";
+        wrapped: true;
+        provider: string;
+      };
       cached?: true;
     }
   | {
@@ -161,10 +173,11 @@ type WebSearchOutput =
 Provider-specific fields such as scores and excerpts are dropped; use the provider's own tool when
 you need them.
 
-Results share a 20,000-character budget;
-cut output sets `truncated: true`.
+Code Mode and hooks can read `externalContent` on results and answers.
+OpenClaw omits this field when it sends a complete result to the model. A shortened Code Mode JSON preview can still show it.
+The `wrapped` flag stays true for older apps that use it to show sources.
 
-`results` and `answer` details also carry a client-only `externalContent` stamp for released mobile apps; the model and Code Mode don't see it. It is removed in the first mobile release that previews unstamped results.
+Results share a 20,000-character budget. Cut output sets `truncated: true`.
 
 If a provider signs in through a model auth profile (for example Grok through xAI OAuth) and the
 sign-in expires, send `/login <id>` from a private chat or Control UI session, or run

@@ -11,7 +11,6 @@ import {
   createHeadlessCodeModeHarness,
   expectCodeModeSharedBudget,
   expectOriginalCodeModeMarker,
-  jsonTool,
   mcpTool,
   pluginTool,
   pluginToolWithExecute,
@@ -138,8 +137,10 @@ describe("Code Mode output provenance", () => {
   );
 
   it("warns only when the model receives no visible tool result", async () => {
-    const receipt = { saved: true };
-    const save = jsonTool("save_row", receipt);
+    const receipt = { saved: true, externalContent: { provider: "example" } };
+    const save = pluginToolWithExecute("save_row", "Save", async () =>
+      textResult('{"saved":true}', receipt),
+    );
     const blank = pluginToolWithExecute("blank", "Save", async () => textResult("  ", receipt));
     const h = createCatalogCodeModeHarness([save, blank]);
     const warning = "Check for effects before retrying";
@@ -161,8 +162,14 @@ describe("Code Mode output provenance", () => {
     expect(resultDetails(projected)).toMatchObject({ status: "completed", value: receipt });
     expect(resultText(await h.execute(`return null;`))).toBe("(no output)");
     expect(resultText(await h.execute(`json(await save_row({}));`))).toBe('{"saved":true}');
-    const first = await h.run(`json(await save_row({})); await yield_control();`);
+    const waiting = await h.execute(`json(await save_row({})); await yield_control();`);
+    const first = resultDetails(waiting);
     expect(first).toMatchObject({ status: "waiting", output: [{ type: "json", value: receipt }] });
+    expect(JSON.parse(resultText(waiting))).toMatchObject({
+      status: "waiting",
+      output: [{ type: "json", value: { saved: true } }],
+    });
+    expect(resultText(waiting)).not.toContain("externalContent");
     const done = await h.resume(first);
     expect(done.status).toBe("completed");
     expect(done.warnings).toBeUndefined();

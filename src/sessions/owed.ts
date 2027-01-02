@@ -27,7 +27,6 @@ type OwedOriginFacts = Readonly<{
   sourceRunId?: string;
   sharedRuns?: boolean;
   mcpTask?: true;
-  mcpTaskImages?: string;
   execDelivery?: ExecExitDelivery;
 }>;
 

@@ -174,7 +174,7 @@ async function assertCatalogOutputMatchesSchema(
   const validation = await validateCatalogSchemaValue(
     entry,
     "outputSchema",
-    unwrapToolResultValue(entry.id, result),
+    unwrapToolResultValue(result),
     outputSelection,
   );
   if (!validation || validation.ok) {
@@ -337,11 +337,11 @@ export class ToolSearchRuntime {
     result,
     input,
   }: {
-    tool: { id: string; name: string };
+    tool: { name: string };
     result: AgentToolResult<unknown>;
     input?: unknown;
   }) {
-    const value = projectToolResultValue(tool.id, result);
+    const value = projectToolResultValue(result);
     const json = JSON.stringify(value);
     if (typeof json !== "string") {
       return value;
@@ -923,34 +923,15 @@ function describeToolValue(name: string, input: unknown, value: unknown): string
   return `${name}${shown ? `: ${shown}` : ""}${meta.length > 0 ? ` (${meta.join(", ")})` : ""}`;
 }
 
-const CLIENT_SOURCE_STAMP_TOOL_IDS = new Set([
-  "openclaw:core:web_fetch",
-  "openclaw:core:web_search",
-]);
-
-function withoutClientSourceStamp(toolId: string, details: unknown): unknown {
-  if (
-    !CLIENT_SOURCE_STAMP_TOOL_IDS.has(toolId) ||
-    !isRecord(details) ||
-    !("externalContent" in details)
-  ) {
-    return details;
-  }
-  const { externalContent: _clientOnly, ...value } = details;
-  return value;
+function unwrapToolResultValue(result: AgentToolResult<unknown>): unknown {
+  return isRecord(result) && "details" in result ? result.details : result;
 }
 
-function unwrapToolResultValue(toolId: string, result: AgentToolResult<unknown>): unknown {
-  return isRecord(result) && "details" in result
-    ? withoutClientSourceStamp(toolId, result.details)
-    : result;
-}
-
-function projectToolResultValue(toolId: string, result: AgentToolResult<unknown>): unknown {
+function projectToolResultValue(result: AgentToolResult<unknown>): unknown {
   if (!isRecord(result) || !("details" in result)) {
     return result;
   }
-  const details = withoutClientSourceStamp(toolId, result.details);
+  const { details } = result;
   const refusal = readToolExecutionRefusal(result);
   if (refusal?.kind === "gated") {
     return { ...(isRecord(details) ? details : {}), message: refusal.reason };
