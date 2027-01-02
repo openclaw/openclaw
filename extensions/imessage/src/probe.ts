@@ -34,6 +34,7 @@ export type IMessageProbe = BaseProbeResult & {
 
 export type IMessageProbeOptions = {
   cfg?: OpenClawConfig;
+  startup?: { signal: AbortSignal; deadlineMs: number };
   cliPath?: string;
   dbPath?: string;
   remoteHost?: string;
@@ -70,7 +71,22 @@ function setCachedRpcSupport(cliPath: string, result: RpcSupportResult): void {
   rpcSupportCache.set(cliPath, { result, expiresAt: Date.now() + RPC_SUPPORT_CACHE_TTL_MS });
 }
 
-async function probeRpcSupport(cliPath: string, timeoutMs: number): Promise<RpcSupportResult> {
+function probeStage(timeoutMs: number, startup?: IMessageProbeOptions["startup"]) {
+  if (!startup) {
+    return { timeoutMs };
+  }
+  startup.signal.throwIfAborted();
+  const remaining = Math.ceil(startup.deadlineMs - performance.now());
+  if (remaining <= 0) {
+    throw new Error("imsg rpc not ready before startup deadline");
+  }
+  return { timeoutMs: Math.min(timeoutMs, remaining), signal: startup.signal };
+}
+
+async function probeRpcSupport(
+  cliPath: string,
+  options: ReturnType<typeof probeStage>,
+): Promise<RpcSupportResult> {
   const cached = rpcSupportCache.get(cliPath);
   if (cached) {
     if (cached.expiresAt > Date.now()) {
@@ -79,9 +95,10 @@ async function probeRpcSupport(cliPath: string, timeoutMs: number): Promise<RpcS
     rpcSupportCache.delete(cliPath);
   }
   try {
-    const result = await runCommandWithTimeout([expandIMessageUserPath(cliPath), "rpc", "--help"], {
-      timeoutMs,
-    });
+    const result = await runCommandWithTimeout(
+      [expandIMessageUserPath(cliPath), "rpc", "--help"],
+      options,
+    );
     const combined = `${result.stdout}\n${result.stderr}`.trim();
     const normalized = normalizeLowercaseStringOrEmpty(combined);
     if (normalized.includes("unknown command") && normalized.includes("rpc")) {
@@ -109,14 +126,14 @@ async function probeRpcSupport(cliPath: string, timeoutMs: number): Promise<RpcS
 
 async function probeIMessageCliFlag(
   cliPath: string,
-  timeoutMs: number,
+  options: ReturnType<typeof probeStage>,
   command: string[],
   flag: RegExp,
 ): Promise<boolean> {
   try {
     const result = await runCommandWithTimeout(
       [expandIMessageUserPath(cliPath), ...command, "--help"],
-      { timeoutMs },
+      options,
     );
     if (result.code !== 0) {
       return false;
@@ -131,7 +148,7 @@ async function probeIMessageCliFlag(
 export async function probeIMessagePrivateApi(
   cliPath: string,
   timeoutMs: number,
-  options: { forceRefresh?: boolean } = {},
+  options: Pick<IMessageProbeOptions, "forceRefresh" | "startup"> = {},
 ): Promise<NonNullable<IMessageProbe["privateApi"]>> {
   const key = cliPath.trim() || "imsg";
   if (!options.forceRefresh) {
@@ -157,9 +174,11 @@ export async function probeIMessagePrivateApi(
   };
 
   try {
-    const result = await runCommandWithTimeout([expandIMessageUserPath(key), "status", "--json"], {
-      timeoutMs,
-    });
+    const result = await runCommandWithTimeout(
+      [expandIMessageUserPath(key), "status", "--json"],
+      probeStage(timeoutMs, options.startup),
+    );
+    probeStage(timeoutMs, options.startup);
     const combined = `${result.stdout}\n${result.stderr}`.trim();
     const normalized = normalizeLowercaseStringOrEmpty(combined);
     if (
@@ -198,13 +217,13 @@ export async function probeIMessagePrivateApi(
     const statusMessage = typeof payload?.message === "string" ? payload.message : undefined;
     const sendRichSupportsAttachment = await probeIMessageCliFlag(
       key,
-      timeoutMs,
+      probeStage(timeoutMs, options.startup),
       ["send-rich"],
       /(?:^|\s)--file\b/m,
     );
     const pollSendSupportsNoComment = await probeIMessageCliFlag(
       key,
-      timeoutMs,
+      probeStage(timeoutMs, options.startup),
       ["poll", "send"],
       /(?:^|\s)--no-comment\b/m,
     );
@@ -225,9 +244,11 @@ export async function probeIMessagePrivateApi(
           : {}
         : { error: combined || `imsg status --json failed (code ${String(result.code)})` }),
     };
+    probeStage(timeoutMs, options.startup);
     cacheIMessagePrivateApiStatus(key, status);
     return status;
   } catch (err) {
+    probeStage(timeoutMs, options.startup);
     return unavailable(String(err));
   }
 }
@@ -263,6 +284,7 @@ export async function probeIMessage(
     };
   }
 
+  probeStage(effectiveTimeout, opts.startup);
   const detected = await detectBinary(expandIMessageUserPath(cliPath));
   if (!detected) {
     const error = isAutoManagedIMessageCliPath(cliPath, {
@@ -276,7 +298,7 @@ export async function probeIMessage(
     };
   }
 
-  const rpcSupport = await probeRpcSupport(cliPath, effectiveTimeout);
+  const rpcSupport = await probeRpcSupport(cliPath, probeStage(effectiveTimeout, opts.startup));
   if (!rpcSupport.supported) {
     return {
       ok: false,
@@ -287,8 +309,10 @@ export async function probeIMessage(
 
   const privateApi = await probeIMessagePrivateApi(cliPath, effectiveTimeout, {
     forceRefresh: opts.forceRefresh,
+    startup: opts.startup,
   });
 
+  probeStage(effectiveTimeout, opts.startup);
   const client = await createIMessageRpcClient({
     ...(cfg ? { timeouts: cfg.timeouts } : {}),
     cliPath,
@@ -297,7 +321,11 @@ export async function probeIMessage(
     runtime: opts.runtime,
   });
   try {
-    await client.request("chats.list", { limit: 1 }, { timeoutMs: effectiveTimeout });
+    await client.request(
+      "chats.list",
+      { limit: 1 },
+      { timeoutMs: probeStage(effectiveTimeout, opts.startup).timeoutMs },
+    );
     return { ok: true, privateApi };
   } catch (err) {
     return { ok: false, error: String(err), privateApi };

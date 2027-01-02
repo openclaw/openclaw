@@ -124,17 +124,17 @@ export async function containerCheck(
     if (!fetchImpl) {
       throw new Error("fetch is not available");
     }
-    res = await withSignalRestDeadline(timeoutMs, ({ signal }) =>
-      fetchImpl(`${normalized}/v1/about`, { method: "GET", signal }),
-    );
-    if (!res.ok) {
-      return { ok: false, status: res.status, error: `HTTP ${res.status}` };
-    }
-    const receiveAccount = account?.trim();
-    if (receiveAccount) {
-      return await containerReceiveCheck(normalized, receiveAccount, timeoutMs);
-    }
-    return { ok: true, status: res.status, error: null };
+    return await withSignalRestDeadline(timeoutMs, async ({ signal, timeoutMs: remainingMs }) => {
+      res = await fetchImpl(`${normalized}/v1/about`, { method: "GET", signal });
+      if (!res.ok) {
+        return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+      }
+      const receiveAccount = account?.trim();
+      if (receiveAccount) {
+        return await containerReceiveCheck(normalized, receiveAccount, remainingMs());
+      }
+      return { ok: true, status: res.status, error: null };
+    });
   } catch (err) {
     return {
       ok: false,

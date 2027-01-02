@@ -502,6 +502,37 @@ describe("login-qr", () => {
     ).toEqual(expected ? [expected] : []);
   });
 
+  it.each(["qr-start", "qr-wait"])(
+    "honors a short configured %s with no call override",
+    async (key) => {
+      if (key === "qr-wait") {
+        await scanPendingQr(accountId);
+      } else {
+        queueQrSocket();
+        waitForWaConnectionMock.mockImplementation(waitForever);
+      }
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ [`plugin.whatsapp.${key}`]: 250 }));
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const settled = vi.fn();
+      try {
+        const result =
+          key === "qr-start" ? startWebLoginWithQr({ accountId }) : waitForWebLogin({ accountId });
+        void result.then(settled);
+        await waitForNextTask();
+        await vi.advanceTimersByTimeAsync(249);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toHaveBeenCalledWith(
+          key === "qr-start"
+            ? { message: "Failed to get QR: Error: Timed out waiting for WhatsApp QR" }
+            : expect.objectContaining({ code: "wait-timeout" }),
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("caps oversized wait timeouts and leaves the connection unconfirmed past the QR lifetime", async () => {
     const start = await scanPendingQr(accountId);
 

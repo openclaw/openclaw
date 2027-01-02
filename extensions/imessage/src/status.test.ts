@@ -245,6 +245,25 @@ describe("probeIMessage", () => {
     );
   });
 
+  it("stops before probing flags or opening RPC when startup ends during status", async () => {
+    const controller = new AbortController();
+    const run = mockCommandSequence({ stdout: "rpc help" });
+    run.mockImplementationOnce(async () => {
+      controller.abort(new Error("startup cancelled"));
+      return commandResult(privateStatusResult());
+    });
+    const { create } = mockRpcClient();
+    await expect(
+      probeIMessage(1000, {
+        cliPath: "imsg-cancelled",
+        platform: "darwin",
+        startup: { signal: controller.signal, deadlineMs: performance.now() + 1000 },
+      }),
+    ).rejects.toThrow("startup cancelled");
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it("keeps foundational RPC healthy when an older imsg lacks private status", async () => {
     const runCommand = mockCommandSequence(
       { stdout: "rpc help" },

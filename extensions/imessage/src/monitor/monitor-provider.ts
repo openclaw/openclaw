@@ -1130,6 +1130,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
           }
           const probe = await probeIMessage(Math.min(resolveProbeTimeout(), remainingMs), {
             cfg,
+            startup: { signal: readiness.signal, deadlineMs: startupDeadline },
             cliPath,
             dbPath,
             remoteHost,

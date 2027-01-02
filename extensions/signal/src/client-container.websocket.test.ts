@@ -79,6 +79,22 @@ afterEach(() => {
 });
 
 describe("container receive health", () => {
+  it("spends only the remaining probe time on the receive handshake", async () => {
+    const about = createDeferred<Response>();
+    vi.mocked(fetchModule.resolveFetch).mockReturnValue(vi.fn<typeof fetch>(() => about.promise));
+    const settled = vi.fn();
+    const check = containerCheck(baseUrl, 1_000, account).then(settled);
+    await vi.advanceTimersByTimeAsync(900);
+    about.resolve(new Response(null));
+    await vi.advanceTimersByTimeAsync(99);
+    expect(state.urls).toHaveLength(1);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.terminations).toBe(1);
+    await check;
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+  });
+
   it.each([
     { behavior: "open", ok: true, status: 101, error: null },
     {
