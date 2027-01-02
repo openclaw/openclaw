@@ -14,7 +14,6 @@ import { createTestAdmittedRunContext } from "../../admitted-run-context.test-su
 import { buildRequesterConnectCatalog } from "../../agent-bundle-mcp-requester-connect.js";
 import {
   gateAgentToolExecution,
-  finalizeAgentToolAvailability,
   isAgentToolExecutionAvailable,
 } from "../../agent-tool-availability.js";
 import { captureChildToolAllowlist } from "../../agent-tools.inheritance.js";
@@ -666,8 +665,10 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
       hook,
     );
     expect(names).toEqual(expected);
-    finalizeAgentToolAvailability(result.uncompactedEffectiveTools, { toolExecutionAllow: [] });
-    result.settleSessionEventTools(result.uncompactedEffectiveTools, hook);
+    result.settleSessionEventTools(
+      result.uncompactedEffectiveTools.map((tool) => gateAgentToolExecution(tool, "Not allowed")),
+      hook,
+    );
     expect(names).not.toContain("server__read");
   });
 
