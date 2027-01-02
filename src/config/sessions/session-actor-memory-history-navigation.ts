@@ -16,6 +16,7 @@ import {
   shouldProjectActiveEvent,
 } from "./session-transcript-projection-append.js";
 import {
+  resolveTranscriptKeptId,
   scanSessionTranscriptTree,
   selectSessionTranscriptActiveEntries,
   type SessionTranscriptTreeNode,
@@ -73,7 +74,10 @@ export function createSessionActorMemoryHistoryNavigation(
       serializedBytes: Buffer.byteLength(row.eventJson) + 1,
     }));
   const reset = active.findLast((row) => isRecord(row.event) && row.event.type === "reset");
-  const firstKeptId = reset && isRecord(reset.event) ? reset.event.firstKeptEntryId : undefined;
+  const firstKeptId =
+    reset && isRecord(reset.event)
+      ? resolveTranscriptKeptId(tree, reset.event.firstKeptEntryId)
+      : undefined;
   const firstKept =
     typeof firstKeptId === "string"
       ? active.find((row) => isRecord(row.event) && row.event.id === firstKeptId)

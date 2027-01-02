@@ -233,6 +233,7 @@ export function prepareSessionTranscriptHydration(
       owner: SessionHistoryWorkerDatabase,
       resolvedScope: ResolvedTranscriptReadScope,
     ) => Promise<T>,
+    deferColdRestore = false,
   ): Promise<T> => {
     signal?.throwIfAborted();
     const resolvedScope = await prepareSqliteTranscriptReadScope(target, signal);
@@ -253,6 +254,9 @@ export function prepareSessionTranscriptHydration(
             owner.assertCurrent();
           };
           try {
+            if (deferColdRestore) {
+              return await readInWorker(owner, resolvedScope);
+            }
             return await readRestoredSessionTranscriptInWorker(
               { scope: target, resolved: resolvedScope, owner, assertCurrent: assertReadCurrent },
               () => readInWorker(owner, resolvedScope),
@@ -545,8 +549,10 @@ export function prepareSessionTranscriptHydration(
     );
   };
   const readMaintenance = (request: SessionTranscriptMaintenanceRead) =>
-    readInOwner((owner, resolvedScope) =>
-      owner.readMaintenance({ target, resolvedScope, admission, request }, signal),
+    readInOwner(
+      (owner, resolvedScope) =>
+        owner.readMaintenance({ target, resolvedScope, admission, request }, signal),
+      request.operation === "rewrite",
     );
   const readRecentActiveEvents = (maxEvents: number) =>
     readInOwner((owner, resolvedScope) =>

@@ -2,15 +2,32 @@ import {
   iterateSessionContextMessages,
   iterateSessionContextEntries,
 } from "../../../packages/agent-core/src/harness/session/session.js";
+import type { SessionTranscriptContextVersion } from "../../config/sessions/session-accessor.sqlite-contract.js";
 import { transcriptVersionCoversCommittedAppend } from "../../config/sessions/session-accessor.sqlite-transcript-append-result.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
-import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
+import {
+  isIndexedSessionEntry,
+  parseParentLinkedOpaqueEntry,
+} from "../../config/sessions/session-entry-codec.js";
 import type { SessionEntryCohortRequest } from "../../config/sessions/session-entry-read.types.js";
 import { captureSessionModelContextView } from "../../config/sessions/session-model-context-view.js";
+import { isColdSessionTranscript } from "../../config/sessions/session-transcript-cold-error.js";
 import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
+import type {
+  SessionTranscriptMaintenanceFacts,
+  SessionTranscriptMaintenanceRead,
+} from "../../config/sessions/session-transcript-hydration.types.js";
+import {
+  assertTranscriptRewriteVersion,
+  REWRITE_PAGE_ROWS,
+} from "../../config/sessions/session-transcript-maintenance-suffix.js";
+import { isRebuildingSessionTranscript } from "../../config/sessions/session-transcript-projection-unavailable.js";
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
-import { freezeTranscriptSnapshot } from "../../config/sessions/transcript-snapshot.js";
+import {
+  freezeTranscriptEvents,
+  freezeTranscriptSnapshot,
+} from "../../config/sessions/transcript-snapshot.js";
 import {
   captureSessionTranscriptTargetBinding,
   sameSessionTranscriptTargetBinding,
@@ -27,12 +44,19 @@ import {
 } from "./session-manager-incognito.js";
 import { SessionEntryCommittedError } from "./session-manager-persistence-error.js";
 import { consumeSessionManagerReload } from "./session-manager-reload.js";
-import type { CompactionEntry } from "./session-manager-types.js";
-import { sessionManagerReadPersistedCompaction } from "./session-manager-view-types.js";
+import type { CompactionEntry, SessionEntry } from "./session-manager-types.js";
+import {
+  sessionManagerReadPersistedCompaction,
+  sessionManagerReadTranscriptBranch,
+} from "./session-manager-view-types.js";
 import type {
   PreparedSessionTranscriptReload,
   SessionManagerTranscriptCohort,
 } from "./session-manager-view-types.js";
+import {
+  captureSessionManagerWriteAssertion,
+  TranscriptRewriteReadPending,
+} from "./session-manager-write-admission.js";
 
 function isPreparedCheckpoint(event: unknown, entryId: string): event is CompactionEntry {
   if (!isIndexedSessionEntry(event) || event.type !== "compaction" || event.id !== entryId) {
@@ -42,11 +66,174 @@ function isPreparedCheckpoint(event: unknown, entryId: string): event is Compact
   return metadata?.itemId === entryId;
 }
 
+export type TranscriptRewriteSuffix = {
+  order: ReadonlySet<string>;
+  keptTargets: ReadonlyMap<string, string>;
+  appendParentId?: string | null;
+  parentId: string | null;
+  omitted: ReadonlyMap<string, SessionEntry>;
+  labels: ReadonlyMap<string, { label?: string; timestamp: string }>;
+};
+
 export class SessionManagerHydration extends SessionManagerCore {
   private fullReload?: {
     revision: number;
     fence: ReturnType<typeof resolveSessionTranscriptReadFence>;
   };
+
+  protected async readRewriteSuffix(
+    target: SessionTranscriptRuntimeTarget,
+    version: SessionTranscriptContextVersion,
+    firstId: string,
+    assertCurrent: () => void,
+  ): Promise<TranscriptRewriteSuffix> {
+    const visible = this[sessionManagerReadTranscriptBranch]();
+    let cursor = visible.findIndex((entry) => entry.id === firstId);
+    if (cursor < 0) {
+      throw new Error("Transcript rewrite target is no longer selected");
+    }
+    const reader = prepareSessionManagerHydration(target, {
+      manager: this,
+      signal: captureSessionManagerWriteAssertion(this)?.signal,
+    });
+    const read = async (
+      request: Extract<SessionTranscriptMaintenanceRead, { operation: "rewrite" }>,
+    ) => {
+      const page: SessionTranscriptMaintenanceFacts = await reader
+        .readMaintenance(request)
+        .catch((error: unknown) => {
+          const cold = isColdSessionTranscript(error, target);
+          if (!cold && !isRebuildingSessionTranscript(error, target)) {
+            throw error;
+          }
+          throw new TranscriptRewriteReadPending(
+            this,
+            cold ? "cold" : "projection",
+            () => {
+              assertCurrent();
+              reader.assertCurrent();
+            },
+            error,
+          );
+        });
+      assertCurrent();
+      reader.assertCurrent();
+      assertTranscriptRewriteVersion(version, page.version);
+      return page;
+    };
+    const order = new Set<string>();
+    const opaqueParents = new Map<string, string>();
+    const keptTargets = new Map<string, string>();
+    const requested = new Set<string>();
+    const omitted = new Map<string, SessionEntry>();
+    const labelTargets = new Set<string>();
+    let fromSeq = Infinity;
+    let appendParentId: string | null | undefined;
+    let parentId: string | null = null;
+    let previous: string | undefined;
+    const pendingLeaf = this.pendingDeliberateAppend ? this.leafId : null;
+    let branchSeqs: readonly number[] | undefined;
+    let entryId: string | undefined = firstId;
+    while (entryId !== undefined) {
+      const retained = visible.slice(cursor, cursor + REWRITE_PAGE_ROWS);
+      const request: SessionTranscriptMaintenanceRead = {
+        operation: "rewrite",
+        version,
+        entryId,
+        pendingLeafId: pendingLeaf ?? undefined,
+        branchWindow: branchSeqs?.slice(order.size - 1, order.size + REWRITE_PAGE_ROWS + 1),
+        retainedIds: retained.map((entry) => entry.id),
+        firstKeptIds: retained.flatMap(({ id }) => {
+          const entry = this.byId.get(id);
+          const kept =
+            entry?.type === "compaction" || entry?.type === "reset"
+              ? entry.firstKeptEntryId
+              : undefined;
+          if (!kept || this.byId.has(kept) || requested.has(kept) || keptTargets.has(kept)) {
+            return [];
+          }
+          requested.add(kept);
+          return [kept];
+        }),
+      };
+      const page = await read(request);
+      const { rewrite } = page;
+      if (
+        rewrite?.order[0] !== entryId ||
+        (previous !== undefined && rewrite.parentId !== previous)
+      ) {
+        throw new Error("Invalid transcript rewrite continuation");
+      }
+      if (previous === undefined) {
+        parentId = rewrite.parentId;
+        appendParentId = page.appendParentId;
+        branchSeqs = rewrite.branchSeqs;
+      }
+      for (const [control, targetId] of rewrite.keptTargets) {
+        keptTargets.set(control, targetId);
+      }
+      const missing = freezeTranscriptEvents(page.events ?? []).values();
+      for (const id of rewrite.order) {
+        if (order.has(id)) {
+          throw new Error("Repeated entry on transcript rewrite path");
+        }
+        if (visible[cursor]?.id === id) {
+          cursor += 1;
+        } else {
+          const event = missing.next().value;
+          const indexed = isIndexedSessionEntry(event) ? event : undefined;
+          const row = indexed ?? parseParentLinkedOpaqueEntry(event);
+          if (row?.id !== id || this.byId.has(id)) {
+            throw new Error("Invalid transcript rewrite entry");
+          }
+          if (indexed) {
+            omitted.set(id, indexed);
+          } else if (previous !== undefined) {
+            opaqueParents.set(id, opaqueParents.get(previous) ?? previous);
+          }
+        }
+        const source = omitted.get(id) ?? this.byId.get(id);
+        if (source?.type === "label") {
+          labelTargets.add(source.targetId);
+          if (page.seq === undefined) {
+            throw new Error("Missing transcript rewrite page sequence");
+          }
+          fromSeq = Math.min(fromSeq, page.seq);
+        }
+        order.add(id);
+        previous = id;
+      }
+      entryId = rewrite.nextEntryId;
+    }
+    if (cursor !== visible.length || (pendingLeaf && previous !== pendingLeaf)) {
+      throw new Error("Incomplete transcript rewrite path");
+    }
+    for (const [id, parent] of opaqueParents) {
+      order.delete(id);
+      keptTargets.set(id, parent);
+    }
+    for (const [id, keptId] of keptTargets) {
+      const parent = opaqueParents.get(keptId);
+      if (parent) {
+        keptTargets.set(id, parent);
+      }
+    }
+    const labels = labelTargets.size
+      ? (await read({ operation: "rewrite", version, labelTargets: [...labelTargets], fromSeq }))
+          .labels
+      : [];
+    if (labels?.length !== labelTargets.size) {
+      throw new Error("Incomplete transcript rewrite labels");
+    }
+    return {
+      order,
+      parentId,
+      omitted,
+      appendParentId,
+      keptTargets,
+      labels: new Map(labels.map((entry) => [entry.targetId, entry])),
+    };
+  }
 
   async [sessionManagerReadPersistedCompaction](entryId: string, signal?: AbortSignal) {
     this.assertTranscriptViewAvailable();

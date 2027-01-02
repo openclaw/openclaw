@@ -23,6 +23,7 @@ import {
   assertCurrentSessionTranscriptHeader,
   findSessionTranscriptHeader,
 } from "../../config/sessions/session-entry-codec.js";
+import { resolveSessionCanonicalParentId } from "../../config/sessions/session-entry-navigation.js";
 import type {
   SessionModelContextForkFacts,
   SessionForkHistoryBudget,
@@ -68,13 +69,18 @@ import {
   sessionManagerReadInitialContext,
   sessionManagerReadTranscriptStart,
 } from "./session-manager-current-turn.js";
+import type { TranscriptRewriteSuffix } from "./session-manager-hydration.js";
+import { generateSessionEntryId } from "./session-manager-id.js";
 import { prepareSessionManagerSync } from "./session-manager-incognito-scope.js";
 import {
   prepareSessionManagerHydration,
   readSessionManagerContextAsync,
   readSessionManagerModelContextAsync,
 } from "./session-manager-incognito.js";
-import { receiveSessionManagerCommit } from "./session-manager-persistence-error.js";
+import {
+  receiveSessionManagerCommit,
+  SessionManagerActorCommittedError,
+} from "./session-manager-persistence-error.js";
 import * as reload from "./session-manager-reload.js";
 import type {
   SessionLeafControl,
@@ -90,10 +96,13 @@ import type {
 } from "./session-manager-view-types.js";
 import {
   sessionManagerReadTranscriptBranch,
+  sessionManagerReplayFrom,
   sessionManagerSealModelContext,
 } from "./session-manager-view-types.js";
 import {
   appendSessionTranscriptNote,
+  captureSessionManagerWriteAssertion,
+  withSessionManagerRewrite,
   withSessionManagerWrite,
 } from "./session-manager-write-admission.js";
 import {
@@ -329,15 +338,19 @@ export class SessionManager extends SessionManagerBranching {
     };
   }
 
-  async prepareTranscriptRewriteAsync() {
-    return withSessionManagerWrite(this, async (writeAdmission) => {
+  async prepareTranscriptRewriteAsync(options?: { [sessionManagerReplayFrom]: string }) {
+    const assertNavigation = this.captureTranscriptNavigationAssertion();
+    const replayFrom = options?.[sessionManagerReplayFrom];
+    return withSessionManagerRewrite(this, async (writeAdmission) => {
       this.assertTranscriptWriteActive();
-      const assertNavigation = this.captureTranscriptNavigationAssertion();
+      assertNavigation();
       const target = this.persistenceTarget;
       if (!target) {
+        const assertOwner = captureSessionManagerWriteAssertion(this);
         const { pendingWritableTranscriptEntries: _preparedOwnership, ...detachedView } =
           this.cloneTranscriptView();
         const assertPrepared = () => {
+          assertOwner?.();
           assertNavigation();
           const { pendingWritableTranscriptEntries: _currentOwnership, ...currentView } =
             this.captureTranscriptView();
@@ -345,9 +358,14 @@ export class SessionManager extends SessionManagerBranching {
             throw new Error("Session transcript changed before rewrite publication");
           }
         };
-        const rewrite = this.prepareTranscriptRewriteView(undefined, undefined, assertPrepared);
+        const rewrite = this.prepareTranscriptRewriteView(
+          undefined,
+          undefined,
+          assertPrepared,
+          replayFrom !== undefined,
+        );
         return {
-          sessionManager: rewrite.sessionManager,
+          ...rewrite,
           commit: async (ids: ReadonlyMap<string, string>) => {
             assertPrepared();
             return withSessionManagerWrite(this, () => {
@@ -376,6 +394,10 @@ export class SessionManager extends SessionManagerBranching {
       if (!loadedVersion) {
         throw new Error("Session transcript changed before rewrite publication");
       }
+      const suffix =
+        this.boundedContextIncomplete && replayFrom
+          ? await this.readRewriteSuffix(target, loadedVersion, replayFrom, assertCurrent)
+          : undefined;
       const rewrite = this.prepareTranscriptRewriteView(
         undefined,
         async (entries, sources, adopt) => {
@@ -407,7 +429,10 @@ export class SessionManager extends SessionManagerBranching {
                     type: "session.transcript.rewrite",
                     input: {
                       scope: { ...scope, storePath: admission.database.path },
-                      appendParentId,
+                      appendParentId:
+                        suffix?.appendParentId === undefined
+                          ? appendParentId
+                          : suffix.appendParentId,
                       version: loadedVersion,
                       entries,
                       sources: [...sources],
@@ -432,22 +457,69 @@ export class SessionManager extends SessionManagerBranching {
               }
               adopt(committed.version);
             } catch (cause) {
-              const error = new Error(
-                "Session transcript rewrite committed but view publication failed",
-                { cause },
-              );
+              const error =
+                receipt.failure ??
+                new SessionManagerActorCommittedError(
+                  "session.transcript.rewrite",
+                  { ok: true, value: committed },
+                  cause,
+                );
               this.invalidateTranscriptView(error);
               throw error;
             }
           });
         },
+        undefined,
+        replayFrom !== undefined,
+        suffix,
       );
       return {
-        sessionManager: rewrite.sessionManager,
+        ...rewrite,
         commit: (ids: ReadonlyMap<string, string>) =>
           withSessionManagerWrite(this, () => runSessionPersistenceAsync(rewrite.commit(ids))),
       };
     });
+  }
+
+  private retainRewriteWindow(
+    original: SessionManager,
+    suffix: TranscriptRewriteSuffix,
+    ids: ReadonlyMap<string, string>,
+    leaf: SessionLeafControl,
+  ) {
+    const hidden = new Map<string, string | null>();
+    let previous: string | null = null;
+    for (const source of suffix.order) {
+      const id = ids.get(source);
+      const entry = id && this.byId.get(id);
+      if (!entry) {
+        throw new Error("Incomplete transcript rewrite");
+      }
+      if (suffix.omitted.has(source)) {
+        hidden.set(entry.id, previous);
+        this.boundedParentIds.delete(entry.id);
+      } else {
+        this.boundedParentIds.set(entry.id, entry.parentId);
+        previous = entry.id;
+      }
+    }
+    this.fileEntries = this.fileEntries.filter(
+      (entry) => entry.type === "session" || !hidden.has(entry.id),
+    );
+    this.opaqueFileEntries.length = original.opaqueFileEntries.length;
+    this.buildIndex();
+    for (const [id, parent] of original.opaqueParentsById) {
+      this.opaqueParentsById.set(id, parent);
+    }
+    for (const [id, parent] of hidden) {
+      this.opaqueParentsById.set(id, parent);
+    }
+    this.adoptSelectedTranscriptPath(leaf.targetId, this.boundedParentIds);
+    for (const [id, parent] of original.logicalParentsById) {
+      this.logicalParentsById.set(id, parent);
+    }
+    this.rememberLeafControl(leaf);
+    this.boundedContextIncomplete = original.boundedContextIncomplete;
   }
 
   private prepareTranscriptRewriteView(
@@ -458,15 +530,77 @@ export class SessionManager extends SessionManagerBranching {
     ) => void,
     publishAsync?: (...args: Parameters<NonNullable<typeof publish>>) => Promise<void>,
     assertBeforeCommit?: () => void,
+    automaticReplay = false,
+    suffix?: TranscriptRewriteSuffix,
   ) {
     const prepared = SessionManager.inMemory(this.cwd);
-    Object.assign(prepared, this.cloneTranscriptView());
+    const staging = this.cloneTranscriptView();
+    staging.historyGuardSnapshot = undefined;
+    Object.assign(prepared, staging);
     const initialEntryCount = prepared.fileEntries.length;
     const persistedBoundaryCount = prepared.persistedBoundaryCount;
     prepared.persistedBoundaryCount = undefined;
     const loadedBoundaryCount = prepared.getBoundaryCount();
+    if (suffix) {
+      let previous: string | undefined;
+      for (const id of suffix.order) {
+        const missing = suffix.omitted.get(id);
+        if (missing) {
+          prepared.byId.set(id, missing);
+          prepared.opaqueParentsById.delete(id);
+        }
+        if (previous !== undefined) {
+          prepared.logicalParentsById.set(id, previous);
+        }
+        previous = id;
+      }
+      prepared.leafId = previous ?? null;
+      prepared.appendParentId = prepared.leafId;
+      prepared.boundedContextIncomplete = false;
+    }
+    const replayedBoundaries = new Map<string, string>();
+    const lastReplayedLabel = new Map<string, string>();
+    const sourceEntry = (id: string) => this.byId.get(id) ?? suffix?.omitted.get(id);
     return {
       sessionManager: prepared,
+      replayBoundary: async (sourceId: string) => {
+        const source = sourceEntry(sourceId);
+        if (source?.type !== "compaction" && source?.type !== "reset") {
+          throw new Error("Expected a transcript boundary to replay");
+        }
+        const id =
+          source.type === "reset"
+            ? await prepared.appendResetBoundaryAsync(source.reason, source.firstKeptEntryId)
+            : await prepared.appendCompactionAsync(
+                source.summary,
+                source.firstKeptEntryId,
+                source.tokensBefore,
+                source.details,
+                source.fromHook,
+                { runId: source.__openclaw?.runId, ...source.__openclaw },
+                source.tokensAfter,
+              );
+        replayedBoundaries.set(id, source.id);
+        return id;
+      },
+      replayLabel: async (sourceId: string, targetId: string) => {
+        const source = sourceEntry(sourceId);
+        if (source?.type !== "label") {
+          throw new Error("Expected a transcript label to replay");
+        }
+        const id =
+          suffix?.omitted.has(sourceId) &&
+          targetId === source.targetId &&
+          !prepared.byId.has(targetId)
+            ? prepared.appendEntry({
+                ...source,
+                id: generateSessionEntryId(),
+                parentId: prepared.appendParentId,
+              }).entry.id
+            : await prepared.appendLabelChangeAsync(targetId, source.label);
+        lastReplayedLabel.set(source.targetId, id);
+        return id;
+      },
       commit: function* (
         this: SessionManager,
         rewrittenEntryIds: ReadonlyMap<string, string>,
@@ -478,7 +612,7 @@ export class SessionManager extends SessionManagerBranching {
           .filter((entry) => entry.type !== "session");
         const sources = new Map<string, SessionEntry>();
         for (const [sourceId, destination] of rewrittenEntryIds) {
-          const source = this.byId.get(sourceId);
+          const source = sourceEntry(sourceId);
           if (!source) {
             throw new Error("Transcript rewrite source is not in the loaded view");
           }
@@ -492,24 +626,97 @@ export class SessionManager extends SessionManagerBranching {
         }
         const first = entries[0];
         const source = first && sources.get(first.id);
-        const parentId = source ? this.boundedParentIds.get(source.id) : undefined;
-        if (first?.parentId === null && parentId !== undefined) {
+        const parentId = suffix ? suffix.parentId : source && this.boundedParentIds.get(source.id);
+        if (first && parentId !== undefined && (suffix || first.parentId === null)) {
           first.parentId = parentId;
           publication.boundedParentIds.set(first.id, first.parentId);
         }
         for (const entry of entries) {
           entry.appendMode = "side";
           const original = sources.get(entry.id);
+          if (
+            entry.type === "label" &&
+            original?.type === "label" &&
+            lastReplayedLabel.get(original.targetId) === entry.id
+          ) {
+            const targetId = original.targetId;
+            const latest = suffix?.labels.get(targetId);
+            entry.label = suffix ? latest?.label : this.labelsById.get(targetId);
+            entry.timestamp =
+              (suffix ? latest?.timestamp : this.labelTimestampsById.get(targetId)) ??
+              entry.timestamp;
+          }
+          if (
+            (entry.type === "compaction" || entry.type === "reset") &&
+            original?.type === entry.type &&
+            original.firstKeptEntryId !== undefined &&
+            replayedBoundaries.get(entry.id) === original.id
+          ) {
+            const kept = original.firstKeptEntryId;
+            const range = this.boundedFirstKeptById.get(original.id);
+            let start = suffix?.keptTargets.get(kept) ?? kept;
+            if (suffix && !suffix.order.has(start)) {
+              start =
+                resolveSessionCanonicalParentId(start, this.byId, this.boundedParentIds) ?? start;
+            } else if (!suffix && !range?.truncated && this.opaqueParentsById.has(kept)) {
+              const normalized = this.normalizeEntryParent(original);
+              if (normalized.type === "compaction" || normalized.type === "reset") {
+                start = normalized.firstKeptEntryId ?? kept;
+              }
+            }
+            entry.firstKeptEntryId = rewrittenEntryIds.get(start) ?? start;
+            if (range && (suffix || !range.truncated) && !suffix?.omitted.has(original.id)) {
+              const visible =
+                suffix &&
+                !suffix.omitted.has(start) &&
+                (suffix.order.has(start) || this.boundedParentIds.has(start));
+              publication.boundedFirstKeptById.set(entry.id, {
+                ...range,
+                entryId:
+                  visible && !range.truncated
+                    ? entry.firstKeptEntryId
+                    : (rewrittenEntryIds.get(range.entryId) ?? range.entryId),
+              });
+            }
+          }
+          if (
+            automaticReplay &&
+            original?.type === "custom_message" &&
+            entry.type === "custom_message" &&
+            original.excludeFromContext !== undefined
+          ) {
+            entry.excludeFromContext = original.excludeFromContext;
+          }
           if (entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE) {
             Object.assign(entry, { supersedesEntryId: original?.id });
           }
         }
-        publication.buildIndex();
-        for (const [id, parent] of this.opaqueParentsById) {
-          publication.opaqueParentsById.set(id, parent);
-        }
-        for (const [id, parent] of this.logicalParentsById) {
-          publication.logicalParentsById.set(id, parent);
+        if (!suffix) {
+          publication.buildIndex();
+          for (const [id, parent] of this.opaqueParentsById) {
+            publication.opaqueParentsById.set(id, parent);
+          }
+          for (const [id, parent] of this.logicalParentsById) {
+            publication.logicalParentsById.set(id, parent);
+          }
+          for (const [boundary, sourceId] of replayedBoundaries) {
+            const range = this.boundedFirstKeptById.get(sourceId);
+            if (!range?.truncated || sources.get(boundary)?.id !== sourceId) {
+              continue;
+            }
+            const parent = this.boundedParentIds.get(range.entryId);
+            const copy = rewrittenEntryIds.get(range.entryId);
+            const [entryId] = publication.projectBranch(boundary, ({ id }) =>
+              (id === range.entryId || id === copy) &&
+              parent !== undefined &&
+              publication.boundedParentIds.get(id) === parent
+                ? id
+                : undefined,
+            );
+            if (entryId) {
+              publication.boundedFirstKeptById.set(boundary, { entryId, truncated: true });
+            }
+          }
         }
         const last = entries.at(-1);
         const leaf = last
@@ -520,6 +727,9 @@ export class SessionManager extends SessionManagerBranching {
                 publication.appendLeafControlAsync({ targetId: last.id, appendParentId: last.id }),
             )
           : undefined;
+        if (suffix && leaf) {
+          publication.retainRewriteWindow(this, suffix, rewrittenEntryIds, leaf);
+        }
         if (persistedBoundaryCount !== undefined) {
           publication.persistedBoundaryCount =
             persistedBoundaryCount + publication.getBoundaryCount() - loadedBoundaryCount;

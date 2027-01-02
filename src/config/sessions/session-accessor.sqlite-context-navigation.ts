@@ -11,6 +11,7 @@ import {
   selectActiveTranscriptIdentityRows,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
+import { resolveSqliteKeptId } from "./session-accessor.sqlite-transcript-parent.js";
 
 export function transcriptPositionSet(
   projection: CurrentTranscriptProjection,
@@ -26,6 +27,7 @@ export function readBoundedRetentionRanges(
   detachedSequences?: ReadonlySet<number>,
   omittedPosition = -1,
   activePositions?: ReadonlyMap<number, number>,
+  beforeRawSeq?: number,
 ): SessionTranscriptBoundedActiveContext["firstKeptRanges"] {
   const sequences = new Map<string, number>();
   const positions = new Map<string, number>();
@@ -49,21 +51,40 @@ export function readBoundedRetentionRanges(
   const missing = [...new Set(cuts.map((cut) => cut.firstKeptEntryId))].filter(
     (id) => !sequences.has(id),
   );
-  if (missing.length > 0) {
+  const readSelected = (ids: string[]) => {
+    if (ids.length === 0) {
+      return;
+    }
     const lastSelectedSeq = rows.reduce((maximum, row) => Math.max(maximum, row.seq), -Infinity);
     const anchors = executeSqliteQuerySync(
       projection.database.db,
       selectActiveTranscriptIdentityRows(projection.database)
         .select(["identity.event_id", "identity.seq", "active.active_position"])
         .where("identity.session_id", "=", projection.resolved.sessionId)
-        .where("identity.event_id", "in", missing)
+        .where("identity.event_id", "in", ids)
         .where("identity.seq", "<=", lastSelectedSeq),
     ).rows;
     for (const anchor of anchors) {
       sequences.set(anchor.event_id, anchor.seq);
       positions.set(anchor.event_id, anchor.active_position);
     }
+  };
+  readSelected(missing);
+  const targets = new Set<string>();
+  for (const cut of cuts) {
+    const id = cut.firstKeptEntryId;
+    if (sequences.has(id)) {
+      continue;
+    }
+    const target = resolveSqliteKeptId(projection, id, beforeRawSeq);
+    if (target && target !== id) {
+      cut.firstKeptEntryId = target;
+      if (!sequences.has(target)) {
+        targets.add(target);
+      }
+    }
   }
+  readSelected([...targets]);
   if (projection.hasUnindexedPrefix && cuts.length > 0) {
     const unresolved = new Set(cuts.map((cut) => cut.firstKeptEntryId));
     for (const row of iterateUnindexedActiveTranscriptNavigation(projection, {

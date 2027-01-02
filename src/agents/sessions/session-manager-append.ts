@@ -435,6 +435,20 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
     });
   }
 
+  private needsEntryReload(entry: SessionEntry, result: PersistRecordResult) {
+    return (
+      result?.reloadAfterAppend ||
+      (result?.effectiveParentId !== undefined && result.effectiveParentId !== entry.parentId) ||
+      Boolean(
+        this.persistenceTarget &&
+        this.boundedContextIncomplete &&
+        (entry.type === "compaction" || entry.type === "reset") &&
+        entry.firstKeptEntryId &&
+        !this.byId.has(entry.firstKeptEntryId),
+      )
+    );
+  }
+
   protected async adoptWorkerCommittedEntry<T extends SessionEntry>(
     entry: T,
     committed: PersistWorkerRecordResult,
@@ -471,9 +485,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
     }
     const needsReload =
       (committed.result?.adoptedMessageId && !committed.result.appended) ||
-      committed.result?.reloadAfterAppend ||
-      (committed.result?.effectiveParentId !== undefined &&
-        committed.result.effectiveParentId !== entry.parentId);
+      this.needsEntryReload(entry, committed.result);
     const reload =
       committed.reload ??
       (needsReload && this.persistenceTarget
@@ -525,11 +537,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
     }
     if (persistenceResult?.adoptedMessageId && !persistenceResult.appended) {
       reload();
-    } else if (
-      persistenceResult?.reloadAfterAppend ||
-      (persistenceResult?.effectiveParentId !== undefined &&
-        persistenceResult.effectiveParentId !== canonicalEntry.parentId)
-    ) {
+    } else if (this.needsEntryReload(canonicalEntry, persistenceResult)) {
       if (admittedUserId) {
         if (this.transcriptMutationAt === undefined) {
           throw new Error("Session transcript append mutation fence was not returned");

@@ -8,6 +8,13 @@ export class SessionTranscriptColdError extends Error {
   }
 }
 
+export function isColdSessionTranscript(
+  error: unknown,
+  target: { sessionId: string },
+): error is SessionTranscriptColdError {
+  return error instanceof SessionTranscriptColdError && error.sessionId === target.sessionId;
+}
+
 export function describeTranscriptCorrectionFailure(
   action: string,
   error: unknown,

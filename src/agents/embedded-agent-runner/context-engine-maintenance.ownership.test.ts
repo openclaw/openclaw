@@ -13,6 +13,10 @@ import { onSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withStateDirEnv } from "../../test-helpers/state-dir-env.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
+import {
+  appendSessionTranscriptNote,
+  withSessionManagerWrite,
+} from "../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import {
   createBackgroundMaintenanceEngine,
@@ -209,3 +213,72 @@ it("checks caller memory authority before rewriting after the awaited lock", asy
     expect(await loadTranscriptEvents(owner.target)).toEqual(owner.durableBefore);
   });
 });
+
+it.each(["abort", "retire", "append"] as const)(
+  "keeps durable maintenance ownership through publication with a concurrent %s",
+  async (action) => {
+    await withTranscriptOwners(async (owner) => {
+      const controller = new AbortController();
+      const closed = new Error("maintenance retired during rewrite");
+      const before = structuredClone(owner.durable.getPersistedEntries());
+      const other = await SessionManager.openAsync(owner.target);
+      const staged = createDeferredCore();
+      let active = true;
+      const prepare = owner.durable.prepareTranscriptRewriteAsync.bind(owner.durable);
+      using observer = vi
+        .spyOn(owner.durable, "prepareTranscriptRewriteAsync")
+        .mockImplementationOnce(async (options) => {
+          const rewrite = await prepare(options);
+          staged.resolve();
+          await owner.release.promise;
+          return rewrite;
+        });
+      const outcome = owner
+        .runMaintenance(owner.rewrite, {
+          reason: "compaction",
+          sessionManager: owner.durable,
+          abortSignal: controller.signal,
+          assertActive() {
+            if (!active) {
+              throw closed;
+            }
+          },
+        })
+        .catch((error: unknown) => error);
+      await Promise.race([staged.promise, outcome]);
+      expect(observer).toHaveBeenCalledOnce();
+      if (action === "append") {
+        const append = withSessionManagerWrite(other, async () => {
+          const first = owner.durable.getBranch()[0];
+          await appendSessionTranscriptNote(
+            expectDefined(other.getSessionTarget(), "other durable target"),
+            user("after maintenance", 3),
+          );
+          return first;
+        });
+        owner.runs.push(append);
+        await setImmediate();
+        owner.release.resolve();
+        const [result, observed] = await Promise.all([outcome, append]);
+        expect(result).toMatchObject({ changed: true });
+        expect(observed).toMatchObject({ message: replacement });
+        const reopened = await SessionManager.openAsync(owner.target);
+        expect(reopened.getBranch()[0]).toMatchObject({ message: replacement });
+        expect(reopened.getBranch().at(-1)).toMatchObject({
+          message: { content: "after maintenance" },
+        });
+        return;
+      }
+      if (action === "abort") {
+        controller.abort(closed);
+      } else {
+        active = false;
+      }
+      owner.release.resolve();
+      expect(await outcome).toBe(closed);
+      expect(owner.durable.getPersistedEntries()).toEqual(before);
+      expect(await loadTranscriptEvents(owner.target)).toEqual(owner.durableBefore);
+      expect(owner.published).not.toHaveBeenCalled();
+    });
+  },
+);

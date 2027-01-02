@@ -3,9 +3,14 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createFileBackedSessionManagerForTest,
+  openFileBackedSessionManagerForTest,
+} from "../../../test/helpers/session-manager-file-fixture.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
+  appendSessionTranscriptReport,
   appendTranscriptMessage,
   appendTranscriptMessageSync,
   loadTranscriptEvents,
@@ -19,18 +24,28 @@ import {
   stageSessionPendingInput,
   withSessionPendingInputPersistence,
 } from "../../config/sessions/session-accessor.pending-inputs.js";
+import {
+  importSqliteSessionRows,
+  seedUnindexedTranscriptForTest,
+} from "../../config/sessions/session-accessor.sqlite-import.test-support.js";
 import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { capturePreparedTranscriptModelPromptProjection } from "../../config/sessions/session-message-rewrite.js";
 import { readSessionPendingInputReceiptsInWorker } from "../../config/sessions/session-pending-input-receipts.js";
+import { markSessionTranscriptIndexDirtyInTransaction } from "../../config/sessions/session-transcript-index.js";
+import * as projectionRecovery from "../../config/sessions/session-transcript-projection-recovery.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
+import { messageEvent } from "../../config/sessions/transcript-message.test-support.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
+import * as writeAdmission from "../../state/openclaw-agent-write-admission.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
 import { sessionManagerReadInitialContext } from "../sessions/session-manager-current-turn.js";
 import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
+import { withSessionManagerRewrite } from "../sessions/session-manager-write-admission.js";
 import { textToolResult } from "../test-helpers/sparse-transcript.test-support.js";
+import { resolveEmbeddedSessionContextLimits } from "./run/session-context-limits.js";
 import { repairRejectedThinkingReplayInSessionManager } from "./thinking-replay-repair.js";
 import { rewriteTranscriptEntriesInSessionManager } from "./transcript-rewrite.js";
 import {
@@ -233,7 +248,724 @@ function rewrite(sessionManager: SessionManager, entryId: string, message: Agent
   });
 }
 
+function expectKeptSelection(reader: SessionManager, first: string) {
+  const repaired = reader.getBranch();
+  expect(repaired[0]!.id).not.toBe(first);
+  expect(repaired.at(-1)).toMatchObject({
+    type: "compaction",
+    firstKeptEntryId: repaired[0]!.id,
+  });
+  expect(
+    reader.buildSessionContext().messages.filter((message) => message.role === "user"),
+  ).toMatchObject([{ content: "after" }, { content: "second" }]);
+}
+
+it.each(["resident", "bounded"] as const)(
+  "keeps a compaction anchored through a leaf selection on the repaired branch (%s)",
+  async (mode) => {
+    const { target, directory } = await persistedTarget(`rewrite-kept-selection-${mode}`);
+    const seed = await SessionManager.openAsync(target, directory);
+    const first = expectDefined(
+      await seed.appendMessageAsync(makeUserMessage("before", 1)),
+      "kept message",
+    );
+    await seed.appendMessageAsync(makeUserMessage("abandoned", 2));
+    const control = await seed.appendLeafControlAsync({ targetId: first, appendParentId: first });
+    await seed.appendMessageAsync(makeUserMessage("second", 3));
+    await seed.appendCompactionAsync("summary", control.id, 10);
+    await waitForSessionTranscriptProjection(target);
+    const view =
+      mode === "bounded" ? await SessionManager.openAsync(target, directory, boundedOptions) : seed;
+    expect(getBranchMessages(view)).toMatchObject([{ content: "before" }, { content: "second" }]);
+    await expect(rewrite(view, first, makeUserMessage("after", 1))).resolves.toMatchObject({
+      changed: true,
+    });
+    await waitForSessionTranscriptProjection(target);
+    for (const reader of [view, await SessionManager.openAsync(target, directory)]) {
+      expectKeptSelection(reader, first);
+    }
+  },
+);
+
+it("remaps the boundary itself when a checkpoint keeps no earlier messages", async () => {
+  const manager = SessionManager.inMemory();
+  const first = expectDefined(
+    await manager.appendMessageAsync(makeUserMessage("earlier", 1)),
+    "earlier",
+  );
+  await manager.appendCompactionAsync(
+    "summary",
+    "checkpoint",
+    10,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    "checkpoint",
+  );
+  await expect(rewrite(manager, first, makeUserMessage("edited", 1))).resolves.toMatchObject({
+    changed: true,
+  });
+  const boundary = expectDefined(manager.getBranch().at(-1), "checkpoint");
+  expect(boundary.id).not.toBe("checkpoint");
+  expect(boundary).toMatchObject({ type: "compaction", firstKeptEntryId: boundary.id });
+});
+
+it.each(["resident", "bounded"])(
+  "keeps custom notices hidden on replay and honors visible SDK replacements (%s)",
+  async (mode) => {
+    const { target, directory } = await persistedTarget("rewrite-custom-" + mode);
+    const seed = await SessionManager.openAsync(target, directory);
+    const first = expectDefined(
+      await seed.appendMessageAsync(makeUserMessage("before", 1)),
+      "first",
+    );
+    const customType = "transcript-notice";
+    await expect(
+      appendSessionTranscriptReport(target, {
+        kind: "custom",
+        customTypes: [customType],
+        selectReport: () => ({
+          customType,
+          display: true,
+          content: "hidden",
+          excludeFromContext: true,
+        }),
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    await waitForSessionTranscriptProjection(target);
+    const view = await SessionManager.openAsync(
+      target,
+      directory,
+      mode === "bounded" ? boundedOptions : undefined,
+    );
+    await expect(rewrite(view, first, makeUserMessage("edited", 1))).resolves.toMatchObject({
+      changed: true,
+    });
+    const custom = (reader: SessionManager) =>
+      reader.buildSessionContext().messages.filter((message) => message.role === "custom");
+    const full = await SessionManager.openAsync(target, directory);
+    const copied = expectDefined(full.getBranch().at(-1), "copied notice");
+    expect(copied).toMatchObject({
+      type: "custom_message",
+      content: "hidden",
+      excludeFromContext: true,
+    });
+    expect(custom(full)).toEqual([]);
+    const staged = await full.prepareTranscriptRewriteAsync();
+    const writer = staged.sessionManager;
+    await writer.branchAsync(expectDefined(copied.parentId ?? undefined, "rewritten parent"));
+    const replacement = await writer.appendCustomMessageEntryAsync(customType, "visible", true);
+    await staged.commit(new Map([[copied.id, replacement]]));
+    for (const reader of [full, await SessionManager.openAsync(target, directory)]) {
+      expect(custom(reader)).toMatchObject([{ content: "visible" }]);
+    }
+  },
+);
+
+it.each(["before", "after"])(
+  "keeps only retained turns when editing %s a hidden compaction start",
+  async (side) => {
+    const { target, directory } = await persistedTarget(`rewrite-hidden-${side}`);
+    const seed = await SessionManager.openAsync(target, directory);
+    const first = expectDefined(
+      await seed.appendMessageAsync(makeUserMessage("earlier", 1)),
+      "earlier",
+    );
+    const hidden = expectDefined(
+      await seed.appendMessageAsync(
+        asAppendMessage({
+          role: "user",
+          content: "/status",
+          timestamp: 2,
+          excludeFromContext: true,
+        }),
+      ),
+      "hidden",
+    );
+    const control = await seed.appendLeafControlAsync({ targetId: hidden, appendParentId: hidden });
+    const last = expectDefined(await seed.appendMessageAsync(makeUserMessage("kept", 3)), "kept");
+    await seed.appendCompactionAsync("summary", control.id, 10);
+    await waitForSessionTranscriptProjection(target);
+    const view = await SessionManager.openAsync(target, directory, boundedOptions);
+    expect(getBranchMessages(view)).toMatchObject([{ content: "earlier" }, { content: "kept" }]);
+    const contextUsers = (reader: SessionManager) =>
+      reader.buildSessionContext().messages.filter((message) => message.role === "user");
+    expect(contextUsers(view)).toMatchObject([{ content: "kept" }]);
+    const compacting = await SessionManager.openAsync(target, directory, { compaction: true });
+    expect(contextUsers(compacting)).toEqual(contextUsers(view));
+    const editFirst = side === "before";
+    await expect(
+      rewrite(view, editFirst ? first : last, makeUserMessage("edited", editFirst ? 1 : 3)),
+    ).resolves.toMatchObject({
+      changed: true,
+    });
+    const branch = view.getBranch();
+    expect(branch.at(-1)).toMatchObject({ firstKeptEntryId: branch[1]!.id });
+    const full = await SessionManager.openAsync(target, directory);
+    expect(full.getBranch().at(-1)).toMatchObject({ firstKeptEntryId: full.getBranch()[1]!.id });
+    expect(full.getBranch()[1]).toMatchObject({
+      message: { content: "/status", excludeFromContext: true },
+    });
+    await waitForSessionTranscriptProjection(target);
+    const reopened = await SessionManager.openAsync(target, directory, boundedOptions);
+    for (const reader of [view, reopened]) {
+      expect(contextUsers(reader)).toMatchObject([{ content: editFirst ? "kept" : "edited" }]);
+    }
+    expect(contextUsers(full)).not.toContainEqual(
+      expect.objectContaining({ content: editFirst ? "edited" : "earlier" }),
+    );
+  },
+);
+
+it.each([
+  { mode: "bounded", action: "keep", label: "bookmark" },
+  { mode: "bounded", action: "rename", label: "changed" },
+  { mode: "bounded", action: "clear", label: undefined },
+  { mode: "resident", action: "rename", label: "changed" },
+  { mode: "resident", action: "clear", label: undefined },
+])(
+  "preserves a bookmark across a rewind and edit ($mode, $action)",
+  async ({ mode, action, label }) => {
+    const { target, directory } = await persistedTarget("rewrite-clipped-label");
+    const seed = await SessionManager.openAsync(target, directory);
+    const first = expectDefined(
+      await seed.appendMessageAsync(makeUserMessage("kept", 1)),
+      "original",
+    );
+    const second = expectDefined(
+      await seed.appendMessageAsync(makeUserMessage("before", 2)),
+      "edit",
+    );
+    const bookmark = await seed.appendLabelChangeAsync(first, "bookmark");
+    if (action !== "keep") {
+      await seed.appendLabelChangeAsync(first, label);
+      await seed.appendLeafControlAsync({ targetId: bookmark, appendParentId: bookmark });
+    }
+    await waitForSessionTranscriptProjection(target);
+    const limits = { maxEvents: 2, maxBytes: 4096 };
+    const view =
+      mode === "resident" ? seed : await SessionManager.openAsync(target, directory, limits);
+    expect(view.getAppendParentId()).toBe(bookmark);
+    if (mode === "bounded") {
+      expect(view.getLeafId()).toBe(second);
+      await expect(view.appendLabelChangeAsync(first, "new")).rejects.toThrow("not found");
+    } else {
+      expect(view.getLabel(first)).toBe(label);
+    }
+    await expect(rewrite(view, second, makeUserMessage("after", 2))).resolves.toMatchObject({
+      changed: true,
+    });
+    await waitForSessionTranscriptProjection(target);
+    const full = await SessionManager.openAsync(target, directory);
+    const branch = full.getBranch();
+    expect(branch).toMatchObject([
+      { type: "message", id: first },
+      { type: "message", parentId: first, message: { content: "after" } },
+      { type: "label", targetId: first },
+    ]);
+    const edited = branch[1]!.id;
+    const copied = branch[2]!.id;
+    expect(copied).not.toBe(bookmark);
+    expect(branch[2]!.parentId).toBe(edited);
+    expect(full.getLabel(first)).toBe(label);
+    if (mode === "resident") {
+      expect(view.getLabel(first)).toBe(label);
+    }
+    const reopened = await SessionManager.openAsync(target, directory, limits);
+    for (const bounded of mode === "resident" ? [reopened] : [view, reopened]) {
+      expect(bounded.getLeafId()).toBe(edited);
+      expect(bounded.getAppendParentId()).toBe(copied);
+      expect(bounded.getLabel(first)).toBeUndefined();
+    }
+    await reopened.appendMessageAsync(makeUserMessage("more", 3));
+    const final = await SessionManager.openAsync(target, directory);
+    expect(final.getBranch().at(-1)?.parentId).toBe(copied);
+  },
+);
+
+it.each([
+  { action: "rename", label: "updated" },
+  { action: "clear", label: undefined },
+  { action: "restore", label: "original" },
+])("publishes a deliberate bookmark $action in a staged rewrite", async ({ label }) => {
+  const { target, directory } = await persistedTarget("rewrite-explicit-label");
+  const owner = await SessionManager.openAsync(target, directory);
+  const id = expectDefined(await owner.appendMessageAsync(makeUserMessage("kept", 1)), "target");
+  const source = await owner.appendLabelChangeAsync(id, "original");
+  await owner.appendLabelChangeAsync(id, "later");
+  const staged = await owner.prepareTranscriptRewriteAsync();
+  await staged.sessionManager.branchAsync(id);
+  const replacement = await staged.sessionManager.appendLabelChangeAsync(id, label);
+  await staged.commit(new Map([[source, replacement]]));
+  expect(owner.getLabel(id)).toBe(label);
+  await waitForSessionTranscriptProjection(target);
+  const reopened = await SessionManager.openAsync(target, directory);
+  expect(reopened.getLabel(id)).toBe(label);
+  expect(reopened.getBranch().at(-1)?.id).toBe(replacement);
+});
+
+it.each(["full", "bounded"] as const)(
+  "honors an SDK rewrite that deliberately shortens the kept range (%s)",
+  async (mode) => {
+    const { target, directory } = await persistedTarget("rewrite-explicit-start");
+    const seed = await SessionManager.openAsync(target, directory);
+    const first = expectDefined(await seed.appendMessageAsync(makeUserMessage("old", 1)), "first");
+    const middle = expectDefined(
+      await seed.appendMessageAsync(makeUserMessage("middle", 2)),
+      "middle",
+    );
+    const last = expectDefined(await seed.appendMessageAsync(makeUserMessage("last", 3)), "last");
+    const checkpoint = await seed.appendCompactionAsync("summary", first, 10);
+    await waitForSessionTranscriptProjection(target);
+    const bounded = mode === "bounded";
+    const owner = bounded
+      ? await SessionManager.openAsync(target, directory, { maxEvents: 3, maxBytes: 4096 })
+      : seed;
+    const start = bounded ? middle : first;
+    expect(owner.getBranch().at(-1)).toMatchObject({ firstKeptEntryId: start });
+    const staged = await owner.prepareTranscriptRewriteAsync();
+    const writer = staged.sessionManager;
+    await writer.resetLeafAsync();
+    const ids = new Map<string, string>();
+    if (!bounded) {
+      ids.set(
+        first,
+        expectDefined(await writer.appendMessageAsync(makeUserMessage("old", 1)), "first copy"),
+      );
+    }
+    ids.set(
+      middle,
+      expectDefined(await writer.appendMessageAsync(makeUserMessage("middle", 2)), "middle copy"),
+    );
+    const kept = expectDefined(
+      await writer.appendMessageAsync(makeUserMessage("last", 3)),
+      "last copy",
+    );
+    ids.set(last, kept);
+    ids.set(checkpoint, await writer.appendCompactionAsync("summary", kept, 10));
+    await staged.commit(ids);
+    await waitForSessionTranscriptProjection(target);
+    for (const reader of [owner, await SessionManager.openAsync(target, directory)]) {
+      expect(reader.getBranch().at(-1)).toMatchObject({
+        type: "compaction",
+        firstKeptEntryId: kept,
+      });
+      expect(
+        reader.buildSessionContext().messages.filter((message) => message.role === "user"),
+      ).toMatchObject([{ content: "last" }]);
+    }
+  },
+);
+
+it.each(["full", "bounded"] as const)(
+  "preserves the SDK-selected parent and original anchor after copying its message (%s)",
+  async (mode) => {
+    const { target, directory } = await persistedTarget("rewrite-retain-original");
+    const seed = await SessionManager.openAsync(target, directory);
+    await seed.appendMessageAsync(makeUserMessage("prefix", 0));
+    const first = expectDefined(
+      await seed.appendMessageAsync(makeUserMessage("retained", 1)),
+      "first",
+    );
+    const next = expectDefined(
+      await seed.appendMessageAsync(makeUserMessage("old tail", 2)),
+      "next",
+    );
+    const checkpoint = await seed.appendCompactionAsync("summary", first, 10);
+    await waitForSessionTranscriptProjection(target);
+    const owner =
+      mode === "bounded"
+        ? await SessionManager.openAsync(target, directory, { maxEvents: 3, maxBytes: 4096 })
+        : seed;
+    expect(
+      owner
+        .getBranch()
+        .slice(-3)
+        .map((entry) => entry.id),
+    ).toEqual([first, next, checkpoint]);
+    const staged = await owner.prepareTranscriptRewriteAsync();
+    const writer = staged.sessionManager;
+    await writer.branchAsync(first);
+    const firstCopy = expectDefined(
+      await writer.appendMessageAsync(makeUserMessage("copy", 3)),
+      "first copy",
+    );
+    const nextCopy = expectDefined(
+      await writer.appendMessageAsync(makeUserMessage("tail", 4)),
+      "next copy",
+    );
+    const replacement = await writer.appendCompactionAsync("summary", first, 10);
+    expect(writer.getBranch().at(-3)).toMatchObject({ id: firstCopy, parentId: first });
+    await staged.commit(
+      new Map([
+        [first, firstCopy],
+        [next, nextCopy],
+        [checkpoint, replacement],
+      ]),
+    );
+    await waitForSessionTranscriptProjection(target);
+    for (const reader of [owner, await SessionManager.openAsync(target, directory)]) {
+      expect(reader.getLeafId()).toBe(replacement);
+      expect(
+        reader
+          .getBranch()
+          .slice(-4)
+          .map((entry) => entry.id),
+      ).toEqual([first, firstCopy, nextCopy, replacement]);
+      expect(reader.getBranch().at(-1)).toMatchObject({ id: replacement, firstKeptEntryId: first });
+      expect(
+        reader.buildSessionContext().messages.filter((entry) => entry.role === "user"),
+      ).toMatchObject([{ content: "retained" }, { content: "copy" }, { content: "tail" }]);
+    }
+  },
+);
+
+it.each(["SDK", "replay"] as const)(
+  "keeps the selected parent across an excluded message (%s)",
+  async (mode) => {
+    const { target, directory } = await persistedTarget("rewrite-bridge-" + mode);
+    const seed = await SessionManager.openAsync(target, directory);
+    const first = expectDefined(
+      await seed.appendMessageAsync(makeUserMessage("first", 1)),
+      "first",
+    );
+    const hidden = expectDefined(
+      await seed.appendMessageAsync(
+        asAppendMessage({
+          role: "user",
+          content: "/status",
+          timestamp: 2,
+          excludeFromContext: true,
+        }),
+      ),
+      "hidden",
+    );
+    const last = expectDefined(await seed.appendMessageAsync(makeUserMessage("last", 3)), "last");
+    await waitForSessionTranscriptProjection(target);
+    const view = await SessionManager.openAsync(target, directory, boundedOptions);
+    expect(view.getBranch().map((entry) => entry.id)).toEqual([first, last]);
+    const replacement = makeUserMessage("updated", 3);
+    if (mode === "SDK") {
+      const staged = await view.prepareTranscriptRewriteAsync();
+      await staged.sessionManager.branchAsync(first);
+      const stagedCopy = expectDefined(
+        await staged.sessionManager.appendMessageAsync(replacement),
+        "copy",
+      );
+      await staged.commit(new Map([[last, stagedCopy]]));
+    } else {
+      await expect(rewrite(view, last, replacement)).resolves.toMatchObject({ changed: true });
+    }
+    await waitForSessionTranscriptProjection(target);
+    const copy = expectDefined(view.getLeafId(), "published replacement");
+    expect(copy).not.toBe(last);
+    const parentId = mode === "SDK" ? first : hidden;
+    const events = await loadTranscriptEvents(target);
+    expect(events).toContainEqual(expect.objectContaining({ id: hidden }));
+    expect(events).toContainEqual(expect.objectContaining({ id: copy, parentId }));
+    const full = await SessionManager.openAsync(target, directory);
+    expect(full.getBranch().map((entry) => entry.id)).toEqual(
+      mode === "SDK" ? [first, copy] : [first, hidden, copy],
+    );
+  },
+);
+
+it("detaches a new SDK root and drops the old tail from a bounded branch", async () => {
+  const { target, directory } = await persistedTarget("rewrite-detached-root");
+  const seed = await SessionManager.openAsync(target, directory);
+  await seed.appendMessageAsync(makeUserMessage("prefix", 1));
+  const start = expectDefined(await seed.appendMessageAsync(makeUserMessage("old", 2)), "start");
+  const tail = expectDefined(await seed.appendMessageAsync(makeUserMessage("tail", 3)), "tail");
+  await waitForSessionTranscriptProjection(target);
+  const view = await SessionManager.openAsync(target, directory, { maxEvents: 2, maxBytes: 4096 });
+  expect(view.getBranch()).toMatchObject([
+    { id: start, parentId: null },
+    { id: tail, parentId: start },
+  ]);
+  const staged = await view.prepareTranscriptRewriteAsync();
+  const writer = staged.sessionManager;
+  await writer.resetLeafAsync();
+  const root = await writer.appendCustomEntryAsync("rewrite-root");
+  const copy = expectDefined(await writer.appendMessageAsync(makeUserMessage("new", 4)), "copy");
+  await staged.commit(new Map([[start, copy]]));
+  await waitForSessionTranscriptProjection(target);
+  expect(await loadTranscriptEvents(target)).toContainEqual(expect.objectContaining({ id: tail }));
+  for (const reader of [view, await SessionManager.openAsync(target, directory)]) {
+    expect(reader.getBranch()).toMatchObject([
+      { id: root, parentId: null },
+      { id: copy, parentId: root },
+    ]);
+  }
+});
+
+it("respects an SDK rewrite that clears the reset anchor", () => {
+  const owner = SessionManager.inMemory();
+  const message = owner.appendMessage(makeUserMessage("before", 1));
+  const reset = owner.appendResetBoundary("reset", message);
+  const staged = owner.prepareTranscriptRewrite();
+  const writer = staged.sessionManager;
+  writer.resetLeaf();
+  const copied = writer.appendMessage(makeUserMessage("before", 1));
+  staged.commit(
+    new Map([
+      [message, copied],
+      [reset, writer.appendResetBoundary("reset")],
+    ]),
+  );
+  expect(owner.getBranch().at(-1)).not.toHaveProperty("firstKeptEntryId");
+  expect(owner.buildSessionContext().messages).toEqual([]);
+});
+
+it.each([
+  { mode: "checkpoint", expected: ["last"] },
+  { mode: "reattach", expected: ["copy"] },
+  { mode: "detach", expected: [] },
+  { mode: "extend", expected: ["last", "copy"] },
+])("clips an SDK checkpoint only along its stored prefix ($mode)", async ({ mode, expected }) => {
+  const { target, directory } = await persistedTarget("rewrite-sdk-clipped-start");
+  const seed = await SessionManager.openAsync(target, directory);
+  const first = expectDefined(
+    await seed.appendMessageAsync(makeUserMessage("kept", 1)),
+    "stored start",
+  );
+  const second = expectDefined(
+    await seed.appendMessageAsync(makeUserMessage("last", 2)),
+    "visible start",
+  );
+  const checkpoint = await seed.appendCompactionAsync("summary", first, 10);
+  await waitForSessionTranscriptProjection(target);
+  const view = await SessionManager.openAsync(target, directory, { maxEvents: 2, maxBytes: 4096 });
+  expect(view.getBranch().at(-1)).toMatchObject({ firstKeptEntryId: second });
+  const staged = await view.prepareTranscriptRewriteAsync();
+  const writer = staged.sessionManager;
+  const ids = new Map<string, string>();
+  const detached = mode === "detach";
+  if (detached || mode === "reattach") {
+    await writer.resetLeafAsync();
+    if (detached) {
+      await writer.appendCustomEntryAsync("other-root");
+    }
+  } else {
+    await writer.branchAsync(second);
+  }
+  if (mode !== "checkpoint") {
+    ids.set(
+      second,
+      expectDefined(await writer.appendMessageAsync(makeUserMessage("copy", 3)), "copy"),
+    );
+  }
+  ids.set(checkpoint, await staged.replayBoundary(checkpoint));
+  await staged.commit(ids);
+  await waitForSessionTranscriptProjection(target);
+  const users = (reader: SessionManager) =>
+    reader
+      .buildSessionContext()
+      .messages.filter((entry) => entry.role === "user")
+      .map((entry) => entry.content);
+
+  const full = await SessionManager.openAsync(target, directory);
+  expect(full.getBranch().at(-1)).toMatchObject({ firstKeptEntryId: first });
+  expect(users(full)).toEqual(detached ? [] : ["kept", ...expected]);
+  expect(users(view)).toEqual(expected);
+  if (detached) {
+    const reopened = await SessionManager.openAsync(target, directory, {
+      maxEvents: 2,
+      maxBytes: 4096,
+    });
+    expect(users(reopened)).toEqual([]);
+  } else {
+    expect(view.getBranch().at(-1)).toMatchObject({
+      firstKeptEntryId: mode === "reattach" ? ids.get(second) : second,
+    });
+  }
+});
+
+it("keeps the stored compaction start even when the window starts later", async () => {
+  const { target, directory } = await persistedTarget("rewrite-truncated-retention");
+  const seed = await SessionManager.openAsync(target, directory);
+  const first = expectDefined(
+    await seed.appendMessageAsync(makeUserMessage("kept", 1)),
+    "stored start",
+  );
+  const second = expectDefined(
+    await seed.appendMessageAsync(makeUserMessage("edited", 2)),
+    "visible start",
+  );
+  await seed.appendCompactionAsync("summary", first, 10);
+  await waitForSessionTranscriptProjection(target);
+  const view = await SessionManager.openAsync(target, directory, { maxEvents: 2, maxBytes: 4096 });
+  expect(view.getBranch().at(-1)).toMatchObject({ type: "compaction", firstKeptEntryId: second });
+  await expect(rewrite(view, second, makeUserMessage("updated", 2))).resolves.toMatchObject({
+    changed: true,
+  });
+  const visible = view.getBranch();
+  expect(visible.at(-1)).toMatchObject({ type: "compaction", firstKeptEntryId: visible[0]!.id });
+  const full = await SessionManager.openAsync(target, directory);
+  expect(full.getBranch().at(-1)).toMatchObject({ type: "compaction", firstKeptEntryId: first });
+  expect(getBranchMessages(full)).toMatchObject([{ content: "kept" }, { content: "updated" }]);
+});
+
 const boundedOptions = { maxBytes: 64_000, maxEvents: 20 };
+it("moves a kept legacy selection to the rewritten message on bounded reopen", async () => {
+  const { target, directory } = await persistedTarget("rewrite-imported-anchor");
+  const { sessionId } = target;
+  await seedUnindexedTranscriptForTest({
+    ...target,
+    entry: { sessionId, updatedAt: 2 },
+    events: [
+      { type: "session", id: sessionId, version: 3 },
+      { type: "message", id: "old", parentId: null, message: makeUserMessage("before", 1) },
+      { type: "leaf", id: "kept", parentId: "old", targetId: "old" },
+      { type: "leaf", id: "cursor", parentId: "old", targetId: "old", appendParentId: "kept" },
+      { type: "message", id: "next", parentId: "kept", message: makeUserMessage("second", 2) },
+      {
+        type: "compaction",
+        id: "summary",
+        parentId: "next",
+        summary: "summary",
+        firstKeptEntryId: "kept",
+        tokensBefore: 10,
+      },
+    ].map((event, seq) => ({
+      seq,
+      session_id: sessionId,
+      created_at: seq,
+      event_json: JSON.stringify(event),
+    })),
+  });
+  await waitForSessionTranscriptProjection(target);
+  const view = await SessionManager.openAsync(target, directory, boundedOptions);
+  await expect(rewrite(view, "old", makeUserMessage("after", 1))).resolves.toMatchObject({
+    changed: true,
+  });
+  await waitForSessionTranscriptProjection(target);
+  for (const reader of [
+    view,
+    await SessionManager.openAsync(target, directory),
+    await SessionManager.openAsync(target, directory, boundedOptions),
+  ]) {
+    expectKeptSelection(reader, "old");
+  }
+});
+
+const opaqueRewriteCases = [
+  ["resident", "first"],
+  ["bounded", "first"],
+  ["resident", "next"],
+  ["bounded", "next"],
+] as const;
+
+it.each(opaqueRewriteCases)(
+  "rewrites across a page of imported opaque links (%s, edit %s)",
+  async (mode, edit) => {
+    const { target, directory } = await persistedTarget("rewrite-opaque-" + mode + "-" + edit);
+    const { sessionId } = target;
+    const links = Array.from({ length: 127 }, (_, i) => ({
+      id: "link-" + i,
+      parentId: i ? "link-" + (i - 1) : "first",
+    }));
+    const events = [
+      { type: "session", id: sessionId, version: 3 },
+      messageEvent("first", null, makeUserMessage("before", 1)),
+      ...links,
+      messageEvent("abandoned", "first", makeUserMessage("abandoned", 2)),
+      messageEvent("next", "link-126", makeUserMessage("second", 3)),
+      {
+        type: "compaction",
+        id: "summary",
+        parentId: "next",
+        summary: "summary",
+        firstKeptEntryId: "link-126",
+        tokensBefore: 10,
+      },
+    ];
+    const result = await importSqliteSessionRows({
+      ...target,
+      entry: { sessionId, updatedAt: 3 },
+      repairLegacyTranscript: true,
+      readTranscriptEvents(append) {
+        for (const event of events) {
+          append(event);
+        }
+      },
+    });
+    expect(result.transcriptEvents).toBe(events.length);
+    await waitForSessionTranscriptProjection(target);
+    const limits = { ...boundedOptions, maxEvents: 132 };
+    const view = await SessionManager.openAsync(
+      target,
+      directory,
+      mode === "bounded" ? limits : undefined,
+    );
+    expect(getBranchMessages(view)).toMatchObject([{ content: "before" }, { content: "second" }]);
+    const editFirst = edit === "first";
+    await expect(
+      rewrite(view, edit, makeUserMessage("after", editFirst ? 1 : 3)),
+    ).resolves.toMatchObject({
+      changed: true,
+    });
+    await waitForSessionTranscriptProjection(target);
+    for (const reader of [
+      view,
+      await SessionManager.openAsync(target, directory),
+      await SessionManager.openAsync(target, directory, limits),
+    ]) {
+      const branch = reader.getBranch();
+      const start = branch[0]!.id;
+      expect(branch.map((entry) => entry.id)).not.toContain(edit);
+      expect(start).toEqual(editFirst ? expect.any(String) : "first");
+      expect(branch.at(-1)).toMatchObject({ type: "compaction", firstKeptEntryId: start });
+      const expected = editFirst
+        ? [{ content: "after" }, { content: "second" }]
+        : [{ content: "before" }, { content: "after" }];
+      expect(getBranchMessages(reader)).toMatchObject(expected);
+      expect(
+        reader.buildSessionContext().messages.filter((message) => message.role === "user"),
+      ).toMatchObject(expected);
+    }
+    expect((await loadTranscriptEvents(target)).slice(2, 2 + links.length)).toEqual(links);
+  },
+);
+
+it.each(["imported", "indexed"])("rewrites the %s turn across imported history", async (side) => {
+  const { target, directory } = await persistedTarget("rewrite-imported-" + side);
+  const { sessionId } = target;
+  await seedUnindexedTranscriptForTest({
+    ...target,
+    entry: { sessionId, updatedAt: 2 },
+    events: [
+      { type: "session", id: sessionId, version: 3 },
+      { type: "message", id: "prior", parentId: null, message: makeUserMessage("before", 1) },
+      { type: "message", id: "imported", parentId: "prior", message: makeUserMessage("old", 2) },
+    ].map((event, seq) => ({
+      seq,
+      session_id: sessionId,
+      created_at: seq,
+      event_json: JSON.stringify(event),
+    })),
+  });
+  const seed = await SessionManager.openAsync(target, directory);
+  const last = expectDefined(
+    await seed.appendMessageAsync(makeUserMessage("recent", 3)),
+    "indexed",
+  );
+  await waitForSessionTranscriptProjection(target);
+  const view = await SessionManager.openAsync(target, directory, boundedOptions);
+  const old = side === "imported";
+  await expect(
+    rewrite(view, old ? "imported" : last, makeUserMessage("edited", old ? 2 : 3)),
+  ).resolves.toMatchObject({ changed: true });
+  const expected = [
+    { content: "before" },
+    { content: old ? "edited" : "old" },
+    { content: old ? "recent" : "edited" },
+  ];
+  expect(getBranchMessages(view)).toMatchObject(expected);
+  expect(getBranchMessages(await SessionManager.openAsync(target, directory))).toMatchObject(
+    expected,
+  );
+});
 
 function getBranchMessages(sessionManager: SessionManager): AgentMessage[] {
   return sessionManager
@@ -245,6 +977,429 @@ function getBranchMessages(sessionManager: SessionManager): AgentMessage[] {
 function assistant(text: string, timestamp: number) {
   return asAppendMessage({ role: "assistant", content: createTextContent(text), timestamp });
 }
+
+it("keeps entries the bounded view omits when a thinking repair rewrites the branch", async () => {
+  const { target, directory } = await persistedTarget("bounded-repair-loss");
+  const seed = await SessionManager.openAsync(target, directory);
+  const usage = {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+  const storedAssistant = (content: unknown[], extra: Record<string, unknown> = {}) =>
+    asAppendMessage({
+      role: "assistant",
+      content,
+      timestamp: 1,
+      api: "anthropic-messages",
+      provider: "anthropic",
+      model: "m",
+      stopReason: "stop",
+      usage,
+      ...extra,
+    });
+  for (const message of [
+    asAppendMessage({ role: "user", content: "question", timestamp: 1 }),
+    storedAssistant([
+      { type: "thinking", thinking: "t", thinkingSignature: "sig" },
+      { type: "toolCall", id: "c1", name: "exec", arguments: {} },
+    ]),
+    asAppendMessage({
+      role: "toolResult",
+      toolCallId: "c1",
+      toolName: "exec",
+      content: [{ type: "text", text: "ok" }],
+      isError: false,
+      timestamp: 1,
+    }),
+    asAppendMessage({
+      role: "custom",
+      customType: "openclaw.nested-tool.v1",
+      content: "",
+      display: true,
+      excludeFromContext: true,
+      details: {},
+      timestamp: 1,
+    }),
+    storedAssistant([{ type: "text", text: "answer" }]),
+    asAppendMessage({ role: "user", content: "/status", timestamp: 1, excludeFromContext: true }),
+    storedAssistant([{ type: "text", text: "status reply" }], { excludeFromContext: true }),
+    asAppendMessage({ role: "user", content: "next question", timestamp: 1 }),
+  ]) {
+    await seed.appendMessageAsync(message);
+  }
+  await waitForSessionTranscriptProjection(target);
+
+  const describeMessages = (manager: SessionManager) =>
+    manager
+      .getBranch()
+      .filter((entry) => entry.type === "message")
+      .map((entry) => {
+        const message = entry.message as { role: string; content: unknown };
+        const content = message.content;
+        return `${message.role}:${
+          typeof content === "string"
+            ? content
+            : (content as Array<{ type: string; text?: string }>)
+                .map((block) => (block.type === "text" ? block.text : block.type))
+                .join("+")
+        }`;
+      });
+  const before = describeMessages(await SessionManager.openAsync(target, directory));
+  expect(before).toHaveLength(8);
+
+  const view = await SessionManager.openAsync(
+    target,
+    directory,
+    resolveEmbeddedSessionContextLimits({}),
+  );
+  await expect(
+    repairRejectedThinkingReplayInSessionManager({
+      sessionManager: view,
+      sessionKey: target.sessionKey,
+    }),
+  ).resolves.toMatchObject({ repaired: true });
+  expect(describeMessages(view)).toEqual([
+    "user:question",
+    "assistant:toolCall",
+    "toolResult:ok",
+    "assistant:answer",
+    "user:next question",
+  ]);
+
+  const last = view.getBranch().at(-1);
+  if (last?.type !== "message" || last.message.role !== "user") {
+    throw new Error("missing repaired tail");
+  }
+  await rewrite(view, last.id, { ...last.message, content: "next question (edited)" });
+  const after = describeMessages(await SessionManager.openAsync(target, directory));
+  expect(after).toEqual([
+    "user:question",
+    "assistant:toolCall",
+    "toolResult:ok",
+    "custom:",
+    "assistant:answer",
+    "user:/status",
+    "assistant:status reply",
+    "user:next question (edited)",
+  ]);
+});
+
+it("repairs the selected branch when the append parent is on a sibling branch", async () => {
+  const { target, directory } = await persistedTarget("bounded-repair-selected-branch");
+  const seed = await SessionManager.openAsync(target, directory);
+  const questionId = await seed.appendMessageAsync(
+    asAppendMessage({ role: "user", content: "question", timestamp: 1 }),
+  );
+  await seed.appendMessageAsync(
+    asAppendMessage({
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "t", thinkingSignature: "sig" },
+        { type: "text", text: "answer" },
+      ],
+      timestamp: 1,
+    }),
+  );
+  await seed.appendMessageAsync(
+    asAppendMessage({
+      role: "custom",
+      customType: "openclaw.nested-tool.v1",
+      content: "",
+      display: true,
+      excludeFromContext: true,
+      details: {},
+      timestamp: 1,
+    }),
+  );
+  const tailId = await seed.appendMessageAsync(
+    asAppendMessage({ role: "user", content: "follow-up", timestamp: 1 }),
+  );
+  await seed.branchAsync(expectDefined(questionId, "question entry"));
+  const siblingId = await seed.appendMessageAsync(
+    asAppendMessage({ role: "user", content: "sibling", timestamp: 2 }),
+  );
+  seed.appendLeafControl({
+    targetId: expectDefined(tailId, "tail entry"),
+    appendParentId: expectDefined(siblingId, "sibling entry"),
+    appendMode: "side",
+  });
+  await waitForSessionTranscriptProjection(target);
+
+  const view = await SessionManager.openAsync(
+    target,
+    directory,
+    resolveEmbeddedSessionContextLimits({}),
+  );
+  await expect(
+    repairRejectedThinkingReplayInSessionManager({
+      sessionManager: view,
+      sessionKey: target.sessionKey,
+    }),
+  ).resolves.toMatchObject({ repaired: true });
+
+  const reopened = await SessionManager.openAsync(target, directory);
+  expect(
+    reopened
+      .getBranch()
+      .filter((entry) => entry.type === "message")
+      .map((entry) => {
+        const message = entry.message as { role: string; content: unknown };
+        return `${message.role}:${
+          typeof message.content === "string"
+            ? message.content
+            : (message.content as Array<{ type: string; text?: string }>)
+                .map((block) => (block.type === "text" ? block.text : block.type))
+                .join("+")
+        }`;
+      }),
+  ).toEqual(["user:question", "assistant:answer", "custom:", "user:follow-up"]);
+});
+
+it("preserves a paged hidden gap after reselecting a resident sibling", async () => {
+  const { target, directory } = await persistedTarget("bounded-paged-sibling");
+  const question = makeUserMessage("question", 1);
+  const tail = makeUserMessage("selected follow-up", 3);
+  const next = makeUserMessage("next", 4);
+  const gap = Array.from({ length: 130 }, (_, index) => ({
+    ...makeUserMessage(`status ${index}`, 2),
+    excludeFromContext: true,
+  }));
+  expect(
+    replaceTranscriptEventsSync(target, [
+      { type: "session", id: target.sessionId, version: 3 },
+      messageEvent("question", null, question),
+      messageEvent("answer", "question", assistant("original", 1)),
+      ...gap.map((message, index) =>
+        messageEvent(`gap-${index}`, index ? `gap-${index - 1}` : "answer", message),
+      ),
+      messageEvent("tail", "gap-129", tail),
+    ]),
+  ).toBe(true);
+  await waitForSessionTranscriptProjection(target);
+  const view = await SessionManager.openAsync(
+    target,
+    directory,
+    resolveEmbeddedSessionContextLimits({}),
+  );
+  await view.appendLeafControlAsync({ targetId: "question", appendParentId: "question" });
+  await view.appendMessageAsync(asAppendMessage(makeUserMessage("alternative", 3)));
+  await view.branchAsync("tail");
+  const repaired = assistant("repaired", 1);
+  await expect(rewrite(view, "answer", repaired)).resolves.toMatchObject({ changed: true });
+  expect(getBranchMessages(view)).toEqual([question, repaired, tail]);
+  await view.appendMessageAsync(asAppendMessage(next));
+  expect(getBranchMessages(view)).toEqual([question, repaired, tail, next]);
+  expect(getBranchMessages(await SessionManager.openAsync(target, directory))).toEqual([
+    question,
+    repaired,
+    ...gap,
+    tail,
+    next,
+  ]);
+});
+
+it.each([
+  "later turn",
+  "omitted rewind",
+  "omitted tail",
+  "rebuilding tail",
+  "navigation after rebuild",
+  "cancel before rebuild",
+  "branch before visible",
+  "branch before hidden",
+  "resident sibling",
+  "imported sibling",
+] as const)(
+  "preserves the selected continuation through thinking repair (%s)",
+  async (scenario) => {
+    const { target, directory } = await persistedTarget("bounded-repair-rewound");
+    const seed = await SessionManager.openAsync(target, directory);
+    const questionId = await seed.appendMessageAsync(
+      asAppendMessage({ role: "user", content: "question", timestamp: 1 }),
+    );
+    const answerId = await seed.appendMessageAsync(
+      asAppendMessage({
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "t", thinkingSignature: "sig" },
+          { type: "text", text: "answer" },
+        ],
+        timestamp: 1,
+      }),
+    );
+    const omittedId = await seed.appendMessageAsync(
+      asAppendMessage({
+        role: "custom",
+        customType: "openclaw.nested-tool.v1",
+        content: "",
+        display: true,
+        excludeFromContext: true,
+        details: {},
+        timestamp: 1,
+      }),
+    );
+    const laterId =
+      scenario === "later turn" || scenario === "branch before visible"
+        ? await seed.appendMessageAsync(
+            asAppendMessage({ role: "user", content: "later turn", timestamp: 1 }),
+          )
+        : omittedId;
+    if (scenario === "imported sibling") {
+      const rows = (await loadTranscriptEvents(target)).filter(isRecord);
+      const message = (id: unknown) =>
+        expectDefined(
+          rows.find((row) => row.id === id),
+          "seed entry",
+        );
+      const seeded = replaceTranscriptEventsSync(target, [
+        { type: "session", id: target.sessionId, version: 3 },
+        { ...message(answerId), appendMode: "side" },
+        { ...message(questionId), appendMode: "side" },
+        {
+          type: "leaf",
+          id: "selected",
+          parentId: questionId,
+          targetId: answerId,
+          appendParentId: answerId,
+        },
+        message(omittedId),
+      ]);
+      expect(seeded).toBe(true);
+      const stored = (await loadTranscriptEvents(target)).filter(isRecord);
+      expect(
+        stored.map((row) => row.id).filter((id) => id === answerId || id === questionId),
+      ).toEqual([answerId, questionId]);
+    }
+    await waitForSessionTranscriptProjection(target);
+
+    const view = await SessionManager.openAsync(
+      target,
+      directory,
+      resolveEmbeddedSessionContextLimits({}),
+    );
+    const pending = scenario === "branch before visible" || scenario === "branch before hidden";
+    const rebuilding =
+      scenario === "rebuilding tail" ||
+      scenario === "navigation after rebuild" ||
+      scenario === "cancel before rebuild";
+    const selectedTail = scenario === "omitted tail" || rebuilding;
+    const sibling = scenario === "resident sibling" || scenario === "imported sibling";
+    if (sibling) {
+      const question = expectDefined(questionId, "question");
+      await view.appendLeafControlAsync({ targetId: question, appendParentId: question });
+      await view.appendMessageAsync(asAppendMessage(makeUserMessage("alternative", 2)));
+      await view.branchAsync(expectDefined(answerId, "resident answer"));
+    } else if (pending) {
+      await view.branchAsync(expectDefined(answerId, "answer entry"));
+    } else if (!selectedTail) {
+      view.appendLeafControl({
+        targetId: expectDefined(answerId, "answer entry"),
+        appendParentId: expectDefined(laterId, "later entry"),
+        appendMode: "side",
+      });
+    }
+    const roles = (manager: SessionManager) =>
+      getBranchMessages(manager).map((message) => message.role);
+    expect(roles(view)).toEqual(["user", "assistant"]);
+    const expected = selectedTail ? ["user", "assistant", "custom"] : ["user", "assistant"];
+    const persisted = sibling
+      ? ["user", "user"]
+      : pending
+        ? ["user", "assistant", "custom"]
+        : [...expected];
+    if (scenario === "branch before visible") {
+      persisted.push("user");
+    }
+    const initial = await SessionManager.openAsync(target, directory);
+    expect(roles(initial)).toEqual(persisted);
+    const persistedBranch = initial.getBranch();
+    if (rebuilding) {
+      runOpenClawAgentWriteTransaction(
+        (database) => markSessionTranscriptIndexDirtyInTransaction(database.db, target.sessionId),
+        { agentId: target.agentId, path: resolveSessionTranscriptDatabasePath(target) },
+      );
+    }
+    if (scenario === "cancel before rebuild") {
+      const controller = new AbortController();
+      const reason = new Error("cancelled before recovery");
+      const recover = projectionRecovery.recoverSessionTranscriptProjection;
+      using recovery = vi
+        .spyOn(projectionRecovery, "recoverSessionTranscriptProjection")
+        .mockImplementation((...args) => {
+          controller.abort(reason);
+          return recover(...args);
+        });
+      await expect(
+        withSessionManagerRewrite(
+          view,
+          () =>
+            repairRejectedThinkingReplayInSessionManager({
+              sessionManager: view,
+              sessionKey: target.sessionKey,
+            }),
+          { abortSignal: controller.signal },
+        ),
+      ).rejects.toBe(reason);
+      expect(recovery).toHaveBeenCalledOnce();
+      expect(recovery.mock.calls[0]?.[1]).toBe(controller.signal);
+      expect((await SessionManager.openAsync(target, directory)).getBranch()).toEqual(
+        persistedBranch,
+      );
+      return;
+    }
+    if (scenario === "navigation after rebuild") {
+      let recovered = false;
+      const recover = projectionRecovery.recoverSessionTranscriptProjection;
+      using recovery = vi
+        .spyOn(projectionRecovery, "recoverSessionTranscriptProjection")
+        .mockImplementation(async (...args) => {
+          await recover(...args);
+          recovered = true;
+        });
+      const admit = writeAdmission.runOpenClawAgentWriteAdmission;
+      using writer = vi
+        .spyOn(writeAdmission, "runOpenClawAgentWriteAdmission")
+        .mockImplementation((...args) => {
+          if (recovered && args[5] === "session-manager.write") {
+            recovered = false;
+            view.resetLeaf();
+          }
+          return admit(...args);
+        });
+      await expect(
+        repairRejectedThinkingReplayInSessionManager({
+          sessionManager: view,
+          sessionKey: target.sessionKey,
+        }),
+      ).rejects.toThrow("Session transcript navigation changed before publication");
+      expect(recovery).toHaveBeenCalledOnce();
+      expect(recovery.mock.calls[0]?.[1]).toBeUndefined();
+      expect(writer).toHaveBeenCalled();
+      expect(view.getLeafId()).toBeNull();
+      expect((await SessionManager.openAsync(target, directory)).getBranch()).toEqual(
+        persistedBranch,
+      );
+      return;
+    }
+    await expect(
+      repairRejectedThinkingReplayInSessionManager({
+        sessionManager: view,
+        sessionKey: target.sessionKey,
+      }),
+    ).resolves.toMatchObject({ repaired: true });
+
+    expect(roles(view)).toEqual(["user", "assistant"]);
+    expect(roles(await SessionManager.openAsync(target, directory))).toEqual(expected);
+
+    await view.appendMessageAsync(asAppendMessage(makeUserMessage("next", 2)));
+    expect(roles(view)).toEqual(["user", "assistant", "user"]);
+    expect(roles(await SessionManager.openAsync(target, directory))).toEqual([...expected, "user"]);
+  },
+);
 
 async function expectReaderContexts(
   target: Parameters<typeof SessionManager.open>[0],
@@ -568,6 +1723,21 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
       }
     },
   );
+
+  it("persists replayed labels through the file-backed rewrite fixture", async () => {
+    const { directory } = await persistedTarget("file-backed-label");
+    const manager = createFileBackedSessionManagerForTest(directory);
+    const file = expectDefined(manager.getSessionFile(), "session file");
+    const entryId = appendReadExchange(manager, "x".repeat(8_000));
+    manager.appendLabelChange(entryId, "bookmark");
+
+    const result = await rewrite(manager, entryId, toolResult("read", "shorter", 3));
+    expect(result.changed).toBe(true);
+    const reopened = openFileBackedSessionManagerForTest(file, directory);
+    const rewritten = findToolEntry(reopened);
+    expect(rewritten.id).not.toBe(entryId);
+    expect(reopened.getLabel(rewritten.id)).toBe("bookmark");
+  });
 
   it("preserves active-branch labels after rewritten entries are re-appended", async () => {
     const { sessionManager, toolResultEntryId } = createReadRewriteSession();

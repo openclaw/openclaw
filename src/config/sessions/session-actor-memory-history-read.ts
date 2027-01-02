@@ -43,7 +43,7 @@ export function readSessionActorMemoryHistoryQuery(
   const admission = "admission" in query.input ? query.input.admission : undefined;
   if (
     query.type === "session.history.maintenance" &&
-    query.input.request.operation === "suffix" &&
+    (query.input.request.operation === "suffix" || query.input.request.operation === "rewrite") &&
     admission &&
     selected.events.some((row) => row.rawSeq >= admission.rawSeq)
   ) {

@@ -12,6 +12,7 @@ import { transcriptWriteKeys } from "../../config/sessions/session-actor-command
 import type { SessionManagerIncognitoDatabase } from "../../config/sessions/session-manager-write-contract.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target-paths.js";
 import { captureSessionStoreReadCandidate } from "../../config/sessions/session-store-read-candidates.js";
+import { recoverSessionTranscriptProjection } from "../../config/sessions/session-transcript-projection-recovery.js";
 import {
   captureSessionTranscriptStorageEnvironment,
   captureSessionTranscriptTargetBinding,
@@ -36,7 +37,10 @@ import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import type { OpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution-contract.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
-import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
+import {
+  holdsOpenClawAgentWriteAdmission,
+  runOpenClawAgentWriteAdmission,
+} from "../../state/openclaw-agent-write-admission.js";
 import {
   captureOpenClawStateDatabaseReadAdmission,
   registerOpenClawStateDatabaseAsyncResource,
@@ -61,28 +65,37 @@ const managerWriterQueues = resolveGlobalSingleton(
   () => new WeakMap<object, Map<string, StoreWriterQueue>>(),
 );
 
+type SessionManagerWriteAssertion = (() => void) & { signal?: AbortSignal };
+
 const managerWriteAssertions = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionManagerWriteAssertions"),
-  () => new AsyncLocalStorage<ReadonlyMap<object, () => void>>(),
+  () => new AsyncLocalStorage<ReadonlyMap<object, SessionManagerWriteAssertion>>(),
 );
 
 export function withSessionManagerWriteAssertion<T>(
   manager: Pick<SessionManagerCore, "getSessionTarget">,
   assertCurrent: () => void,
   run: () => T,
+  signal?: AbortSignal,
 ): T {
   const assertions = new Map(managerWriteAssertions.getStore());
   const parent = assertions.get(manager);
-  const assertBound = () => {
+  const assertBound: SessionManagerWriteAssertion = () => {
     parent?.();
     assertCurrent();
   };
   assertBound();
+  assertBound.signal =
+    parent?.signal && signal
+      ? AbortSignal.any([parent.signal, signal])
+      : (signal ?? parent?.signal);
   assertions.set(manager, assertBound);
   return managerWriteAssertions.run(assertions, run);
 }
 
-export function captureSessionManagerWriteAssertion(manager: object): (() => void) | undefined {
+export function captureSessionManagerWriteAssertion(
+  manager: object,
+): SessionManagerWriteAssertion | undefined {
   return managerWriteAssertions.getStore()?.get(manager);
 }
 
@@ -95,6 +108,7 @@ export type SessionManagerWriteAdmission = {
 export function runSessionManagerWrite<T>(
   manager: Pick<SessionManagerCore, "getSessionTarget" | "getSessionId">,
   run: () => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> {
   const target = manager.getSessionTarget();
   const identity = target && { ...target };
@@ -106,6 +120,7 @@ export function runSessionManagerWrite<T>(
   return trackAsyncWork(() =>
     runQueuedStoreWrite({
       queues,
+      signal,
       storePath: "session",
       label: "session manager write admission",
       reentrant: true,
@@ -123,28 +138,70 @@ export function runSessionManagerWrite<T>(
   );
 }
 
+type SessionManagerOwner = Pick<SessionManagerCore, "getSessionTarget" | "getSessionId">;
+type AdmittedWork<T, Admission = SessionManagerWriteAdmission> = (
+  admission?: Admission,
+) => T | Promise<T>;
+type RewriteWork<T> = AdmittedWork<T, Pick<SessionManagerWriteAdmission, "assertCurrent">>;
+type WriteScope = "store" | "transcript";
+type AfterWrite<T> = (written: T) => T | Promise<T>;
+
 export function withSessionManagerWrite<T>(
-  manager: Pick<SessionManagerCore, "getSessionTarget" | "getSessionId">,
-  write: (admission?: SessionManagerWriteAdmission) => T | Promise<T>,
-  afterWriteAdmission?: (written: T) => T | Promise<T>,
-  scope: "store" | "transcript" = "store",
+  manager: SessionManagerOwner,
+  write: AdmittedWork<T>,
+  afterWriteAdmission?: AfterWrite<T>,
+  scope: WriteScope = "store",
 ): Promise<T> {
   return trackAsyncWork(() =>
-    withSessionManagerDatabaseWrite(manager, write, scope, afterWriteAdmission),
+    withSessionManagerAdmission(manager, { write, afterWriteAdmission, scope }),
   );
 }
 
-async function withSessionManagerDatabaseWrite<T>(
-  manager: Pick<SessionManagerCore, "getSessionTarget" | "getSessionId">,
-  write: (admission?: SessionManagerWriteAdmission) => T | Promise<T>,
-  scope: "store" | "transcript",
-  afterWriteAdmission?: (written: T) => T | Promise<T>,
+export class TranscriptRewriteReadPending extends Error {
+  constructor(
+    readonly manager: object,
+    readonly reason: "cold" | "projection",
+    readonly assertSelection: () => void,
+    cause: unknown,
+  ) {
+    super("Transcript rewrite needs a readable suffix", { cause });
+  }
+}
+
+export function withSessionManagerRewrite<T>(
+  manager: SessionManagerOwner,
+  rewrite: RewriteWork<T>,
+  owner?: { abortSignal?: AbortSignal; assertActive?: () => void },
 ): Promise<T> {
+  const run = () => trackAsyncWork(() => withSessionManagerAdmission(manager, { rewrite }));
+  return owner
+    ? withSessionManagerWriteAssertion(
+        manager,
+        () => {
+          owner.abortSignal?.throwIfAborted();
+          owner.assertActive?.();
+        },
+        run,
+        owner.abortSignal,
+      )
+    : run();
+}
+
+async function withSessionManagerAdmission<T>(
+  manager: SessionManagerOwner,
+  work:
+    | { write: AdmittedWork<T>; afterWriteAdmission?: AfterWrite<T>; scope: WriteScope }
+    | { rewrite: RewriteWork<T> },
+): Promise<T> {
+  const write = "rewrite" in work ? work.rewrite : work.write;
+  const afterWriteAdmission = "write" in work ? work.afterWriteAdmission : undefined;
   const assertOwner = captureSessionManagerWriteAssertion(manager);
   assertOwner?.();
+  const signal = "rewrite" in work ? assertOwner?.signal : undefined;
+  const runWithManager = (fn: () => Promise<T>) => runSessionManagerWrite(manager, fn, signal);
   const target = manager.getSessionTarget();
   if (!target) {
-    return runSessionManagerWrite(manager, async () => {
+    return runWithManager(async () => {
       const written = await write();
       return afterWriteAdmission ? afterWriteAdmission(written) : written;
     });
@@ -174,7 +231,7 @@ async function withSessionManagerDatabaseWrite<T>(
           async ({ actor }) => {
             const active = { ...selected, actor, storage: actor.storage! };
             const database = createSessionManagerMemoryDatabase(active);
-            return runSessionManagerWrite(manager, async () => {
+            return runWithManager(async () => {
               const written = await withSessionManagerMemoryBinding(manager, active, async () => {
                 assertManager();
                 try {
@@ -199,7 +256,7 @@ async function withSessionManagerDatabaseWrite<T>(
   const options = {
     ...toDatabaseOptions(resolveSqliteReadScope(identity)),
     admissionScope:
-      scope === "transcript" && identity.sessionKey
+      "write" in work && work.scope === "transcript" && identity.sessionKey
         ? { chatKeys: transcriptWriteKeys(identity.sessionKey, identity.sessionId) }
         : undefined,
   };
@@ -215,10 +272,9 @@ async function withSessionManagerDatabaseWrite<T>(
       acquired.ok ? acquired.value.release() : undefined,
     ));
   try {
-    return await runSessionManagerWrite(manager, async () => {
-      let written: T;
-      try {
-        written = await runOpenClawAgentWriteAdmission(
+    return await runWithManager(async () => {
+      const admit = (assertSelection?: () => void) =>
+        runOpenClawAgentWriteAdmission(
           options,
           async () => {
             const acquired = await captured;
@@ -226,13 +282,49 @@ async function withSessionManagerDatabaseWrite<T>(
               throw acquired.error;
             }
             assertManager();
+            assertSelection?.();
             return write({ database: acquired.value, options, assertCurrent });
           },
           true,
           undefined,
-          undefined,
+          signal,
           "session-manager.write",
         );
+      let written: T;
+      try {
+        let selected: (() => void) | undefined;
+        let recovered: Set<"cold" | "projection"> | undefined;
+        for (;;) {
+          try {
+            written = await admit(selected);
+            break;
+          } catch (error) {
+            if (
+              !("rewrite" in work) ||
+              !(error instanceof TranscriptRewriteReadPending) ||
+              error.manager !== manager ||
+              holdsOpenClawAgentWriteAdmission(options) ||
+              recovered?.has(error.reason)
+            ) {
+              throw error;
+            }
+            (recovered ??= new Set()).add(error.reason);
+            selected = error.assertSelection;
+            const check = () => {
+              assertManager();
+              error.assertSelection();
+            };
+            check();
+            if (error.reason === "cold") {
+              const { restoreSessionColdTranscript } =
+                await import("../../config/sessions/session-cold-storage.js");
+              await restoreSessionColdTranscript(identity, check, undefined, undefined, signal);
+            } else {
+              await recoverSessionTranscriptProjection(identity, signal, check);
+            }
+            check();
+          }
+        }
       } finally {
         await releaseCaptured();
       }

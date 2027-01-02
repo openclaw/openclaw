@@ -19,6 +19,7 @@ import { appendSqliteTrajectoryRuntimeEventsWithWriter } from "../../trajectory/
 import { readSessionTranscriptBoundedActiveContextCore as readBoundedContext } from "./session-accessor.sqlite-active-context.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { readCurrentProjectionSnapshot as readProjection } from "./session-accessor.sqlite-projection-read.js";
+import { resolveTranscriptBoundaryWindow } from "./session-accessor.sqlite-reset-window.js";
 import {
   appendTranscriptEventsInTransaction,
   rewriteSqliteTranscriptEventRowsInTransaction as rewriteEvents,
@@ -250,6 +251,123 @@ it("serves committed actor postimages without projection SQL and confines facts 
   });
 });
 
+it("keeps an imported chat readable when an unrelated selection was invalid", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const f = fixture([
+      user,
+      {
+        type: "leaf",
+        id: "skipped",
+        parentId: "user",
+        targetId: "user",
+        appendParentId: "missing",
+      },
+      { type: "leaf", id: "kept", parentId: "user", targetId: "user" },
+      {
+        type: "compaction",
+        id: "compact",
+        parentId: "user",
+        summary: "summary",
+        firstKeptEntryId: "kept",
+        tokensBefore: 10,
+      },
+    ]);
+    f.write(() => {
+      markIndexDirty(f.database.db, f.scope.sessionId);
+      reconcileIndex(f.database.db, f.scope.sessionId);
+    });
+    expect(
+      readProjection(
+        f.database,
+        f.scope,
+        (projection) =>
+          resolveTranscriptBoundaryWindow(projection, "context")?.keptMessagePositions,
+      ),
+    ).toEqual({ kind: "value", value: [0] });
+    const context = readBoundedContext(f.scope, { maxBytes: 64_000, maxEvents: 10 });
+    const range = context.firstKeptRanges.get("compact");
+    assert(range);
+    expect(context.events.slice(range.startIndex, range.endIndex)).toMatchObject([{ id: "user" }]);
+  });
+});
+
+it("resolves a later selection only inside the admitted transcript snapshot", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const f = fixture([
+      user,
+      assistant,
+      {
+        type: "compaction",
+        id: "compact",
+        parentId: "assistant",
+        summary: "summary",
+        firstKeptEntryId: "selection",
+        tokensBefore: 10,
+      },
+    ]);
+    const retained = (beforeRawSeq?: number) =>
+      readProjection(
+        f.database,
+        f.scope,
+        (projection) =>
+          resolveTranscriptBoundaryWindow(projection, "context", beforeRawSeq)
+            ?.keptMessagePositions,
+      );
+    expect(retained()).toEqual({ kind: "value", value: [] });
+    f.write(() =>
+      f.append([
+        { type: "leaf", id: "selection", parentId: "compact", targetId: "user" },
+        { type: "leaf", id: "back", parentId: "user", targetId: "compact" },
+      ]),
+    );
+    f.write(() => reconcileIndex(f.database.db, f.scope.sessionId));
+    expect(retained()).toEqual({ kind: "value", value: [0, 1] });
+    expect(retained(3)).toEqual({ kind: "value", value: [] });
+    const context = readBoundedContext(f.scope, { maxBytes: 64_000, maxEvents: 10 });
+    const range = context.firstKeptRanges.get("compact");
+    assert(range);
+    expect(context.events.slice(range.startIndex, range.endIndex)).toMatchObject([
+      { id: "user" },
+      { id: "assistant" },
+    ]);
+  });
+});
+
+it("reads just the summary header for an indexed compaction that keeps itself", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const f = fixture([
+      user,
+      assistant,
+      {
+        type: "compaction",
+        id: "compact",
+        parentId: "assistant",
+        summary: "summary",
+        firstKeptEntryId: "compact",
+        tokensBefore: 10,
+      },
+    ]);
+    const db = requireNativeSqliteDatabase(f.database.db);
+    expect(
+      readProjection(f.database, f.scope, (projection) => {
+        const { result, queries } = captureTranscriptSql(db, () =>
+          resolveTranscriptBoundaryWindow(projection, "context", 3),
+        );
+        expect(queries.filter(({ columns }) => columns.includes("event_json"))).toHaveLength(1);
+        return result;
+      }),
+    ).toMatchObject({
+      kind: "value",
+      value: {
+        boundarySeq: 2,
+        boundaryType: "compaction",
+        contextPrefixEventCount: 1,
+        keptMessagePositions: [],
+      },
+    });
+  });
+});
+
 it.each([
   {
     kind: "rewind",
@@ -319,11 +437,12 @@ it("invalidates exact rewrites and dirty/rebuilt projections even when the lates
     assert(rewritten.kind === "value", "Exact rewrite left the projection unavailable");
     expect(rewritten.value.version.generation).not.toBe(retained.facts?.generation);
     const beforeDirty = f.receipt();
+    const unavailable = { kind: "unavailable", version: rewritten.value.version };
     f.write(() => {
       markIndexDirty(f.database.db, f.scope.sessionId);
-      expect(f.read(beforeDirty)).toEqual({ kind: "unavailable" });
+      expect(f.read(beforeDirty)).toEqual(unavailable);
     });
-    expect(f.read(beforeDirty)).toEqual({ kind: "unavailable" });
+    expect(f.read(beforeDirty)).toEqual(unavailable);
     const dirty = f.receipt();
     f.write(() => reconcileIndex(f.database.db, f.scope.sessionId));
     expect(f.read(dirty)).toMatchObject({

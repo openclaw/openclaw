@@ -25,7 +25,7 @@ import {
   type FixedRequestTokenPressure,
 } from "../../sessions/context-token-pressure.js";
 import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
-import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
+import { withSessionManagerRewrite } from "../../sessions/session-manager-write-admission.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
 import type { NormalizedUsage } from "../../usage.js";
 import { settleRecreatedNotice } from "../../worktrees/recreated-notice.js";
@@ -125,24 +125,27 @@ export function installEmbeddedAttemptStreamGuards(
   }
   const repairRejectedThinkingReplay = async (): Promise<void> => {
     try {
-      await withSessionManagerWrite(sessionManager, async () => {
-        abortSignal.throwIfAborted();
-        const repair = await repairRejectedThinkingReplayInSessionManager({
-          sessionManager,
-          sessionFile: attempt.sessionFile,
-          sessionId: attempt.sessionId,
-          sessionKey: attempt.sessionKey,
-          agentId: sessionAgentId,
-        });
-        if (repair.repaired) {
-          callbacks.onRejectedProviderReplayRepaired();
-          return;
-        }
-        log.warn(
-          `[session-recovery] provider rejected thinking replay but transcript repair made no changes: ` +
-            `sessionId=${session.sessionId} reason=${repair.reason ?? "unknown"}`,
-        );
-      });
+      await withSessionManagerRewrite(
+        sessionManager,
+        async () => {
+          const repair = await repairRejectedThinkingReplayInSessionManager({
+            sessionManager,
+            sessionFile: attempt.sessionFile,
+            sessionId: attempt.sessionId,
+            sessionKey: attempt.sessionKey,
+            agentId: sessionAgentId,
+          });
+          if (repair.repaired) {
+            callbacks.onRejectedProviderReplayRepaired();
+            return;
+          }
+          log.warn(
+            `[session-recovery] provider rejected thinking replay but transcript repair made no changes: ` +
+              `sessionId=${session.sessionId} reason=${repair.reason ?? "unknown"}`,
+          );
+        },
+        { abortSignal },
+      );
     } catch (error) {
       log.warn(
         `[session-recovery] unable to repair rejected thinking replay: ` +

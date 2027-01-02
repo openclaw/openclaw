@@ -805,7 +805,7 @@ export function readCurrentProjectionSnapshot<T>(
       state.needsRebuild ||
       (!empty && (state.indexedSeq !== snapshot.latestSeq || snapshot.hasUnclassified))
     ) {
-      return { kind: "unavailable" as const };
+      return { kind: "unavailable" as const, version };
     }
     return {
       kind: "value" as const,

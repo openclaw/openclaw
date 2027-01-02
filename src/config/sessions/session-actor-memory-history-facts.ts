@@ -62,8 +62,16 @@ import type {
   SessionTranscriptMaintenanceFacts,
   SessionTranscriptMaintenanceRead,
 } from "./session-transcript-hydration.types.js";
-import { selectTranscriptMaintenanceSuffix } from "./session-transcript-maintenance-suffix.js";
 import {
+  REWRITE_PAGE_ROWS,
+  selectTranscriptMaintenanceSuffix,
+  assertTranscriptRewriteVersion,
+  selectRewriteLabels,
+  selectTranscriptRewritePage,
+  resolveRewriteKeptTargets,
+} from "./session-transcript-maintenance-suffix.js";
+import {
+  shouldProjectActiveEvent,
   transcriptEventChargesContextBytes,
   transcriptEventContextEligibility,
 } from "./session-transcript-projection-append.js";
@@ -71,6 +79,9 @@ import { projectSessionTranscriptReportFacts } from "./session-transcript-report
 import { TranscriptReportNavigation } from "./session-transcript-report-policy.js";
 import { projectAssistantTranscriptText } from "./transcript-assistant-delivery-read.js";
 import {
+  getTranscriptControlParent,
+  resolveTranscriptKeptId,
+  scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
   selectSessionTranscriptTreeTipNodes,
 } from "./transcript-tree.js";
@@ -188,7 +199,7 @@ function contextAccountingRows(navigation: Navigation): SessionActorMemoryHistor
     return active.filter((row) => transcriptEventChargesContextBytes(row.event));
   }
   const boundaryEvent = boundary.event;
-  const firstKeptId = boundaryEvent.firstKeptEntryId;
+  const firstKeptId = resolveTranscriptKeptId(navigation.tree, boundaryEvent.firstKeptEntryId);
   const first = active.findIndex((row) => isRecord(row.event) && row.event.id === firstKeptId);
   const candidates =
     first >= 0 && first < boundary.activePosition
@@ -294,6 +305,57 @@ function maintenance(
               : undefined,
           }
         : { events: events && [...events] }),
+    };
+  }
+
+  if (request.operation === "rewrite") {
+    const version = window.hot.transcript.version;
+    assertTranscriptRewriteVersion(request.version, version);
+    if ("labelTargets" in request) {
+      const { fromSeq } = request;
+      function* newestFirst() {
+        for (let i = window.events.length - 1; i >= 0; i--) {
+          const row = window.events[i]!;
+          if (row.rawSeq < fromSeq) {
+            break;
+          }
+          yield row.event;
+        }
+      }
+      return { kind, version, labels: selectRewriteLabels(request.labelTargets, newestFirst) };
+    }
+    const tree = scanSessionTranscriptTree(window.events.map((row) => row.event));
+    const selected = tree.hasInvalidLeafControl
+      ? []
+      : selectSessionTranscriptTreePathNodes(tree, request.pendingLeafId ?? tree.leafId).filter(
+          (node) => shouldProjectActiveEvent(node.entry),
+        );
+    const start = selected.findIndex((node) => node.id === request.entryId);
+    if (start < 0) {
+      throw new Error("Transcript rewrite entry is not on the selected path");
+    }
+    const { rewrite, omitted, seq } = selectTranscriptRewritePage(
+      selected.slice(start, start + REWRITE_PAGE_ROWS + 1).map(({ id, index, entry }) => ({
+        id,
+        index,
+        entry,
+        seq: window.events[index]!.rawSeq,
+      })),
+      request.retainedIds,
+      selected[start - 1]?.id ?? null,
+      ({ index }) => Buffer.byteLength(window.events[index]!.eventJson) + 1,
+    );
+    const events = omitted.map(({ entry }) => entry);
+    const keptTargets = resolveRewriteKeptTargets(request.firstKeptIds, events, (id) =>
+      getTranscriptControlParent(tree.byId.get(id)),
+    );
+    return {
+      kind,
+      version,
+      seq,
+      appendParentId: tree.appendParentId,
+      rewrite: { ...rewrite, keptTargets },
+      events,
     };
   }
 

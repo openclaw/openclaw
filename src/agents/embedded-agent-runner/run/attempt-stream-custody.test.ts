@@ -632,6 +632,7 @@ describe("installed replay repair ownership", () => {
 
   it.each([
     { failureMode: "request-rejection", boundary: "return-before-next" },
+    { failureMode: "request-rejection", boundary: "rebuilding" },
     { failureMode: "stream-rejection", boundary: "concurrent-results" },
     { failureMode: "promised-stream-rejection", boundary: "event" },
   ] as const)(
@@ -664,7 +665,7 @@ describe("installed replay repair ownership", () => {
           }
           return failureMode === "promised-stream-rejection" ? Promise.resolve(stream) : stream;
         },
-        { thinkingRecovery: true },
+        { thinkingRecovery: boundary === "rebuilding" ? "rebuilding" : true },
       );
       const held = await fixture.holdWriter();
       const pending: Promise<unknown>[] = [];
@@ -672,7 +673,7 @@ describe("installed replay repair ownership", () => {
       try {
         const response = await fixture.open();
         iterator = response[Symbol.asyncIterator]();
-        if (boundary === "concurrent-results") {
+        if (boundary === "concurrent-results" || boundary === "rebuilding") {
           pending.push(response.result(), response.result());
         } else {
           pending.push(
@@ -684,6 +685,9 @@ describe("installed replay repair ownership", () => {
         expect(requests).toBe(2);
         expect(fixture.thinkingPresent()).toBe(true);
         expect(settled.map((read) => read())).toEqual(pending.map(() => false));
+        if (boundary === "rebuilding") {
+          held.startReconcile();
+        }
         held.release();
         await Promise.all(pending);
         expect(fixture.thinkingPresent()).toBe(false);

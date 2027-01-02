@@ -14,6 +14,7 @@ import {
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createSessionMaintenanceOwner } from "../session-maintenance/coordinator.js";
+import { SessionManagerActorCommittedError } from "../sessions/session-manager-persistence-error.js";
 import { executeContextEngineMaintenance } from "./context-engine-maintenance-execution.js";
 import {
   disposeDeferredMaintenanceContextEngine,
@@ -301,6 +302,12 @@ export async function runContextEngineMaintenance(
   try {
     return await executeContextEngineMaintenance({ ...params, contextEngine, executionMode });
   } catch (err) {
+    if (
+      err instanceof SessionManagerActorCommittedError &&
+      err.committedCommand === "session.transcript.rewrite"
+    ) {
+      throw err;
+    }
     params.abortSignal?.throwIfAborted();
     params.assertActive?.();
     log.warn(`context engine maintain failed (${params.reason}): ${String(err)}`);

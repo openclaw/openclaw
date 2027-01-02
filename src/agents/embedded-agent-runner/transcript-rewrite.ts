@@ -7,7 +7,10 @@ import type {
 } from "../../context-engine/types.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { getRawSessionAppendMessageAsync } from "../session-raw-append-message.js";
-import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
+import {
+  sessionManagerReadTranscriptBranch,
+  sessionManagerReplayFrom,
+} from "../sessions/session-manager-view-types.js";
 import type { SessionManager } from "../sessions/session-manager.js";
 
 type SessionBranchEntry = ReturnType<SessionManager["getBranch"]>[number];
@@ -58,6 +61,8 @@ async function appendBranchEntry(params: {
   entry: SessionBranchEntry;
   rewrittenEntryIds: ReadonlyMap<string, string>;
   appendMessage: RewriteMessageAppender;
+  replayBoundary: (sourceId: string) => Promise<string>;
+  replayLabel: (sourceId: string, targetId: string) => Promise<string>;
   replacement?: AgentMessage;
 }): Promise<string> {
   const { sessionManager, entry, rewrittenEntryIds, appendMessage } = params;
@@ -68,25 +73,9 @@ async function appendBranchEntry(params: {
       >[0];
       return appendMessage(message);
     }
-    case "compaction": {
-      const { __openclaw: identity } = entry;
-      return sessionManager.appendCompactionAsync(
-        entry.summary,
-        remapEntryId(entry.firstKeptEntryId, rewrittenEntryIds) ?? entry.firstKeptEntryId,
-        entry.tokensBefore,
-        entry.details,
-        entry.fromHook,
-        { runId: identity?.runId, ...identity },
-        entry.tokensAfter,
-      );
-    }
+    case "compaction":
     case "reset":
-      return sessionManager.appendResetBoundaryAsync(
-        entry.reason,
-        entry.firstKeptEntryId
-          ? (remapEntryId(entry.firstKeptEntryId, rewrittenEntryIds) ?? entry.firstKeptEntryId)
-          : undefined,
-      );
+      return params.replayBoundary(entry.id);
     case "thinking_level_change":
       return sessionManager.appendThinkingLevelChange(entry.thinkingLevel);
     case "model_change":
@@ -129,10 +118,7 @@ async function appendBranchEntry(params: {
         entry.fromHook,
       );
     default:
-      return sessionManager.appendLabelChangeAsync(
-        remapEntryId(entry.targetId, rewrittenEntryIds) ?? entry.targetId,
-        entry.label,
-      );
+      return params.replayLabel(entry.id, rewrittenEntryIds.get(entry.targetId) ?? entry.targetId);
   }
 }
 
@@ -149,28 +135,32 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
     return unchangedRewrite("no replacements requested");
   }
 
-  const activeBranch = params.sessionManager[sessionManagerReadTranscriptBranch]();
-  if (activeBranch.length === 0) {
+  const loadedBranch = params.sessionManager[sessionManagerReadTranscriptBranch]();
+  const loadedMatches = findTranscriptRewriteMatches(loadedBranch, replacementsById);
+  if (loadedBranch.length === 0 || loadedMatches.matchedIndices.length === 0) {
+    return unchangedRewrite(
+      loadedBranch.length === 0 ? "empty session" : "no changed matching message entries",
+    );
+  }
+  const selected = new Map(
+    loadedMatches.matchedIndices.map((index) => {
+      const id = loadedBranch[index]!.id;
+      return [id, replacementsById.get(id)!] as const;
+    }),
+  );
+  const rewrite = await params.sessionManager.prepareTranscriptRewriteAsync({
+    [sessionManagerReplayFrom]: loadedBranch[loadedMatches.matchedIndices[0]!]!.id,
+  });
+  const rewriteManager = rewrite.sessionManager;
+  const branch = rewriteManager[sessionManagerReadTranscriptBranch]();
+  if (branch.length === 0) {
     return unchangedRewrite("empty session");
   }
 
-  const { matchedIndices, bytesFreed } = findTranscriptRewriteMatches(
-    activeBranch,
-    replacementsById,
-  );
+  const { matchedIndices, bytesFreed } = findTranscriptRewriteMatches(branch, selected);
 
   if (matchedIndices.length === 0) {
     return unchangedRewrite("no changed matching message entries");
-  }
-
-  const rewrite = await params.sessionManager.prepareTranscriptRewriteAsync();
-  const rewriteManager = rewrite.sessionManager;
-  const branch = rewriteManager[sessionManagerReadTranscriptBranch]();
-  if (
-    branch.length !== activeBranch.length ||
-    branch.some((entry, index) => entry.id !== activeBranch[index]?.id)
-  ) {
-    throw new Error("Session transcript changed before rewrite preparation");
   }
 
   const firstMatchedIndex = matchedIndices.at(0);
@@ -202,7 +192,9 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
       entry,
       rewrittenEntryIds,
       appendMessage,
-      replacement: entry.type === "message" ? replacementsById.get(entry.id) : undefined,
+      replayBoundary: rewrite.replayBoundary,
+      replayLabel: rewrite.replayLabel,
+      replacement: entry.type === "message" ? selected.get(entry.id) : undefined,
     });
     rewrittenEntryIds.set(entry.id, newEntryId);
     if (performance.now() - turnStartedAt >= 4) {

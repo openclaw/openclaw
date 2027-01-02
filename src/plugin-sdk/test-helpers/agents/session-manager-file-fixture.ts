@@ -44,9 +44,9 @@ function attachFilePersistence(
     removeTrailingEntries: (...args: Parameters<typeof remove>) => persistRemoval(remove(...args)),
     removeTrailingEntriesAsync: async (...args: Parameters<typeof removeTrailingEntriesAsync>) =>
       persistRemoval(await removeTrailingEntriesAsync(...args)),
-    prepareTranscriptRewriteAsync: async () =>
-      prepareRewrite().then((rewrite) => ({
-        sessionManager: rewrite.sessionManager,
+    prepareTranscriptRewriteAsync: async (...args: Parameters<typeof prepareRewrite>) =>
+      prepareRewrite(...args).then((rewrite) => ({
+        ...rewrite,
         commit: async (ids: ReadonlyMap<string, string>) => write(await rewrite.commit(ids)),
       })),
     persistRecord(entry: unknown) {

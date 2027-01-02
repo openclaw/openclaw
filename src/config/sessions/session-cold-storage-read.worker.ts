@@ -37,7 +37,10 @@ import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { SESSION_DETACH_BATCH_SIZE } from "./session-cold-storage.types.js";
 import type { SessionTranscriptMatchDiagnostics } from "./session-history-read.types.js";
 import type { SessionStoreReadCustody } from "./session-store-read-candidates.js";
-import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
+import {
+  isColdSessionTranscript,
+  SessionTranscriptColdError,
+} from "./session-transcript-cold-error.js";
 import type {
   SessionColdMetadataWorkerResult,
   SessionColdStorageInventoryWorkerInput,
@@ -333,7 +336,7 @@ function readColdAware<T>(
     try {
       return hot();
     } catch (error) {
-      if (!(error instanceof SessionTranscriptColdError) || error.sessionId !== sessionId) {
+      if (!isColdSessionTranscript(error, { sessionId })) {
         throw error;
       }
       const archive = readSessionColdTranscript(database.db, sessionId);

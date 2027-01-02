@@ -20,6 +20,8 @@ import * as sqliteTransactions from "../../infra/sqlite-transaction.js";
 import { createNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+import { appendTranscriptEvent } from "./session-accessor.js";
+import { seedUnindexedTranscriptForTest } from "./session-accessor.sqlite-import.test-support.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { readActiveTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-admitted-read.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
@@ -30,6 +32,7 @@ import type {
 } from "./session-transcript-hydration.types.js";
 import { readSessionTranscriptMaintenance } from "./session-transcript-maintenance-read.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
+import { waitForSessionTranscriptProjection } from "./session-transcript-reconcile.js";
 import * as reportReader from "./session-transcript-report-read.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import { createTranscriptPayloadUpdater, prepareTranscriptPayload } from "./transcript-payload.js";
@@ -60,6 +63,575 @@ function nestedActivity(id: string, scopeId = "attempt") {
     }),
   );
 }
+
+it("reads only the selected ancestry for a late indexed sibling", () =>
+  withSessionState("rewrite-late-sibling", async ({ scope }) => {
+    const message = (id: string, parent: string | null) =>
+      messageEvent(id, parent, makeUserMessage(id, 1));
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      message("root", null),
+      message("first", "root"),
+      ...Array.from({ length: 512 }, (_, i) => message(`old-${i}`, i ? `old-${i - 1}` : "first")),
+      { ...message("late", "first"), appendMode: "side" },
+    ]);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const { version } = readSessionTranscriptMaintenance(database, scope, { operation: "version" });
+    assert(version);
+    const reads = trackSqliteStatementExecutions(
+      requireNativeSqliteDatabase(database.db),
+      ["transcript"],
+      (sql) => (/\btranscript_events\b/i.test(sql) ? "transcript" : null),
+    );
+    try {
+      const page = readSessionTranscriptMaintenance(database, scope, {
+        operation: "rewrite",
+        entryId: "first",
+        pendingLeafId: "late",
+        retainedIds: ["first", "late"],
+        version,
+      });
+      expect(page.rewrite).toEqual({ parentId: "root", order: ["first", "late"], keptTargets: [] });
+      expect(page.events).toEqual([]);
+      expect(reads.rowCounts.transcript).toBeGreaterThan(0);
+      expect(reads.rowCounts.transcript).toBeLessThan(24);
+      expect(reads.textBytes.transcript).toBeLessThan(16 * 1024);
+    } finally {
+      reads.restore();
+    }
+  }));
+
+it.each(["forward", "cycle", "side"] as const)(
+  "replays ancestry above an inactive rewrite predecessor with a %s reference",
+  (mode) =>
+    withSessionState(`rewrite-predecessor-${mode}`, async ({ scope }) => {
+      const message = (id: string, parent: string | null) =>
+        messageEvent(id, parent, makeUserMessage(id, 1));
+      const forward = mode === "forward";
+      await replaceTranscriptEvents(scope, [
+        { type: "session", id: scope.sessionId, version: 3 },
+        ...(mode === "side"
+          ? [message("older", "parent"), { ...message("root", null), appendMode: "side" as const }]
+          : [message("root", forward ? null : "root")]),
+        message("parent", forward ? "chosen" : "root"),
+        message("chosen", "parent"),
+        message("alternative", forward ? "root" : null),
+      ]);
+      const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+      const { version } = readSessionTranscriptMaintenance(database, scope, {
+        operation: "version",
+      });
+      assert(version);
+      const read = () =>
+        readSessionTranscriptMaintenance(database, scope, {
+          operation: "rewrite",
+          version,
+          entryId: "chosen",
+          pendingLeafId: "chosen",
+          retainedIds: ["chosen"],
+        });
+      if (forward) {
+        expect(read().rewrite).toEqual({ parentId: "parent", order: ["chosen"], keptTargets: [] });
+      } else {
+        expect(read).toThrow("Transcript rewrite entry is not on the selected path");
+      }
+    }),
+);
+
+it.each([
+  ["missing", "reset", 2],
+  ["untyped", "reset", 2],
+  ["blank", "reset", 2],
+  ["missing", "alternative", 4],
+  ["missing", "kept", 5],
+  ["untyped", "kept", 5],
+  ["blank", "kept", 5],
+] as const)("preserves the selected branch with a %s identity for %s", (mode, damagedId, seq) =>
+  withSessionState(`rewrite-reset-${mode}-${damagedId}`, async ({ scope }) => {
+    const message = (id: string, parent: string | null) =>
+      messageEvent(id, parent, makeUserMessage(id, 1));
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      message("root", null),
+      { type: "reset", id: "reset", parentId: "root", reason: "new" },
+      message("chosen", "root"),
+      message("alternative", "reset"),
+      { type: "leaf", id: "kept", parentId: "alternative", targetId: "root" },
+    ]);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const db = getSessionKysely(database.db);
+    const changed =
+      mode === "missing"
+        ? executeSqliteQuerySync(
+            database.db,
+            db
+              .deleteFrom("transcript_event_identities")
+              .where("session_id", "=", scope.sessionId)
+              .where("event_id", "=", damagedId)
+              .returning("seq"),
+          )
+        : executeSqliteQuerySync(
+            database.db,
+            db
+              .updateTable("transcript_event_identities")
+              .set({ event_type: mode === "blank" ? "" : null })
+              .where("session_id", "=", scope.sessionId)
+              .where("event_id", "=", damagedId)
+              .returning("seq"),
+          );
+    expect(changed.rows).toEqual([{ seq }]);
+    const { version } = readSessionTranscriptMaintenance(database, scope, {
+      operation: "version",
+    });
+    assert(version);
+    const page = readSessionTranscriptMaintenance(database, scope, {
+      operation: "rewrite",
+      version,
+      entryId: "chosen",
+      pendingLeafId: "chosen",
+      retainedIds: ["chosen"],
+    });
+    expect(page.rewrite).toEqual({ parentId: "reset", order: ["chosen"], keptTargets: [] });
+    const active = readSessionTranscriptMaintenance(database, scope, {
+      operation: "rewrite",
+      version,
+      entryId: "alternative",
+      retainedIds: ["alternative"],
+      firstKeptIds: ["kept"],
+    });
+    expect(active.rewrite?.keptTargets).toEqual([["kept", "alternative"]]);
+  }),
+);
+
+it("pages selected rewrite gaps without loading retained bodies or abandoned branches", () =>
+  withSessionState("rewrite-selected", async ({ scope }) => {
+    const message = (id: string, parentId: string | null, text = id) =>
+      messageEvent(id, parentId, makeUserMessage(text, 1));
+    const gap = Array.from({ length: 130 }, (_, index) =>
+      message(`gap-${index}`, index ? `gap-${index - 1}` : "start"),
+    );
+    const large = "unchanged ".repeat(60 * 1024);
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      message("prefix", null, large),
+      message("start", "prefix", large),
+      { ...message("abandoned", "start", large), appendMode: "side" },
+      {
+        type: "leaf",
+        id: "kept",
+        parentId: "abandoned",
+        targetId: "start",
+        appendParentId: "start",
+      },
+      ...gap,
+      message("end", "gap-129", large),
+      ...Array.from({ length: 300 }, (_, index) =>
+        message(`later-${index}`, index ? `later-${index - 1}` : "end", "later ".repeat(100)),
+      ),
+      { type: "leaf", id: "back", parentId: "later-299", targetId: "end", appendParentId: "end" },
+    ]);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const { version } = readSessionTranscriptMaintenance(database, scope, { operation: "version" });
+    assert(version);
+    const read = (entryId: string) =>
+      readSessionTranscriptMaintenance(database, scope, {
+        operation: "rewrite",
+        version,
+        entryId,
+        retainedIds: ["start", "end"],
+        firstKeptIds: ["kept", "prefix"],
+      });
+    const reads = trackSqliteStatementExecutions(
+      requireNativeSqliteDatabase(database.db),
+      ["transcript"],
+      (sql) => (/\btranscript_events\b/i.test(sql) ? "transcript" : null),
+    );
+    try {
+      const first = read("start");
+      expect(first.rewrite?.parentId).toBe("prefix");
+      expect(first.rewrite?.keptTargets).toEqual([["kept", "start"]]);
+      expect(first.rewrite?.nextEntryId).toBe("gap-127");
+      const last = read("gap-127");
+      expect(last.rewrite).toMatchObject({
+        parentId: "gap-126",
+        order: ["gap-127", "gap-128", "gap-129", "end"],
+      });
+      expect(last.rewrite?.nextEntryId).toBeUndefined();
+      expect(last.version).toEqual(first.version);
+      expect([...(first.events ?? []), ...(last.events ?? [])]).toEqual(gap);
+      const beforeSibling = reads.rowCounts.transcript;
+      const sibling = readSessionTranscriptMaintenance(database, scope, {
+        operation: "rewrite",
+        version,
+        entryId: "start",
+        pendingLeafId: "abandoned",
+        retainedIds: ["start", "abandoned"],
+      });
+      expect(sibling.rewrite).toEqual({
+        keptTargets: [],
+        parentId: "prefix",
+        order: ["start", "abandoned"],
+      });
+      expect(sibling.events).toEqual([]);
+      const siblingRows = reads.rowCounts.transcript - beforeSibling;
+      expect(siblingRows).toBeGreaterThan(0);
+      expect(siblingRows).toBeLessThan(gap.length);
+      expect(reads.textBytes.transcript).toBeLessThan(128 * 1024);
+      expect(() => read("abandoned")).toThrow("selected");
+      const local = {
+        operation: "rewrite",
+        version,
+        pendingLeafId: "later-299",
+        retainedIds: [],
+      } as const;
+      const head = readSessionTranscriptMaintenance(database, scope, {
+        ...local,
+        entryId: "prefix",
+      });
+      expect(head.rewrite?.order).toEqual(["prefix"]);
+      const seqs = head.rewrite?.branchSeqs;
+      assert(seqs);
+      expect(seqs).toHaveLength(gap.length + 303);
+      const beforeContinuation = reads.rowCounts.transcript;
+      const continuation = readSessionTranscriptMaintenance(database, scope, {
+        ...local,
+        entryId: "start",
+        branchWindow: seqs.slice(0, 130),
+      });
+      expect(continuation.rewrite?.parentId).toBe("prefix");
+      expect(continuation.rewrite?.nextEntryId).toBe("gap-127");
+      expect(continuation.rewrite?.branchSeqs).toBeUndefined();
+      expect(continuation.events?.slice(1)).toEqual(gap.slice(0, 127));
+      expect(reads.rowCounts.transcript - beforeContinuation).toBeLessThan(300);
+    } finally {
+      reads.restore();
+    }
+    const bytesPage = readSessionTranscriptMaintenance(database, scope, {
+      operation: "rewrite",
+      entryId: "prefix",
+      retainedIds: [],
+      version,
+    });
+    expect(bytesPage.rewrite).toEqual({
+      keptTargets: [],
+      order: ["prefix"],
+      parentId: null,
+      nextEntryId: "start",
+    });
+    expect(bytesPage.events).toHaveLength(1);
+    const anchor = readActiveTranscriptEntryAnchor({ ...scope, entryId: "end" });
+    assert(anchor);
+    expect(() =>
+      runWithSessionTranscriptReadFence({ ...anchor, role: "user", logicalTurnId: "current" }, () =>
+        read("gap-127"),
+      ),
+    ).toThrow("current-turn admission fence");
+    const manager = await SessionManager.openAsync(scope);
+    await manager.appendMessageAsync(makeUserMessage("concurrent", 2));
+    expect(() => read("gap-127")).toThrow("Session transcript changed");
+  }));
+
+it("resolves an indexed stale selection after an imported reset", () =>
+  withSessionState("rewrite-imported-reset", async ({ scope }) => {
+    const { sessionId } = scope;
+    const prefix = Array.from({ length: 96 }, (_, index) =>
+      messageEvent(
+        `past-${index}`,
+        index ? `past-${index - 1}` : null,
+        makeUserMessage("past", index),
+      ),
+    );
+    await seedUnindexedTranscriptForTest({
+      ...scope,
+      entry: { sessionId, updatedAt: 2 },
+      events: [
+        { type: "session", id: sessionId, version: 3 },
+        ...prefix,
+        messageEvent("stale", prefix.at(-1)!.id, makeUserMessage("old", 1)),
+        { type: "reset", id: "reset", parentId: "stale", reason: "new" },
+        messageEvent("selected", "reset", makeUserMessage("new", 2)),
+      ].map((event, seq) => ({
+        seq,
+        session_id: sessionId,
+        created_at: seq,
+        event_json: JSON.stringify(event),
+      })),
+    });
+    expect(
+      await appendTranscriptEvent(scope, {
+        type: "leaf",
+        id: "kept",
+        parentId: "selected",
+        targetId: "stale",
+      }),
+    ).toBe(true);
+    await waitForSessionTranscriptProjection(scope);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const { version } = readSessionTranscriptMaintenance(database, scope, { operation: "version" });
+    assert(version);
+    const reads = trackSqliteStatementExecutions(
+      requireNativeSqliteDatabase(database.db),
+      ["transcript"],
+      (sql) => (/\btranscript_events\b/i.test(sql) ? "transcript" : null),
+    );
+    try {
+      const page = readSessionTranscriptMaintenance(database, scope, {
+        operation: "rewrite",
+        entryId: "selected",
+        version,
+        retainedIds: ["selected"],
+        firstKeptIds: ["selected", "stale"],
+      });
+      expect(page.rewrite?.keptTargets).toEqual([]);
+      expect(reads.rowCounts.transcript).toBeGreaterThan(0);
+      expect(reads.rowCounts.transcript).toBeLessThan(prefix.length);
+    } finally {
+      reads.restore();
+    }
+    expect(
+      readSessionTranscriptMaintenance(database, scope, {
+        operation: "rewrite",
+        entryId: "selected",
+        version,
+        retainedIds: ["selected"],
+        firstKeptIds: ["kept"],
+      }).rewrite?.keptTargets,
+    ).toEqual([["kept", "selected"]]);
+  }));
+
+it("finds a bookmark clear across a gap in the transcript identity index", () =>
+  withSessionState("rewrite-label-gap", async ({ scope }) => {
+    const bookmark = {
+      type: "label",
+      id: "bookmark",
+      parentId: "item",
+      targetId: "item",
+      label: "old",
+    };
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      messageEvent("item", null, makeUserMessage("item", 1)),
+      bookmark,
+      { type: "label", id: "cleared", parentId: "bookmark", targetId: "item" },
+      messageEvent("other", "cleared", makeUserMessage("other", 2)),
+      ...Array.from({ length: 130 }, (_, index) => ({
+        type: "label",
+        id: `note-${index}`,
+        parentId: index ? `note-${index - 1}` : "other",
+        targetId: "other",
+        label: "x".repeat(2048),
+      })),
+      {
+        type: "leaf",
+        id: "cursor",
+        parentId: "note-129",
+        targetId: "bookmark",
+        appendParentId: "bookmark",
+      },
+    ]);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const removed = executeSqliteQuerySync(
+      database.db,
+      getSessionKysely(database.db)
+        .deleteFrom("transcript_event_identities")
+        .where("session_id", "=", scope.sessionId)
+        .where("event_id", "=", "cleared")
+        .returning("seq"),
+    );
+    expect(removed.rows).toEqual([{ seq: 3 }]);
+    const { version } = readSessionTranscriptMaintenance(database, scope, { operation: "version" });
+    assert(version);
+    const reads = trackSqliteStatementExecutions(
+      requireNativeSqliteDatabase(database.db),
+      ["transcript"],
+      (sql) => (/\btranscript_events\b/i.test(sql) ? "transcript" : null),
+    );
+    try {
+      const current = readSessionTranscriptMaintenance(database, scope, {
+        operation: "rewrite",
+        version,
+        labelTargets: ["item"],
+        fromSeq: 2,
+      });
+      expect(current.labels).toMatchObject([{ targetId: "item", label: undefined }]);
+      expect(reads.rowCounts.transcript).toBeGreaterThan(0);
+      expect(reads.counts.transcript).toBeLessThan(24);
+      expect(reads.textBytes.transcript).toBeLessThan(64 * 1024);
+    } finally {
+      reads.restore();
+    }
+  }));
+
+it.each([true, false])("ignores a targetless kept marker during rewrite (indexed: %s)", (indexed) =>
+  withSessionState("rewrite-kept-malformed", async ({ scope }) => {
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      messageEvent("current", null, makeUserMessage("current", 1)),
+      { type: "leaf", id: "kept", parentId: "current" },
+      {
+        type: "compaction",
+        id: "summary",
+        parentId: "current",
+        summary: "summary",
+        tokensBefore: 3,
+        firstKeptEntryId: "kept",
+      },
+    ]);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const db = getSessionKysely(database.db);
+    const marker = db
+      .selectFrom("transcript_event_identities")
+      .select("event_type")
+      .where("session_id", "=", scope.sessionId)
+      .where("event_id", "=", "kept");
+    expect(executeSqliteQuerySync(database.db, marker).rows).toEqual([{ event_type: "leaf" }]);
+    if (!indexed) {
+      executeSqliteQuerySync(
+        database.db,
+        db
+          .deleteFrom("transcript_event_identities")
+          .where("session_id", "=", scope.sessionId)
+          .where("event_id", "=", "kept"),
+      );
+    }
+    const { version } = readSessionTranscriptMaintenance(database, scope, { operation: "version" });
+    assert(version);
+    const page = readSessionTranscriptMaintenance(database, scope, {
+      operation: "rewrite",
+      entryId: "current",
+      version,
+      retainedIds: ["current"],
+    });
+    expect(page.rewrite).toMatchObject({ order: ["current", "summary"], keptTargets: [] });
+  }),
+);
+
+it.each(["missing", "later", "unindexed"] as const)(
+  "rejects a kept selection with an invalid append parent before the first reset (%s)",
+  (mode) =>
+    withSessionState(`rewrite-kept-${mode}`, async ({ scope }) => {
+      await replaceTranscriptEvents(scope, [
+        { type: "session", id: scope.sessionId, version: 3 },
+        messageEvent("old", null, makeUserMessage("old", 1)),
+        messageEvent("current", "old", makeUserMessage("current", 2)),
+        {
+          type: "leaf",
+          id: "kept",
+          parentId: "current",
+          targetId: "old",
+          appendParentId: mode === "later" ? "later" : "missing",
+        },
+        messageEvent("later", "current", makeUserMessage("later", 3)),
+      ]);
+      const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+      if (mode === "unindexed") {
+        const changed = executeSqliteQuerySync(
+          database.db,
+          getSessionKysely(database.db)
+            .deleteFrom("transcript_event_identities")
+            .where("session_id", "=", scope.sessionId)
+            .where("event_id", "=", "kept")
+            .returning("seq"),
+        );
+        expect(changed.rows).toEqual([{ seq: 3 }]);
+      }
+      const { version } = readSessionTranscriptMaintenance(database, scope, {
+        operation: "version",
+      });
+      assert(version);
+      expect(() =>
+        readSessionTranscriptMaintenance(database, scope, {
+          operation: "rewrite",
+          entryId: "current",
+          version,
+          retainedIds: ["current", "later"],
+          firstKeptIds: ["kept"],
+        }),
+      ).toThrow("Invalid transcript retention selection");
+    }),
+);
+
+it.each(["stale", "after-reset", "prior-control", "invalid prior selection"] as const)(
+  "resolves a %s selection after a reset when reading a kept range",
+  (selection) =>
+    withSessionState("rewrite-stale-selection", async ({ scope }) => {
+      const prefix = Array.from({ length: 80 }, (_, i) =>
+        messageEvent("old-" + i, i ? "old-" + (i - 1) : null, makeUserMessage("prior", i)),
+      );
+      await replaceTranscriptEvents(scope, [
+        { type: "session", id: scope.sessionId, version: 3 },
+        ...prefix,
+        ...Array.from({ length: 20 }, (_, i) => ({
+          type: "leaf" as const,
+          id: "rewind-" + i,
+          parentId: i ? "old-0" : "old-79",
+          targetId: "old-0",
+          appendParentId:
+            i === 0 && selection === "invalid prior selection" ? scope.sessionId : "old-0",
+        })),
+        messageEvent("stale", "old-0", makeUserMessage("old", 1)),
+        { type: "reset", id: "reset", parentId: "stale", reason: "new" },
+        messageEvent("selected", "reset", makeUserMessage("new", 2)),
+        ...(selection === "stale"
+          ? []
+          : [messageEvent("later", "selected", makeUserMessage("abandoned", 3))]),
+        ...(selection === "prior-control"
+          ? [{ type: "leaf" as const, id: "earlier", parentId: "later", targetId: "selected" }]
+          : []),
+        {
+          type: "leaf",
+          id: "kept",
+          parentId: selection === "after-reset" ? "later" : "selected",
+          targetId: selection === "after-reset" ? "selected" : "stale",
+        },
+        messageEvent("next", "selected", makeUserMessage("next", 3)),
+        ...(selection === "prior-control"
+          ? [
+              {
+                type: "leaf" as const,
+                id: "invalid-later",
+                parentId: "next",
+                targetId: "next",
+                appendParentId: scope.sessionId,
+              },
+            ]
+          : []),
+      ]);
+      const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+      const { version } = readSessionTranscriptMaintenance(database, scope, {
+        operation: "version",
+      });
+      assert(version);
+      const reads = trackSqliteStatementExecutions(
+        requireNativeSqliteDatabase(database.db),
+        ["transcript"],
+        (sql) =>
+          /\b(?:transcript_events|transcript_event_identities)\b/i.test(sql) ? "transcript" : null,
+      );
+      try {
+        const read = () =>
+          readSessionTranscriptMaintenance(database, scope, {
+            operation: "rewrite",
+            entryId: "selected",
+            version,
+            retainedIds: ["selected", "next"],
+            firstKeptIds: ["kept"],
+          }).rewrite?.keptTargets;
+        if (selection === "invalid prior selection") {
+          expect(read).toThrow("Invalid transcript retention selection");
+          return;
+        }
+        expect(read()).toEqual([["kept", "selected"]]);
+        if (selection !== "prior-control") {
+          expect(reads.counts.transcript).toBeGreaterThan(0);
+          expect(reads.counts.transcript).toBeLessThan(20);
+          expect(reads.rowCounts.transcript).toBeLessThan(prefix.length);
+        }
+      } finally {
+        reads.restore();
+      }
+    }),
+);
 
 it("reads only nested activity candidates while preserving selected corruption failures", () =>
   withSessionState("nested-maintenance-selection", async ({ scope }) => {

@@ -1,5 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { sql } from "kysely";
+import { type Expression, expressionBuilder, sql } from "kysely";
 import { readBackgroundResultPlacement } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import {
   jsonObjectFieldsForScan,
@@ -8,6 +8,7 @@ import {
 import {
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
+  sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import {
@@ -20,9 +21,14 @@ import type {
   TranscriptEventAppendOptions,
   TranscriptMessageAppendOptions,
 } from "./session-accessor.sqlite-contract.js";
+import { iterateUnindexedTranscriptNavigation } from "./session-accessor.sqlite-history-navigation.js";
 import { selectActiveTranscriptEventRows } from "./session-accessor.sqlite-projection-read.js";
-import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
-import { selectTranscriptAppendParentIdentity } from "./session-accessor.sqlite-transcript-state.queries.js";
+import type { CurrentTranscriptProjection } from "./session-accessor.sqlite-projection-read.js";
+import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
+import {
+  selectTranscriptAppendParentIdentity,
+  selectTranscriptNavigationIdentity,
+} from "./session-accessor.sqlite-transcript-state.queries.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { projectTranscriptNavigationSql } from "./session-model-context-projection.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
@@ -38,7 +44,9 @@ import { transcriptEventNavigationSql } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
 import {
   isSessionTranscriptLeafControl,
+  getTranscriptControlParent,
   parseSessionTranscriptTreeEntry,
+  resolveCanonicalParentId,
   resolveSessionTranscriptActiveLeafEntryId,
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
@@ -432,6 +440,27 @@ export function assertRecordingLeaf(
   }
 }
 
+function readNavigationIdentity(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  query: ReturnType<typeof selectTranscriptNavigationIdentity>,
+  projection?: CurrentTranscriptProjection,
+) {
+  const selected = query.select("ti.seq").limit(1);
+  return executeSqliteQueryTakeFirstSync(
+    database.db,
+    selected.$if(projection !== undefined, (q) =>
+      q.select((eb) =>
+        eb
+          .case()
+          .when("ti.event_type", "=", "leaf")
+          .then(typedNavigationCount(projection!, eb.ref("ti.seq")))
+          .end()
+          .as("typedCount"),
+      ),
+    ),
+  );
+}
+
 function readActiveTranscriptAppendParentId(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
@@ -450,10 +479,7 @@ function readActiveTranscriptAppendParentId(
     ? undefined
     : prepared && !actor
       ? prepared.latest
-      : executeSqliteQueryTakeFirstSync(
-          database.db,
-          selectTranscriptAppendParentIdentity(database, sessionId),
-        );
+      : readNavigationIdentity(database, selectTranscriptAppendParentIdentity(database, sessionId));
   const resolveFromNavigation = () =>
     scanSessionTranscriptTree(readTranscriptNavigationEvents(database, sessionId)).appendParentId;
   if (!retainedNavigation && !latest) {
@@ -517,27 +543,202 @@ function readActiveTranscriptAppendParentId(
   return resolveFromNavigation();
 }
 
+export function resolveSqliteKeptId(
+  projection: CurrentTranscriptProjection,
+  id: string,
+  beforeSeq?: number,
+) {
+  return resolveCanonicalParentId(id, createKeptControlReader(projection, "read", beforeSeq));
+}
+
+export function typedNavigationCount(
+  projection: CurrentTranscriptProjection,
+  throughSeq: number | Expression<number>,
+  excludedTypes: readonly string[] = [],
+) {
+  const eb = expressionBuilder();
+  if (projection.hasUnindexedPrefix) {
+    return eb.lit(0);
+  }
+  const {
+    database,
+    resolved: { sessionId },
+  } = projection;
+  const db = getSessionKysely(database.db);
+  const identities = db
+    .selectFrom("transcript_event_identities")
+    .where("session_id", "=", sessionId)
+    .where("seq", ">=", 0)
+    .where("seq", "<=", throughSeq);
+  const byType = identities.select("seq");
+  const unusable = byType
+    .where("event_type", "is", null)
+    .unionAll(byType.where("event_type", "in", ["", ...excludedTypes]))
+    .limit(1);
+  return eb
+    .case()
+    .when(eb.exists(unusable))
+    .then(0)
+    .else(identities.select((q) => q.fn.count<number>("seq").distinct().as("known")))
+    .end();
+}
+
+export function createKeptControlReader(
+  projection: CurrentTranscriptProjection,
+  intent: "read" | "rewrite",
+  beforeSeq?: number,
+) {
+  const {
+    database,
+    resolved: { sessionId },
+  } = projection;
+  const navigation = selectTranscriptNavigationIdentity(database, sessionId);
+  const read = (q: typeof navigation) => readNavigationIdentity(database, q);
+  let tree: ReturnType<typeof scanSessionTranscriptTree> | undefined;
+  const fromNavigation = (id: string, seq: number) => {
+    const rows = readTranscriptNavigationEvents(database, sessionId, seq);
+    tree = scanSessionTranscriptTree(rows);
+    if (intent === "rewrite" && tree.hasInvalidLeafControl) {
+      throw new Error("Invalid transcript retention selection");
+    }
+    return getTranscriptControlParent(tree.byId.get(id));
+  };
+  return (id: string) => {
+    const cached = tree?.byId.get(id);
+    if (cached) {
+      return getTranscriptControlParent(cached);
+    }
+    const leaf = readNavigationIdentity(
+      database,
+      navigation
+        .where("ti.event_id", "=", id)
+        .$if(beforeSeq !== undefined, (q) => q.where("ti.seq", "<", beforeSeq!)),
+      projection,
+    );
+    if (leaf && leaf.event_type !== "leaf") {
+      return !leaf.event_type && isSessionTranscriptLeafControl(JSON.parse(leaf.event_json))
+        ? fromNavigation(id, leaf.seq)
+        : undefined;
+    }
+    if (!leaf) {
+      const row = findUnindexedNavigationEntry(projection, id, beforeSeq);
+      return row && isSessionTranscriptLeafControl(row.event)
+        ? fromNavigation(id, row.event_seq)
+        : undefined;
+    }
+    const control = parseSessionTranscriptTreeEntry(JSON.parse(leaf.event_json));
+    if (!control) {
+      return undefined;
+    }
+    if (control.id !== id || control.leafId === undefined) {
+      throw new Error("Invalid transcript retention selection");
+    }
+    if (Number(leaf.typedCount) !== leaf.seq + 1) {
+      return fromNavigation(id, leaf.seq);
+    }
+    const prior = navigation.where("ti.seq", "<", leaf.seq);
+    const reset = read(prior.where("ti.event_type", "=", "reset").orderBy("ti.seq", "desc"));
+    const readSelfSelectionId = (row: typeof reset | undefined) => {
+      const entry = row && parseSessionTranscriptTreeEntry(JSON.parse(row.event_json));
+      return entry && entry.leafId === entry.id ? entry.id : undefined;
+    };
+    const needsReplay = () => {
+      const controls = navigation
+        .where("ti.seq", reset ? "<" : "<=", leaf.seq)
+        .where("ti.event_type", "=", "leaf")
+        .orderBy("ti.seq", "desc");
+      const firstUse = new Map<string, number>();
+      for (const row of iterateSqliteQuerySync(database.db, controls.select("ti.seq"))) {
+        if (reset && row.seq >= reset.seq) {
+          return true;
+        }
+        const entry = parseSessionTranscriptTreeEntry(JSON.parse(row.event_json));
+        if (!entry || entry.leafId === undefined) {
+          return true;
+        }
+        for (const ref of [entry.leafId, entry.appendParentId]) {
+          if (ref !== null) {
+            firstUse.set(ref, row.seq);
+          }
+        }
+      }
+      if (!firstUse.size) {
+        return false;
+      }
+      const references = prior.where("ti.event_id", "in", sqliteStringSet([...firstUse.keys()]));
+      for (const row of iterateSqliteQuerySync(database.db, references.select("ti.seq"))) {
+        const entry = parseSessionTranscriptTreeEntry(JSON.parse(row.event_json));
+        if (entry && row.seq < (firstUse.get(entry.id) ?? 0)) {
+          firstUse.delete(entry.id);
+        }
+      }
+      return firstUse.size !== 0;
+    };
+    if (!reset) {
+      return needsReplay() ? fromNavigation(id, leaf.seq) : control.leafId;
+    }
+    if (control.appendParentId === control.leafId && readSelfSelectionId(reset) && !needsReplay()) {
+      const target =
+        control.leafId === null ? undefined : read(prior.where("ti.event_id", "=", control.leafId));
+      const selected = readSelfSelectionId(
+        target && target.seq >= reset.seq ? target : read(prior.where("ti.seq", "=", leaf.seq - 1)),
+      );
+      if (selected) {
+        return selected;
+      }
+    }
+    return fromNavigation(id, leaf.seq);
+  };
+}
+
+export function findUnindexedNavigationEntry(
+  projection: CurrentTranscriptProjection,
+  id: string,
+  beforeSeq?: number,
+) {
+  for (const row of iterateUnindexedTranscriptNavigation(projection, {
+    eventIds: [id],
+    maxRawSeq: beforeSeq === undefined ? undefined : beforeSeq - 1,
+  })) {
+    if (row.event.id === id) {
+      return row;
+    }
+  }
+  return undefined;
+}
+
+export function selectTranscriptNavigationRows(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  throughSeq?: number,
+) {
+  return getSessionKysely(database.db)
+    .selectFrom("transcript_events")
+    .select(
+      projectTranscriptNavigationSql(database.db, transcriptEventNavigationSql(database.db)).as(
+        "event_json",
+      ),
+    )
+    .where("session_id", "=", sessionId)
+    .$if(throughSeq !== undefined, (query) => query.where("seq", "<=", throughSeq!))
+    .orderBy("seq", "asc");
+}
+
 function readTranscriptNavigationEvents(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
+  throughSeq?: number,
 ): unknown[] {
   const actor = readSessionActorTransactionState(database, { sessionId });
   if (actor?.transcript.complete) {
-    return structuredClone(actor.transcript.navigation);
+    const rows = actor.transcript.navigation;
+    const end = throughSeq === undefined ? -1 : rows.findIndex((row) => row.seq > throughSeq);
+    return structuredClone(end === -1 ? rows : rows.slice(0, end));
   }
-  const db = getSessionKysely(database.db);
   return Array.from(
     iterateSqliteQuerySync(
       database.db,
-      db
-        .selectFrom("transcript_events")
-        .select(
-          projectTranscriptNavigationSql(database.db, transcriptEventNavigationSql(database.db)).as(
-            "event_json",
-          ),
-        )
-        .where("session_id", "=", sessionId)
-        .orderBy("seq", "asc"),
+      selectTranscriptNavigationRows(database, sessionId, throughSeq),
     ),
     (row) => JSON.parse(row.event_json) as unknown,
   );

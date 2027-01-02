@@ -27,6 +27,7 @@ import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { withSessionCompactionPersistenceAsync } from "./session-compaction-persistence.js";
+import { prepareSessionManagerHydration } from "./session-manager-incognito.js";
 import { SessionTranscriptMessageCommittedError } from "./session-manager-message-error.js";
 import { keepPendingResults } from "./session-manager-view-types.js";
 import {
@@ -473,6 +474,181 @@ it("drains incognito reset windows with retained tool pairs and reports later re
     ids: [fresh],
   });
 });
+
+it("rejects full rewrite preparation after the memory owner closes", async () => {
+  const { target, binding } = await create("rewrite-closed-owner");
+  const manager = await SessionManager.openAsync(target);
+  await manager.appendMessageAsync(makeUserMessage("before close", 1));
+  memorySessionActorOwners.closeDatabase(binding);
+  await expect(manager.prepareTranscriptRewriteAsync()).rejects.toThrow(
+    "Incognito session actor owner is closed",
+  );
+});
+
+it("pages missing incognito entries by encoded bytes without charging retained rows", async () => {
+  const { target } = await create("rewrite-page-bytes");
+  const manager = await SessionManager.openAsync(target);
+  const text = "界".repeat(130_000);
+  const append = async (timestamp: number) =>
+    expectDefined(
+      await manager.appendMessageAsync(makeUserMessage(text, timestamp)),
+      "large entry",
+    );
+  const retained = await append(1);
+  const first = await append(2);
+  const second = await append(3);
+  const third = await append(4);
+  const reader = prepareSessionManagerHydration(target, { manager });
+  const { version } = await reader.readMaintenance({ operation: "version" });
+  assert(version);
+  const read = (entryId: string) =>
+    reader.readMaintenance({ operation: "rewrite", version, entryId, retainedIds: [retained] });
+  const start = await read(retained);
+  expect(start.rewrite?.order).toEqual([retained, first, second]);
+  expect(start.rewrite?.nextEntryId).toBe(third);
+  expect(start.events).toHaveLength(2);
+  const end = await read(third);
+  expect(end.rewrite?.order).toEqual([third]);
+  expect(end.rewrite?.nextEntryId).toBeUndefined();
+  expect(end.events).toHaveLength(1);
+});
+
+it.each(["new root", "earlier leaf", "resident sibling"])(
+  "rewrites only the bounded incognito selection on a %s",
+  async (scenario) => {
+    const { target } = await create(scenario.replace(" ", "-"));
+    const manager = await SessionManager.openAsync(target);
+    const previous = expectDefined(
+      await manager.appendMessageAsync(makeUserMessage("old turn", 1)),
+      "previous",
+    );
+    if (scenario === "new root") {
+      await manager.appendCompactionAsync("older summary", previous, 10);
+      await manager.resetLeafAsync();
+    }
+    const selected = expectDefined(
+      await manager.appendMessageAsync(makeUserMessage("selected", 2)),
+      "selected",
+    );
+    if (scenario === "resident sibling") {
+      await manager.appendMessageAsync(
+        Object.assign(makeUserMessage("/status", 3), { excludeFromContext: true as const }),
+      );
+    }
+    if (scenario === "earlier leaf") {
+      const later = expectDefined(
+        await manager.appendMessageAsync(makeUserMessage("later", 3)),
+        "later",
+      );
+      await manager.appendLeafControlAsync({
+        targetId: selected,
+        appendParentId: later,
+        appendMode: "side",
+      });
+    }
+    const view = await SessionManager.openAsync(target, undefined, {
+      maxEvents: 20,
+      maxBytes: 8192,
+    });
+    if (scenario === "resident sibling") {
+      await view.appendLeafControlAsync({ targetId: previous, appendParentId: previous });
+      await view.appendMessageAsync(makeUserMessage("alternative", 4));
+      await view.branchAsync(selected);
+      const saved = await SessionManager.openAsync(target);
+      expect(saved.getBranch().at(-1)).toMatchObject({ message: { content: "alternative" } });
+    }
+    expect(view.getBranch().at(-1)?.id).toBe(selected);
+    await expect(
+      rewriteTranscriptEntriesInSessionManager({
+        sessionManager: view,
+        replacements: [{ entryId: selected, message: makeUserMessage("updated", 2) }],
+      }),
+    ).resolves.toMatchObject({ changed: true, rewrittenEntries: 1 });
+    const reopened = await SessionManager.openAsync(target);
+    const path = reopened.getBranch();
+    expect(path).toHaveLength(scenario === "new root" ? 1 : 2);
+    expect(path.at(-1)).toMatchObject({
+      parentId: scenario === "new root" ? null : previous,
+      message: { content: "updated" },
+    });
+    expect(view.getBranch()).toEqual(path);
+  },
+);
+
+it("remaps the selected compaction start when the memory view omits its leaf control", async () => {
+  const { target } = await create("selection-kept");
+  const manager = await SessionManager.openAsync(target);
+  const first = expectDefined(
+    await manager.appendMessageAsync(makeUserMessage("before", 1)),
+    "first",
+  );
+  await manager.appendMessageAsync(makeUserMessage("abandoned", 2));
+  const selection = await manager.appendLeafControlAsync({
+    targetId: first,
+    appendParentId: first,
+  });
+  await manager.appendCompactionAsync("summary", selection.id, 10);
+  const view = await SessionManager.openAsync(target, undefined, { maxEvents: 20, maxBytes: 8192 });
+  await expect(
+    rewriteTranscriptEntriesInSessionManager({
+      sessionManager: view,
+      replacements: [{ entryId: first, message: makeUserMessage("after", 1) }],
+    }),
+  ).resolves.toMatchObject({ changed: true });
+  const branch = (await SessionManager.openAsync(target)).getBranch();
+  expect(branch).toHaveLength(2);
+  expect(branch[0]).toMatchObject({ message: { content: "after" } });
+  expect(branch[1]).toMatchObject({ type: "compaction", firstKeptEntryId: branch[0]!.id });
+});
+
+it.each(["initial", "live", "reset"])(
+  "keeps later turns after an excluded selection (%s)",
+  async (mode) => {
+    const { target } = await create(`selection-prefix-${mode}`);
+    const seed = await SessionManager.openAsync(target);
+    await seed.appendMessageAsync(makeUserMessage("before", 1));
+    const hidden = expectDefined(
+      await seed.appendMessageAsync(
+        Object.assign(makeUserMessage("/status", 2), { excludeFromContext: true as const }),
+      ),
+      "hidden",
+    );
+    const selection = await seed.appendLeafControlAsync({
+      targetId: hidden,
+      appendParentId: hidden,
+    });
+    const edit = expectDefined(await seed.appendMessageAsync(makeUserMessage("keep", 3)), "edit");
+
+    const openBounded = () =>
+      SessionManager.openAsync(target, undefined, { maxEvents: 20, maxBytes: 8192 });
+    const users = (reader: SessionManager) =>
+      reader.buildSessionContext().messages.filter((message) => message.role === "user");
+    if (mode === "reset") {
+      const bounded = await openBounded();
+      await bounded.appendResetBoundaryAsync("idle", selection.id);
+      const kept = users(bounded);
+      expect(kept).toContainEqual(expect.objectContaining({ content: "keep" }));
+      expect(kept).not.toContainEqual(expect.objectContaining({ content: "before" }));
+      expect(users(await openBounded())).toEqual(kept);
+      await expect(drainVisible({ ...target, start: "reset-window" })).resolves.toMatchObject({
+        ids: [hidden, edit],
+      });
+      return;
+    }
+    const live = mode === "live" ? await openBounded() : undefined;
+    await (live ?? seed).appendCompactionAsync("summary", selection.id, 10);
+    const view = live ?? (await openBounded());
+    expect(users(view)).toMatchObject([{ content: "keep" }]);
+    await expect(
+      rewriteTranscriptEntriesInSessionManager({
+        sessionManager: view,
+        replacements: [{ entryId: edit, message: makeUserMessage("edited", 3) }],
+      }),
+    ).resolves.toMatchObject({ changed: true });
+    expect(users(view)).toMatchObject([{ content: "edited" }]);
+    expect(users(await openBounded())).toEqual(users(view));
+  },
+);
 
 it("records the replaced entry id on repeated incognito rewrites", async () => {
   const { target } = await create("rewrite-markers");

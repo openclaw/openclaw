@@ -21,6 +21,7 @@ import {
   transcriptEventContextEligibility,
 } from "./session-transcript-projection-append.js";
 import {
+  resolveTranscriptKeptId,
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
 } from "./transcript-tree.js";
@@ -65,8 +66,12 @@ export function readSessionActorBoundedHistory(
   );
   const boundary = boundaries.at(-1);
   const boundaryEvent = !boundedLimits && boundary?.event;
+  const retainedStart = (id: unknown) => {
+    const start = resolveTranscriptKeptId(navigation, id);
+    return active.find((row) => row.node.id === start);
+  };
   const firstKept = isRecord(boundaryEvent)
-    ? active.find((row) => row.node.id === boundaryEvent.firstKeptEntryId)
+    ? retainedStart(boundaryEvent.firstKeptEntryId)
     : undefined;
   const contextStart =
     firstKept && boundary && firstKept.activePosition < boundary.activePosition
@@ -186,7 +191,7 @@ export function readSessionActorBoundedHistory(
     ) {
       continue;
     }
-    const first = active.find((candidate) => candidate.node.id === event.firstKeptEntryId);
+    const first = retainedStart(event.firstKeptEntryId);
     if (!first) {
       continue;
     }
