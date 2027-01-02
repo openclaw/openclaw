@@ -71,6 +71,7 @@ export function isCiProofTestFile(file: string): boolean {
 }
 
 const RELEASE_ONLY_RUNTIME_TEST_FILES = [
+  "extensions/telegram/src/telegram-client-public.test.ts",
   "extensions/codex/src/app-server/thread-lifecycle.warm-cleanup.native.test.ts",
   "src/agents/agent-bundle-mcp-retention.test.ts",
   "src/agents/harness/acp-native-execution.process.test.ts",

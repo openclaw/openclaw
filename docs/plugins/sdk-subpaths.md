@@ -279,6 +279,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/channel-runtime-context` | Generic channel runtime-context registration and lookup helpers |
     | `plugin-sdk/runtime-store` | `createPluginRuntimeStore` |
     | `plugin-sdk/plugin-command-runtime` | Native plugin command candidates, catalog decisions, and selected dispatch execution |
+    | `plugin-sdk/plugin-hook-runtime` | `getGlobalHookRunner` for native hook dispatch through the existing host-owned runner; no command, HTTP or registry-management exports |
     | `plugin-sdk/plugin-runtime` | Deprecated broad barrel for command/hook/http/interactive helpers; prefer focused subpaths |
     | `plugin-sdk/hook-runtime` | Deprecated broad barrel for webhook/internal hook helpers; prefer focused subpaths |
     | `plugin-sdk/lazy-runtime` | `createLazyRuntimeModule`, `createLazyRuntimeMethod`, `createLazyRuntimeSurface` |
