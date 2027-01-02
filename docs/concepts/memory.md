@@ -125,7 +125,7 @@ dashboards, bridge mode, and Obsidian-friendly workflows.
 
 ## Automatic memory flush
 
-Before [compaction](/concepts/compaction) summarizes your conversation, OpenClaw runs a silent turn that reminds the agent to save important context to memory. This is on by default. To turn it off, set `agents.defaults.compaction.memoryFlush.enabled: false`.
+Before [compaction](/concepts/compaction) summarizes your conversation, OpenClaw runs a silent turn that reminds the agent to save important context to memory. If a reply compacts before that, the notes are saved after the reply. This is on by default. To turn it off, set `agents.defaults.compaction.memoryFlush.enabled: false`.
 
 - The built-in plugin adds new text to the daily note. It never rewrites existing notes. Another memory plugin can save with its own tools.
 - The built-in flush is skipped when the sandbox gives read-only or no workspace access. Skipping or failing the flush does not stop compaction.

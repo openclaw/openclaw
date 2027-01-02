@@ -87,6 +87,8 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   let execApprovalsTarget: "gateway" | "node" = "gateway";
   let execApprovalsTargetNodeId: string | null = null;
   let routeDataInitialized = false;
+  let inventoryPresented = false;
+  const inventoryReads = new Set<"nodes" | "devices">();
   let stopGatewayEvents: (() => void) | undefined;
   let publishData = () => {};
   const pageData = projectMutableSource(
@@ -438,6 +440,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       void presenceTask.run();
       return;
     }
+    inventoryPresented ||= data.devices.connected && data.devices.client !== null;
     policyActions.retire();
     dataState = {
       ...data.devices,
@@ -454,6 +457,8 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   }
 
   function resetServerState(snapshot: ApplicationGatewaySnapshot) {
+    inventoryPresented = false;
+    inventoryReads.clear();
     setEditing(undefined);
     policyActions.retire();
     inventoryActions.retire();
@@ -549,12 +554,19 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     const state = dataState;
     const epoch = gatewayBinding.epoch;
     const queued = kind === "nodes" ? state.nodesLoading : state.devicesLoading;
-    const result = runPageTask((current) =>
-      kind === "nodes" ? loadNodes(current, { quiet }) : loadDevices(current, { quiet }),
-    );
+    const setRead = kind === "nodes" ? setNodesRead : setDevicesRead;
+    const presentRead = () => {
+      if (state === dataState && !inventoryPresented) {
+        inventoryReads.add(kind);
+        setRead(null);
+        publishData();
+      }
+    };
+    const load = kind === "nodes" ? loadNodes : loadDevices;
+    const result = runPageTask((current) => load(current, { quiet, onSettled: presentRead }));
     if (!queued) {
       const receipt = { gateway, state, epoch, result };
-      (kind === "nodes" ? setNodesRead : setDevicesRead)(receipt);
+      setRead(receipt);
     }
     return result;
   }
@@ -633,11 +645,18 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     const devices = pageData.read();
     const { state: config, canPatch } = configRead();
     const gatewaySnapshot = gatewayBinding.snapshot ?? context.gateway.snapshot;
+    const waitingForInventory =
+      (gatewaySnapshot.phase === "connecting" && !gatewaySnapshot.lastError) ||
+      (devices.connected &&
+        devices.client !== null &&
+        ((canRead && !inventoryReads.has("nodes")) ||
+          (canManagePairing && !inventoryReads.has("devices"))));
+    inventoryPresented ||= routeDataInitialized && !waitingForInventory;
     return {
       configRead: policyReads.config,
       execApprovalsRead: policyReads.approvals,
       loading: devices.nodesLoading,
-      initialInventoryReady: routeDataInitialized,
+      initialInventoryReady: inventoryPresented,
       inventoryRead,
       inventoryScope: devices,
       onEditSsh: (machine) => setEditing(machine),

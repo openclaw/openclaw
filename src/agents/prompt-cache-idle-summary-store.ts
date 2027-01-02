@@ -44,7 +44,7 @@ function storedIdleSummary(
     },
     expiresAt,
     endedAt,
-    ...(idle.notesDue === "return" ? { notesOwed: true } : {}),
+    notesOwed: idle.notesDue === true,
     result: {
       summary: result.summary,
       firstKeptEntryId: result.firstKeptEntryId,
@@ -56,9 +56,11 @@ function storedIdleSummary(
 
 /** Saves a held summary on its session row, so a Gateway restart keeps it. */
 export function persistIdleSummary(idle: PromptCacheIdleCompaction): Promise<void> {
-  return idle.row && idle.notesDue !== true
-    ? write(idle.row, { idleSummary: storedIdleSummary(idle) })
-    : Promise.resolve();
+  if (!idle.row) {
+    return Promise.resolve();
+  }
+  idle.stored = true;
+  return write(idle.row, { idleSummary: storedIdleSummary(idle) });
 }
 
 /** Stores a held summary once no notes attempt remains: saved, not needed or given up. */
@@ -75,23 +77,26 @@ export async function settleIdleSummaryNotes(
 
 /** Removes a summary no longer held from its session row. */
 export function releaseIdleSummary(idle: PromptCacheIdleCompaction): Promise<void> {
-  return idle.row ? write(idle.row, { idleSummary: undefined }) : Promise.resolve();
+  return idle.row && idle.stored ? write(idle.row, { idleSummary: undefined }) : Promise.resolve();
 }
 
-/** Leaves an applied summary on its session row until the turn's notes are saved. */
-export function persistAppliedIdleSummary(idle: PromptCacheIdleCompaction): Promise<void> {
-  if (!idle.row) {
-    return Promise.resolve();
-  }
-  const { agentId, sessionKey } = idle.source;
-  promptCacheKeepWarmState.owedNotes.add(promptCacheKeepWarmCandidateKey(agentId, sessionKey));
-  return write(idle.row, { idleSummary: { ...storedIdleSummary(idle), applied: true } });
+/** What a compaction commits beside its summary while the notes of that history are not saved. */
+export function appliedIdleSummary(idle: PromptCacheIdleCompaction): SessionIdleSummary {
+  return { ...storedIdleSummary(idle), applied: true };
 }
 
 /** The history an applied summary replaced, while its notes are still due. */
 export function readOwedNotesSource(entry: { idleSummary?: unknown } | undefined) {
   const stored = entry?.idleSummary;
   return isStoredIdleSummary(stored) && stored.applied ? stored.source : undefined;
+}
+
+/** Due notes outlast a reset; without an expiry they never fall back to the new chat. */
+export function keepOwedNotes(entry: { idleSummary?: unknown }) {
+  const stored = entry.idleSummary;
+  return isStoredIdleSummary(stored) && stored.applied
+    ? { ...stored, expiresAt: Number.MAX_SAFE_INTEGER }
+    : undefined;
 }
 
 /** Whether a turn of this process applied an idle summary whose notes are still due. */
@@ -132,6 +137,9 @@ export function restoreHeldIdleSummary(params: {
   const { key, target, entry, row } = params;
   const current = held.get(key, target);
   const stored = entry?.idleSummary;
+  if (readOwedNotesSource(entry)) {
+    promptCacheKeepWarmState.owedNotes.add(key);
+  }
   // Settings that turn idle summaries off retire a held or stored one even when no request
   // boundary runs; a summary mid-append settles through its own recovery.
   if (isIdleSummaryDisabled(params.config) && !current?.pendingAppend) {
@@ -154,7 +162,8 @@ export function restoreHeldIdleSummary(params: {
   const idle: PromptCacheIdleCompaction = {
     ...stored,
     row,
-    notesDue: stored.notesOwed ? "return" : "restored",
+    stored: true,
+    ...(stored.notesOwed === false ? {} : { notesDue: true as const }),
   };
   {
     using preparation = held.prepare(key, target);

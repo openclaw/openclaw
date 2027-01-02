@@ -75,6 +75,44 @@ it.each([
   },
 );
 
+it.each([true, false])("rechecks the Darwin group after ps cannot start (reaped=%s)", (reaped) => {
+  const denied = () => {
+    throw Object.assign(new Error("group denied"), { code: "EPERM" });
+  };
+  const kill = vi
+    .spyOn(process, "kill")
+    .mockImplementation(() => {
+      if (reaped) {
+        throw Object.assign(new Error("group reaped"), { code: "ESRCH" });
+      }
+      return true;
+    })
+    .mockImplementationOnce(denied);
+  vi.mocked(spawnSync).mockReturnValue(
+    psResult("", {
+      error: Object.assign(new Error("ps unavailable"), { code: "EMFILE" }),
+      status: null,
+      stdout: undefined,
+    }),
+  );
+  const onIndeterminate = vi.fn();
+  expect(
+    inspectManagedProcessGroup(
+      { pid: 12345, exitCode: 0, signalCode: null },
+      { platform: "darwin", errorPolicy: "indeterminate", onIndeterminate },
+    ),
+  ).toBe(reaped ? "dead" : "indeterminate");
+  expect(kill).toHaveBeenCalledTimes(2);
+  if (!reaped) {
+    expect(onIndeterminate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        census: expect.objectContaining({ status: null, error: "EMFILE", rows: "" }),
+        recheck: "live",
+      }),
+    );
+  }
+});
+
 it("uses a mode-independent Darwin census after the group leader exits", () => {
   vi.spyOn(process, "kill").mockImplementation(() => {
     throw Object.assign(new Error("group denied"), { code: "EPERM" });

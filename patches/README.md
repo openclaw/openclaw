@@ -239,20 +239,23 @@ real Baileys voice-note payload from deterministic PCM and checks its complete
 64-byte waveform. Isolated dependency proof also covered Buffer, file, and
 stream decoding, WAV and Ogg Opus voice payloads, and malformed-audio handling.
 The plugin package owner bundles patched runtime dependencies so installed
-WhatsApp plugins retain the adapter. Retire the adapter when the
-[upstream decoder change](https://github.com/WhiskeySockets/Baileys/pull/3086)
-passes the same voice-note regression.
+WhatsApp plugins retain the adapter. Baileys 7.3.1 includes the
+[upstream decoder change](https://github.com/WhiskeySockets/Baileys/pull/3086).
+Run the same voice-note regression against the unpatched candidate.
 
 The [Bun upload change](https://github.com/WhiskeySockets/Baileys/pull/3256)
 selects the existing Node HTTP uploader to preserve proxy agents and replayable
-redirect bodies. [Baileys 7.3.1](https://github.com/WhiskeySockets/Baileys/blob/0a8550e56691ac99b1ca35d4f06cf5bd87c38132/packages/baileys/src/Utils/messages-media.ts#L1410)
-still omits the error message from upload warnings when the stack is missing.
+redirect bodies. [Baileys 7.4.0 still logs only the stack](https://github.com/WhiskeySockets/Baileys/blob/v7.4.0/packages/baileys/src/Utils/messages-media.ts#L1744-L1747).
+If the error has no stack, the upload warning loses the error message.
 Retire the upload repair when unpatched Baileys passes
 `extensions/whatsapp/src/session.media-upload.test.ts` on Node and supported Bun.
 
-The download repair uses `pipeline()` to forward response errors to the decrypt
-stream. A truncated body must fail the download and leave the Gateway running.
-Retire it when the unpatched release passes the cut-short body case in
+[Baileys 7.4.0 uses `pipeline()`](https://github.com/WhiskeySockets/Baileys/blob/v7.4.0/packages/baileys/src/Utils/messages-media.ts#L1362-L1367)
+to forward response errors to the decrypt stream. Before removing the download
+repair, verify that a truncated body fails the download and leaves the Gateway
+running. The server must send a partial body and the client must return a
+stream. Rejecting the fixture URL before the request can produce the same
+attachment notice. Use the cut-short body case in
 `extensions/whatsapp/src/inbound/message-enrichment.test.ts`.
 
 Baileys now supplies the [status handler](https://github.com/WhiskeySockets/Baileys/pull/2958)
@@ -262,11 +265,16 @@ socket acknowledges an empty status and delivers the next message, both live
 and after reconnecting. The directory-only check in
 `extensions/whatsapp/src/session.test.ts` verifies that the listener is removed.
 
-Before upgrading, check that the candidate connects to the
-[Crabline test server](https://github.com/openclaw/crabline/pull/410#issuecomment-7904250535).
-Crabline reported connection failures with 7.0.2 through 7.2.1. Check
-`extensions/whatsapp/src/creds-files.ts` and the account migration tests against
-the candidate’s file layout. Baileys 7.1.0 introduced
+For the Baileys upgrade tests, use a Crabline build with [local server verification](https://github.com/openclaw/crabline/pull/426)
+and [HTTPS audio](https://github.com/openclaw/crabline/pull/428). Versions
+0.2.4 and 0.2.6 lack these options. The [Baileys 7.3.1 tests](https://github.com/openclaw/crabline/pull/429)
+start the test server with `baileysNoiseRoot: "local"` and pass its
+`baileysSocketOptions` to the client. For the download fixture, provide a
+matching `directPath`, the HTTPS host and port, and an agent that trusts the
+test certificate. Follow the [audio setup](https://github.com/openclaw/crabline/blob/f63707029eb277b6b7bdfaced4ff9f57b0836a8c/docs/channel-setup.md#whatsapp).
+
+Check `extensions/whatsapp/src/creds-files.ts` and the account migration tests
+against the candidate’s file layout. Baileys 7.1.0 introduced
 [per-file backups](https://github.com/WhiskeySockets/Baileys/blob/v7.1.0/packages/baileys/src/Utils/use-multi-file-auth-state.ts#L143-L154).
 Version 7.2.0 added the
 [`message-secret` category](https://github.com/WhiskeySockets/Baileys/blob/v7.2.0/packages/baileys/src/Types/Auth.ts#L120).
@@ -407,7 +415,14 @@ pnpm install --fix-lockfile
 pnpm lobster:validators:check
 ```
 
-Lobster [moved the fixed checks to build time](https://github.com/openclaw/lobster/pull/240).
-Dynamic schemas still need the request-scoped compiler hook and separate caches.
-Remove this patch and its exact-version guard when a published version passes the
-Lobster runner validation suite and the AOT/codegen-ban probe without the patch.
+Lobster [builds the fixed validators](https://github.com/openclaw/lobster/pull/240)
+and [scopes the schema compiler to each request](https://github.com/openclaw/lobster/pull/263).
+The published 2026.12.1 and 2026.12.2-beta.1 packages lack `withSchemaCompiler`.
+Wait for a release that exports it from `@clawdbot/lobster/core`.
+
+When testing that release, replace the private generated-file import in
+`extensions/lobster/src/lobster-runner.validation.test.ts` with a check through
+the public `llm.invoke` command. Lobster now [tests the Unicode boundary in its own build](https://github.com/openclaw/lobster/pull/265).
+Verify both runner profiles, cache isolation and the Node probe with string
+code generation disabled. Remove the patch, generator and version guard together
+once the unpatched package passes.

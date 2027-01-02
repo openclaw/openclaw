@@ -3,16 +3,19 @@ import { describe, expect, it } from "vitest";
 import { buildExecAutoReviewInputForShellCommand } from "./agent-harness-exec-review-runtime.js";
 
 describe("agent harness exec auto-review input", () => {
-  it("preserves ordinary single-command auto-review input", async () => {
+  it.each([
+    ["node --version", ["node", "--version"]],
+    [" \tcat report\u00a0", ["cat", "report\u00a0"]],
+  ] as const)("preserves single-command auto-review input for %j", async (command, argv) => {
     await expect(
       buildExecAutoReviewInputForShellCommand({
-        command: "node --version",
+        command,
         cwd: process.cwd(),
         host: "codex-app-server",
       }),
     ).resolves.toMatchObject({
-      command: "node --version",
-      argv: ["node", "--version"],
+      command,
+      argv,
       host: "codex-app-server",
       reason: "approval-required",
     });

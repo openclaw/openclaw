@@ -32,10 +32,7 @@ export type ProfileSource = readonly [
         fallback: "cacheRetention" | "defaultThinkingLevel";
       }
     | {
-        consumer:
-          | "anthropic-api-key-config"
-          | "anthropic-modern-catalog"
-          | "mantle-claude-transport";
+        consumer: "anthropic-claude-bootstrap" | "mantle-claude-transport";
       }
     | {
         provider: string;
@@ -84,15 +81,67 @@ export type ProfileSource = readonly [
       },
 ];
 
+type OpenAIProfileRoute = Readonly<{
+  profileName: `openai-gpt-${string}`;
+  parentProfileId: `openclaw/${string}`;
+  classId: `openclaw:${string}`;
+}>;
+
+type AnthropicOpusProfileRoutes =
+  typeof import("../extensions/anthropic/model-profile-routes.ts").ANTHROPIC_OPUS_PROFILE_ROUTES;
+
+type NamedHostProfileSource = Readonly<{
+  profileFile: `extensions/${string}/model-profiles/${string}.yml`;
+  profileName: string;
+}>;
+
+type NamedHostProfileBinding = Readonly<{
+  provider: string;
+  canonicalModelId: string;
+  defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
+}>;
+
 export type ProfileRegistration =
   | ProfileSource
   | readonly [
       exportStem: string,
       source: Readonly<{
-        profileName: `openai-gpt-${string}`;
-        parentProfileId: `openclaw/${string}`;
-        classId: `openclaw:${string}`;
+        profileFile: `extensions/${string}/model-profiles/${string}.yml`;
+        profileName?: string;
+        outputBasename?: never;
       }>,
+      binding: Readonly<{ provider: string; model: string; scope: "catalog" }>,
+    ]
+  | readonly [
+      exportStem: string,
+      source: NamedHostProfileSource & Readonly<{ outputBasename?: never }>,
+      binding: NamedHostProfileBinding & Readonly<{ fallback?: never }>,
+    ]
+  | readonly [
+      exportStem: string,
+      source: NamedHostProfileSource & Readonly<{ outputBasename: string }>,
+      binding: NamedHostProfileBinding & Readonly<{ fallback: "defaultThinkingLevel" }>,
+    ]
+  | readonly [
+      exportStem: "ANTHROPIC_SONNET_55" | "ANTHROPIC_OPUS_SONNET_5" | "ANTHROPIC_MYTHOS_5",
+      source: Readonly<{ reasoningProfile: "anthropic-claude-5" }>,
+      binding?: never,
+    ]
+  | readonly [
+      exportStem: "ANTHROPIC_OPUS_56" | "ANTHROPIC_OPUS_5",
+      source: AnthropicOpusProfileRoutes[keyof AnthropicOpusProfileRoutes] & {
+        wireModelIds?: never;
+      },
+      binding?: never,
+    ]
+  | readonly [
+      exportStem: string,
+      source: OpenAIProfileRoute & { wireModelIds?: never },
+      binding?: never,
+    ]
+  | readonly [
+      exportStem: "OPENAI_GPT6_ASTRA",
+      source: OpenAIProfileRoute & { readonly wireModelIds?: readonly string[] },
       binding?: never,
     ];
 

@@ -18,7 +18,7 @@ function captureSessionRestartOperatorSource(
   }
   try {
     // A run started by a restricted session resumes under that session's ceiling.
-    const permissionCeiling = readReplyOperationPermissionCeiling(operation);
+    const permissionCeiling = readReplyOperationPermissionCeiling(operation, { forRestart: true });
     const capture = (authority: Parameters<typeof captureOrdinaryOperatorRecoverySource>[0]) => {
       const source: QueuedOperatorRecoverySource = captureOrdinaryOperatorRecoverySource(
         authority,

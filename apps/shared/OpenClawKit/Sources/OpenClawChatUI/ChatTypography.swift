@@ -115,7 +115,7 @@ public enum OpenClawChatTypography {
     }
 
     /// `face` at `size`, or the system font at the same readable size when the theme uses it.
-    private static func themed(
+    static func themed(
         _ face: OpenClawFontFace,
         size: CGFloat,
         weight: Font.Weight,

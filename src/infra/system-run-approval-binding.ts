@@ -25,7 +25,10 @@ import {
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import { normalizeHostOverrideEnvVarKey } from "./host-env-security.js";
 import { resolveEnvironmentValue } from "./process-env.js";
-import { resolvePowerShellInvocation } from "./shell-inline-command.js";
+import {
+  resolvePowerShellInvocation,
+  trimShellBoundaryWhitespace,
+} from "./shell-inline-command.js";
 import {
   extractShellWrapperInlineCommand,
   hasPosixShellStartupBeforeInlineCommand,
@@ -244,7 +247,8 @@ export async function resolveMutableFileOperandSnapshot(params: {
   const target = await resolveSystemRunMutableFileOperandTarget(params);
   if (!target.ok || target.argvIndex === null) {
     if (
-      params.shellCommand?.includes("\n") &&
+      params.shellCommand &&
+      trimShellBoundaryWhitespace(params.shellCommand).includes("\n") &&
       (target.ok || target.reason === "unsupported-command-shape")
     ) {
       const plan = await planShellAuthorization({
@@ -995,7 +999,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       const identity = {
         ...(launcher?.profileArgPattern ? { profile: launcher } : {}),
         executable: true as const,
-        literalArgv: !params.shellCommand,
+        literalArgv: !params.shellCommand || execution.rawExecutable === `./${segment.argv[0]}`,
         argv:
           execution === segment.resolution?.execution
             ? [...segment.argv]
