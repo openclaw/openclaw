@@ -571,19 +571,65 @@ describe("when nobody sees the reply", () => {
   });
 });
 
-it("keeps an answer when a plugin drops the steps of a turn", async () => {
+function dropSteps(drops: (text: string) => boolean = () => true) {
   const dropped: string[] = [];
   const handler = (event: unknown) => {
     const { message } = event as { message: Record<string, unknown> };
-    if (message.role !== "assistant" || message.stopReason !== "toolUse") {
+    const text = messageText(message);
+    if (message.role !== "assistant" || message.stopReason !== "toolUse" || !drops(text)) {
       return undefined;
     }
-    dropped.push(messageText(message));
+    dropped.push(text);
     return { block: true };
   };
   initializeGlobalHookRunner(
     createMockPluginRegistry([{ hookName: "before_message_write", handler }]),
   );
+  return dropped;
+}
+
+it.each(["before", "during"])(
+  "keeps an answer a plugin dropped %s a steer out of the next reply",
+  async (when) => {
+    const dropped = dropSteps();
+    if (when === "before") {
+      await f.item({ id: "note", type: "agentMessage", phase: "commentary", text: "Just a note." });
+      await vi.waitFor(() => expect(dropped).toContain(prefixText), fastWait);
+    }
+    expect(f.queue()).toBe(true);
+    await vi.waitFor(() => expect(f.accepted).toHaveBeenCalledExactlyOnceWith(true), fastWait);
+    const coda = { ...prefix, id: "coda", text: codaText };
+    await f.item(coda);
+    await f.complete([prefix, coda]);
+    expect((await f.run).assistantTexts).toEqual([codaText]);
+    const texts = (await f.readMessages())
+      .map(messageText)
+      .filter((text) => [prefixText, steerText, codaText].includes(text));
+    expect(texts).toEqual([steerText, codaText]);
+    expect(dropped.filter((text) => text === prefixText)).toHaveLength(1);
+  },
+);
+
+it("saves the rest of a draft whose first part a plugin dropped", async () => {
+  const dropped = dropSteps((text) => text === "Half a draft");
+  await streamDraft();
+  expect(f.queue()).toBe(true);
+  await vi.waitFor(() => expect(f.accepted).toHaveBeenCalledExactlyOnceWith(true), fastWait);
+  expect(dropped).toEqual(["Half a draft"]);
+  const whole = { ...draft, text: "Half a draft, now whole." };
+  const coda = { ...prefix, id: "coda", text: codaText };
+  for (const item of [whole, command, coda]) {
+    await f.item(item);
+  }
+  await f.complete([prefix, whole, command, coda]);
+  await f.run;
+  const texts = (await f.readMessages()).map(messageText);
+  expect(texts.filter((text) => text.includes("now whole."))).toHaveLength(1);
+  expect(texts.filter((text) => text === codaText)).toHaveLength(1);
+});
+
+it("keeps an answer when a plugin drops the steps of a turn", async () => {
+  const dropped = dropSteps();
   const note = { id: "note", type: "agentMessage", phase: "commentary", text: "Just a note." };
   const second = { ...note, id: "second-note", text: "Another note." };
   await f.item(note);
