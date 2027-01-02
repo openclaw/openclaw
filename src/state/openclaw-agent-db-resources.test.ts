@@ -389,6 +389,71 @@ it.each([
   },
 );
 
+it.each(["prototype", "own", "getter"] as const)(
+  "preserves %s resource fields, methods, and receiver while draining",
+  async (mode) => {
+    const events: string[] = [];
+    const dbPath = path.join(root, `class-resource-${mode}.sqlite`);
+    class Resource {
+      agentId = "worker";
+      path = dbPath;
+      #events = events;
+
+      revoke() {
+        this.#events.push("revoke");
+      }
+
+      async close() {
+        await Promise.resolve();
+        this.#events.push("close");
+      }
+    }
+    class GetterResource {
+      #agentId = "worker";
+      #databasePath = dbPath;
+      #events = events;
+
+      get agentId() {
+        return this.#agentId;
+      }
+
+      get path() {
+        return this.#databasePath;
+      }
+
+      revoke() {
+        this.#events.push("revoke");
+      }
+
+      async close() {
+        await Promise.resolve();
+        this.#events.push("close");
+      }
+    }
+    const held =
+      mode === "own"
+        ? Object.assign(new Resource(), {
+            // oxlint-disable-next-line typescript/unbound-method
+            revoke: Resource.prototype.revoke,
+            // oxlint-disable-next-line typescript/unbound-method
+            close: Resource.prototype.close,
+          })
+        : mode === "getter"
+          ? new GetterResource()
+          : new Resource();
+    const unregister = registerKnown(held);
+    try {
+      await drainResources(held, async () => {
+        events.push("native");
+      });
+      expect(events).toEqual(["revoke", "close", "native"]);
+      expect(hasResources(held)).toBe(false);
+    } finally {
+      unregister();
+    }
+  },
+);
+
 it.each(["complete", "native-failure"] as const)(
   "drains resources before native %s and restores admission",
   async (ending) => {
