@@ -249,6 +249,7 @@ class ChatControllerOutboxTest {
     val sentThinkingLevels = mutableListOf<String?>()
     var createFailure: Throwable? = null
     var createReplyLost: Throwable? = null
+    val refusedCreates = mutableListOf<JsonObject>()
     val sentQueueModes = mutableListOf<String?>()
     val sentAttachmentFileNames = mutableListOf<List<String>>()
     val historyAgentIds = mutableListOf<String?>()
@@ -296,6 +297,7 @@ class ChatControllerOutboxTest {
           assertTrue("The chat exists before its first message", params["key"]?.let { (it as JsonPrimitive).content } !in sentSessionKeys)
           createFailure?.let {
             createFailure = null
+            refusedCreates += params
             throw it
           }
           val replay = createdChats.any { it["idempotencyKey"] == params["idempotencyKey"] }
@@ -303,11 +305,11 @@ class ChatControllerOutboxTest {
           val agent = (params["agentId"] as? JsonPrimitive)?.content
           val owner = agent to (params["key"] as? JsonPrimitive)?.content
           val parent = (params["parentSessionKey"] as? JsonPrimitive)?.let { sessionSettings[agent to it.content] }.orEmpty()
-          val inherited = if (parent["modelOverrideSource"] == JsonPrimitive("auto")) parent.filterKeys { it == "thinkingLevel" } else parent
+          val inherited = if (parent["modelOverrideSource"] == JsonPrimitive("user")) parent else parent.filterKeys { it == "thinkingLevel" }
           val saved = if (replay) sessionSettings[owner].orEmpty() else JsonObject(sessionSettings[owner].orEmpty() + inherited)
           sessionSettings[owner] = JsonObject(saved)
           createReplyLost?.let { throw it }
-          val entry = JsonObject(inherited.filterKeys { it == "thinkingLevel" } + ("sessionId" to JsonPrimitive("created")))
+          val entry = JsonObject((if (replay) saved else inherited).filterKeys { it == "thinkingLevel" } + ("sessionId" to JsonPrimitive("created")))
           """{"key":${params["key"]},"sessionId":"created","entry":$entry,"resolved":{"modelProvider":${saved["modelProvider"]},"model":${saved["model"]}}}"""
         }
 
@@ -707,6 +709,7 @@ class ChatControllerOutboxTest {
       assertEquals(listOf("low"), chat.send())
       gateway.createFailure = GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "invalid sessions.create params: at root: unexpected property 'succeedsParent'"))
       assertEquals(listOf(null), firstSendFromNewChat())
+      assertEquals(JsonPrimitive(false), gateway.refusedCreates.last()["succeedsParent"])
       assertFalse("parentSessionKey" in gateway.createdChats.last())
       assertEquals(listOf("medium"), firstSendFromNewChat(pick = "medium"))
       gateway.createFailure = GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "unknown parent session"))
@@ -788,6 +791,7 @@ class ChatControllerOutboxTest {
         chat.openDraft("main") { chat.startNewChat() }
         assertEquals("openai/one" to shown, chat.composer())
         assertEquals(listOf(shown.takeIf { it == "low" }), chat.send())
+        assertEquals(JsonPrimitive("one"), gateway.sessionSettings["main" to chat.sessionKey.value]?.get("model"))
       }
       gateway.metadataModelsJson = "[]"
       gateway.sessionSettings["main" to "agent:main:plain"] = JsonObject(settings("one", "high").filterKeys { it != "modelOverrideSource" })
@@ -821,19 +825,21 @@ class ChatControllerOutboxTest {
       chat.switchSession(lost)
       advanceUntilIdle()
       assertEquals("openai/two" to "medium", chat.composer())
-      chat.switchSession("main")
+      chat.switchSession("agent:other:main")
       advanceUntilIdle()
       gateway.online = false
       chat.onDisconnected("Offline")
       chat.switchSession(lost)
       advanceUntilIdle()
-      assertEquals("medium", chat.thinkingLevel.value)
+      assertEquals("medium" to false, chat.thinkingLevel.value to chat.newChatPreviewCarriesModel())
       assertTrue(chat.sendMessageAwaitAcceptance("Next", chat.thinkingLevel.value, emptyList()))
+      gateway.savedWithoutEffort += lost
       gateway.createReplyLost = null
       gateway.online = true
       chat.handleGatewayEvent("health", null)
       advanceUntilIdle()
       assertEquals(listOf(null, "medium"), gateway.sentThinkingLevels.drop(beforeLost))
+      assertEquals("openai/two" to "medium", chat.composer())
       assertEquals(1, gateway.createdChats.count { it["key"] == JsonPrimitive(lost) })
       chat.switchSession("main")
       advanceUntilIdle()

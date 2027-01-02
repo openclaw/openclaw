@@ -854,6 +854,7 @@ class ChatController internal constructor(
       // Keep rejected device metadata out of raw entries/cache; all native title consumers
       // share a local fallback bound to this gateway and exact session key.
       _sessions.value = entries
+      entries.forEach { if (it.sessionId != null) newChatDrafts.remove(it.key) }
       val binding = currentCacheScope()?.let { desiredMainSessions[it.gatewayId] }
       val presented = withPendingChats(projectLocalSessionTitles(entries, binding))
       val changed = presented != presentedSessions.value
