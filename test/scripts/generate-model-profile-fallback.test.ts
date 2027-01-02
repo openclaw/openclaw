@@ -517,6 +517,47 @@ it.each([
   },
 );
 
+const zaiCatalogAlias = [
+  "ZAI_GLM_54",
+  { profileFile: "extensions/zai/model-profiles/glm-5-3.yml", profileName: "zai-glm-5-4" },
+  { provider: "zai", model: "glm-5.4", scope: "catalog" },
+] as const satisfies ProfileRegistration;
+
+it.each(["", "zai/glm-5-4", " zai-glm-5-4 ", 5.4, "zai-glm-5-3"])(
+  "rejects an invalid explicit catalog profile name %j",
+  async (profileName) => {
+    const [stem, source, binding] = zaiCatalogAlias;
+    const invalid = [stem, { ...source, profileName }, binding];
+    await expect(
+      Reflect.apply(generateModelProfileModules, undefined, [[invalid]]),
+    ).rejects.toThrow();
+  },
+);
+
+it.each(["padded model", "shadow provider key", "foreign owner"])(
+  "rejects an explicit-name catalog alias with a %s",
+  async (variant) => {
+    const path = "extensions/zai/openclaw.plugin.json";
+    const zaiManifest = JSON.parse(readFileSync(new URL(path, root), "utf8"));
+    const catalogs = zaiManifest.modelCatalog.providers;
+    switch (variant) {
+      case "padded model":
+        catalogs.zai.models.push({ id: " glm-5.4 " });
+        break;
+      case "shadow provider key":
+        catalogs[" ZAI "] = catalogs.zai;
+        break;
+      case "foreign owner":
+        zaiManifest.id = "foreign-zai";
+        break;
+    }
+    put(path, zaiManifest);
+    await expect(generateModelProfileModules([zaiCatalogAlias])).rejects.toThrow(
+      "Invalid profile-to-manifest default association",
+    );
+  },
+);
+
 it("requires the named catalog profile's manifest to belong to its source plugin", async () => {
   const recipe = [
     "DEEPSEEK_NAMED",
@@ -773,7 +814,6 @@ it.each([
   ["qwen", "token-plan-thinking-only", "medium"],
   ["vllm", "nemotron-3-super", "high"],
   ["zai", "glm-binary", "high"],
-  ["zai", "glm-5-2", "medium"],
   ["zai", "glm-5-3", "medium"],
   ["meta", "muse-wonder-1.0", "adaptive"],
   ["meta", "muse-spark-1.3", "off"],
@@ -863,16 +903,21 @@ it.each([
   { providerId: "xiaomi", slug: "mimo-2-6-flash", ids: ["mimo-v2.6-flash"] },
   { providerId: "xiaomi", slug: "mimo-2-5", ids: ["mimo-v2.5"] },
   { providerId: "xiaomi", slug: "mimo-2-5-pro", ids: ["mimo-v2.5-pro"] },
-  { providerId: "zai", slug: "glm-binary", ids: ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"] },
-  { providerId: "zai", slug: "glm-5-2", ids: ["glm-5.2"] },
+  {
+    providerId: "zai",
+    slug: "glm-binary",
+    ids: ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"],
+    derived: [{ slug: "glm-5-2", profileName: "zai-glm-5-2", ids: ["glm-5.2"] }],
+  },
   {
     providerId: "zai",
     slug: "glm-5-3",
     ids: ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"],
+    catalog: { modelId: "glm-5.4", profileName: "zai-glm-5-4" },
   },
 ])(
   "projects the same changed level to the $slug host and exact fallback models",
-  async ({ providerId, slug, ids, derived = [] }) => {
+  async ({ providerId, slug, ids, derived = [], catalog }) => {
     files.clear();
     const original = await generateModelProfileModules();
     const updated = setBuiltinLevel(providerId, slug, "low");
@@ -890,6 +935,33 @@ it.each([
       for (const model of modelIds) {
         expect(fallback).toContain(`["${model}", "low"]`);
       }
+    }
+    if (catalog) {
+      const { modelId, profileName } = catalog;
+      const manifestPath = `extensions/${providerId}/openclaw.plugin.json`;
+      const defaultsPath = "src/plugins/provider-manifest-defaults.generated.ts";
+      changedPaths.push(manifestPath, defaultsPath);
+      expect(outputs.get(host)).toContain(
+        runtimeJson({ ...updated, metadata: { ...updated.metadata, name: profileName } }),
+      );
+      const expectedManifest = JSON.parse(expectDefined(original.get(manifestPath), manifestPath));
+      const models = expectedManifest.modelCatalog.providers[providerId].models;
+      const row = expectDefined(
+        models.find(({ id }: { id: string }) => id === modelId),
+        modelId,
+      );
+      row.compat = { ...row.compat, defaultThinkingLevel: "low" };
+      expect(JSON.parse(expectDefined(outputs.get(manifestPath), manifestPath))).toEqual(
+        expectedManifest,
+      );
+
+      const before = expectDefined(original.get(defaultsPath), defaultsPath);
+      const expected = before.replace(
+        /(profileId: "openclaw\/zai-glm-5-4",[\s\S]*?model: "glm-5\.4",\s*scope: "catalog",\s*defaultThinkingLevel: )"max"/u,
+        '$1"low"',
+      );
+      expect(expected).not.toBe(before);
+      expect(outputs.get(defaultsPath)).toBe(expected);
     }
     expect(
       [...outputs.keys()].filter((path) => outputs.get(path) !== original.get(path)).toSorted(),

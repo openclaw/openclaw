@@ -107,7 +107,8 @@ export type ProfileRegistration =
       exportStem: string,
       source: Readonly<{
         profileFile: `extensions/${string}/model-profiles/${string}.yml`;
-        profileName?: never;
+        profileName?: string;
+        outputBasename?: never;
       }>,
       binding: Readonly<{ provider: string; model: string; scope: "catalog" }>,
     ]

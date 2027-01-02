@@ -553,7 +553,11 @@ const profileSources = /** @type {const} */ ([
   ],
   [
     "ZAI_GLM_52",
-    "extensions/zai/model-profiles/glm-5-2.yml",
+    {
+      profileFile: "extensions/zai/model-profiles/glm-binary.yml",
+      profileName: "zai-glm-5-2",
+      outputBasename: "glm-5-2",
+    },
     {
       provider: "zai",
       canonicalModelId: "glm-5.2",
@@ -684,7 +688,7 @@ const profileSources = /** @type {const} */ ([
   ],
   [
     "ZAI_GLM_54",
-    "extensions/zai/model-profiles/glm-5-4.yml",
+    { profileFile: "extensions/zai/model-profiles/glm-5-3.yml", profileName: "zai-glm-5-4" },
     { provider: "zai", model: "glm-5.4", scope: "catalog" },
   ],
   [
@@ -1744,7 +1748,7 @@ function loadProfileSource([exportStem, input, binding], anthropicBootstrap) {
     const source = typeof input === "string" ? input : input.profileFile;
     const sourcePluginId =
       typeof input === "string" ? undefined : pluginProfileSource.exec(source)?.[1];
-    const kind = typeof input !== "string" && "profileName" in input ? "host" : "catalog";
+    const kind = binding && "model" in binding ? "catalog" : "host";
     if (typeof input !== "string" && (!sourcePluginId || posix.normalize(source) !== source)) {
       throw new Error("Invalid named " + kind + " profile source: " + source);
     }
@@ -1782,7 +1786,17 @@ function loadProfileSource([exportStem, input, binding], anthropicBootstrap) {
       let name;
       /** @type {{ provider: string; id: string; fallbackOutput?: string } | undefined} */
       let namedHostModel;
-      if ("profileName" in input) {
+      if ("model" in binding) {
+        if (
+          typeof binding.model !== "string" ||
+          binding.scope !== "catalog" ||
+          outputBasename !== undefined ||
+          (input.profileName !== undefined && typeof input.profileName !== "string")
+        ) {
+          throw new Error(invalid);
+        }
+        name = input.profileName ?? binding.model;
+      } else {
         if (
           typeof input.profileName !== "string" ||
           !("canonicalModelId" in binding) ||
@@ -1806,16 +1820,6 @@ function loadProfileSource([exportStem, input, binding], anthropicBootstrap) {
             outputBasename + ".generated.ts",
           );
         }
-      } else {
-        if (
-          !("model" in binding) ||
-          typeof binding.model !== "string" ||
-          binding.scope !== "catalog" ||
-          outputBasename !== undefined
-        ) {
-          throw new Error(invalid);
-        }
-        name = binding.model;
       }
       if (name.trim() !== name || name === profile.metadata.name) {
         throw new Error(invalid);
