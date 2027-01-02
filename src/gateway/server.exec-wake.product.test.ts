@@ -131,7 +131,10 @@ async function withBackgroundCommands(
     const marker = (command: number) => `C${command}_DONE_${nonce}`;
     const release = (command: number) => path.join(state.workspaceDir, `${nonce}-${command}`);
     const commands = Array.from({ length: commandCount }, (_, index) => index + 1);
+    const seen = (body: string | undefined) =>
+      commands.map((command) => (body?.split(marker(command)).length ?? 1) - 1);
     const requests: string[] = [];
+    const wakes: string[] = [];
     let reply: Reply = "answer";
     let started = false;
     let begun = 0;
@@ -207,6 +210,9 @@ async function withBackgroundCommands(
           return "NO_REPLY";
         }
         requests.push(body);
+        if (seen(body).some((count) => count > 0)) {
+          wakes.push(body);
+        }
         const request: unknown = JSON.parse(body);
         if (
           fallback &&
@@ -263,8 +269,6 @@ async function withBackgroundCommands(
         return "Noted.";
       },
     });
-    const seen = (body: string | undefined) =>
-      commands.map((command) => (body?.split(marker(command)).length ?? 1) - 1);
     await runQaGatewayFixture(
       async () => {
         await fixture.start();
@@ -313,7 +317,7 @@ async function withBackgroundCommands(
           },
           letGo: () => letGo(),
           started: () => begunByFinishedTurns,
-          wakes: () => requests.filter((body) => seen(body).some((count) => count > 0)),
+          wakes: () => [...wakes],
           seen,
           ask,
           queue: (message) =>

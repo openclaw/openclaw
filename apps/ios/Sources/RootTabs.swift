@@ -57,6 +57,7 @@ struct RootTabs: View {
     }
 
     @Environment(NodeAppModel.self) private var appModel
+    @Environment(AppAppearanceModel.self) private var appearanceModel
     @Environment(VoiceWakeManager.self) private var voiceWake
     @Environment(GatewayConnectionController.self) private var gatewayController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -888,6 +889,9 @@ struct RootTabs: View {
                         .presentationDragIndicator(.visible)
                         .gatewayTrustPromptAlert()
                         .openClawSheetChrome()
+                        .environment(self.appModel)
+                        .environment(self.appearanceModel)
+                        .environment(self.gatewayController)
                 case .sidebarPages:
                     RootSidebarPagesEditor(onSelect: { destination in
                         self.presentedSheet = nil

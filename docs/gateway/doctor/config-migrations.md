@@ -148,7 +148,7 @@ The `skill_library` tool edits your personal skill library. Doctor adds it once 
 
 ### Skill Workshop plugin policy
 
-The bundled `skill-workshop` plugin is on by default. Until Doctor runs, old Workshop rules are ignored, **including denies**. If OpenClaw refuses a `plugins` change because of old Workshop rules, run `openclaw doctor --fix` and retry. To turn Workshop off afterward, leave it out of a nonempty `plugins.allow`, or set `plugins.enabled: false` to turn off all plugins.
+Skill Workshop is on by default. Before migration, old Workshop rules are ignored, **including denies**. If an old disabled entry still leaves Workshop running, `openclaw plugins disable skill-workshop` records the disable. If another `plugins` change is refused, run `openclaw doctor --fix` and retry. `plugins.enabled: false` turns off all plugins.
 
 ### Group allowlist fallback
 

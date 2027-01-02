@@ -97,11 +97,14 @@ Settings under `plugins.entries.openshell.config.worker`:
 The node does not start if the `credentialEnv` variable is missing or holds a literal key. It must hold an OpenShell `openshell:resolve:env:…` placeholder. If you set `NODE_EXTRA_CA_CERTS` yourself, include the OpenShell inspection CA in that bundle.
 
 <a id="agent-files" />
+<a id="bind-one-agents-canonical-files-optional" />
+<a id="bind-one-agent's-canonical-files-(optional)" />
 
-## Bind one agent's canonical files (optional)
+## Keep an agent's files on the OpenShell device (optional)
 
-For a dedicated agent, add `worker.agentWorkspace` to the OpenShell plugin
-configuration before starting its node:
+Use `worker.agentWorkspace` when every session for an agent should read files such as `AGENTS.md` and `SOUL.md` from the device. The Gateway doesn't mount or sync this directory.
+
+Before you start the node, add `agentWorkspace` to the OpenShell plugin's `worker` settings. Replace `assistant` with the exact ID of a configured agent and `/agent/assistant` with the directory you'll create on the device.
 
 ```json5 validate=false
 // plugins.entries.openshell.config.worker
@@ -111,12 +114,12 @@ configuration before starting its node:
 }
 ```
 
-Every session for that agent then uses the agent documents on the node. The files are not mounted or synchronized with the Gateway.
+Give the selected agent a separate Gateway workspace unless every other agent sharing it already has a File Transfer mapping with the same `nodeId` and the exact same `remoteRoot` string. For example, `/agent/assistant` and `/agent/assistant/.` do not match.
 
 Before you start the node:
 
 1. Create the remote directory yourself, below `/agent` or `/sandbox` and separate from `stateDir`. The node user must own it with mode `0700`. Do not use symlinks or glob characters in the path.
-2. Copy the agent documents into it. Setup never creates or overwrites files.
+2. Copy the agent's files into `remoteRoot`. Setup doesn't create or overwrite them.
 3. Allow these node commands on the Gateway, and keep your other grants:
 
    ```json5 validate=false
@@ -134,7 +137,9 @@ Before you start the node:
 
 4. Keep the File Transfer plugin enabled. If the agent has a restricted tool policy, allow `file_fetch` and `file_write`. The OpenShell filesystem policy must permit the directory.
 
-After pairing, `worker configure --apply` also saves the binding under `file-transfer.config.workspaces.<agentId>`. If you already have File Transfer node policies, check that they cover this directory; they are not changed.
+After pairing, `worker configure --apply` saves the device ID and remote directory under `plugins.entries.file-transfer.config.workspaces.<agentId>`. If the agent already points to a different device or directory, setup stops without moving the files or changing the binding.
+
+Check that any existing [File Transfer policies](/nodes/file-transfers#gateway-workspace-files) cover this directory. Setup leaves those policies unchanged.
 
 The agent uses `file_fetch` and `file_write` for these documents. Its ordinary `read`, `write`, `edit` and shell tools still work on the session's task workspace.
 

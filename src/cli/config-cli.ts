@@ -206,7 +206,9 @@ export async function runConfigPatch(opts: {
       throw configPatchModeError("--json requires --dry-run.");
     }
     return {
-      operations: await readConfigPatchOperations(opts.cliOptions),
+      operations: await readConfigPatchOperations(opts.cliOptions, (message) =>
+        (opts.runtime ?? defaultRuntime).error(message),
+      ),
       successMode: "patch",
     };
   });

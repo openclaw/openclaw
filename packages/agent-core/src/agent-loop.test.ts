@@ -74,6 +74,43 @@ function captureTools(
 }
 
 describe("Agent lifecycle and continuation", () => {
+  it.each([
+    { ending: "reported", text: "Half", kept: true },
+    { ending: "thrown", text: "Half", kept: false },
+    { ending: "thrown", text: "", kept: false },
+  ])("adds guidance only with a saved half answer ($ending, '$text')", async (testCase) => {
+    const { ending, text, kept } = testCase;
+    const reason = Object.assign(new Error("idle"), { modelSilent: true });
+    const partial = makeAssistantMessage(text ? [{ type: "text", text }] : []);
+    const agent: Agent = new Agent({
+      initialState: { model },
+      streamFn: () => {
+        const stream = createAssistantMessageEventStream();
+        stream[Symbol.asyncIterator] = async function* () {
+          yield { type: "start", partial };
+          if (text) {
+            yield { type: "text_delta", contentIndex: 0, delta: text, partial };
+          }
+          agent.abort(reason);
+          if (ending === "thrown") {
+            throw reason;
+          }
+          const error = { ...partial, stopReason: "aborted" as const, errorMessage: "idle" };
+          stream.end(error);
+          yield { type: "error", reason: "aborted", error };
+        };
+        return stream;
+      },
+    });
+    await agent.prompt("answer");
+    expect(agent.state.messages.slice(1)).toMatchObject(
+      kept
+        ? [{ content: [{ type: "text", text: "Half" }] }, { customType: "openclaw:turn-aborted" }]
+        : [{ role: "assistant", content: [{ type: "text", text: "" }] }],
+    );
+    expect(agent.state.messages).toHaveLength(kept ? 3 : 2);
+  });
+
   it.each(["terminal", "text-continuation", "tool", "delivered"])(
     "checks handover only when the loop continues: %s",
     async (kind) => {
