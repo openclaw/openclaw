@@ -565,25 +565,45 @@ describe("shared memory gateway", () => {
     180_000,
   );
 
-  it.each(["cached", "expired"] as const)(
-    "saves owed notes of a %s history after the chat started over",
-    async (history) => {
+  it.each([
+    { reset: "sessions.reset", history: "cached" },
+    { reset: "sessions.reset", history: "expired" },
+    { reset: "sessions.reset", history: "other model's" },
+    { reset: "/new", history: "cached" },
+    { reset: "/new", history: "other model's" },
+  ] as const)(
+    "saves owed notes of the $history history after $reset started the chat over",
+    async ({ reset, history }) => {
       await start("memory");
-      const key = `agent:main:long-turn-notes-reset-${history}`;
+      const key = `agent:main:long-turn-notes-${reset.replace(/\W/gu, "")}-${history.replace(/\W/gu, "")}`;
       fx.notes = "hold";
       fx.summaries = "write";
       await runLongTurn(key, [{ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 }]);
       await until(() => expect(count("notes")).toBe(1));
       const before = answers[0]!;
+      const provider = stored(key)!.modelProvider;
       if (history === "expired") {
         await expireHistory(key);
       }
-      await chat.client.request("sessions.reset", { key });
+      if (reset === "sessions.reset") {
+        await chat.client.request("sessions.reset", { key });
+      }
+      if (history === "other model's") {
+        await chat.client.request("sessions.patch", {
+          key,
+          model: `${provider}/${OTHER_MODEL}`,
+        });
+      }
       fx.notes = "write";
-      await send(key, "A new start", 5_000);
+      await send(key, reset === "/new" ? "/new A new start" : "A new start", 5_000);
       await until(() => expect(count("notes")).toBe(2));
       await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
-      expectReusedPrefix(before, notesBodies.at(-1)!);
+      if (history === "other model's") {
+        expect(JSON.parse(notesBodies.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
+        expect(notesBodies.at(-1)).toContain("First question");
+      } else {
+        expectReusedPrefix(before, notesBodies.at(-1)!);
+      }
       expect(notesBodies.at(-1)).not.toContain("A new start");
       await send(key, "Asked in the new chat", 5_000);
       await maintenanceSettled(key);

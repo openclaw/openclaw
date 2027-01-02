@@ -12,7 +12,7 @@ import { getAcpRuntimeBackend } from "../acp/runtime/registry.js";
 import { rebindDurableAcpSessionMetaAfterReset } from "../acp/runtime/session-meta-reset.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { clearAllCliSessions } from "../agents/cli-session.js";
-import { readOwedNotesSource } from "../agents/prompt-cache-idle-summary-store.js";
+import { keepOwedNotes } from "../agents/prompt-cache-idle-summary-store.js";
 import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { readRegistryWorktree } from "../agents/worktrees/registry-read.js";
@@ -815,14 +815,7 @@ async function performPreparedGatewaySessionReset({
               groupActivationNeedsSystemIntro: currentEntry?.groupActivationNeedsSystemIntro,
               chatType: currentEntry?.chatType,
               compactionCount: 0,
-              ...(currentEntry?.idleSummary && readOwedNotesSource(currentEntry)
-                ? {
-                    idleSummary: {
-                      ...currentEntry.idleSummary,
-                      expiresAt: Number.MAX_SAFE_INTEGER,
-                    },
-                  }
-                : {}),
+              idleSummary: currentEntry && keepOwedNotes(currentEntry),
               sendPolicy: currentEntry?.sendPolicy,
               queueMode: currentEntry?.queueMode,
               queueDebounceMs: currentEntry?.queueDebounceMs,

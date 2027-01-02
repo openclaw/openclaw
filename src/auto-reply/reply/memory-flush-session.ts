@@ -27,12 +27,10 @@ export function deriveMemoryFlushId(params: {
 }): string {
   const stretch = params.summarizedThrough
     ? `through\0${params.summarizedThrough}`
-    : params.compactionCount;
+    : `${params.sourceLifecycleRevision ?? ""}\0${params.compactionCount}`;
   const bytes = crypto
     .createHash("sha256")
-    .update(
-      `openclaw-memory-flush\0${params.sourceSessionId}\0${params.sourceLifecycleRevision ?? ""}\0${stretch}`,
-    )
+    .update(`openclaw-memory-flush\0${params.sourceSessionId}\0${stretch}`)
     .digest()
     .subarray(0, 16);
   bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x80;

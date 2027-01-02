@@ -91,6 +91,14 @@ export function readOwedNotesSource(entry: { idleSummary?: unknown } | undefined
   return isStoredIdleSummary(stored) && stored.applied ? stored.source : undefined;
 }
 
+/** Due notes outlast a reset; without an expiry they never fall back to the new chat. */
+export function keepOwedNotes(entry: { idleSummary?: unknown }) {
+  const stored = entry.idleSummary;
+  return isStoredIdleSummary(stored) && stored.applied
+    ? { ...stored, expiresAt: Number.MAX_SAFE_INTEGER }
+    : undefined;
+}
+
 /** Whether a turn of this process applied an idle summary whose notes are still due. */
 export function owesIdleSummaryNotes(agentId: string, sessionKey: string): boolean {
   return promptCacheKeepWarmState.owedNotes.has(
