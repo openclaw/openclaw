@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { withGroupThreadTurn } from "../../auto-reply/group-thread-context.js";
 import { setReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { DispatchReplyWithDispatcher } from "../../auto-reply/reply/provider-dispatcher.types.js";
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
@@ -141,6 +142,36 @@ it.each(["raw", "prepared"] as const)(
     expect(prepared).toHaveBeenCalledTimes(operation === "prepared" ? 1 : 0);
   },
 );
+
+it.each([
+  { name: "a raw reply", prepared: false, groupThread: false },
+  { name: "a prepared reply", prepared: true, groupThread: false },
+  { name: "a group thread reply", prepared: false, groupThread: true },
+])("hands deliver the turn's abort signal only outside group threads: $name", async (scenario) => {
+  const turn = new AbortController();
+  dispatchCore.mockImplementationOnce(async (params) => {
+    params.replyOptions.onReplyOperationOwned({ abortSignal: turn.signal });
+    const run = async () => await dispatchPayload({ text: "reply" }, scenario.prepared)(params);
+    return scenario.groupThread
+      ? await withGroupThreadTurn(
+          {
+            turn: {} as never,
+            recordReply: vi.fn(),
+            dispatch: { ctx: createCtx(), runState: {} },
+          },
+          run,
+        )
+      : await run();
+  });
+  const deliver = vi.fn(async (_payload: ReplyPayload, _info: { abortSignal?: AbortSignal }) => ({
+    visibleReplySent: true,
+  }));
+  await dispatch({ deliver });
+  expect(deliver).toHaveBeenCalledTimes(1);
+  expect(deliver.mock.calls[0]?.[1].abortSignal).toBe(
+    scenario.groupThread ? undefined : turn.signal,
+  );
+});
 
 it("retains custody across posts but rejects a replaced writer", async () => {
   currentEntry = currentWriter;

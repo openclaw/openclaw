@@ -1,5 +1,8 @@
 export const SYNOLOGY_HOSTED_MEDIA_TOKEN_PARAM_PREFIX = "__openclaw_synology_media_token";
 
+export class SynologyAttachmentError extends Error {}
+export class SynologyAttachmentUnconfirmedError extends SynologyAttachmentError {}
+
 function normalizeExactPath(path: string): string {
   const trimmed = path.trim();
   const withLeadingSlash = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
@@ -44,13 +47,13 @@ export function resolveSynologyHostedMediaRoute(params: {
   publicSearch: string;
 } {
   if (!params.webhookUrl.trim()) {
-    throw new Error(
+    throw new SynologyAttachmentError(
       "Synology Chat attachments require webhookUrl. Set the account's exact externally reachable HTTPS callback URL.",
     );
   }
   const routeKey = resolveSynologyPublicWebhookRouteKey(params.webhookUrl);
   if (!routeKey) {
-    throw new Error(
+    throw new SynologyAttachmentError(
       "Synology Chat webhookUrl must be an absolute HTTPS URL with a hostname and no credentials or fragment.",
     );
   }
@@ -60,7 +63,7 @@ export function resolveSynologyHostedMediaRoute(params: {
       key.startsWith(`${SYNOLOGY_HOSTED_MEDIA_TOKEN_PARAM_PREFIX}_`),
     )
   ) {
-    throw new Error(
+    throw new SynologyAttachmentError(
       `Synology Chat webhookUrl must not contain query parameters starting with ${SYNOLOGY_HOSTED_MEDIA_TOKEN_PARAM_PREFIX}_.`,
     );
   }

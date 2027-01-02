@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
+import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import type { HostedOutboundMediaChunkRecord } from "openclaw/plugin-sdk/outbound-media";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import type {
@@ -262,6 +263,26 @@ describe("Synology Chat hosted outbound media", () => {
     await expect(third).rejects.toThrow("attachment preparation is busy");
     await expect(Promise.all([first, second])).resolves.toHaveLength(2);
     expect(loadWebMediaMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels the file load when the turn stops", async () => {
+    const turn = new AbortController();
+    loadWebMediaMock.mockImplementation(async (_url, options) => {
+      const signal = typeof options === "object" ? options.requestInit?.signal : undefined;
+      return await new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(toErrorObject(signal.reason, "stopped")), {
+          once: true,
+        });
+      });
+    });
+    const pending = prepareSynologyHostedMedia({
+      account,
+      mediaUrl: "https://files.example.com/slow.png",
+      signal: turn.signal,
+    });
+    await vi.waitFor(() => expect(loadWebMediaMock).toHaveBeenCalledTimes(1));
+    turn.abort(new Error("turn stopped"));
+    await expect(pending).rejects.toThrow("turn stopped");
   });
 
   it("fails closed for wrong tokens, accounts, routes, and unsupported methods", async () => {

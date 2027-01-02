@@ -19,6 +19,7 @@ import { createWebhookInFlightLimiter } from "openclaw/plugin-sdk/webhook-ingres
 import {
   resolveSynologyHostedMediaRoute,
   SYNOLOGY_HOSTED_MEDIA_TOKEN_PARAM_PREFIX,
+  SynologyAttachmentError,
   toSynologyHostedMediaStoreRoutePath,
 } from "./hosted-media-route.js";
 import { getSynologyRuntime } from "./runtime.js";
@@ -394,12 +395,13 @@ export async function prepareSynologyHostedMedia(params: {
   mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
+  signal?: AbortSignal;
 }) {
   const route = resolveSynologyHostedMediaRoute(params.account);
   const store = getHostedMediaStore(params.account.accountId);
   const { preparationLimiter } = hostedMediaLimits;
   if (!preparationLimiter.tryAcquire(params.account.accountId)) {
-    throw new Error(
+    throw new SynologyAttachmentError(
       "Synology Chat attachment preparation is busy. Retry after the current attachments finish preparing.",
     );
   }
@@ -411,11 +413,16 @@ export async function prepareSynologyHostedMedia(params: {
         publicBaseUrl: route.publicBaseUrl,
         maxBytes: SYNOLOGY_OUTBOUND_MEDIA_MAX_BYTES,
         mediaAccess: resolveOutboundMediaAccess(params),
-        requestInit: { signal: AbortSignal.timeout(SYNOLOGY_OUTBOUND_MEDIA_PREPARE_TIMEOUT_MS) },
+        requestInit: {
+          signal: AbortSignal.any([
+            AbortSignal.timeout(SYNOLOGY_OUTBOUND_MEDIA_PREPARE_TIMEOUT_MS),
+            ...(params.signal ? [params.signal] : []),
+          ]),
+        },
         validateBeforePersist: (media) => {
           const activeContentType = detectActiveContentType(media);
           if (activeContentType) {
-            throw new Error(
+            throw new SynologyAttachmentError(
               `Synology Chat attachments do not support active content type ${activeContentType}.`,
             );
           }
@@ -425,7 +432,9 @@ export async function prepareSynologyHostedMedia(params: {
     const id = stagedUrl.pathname.split("/").at(-1) ?? "";
     const token = stagedUrl.searchParams.get("token");
     if (!SYNOLOGY_OUTBOUND_MEDIA_ID_RE.test(id) || !token) {
-      throw new Error("Synology Chat attachment capability could not be prepared.");
+      throw new SynologyAttachmentError(
+        "Synology Chat attachment capability could not be prepared.",
+      );
     }
     const cleanup = () => store.delete(id);
     const tokenParam = `${SYNOLOGY_HOSTED_MEDIA_TOKEN_PARAM_PREFIX}_${id}`;

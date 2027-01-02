@@ -1,4 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import {
+  createChannelPartialDeliveryError,
+  isChannelPartialDeliveryError,
+} from "openclaw/plugin-sdk/channel-inbound";
+import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   channelInboundRunMock,
@@ -11,6 +16,9 @@ import {
   synologyIngressStopMock,
   tryHandleSynologyHostedMediaRequestMock,
 } from "./channel.test-mocks.js";
+import { sendHostedFileUrl, sendMessage, sendMessageWithStatus } from "./client.js";
+import { SynologyAttachmentError } from "./hosted-media-route.js";
+import { prepareSynologyHostedMedia } from "./outbound-media.js";
 import { makeFormBody, makeReq, makeRes } from "./test-http-utils.js";
 import type { SynologyChatChannelConfig } from "./types.js";
 
@@ -305,6 +313,314 @@ describe("Synology channel wiring integration", () => {
       }),
     );
     await stop();
+  });
+
+  describe("agent reply attachments", () => {
+    type Prepared = Awaited<ReturnType<typeof prepareSynologyHostedMedia>>;
+    const notice = expect.stringContaining("may not have arrived");
+    const refusedChunk = createChannelPartialDeliveryError(new Error("refused"), {
+      visibleReplySent: true,
+      content: "Both",
+    });
+
+    async function deliverReply(
+      payload: object,
+      options: {
+        load?: (file: string, signal?: AbortSignal) => void;
+        sendText?: (text: string) => { messageIds: string[] } | false | void | Promise<never>;
+        sendNotice?: () => "rejected" | "indeterminate" | void | Promise<never>;
+        fileStatus?: "accepted" | "rejected" | "indeterminate";
+        beforeNotice?: () => void;
+        afterDeliver?: () => void;
+        abortSignal?: AbortSignal;
+        kind?: "block" | "final";
+      } = {},
+    ) {
+      const posts: unknown[] = [];
+      const cleanup = vi.fn(async () => undefined);
+      vi.mocked(prepareSynologyHostedMedia).mockImplementation(async ({ mediaUrl, signal }) => {
+        options.load?.(mediaUrl, signal);
+        return { url: `https://gateway.example.com/${mediaUrl}` as Prepared["url"], cleanup };
+      });
+      vi.mocked(sendHostedFileUrl).mockImplementation(async (...args) => {
+        await args[4]?.();
+        posts.push({ file: args[1].split("/").at(-1), to: args[2] });
+        return { status: options.fileStatus ?? "accepted" };
+      });
+      vi.mocked(sendMessage).mockImplementation(async (...args) => {
+        posts.push(args[1]);
+        return options.sendText?.(args[1]) ?? { messageIds: [] };
+      });
+      vi.mocked(sendMessageWithStatus).mockImplementation(async (...args) => {
+        options.beforeNotice?.();
+        await args[4]?.();
+        posts.push(args[1]);
+        const status = await options.sendNotice?.();
+        return status ? { status } : { status: "accepted", messageIds: [] };
+      });
+      let outcome: unknown;
+      dispatchReplyWithBufferedBlockDispatcher.mockImplementationOnce(async (params) => {
+        const { dispatcherOptions } = params as {
+          dispatcherOptions: { deliver: (payload: object, info: object) => Promise<unknown> };
+        };
+        outcome = await dispatcherOptions
+          .deliver(payload, { kind: options.kind ?? "final", abortSignal: options.abortSignal })
+          .catch((error: unknown) => error);
+        options.afterDeliver?.();
+        return { counts: {} };
+      });
+      const { ctx, stop } = startAccount(config());
+      await post(routeAt(), { token: "valid-token", post_id: "post-files" });
+      await stop();
+      return { posts, outcome, cleanup, errors: ctx.log.error.mock.calls.flat() };
+    }
+
+    const file = (name: string) => ({ file: name, to: "123" });
+
+    it.each([
+      {
+        name: "text, then each file",
+        text: "Both files.",
+        missing: [],
+        sent: ["Both files.", file("chart"), file("map")],
+      },
+      { name: "files alone", text: undefined, missing: [], sent: [file("chart"), file("map")] },
+      {
+        name: "text, the good file, then a notice",
+        text: "Both files.",
+        missing: ["chart"],
+        sent: ["Both files.", file("map"), notice],
+      },
+      {
+        name: "text, then one notice when every file fails",
+        text: "Hi.",
+        missing: ["chart", "map"],
+        sent: ["Hi.", notice],
+      },
+    ])("sends $name", async ({ text, missing, sent }) => {
+      const { posts, outcome } = await deliverReply(
+        { text, mediaUrls: ["chart", "map"] },
+        {
+          load: (name) => {
+            if (missing.some((entry) => entry === name)) {
+              throw new Error("unavailable");
+            }
+          },
+        },
+      );
+      expect(posts).toEqual(sent);
+      expect(outcome).toEqual({ visibleReplySent: true });
+    });
+
+    it.each([
+      {
+        name: "codes, never loader text",
+        error: new MediaFetchError(
+          "http_error",
+          "Failed to fetch https://files.example.com/private?key=abc: secret body",
+          { status: 404 },
+        ),
+        logged: "The file could not be loaded (http_error, HTTP 404).",
+      },
+      {
+        name: "the setup step this plugin wrote",
+        error: new SynologyAttachmentError("Set webhookUrl."),
+        logged: "Set webhookUrl.",
+      },
+    ])("logs $name", async ({ error, logged }) => {
+      const { errors } = await deliverReply(
+        { mediaUrls: ["chart"] },
+        {
+          load: () => {
+            throw error;
+          },
+        },
+      );
+      expect(errors).toEqual([`Reply attachment failed: ${logged}`]);
+    });
+
+    it("still sends files when a later text chunk is refused", async () => {
+      const { posts, outcome } = await deliverReply(
+        { text: "Both files.", mediaUrls: ["chart", "map"] },
+        {
+          sendText: () => {
+            throw refusedChunk;
+          },
+        },
+      );
+      expect(posts).toEqual(["Both files.", file("chart"), file("map")]);
+      expect(outcome).toBe(refusedChunk);
+    });
+
+    it.each([
+      { name: "a file arrives", missing: false, sent: ["Both files.", file("chart")] },
+      { name: "only the notice arrives", missing: true, sent: ["Both files.", notice] },
+    ])("reports a final reply partial when its text is refused but $name", async (scenario) => {
+      const { posts, outcome } = await deliverReply(
+        { text: "Both files.", mediaUrls: ["chart"] },
+        {
+          sendText: (text) => (text === "Both files." ? false : undefined),
+          load: () => {
+            if (scenario.missing) {
+              throw new Error("unavailable");
+            }
+          },
+        },
+      );
+      expect(posts).toEqual(scenario.sent);
+      expect(isChannelPartialDeliveryError(outcome)).toBe(true);
+      expect(outcome).toMatchObject({ deliveryResult: { visibleReplySent: true, content: "" } });
+    });
+
+    const noticeFailures = [
+      { failure: "is refused", repeated: [notice], sendNotice: () => "rejected" as const },
+      {
+        failure: "cannot be sent",
+        repeated: [notice],
+        sendNotice: () => Promise.reject(new Error("offline")),
+      },
+      { failure: "may have arrived", repeated: [], sendNotice: () => "indeterminate" as const },
+    ];
+    const loadWithoutChart = (name: string) => {
+      if (name === "chart") {
+        throw new Error("unavailable");
+      }
+    };
+
+    it.each(
+      noticeFailures.flatMap((entry) => [
+        { ...entry, arrived: "the text", text: "Hi.", mediaUrls: ["chart"], sent: ["Hi.", notice] },
+        {
+          ...entry,
+          arrived: "another file",
+          text: undefined,
+          mediaUrls: ["chart", "map"],
+          sent: [file("map"), notice],
+        },
+      ]),
+    )(
+      "reports a reply partial when $arrived arrives but the notice $failure",
+      async ({ text, mediaUrls, sent, sendNotice }) => {
+        const { posts, outcome } = await deliverReply(
+          { text, mediaUrls },
+          { sendNotice, load: loadWithoutChart },
+        );
+        expect(posts).toEqual(sent);
+        expect(isChannelPartialDeliveryError(outcome)).toBe(true);
+        expect(outcome).toMatchObject({
+          deliveryResult: { visibleReplySent: true, content: text ?? "" },
+        });
+      },
+    );
+
+    it.each(noticeFailures)(
+      "fails a final reply when its only file fails and the notice $failure",
+      async ({ sendNotice }) => {
+        const { posts, outcome } = await deliverReply(
+          { mediaUrls: ["chart"] },
+          { sendNotice, load: loadWithoutChart },
+        );
+        expect(posts).toEqual([notice]);
+        expect(outcome).toBeInstanceOf(Error);
+        expect(isChannelPartialDeliveryError(outcome)).toBe(false);
+      },
+    );
+
+    it.each(noticeFailures)(
+      "never leaves a file to the final reply once it may have arrived and the notice $failure",
+      async ({ repeated, sendNotice }) => {
+        const { posts, outcome } = await deliverReply(
+          { mediaUrls: ["chart"] },
+          { kind: "block", fileStatus: "indeterminate", sendNotice },
+        );
+        expect(posts).toEqual([file("chart"), notice, ...repeated]);
+        expect(outcome).toBeInstanceOf(Error);
+        expect(isChannelPartialDeliveryError(outcome)).toBe(false);
+      },
+    );
+
+    it.each([
+      { name: "a refused notice once", status: "rejected", stopped: false, repeated: [notice] },
+      { name: "no notice after a stop", status: "rejected", stopped: true, repeated: [] },
+      {
+        name: "no notice that may have arrived",
+        status: "indeterminate",
+        stopped: false,
+        repeated: [],
+      },
+    ] as const)("repeats $name after a streamed reply", async ({ status, stopped, repeated }) => {
+      const turn = new AbortController();
+      let notices = 0;
+      const { posts, errors } = await deliverReply(
+        { text: "Hi.", mediaUrls: ["chart"] },
+        {
+          kind: "block",
+          fileStatus: "rejected",
+          abortSignal: turn.signal,
+          sendNotice: () => (++notices > 1 ? undefined : status),
+          afterDeliver: () => stopped && turn.abort(),
+        },
+      );
+      expect(posts).toEqual(["Hi.", file("chart"), notice, ...repeated]);
+      expect(errors).not.toContainEqual(expect.stringContaining("notice could not be sent"));
+    });
+
+    it("leaves a streamed file to the final reply when the file and the notice are refused", async () => {
+      const { posts, outcome } = await deliverReply(
+        { mediaUrls: ["chart"] },
+        { kind: "block", fileStatus: "rejected", sendNotice: () => "rejected" },
+      );
+      expect(posts).toEqual([file("chart"), notice]);
+      expect(outcome).toEqual({ visibleReplySent: false });
+    });
+
+    it("leaves a streamed reply to the final one when its text is refused", async () => {
+      const { posts, outcome } = await deliverReply(
+        { text: "Both files.", mediaUrls: ["chart"] },
+        { kind: "block", sendText: () => false },
+      );
+      expect(posts).toEqual(["Both files."]);
+      expect(outcome).toEqual({ visibleReplySent: false });
+    });
+
+    it("sends no notice when the turn stops while the notice waits to be sent", async () => {
+      const turn = new AbortController();
+      const { posts, outcome } = await deliverReply(
+        { text: "Hi.", mediaUrls: ["chart"] },
+        {
+          abortSignal: turn.signal,
+          beforeNotice: () => turn.abort(),
+          load: () => {
+            throw new Error("unavailable");
+          },
+        },
+      );
+      expect(posts).toEqual(["Hi."]);
+      expect(outcome).toEqual({ visibleReplySent: true });
+    });
+
+    it.each(["loads", "fails to load"])(
+      "sends no file or notice once the turn stops while a file %s",
+      async (result) => {
+        const turn = new AbortController();
+        const { posts, cleanup, errors } = await deliverReply(
+          { text: "Both files.", mediaUrls: ["chart", "map"] },
+          {
+            abortSignal: turn.signal,
+            load: (_file, signal) => {
+              turn.abort();
+              expect(signal?.aborted).toBe(true);
+              if (result !== "loads") {
+                throw new Error("unavailable");
+              }
+            },
+          },
+        );
+        expect(posts).toEqual(["Both files."]);
+        expect(cleanup).toHaveBeenCalledTimes(result === "loads" ? 1 : 0);
+        expect(errors).toEqual([]);
+      },
+    );
   });
 
   it.each([false, true])(

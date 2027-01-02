@@ -65,11 +65,14 @@ function isProvenPreConnectFailure(error: unknown): boolean {
 
 type ChatUser = z.infer<typeof ChatUserSchema>;
 
-type SynologyHostedFileSendResult =
-  | { status: "accepted"; messageId?: string }
+type SynologySendFailure =
   | { status: "not-dispatched" }
   | { status: "rejected" }
   | { status: "indeterminate" };
+
+type SynologyHostedFileSendResult =
+  | { status: "accepted"; messageId?: string }
+  | SynologySendFailure;
 
 const ChatUserSchema = z.object({
   user_id: z.number(),
@@ -107,18 +110,26 @@ const chatUserCache = new Map<string, { users: ChatUser[]; cachedAt: number }>()
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
 export async function sendMessage(
+  ...args: Parameters<typeof sendMessageWithStatus>
+): Promise<{ messageIds: string[] } | false> {
+  const result = await sendMessageWithStatus(...args);
+  return result.status === "accepted" && { messageIds: result.messageIds };
+}
+
+export async function sendMessageWithStatus(
   incomingUrl: string,
   text: string,
   userId?: string,
   allowInsecureSsl = false,
   onPlatformSendDispatch?: () => Promise<void>,
-): Promise<{ messageIds: string[] } | false> {
+): Promise<{ status: "accepted"; messageIds: string[] } | SynologySendFailure> {
   const effect = captureEffectAuthority();
   const chunks = chunkTextForOutbound(text, SYNOLOGY_CHAT_TEXT_CHUNK_LIMIT);
   const acceptedChunks: string[] = [];
   const messageIds: string[] = [];
   for (const chunk of chunks.length > 0 ? chunks : [text]) {
     let initiated = false;
+    let failure: SynologySendFailure | undefined;
     try {
       const body = buildWebhookBody({ text: chunk }, userId);
       await waitForSendSlot(incomingUrl);
@@ -145,6 +156,7 @@ export async function sendMessage(
         },
       );
       if (result.status !== "accepted") {
+        failure = result;
         throw new Error(`Failed to send message to Synology Chat (${result.status})`);
       }
       acceptedChunks.push(chunk);
@@ -161,10 +173,15 @@ export async function sendMessage(
       if (!initiated) {
         throw error;
       }
-      return false;
+      return (
+        failure ?? { status: isProvenPreConnectFailure(error) ? "not-dispatched" : "indeterminate" }
+      );
     }
   }
-  return { messageIds: messageIds.length === acceptedChunks.length ? messageIds : [] };
+  return {
+    status: "accepted",
+    messageIds: messageIds.length === acceptedChunks.length ? messageIds : [],
+  };
 }
 
 export async function sendHostedFileUrl(

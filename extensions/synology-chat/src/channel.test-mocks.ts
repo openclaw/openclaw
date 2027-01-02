@@ -135,6 +135,7 @@ vi.mock("./client.js", async () => {
   return {
     ...actual,
     sendMessage: vi.fn().mockResolvedValue({ messageIds: [] }),
+    sendMessageWithStatus: vi.fn().mockResolvedValue({ status: "accepted", messageIds: [] }),
     sendHostedFileUrl: vi.fn().mockResolvedValue({ status: "accepted" }),
     resolveLegacyWebhookNameToChatUserId: vi.fn().mockResolvedValue(undefined),
   };

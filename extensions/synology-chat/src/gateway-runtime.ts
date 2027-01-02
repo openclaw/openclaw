@@ -1,10 +1,23 @@
 import { DEFAULT_ACCOUNT_ID, type OpenClawConfig } from "openclaw/plugin-sdk/account-resolution";
+import {
+  createChannelPartialDeliveryError,
+  isChannelPartialDeliveryError,
+} from "openclaw/plugin-sdk/channel-inbound";
+import { extractErrorCode, toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-local-roots";
+import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
+import { resolveOutboundMediaUrls, type ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { buildAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { registerPluginHttpRoute } from "openclaw/plugin-sdk/webhook-ingress";
 import { listAccountIds, resolveAccount } from "./accounts.js";
-import { sendMessage } from "./client.js";
-import { resolveSynologyPublicWebhookRouteKey } from "./hosted-media-route.js";
+import { sendMessage, sendMessageWithStatus } from "./client.js";
+import {
+  resolveSynologyPublicWebhookRouteKey,
+  SynologyAttachmentError,
+  SynologyAttachmentUnconfirmedError,
+} from "./hosted-media-route.js";
 import { getSynologyRuntime } from "./runtime.js";
+import { sendSynologyAttachment } from "./send-media.js";
 import type { ResolvedSynologyChatAccount } from "./types.js";
 import {
   createWebhookHandler,
@@ -14,6 +27,8 @@ import {
 import { createSynologyIngressMonitor } from "./webhook-ingress.js";
 
 const CHANNEL_ID = "synology-chat";
+const ATTACHMENT_FAILURE_NOTICE =
+  "⚠️ One or more files may not have arrived. Ask for them again. If that fails, whoever runs this assistant can find the reason in the Gateway log.";
 
 type SynologyGatewayLog = {
   info?: (message: string) => void;
@@ -192,6 +207,146 @@ export function validateSynologyGatewayAccountStartup(params: {
   return { ok: true };
 }
 
+function describeAttachmentFailure(error: unknown): string {
+  if (error instanceof SynologyAttachmentError) {
+    return error.message;
+  }
+  const code = extractErrorCode(error);
+  const status = extractErrorCode({ code: (error as { status?: unknown } | undefined)?.status });
+  const details = [
+    code && /^[\w-]{1,40}$/.test(code) ? code : undefined,
+    status && /^\d{3}$/.test(status) ? `HTTP ${status}` : undefined,
+  ].filter(Boolean);
+  return `The file could not be loaded${details.length > 0 ? ` (${details.join(", ")})` : ""}.`;
+}
+
+type AttachmentNoticeState = { status?: "owed" | "unconfirmed"; signal?: AbortSignal };
+
+async function sendAttachmentNotice(
+  account: ResolvedSynologyChatAccount,
+  to: string,
+  state: AttachmentNoticeState,
+) {
+  if (state.status === "unconfirmed") {
+    return false;
+  }
+  state.status = undefined;
+  const { status } = await sendMessageWithStatus(
+    account.incomingUrl,
+    ATTACHMENT_FAILURE_NOTICE,
+    to,
+    account.allowInsecureSsl,
+    async () => state.signal?.throwIfAborted(),
+  );
+  if (status === "indeterminate") {
+    state.status = "unconfirmed";
+  }
+  return status === "accepted";
+}
+
+async function deliverSynologyReply(
+  params: Omit<Parameters<typeof sendSynologyAttachment>[0], "mediaUrl" | "caption"> & {
+    payload: ReplyPayload;
+    isFinal: boolean;
+    noticeState: AttachmentNoticeState;
+    log?: WebhookHandlerDeps["log"];
+  },
+) {
+  const { payload, isFinal, noticeState, log, ...target } = params;
+  let visibleReplySent = false;
+  let partialError: Error | undefined;
+  if (payload.text) {
+    try {
+      visibleReplySent = Boolean(
+        await sendMessage(
+          target.account.incomingUrl,
+          payload.text,
+          target.to,
+          target.account.allowInsecureSsl,
+        ),
+      );
+      if (!visibleReplySent) {
+        if (!isFinal) {
+          return { visibleReplySent };
+        }
+        partialError = createChannelPartialDeliveryError(
+          new Error("Synology Chat did not accept the reply text"),
+          { visibleReplySent: true, content: "" },
+        );
+      }
+    } catch (error) {
+      if (!isChannelPartialDeliveryError(error)) {
+        throw error;
+      }
+      partialError = toErrorObject(error, "Synology Chat partial reply delivery failed");
+      visibleReplySent = true;
+    }
+  }
+  let attachmentFailed = false;
+  let attachmentUnconfirmed = false;
+  for (const mediaUrl of resolveOutboundMediaUrls(payload)) {
+    if (target.signal?.aborted) {
+      break;
+    }
+    try {
+      await sendSynologyAttachment({ ...target, mediaUrl });
+      visibleReplySent = true;
+    } catch (error) {
+      if (target.signal?.aborted) {
+        break;
+      }
+      attachmentFailed = true;
+      attachmentUnconfirmed ||= error instanceof SynologyAttachmentUnconfirmedError;
+      log?.error?.(`Reply attachment failed: ${describeAttachmentFailure(error)}`);
+    }
+  }
+  if (attachmentFailed) {
+    let noticeSent = false;
+    let noticeError: unknown;
+    try {
+      noticeSent = await sendAttachmentNotice(target.account, target.to, noticeState);
+    } catch (error) {
+      noticeError = error;
+    }
+    if (!noticeSent && !target.signal?.aborted) {
+      const failure = attachmentUnconfirmed
+        ? new Error("Synology Chat did not confirm an attachment or accept the failure notice")
+        : toErrorObject(noticeError, "Synology Chat did not accept the attachment failure notice");
+      const leftToFinal = !visibleReplySent && !isFinal && !noticeError && !attachmentUnconfirmed;
+      if (!isFinal && !leftToFinal) {
+        noticeState.status ??= "owed";
+      }
+      if (!visibleReplySent && !leftToFinal) {
+        throw failure;
+      }
+      partialError ??= createChannelPartialDeliveryError(failure, {
+        visibleReplySent: true,
+        content: payload.text ?? "",
+      });
+    }
+    visibleReplySent ||= noticeSent;
+  }
+  if (partialError && visibleReplySent) {
+    throw partialError;
+  }
+  return { visibleReplySent };
+}
+
+async function sendOwedAttachmentNotice(
+  account: ResolvedSynologyChatAccount,
+  to: string,
+  state: AttachmentNoticeState,
+  log?: WebhookHandlerDeps["log"],
+) {
+  if (state.status !== "owed" || state.signal?.aborted) {
+    return;
+  }
+  const sent = await sendAttachmentNotice(account, to, state).catch(() => false);
+  if (!sent && !state.signal?.aborted) {
+    log?.error?.("Reply attachment failure notice could not be sent");
+  }
+}
+
 export async function registerSynologyWebhookRoute(params: {
   cfg: OpenClawConfig;
   account: ResolvedSynologyChatAccount;
@@ -240,6 +395,7 @@ export async function registerSynologyWebhookRoute(params: {
             identityLinks: currentCfg.session?.identityLinks,
           });
 
+          const noticeState: AttachmentNoticeState = {};
           await rt.channel.inbound.run({
             channel: CHANNEL_ID,
             accountId: account.accountId,
@@ -313,17 +469,19 @@ export async function registerSynologyWebhookRoute(params: {
                     durable: () => ({
                       to: sendUserId,
                     }),
-                    deliver: async (payload) => {
-                      const text = payload.text;
-                      const visibleReplySent = text
-                        ? await sendMessage(
-                            account.incomingUrl,
-                            text,
-                            sendUserId,
-                            account.allowInsecureSsl,
-                          )
-                        : false;
-                      return { visibleReplySent: Boolean(visibleReplySent) };
+                    deliver: async (payload, info) => {
+                      noticeState.signal = info.abortSignal;
+                      return await deliverSynologyReply({
+                        account,
+                        to: sendUserId,
+                        payload,
+                        isFinal: info.kind === "final",
+                        noticeState,
+                        log: logAdapter,
+                        signal: info.abortSignal,
+                        mediaAccess: resolveOutboundMediaAccessForConfig(currentCfg),
+                        mediaLocalRoots: getAgentScopedMediaLocalRoots(currentCfg, route.agentId),
+                      });
                     },
                   },
                   dispatcherOptions: {
@@ -340,6 +498,7 @@ export async function registerSynologyWebhookRoute(params: {
               },
             },
           });
+          await sendOwedAttachmentNotice(account, sendUserId, noticeState, logAdapter);
         },
       });
     },

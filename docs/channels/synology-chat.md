@@ -104,7 +104,7 @@ openclaw message send --channel synology-chat --target synology-chat:123456 --me
 
 Outbound text is split at 2000 characters. Longer attachment captions continue as text messages after the attachment. Keep **Hide URL previews in conversations and channels** enabled in Synology Chat Admin Console on a supported Chat Server release.
 
-The NAS downloads attachments from a temporary OpenClaw link on `webhookUrl`, never from the original address. Links expire after ten minutes. Each account can send at most 128 MB of attachments per minute. HTML, SVG, and XML files are rejected.
+The NAS downloads attachments from a temporary OpenClaw link on `webhookUrl`, never from the original address. Links expire after ten minutes. Each account can send at most 128 MB of attachments per minute. HTML, SVG, and XML files are rejected. If a file in a reply can't be sent, its text still arrives, followed by a short notice, and the Gateway log gives the reason.
 
 If Synology does not return a post ID, delivery stays unconfirmed even when the message appears in Chat.
 
