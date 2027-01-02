@@ -1085,6 +1085,7 @@ describe("runPreparedReply media-only handling", () => {
       false,
     ],
     ["Use the draft version", "Use the final version", "", "A lighthouse", true],
+    ["Reply with Thursday", "Reply with Friday", "", "A lighthouse", true, true],
     ["Use the draft version", "", "", "A lighthouse", true],
     [
       "See https://example.com/page",
@@ -1094,10 +1095,11 @@ describe("runPreparedReply media-only handling", () => {
       true,
     ],
   ] as const)(
-    "refreshes a queued Telegram media caption from '%s' to '%s'",
-    async (initial, latest, page, description, audio) => {
+    "refreshes a queued media caption from '%s' to '%s'",
+    async (initial, latest, page, description, audio, queuedMessage = false) => {
       resetFollowupTurnTestState();
-      const key = "agent:default:telegram:direct:123";
+      const channel = queuedMessage ? "discord" : "telegram";
+      const key = `agent:default:${channel}:direct:123`;
       const media = [
         { path: "/tmp/input.png", contentType: "image/png" },
         ...(audio
@@ -1127,7 +1129,7 @@ describe("runPreparedReply media-only handling", () => {
           )
         : saved;
       const input = turn(withPage(initial), {
-        ...createProviderSurface("telegram"),
+        ...createProviderSurface(channel),
         ChatType: "direct",
         RawBody: initial,
         CommandBody: initial,
@@ -1208,7 +1210,9 @@ describe("runPreparedReply media-only handling", () => {
         opts: {
           turnAdoptionLifecycle: {
             admission: "exclusive",
-            readQueuedEdit: async () => caption,
+            ...(queuedMessage
+              ? { queuedMessage: { original: initial, read: async () => caption } }
+              : { readQueuedEdit: async () => caption }),
             onAdopted: () => {},
           },
         },
