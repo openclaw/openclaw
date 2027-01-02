@@ -258,7 +258,7 @@ export function createSessionEventReplyDelivery(params: {
         );
         assertDeliveryCurrent();
         const confirm = (receipt: { visibleReplySent: boolean }) => {
-          state.delivered ||= receipt.visibleReplySent;
+          state.delivered ||= receipt.visibleReplySent && !stale;
           if (terminalAnswer) {
             state.answerConfirmed = state.answerConfirmed !== false && receipt.visibleReplySent;
             if (receipt.visibleReplySent) {

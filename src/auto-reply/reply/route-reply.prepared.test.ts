@@ -6,6 +6,8 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { makeCronJob } from "../../cron/delivery.test-helpers.js";
+import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import type { QueuedFollowupReplyBatch } from "../get-reply-options.types.js";
@@ -169,7 +171,7 @@ describe("prepared reply routing", () => {
     }
   });
 
-  it.for(["stored", "rejected", "declined", "successive", "shared"] as const)(
+  it.for(["stored", "rejected", "declined", "successive", "shared", "stale"] as const)(
     "preserves source replies and confirms only stored task answers: %s",
     async (writeOutcome, { signal }) => {
       const scope = { agentId: "main", sessionKey: "agent:main:joined-event" };
@@ -178,6 +180,7 @@ describe("prepared reply routing", () => {
       const writeGate = createDeferred();
       const buffered = createDeferred();
       const taskWrites: Array<{ id: string; texts: string[] }> = [];
+      const stale = writeOutcome === "stale";
       const successive = writeOutcome === "successive";
       const shared = writeOutcome === "shared";
       const stored = writeOutcome !== "rejected" && writeOutcome !== "declined";
@@ -261,7 +264,19 @@ describe("prepared reply routing", () => {
       recordSteeredReplyCompletion(operation, { kind: "completed" });
       const delivery = createSessionEventReplyDelivery({
         ...scope,
-        options: { ...scope, source: "exec", deliveryContext: route },
+        options: {
+          ...scope,
+          source: stale ? "session" : "exec",
+          deliveryContext: route,
+          ...(stale
+            ? {
+                scheduledAutomation: {
+                  ...TEST_SCHEDULED_TURN,
+                  job: makeCronJob({ state: { nextRunAtMs: 1, runningAtMs: 14_400_001 } }),
+                },
+              }
+            : {}),
+        },
         signal: operation.abortSignal,
         target: () => undefined,
         route: () => route,
@@ -269,6 +284,7 @@ describe("prepared reply routing", () => {
         assertCurrent: () => {},
         assertEffectCurrent: () => {},
         shouldSuppressFinal: () => false,
+        joinedReplyOwed: () => true,
         operation: () => operation,
       });
       const dispatcher = createReplyDispatcher({
@@ -283,13 +299,19 @@ describe("prepared reply routing", () => {
       const block = { text: "joined block" };
       const blockOutcome = captureReplyDispatchDeliveryOutcome(block);
       dispatcher.sendBlockReply(
-        setReplyPayloadMetadata({ text: "earlier block" }, { precedingInputAnswer: true }),
+        setReplyPayloadMetadata(
+          { text: "earlier block" },
+          { precedingInputAnswer: true, ...(stale ? { beforeFirstInput: true as const } : {}) },
+        ),
       );
       dispatcher.sendBlockReply(block);
       const answer = { text: "joined answer" };
       const outcome = captureReplyDispatchDeliveryOutcome(answer);
       dispatcher.sendFinalReply(
-        setReplyPayloadMetadata({ text: "earlier answer" }, { precedingInputAnswer: true }),
+        setReplyPayloadMetadata(
+          { text: "earlier answer" },
+          { precedingInputAnswer: true, ...(stale ? { beforeFirstInput: true as const } : {}) },
+        ),
       );
       if (successive) {
         dispatcher.sendFinalReply(
@@ -322,14 +344,14 @@ describe("prepared reply routing", () => {
         expect(blockOutcome.hasPendingDelivery()).toBe(false);
         operation.complete();
         await withinTest(writeStarted.promise, signal);
-        expect(visible).toEqual([{ text: "earlier block" }, { text: "earlier answer" }]);
+        expect(visible).toEqual(stale ? [] : [{ text: "earlier block" }, { text: "earlier answer" }]);
         expect(taskWrites).toEqual([]);
         expect(outcome.getDeliveredPayload()).toBeUndefined();
         writeGate.resolve();
         const receipt = await withinTest(settled, signal);
         assert(receipt, "Expected the final dispatcher receipt");
         expect(receipt.counts.final).toMatchObject({
-          delivered: successive ? 3 : stored ? 2 : 1,
+          delivered: stale ? 1 : successive ? 3 : stored ? 2 : 1,
           failedAfterSend: writeOutcome === "rejected" ? 1 : 0,
         });
         if (writeOutcome === "declined") {
@@ -345,6 +367,10 @@ describe("prepared reply routing", () => {
             : [],
         );
         expect(outcome.getDeliveredPayload()?.text).toBe(stored ? "joined answer" : undefined);
+        if (stale) {
+          expect(delivery.delivered).toBe(false);
+          expect(delivery.deliveryError).toContain("started 240m late");
+        }
       } finally {
         operation.complete();
         writeGate.resolve();
