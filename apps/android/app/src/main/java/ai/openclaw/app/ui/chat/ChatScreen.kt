@@ -60,6 +60,7 @@ import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.LARGE_FONT_SCALE
 import ai.openclaw.app.ui.findCommandApproval
 import ai.openclaw.app.ui.foldAwareSheet
 import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
@@ -110,6 +111,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
@@ -739,9 +742,23 @@ internal fun ChatScreen(
     inputDrafts[composerOwner] = merged
   }
 
+  val editorFocus = remember { mutableStateOf(false) }
+  val keyboardController = LocalSoftwareKeyboardController.current
+  var lastSentId by remember(composerOwner) { mutableStateOf<String?>(null) }
   LaunchedEffect(composerOwner, pendingSendAdmissionIds) {
+    pendingSendAdmissionIds.lastOrNull()?.let { lastSentId = it }
     pendingSendAdmissionIds.forEach { admissionId ->
       viewModel.acknowledgeChatComposerSendAdmission(composerOwner, admissionId)
+    }
+  }
+  LaunchedEffect(lastSentId, outboxItems, admittingMessageId) {
+    val id = lastSentId ?: return@LaunchedEffect
+    val status = outboxItems.firstOrNull { it.id == id }?.status
+    if (id == admittingMessageId || status == ChatOutboxStatus.Sending) return@LaunchedEffect
+    lastSentId = null
+    val accepted = status?.isPending != false
+    if (accepted && editorFocus.value && inputDrafts[composerOwner].isEmpty() && composerState.attachments.value[composerOwner].isNullOrEmpty()) {
+      keyboardController?.hide()
     }
   }
 
@@ -970,6 +987,7 @@ internal fun ChatScreen(
     errorText?.takeIf { it.isNotBlank() && (connectionNotice == ChatOfflineNoticeKind.None || !it.contains("not connected", ignoreCase = true)) }?.let { error ->
       ChatNotice(
         title = nativeString("Chat needs attention"),
+        actionBelow = LocalDensity.current.fontScale >= LARGE_FONT_SCALE,
         body = if (errorOffersRefresh) error else userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
         trailingContent =
           if (errorOffersRefresh && gatewayConnectionDisplay.isConnected) {
@@ -1274,6 +1292,7 @@ internal fun ChatScreen(
         focusRequest = composerFocus?.takeIf { foreground && chatUnobscured && pickers.none { it.visible != null } },
         onFocusHandled = { composerFocus = null },
         onFocusEnd = { focusComposer(ComposerFocus.End) },
+        editorFocus = editorFocus,
         readValue = { inputDrafts[composerOwner] },
         onValueChange = {
           if (!viewModel.isCurrentChatComposerOwner(composerOwner)) return@ChatComposer
@@ -1758,6 +1777,7 @@ internal fun canStartNewChat(
 internal fun ChatNotice(
   title: String,
   body: String,
+  actionBelow: Boolean = false,
   trailingContent: (@Composable () -> Unit)? = null,
 ) {
   Surface(
@@ -1776,8 +1796,9 @@ internal fun ChatNotice(
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(text = title, style = ClawTheme.type.section, color = ClawTheme.colors.text)
         Text(text = body, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+        if (actionBelow) trailingContent?.invoke()
       }
-      trailingContent?.invoke()
+      if (!actionBelow) trailingContent?.invoke()
     }
   }
 }

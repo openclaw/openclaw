@@ -66,6 +66,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
@@ -188,6 +189,7 @@ internal fun ChatComposer(
   focusRequest: ComposerFocus?,
   onFocusHandled: () -> Unit,
   onFocusEnd: () -> Unit,
+  editorFocus: MutableState<Boolean>,
   readValue: () -> String,
   onValueChange: (String) -> Unit,
   attachments: List<PendingAttachment>,
@@ -315,7 +317,7 @@ internal fun ChatComposer(
     val softwareKeyboard = LocalSoftwareKeyboardController.current
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val imeVisible = WindowInsets.isImeVisible
-    var editorFocused by remember { mutableStateOf(false) }
+    var editorFocused by editorFocus
     var keyboardShown by remember { mutableStateOf(false) }
     var coveredBySheet by remember { mutableStateOf(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {

@@ -588,25 +588,28 @@ internal fun ChatMessageList(
                     }
 
                     is ChatTimelineItem.StreamingAssistant -> {
-                      ChatBubble(
-                        messageId = null,
-                        entryId = null,
-                        role = "assistant",
-                        live = true,
-                        content = listOf(ChatMessageContent(text = item.text)),
-                        onReplyMessage = onReplyMessage,
-                        sessionActionsEnabled = false,
-                        onRewindMessage = onRewindMessage,
-                        onForkMessage = onForkMessage,
-                        speechState = null,
-                        onToggleListen = onToggleListen,
-                        inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
-                        embedScriptsAllowed = embedScriptsAllowed,
-                        inlineWidgetResolverReady = healthOk,
-                        resolveInlineWidgetResource = resolveInlineWidgetResource,
-                        loadImageArtifact = loadImageArtifact,
-                        loadMediaArtifact = loadMediaArtifact,
-                      )
+                      Column {
+                        ChatBubble(
+                          messageId = null,
+                          entryId = null,
+                          role = "assistant",
+                          live = true,
+                          content = listOf(ChatMessageContent(text = item.text)),
+                          onReplyMessage = onReplyMessage,
+                          sessionActionsEnabled = false,
+                          onRewindMessage = onRewindMessage,
+                          onForkMessage = onForkMessage,
+                          speechState = null,
+                          onToggleListen = onToggleListen,
+                          inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
+                          embedScriptsAllowed = embedScriptsAllowed,
+                          inlineWidgetResolverReady = healthOk,
+                          resolveInlineWidgetResource = resolveInlineWidgetResource,
+                          loadImageArtifact = loadImageArtifact,
+                          loadMediaArtifact = loadMediaArtifact,
+                        )
+                        if (replyPhase == ChatReplyPhase.Stopping) Box(Modifier.padding(top = 14.dp)) { ChatStoppingLabel() }
+                      }
                     }
 
                     ChatTimelineItem.HistoryGap -> {
