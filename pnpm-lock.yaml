@@ -3373,6 +3373,9 @@ importers:
       katex:
         specifier: 0.19.1
         version: 0.19.1
+      linkify-it:
+        specifier: 6.1.0
+        version: 6.1.0
       markdown-it:
         specifier: 15.0.3
         version: 15.0.3

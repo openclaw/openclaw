@@ -8,12 +8,18 @@ import UIKit
 /// with its Gateway so the app opens in it before that Gateway answers.
 struct ControlUIAppearanceSelection: Codable, Equatable {
     var themeID = "claw"
+    var themeName: String?
     /// The theme definition JSON for imported and plugin themes; built-in palettes ship with the app.
     var definition: Data?
     /// `#rrggbb`, or nil for the theme's own accent.
     var accent: String?
     var fontUI: String?
     var fontChat: String?
+
+    /// A selection remembered by an earlier version has no name.
+    var displayName: String {
+        self.themeName ?? self.themeID.capitalized
+    }
 
     var appearance: OpenClawAppearance {
         let definition = self.definition.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
@@ -40,8 +46,9 @@ struct ControlUIAppearanceSelection: Codable, Equatable {
                   let themeID = (json["current"] as? [String: Any])?["id"] as? String
             else { return nil }
             selection.themeID = themeID
+            selection.themeName = (json["theme"] as? [String: Any])?["name"] as? String
             selection.definition = (json["definition"] as? [String: Any])
-                .flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+                .flatMap { try? JSONSerialization.data(withJSONObject: $0, options: .sortedKeys) }
         }
         let preferenceJSON = preferences.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let entries = preferenceJSON?["status"] as? String == "ok" ? preferenceJSON?["entries"] as? [String: Any] : nil
@@ -66,17 +73,24 @@ struct ControlUIAppearanceSelection: Codable, Equatable {
 final class ControlUIAppearance {
     static let shared = ControlUIAppearance()
 
-    private struct Saved: Codable {
+    private struct Saved: Codable, Equatable {
         let gatewayID: String
         let selection: ControlUIAppearanceSelection
     }
 
     private static let storageKey = "appearance.controlUITheme"
 
-    /// What the app is showing.
+    /// The person's choice, as their Gateway last reported it.
     private(set) var selection = ControlUIAppearanceSelection()
+    /// A choice still being saved. The app draws it over `selection`, and never remembers it.
+    var preview: ControlUIAppearanceSelection? {
+        didSet { self.draw() }
+    }
+
     /// The Gateway `selection` came from.
     @ObservationIgnored private var gatewayID: String?
+    /// What is both stored and on screen; nil while a new Gateway has not answered.
+    @ObservationIgnored private var applied: Saved?
 
     private init() {}
 
@@ -95,10 +109,11 @@ final class ControlUIAppearance {
     }()
     #endif
 
+    /// Runs before `OpenClawType.installUIKitAppearance()`, which sets the restored faces on UIKit controls.
     func restore(userDefaults: UserDefaults = .standard) {
         #if DEBUG
         if let selection = Self.launchArgumentSelection {
-            self.show(selection)
+            self.show(selection, refreshesUIKit: false)
             return
         }
         #endif
@@ -106,7 +121,8 @@ final class ControlUIAppearance {
               let saved = try? JSONDecoder().decode(Saved.self, from: data)
         else { return }
         self.gatewayID = saved.gatewayID
-        self.show(saved.selection)
+        self.applied = saved
+        self.show(saved.selection, refreshesUIKit: false)
     }
 
     /// Another Gateway starts from the app's own look, not the previous Gateway's theme.
@@ -116,6 +132,8 @@ final class ControlUIAppearance {
         if Self.launchArgumentSelection != nil { return }
         #endif
         self.gatewayID = gatewayID
+        self.applied = nil
+        self.preview = nil
         self.show(ControlUIAppearanceSelection())
     }
 
@@ -128,19 +146,26 @@ final class ControlUIAppearance {
         #if DEBUG
         if Self.launchArgumentSelection != nil { return }
         #endif
+        let next = Saved(gatewayID: gatewayID, selection: selection)
+        guard next != self.applied else { return }
         self.gatewayID = gatewayID
-        if let data = try? JSONEncoder().encode(Saved(gatewayID: gatewayID, selection: selection)) {
+        self.applied = next
+        if let data = try? JSONEncoder().encode(next) {
             userDefaults.set(data, forKey: Self.storageKey)
         }
         self.show(selection)
     }
 
-    private func show(_ selection: ControlUIAppearanceSelection) {
+    private func show(_ selection: ControlUIAppearanceSelection, refreshesUIKit: Bool = true) {
         self.selection = selection
+        self.draw(refreshesUIKit: refreshesUIKit)
+    }
+
+    private func draw(refreshesUIKit: Bool = true) {
         let store = OpenClawAppearanceStore.shared
         let previousTypography = store.typography
-        let appearance = selection.appearance
-        guard store.apply(appearance), appearance.typography != previousTypography else { return }
+        let appearance = (self.preview ?? self.selection).appearance
+        guard store.apply(appearance), refreshesUIKit, appearance.typography != previousTypography else { return }
         OpenClawType.refreshUIKitAppearance(in: UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows))

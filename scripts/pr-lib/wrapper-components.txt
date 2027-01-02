@@ -1693,6 +1693,7 @@ src/infra/wsl.ts
 src/infra/zstd-codec.ts
 src/logger.ts
 src/logging/config.ts
+src/logging/console-stdio-transport.ts
 src/logging/console.ts
 src/logging/diagnostic-cpu-profile.ts
 src/logging/diagnostic-heap-profile.ts

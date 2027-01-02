@@ -7,8 +7,6 @@ import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.OUTBOX_BRANCH_CHANGED_ERROR
 import ai.openclaw.app.chat.chatOutboxDisplayError
 import ai.openclaw.app.gateway.GatewayLoadedImage
-import ai.openclaw.app.gateway.GatewayLoadedMedia
-import ai.openclaw.app.gateway.GatewayMediaKind
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.BorderStroke
@@ -358,7 +356,6 @@ internal fun ChatMessageAttachmentGroup(
   resolverReady: Boolean,
   inboundMediaBasePath: String?,
   loadImage: suspend (String) -> GatewayLoadedImage?,
-  loadMedia: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   photoSlots: Semaphore,
   modifier: Modifier = Modifier,
 ) {
@@ -371,16 +368,19 @@ internal fun ChatMessageAttachmentGroup(
     runs.forEachIndexed { index, run ->
       key(index) {
         if (run.first().type == "image") {
-          ChatPhotoGroup(
-            photos = remember(run) { run.map(ChatMessageContent::toChatPhoto) },
-            user = user,
-            resolverReady = resolverReady,
-            inboundMediaBasePath = inboundMediaBasePath,
-            loadImage = loadImage,
-            slots = photoSlots,
-          )
+          Column(horizontalAlignment = if (user) Alignment.End else Alignment.Start) {
+            ChatPhotoGroup(
+              photos = remember(run) { run.map(ChatMessageContent::toChatPhoto) },
+              user = user,
+              resolverReady = resolverReady,
+              inboundMediaBasePath = inboundMediaBasePath,
+              loadImage = loadImage,
+              slots = photoSlots,
+            )
+            run.toAttachmentDescriptors().forEach { ChatAttachmentStatus(it) }
+          }
         } else {
-          Box(Modifier.widthIn(max = 360.dp)) { ChatFileAttachment(content = run.single(), resolverReady = resolverReady, loadMedia = loadMedia) }
+          ChatFileAttachment(run.single())
         }
       }
     }

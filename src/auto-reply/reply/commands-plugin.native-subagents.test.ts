@@ -165,12 +165,16 @@ function select(body: string) {
   return matchPluginCommandInvocation(createPluginCommandRuntime(), body, { channel: "discord" });
 }
 
-function commandInvocation(fixture: Fixture, body = "/review-panel") {
-  return createPluginCommandInvocation(fixture.params(body), [
-    "sessions_spawn",
-    "agents_wait",
-    "read",
-  ]);
+function commandInvocation(
+  fixture: Fixture,
+  body = "/review-panel",
+  requesterOrigin?: Parameters<typeof createPluginCommandInvocation>[2],
+) {
+  return createPluginCommandInvocation(
+    fixture.params(body),
+    ["sessions_spawn", "agents_wait", "read"],
+    requesterOrigin,
+  );
 }
 
 afterEach(() => {
@@ -428,6 +432,28 @@ describe("command-scoped native subagent boundary", () => {
       expect(fixture.handler).toHaveBeenCalledTimes(1);
       expect(invocation.recorder.getAdmissionReceipt()).toBeUndefined();
       expect(await fixture.userInputs()).toEqual([]);
+    });
+  });
+
+  it.each([
+    { sender: "limited", spawns: false },
+    { sender: "other", spawns: true },
+  ])("uses the tool rules of the person who sent the command ($sender)", async (row) => {
+    await withCommandPlugin(async (fixture) => {
+      fixture.cfg.tools = { toolsBySender: { "id:limited": { deny: ["sessions_spawn"] } } };
+      fixture.handler.mockImplementation(async (ctx) => ({
+        text: ctx.runtimeContext?.subagents ? "can spawn" : "cannot spawn",
+      }));
+      const sessionKey = fixture.params().sessionKey;
+      const invocation = commandInvocation(fixture, undefined, {
+        sessionKey,
+        messageProvider: "discord",
+        senderId: row.sender,
+      });
+      expect(await invocation.run()).toEqual({
+        shouldContinue: false,
+        reply: { text: row.spawns ? "can spawn" : "cannot spawn" },
+      });
     });
   });
 

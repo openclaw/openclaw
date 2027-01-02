@@ -86,6 +86,22 @@ internal fun cronDeliveryModeLabel(mode: String?): String =
 
 internal fun cronDeliveryChannelLabel(channel: String): String = if (channel == "last") nativeString("Last used") else channel
 
+internal fun cronWakeModeLabel(code: String): String =
+  when (code) {
+    "next-heartbeat" -> nativeString("Next heartbeat")
+    "now" -> nativeString("Now")
+    else -> code
+  }
+
+internal fun cronDeliveryStatusLabel(status: String): String =
+  when (status.lowercase(Locale.ROOT)) {
+    "delivered" -> nativeString("Delivered")
+    "not-delivered" -> nativeString("Not delivered")
+    "unknown" -> nativeString("Unknown")
+    "not-requested" -> nativeString("Not requested")
+    else -> status
+  }
+
 internal fun cronRunStatusLabel(status: String?): String =
   when (status?.lowercase(Locale.ROOT)) {
     "ok" -> nativeString("Completed")
@@ -105,17 +121,34 @@ private fun formatCronPattern(
     .format(Instant.ofEpochMilli(timeMs))
 }
 
+internal fun formatCronClock(timeMs: Long): String = formatCronPattern(timeMs, "jmm")
+
+internal fun isToday(
+  timeMs: Long,
+  nowMs: Long = System.currentTimeMillis(),
+): Boolean {
+  val zone = ZoneId.systemDefault()
+  return Instant.ofEpochMilli(timeMs).atZone(zone).toLocalDate() == Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+}
+
 internal fun formatCronTimestamp(timeMs: Long?): String = timeMs?.let { formatCronPattern(it, "MMMdjmm") } ?: nativeString("None")
+
+internal fun formatCronRunTime(
+  timeMs: Long,
+  nowMs: Long = System.currentTimeMillis(),
+): String {
+  val zone = ZoneId.systemDefault()
+  val sameDay = Instant.ofEpochMilli(timeMs).atZone(zone).toLocalDate() == Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+  return if (sameDay) nativeString("Today, \${time}", formatCronPattern(timeMs, "jmm")) else formatCronTimestamp(timeMs)
+}
 
 internal fun formatCronMoment(
   timeMs: Long,
   nowMs: Long = System.currentTimeMillis(),
   weekday: Boolean = true,
 ): String {
-  val zone = ZoneId.systemDefault()
-  val time = formatCronPattern(timeMs, "jmm")
-  val sameDay = Instant.ofEpochMilli(timeMs).atZone(zone).toLocalDate() == Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
-  if (sameDay) return nativeString("Today at \${time}", time)
+  val time = formatCronClock(timeMs)
+  if (isToday(timeMs, nowMs)) return nativeString("Today at \${time}", time)
   val date = formatCronPattern(timeMs, if (weekday) "EEEMMMd" else "MMMd")
   return nativeString("\${date} at \${time}", date, time)
 }
@@ -151,6 +184,11 @@ internal fun cronTaskText(job: GatewayCronJobDetail): AnnotatedString {
       "$trigger $run"
     }
   return emphasize(sentence, listOf(watched, task))
+}
+
+internal fun cronCommandName(argv: List<String>): String? {
+  val target = argv.getOrNull(1)?.takeIf { !it.startsWith("-") && it.substringAfterLast('/').contains('.') } ?: argv.firstOrNull()
+  return target?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
 }
 
 private fun emphasize(

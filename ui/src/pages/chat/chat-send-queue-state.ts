@@ -9,6 +9,7 @@ import {
 } from "../../lib/chat/outbox-store-codec.ts";
 import { isSessionAwaitingResult } from "../../lib/session-run-state.ts";
 import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
+import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   getAcceptedChatHistorySession,
@@ -33,7 +34,7 @@ import {
   storedChatProviderReviewRow,
   holdProviderReviewQueuedInputs,
 } from "./chat-provider-review.ts";
-import { parkedChatQueueRows } from "./chat-queue-pause.ts";
+import { isChatQueueItemPaused } from "./chat-queue-pause.ts";
 import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
@@ -181,7 +182,19 @@ export function waitForQueuedChatHistory(
             startup: isInitialChatHistoryUnavailable(host),
             deferBranches: true,
           }));
-  return loading.then((loaded) => {
+  const progress = options?.userInitiated && host.chatLoading ? new AbortController() : undefined;
+  if (progress) {
+    showToast({
+      severity: "progress",
+      message: t(
+        item.queueMode === "steer" ? "chat.pendingInputs.steering" : "chat.thread.loading",
+      ),
+      signal: progress.signal,
+      durationMs: null,
+    });
+  }
+  const pending = progress ? loading.finally(() => progress.abort()) : loading;
+  return pending.then((loaded) => {
     const current = readQueuedMessageById(host, item.id);
     if (
       !connectionIsCurrent() ||
@@ -301,7 +314,7 @@ export function finishChatDeliveryAdmission(
   if (
     current.sendState === "held" ||
     isQueuedMessageBeingEdited(host, current.id) ||
-    parkedChatQueueRows(host, scope)?.has(current.id)
+    isChatQueueItemPaused(host, scope, current)
   ) {
     return "pending";
   }

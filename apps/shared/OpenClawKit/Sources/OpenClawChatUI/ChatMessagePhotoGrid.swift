@@ -68,6 +68,7 @@ struct ChatMessagePhotoGrid: View {
     @Environment(\.imageComment) private var imageComment
     @State private var visits: [String: OpenClawChatImageVisit] = [:]
     @State private var previews: [String: UIImage] = [:]
+    @State private var skippedConfirmedPreviewIDs: Set<String> = []
     @State private var removedPreviews: Set<String> = []
     @State private var failedPreviews: Set<String> = []
     @State private var retryGenerations: [String: Int] = [:]
@@ -157,6 +158,10 @@ struct ChatMessagePhotoGrid: View {
     private func loadPreview(_ page: ChatMessagePhotoAlbum.Page, ready: Bool) async {
         let id = page.item.artifactId
         guard !Task.isCancelled else { return }
+        if page.content.confirmedAlbumPreviewID != nil, self.previews[page.previewID] != nil {
+            if !ready { return }
+            if self.skippedConfirmedPreviewIDs.insert(id).inserted { return }
+        }
         let local = ChatUserImageSource(page.content)?.local
         if local == nil, let display = self.gateway?.displayImage, await display(id, .thumbnail, { update in
             guard !Task.isCancelled else { return }
