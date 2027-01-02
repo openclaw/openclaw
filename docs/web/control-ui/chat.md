@@ -478,6 +478,8 @@ save with Cmd/Ctrl-S. If the file changed meanwhile, choose **Reload** or **Over
 
 **Changes** in **Details → Environment**, or **Code changes** on a pull request, shows a diff for each file. You can switch between all changes, uncommitted work, and single commits. Binary and very large files show statistics only. API clients use `sessions.diff`; pass `poll: true` and retry responses marked `computing: true`.
 
+On desktop, **Auto** uses the full width for files with only additions or only deletions. It shows mixed changes side by side when the panel is wide enough. Choose **Unified** or **Split** to use the same layout for every file.
+
 ### Pull requests and CI monitoring
 
 For GitHub sessions, **Details → Pull requests** lists PRs for the session's working branch, with status, **Checks** (per-job steps for GitHub Actions), and **CI monitoring**. If GitHub limits requests, the last known status stays with a warning.

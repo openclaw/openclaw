@@ -41,7 +41,7 @@ export type SessionDiffViewBindings = {
   gapRevision: Accessor<number>;
   sourceGapRevision: (source: FileSource) => number;
   pairedRows: Accessor<Map<FileView, ReturnType<typeof pairSessionDiffLines>>>;
-  effectiveSplit: Accessor<boolean>;
+  effectiveSplit: (file: SessionDiffFile) => boolean;
   toggleFile: (path: string) => void;
   toggleTree: () => void;
   searchTree: () => void;
