@@ -28,9 +28,14 @@ export function registerChatAttachmentPayload(params: {
   file: File;
 }): ChatAttachment {
   releaseChatAttachmentPayload(params.attachment.id);
+  const isImage = params.file.type.startsWith("image/");
+  const bytes =
+    isImage || usesTemporaryWebKitStorage() ? attachmentBytes(params.dataUrl) : undefined;
   payloads.set(params.attachment.id, {
-    blob: params.file,
-    bytes: usesTemporaryWebKitStorage() ? attachmentBytes(params.dataUrl) : undefined,
+    // A selected File can still reference a temporary screenshot on disk after
+    // FileReader succeeds. Persist the bytes already read, not that live handle.
+    blob: isImage ? (bytes ? blobFromBytes(bytes, params.dataUrl) : undefined) : params.file,
+    bytes: usesTemporaryWebKitStorage() ? bytes : undefined,
     dataUrl: params.dataUrl,
   });
   return params.attachment;
@@ -98,6 +103,10 @@ function attachmentBytes(dataUrl: string): ArrayBuffer | undefined {
   }
 }
 
+function blobFromBytes(bytes: ArrayBuffer, dataUrl: string): Blob {
+  return new Blob([bytes], { type: dataUrl.slice(5, dataUrl.indexOf(",")).split(";", 1)[0] });
+}
+
 export function getChatAttachmentStorageData(
   attachment: ChatAttachment,
 ): Blob | ArrayBuffer | null {
@@ -118,7 +127,7 @@ export function getChatAttachmentBlob(attachment: ChatAttachment): Blob | null {
   if (!bytes) {
     return null;
   }
-  const blob = new Blob([bytes], { type: dataUrl.slice(5, dataUrl.indexOf(",")).split(";", 1)[0] });
+  const blob = blobFromBytes(bytes, dataUrl);
   payloads.set(attachment.id, {
     ...stored,
     blob,
