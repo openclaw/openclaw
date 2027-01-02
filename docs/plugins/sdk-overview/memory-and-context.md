@@ -43,18 +43,24 @@ Embedding providers use `api.registerEmbeddingProvider(...)` and
 `contracts.embeddingProviders`. There is no separate registry for memory.
 `registerMemoryCapability` accepts:
 
-| Capability field                     | Use                                                                                                                                                                                    |
-| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `promptBuilder`                      | Recall instructions. Skipped for minimal prompts.                                                                                                                                      |
-| `workspacePromptBuilder`             | Workspace guidance. Always included.                                                                                                                                                   |
-| `runtime`                            | Host search support. Optional, for example when the plugin uses its own hooks.                                                                                                         |
-| `runtime.authorizeSearchHits(...)`   | Required to return session-transcript hits; without it they are withheld. Receives the requesting agent, session key, and sandbox state. Return only hits the requester may see.       |
-| `runtime.searchForCli(...)`          | Memory Core's handler for Gateway-routed CLI searches.                                                                                                                                 |
-| `publicArtifacts.listArtifacts(...)` | Host-managed exports. Companion plugins read them with `listActiveMemoryPublicArtifacts(...)` from `openclaw/plugin-sdk/memory-host-core`, never from another plugin's private layout. |
+| Capability field                                          | Use                                                                                                                                                                                     |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `promptBuilder`                                           | Recall instructions. Skipped for minimal prompts.                                                                                                                                       |
+| `workspacePromptBuilder`                                  | Workspace guidance. Always included.                                                                                                                                                    |
+| `runtime`                                                 | Host search support. Optional, for example when the plugin uses its own hooks.                                                                                                          |
+| `toolNamesForAgent({ config, agentId, agentSessionKey })` | Optional synchronous memory-tool facts for the agent. Return registered tool names that are memory-related and enabled; exclude unrelated tools. Do not construct tools or perform I/O. |
+| `runtime.authorizeSearchHits(...)`                        | Required to return session-transcript hits; without it they are withheld. Receives the requesting agent, session key, and sandbox state. Return only hits the requester may see.        |
+| `runtime.searchForCli(...)`                               | Memory Core's handler for Gateway-routed CLI searches.                                                                                                                                  |
+| `publicArtifacts.listArtifacts(...)`                      | Host-managed exports. Companion plugins read them with `listActiveMemoryPublicArtifacts(...)` from `openclaw/plugin-sdk/memory-host-core`, never from another plugin's private layout.  |
 
 In `authorizeSearchHits`, when the host sets `trustedAgentScope` (a host or operator
 caller without a session), return that agent's own session hits only. When it passes
 `conversationRecall`, admit only the hits that pass allows.
+
+The session-memory hook applies tool policy and manifest operation identities to
+these memory-tool facts. Return an empty list when none qualify. Older plugins
+without `toolNamesForAgent` retain the registered-name fallback. This callback
+grants no execution authority; tool factories retain their existing checks.
 
 ## Pre-compaction memory flush
 

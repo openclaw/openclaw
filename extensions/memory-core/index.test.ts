@@ -100,6 +100,7 @@ function captureCapability(
   return {
     promptBuilder: captured.promptBuilder,
     workspacePromptBuilder: captured.workspacePromptBuilder,
+    toolNamesForAgent: captured.toolNamesForAgent,
     runtime: captured.runtime,
     tools: registerTool.mock.calls,
     services,
@@ -161,11 +162,24 @@ describe("buildPromptSection", () => {
         agents: { entries: { main: {} } },
         memory: { search: { enabled } },
       };
-      const { workspacePromptBuilder } = captureCapability({
+      const { workspacePromptBuilder, toolNamesForAgent } = captureCapability({
         config,
         runtime: hostRuntimeWithConfig(() => config),
       });
       assert(workspacePromptBuilder);
+      assert(toolNamesForAgent);
+      expect(toolNamesForAgent({ config, agentId: "main" })).toEqual(
+        enabled ? ["memory_search", "memory_get"] : [],
+      );
+      expect(
+        toolNamesForAgent({
+          config: {
+            ...config,
+            agents: { entries: { main: { memory: { search: { enabled: !enabled } } } } },
+          },
+          agentId: "main",
+        }),
+      ).toEqual(enabled ? [] : ["memory_search", "memory_get"]);
       const prompt = (projectKey?: string) =>
         workspacePromptBuilder({
           availableTools: new Set(["memory_search", "memory_get"]),

@@ -379,6 +379,8 @@ export async function persistAgentSessionPhase(
         cfg: params.cfg,
         sessionKey: params.canonicalSessionKey,
         sessionId: previousSessionId,
+        modelProvider: params.entry?.modelProvider,
+        model: params.entry?.model,
         storePath: params.storePath,
         sessionFile: undefined,
         agentId: params.sessionAgentId,

@@ -224,7 +224,10 @@ export default definePluginEntry({
     };
 
     api.logger.info(`memory-lancedb: plugin registered (db: ${resolvedDbPath}, lazy init)`);
+    const memoryToolNames: string[] = [];
     api.registerMemoryCapability({
+      toolNamesForAgent: ({ config, agentId }) =>
+        resolveEnabledAgentId(agentId, config) ? memoryToolNames : [],
       publicArtifacts: {
         async listArtifacts(params) {
           const { listMemoryHostPublicArtifacts } = await loadMemoryHostCoreModule();
@@ -256,6 +259,7 @@ export default definePluginEntry({
       name: string,
       create: (ctx: OpenClawPluginToolContext, agentId: string) => Omit<AnyAgentTool, "name">,
     ) => {
+      memoryToolNames.push(name);
       api.registerTool(
         (ctx) => {
           const agentId = resolveEnabledAgentId(

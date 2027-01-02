@@ -471,6 +471,10 @@ export default definePluginEntry({
     });
     api.registerMemoryCapability({
       recallToolNames: ["memory_search", "memory_get"],
+      toolNamesForAgent: (params) =>
+        resolveMemoryToolContext(params)
+          ? [MEMORY_SEARCH_TOOL_CONTRACT.name, MEMORY_GET_TOOL_CONTRACT.name]
+          : [],
       deterministicRecallToolName: "memory_search",
       supportsPrivateTranscriptRecall: true,
       workspacePromptBuilder: buildMemoryFileInstructions,

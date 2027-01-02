@@ -14,14 +14,22 @@ import {
   resolveAgentDir,
   resolveAgentWorkspaceDir,
 } from "../../../agents/agent-scope.js";
+import { prepareConversationCapabilityProfile } from "../../../agents/conversation-capability-profile.js";
+import { projectConversationToolNames } from "../../../agents/conversation-tool-policy-pipeline.js";
 import { resolveUserTimezone } from "../../../agents/date-time.js";
+import { prepareCoreToolPolicy } from "../../../agents/prepared-tool-surface.js";
 import { resolveAgentTimeoutMs } from "../../../agents/timeout.js";
 import { resolveStateDir } from "../../../config/paths.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
+import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isVitestRuntimeEnv } from "../../../infra/env.js";
 import { publishSessionMemoryNote } from "../../../infra/fs-safe-filesystem-worker.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
+import { manifestToolPolicyNames } from "../../../plugins/manifest-tool-operations.js";
+import { getMemoryCapabilityRegistration } from "../../../plugins/memory-state.js";
+import { getPluginRegistryForContext } from "../../../plugins/runtime.js";
+import { getPluginRuntimeLoadContext } from "../../../plugins/runtime/load-context.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../../process/gateway-work-admission.js";
 import {
   isIncognitoSessionKey,
@@ -337,12 +345,61 @@ const saveSessionToMemory: HookHandler = async (event) => {
     event.type === "command"
       ? (context.previousSessionEntry ?? context.sessionEntry)
       : context.sessionEntry
-  ) as { sessionId?: string; incognito?: boolean } | undefined;
+  ) as Partial<SessionEntry> | undefined;
   if (isIncognitoSessionKey(event.sessionKey) || sessionEntry?.incognito === true) {
     return undefined;
   }
   const agentId = requireSessionMemoryAgentId(event);
   const cfg = context.cfg as OpenClawConfig | undefined;
+  const registry = getPluginRegistryForContext();
+  const pluginMetadataSnapshot = getPluginRuntimeLoadContext(
+    registry ?? undefined,
+  )?.metadataSnapshot;
+  const policyContext = {
+    config: cfg,
+    agentId,
+    modelProvider: sessionEntry?.modelProvider,
+    modelId: sessionEntry?.model,
+  };
+  const capabilityProfile = await prepareConversationCapabilityProfile({
+    ...policyContext,
+    sessionKey: event.sessionKey,
+    pluginMetadataSnapshot,
+  });
+  const permitted = (toolNames: readonly string[], pluginId?: string) =>
+    projectConversationToolNames({
+      capabilityProfile,
+      toolNames,
+      toolMeta: () => (pluginId ? { pluginId } : undefined),
+      warn: () => {},
+    }).length > 0;
+  const core = prepareCoreToolPolicy(policyContext);
+  if (
+    !permitted(
+      core.readOnly ? [] : ["write", "edit", ...(core.applyPatchEnabled ? ["apply_patch"] : [])],
+    )
+  ) {
+    const memory = getMemoryCapabilityRegistration();
+    const registered = (registry?.tools ?? [])
+      .filter((tool) => memory && tool.pluginId === memory.pluginId)
+      .flatMap((tool) => tool.names);
+    const available = new Set(
+      memory?.capability.toolNamesForAgent
+        ? memory.capability.toolNamesForAgent({
+            config: cfg ?? {},
+            agentId,
+            agentSessionKey: event.sessionKey,
+          })
+        : registered,
+    );
+    const manifest = memory && pluginMetadataSnapshot?.byPluginId.get(memory.pluginId);
+    const names = registered
+      .filter((name) => available.has(name))
+      .flatMap((name) => (manifest ? manifestToolPolicyNames(manifest, name) : [name]));
+    if (!permitted(names, memory?.pluginId)) {
+      return undefined;
+    }
+  }
   const captureComplete = createDeferredCore();
   const captureAndSave = async () => {
     const transcript =

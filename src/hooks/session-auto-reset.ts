@@ -29,6 +29,8 @@ export function emitSessionAutoResetHook(params: {
   sessionKey: string;
   reason: PluginHookSessionEndReason | undefined;
   sessionFile?: string;
+  modelProvider?: string;
+  model?: string;
   transcriptArchived?: boolean;
   nextSessionId?: string;
   nextSessionKey?: string;
@@ -60,6 +62,8 @@ export function emitSessionAutoResetHook(params: {
     sessionEntry: {
       sessionId: params.sessionId,
       sessionFile: params.sessionFile,
+      modelProvider: params.modelProvider,
+      model: params.model,
     },
     reason: params.reason,
     transcriptArchived: params.transcriptArchived,

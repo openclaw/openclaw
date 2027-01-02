@@ -3,8 +3,14 @@ import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { runEmbeddedAgent } from "../../../agents/embedded-agent.js";
+import { isMemorySearchEnabled } from "../../../agents/memory-search.js";
 import type { OpenClawConfig } from "../../../config/config.js";
 import { replaceTranscriptEvents } from "../../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
+import type { MemoryPluginCapability } from "../../../plugins/registry-contribution-types.js";
+import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../../../plugins/runtime/gateway-request-scope.js";
+import { setPluginRuntimeLoadContext } from "../../../plugins/runtime/load-context.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db-lifecycle.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import {
@@ -105,6 +111,187 @@ async function expectPathMissing(targetPath: string): Promise<void> {
 }
 
 describe("session-memory hook", () => {
+  it.each([
+    { tools: { allow: ["web_fetch"] }, saved: false },
+    { tools: { deny: ["group:fs", "group:memory"] }, saved: false },
+    { tools: { profile: "minimal" }, saved: false },
+    { tools: { allow: ["write"] }, saved: true },
+    { tools: { allow: ["group:memory"], deny: ["group:fs"] }, saved: true },
+    { tools: { profile: "minimal", alsoAllow: ["memory_get"] }, saved: true },
+    { tools: { deny: ["group:fs", "group:runtime"] }, memoryTools: [], saved: false },
+    {
+      tools: { allow: ["test_memory_remember"] },
+      memoryTools: ["test_memory_remember"],
+      saved: true,
+    },
+    {
+      tools: { profile: "coding", deny: ["group:fs", "group:runtime"] },
+      memoryTools: ["test_memory_remember"],
+      saved: true,
+    },
+    { tools: { byProvider: { "test-provider": { allow: ["web_fetch"] } } }, saved: false },
+    { tools: { allow: ["apply_patch"], exec: { applyPatch: { enabled: false } } }, saved: false },
+    {
+      tools: { allow: ["apply_patch"], exec: { applyPatch: { allowModels: ["other-model"] } } },
+      saved: false,
+    },
+    {
+      tools: {
+        allow: ["apply_patch"],
+        exec: { applyPatch: { enabled: true, allowModels: ["test-provider/test-model"] } },
+      },
+      saved: true,
+    },
+    {
+      tools: { allow: ["intent"] },
+      memoryTools: ["intent", "memory_get"],
+      memoryFacts: ["memory_get"],
+      saved: false,
+    },
+    {
+      tools: { allow: ["memory_get"] },
+      memoryFacts: ["memory_get"],
+      memoryEnabled: false,
+      saved: false,
+    },
+    {
+      tools: { allow: ["knowledge_revision"] },
+      pluginId: "knowledge",
+      memoryTools: ["knowledge_history"],
+      memoryFacts: ["knowledge_history"],
+      memoryOperations: ["revision"],
+      saved: true,
+    },
+    {
+      tools: { allow: ["knowledge_revision"], deny: ["knowledge_revision"] },
+      pluginId: "knowledge",
+      memoryTools: ["knowledge_history"],
+      memoryFacts: ["knowledge_history"],
+      memoryOperations: ["revision"],
+      saved: false,
+    },
+    { tools: { allow: ["write"] }, memoryFacts: ["memory_get"], factsThrow: true, saved: true },
+  ] satisfies Array<{
+    tools: NonNullable<OpenClawConfig["tools"]>;
+    memoryTools?: string[];
+    memoryFacts?: string[];
+    memoryOperations?: string[];
+    memoryEnabled?: boolean;
+    pluginId?: string;
+    factsThrow?: boolean;
+    saved: boolean;
+  }>)(
+    "applies persistence policy $tools (saved: $saved) to manual and automatic resets",
+    async (testCase) => {
+      const { tools, saved } = testCase;
+      const names = ("memoryTools" in testCase ? testCase.memoryTools : undefined) ?? [
+        "memory_search",
+        "memory_get",
+      ];
+      const registry = createEmptyPluginRegistry();
+      const pluginId = ("pluginId" in testCase && testCase.pluginId) || "test-memory";
+      const facts = "memoryFacts" in testCase ? testCase.memoryFacts : undefined;
+      const operations = "memoryOperations" in testCase ? testCase.memoryOperations : undefined;
+      const enabled = "memoryEnabled" in testCase ? testCase.memoryEnabled : undefined;
+      const capability: MemoryPluginCapability = facts
+        ? {
+            toolNamesForAgent: ({ config, agentId }) => {
+              if ("factsThrow" in testCase && testCase.factsThrow) {
+                throw new Error("Memory backend unavailable");
+              }
+              return isMemorySearchEnabled(config, agentId) ? facts : [];
+            },
+          }
+        : {};
+      if (names.length > 0) {
+        registry.memoryCapabilities.push({ pluginId, capability });
+        registry.tools.push({
+          pluginId,
+          names,
+          factory: () => [],
+          source: "test-memory",
+          optional: false,
+        });
+      }
+      for (const boundary of [
+        { type: "command", action: "new" },
+        { type: "command", action: "reset" },
+        { type: "session", action: "auto-reset" },
+      ] as const) {
+        const workspaceDir = createCaseWorkspace();
+        const cfg: OpenClawConfig = {
+          agents: {
+            entries: {
+              reader: {
+                workspace: workspaceDir,
+                tools,
+                ...(enabled === undefined ? {} : { memory: { search: { enabled } } }),
+              },
+            },
+          },
+          session: { store: path.join(workspaceDir, "sessions.json") },
+        };
+        const metadataSnapshot = createPluginMetadataSnapshotFixture({
+          plugins: [
+            {
+              id: pluginId,
+              rootDir: path.join(workspaceDir, "plugin"),
+              contracts: { tools: names },
+              toolMetadata: Object.fromEntries(
+                names.map(
+                  (name) =>
+                    [
+                      name,
+                      { profiles: ["coding" as const], policyOperations: operations },
+                    ] as const,
+                ),
+              ),
+            },
+          ],
+        });
+        setPluginRuntimeLoadContext(registry, {
+          rawConfig: cfg,
+          config: cfg,
+          activationSourceConfig: cfg,
+          autoEnabledReasons: {},
+          workspaceDir,
+          env: {},
+          logger: console,
+          metadataSnapshot,
+          manifestRegistry: metadataSnapshot.manifestRegistry,
+        });
+        const event = createHookEvent(boundary.type, boundary.action, "agent:reader:main", {
+          agentId: "reader",
+          cfg,
+          workspaceDir,
+          sessionEntry: {
+            sessionId: "policy-session",
+            modelProvider: "test-provider",
+            model: "test-model",
+          },
+          previousSessionMemory: {
+            status: "available",
+            content: "user: Synthetic retained excerpt",
+            originClass: "agent",
+          },
+          reason: "idle",
+        });
+        await withPluginRuntimeRegistryScope(registry, async () => {
+          await handler(event);
+          await flushSessionMemoryWritesForTest();
+        });
+        if (saved) {
+          const files = await fs.readdir(path.join(workspaceDir, "memory"));
+          await expect(
+            Promise.all(files.map((file) => readMemory(workspaceDir, file))),
+          ).resolves.toEqual([expect.stringContaining("user: Synthetic retained excerpt")]);
+        } else {
+          await expectPathMissing(path.join(workspaceDir, "memory"));
+        }
+      }
+    },
+  );
+
   it.each([
     { type: "command", action: "new", sessionKey: "agent:main:dashboard:incognito-new" },
     { type: "session", action: "auto-reset", sessionKey: "agent:main:dashboard:incognito-idle" },

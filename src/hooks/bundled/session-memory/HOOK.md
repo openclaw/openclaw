@@ -18,7 +18,9 @@ metadata:
 
 Automatically saves session context to workspace memory on `/new`, `/reset`, daily reset, or idle expiry.
 
-Incognito sessions are excluded and never create these memory files.
+Incognito sessions and agents whose tool policy allows neither file-writing nor
+memory tools are excluded. Agents with permitted memory tools keep saving these
+files even when their file-writing tools are disabled.
 
 ## What It Does
 
