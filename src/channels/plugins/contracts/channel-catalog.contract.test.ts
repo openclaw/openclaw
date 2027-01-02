@@ -46,7 +46,7 @@ for (const [channelId, npmSpec, alias] of [
   ["msteams", "@openclaw/msteams", "teams"],
   ["wecom", "@wecom/wecom-openclaw-plugin@2026.7.2", "wework"],
   ["yuanbao", "openclaw-plugin-yuanbao@2.18.2", "yb"],
-  ["openclaw-zaloclawbot", "@zalo-platforms/openclaw-zaloclawbot@0.1.4", "zaloclawbot"],
+  ["openclaw-zaloclawbot", "@zalo-platforms/openclaw-zaloclawbot@0.2.0", "zaloclawbot"],
 ] as const) {
   describeChannelCatalogEntryContract({ channelId, npmSpec, alias });
 }
