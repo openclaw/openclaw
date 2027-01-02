@@ -12,6 +12,7 @@ const usage = `Usage: node scripts/perf/sandbox-projection-fetch-fixture.mjs --o
   [--files 62000] [--file-bytes 19050] [--revisions 750] [--updates 1000]
 
 Create a synthetic Git repository and three branch tips for sandbox-projection-fetch-measure.ts.
+Use full option names for dimensions and ASCII decimal digits, with an optional + and internal underscores.
 The default current tree occupies 1.1 GiB. fixture.json records the local fetch URL and revisions.`;
 const remote = "https://github.com/example/projection.git";
 
@@ -51,7 +52,7 @@ function options() {
   return { output: values.output, files, updates, fileBytes, revisions };
 }
 
-function* history({ files, updates, fileBytes, revisions }) {
+function* fastImportRecords({ files, updates, fileBytes, revisions }) {
   function commit(ref, mark, message, parent) {
     return (
       `commit refs/heads/${ref}\nmark :${mark}\n` +
@@ -89,13 +90,12 @@ function* history({ files, updates, fileBytes, revisions }) {
     yield file(i, revisions + 1, fileBytes);
   }
   yield "\n";
-  // Each PR diverges at a different point in main's history.
-  const parents = [
+  const branchParentMarks = [
     Math.floor(revisions / 3) + 1,
     Math.floor((2 * revisions) / 3) + 1,
     revisions + 1,
   ];
-  for (const [i, parent] of parents.entries()) {
+  for (const [i, parent] of branchParentMarks.entries()) {
     yield commit(`pr-${i + 1}`, revisions + 3 + i, `synthetic PR ${i + 1}`, parent);
     yield file(i, revisions + 2 + i, fileBytes);
     yield "\n";
@@ -131,28 +131,36 @@ async function prepare(args) {
   git("config", "gc.auto", "0");
   git("config", "maintenance.auto", "false");
   git("config", "pack.threads", "1");
-  const log = openSync(path.join(root, "fast-import.log"), "w");
+  const logPath = path.join(root, "fast-import.log");
+  const log = openSync(logPath, "w");
   try {
-    const child = spawn("git", ["fast-import", "--quiet"], { cwd: source, env, stdio: ["pipe", log, log] });
-    // Stream one file at a time. The default history is larger than the checked-out tree.
-    const [, [code, signal]] = await Promise.all([
-      pipeline(history(args), child.stdin),
+    const child = spawn("git", ["fast-import", "--quiet"], {
+      cwd: source,
+      env,
+      stdio: ["pipe", log, log],
+    });
+    const [input, exit] = await Promise.allSettled([
+      pipeline(fastImportRecords(args), child.stdin),
       once(child, "close"),
     ]);
+    if (exit.status === "rejected") {
+      throw exit.reason;
+    }
+    const [code, signal] = exit.value;
     if (code !== 0) {
-      throw new Error(
-        `fast-import failed (${signal ?? code}); inspect ${path.join(root, "fast-import.log")}`,
-      );
+      throw new Error(`fast-import failed (${signal ?? code}); inspect ${logPath}`);
+    }
+    if (input.status === "rejected") {
+      throw input.reason;
     }
   } finally {
     closeSync(log);
   }
   git("checkout", "--quiet", "main");
   git("read-tree", "--reset", "-u", "HEAD");
-  const sourceUrl = pathToFileURL(source);
-  // Keep the file URL spelling in saved fixture reports, including escaped POSIX path punctuation.
+  const fetchUrl = pathToFileURL(source);
   if (process.platform !== "win32") {
-    sourceUrl.pathname = sourceUrl.pathname.replace(/[^a-zA-Z0-9%/_.~-]/gu, (ch) =>
+    fetchUrl.pathname = fetchUrl.pathname.replace(/[^a-zA-Z0-9%/_.~-]/gu, (ch) =>
       `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
     );
   }
@@ -161,7 +169,7 @@ async function prepare(args) {
     base: git("rev-parse", "main"),
     heads: [1, 2, 3].map((n) => git("rev-parse", `pr-${n}`)),
     remote,
-    insteadOf: sourceUrl.href,
+    insteadOf: fetchUrl.href,
     files: args.files,
     currentTreeBytes: args.files * args.fileBytes,
     historyRevisions: args.revisions,
