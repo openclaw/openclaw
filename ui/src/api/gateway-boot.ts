@@ -21,6 +21,7 @@ export class EarlyGateway {
   readonly client: GatewayBrowserClient;
   private owner: GatewayBrowserClientOptions | undefined;
   private earlyCatalog: GatewayBrowserClientOptions["modelCatalog"];
+  catalogStartedAt?: number;
   private closed: Parameters<NonNullable<GatewayBrowserClientOptions["onClose"]>>[0] | undefined;
   private events: GatewayEventFrame[] = [];
   private bytes = 0;
@@ -40,8 +41,13 @@ export class EarlyGateway {
     private history: GatewaySessionMessageSubscriptionOptions["initialHistory"],
     private readonly location: string,
   ) {
-    const readCatalog = () =>
-      this.owner ? this.owner.modelCatalog : (this.earlyCatalog = options.modelCatalog);
+    const readCatalog = () => {
+      if (this.owner) {
+        return this.owner.modelCatalog;
+      }
+      this.catalogStartedAt = performance.now();
+      return (this.earlyCatalog = options.modelCatalog);
+    };
     const currentOptions = () => this.owner ?? options;
     this.client = new GatewayBrowserClient({
       ...options,
@@ -80,6 +86,7 @@ export class EarlyGateway {
       },
       onClose: (info) => {
         this.earlyCatalog = undefined;
+        this.catalogStartedAt = undefined;
         if (this.active && !this.owner && info.error && info.willRetry) {
           this.clearBuffer();
           if (this.retain(info)) {

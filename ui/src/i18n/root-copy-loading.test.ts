@@ -115,9 +115,6 @@ it("loads recovery action copy only with its content and preserves active transl
   expect(manager.t("chat.outboxRecoveryStorageFailed")).toBe(
     "Couldn’t access your saved messages. Reload to try again. Do not clear browser site data if you want to keep them.",
   );
-  expect(manager.t("chat.outboxRecoveryFull")).toBe(
-    "Some messages are still saved but aren’t shown.",
-  );
   expect(manager.t("chat.outboxRecoveryAttachmentMissing")).toBe(
     "An attachment could not be loaded. Review the message and reattach the file before sending.",
   );

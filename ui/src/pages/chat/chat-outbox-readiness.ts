@@ -493,7 +493,7 @@ export async function reconcileStoredChatOutboxHead(
           (reviewedRetry &&
             (!row || (row.lifecycleRevision ?? null) !== item.retryLifecycleRevision))))
     ) {
-      const error = "The conversation changed. Review this message before retrying.";
+      const error = t("chat.sendErrors.conversationChanged");
       const retained = updateQueuedMessage(host, item.id, (entry) => ({
         ...entry,
         sendState: rejectionState,

@@ -6,15 +6,15 @@ import {
   resolveAgentProfileV2,
 } from "agentprofiles";
 import { describe, expect, it } from "vitest";
-import {
-  GPT5_BEHAVIOR_CONTRACT,
-  GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY,
-} from "./gpt5-prompt-overlay.js";
 import { prepareModelProfilePrompt, resolveModelProfilePrompt } from "./model-profile-prompt.js";
 import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
 import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 import { GPT5_MODEL_PROFILE } from "./model-profiles/gpt-5.generated.js";
+import {
+  GPT5_BEHAVIOR_CONTRACT,
+  GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY,
+} from "./model-profiles/openai-personality.js";
 import {
   GPT5_PROMPT_CLASS,
   resolveModelProfileClasses,

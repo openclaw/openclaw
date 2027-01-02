@@ -103,7 +103,11 @@ impl GatewayIdentity {
         } else {
             url::Position::AfterPath
         };
-        Some(format!("{}://{}", url.scheme(), &url[url::Position::BeforeHost..end]))
+        Some(format!(
+            "{}://{}",
+            url.scheme(),
+            &url[url::Position::BeforeHost..end]
+        ))
     }
 }
 

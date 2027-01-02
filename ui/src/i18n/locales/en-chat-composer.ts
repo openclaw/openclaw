@@ -244,10 +244,12 @@ const catalog = {
       outboxPayloadMissing:
         "Queued attachments are missing or unreadable. This may be a stale copy from another tab. Check the conversation, then discard this row and attach the files again if needed. No new message was sent.",
       activeLeafChanged: "The conversation changed. Check the current branch and try again.",
+      conversationChanged: "The conversation changed. Review this message before retrying.",
+      commandInterrupted: "Command was interrupted. Review the conversation before retrying.",
+      sendInterrupted: "Sending was interrupted. Check the conversation before retrying.",
     },
     outboxRecoveryStorageFailed:
       "Couldn’t access your saved messages. Reload to try again. Do not clear browser site data if you want to keep them.",
-    outboxRecoveryFull: "Some messages are still saved but aren’t shown.",
     outboxRecoveryAttachmentMissing:
       "An attachment could not be loaded. Review the message and reattach the file before sending.",
     attachments: {
