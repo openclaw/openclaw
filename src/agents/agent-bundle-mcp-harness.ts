@@ -34,6 +34,7 @@ import {
   type ConversationCapabilityProfileParams,
   type ResolvedConversationCapabilityProfile,
 } from "./conversation-capability-profile.js";
+import { resolveConversationToolPolicies } from "./conversation-tool-policy-pipeline.js";
 import { applyFinalEffectiveToolPolicy } from "./embedded-agent-runner/effective-tool-policy.js";
 import { applyEmbeddedAttemptToolsAllow } from "./embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import {
@@ -42,17 +43,21 @@ import {
   resolveProjectedMcpCodexToolApprovalMode,
 } from "./mcp-codex-tool-approval.js";
 import { partitionMcpServersByConnectionScope } from "./mcp-connection-resolver.js";
+import { isToolAllowedByPolicies } from "./tool-policy-match.js";
 import type { ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
+import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "./tool-search-protocol.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 type RequesterScopedHarnessMcpTools = {
   tools: AnyAgentTool[];
+  allowsToolSearch?: boolean;
   advertisedTools: AnyAgentTool[];
   dispose: () => Promise<void>;
 };
 
 type StaticHarnessMcpTools = {
   tools: AnyAgentTool[];
+  allowsToolSearch?: boolean;
   interactiveToolNames?: ReadonlySet<string>;
   diagnosticNotice?: string;
   dispose: () => Promise<void>;
@@ -233,6 +238,19 @@ async function resolveHarnessCapabilityProfile(
   );
 }
 
+function allowsToolSearch(capabilityProfile?: ResolvedConversationCapabilityProfile) {
+  if (!capabilityProfile) {
+    return true;
+  }
+  const controls = [...TOOL_SEARCH_CONTROL_TOOL_NAMES];
+  const policies = resolveConversationToolPolicies({
+    capabilityProfile,
+    additionalProfileAllow: controls,
+  });
+  const limits = Object.values(policies);
+  return controls.every((name) => isToolAllowedByPolicies(name, limits));
+}
+
 function applyHarnessToolPolicy(
   tools: AnyAgentTool[],
   params: MaterializeRequesterScopedMcpToolsForHarnessRunParams & {
@@ -367,6 +385,7 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
         : undefined;
     return {
       tools: allowed,
+      allowsToolSearch: allowsToolSearch(conversationCapabilityProfile),
       ...(interactiveToolNames.size ? { interactiveToolNames } : {}),
       ...(diagnosticNotice ? { diagnosticNotice } : {}),
       dispose: liveRuntime.dispose,
@@ -474,6 +493,7 @@ export async function materializeRequesterScopedMcpToolsForHarnessRunCore(
 
     return {
       tools: executableTools,
+      allowsToolSearch: allowsToolSearch(policyParams.conversationCapabilityProfile),
       advertisedTools: filteredAdvertised,
       dispose: async () => {
         closed = true;

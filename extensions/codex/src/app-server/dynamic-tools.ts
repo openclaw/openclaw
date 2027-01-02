@@ -595,13 +595,17 @@ export function createCodexDynamicToolBridge(params: {
           ) {
             invalidateCodexComputerFrame(params.computerContextEpoch);
           }
+          const details = result.details;
           const response: CodexDynamicToolRuntimeResponse = {
             contentItems,
             success: !resultIsError,
             diagnosticTerminalType: terminalType,
             diagnosticTerminalReason:
               resultFailureKind === "blocked" ? undefined : resultFailureKind,
-            transcriptDetails: asOptionalRecord(sanitizeToolResult(result))?.details,
+            transcriptDetails:
+              toolName === "dispatch_action" && isRecord(details) && isRecord(details.result)
+                ? { ...details, result: dispatchTranscriptResult(details.result) }
+                : details,
           };
           const sourceReply = resolveCodexToolResultSourceReply({
             canDeliverSourceReply: toolEntry.tool.canDeliverSourceReply,
@@ -745,7 +749,20 @@ export function projectCodexExecutableDynamicTools(params: {
   };
 }
 
-function notifyAgentToolResult(
+function dispatchTranscriptResult(result: Record<string, unknown>) {
+  if (
+    !isRecord(asOptionalRecord(result.details)?.mcpAppPreview) ||
+    !Array.isArray(result.content)
+  ) {
+    return sanitizeToolResult(result);
+  }
+  return {
+    ...result,
+    content: result.content.filter((block: unknown) => asOptionalRecord(block)?.type !== "image"),
+  };
+}
+
+export function notifyAgentToolResult(
   observer: EmbeddedRunAttemptParams["onAgentToolResult"] | undefined,
   toolName: string,
   result: unknown,

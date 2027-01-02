@@ -24,6 +24,7 @@ import { getChannelAgentToolMeta } from "./channel-tool-metadata.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
 import { resolveAgentHarnessToolResultPresentation } from "./harness/tool-result-facts.js";
 import { createAgentToolResultMiddlewareApplier } from "./harness/tool-result-middleware.js";
+import { readMcpConnectAction } from "./mcp-connect-action.js";
 import {
   peekMcpCodeModeGuestResult,
   setMcpCodeModeGuestResult,
@@ -231,7 +232,7 @@ export class ToolSearchRuntime {
     const { agentId, sessionId, sessionKey, runId } = ctx;
     this.resultBudget = resolveToolResultBudget(ctx.modelContextWindowTokens);
     this.applyToolResultMiddleware = createAgentToolResultMiddlewareApplier({
-      runtime: "openclaw",
+      runtime: ctx.toolResultMiddlewareRuntime ?? "openclaw",
       agentId,
       sessionId,
       sessionKey,
@@ -636,7 +637,9 @@ export class ToolSearchRuntime {
           isError: failureKind !== undefined,
         };
         const guestBefore =
-          entry.source === "mcp" ? peekMcpCodeModeGuestResult(rawResult) : undefined;
+          entry.source === "mcp" && options.mcpNamespaceGuest
+            ? peekMcpCodeModeGuestResult(rawResult)
+            : undefined;
         const update = await this.applyToolResultMiddleware({
           ...middlewareEvent,
           result: candidate,
@@ -809,9 +812,15 @@ export class ToolSearchRuntime {
       } else {
         frameDelivery?.(parentToolCallId, acceptedResult.content);
       }
+      const dispatchedMcp =
+        delivery === "dispatch" && entry.source === "mcp" ? acceptedResult : undefined;
+      const mcpConnect = readMcpConnectAction(dispatchedMcp);
+      const mcpAppPreview = asOptionalRecord(dispatchedMcp?.details)?.mcpAppPreview;
       return {
         tool: compactToolSearchCatalogEntry(entry),
         result: acceptedResult,
+        ...(mcpConnect ? { mcpConnect } : {}),
+        ...(isRecord(mcpAppPreview) ? { mcpAppPreview } : {}),
         ...(delivery === "value" ? { input: executedInput ?? normalizedInput } : {}),
         ...(delivery === "dispatch" && pluginMeta?.sideEffecting
           ? { sideEffectPluginId: pluginMeta.pluginId }

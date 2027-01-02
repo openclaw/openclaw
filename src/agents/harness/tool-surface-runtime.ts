@@ -35,6 +35,7 @@ import {
   createToolSearchCatalogRef,
   createToolSearchTools,
   type ToolSearchCatalogToolExecutor,
+  type ToolSearchToolContext,
 } from "../tool-search.js";
 import { applyAgentToolSurfaceCatalog } from "../tool-surface-plan.js";
 import type { AgentToolSurfacePlanParams } from "../tool-surface-plan.js";
@@ -65,6 +66,7 @@ export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   abortSignal?: AbortSignal;
   subagentResultSource?: Parameters<typeof createCodeModeTools>[0]["subagentResultSource"];
   executeTool?: ToolSearchCatalogToolExecutor;
+  toolResultMiddlewareRuntime?: ToolSearchToolContext["toolResultMiddlewareRuntime"];
   presentation?: AgentToolSurfacePresentation;
   forceMessageTool?: boolean;
   isRawModelRun?: boolean;

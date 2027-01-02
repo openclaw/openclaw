@@ -24,6 +24,7 @@ import {
   registerCodexComputerTool,
 } from "./computer-tool-catalog.js";
 import { resolveCodexPluginsPolicy, shouldAutoApproveCodexAppServerApprovals } from "./config.js";
+import { finalizeCodexToolAvailability } from "./dynamic-tool-availability.js";
 import {
   buildDynamicTools,
   resolveCodexMessageToolProvider,
@@ -31,14 +32,19 @@ import {
   shouldRequireCodexSandboxExecServerEnvironment,
   shouldWarnCodexDynamicToolBuildStageSummary,
 } from "./dynamic-tool-build.js";
+import { createCodexDynamicToolSpecs, projectCodexDynamicTools } from "./dynamic-tool-catalog.js";
 import { resolveGatewayOnlySkillDirs } from "./dynamic-tool-content.js";
-import { resolveCodexDynamicToolsLoadingForRuntime } from "./dynamic-tool-profile.js";
+import {
+  resolveCodexDynamicToolsLoading,
+  resolveCodexDynamicToolsLoadingForRuntime,
+} from "./dynamic-tool-profile.js";
 import {
   createCodexDynamicToolBridge,
   projectCodexExecutableDynamicTools,
 } from "./dynamic-tools.js";
 import { filterCodexDynamicTools } from "./filter-dynamic-tools.js";
 import { buildCodexHookRequester } from "./hook-requester.js";
+import { deferCodexMcpTools } from "./mcp-tool-search.js";
 import type {
   NativePendingChild,
   CaptureNativeWaitDecisions,
@@ -65,6 +71,7 @@ import {
   resolveScheduledCodexAppCreatorCaptureDecision,
 } from "./scheduled-app-authority.js";
 import { releaseCodexProbeClient } from "./shared-client.js";
+import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
 import { resolveCodexAppServerThreadModelSelection } from "./thread-model-selection.js";
 import { isCodexWebSocketOpenFailure } from "./transport-websocket.js";
 
@@ -552,10 +559,6 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       ),
       pluginConfig,
     );
-    const toolsWithScopedMcp =
-      scopedExecutable.length > 0 ? [...tools, ...scopedExecutable] : tools;
-    const registeredWithScopedMcp =
-      scopedAdvertised.length > 0 ? [...registeredTools, ...scopedAdvertised] : registeredTools;
     const hookContext = {
       agentId: sessionAgentId,
       config: params.config,
@@ -595,6 +598,54 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         ? { turnSourceThreadId: params.currentThreadTs }
         : {}),
     };
+    const toolSearch =
+      !nativeToolSurfaceEnabled &&
+      !nativeSpecs &&
+      !params.exactToolGrant &&
+      configuredMcp?.allowsToolSearch !== false &&
+      scopedMcpTools?.allowsToolSearch !== false &&
+      resolveCodexDynamicToolsLoading(pluginConfig) === "searchable"
+        ? await deferCodexMcpTools({
+            params,
+            tools: scopedExecutable,
+            excluded: pluginConfig.codexDynamicToolsExclude,
+            matchesSavedDirectCatalog: () => {
+              const binding = mutable.startupBinding;
+              if (!binding?.restrictedThreadConfigFingerprint || !binding.dynamicToolsFingerprint) {
+                return false;
+              }
+              const direct = [...registeredTools, ...scopedAdvertised];
+              const projected = projectCodexDynamicTools(direct, { config: params.config });
+              const specs = createCodexDynamicToolSpecs({
+                entries: finalizeCodexToolAvailability(projected.tools).tools,
+                loading: "direct",
+                functionToolsOnly: isCodexResponsesOAuth(connection.startupPreparedAuth),
+                directToolNames: resolveCodexDynamicToolDirectNames(
+                  params,
+                  direct,
+                  isHostScopedAgentToolActive("openclaw"),
+                ),
+              });
+              return codexDynamicToolsFingerprint(specs) === binding.dynamicToolsFingerprint;
+            },
+            modelId: effectiveRuntimeModelId,
+            agentId: sessionAgentId,
+            cwd: effectiveCwd ?? effectiveWorkspace,
+            signal: runAbortController.signal,
+            hookContext,
+          })
+        : undefined;
+    if (toolSearch) {
+      runCleanups.push(async () => toolSearch.cleanup());
+    }
+    const deferredMcpNames = new Set(toolSearch?.deferred.map((tool) => tool.name));
+    const withScopedMcp = (base: typeof tools, mcp: typeof tools) => [
+      ...base,
+      ...(toolSearch?.controls ?? []),
+      ...mcp.filter((tool) => !deferredMcpNames.has(tool.name)),
+    ];
+    const toolsWithScopedMcp = withScopedMcp(tools, scopedExecutable);
+    const registeredWithScopedMcp = withScopedMcp(registeredTools, scopedAdvertised);
     const endpoints = pluginConfig.appServer?.directToolEndpoints;
     let directToolEndpoint = false;
     if (
@@ -695,9 +746,19 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     for (const tool of scopedMcpTools?.tools ?? []) {
       chatOnlyToolNames.add(tool.name);
     }
-    const creatorTools = chatOnlyToolNames.size
-      ? toolBridge.availableTools.filter((tool) => !chatOnlyToolNames.has(tool.name))
-      : toolBridge.availableTools;
+    const hiddenCreatorToolNames = new Set(chatOnlyToolNames);
+    for (const tool of toolSearch?.controls ?? []) {
+      hiddenCreatorToolNames.add(tool.name);
+    }
+    const creatorTools = [
+      ...toolBridge.availableTools.filter((tool) => !hiddenCreatorToolNames.has(tool.name)),
+      ...(toolSearch
+        ? projectCodexExecutableDynamicTools({
+            tools: toolSearch.deferred.filter((tool) => !chatOnlyToolNames.has(tool.name)),
+            hookContext,
+          }).availableTools
+        : []),
+    ];
     const captureCronCreatorToolAllowlist = async () => {
       await captureFinalCodexCronCreatorToolAllowlist(
         cronCreatorToolAllowlist,

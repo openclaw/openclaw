@@ -155,6 +155,13 @@ describe("dynamic tool execution helpers", () => {
     vi.useRealTimers();
   });
 
+  it("keeps the target timeout when dispatching a long MCP call", () => {
+    const args = { timeoutMs: 120_000 };
+    expect(resolveTimeout("dispatch_action", { id: "warehouse__report", args })).toBe(
+      resolveTimeout("warehouse__report", args),
+    );
+  });
+
   it("ignores non-positive timeoutSeconds", () => {
     expect(resolveTimeout("session_status", { timeoutSeconds: -1 })).toBe(90_000);
   });

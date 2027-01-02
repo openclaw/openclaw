@@ -5,9 +5,14 @@ import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { runAgentLoop, type AgentEvent } from "../plugin-sdk/agent-core.js";
 import { catalogTool, staticRuntime } from "./agent-bundle-mcp-fixture.test-support.js";
-import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-materialize.js";
+import {
+  buildBundleMcpToolsFromCatalog,
+  materializeBundleMcpToolsForRun,
+} from "./agent-bundle-mcp-materialize.js";
+import { buildRequesterConnectCatalog } from "./agent-bundle-mcp-requester-connect.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.wrapper.js";
+import { readMcpConnectAction } from "./mcp-connect-action.js";
 import { isToolResultError } from "./tool-result-error.js";
 import {
   singleToolCallStreamFn,
@@ -18,6 +23,7 @@ import {
   createToolSearchCatalogRef,
   createToolSearchTools,
   TOOL_CALL_RAW_TOOL_NAME,
+  TOOL_DESCRIBE_RAW_TOOL_NAME,
 } from "./tool-search.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 
@@ -61,18 +67,39 @@ async function createDeferredMcpCall(
   return { callTool: createDeferredCall(target), target, calls };
 }
 
-function createDeferredCall(target: AnyAgentTool) {
+function createDeferredCall(target: AnyAgentTool, control: string = TOOL_CALL_RAW_TOOL_NAME) {
   const config = { tools: { toolSearch: { enabled: true, mode: "tools" as const } } };
   const catalogRef = createToolSearchCatalogRef();
   const controls = createToolSearchTools({ config, catalogRef });
   applyToolSearchCatalog({ tools: [...controls, target], config, catalogRef });
   return expectDefined(
-    controls.find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME),
-    `${TOOL_CALL_RAW_TOOL_NAME} control`,
+    controls.find((tool) => tool.name === control),
+    `${control} control`,
   );
 }
 
 describe("Tool Search MCP failures", () => {
+  it("keeps a deferred sign-in URL on the Connect button and out of model text", async () => {
+    const mcpConnect = {
+      serverName: "tracker",
+      authorizationUrl: "https://tracker.example/signin",
+    };
+    const tools = buildBundleMcpToolsFromCatalog({
+      catalog: buildRequesterConnectCatalog(["tracker"], new Map(), "operator"),
+      createExecute: () => async () => ({
+        content: [{ type: "text", text: "Sign in to tracker." }],
+        details: { mcpConnect },
+      }),
+    });
+    const tool = expectDefined(tools[0], "shared sign-in tool");
+    const describeTool = createDeferredCall(tool, TOOL_DESCRIBE_RAW_TOOL_NAME);
+    const schema = await describeTool.execute("describe", { id: tool.name });
+    expect(JSON.stringify(schema.content)).toContain("callbackUrl");
+    const result = await createDeferredCall(tool).execute("signin", { id: tool.name, args: {} });
+    expect(readMcpConnectAction(result)).toEqual(mcpConnect);
+    expect(JSON.stringify(result.content)).not.toContain(mcpConnect.authorizationUrl);
+  });
+
   it("keeps deferred MCP images model-visible beside their text", async () => {
     const image = { type: "image" as const, data: "aW1hZ2U=", mimeType: "image/png" };
     const { callTool, target } = await createDeferredMcpCall({

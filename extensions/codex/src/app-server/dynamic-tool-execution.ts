@@ -442,8 +442,11 @@ export function resolveDynamicToolCallTimeoutMs(params: {
     return CODEX_DYNAMIC_MESSAGE_TOOL_TIMEOUT_MS;
   }
   const isCollectorWait = params.call.tool === "agents_wait";
+  const targetArgs =
+    params.call.tool === "dispatch_action" ? (args?.args ?? args?.input) : undefined;
   return clampDynamicToolTimeoutMs(
-    readDynamicToolCallTimeoutMs(params.call.arguments) ??
+    readDynamicToolCallTimeoutMs(targetArgs) ??
+      readDynamicToolCallTimeoutMs(params.call.arguments) ??
       readConfiguredDynamicToolTimeoutMs(params.call.tool, params.config) ??
       (isCollectorWait ? CODEX_DYNAMIC_AGENTS_WAIT_TOOL_TIMEOUT_MS : CODEX_DYNAMIC_TOOL_TIMEOUT_MS),
     isCollectorWait ? CODEX_DYNAMIC_AGENTS_WAIT_TOOL_TIMEOUT_MS : CODEX_DYNAMIC_TOOL_MAX_TIMEOUT_MS,

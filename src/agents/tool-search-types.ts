@@ -1,6 +1,7 @@
 import type { TSchema } from "typebox";
 import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { AgentToolResultMiddlewareRuntime } from "../plugins/agent-tool-result-middleware-types.js";
 import type { PluginToolMcpMeta } from "../plugins/tool-metadata.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
@@ -46,6 +47,7 @@ export type ToolSearchCatalogToolExecutor = (params: {
 }) => Promise<AgentToolResult<unknown>>;
 
 export type ToolSearchToolContext = {
+  toolResultMiddlewareRuntime?: AgentToolResultMiddlewareRuntime;
   subagentResultSource?: "gateway" | { sessionKey: string };
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
   modelContextWindowTokens?: number;

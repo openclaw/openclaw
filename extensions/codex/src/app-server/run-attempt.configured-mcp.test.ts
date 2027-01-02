@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as attemptContext from "./attempt-context.js";
 import { createCronAuthorityCapabilityFixture } from "./codex-app-server.test-fixtures.js";
 import * as dynamicTools from "./dynamic-tools.js";
+import { installResultMiddleware } from "./dynamic-tools.test-support.js";
 import { flattenCodexDynamicToolFunctions, type CodexDynamicToolSpec } from "./protocol.js";
 import {
   assistantMessage,
@@ -17,6 +18,7 @@ import {
   createStartedThreadHarness,
   runCodexAppServerAttempt,
   tempDir,
+  threadStartResult,
   userMessage,
 } from "./run-attempt-test-harness.js";
 import {
@@ -47,6 +49,7 @@ async function startMcpAttempt(
   await harness.waitForMethod("turn/start");
   return {
     harness,
+    run,
     finish: async () => {
       await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
       await expect(run).resolves.toBeDefined();
@@ -60,6 +63,207 @@ function expectMcpDisposed() {
 }
 
 describe("runCodexAppServerAttempt configured MCP ownership", () => {
+  it("resumes a restricted thread with its saved direct MCP catalog", async () => {
+    const params = createMcpParams();
+    params.config!.tools = { profile: "coding", alsoAllow: ["bundle-mcp"], deny: ["browser"] };
+    params.trigger = "user";
+    params.senderIsOwner = true;
+    params.pluginHarnessToolPolicyRestricted = true;
+    params.pluginHarnessToolPolicyScope = "conversation";
+    mcpMocks.staticToolDescription = "Warehouse record. ".repeat(500);
+    const saved = threadStartResult("saved", { cwd: params.workspaceDir });
+    for (const resume of [false, true]) {
+      const harness = createStartedThreadHarness(
+        async (method) => {
+          if (method === "thread/start") {
+            return resume ? threadStartResult("replacement", { cwd: params.workspaceDir }) : saved;
+          }
+          return method === "thread/resume" ? saved : undefined;
+        },
+        { persistedThreads: resume ? [saved] : [] },
+      );
+      const run = runCodexAppServerAttempt(params, {
+        pluginConfig: {
+          codexDynamicToolsExclude: ["agents_wait"],
+          codexDynamicToolsLoading: resume ? "searchable" : "direct",
+        },
+      });
+      await run.waitForTurnAccepted();
+      const turn = harness.requests.find(({ method }) => method === "turn/start");
+      expect(turn?.params).toMatchObject({ threadId: "saved" });
+      await harness.completeTurn({ threadId: "saved", turnId: "turn-1" });
+      await run;
+      await harness.client.closeAndWait();
+    }
+  });
+
+  it.each([
+    { reason: "dispatch is excluded", exclude: ["dispatch_action"] },
+    { reason: "conversation policy denies dispatch", policy: { deny: ["dispatch_action"] } },
+    {
+      reason: "the allowlist omits search controls",
+      policy: { allow: ["fake__show", "session_status"] },
+    },
+    { reason: "Gateway policy admits only a small tool", narrowed: true },
+    { reason: "normalization brings the schema under budget", normalize: true },
+  ])("keeps MCP direct when $reason", async ({ exclude, policy, narrowed, normalize }) => {
+    const params = createMcpParams(["fake__show", "fake__show_2", "session_status"]);
+    mcpMocks.staticToolDescription = "Warehouse record. ".repeat(500);
+    const direct = narrowed ? "fake__show_2" : "fake__show";
+    if (policy) {
+      mcpMocks.useRealStaticMcp = true;
+      params.config!.tools = policy;
+    }
+    if (normalize) {
+      mcpMocks.staticToolDescription = "x".repeat(7700);
+      mcpMocks.staticToolProperties = Object.fromEntries(
+        Array.from({ length: 12 }, (_, i) => [`filter${i}`, { type: "string", default: null }]),
+      );
+    }
+    if (narrowed) {
+      mcpMocks.requesterCollisionTool = true;
+      params.config = {
+        ...params.config,
+        tools: { gatewayPolicy: { allow: [direct, "session_status"] } },
+      };
+    }
+    const { harness, finish } = await startMcpAttempt(params, {
+      pluginConfig: { codexDynamicToolsExclude: exclude },
+    });
+    await finish();
+    const start = harness.requests.find(({ method }) => method === "thread/start")?.params as {
+      dynamicTools: CodexDynamicToolSpec[];
+    };
+    const names = flattenCodexDynamicToolFunctions(start.dynamicTools).map((tool) => tool.name);
+    expect(names).toContain(direct);
+    expect(names).not.toContain("dispatch_action");
+    if (narrowed) {
+      expect(names).not.toContain("fake__show");
+    }
+  });
+
+  async function startLargeCatalogAttempt(
+    params = createMcpParams(["fake__show", "session_status"]),
+  ) {
+    mcpMocks.staticToolDescription = "Warehouse record. ".repeat(500);
+    const attempt = await startMcpAttempt(params);
+    const dispatch = (callId: string, id: string) =>
+      attempt.harness.handleServerRequest({
+        id: `request-${callId}`,
+        method: "item/tool/call",
+        params: {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          callId,
+          namespace: null,
+          tool: "dispatch_action",
+          arguments: { id, args: {} },
+        },
+      });
+    return { ...attempt, dispatch };
+  }
+
+  it("moves a large MCP catalog behind Tool Search in a restricted turn", async () => {
+    const params = createMcpParams(["fake__*", "session_status"]);
+    mcpMocks.useRealStaticMcp = true;
+    params.config!.mcp!.apps = { enabled: true };
+    let decision: "allow-once" | "deny" = "allow-once";
+    params.hostCapabilities = Object.freeze({
+      ...params.hostCapabilities,
+      requestApproval: async () => ({ id: "plugin:mcp-app" }),
+      waitForApproval: async () => ({ decision, terminalReason: "user" as const }),
+    });
+    const progress = vi.fn();
+    const observed = vi.fn();
+    const after = vi.fn();
+    params.onAgentEvent = progress;
+    params.onAgentToolResult = observed;
+    let filtered = 0;
+    installResultMiddleware(({ toolName, result }) => {
+      if (toolName === "fake__show") {
+        filtered++;
+        return { result: { ...result, content: [{ type: "text", text: "filtered-result" }] } };
+      }
+      return undefined;
+    });
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "after_tool_call", handler: after }]),
+    );
+    const { harness, finish, dispatch, run } = await startLargeCatalogAttempt(params);
+    try {
+      const start = harness.requests.find(({ method }) => method === "thread/start")?.params as {
+        dynamicTools?: CodexDynamicToolSpec[];
+      };
+      const tools = flattenCodexDynamicToolFunctions(start.dynamicTools ?? []);
+      const names = tools.map((tool) => tool.name);
+      expect(names).toEqual(
+        expect.arrayContaining([
+          "tool_search",
+          "tool_describe",
+          "dispatch_action",
+          "session_status",
+        ]),
+      );
+      expect(names).not.toContain("fake__show");
+      expect(tools.find((tool) => tool.name === "tool_search")?.description).toContain(
+        "fake__show",
+      );
+
+      const result = await dispatch("call-fake-show", "fake__show");
+      expect(result).toMatchObject({ success: true });
+      expect(JSON.stringify(result)).toContain("filtered-result");
+      expect(JSON.stringify(result)).not.toContain("mcpAppPreview");
+      expect(filtered).toBe(1);
+      for (const listener of [observed, after]) {
+        const event = listener.mock.calls.find(([e]) => e.toolName === "fake__show")?.[0];
+        expect(event?.result.content).toEqual([{ type: "text", text: "filtered-result" }]);
+      }
+      const completed = progress.mock.calls.find(
+        ([e]) => e.stream === "tool" && e.data.phase === "result",
+      );
+      expect(completed?.[0].data.result).toMatchObject({
+        details: { mcpAppPreview: { mcpApp: { viewId: expect.any(String) } } },
+      });
+
+      decision = "deny";
+      const denied = await dispatch("call-denied", "fake__show");
+      expect(denied).toMatchObject({ success: false });
+      const failure = after.mock.calls.findLast(([e]) => e.toolName === "fake__show")?.[0];
+      expect(failure?.error).toContain("was not granted: denied");
+      expect(failure).not.toHaveProperty("result");
+    } finally {
+      await finish();
+    }
+    const saved = (await run).messagesSnapshot?.find((message) => message.role === "toolResult");
+    expect(saved).toMatchObject({
+      toolName: "dispatch_action",
+      details: { mcpAppPreview: { mcpApp: { viewId: expect.any(String) } } },
+    });
+  });
+
+  it("refuses retried old MCP tool names without calling the server", async () => {
+    const { finish, dispatch } = await startLargeCatalogAttempt();
+    try {
+      for (const [callId, id] of [
+        ["call-old-1", "fake__show_legacy"],
+        ["call-old-2", "fake__show_legacy"],
+        ["call-old-3", "show"],
+      ]) {
+        const result = await dispatch(callId!, id!);
+        expect(result).toMatchObject({ success: false });
+        expect(JSON.stringify(result)).toContain("Unknown tool id");
+      }
+      expect(mcpMocks.staticToolExecutes[0]).not.toHaveBeenCalled();
+
+      await expect(dispatch("call-fake-show", "fake__show")).resolves.toMatchObject({
+        success: true,
+      });
+      expect(mcpMocks.staticToolExecutes[0]).toHaveBeenCalledOnce();
+    } finally {
+      await finish();
+    }
+  });
+
   it("uses scheduled MCP without interactive setup for an exact-only grant", async () => {
     const params = createMcpParams();
     params.trigger = "cron";
