@@ -11,6 +11,7 @@ import { formatCliCommand, VERSION } from "openclaw/plugin-sdk/cli-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createNodeProxyAgent } from "openclaw/plugin-sdk/fetch-runtime";
 import { danger, success, getChildLogger, toPinoLikeLogger } from "openclaw/plugin-sdk/runtime-env";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { ensureDir, resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   readCredsJsonRaw,
@@ -166,50 +167,49 @@ const BAILEYS_LOG_MAX_DEPTH = 4;
 type BaileysPinoLogger = ReturnType<typeof toPinoLikeLogger>;
 
 function sanitizeBaileysErrorRecord(
-  value: Record<string, unknown>,
+  value: object,
   fallbackName?: string,
 ): Record<string, unknown> | undefined {
-  const errRecord = value as {
-    name?: unknown;
-    code?: unknown;
-    errno?: unknown;
-    syscall?: unknown;
-    statusCode?: unknown;
-    output?: { statusCode?: unknown };
-  };
-  // Omit Error.message and Error.stack in non-verbose mode: parsers (e.g. JSON.parse
-  // SyntaxError on malformed protocol frames) and Baileys upload errors (which embed
-  // JSON.stringify(result) in Error.message/stack) can echo raw payloads into exception
-  // text, while Baileys' own fixed log string and structured error metadata preserve diagnostics.
   const out: Record<string, unknown> = {};
-  const name = typeof errRecord.name === "string" ? errRecord.name : fallbackName;
+  const rawName = "name" in value ? value.name : undefined;
+  const name = typeof rawName === "string" ? rawName : fallbackName;
   if (name) {
     out.name = name;
   }
-  if (typeof errRecord.code === "string" || typeof errRecord.code === "number") {
-    out.code = errRecord.code;
+  const code = "code" in value ? value.code : undefined;
+  if (typeof code === "string" || typeof code === "number") {
+    out.code = code;
   }
-  if (typeof errRecord.errno === "string" || typeof errRecord.errno === "number") {
-    out.errno = errRecord.errno;
+  const errno = "errno" in value ? value.errno : undefined;
+  if (typeof errno === "string" || typeof errno === "number") {
+    out.errno = errno;
   }
-  if (typeof errRecord.syscall === "string") {
-    out.syscall = errRecord.syscall;
+  const syscall = "syscall" in value ? value.syscall : undefined;
+  if (typeof syscall === "string") {
+    out.syscall = syscall;
   }
-  const statusCode =
-    typeof errRecord.statusCode === "number"
-      ? errRecord.statusCode
-      : typeof errRecord.output?.statusCode === "number"
-        ? errRecord.output.statusCode
-        : undefined;
-  if (statusCode !== undefined) {
-    out.statusCode = statusCode;
+  const directStatusCode = "statusCode" in value ? value.statusCode : undefined;
+  if (typeof directStatusCode === "number") {
+    out.statusCode = directStatusCode;
+  } else {
+    const output = "output" in value ? value.output : undefined;
+    if (
+      output !== null &&
+      (typeof output === "object" || typeof output === "function") &&
+      "statusCode" in output
+    ) {
+      const statusCode = output.statusCode;
+      if (typeof statusCode === "number") {
+        out.statusCode = statusCode;
+      }
+    }
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function sanitizeBaileysErrorValue(value: Error): Record<string, unknown> {
   return (
-    sanitizeBaileysErrorRecord(value as unknown as Record<string, unknown>, value.name) ?? {
+    sanitizeBaileysErrorRecord(value, value.name) ?? {
       name: value.name,
     }
   );
@@ -275,7 +275,7 @@ function sanitizeBaileysLogValue(value: unknown, depth: number, seen: WeakSet<ob
         !ArrayBuffer.isView(entryValue) &&
         !(entryValue instanceof ArrayBuffer)
       ) {
-        const sanitizedErr = sanitizeBaileysErrorRecord(entryValue as Record<string, unknown>);
+        const sanitizedErr = sanitizeBaileysErrorRecord(entryValue);
         if (sanitizedErr) {
           sanitized[key] = sanitizedErr;
         }
@@ -308,9 +308,7 @@ function sanitizeBaileysLogBindings(
     return bindings;
   }
   const sanitized = sanitizeBaileysLogValue(bindings, 0, new WeakSet());
-  return sanitized && typeof sanitized === "object" && !Array.isArray(sanitized)
-    ? (sanitized as Record<string, unknown>)
-    : undefined;
+  return isRecord(sanitized) ? sanitized : undefined;
 }
 
 function wrapSanitizedBaileysLogger(inner: BaileysPinoLogger): BaileysPinoLogger {

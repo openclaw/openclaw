@@ -343,6 +343,45 @@ describe("web session", () => {
     expect(logContent).not.toContain("upload failed, reason");
   });
 
+  it("preserves direct numeric statusCode without reading output and supports callable output", async () => {
+    const logPath = path.join(createTempAuthDir("openclaw-wa-statuscode-log"), "session.log");
+    setLoggerOverride({ level: "warn", file: logPath });
+    await createWaSocket(false, false, {
+      authDir: createTempAuthDir("openclaw-wa-statuscode-auth"),
+    });
+    const passedLogger = readLastSocketOptions().logger;
+
+    class DirectStatusError extends Error {
+      statusCode = 429;
+      get output(): never {
+        throw new Error("output getter must not be read when statusCode is numeric");
+      }
+    }
+
+    const callableOutput = Object.assign(() => "ignored", { statusCode: 503 });
+    const callableOutputError = Object.assign(new Error("callable output"), {
+      output: callableOutput,
+    });
+
+    expect(() =>
+      passedLogger?.warn?.({ err: new DirectStatusError("direct status") }, "direct-status-log"),
+    ).not.toThrow();
+    passedLogger?.warn?.({ err: callableOutputError }, "callable-output-log");
+
+    await vi.waitFor(() => {
+      const content = fsSync.readFileSync(logPath, "utf8");
+      expect(content).toContain("direct-status-log");
+      expect(content).toContain("callable-output-log");
+    });
+
+    const logContent = fsSync.readFileSync(logPath, "utf8");
+    expect(logContent).toContain("429");
+    expect(logContent).toContain("503");
+    expect(logContent).not.toContain("direct status");
+    expect(logContent).not.toContain("callable output");
+    expect(logContent).not.toContain("output getter must not be read");
+  });
+
   it("inherits restrictive logging.level thresholds (error/fatal) and config reloads on non-verbose Baileys sockets", async () => {
     const logPath = path.join(createTempAuthDir("openclaw-wa-threshold-log"), "session.log");
     setLoggerOverride({ level: "error", file: logPath });
@@ -379,7 +418,6 @@ describe("web session", () => {
     expect(atErrorLevel).not.toContain("suppressed-at-error-level-root-warn");
     expect(atErrorLevel).not.toContain("suppressed-at-error-level-child-warn");
 
-    // Simulate config reload tightening logging.level to fatal on the existing socket logger
     setLoggerOverride({ level: "fatal", file: logPath });
     passedLogger?.warn?.("suppressed-after-reload-fatal-warn");
     childLogger?.error?.("suppressed-after-reload-fatal-error");
