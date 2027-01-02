@@ -55,9 +55,9 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         "--root",
         "alias/../work dir/.",
         "--output",
-        "out/report.json",
+        "out/report.json/",
         "--trace",
-        "out/trace",
+        "out/trace//.",
         "--bytes",
         "+17_742",
       );

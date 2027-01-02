@@ -12,7 +12,7 @@ import {
   writeSync,
 } from "node:fs";
 import { devNull, loadavg, machine, release, type } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { runWithFailedTrailer } from "../lib/failed-trailer.mts";
 import { resolveFixturePath } from "./fixture-path.mts";
@@ -56,11 +56,13 @@ function options() {
     throw new Error("Provide --root and --output and a path for --trace when enabled");
   }
   const absolute = (value) => {
-    let path = isAbsolute(value) ? value : process.cwd() + sep + value;
-    while (basename(path) === ".") {
-      path = dirname(path);
-    }
-    return path;
+    const path = isAbsolute(value) ? value : process.cwd() + sep + value;
+    const base = parse(path).root;
+    const parts = path
+      .slice(base.length)
+      .split(sep)
+      .filter((part) => part && part !== ".");
+    return base + parts.join(sep);
   };
   const root = absolute(values.root);
   const output = absolute(values.output);
