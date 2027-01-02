@@ -318,7 +318,7 @@ describe("resolveSystemRunExecArgv", () => {
       });
       const resolveExecArgv = async (payload: string) => {
         const argv = ["/bin/sh", "-c", payload];
-        const shellCommand = payload.trim();
+        const shellCommand = payload;
         const analysis = await evaluateSystemRunAllowlist({
           shellCommand,
           argv,
@@ -349,8 +349,13 @@ describe("resolveSystemRunExecArgv", () => {
 
       const expected = await resolveExecArgv("head -c 16");
       expect(expected?.[2]).toMatch(/\/head -c 16$/);
-      await expect(resolveExecArgv("head -c 16\n")).resolves.toEqual(expected);
-      await expect(resolveExecArgv("head -c 16 \t")).resolves.toEqual(expected);
+      for (const padding of ["\n", " \t"]) {
+        await expect(resolveExecArgv("head -c 16" + padding)).resolves.toEqual([
+          "/bin/sh",
+          "-c",
+          expected?.[2] + padding,
+        ]);
+      }
     },
   );
 });

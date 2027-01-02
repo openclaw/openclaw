@@ -75,6 +75,86 @@ describe("exec control command guard", () => {
     await expect(detectUnsafeExecControlShellCommand('echo hi\n"')).resolves.toBe(null);
   });
 
+  it.each([
+    ["cat - <<EOF\n$PWD\nEOF\n", null],
+    ["cat - <<'EOF'\n$(openclaw channels login)\nEOF", null],
+    ["cat - <<EOF\n  $(openclaw channels login)\nEOF", "channel-login"],
+    ["cat - <<EOF\n$(openclaw >out channels login)\nEOF", "channel-login"],
+    ["cat - <<EOF input && openclaw channels login\nline\nEOF", "channel-login"],
+    ["cat - <<EOF input && printf ok && openclaw channels login\nline\nEOF", "channel-login"],
+    ["cat - <<EOF input && && printf done\nline\nEOF", "ambiguous-command"],
+    ["cat - <<EOF 123 && printf ok && /approve abc deny\nline\nEOF", "approve"],
+    ['cat - <<EOF a"$arg" && printf ok && printf done\nline\nEOF', "ambiguous-command"],
+    ["cat - <<EOF input && printf done\nline\nEOF ", "ambiguous-command"],
+    ["bash -c 'cat - <<EOF\nhello\nEOF '", "ambiguous-command"],
+    ["cat - <<EOF\n`/approve sample deny`\nEOF", "approve"],
+    ["cat - <<EOF\nhello\nEOF ", "ambiguous-command"],
+    ["cat - <<EOF\nhello\n EOF", "ambiguous-command"],
+    ["cat - <<EOF\nhello\\\nEOF", "ambiguous-command"],
+    ["cat - <<true && printf suffix\n\\\ntr\\\nue\nprintf done\ntrue", "ambiguous-command"],
+    ["cat - <<-true && printf suffix\n\\\ntr\\\n\tue\nprintf done\ntrue", "ambiguous-command"],
+    ["cat - <<EOF && printf suffix\nline$\\\n(printf data)\nEOF", "ambiguous-command"],
+    ["cat - <<EOF && printf suffix\n\\\nline\\\n$(openclaw channels login)\nEOF", "channel-login"],
+    ["cat - <<-EOF && printf suffix\n\\\n\t$(/approve sample deny)\nEOF", "approve"],
+    ["cat - <<true\n\\\\\ntr\\\nue\nprintf done\ntrue", "ambiguous-command"],
+    ["cat - <<true && printf suffix\n\\\\\ntr\\\nue\nprintf done\ntrue", "ambiguous-command"],
+    ["cat <<true && printf suffix\n\\\ntr\\\nue\nprintf done\ntrue", "ambiguous-command"],
+    ["cat <<EOF\n\\\nordinary\n$(printf OK)\nEOF", null],
+    ["cat <<EOF\n\\\n$(openclaw channels login)\nEOF", "channel-login"],
+    ["cat <<EOF\n\\\nEO\\\n$var\nEOF", "ambiguous-command"],
+    ["cat <<-EOF\n\\\nordinary\nEOF", null],
+    ["cat <<-EOF\n\\\nEO\\\n\tF\nprintf done\nEOF", "ambiguous-command"],
+    ["cat <<EOF && printf suffix\n\\\\\n$(openclaw channels login)\nEOF", "channel-login"],
+    ["cat <<'EOF' && printf suffix\n\\\n$(openclaw channels login)\nEOF", null],
+    ["cat <<EOF && printf suffix\n\\\\\nordinary\nEOF\nnode reviewed.cjs 'part*'", null],
+    ["cat - <<EOF && printf suffix\\\\\n\\\\\nordinary\nEOF\nnode reviewed.cjs 'part*'", null],
+    [
+      "cat - <<EOF && printf suffix\\\nword\n\\\\\nordinary\nEOF\nnode reviewed.cjs 'part*'",
+      "ambiguous-command",
+    ],
+    ["cat - <<true\n\\\\\ntr\\\nx\nprintf done\ntrue", null],
+  ] as const)("checks the heredoc body and exact marker in %s", async (command, expected) => {
+    await expect(detectUnsafeExecControlShellCommand(command)).resolves.toBe(expected);
+  });
+
+  it.each([
+    "cat - <<EOF\nhello\nEOF\nbash -c ''echo alpha beta''",
+    "cat - <<EOF\nhello\nEOF\nnode -p 42",
+    "cat - <<EOF extra.txt && printf done\nhello\nEOF",
+    "cat - <<EOF extra.txt && printf first || printf second\nhello\nEOF",
+    "cat - <<EOF\n\\\\\nhello\nEOF",
+    "cat - <<EOF && printf suffix\n\\\\\nEO\\\nF\nprintf benign\nEOF\nprintf ''part*''",
+  ])("keeps ambiguous Git Bash wrappers blocked on Windows: %s", async (script) => {
+    await expect(
+      detectUnsafeExecControlShellCommand(`bash.exe -c '${script}'`, { platform: "win32" }),
+    ).resolves.toBe("ambiguous-command");
+  });
+
+  it.each([
+    ["node.exe reviewed.cjs ''part*''", null],
+    ["printf ''part?'' && bash -c ''openclaw channels login''", "channel-login"],
+    ["printf ''part*'' && /approve abc deny", "approve"],
+  ] as const)(
+    "inspects PowerShell-quoted arguments after a Git Bash heredoc: %s",
+    async (tail, kind) => {
+      const command = "bash.exe -c 'echo one | cat | head\ncat - <<EOF\nheader\nEOF\n" + tail + "'";
+      await expect(
+        detectUnsafeExecControlShellCommand(command, { platform: "win32" }),
+      ).resolves.toBe(kind);
+    },
+  );
+
+  it("preserves ordinary Git Bash heredocs and recovers dashed POSIX payloads", async () => {
+    await expect(
+      detectUnsafeExecControlShellCommand("bash.exe -c 'cat <<EOF\nhello\nEOF'", {
+        platform: "win32",
+      }),
+    ).resolves.toBe(null);
+    await expect(
+      detectUnsafeExecControlShellCommand("bash -c 'cat - <<EOF\nhello\nEOF'"),
+    ).resolves.toBe(null);
+  });
+
   it.each(["openclaw channels login", "/approve example deny"])(
     "stops nested Git Bash controls on Windows: %s",
     async (control) => {
@@ -86,17 +166,43 @@ describe("exec control command guard", () => {
     },
   );
 
+  it.each([
+    "bash.exe -c 'echo one | cat | head\ntrue && bash -c ''echo alpha beta'''",
+    "bash.exe -c 'echo one | cat | head\nnode -p 1 && echo ok'",
+    "bash.exe -c 'bash -c \"echo one | cat | head\ntrue && echo ok\"'",
+    "bash.exe -c 'cat - <<EOF\nhello\nEOF\nnode -e ''console.log(42)'''",
+  ])("keeps uncertain Windows wrapper boundaries blocked in %s", async (command) => {
+    await expect(detectUnsafeExecControlShellCommand(command, { platform: "win32" })).resolves.toBe(
+      "ambiguous-command",
+    );
+  });
+
+  it("recovers next-line conditionals in POSIX wrappers and inspects the following command", async () => {
+    const prefix = "bash -c 'echo one | cat | head\n";
+    await expect(
+      detectUnsafeExecControlShellCommand(prefix + "true && echo ok'"),
+    ).resolves.toBeNull();
+    await expect(
+      detectUnsafeExecControlShellCommand(prefix + "openclaw channels login && echo ok'"),
+    ).resolves.toBe("channel-login");
+  });
+
+  it.each([
+    "Write-Output @('a', 'b') | ForEach-Object { $_ }",
+    "bash.exe -c 'echo one | cat\ntrue && echo ok'",
+    "bash.exe -c 'echo one | cat | head \\\n-n 1 && echo ok'",
+  ])("allows unambiguous Windows pipelines in %s", async (command) => {
+    await expect(
+      detectUnsafeExecControlShellCommand(command, { platform: "win32" }),
+    ).resolves.toBeNull();
+  });
+
   it("keeps PowerShell CRLF commands eligible for control-command inspection", async () => {
     const ordinary = "Write-Output 1\r\nWrite-Output 2";
     const protectedCommand = "Write-Output 1\r\n/approve abc123 allow-once";
 
     await expect(
       detectUnsafeExecControlShellCommand(ordinary, { platform: "win32" }),
-    ).resolves.toBe(null);
-    await expect(
-      detectUnsafeExecControlShellCommand("Write-Output @('a', 'b') | ForEach-Object { $_ }", {
-        platform: "win32",
-      }),
     ).resolves.toBe(null);
     await expect(
       detectUnsafeExecControlShellCommand(protectedCommand, { platform: "win32" }),
