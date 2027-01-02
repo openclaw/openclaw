@@ -107,6 +107,10 @@
         "contentType": {
           "type": "string"
         },
+        "continueSession": {
+          "description": "For topic-create only: continue the current session in the new topic when its owner explicitly asks to move this conversation. Shares the entire existing context with future topic participants. Omit for a separate conversation or summary-only sharing.",
+          "type": "boolean"
+        },
         "delivery": {
           "description": "Delivery prefs; pin when supported.",
           "properties": {
@@ -2509,7 +2513,7 @@
         "inputSchema": {
           "properties": {
             "acknowledgment": {
-              "description": "Optional brief waiting status shown to the user (never a blocking question); put answers in normal assistant text. With waitFor, also the pause notice. Not an inter-session message.",
+              "description": "Optional brief waiting status shown to the user (never a blocking question); put answers in normal assistant text. With waitFor, your requester receives it: put your question here.",
               "type": "string"
             },
             "message": {
@@ -2518,7 +2522,7 @@
             },
             "waitFor": {
               "const": "message",
-              "description": "Only for a subagent with no pending children of its own that waits for its requester to send it a continuation. Omit when yielding for your own children: their completions resume this session. Does not send or schedule that message or submit a final result.",
+              "description": "Only for a subagent with no pending children of its own that waits for its requester to send it a continuation, or asks it a question while its own background commands keep running. Omit when yielding for your own children: their completions resume this session. Does not send or schedule that message or submit a final result.",
               "type": "string"
             }
           },

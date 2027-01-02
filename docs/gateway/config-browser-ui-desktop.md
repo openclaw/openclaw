@@ -174,6 +174,12 @@ sudo apt install tigervnc-standalone-server tigervnc-tools xfce4-session dbus-da
 
 A VNC server already listening on port `5900` takes precedence over managed mode.
 
+If the managed desktop responds slowly, turn off XFCE's display compositing.
+Right-click the desktop, open **Applications → Settings → Window Manager Tweaks →
+Compositor**, and clear **Enable display compositing**. You lose window shadows and
+transparency. The change applies immediately and stays after a restart. Select the
+option again to turn compositing back on.
+
 **Existing server on Linux or Windows:** keep it on loopback and enable VNC
 authentication. On Linux, use TigerVNC or `x11vnc`. GNOME Remote Desktop's VeNCrypt
 mode is not supported.

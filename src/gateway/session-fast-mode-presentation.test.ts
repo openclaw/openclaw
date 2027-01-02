@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ModelChoice } from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 import { projectOperatorModelRead } from "./operator-model-presentation.js";
 import type { GatewayClient } from "./server-methods/types.js";
@@ -42,6 +42,51 @@ it("projects startup and decision catalog tiers per recipient without rewriting 
   ).toBe("ultrafast");
   expect(model.effectiveFastMode).toBe("ultrafast");
   expect(model.runtimeChoices?.[0]?.effectiveFastMode).toBe("ultrafast");
+});
+
+it("only sends expiring rows to clients that enforce listing expiry", () => {
+  const stable = { provider: "xai", id: "grok-4.7", name: "Stable" };
+  const gated = { ...stable, id: "grok-5-beta", listingValidUntil: Date.now() + 60000 };
+  const catalog = { models: [stable, gated], decisionModels: [gated] };
+  const connect = gatewayConnect(["operator.read"]);
+  for (const caps of [[], ["ultrafast"]]) {
+    const client = { connect: { ...connect, caps } };
+    expect(projectModelFastModeCatalog(catalog, client)).toEqual({
+      models: [stable],
+      decisionModels: [],
+    });
+    expect(
+      projectModelFastModeCatalog(catalog, {
+        connect: { ...connect, caps: [...caps, "model-listing-expiry"] },
+      }),
+    ).toEqual(catalog);
+  }
+});
+
+it("sends only remaining validity to relative clients and never revives expired rows", () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+  try {
+    const stable = { id: "grok-4.7", provider: "xai", name: "Stable" };
+    const beta = { ...stable, id: "grok-5-beta", listingValidUntil: Date.now() + 32_000 };
+    const catalog = { models: [stable, beta], decisionModels: [beta] };
+    const project = (...caps: string[]) =>
+      projectModelFastModeCatalog(catalog, {
+        connect: { ...gatewayConnect(["operator.read"]), caps },
+      });
+    const relative = { ...stable, id: beta.id, listingValidForMs: 32_000 };
+    expect(project("model-listing-ttl")).toEqual({
+      models: [stable, relative],
+      decisionModels: [relative],
+    });
+    expect(project("model-listing-expiry")).toEqual(catalog);
+    expect(project()).toEqual({ models: [stable], decisionModels: [] });
+    now.mockReturnValue(beta.listingValidUntil);
+    for (const cap of ["model-listing-ttl", "model-listing-expiry"]) {
+      expect(project(cap)).toEqual({ models: [stable], decisionModels: [] });
+    }
+  } finally {
+    now.mockRestore();
+  }
 });
 
 it("retains catalog rows and runtime choices that need no legacy speed conversion", () => {

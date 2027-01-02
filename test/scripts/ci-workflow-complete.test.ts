@@ -14,6 +14,7 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { runCiManifestFixture } from "./ci-workflow-manifest.test-support.js";
 import {
   evaluateWorkflow as evaluateWorkflowExpression,
+  evaluateWorkflowCondition,
   readCiWorkflow,
   readWorkflow,
   requiredWorkflowStep,
@@ -775,25 +776,68 @@ ${ciStep("macos-swift-packages", "Install native asset dependencies").run}
     expect(args).toContain("--config.enable-pre-post-scripts=true");
   });
 
+  it.each(["", "present"])(
+    "sets up only the Node runtime for current MLX jobs (Mermaid %s)",
+    (hash) => {
+      const enabled = (name: string, phase = "mlx", historical = false) =>
+        evaluateWorkflowCondition(expectDefined(ciStep("macos-swift-packages", name).if, name), {
+          eventName: "workflow_dispatch",
+          repository: "openclaw/openclaw",
+          runAttempt: 1,
+          matrix: { phase },
+          fileHashes: { "scripts/prepare-apple-mermaid.mjs": hash },
+          env: { HISTORICAL_TARGET: String(historical) },
+        });
+      const tooling = "Setup Node.js for native test tooling";
+      expect(enabled(tooling)).toBe(true);
+      expect(enabled(tooling, "mlx", true)).toBe(false);
+      expect(enabled(tooling, "packages")).toBe(!hash);
+      for (const name of [
+        "Setup Node environment for Apple assets",
+        "Install native asset dependencies",
+      ]) {
+        expect(enabled(name)).toBe(false);
+        expect(enabled(name, "packages")).toBe(Boolean(hash));
+      }
+    },
+  );
+
   it.each([
-    { extended: false, exit: 0 },
-    { extended: false, exit: 1 },
-    { extended: true, exit: 0 },
-    { extended: true, exit: 1 },
+    { driver: "node", frozen: false, extended: false, exit: 0 },
+    { driver: "node", frozen: false, extended: false, exit: 1 },
+    { driver: "node", frozen: false, extended: true, exit: 0 },
+    { driver: "node", frozen: false, extended: true, exit: 1 },
+    { driver: "both", frozen: true, extended: false, exit: 17 },
+    { driver: "python", frozen: true, extended: false, exit: 0 },
+    { driver: "python", frozen: true, extended: false, exit: 19 },
+    { driver: "python", frozen: false, extended: false, exit: 1 },
+    { driver: "missing", frozen: true, extended: false, exit: 1 },
   ])("keeps MLX driver failures and its proof path for %j", (row) => {
     const root = fixture();
     const check = ciStep("macos-swift-packages", "MLX TTS helper build and tests");
+    expect(check.env?.FROZEN_TARGET).toBe("${{ needs.preflight.outputs.frozen_target }}");
+    const node = row.driver === "node" || row.driver === "both";
+    const python = row.driver === "python" || row.driver === "both";
+    if (node) {
+      executable(root, "scripts/test-macos-mlx-native.mts", "");
+    }
+    if (python) {
+      executable(root, "scripts/test-macos-mlx-native.py", "");
+    }
     expect(check.env?.CHECKOUT_SHA).toBe("${{ needs.preflight.outputs.checkout_revision }}");
     const result = run(
       root,
       `
-python3() {
+record() {
   printf '%s\\n' "$@" >> "$TRACE"
   return "$DRIVER_EXIT"
 }
+node() { record node "$@"; }
+python3() { record python3 "$@"; }
 ${check.run}
 `,
       {
+        FROZEN_TARGET: String(row.frozen),
         MLX_NATIVE_PROOF: String(row.extended),
         NATIVE_STARTED: "1234",
         DRIVER_EXIT: String(row.exit),
@@ -803,17 +847,23 @@ ${check.run}
     const proof = readFileSync(path.join(root, "outputs"), "utf8")
       .trim()
       .slice("proof-path=".length);
-    const args = readFileSync(path.join(root, "trace"), "utf8").trim().split("\n");
-    expect(args).toEqual([
-      "-I",
-      "-S",
-      "scripts/test-macos-mlx-native.py",
-      "--proof-dir",
-      proof,
-      "--started",
-      "1234",
-      ...(row.extended ? ["--extended"] : []),
-    ]);
+    const trace = path.join(root, "trace");
+    if (node || (python && row.frozen)) {
+      const command = node
+        ? ["node", "scripts/test-macos-mlx-native.mts"]
+        : ["python3", "-I", "-S", "scripts/test-macos-mlx-native.py"];
+      expect(readFileSync(trace, "utf8").trim().split("\n")).toEqual([
+        ...command,
+        "--proof-dir",
+        proof,
+        "--started",
+        "1234",
+        ...(row.extended ? ["--extended"] : []),
+      ]);
+    } else {
+      expect(existsSync(trace)).toBe(false);
+      expect(result.stderr).toContain("Missing MLX test driver");
+    }
     expect(existsSync(proof)).toBe(true);
     const upload = ciStep("macos-swift-packages", "Upload MLX TTS resolution");
     expect(
@@ -826,7 +876,11 @@ ${check.run}
   });
 
   it.each([
-    ["workflow_dispatch", true, "scripts/test-macos-mlx-native.py", true],
+    ["workflow_dispatch", true, "scripts/test-macos-mlx-native.mts", true],
+    ["workflow_dispatch", true, "scripts/lib/macos-mlx-native/metal-capability.swift", true],
+    ["workflow_dispatch", true, "scripts/lib/macos-mlx-native/helper.mts", true],
+    ["workflow_dispatch", true, "scripts/lib/managed-child-process.mts", true],
+    ["workflow_dispatch", false, "scripts/lib/managed-child-process.mts", false],
     ["workflow_dispatch", true, "test/fixtures/macos-mlx-native/bad.Package.resolved", true],
     ["workflow_dispatch", true, ".github/workflows/ci.yml", true],
     ["workflow_dispatch", true, "scripts/ci-changed-scope.mjs", true],
@@ -989,6 +1043,7 @@ ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
     ["macos-swift-packages", "OpenClawKit tests", "select-xcode", "packages"],
     ["macos-swift-packages", "Swabble tests", "select-xcode", "packages"],
     ["macos-swift-packages", "MLX TTS helper build and tests", "select-xcode", "mlx"],
+    ["macos-swift-packages", "MLX TTS helper build and tests", "macos-node-tooling", "mlx"],
     ["macos-swift-packages", "MLX retained settings upgrade", "select-xcode", "mlx-settings"],
     [
       "macos-swift-packages",
@@ -1037,7 +1092,13 @@ ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
         run_ios_voice_cleanup_tests: "true",
         validation_tier: "full",
       },
-      steps: { ...setup, "macos-node-tooling": { outputs: {}, outcome: "skipped" as const } },
+      steps: {
+        ...setup,
+        "macos-node-tooling": {
+          outputs: {},
+          outcome: phase === "mlx" ? ("success" as const) : ("skipped" as const),
+        },
+      },
     };
     expect(ciWorkflow.jobs[job].steps.some((step: WorkflowStep) => step.id === producer)).toBe(
       true,

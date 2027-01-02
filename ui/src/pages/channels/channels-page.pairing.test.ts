@@ -92,7 +92,7 @@ it.each([
     await host.updateComplete;
     await vi.dynamicImportSettled();
     flush();
-    const reported = dialogState === "open" && outcome === "returns";
+    const reported = dialogState === "open";
     expect(host.textContent?.split("Couldn’t confirm")).toHaveLength(reported ? 2 : 1);
     if (dialogState === "reopened") {
       expect(confirm().textContent?.trim()).toBe("Dismiss");

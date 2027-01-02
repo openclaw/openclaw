@@ -22,6 +22,7 @@ import {
   readScheduledToolOptions,
   readScheduledToolTargets,
 } from "../cron/execution-context-registry.js";
+import { readCronReport } from "../infra/agent-run-registry.automation.js";
 import {
   DEFAULT_GATEWAY_HTTP_TOOL_DENY,
   resolveGatewayOwnerOnlyToolDenylist,
@@ -170,7 +171,11 @@ function resolveGatewayScheduledToolAccess(
     surface === "loopback"
       ? readScheduledOccurrenceAutomationsScope(params.admittedRunContext)
       : undefined;
-  const selfJobId = readScheduledAutomationsSelfJobId(scope);
+  const selfJobId = scope
+    ? readScheduledAutomationsSelfJobId(scope)
+    : surface === "loopback"
+      ? readCronReport(params.admittedRunContext?.operationalRunInstance.runId)?.jobId
+      : undefined;
   const automationsDenied = scope !== undefined && !selfJobId;
   const scheduledOwner =
     readScheduledToolTargets(params.admittedRunContext)?.verifiedJobOwner === true;

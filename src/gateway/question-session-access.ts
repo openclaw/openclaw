@@ -5,6 +5,7 @@ import {
   type QuestionRecord,
 } from "../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { readHandoverSupervisor } from "../config/sessions/session-entry-lineage.js";
 import { withSessionEntriesFromStoresInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { PreparedSessionEntryWorkerRead } from "../config/sessions/session-entry-read-runtime.types.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
@@ -656,12 +657,26 @@ export function prepareQuestionRequester(
     return undefined;
   }
   const source = getRpcSourceForGateway(run.runId, context.resolveGatewayContext)?.adapter;
-  const route =
-    source?.operationalRunInstance?.instanceId === run.instanceId && source.questionRequester;
-  if (!route) {
+  const { agentId, sessionKey } = observation.record;
+  const asker =
+    agentId && sessionKey
+      ? getSessionRowProjection(context)?.sharingTargetState({ key: sessionKey, agentId })
+      : undefined;
+  const supervisor =
+    asker?.status === "ready" ? readHandoverSupervisor(asker.target.entry) : undefined;
+  const routes = [
+    agentId && supervisor ? { agentId, sessionKey: supervisor } : undefined,
+    source?.operationalRunInstance?.instanceId === run.instanceId
+      ? source.questionRequester
+      : undefined,
+  ].filter((route) => route !== undefined);
+  if (!routes.length) {
     return undefined;
   }
-  return (viewer) => {
+  if (observation.keepInRunSession) {
+    return () => null;
+  }
+  const present = (viewer: GatewayClient, route: (typeof routes)[number]) => {
     try {
       const projection = getSessionRowProjection(context);
       const state = projection?.sharingTargetState({
@@ -712,6 +727,8 @@ export function prepareQuestionRequester(
       return null;
     }
   };
+  return (viewer) =>
+    routes.reduce<string | null>((key, route) => key ?? present(viewer, route), null);
 }
 
 export function questionBroadcastOptions(params: {

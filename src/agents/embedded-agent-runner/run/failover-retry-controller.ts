@@ -1,6 +1,7 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
+import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { sleepWithAbort } from "../../../infra/backoff.js";
 import { emitDiagnosticsTimelineEvent } from "../../../infra/diagnostics-timeline.js";
 import { isNetworkOffline } from "../../../infra/net/network-offline.js";
@@ -320,6 +321,15 @@ export function createEmbeddedRunFailoverRetryController(input: {
     );
   };
 
+  const emitWaitStatus = async (reason: "offline" | "silent", tellPerson?: boolean) => {
+    const message = reason === "offline" ? "Waiting for network" : "Waiting for the AI service";
+    const event = {
+      stream: "run_status",
+      data: { phase: "retrying", message, reason, ...(tellPerson ? { tellPerson } : {}) },
+    };
+    emitAgentEvent({ runId: params.runId, sessionKey: params.sessionKey, ...event });
+    await params.onAgentEvent?.(event);
+  };
   const waitWithoutCapacity = async (
     cause: string,
     onWait: (() => void | Promise<void>) | undefined,
@@ -475,6 +485,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       idleTimedOut?: boolean;
       providerAnswered?: boolean;
       failoverEligible?: boolean;
+      closing?: boolean;
       connectionFailureReplaySafe?: boolean;
       onRetry?: (status: {
         attempt: number;
@@ -529,16 +540,16 @@ export function createEmbeddedRunFailoverRetryController(input: {
         recordDecision("rejected", "connection_retry_disabled");
         return false;
       }
-      const noFallbackAvailable = !hasFallback || retry.failoverEligible === false;
+      const noFallbackAvailable = !hasFallback || retry.failoverEligible === false || retry.closing;
       const connectionFailed = !retry.providerAnswered && retry.reason === "timeout";
       if (
-        (!hasFallback || retry.failoverEligible === false || modelWorkState.waitsForNetwork) &&
+        (noFallbackAvailable || modelWorkState.waitsForNetwork) &&
         connectionFailed &&
         (await isOffline())
       ) {
         await waitWithoutCapacity(
           "network offline",
-          () => retry.onWait?.("offline"),
+          () => (retry.onWait ?? emitWaitStatus)("offline"),
           NETWORK_CHECK_INTERVAL_MS,
           isOffline,
         );
@@ -620,6 +631,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         if (
           retries.idleRetryCount >= MAX_SILENT_MODEL_RETRIES &&
           !pluginHarnessOwnsTransport &&
+          !retry.closing &&
           (await advanceAttemptAuthProfile())
         ) {
           await maybeMarkAuthProfileFailure({
@@ -648,7 +660,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         const arrivals = mailbox?.nextSequence;
         await waitWithoutCapacity(
           "model silent",
-          () => retry.onWait?.("silent", tellPerson),
+          () => (retry.onWait ?? emitWaitStatus)("silent", tellPerson),
           SILENT_MODEL_CHECK_INTERVAL_MS,
           () => monotonicNow() - now < delayMs && mailbox?.nextSequence === arrivals,
         );
@@ -700,7 +712,9 @@ export function createEmbeddedRunFailoverRetryController(input: {
         retry.retryDelaysMs?.length ?? Infinity,
       );
       const idleRetryLimit =
-        !retry.idleTimedOut || transientRetryBudget !== undefined
+        !retry.idleTimedOut ||
+        (retry.closing && retryLimitsConfigured) ||
+        transientRetryBudget !== undefined
           ? undefined
           : hasFallback
             ? MAX_SILENT_MODEL_RETRIES_WITH_FALLBACK
@@ -835,12 +849,9 @@ export function createEmbeddedRunFailoverRetryController(input: {
         );
       }
       try {
-        await retry.onRetry?.({
-          attempt,
-          maxRetries,
-          delayMs,
-          reason: retry.reason,
-        });
+        await (retry.closing
+          ? emitWaitStatus("silent")
+          : retry.onRetry?.({ attempt, maxRetries, delayMs, reason: retry.reason }));
       } catch {
         log.warn("transient retry status callback failed; continuing retry");
       }

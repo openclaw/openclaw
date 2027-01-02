@@ -13,7 +13,9 @@ import {
   model as configuredModel,
 } from "../../agents/model-catalog-fixtures.test-support.js";
 import { buildPreparedModelCatalogSnapshot } from "../../agents/model-catalog.js";
+import { loadSelectedProviderAccountCatalog } from "../../agents/models-config.providers.catalog-context.js";
 import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "../../agents/plugin-model-catalog.js";
+import { createPreparedAccountCatalogAccess } from "../../agents/prepared-model-runtime.catalog-auth.js";
 import { markPreparedModelCatalogFull } from "../../agents/prepared-model-runtime.full-catalog.js";
 import { createCatalogAttemptReporter } from "../../agents/prepared-model-runtime.publication-events.js";
 import { AuthStorage } from "../../agents/sessions/auth-storage.js";
@@ -27,6 +29,7 @@ import { createPluginRuntimeMock } from "../../plugin-sdk/plugin-test-runtime.js
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { loadPluginManifest } from "../../plugins/manifest.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import { resolveProviderCatalogFailure } from "../../plugins/provider-catalog-outcome.js";
 import {
   clearUserProfileAuthLink,
   connectUserModelAccount,
@@ -604,6 +607,341 @@ it("does not apply one profile rejection to a different selected profile", () =>
   });
 });
 
+it("renews only an expired selected account once across concurrent picker reads", async () => {
+  const bundled = loadPluginManifest(path.resolve("extensions", "xai"), false);
+  assert(bundled.ok);
+  const metadata = createPluginMetadataSnapshotFixture({ plugins: [bundled.manifest] });
+  const provider = "xai";
+  const profileId = "xai:selected";
+  const stable = "grok-4.7";
+  const beta = "grok-5-beta";
+  const route = { api: "openai-responses" as const, baseUrl: "https://api.x.ai/v1" };
+  const entries = [{ provider, id: stable, name: stable, ...route }];
+  const snapshot = { entries, routeVariants: entries };
+  const cfg: OpenClawConfig = { agents: { defaults: { models: { "xai/*": {} } } } };
+  const preparedAuthStore = modelAuthStore({
+    [profileId]: { type: "api_key", provider, key: "fixture" },
+  });
+  const accountCatalog = createPreparedAccountCatalogAccess(() => true);
+  const { createEmptyPluginRegistry } = await import("../../plugins/registry-empty.js");
+  const pluginRegistry = createEmptyPluginRegistry();
+  let entitled = true;
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  onTestFinished(() => {
+    now.mockRestore();
+  });
+  let failure: 503 | 403 | undefined;
+  const discover = vi.fn(async () => {
+    if (failure) {
+      return {
+        providers: {},
+        outcomes: [resolveProviderCatalogFailure({ provider, profileId }, failure)],
+      };
+    }
+    const ids = entitled ? [stable, beta] : [stable];
+    return {
+      provider: { ...route, models: ids.map((id) => configuredModel(id)) },
+      outcomes: [
+        {
+          provider,
+          profileId,
+          status: "ready" as const,
+          listedModelIds: ids,
+          ...(entitled ? { listingValidUntil: Date.now() + 60_000 } : {}),
+        },
+      ],
+    };
+  });
+  pluginRegistry.providers.push({
+    pluginId: provider,
+    source: "fixture",
+    provider: { id: provider, label: "xAI", auth: [], catalog: { run: discover } },
+  });
+  const read = async (refresh = false, preparedOnly = false) => {
+    const projector = createModelCatalogDecisions({
+      cfg,
+      agentId: "main",
+      snapshot,
+      metadataSnapshot: metadata,
+      preparedAuthStore,
+      preferredProfileId: profileId,
+      accountCatalog,
+      pluginRegistry,
+      isCurrent: () => true,
+    });
+    if (refresh) {
+      await projector.prepareSelectedAccountCatalog(() => {}, { refresh: true });
+    }
+    const result = await buildModelsListResult({
+      ...preloaded(cfg, snapshot, projector, false),
+      preloadedOnly: false,
+      source: {
+        kind: "gateway",
+        context: createModelsListTestContext({
+          cfg,
+          catalog: entries,
+          preparedAuthStore,
+          metadataSnapshot: metadata,
+        }),
+      },
+      params: { view: "configured", authProfileId: profileId, preparedOnly },
+      agentId: "main",
+    });
+    expect(result.models.some((model) => model.id === stable)).toBe(true);
+    if (result.providerOutcomes?.some((outcome) => outcome.status === "unavailable")) {
+      expect(result.refreshFailed).toBe(true);
+      expect(result.refreshFailures).toEqual([{ acquisition: "provider", provider }]);
+      const prepared = await projector.prepareSelectedAccountCatalog(() => {}, {});
+      expect(Number.isFinite(prepared.listingRenewalAt)).toBe(true);
+      expect(JSON.stringify(result)).not.toContain("listingRetryAt");
+    } else {
+      expect(result.refreshFailed).toBeUndefined();
+    }
+    return result.models.some((model) => model.id === beta);
+  };
+  expect(await read()).toBe(false);
+  expect(discover).not.toHaveBeenCalled();
+  expect(await read(true)).toBe(true);
+  expect(await read()).toBe(true);
+  now.mockReturnValue(Date.now() + 60_001);
+  expect(await read(false, true)).toBe(false);
+  expect(discover).toHaveBeenCalledOnce();
+  expect(await Promise.all([read(), read()])).toEqual([true, true]);
+  expect(discover).toHaveBeenCalledTimes(2);
+  entitled = false;
+  now.mockReturnValue(Date.now() + 60_001);
+  expect(await read()).toBe(false);
+  expect(await read()).toBe(false);
+  expect(discover).toHaveBeenCalledTimes(3);
+  now.mockReturnValue(Date.now() + 120_000);
+  entitled = true;
+  expect(await read()).toBe(false);
+  expect(discover).toHaveBeenCalledTimes(3);
+  expect(await read(true)).toBe(true);
+  failure = 503;
+  now.mockReturnValue(Date.now() + 60_001);
+  expect(await Promise.all([read(), read()])).toEqual([false, false]);
+  expect(discover).toHaveBeenCalledTimes(5);
+  now.mockReturnValue(Date.now() + 29_999);
+  expect(await read()).toBe(false);
+  expect(discover).toHaveBeenCalledTimes(5);
+  now.mockReturnValue(Date.now() + 1);
+  expect(await read(false, true)).toBe(false);
+  expect(discover).toHaveBeenCalledTimes(5);
+  expect(await Promise.all([read(), read()])).toEqual([false, false]);
+  expect(discover).toHaveBeenCalledTimes(6);
+  failure = undefined;
+  expect(await read()).toBe(false);
+  now.mockReturnValue(Date.now() + 30_000);
+  expect(await Promise.all([read(), read()])).toEqual([true, true]);
+  expect(discover).toHaveBeenCalledTimes(7);
+  failure = 503;
+  expect(await read(true)).toBe(false);
+  failure = 403;
+  expect(await read(true)).toBe(false);
+  now.mockReturnValue(Date.now() + 120_000);
+  failure = undefined;
+  expect(await read()).toBe(false);
+  expect(discover).toHaveBeenCalledTimes(9);
+});
+
+it("projects selected-account definitions on switch, capability change and revocation", async () => {
+  const bundled = loadPluginManifest(path.resolve("extensions", "xai"), false);
+  assert(bundled.ok);
+  const metadata = createPluginMetadataSnapshotFixture({ plugins: [bundled.manifest] });
+  const provider = "xai";
+  const stable = "grok-4.7";
+  const beta = "grok-5-beta";
+  const route = { api: "openai-responses" as const, baseUrl: "https://api.x.ai/v1" };
+  const entries = [{ provider, id: stable, name: stable, ...route }];
+  const snapshot = { entries, routeVariants: entries };
+  const cfg: OpenClawConfig = { agents: { defaults: { models: { "xai/*": {} } } } };
+  const a = "xai:a";
+  const b = "xai:b";
+  const preparedAuthStore = {
+    version: 1,
+    profiles: {
+      [a]: { type: "api_key", provider, key: "fixture-a" },
+      [b]: { type: "api_key", provider, key: "fixture-b" },
+    },
+  } satisfies AuthProfileStore;
+  const accountCatalog = createPreparedAccountCatalogAccess(() => true);
+  const publish = async (profileId: keyof typeof preparedAuthStore.profiles, window?: number) => {
+    const models = [configuredModel(stable)];
+    if (window) {
+      models.push(
+        configuredModel(beta, beta, {
+          reasoning: true,
+          contextWindow: window,
+          input: window > 256000 ? ["text", "image"] : ["text"],
+        }),
+      );
+    }
+    await accountCatalog.acquire({
+      profileId,
+      credential: preparedAuthStore.profiles[profileId],
+      refresh: true,
+      allowDiscovery: true,
+      load: (assertCurrent) =>
+        loadSelectedProviderAccountCatalog({
+          provider: {
+            id: provider,
+            label: "xAI",
+            auth: [],
+            catalog: {
+              run: async (ctx) => ({
+                provider: { ...route, models },
+                outcomes: [
+                  {
+                    provider,
+                    profileId: ctx.resolveProviderAuth().profileId,
+                    status: "ready",
+                    listedModelIds: models.map(({ id }) => id),
+                    ...(window ? { listingValidUntil: Date.now() + 60000 } : {}),
+                  },
+                ],
+              }),
+            },
+          },
+          providerId: provider,
+          profileId,
+          authStore: preparedAuthStore,
+          config: cfg,
+          agentDir: "/unused",
+          workspaceDir: "/unused",
+          isCurrent: () => true,
+          assertCurrent,
+        }),
+    });
+  };
+  const read = async (profileId: string) => {
+    const projector = createModelCatalogDecisions({
+      cfg,
+      agentId: "main",
+      snapshot,
+      metadataSnapshot: metadata,
+      preparedAuthStore,
+      preferredProfileId: profileId,
+      accountCatalog,
+    });
+    const context = createModelsListTestContext({
+      cfg,
+      catalog: entries,
+      preparedAuthStore,
+      metadataSnapshot: metadata,
+    });
+    const result = await buildModelsListResult({
+      ...preloaded(cfg, snapshot, projector, false),
+      source: { kind: "gateway", context },
+      params: { view: "configured", authProfileId: profileId, includeDetails: true },
+      agentId: "main",
+    });
+    expect(result.models.some((model) => model.id === stable)).toBe(true);
+    return result.models.find((model) => model.id === beta);
+  };
+  await publish(a);
+  await publish(b, 576000);
+  expect(await read(a)).toBeUndefined();
+  expect(await read(b)).toMatchObject({ contextWindow: 576000, input: ["text", "image"] });
+  expect(await read(a)).toBeUndefined();
+  await publish(a, 256000);
+  expect(await read(a)).toMatchObject({ contextWindow: 256000, input: ["text"] });
+  expect(await read(b)).toMatchObject({ contextWindow: 576000, input: ["text", "image"] });
+  await publish(b);
+  expect(await read(b)).toBeUndefined();
+  expect(await read(a)).toMatchObject({ contextWindow: 256000, input: ["text"] });
+  expect(entries.map((entry) => entry.id)).toEqual([stable]);
+});
+
+it("requires current, selected-account evidence for discovery-only picker entries", async () => {
+  const bundled = loadPluginManifest(path.resolve("extensions", "xai"), false);
+  assert(bundled.ok);
+  const metadata = createPluginMetadataSnapshotFixture({ plugins: [bundled.manifest] });
+  const beta = "grok-5-beta";
+  const stable = "grok-4.7";
+  const entries = [stable, beta].map((id) => ({
+    provider: "xai",
+    id,
+    name: id,
+    api: "openai-responses" as const,
+    baseUrl: "https://api.x.ai/v1",
+  }));
+  const profileId = "xai:one";
+  const other = "xai:two";
+  const preparedAuthStore: AuthProfileStore = {
+    version: 1,
+    profiles: {
+      [profileId]: { provider: "xai", type: "api_key", key: "fixture-one" },
+      [other]: { provider: "xai", type: "api_key", key: "fixture-two" },
+    },
+  };
+  const ready = {
+    provider: "xai",
+    profileId,
+    status: "ready" as const,
+    listedModelIds: [stable, beta],
+    listingValidUntil: Date.now() + 60_000,
+  };
+  for (const [name, providerOutcomes, selected, visible, refreshFailures] of [
+    ["listed", [ready], profileId, true],
+    ["other account", [ready], other, false],
+    ["absent", [], profileId, false],
+    ["unknown", [{ ...ready, listedModelIds: undefined }], profileId, false],
+    ["expired", [{ ...ready, listingValidUntil: Date.now() - 1 }], profileId, false],
+    ["failed with last-good IDs", [{ ...ready, status: "unavailable" }], profileId, false],
+    ["revoked", [{ ...ready, listedModelIds: [stable] }], profileId, false],
+    ["pending", [ready], profileId, false],
+    ["failed refresh", [ready], profileId, false],
+    ["other provider", [ready], profileId, true, [{ acquisition: "provider", provider: "other" }]],
+    ["native", [ready], profileId, true, [{ acquisition: "native", provider: "xai" }]],
+    ["xai failure", [ready], profileId, false, [{ acquisition: "provider", provider: "xai" }]],
+  ] as const) {
+    const cfg: OpenClawConfig = {
+      auth: { order: { xai: [selected] } },
+      agents: { defaults: { models: { "xai/*": {}, "xai/grok-5-beta": {} } } },
+    };
+    const snapshot = {
+      entries,
+      routeVariants: entries,
+      providerOutcomes,
+      pendingProviders: name === "pending" ? ["xai"] : [],
+      refreshFailed: name === "failed refresh" || Boolean(refreshFailures),
+      refreshFailures,
+    };
+    const projector = createModelCatalogDecisions({
+      cfg,
+      agentId: "main",
+      snapshot,
+      metadataSnapshot: metadata,
+      preparedAuthStore,
+      preferredProfileId: selected,
+    });
+    const context = createModelsListTestContext({
+      cfg,
+      catalog: entries,
+      preparedAuthStore,
+      metadataSnapshot: metadata,
+    });
+    for (const view of ["all", "configured"] as const) {
+      const result = await buildModelsListResult({
+        ...preloaded(cfg, snapshot, projector, false),
+        source: { kind: "gateway", context },
+        params: { view },
+        agentId: "main",
+      });
+      const ids = result.models
+        .filter((model) => model.provider === "xai")
+        .map((model) => model.id);
+      expect(ids, `${name}/${view}`).toContain(stable);
+      expect(ids.includes(beta), `${name}/${view}`).toBe(visible);
+      expect(result.models.find((row) => row.id === beta)?.listingValidUntil).toBe(
+        visible ? ready.listingValidUntil : undefined,
+      );
+      expect(result.models.find((row) => row.id === stable)?.listingValidUntil).toBeUndefined();
+    }
+  }
+});
+
 it.each([false, true])("isolates ClawRouter cooldowns (managed=%s)", async (managed) => {
   const bundled = loadPluginManifest(path.resolve("extensions", "clawrouter"), false);
   assert(bundled.ok);
@@ -859,8 +1197,6 @@ it.each([
 ] as const)(
   "uses private recording metadata (named fallback: %s, advertised: %s)",
   async (named, advertised) => {
-    const { createPreparedAccountCatalogAccess } =
-      await import("../../agents/prepared-model-runtime.catalog-auth.js");
     const accountCatalog = createPreparedAccountCatalogAccess(() => true);
     const profileId = "openai:backup";
     const credential = oauth("backup");

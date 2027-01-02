@@ -6,6 +6,7 @@ import { readAcpSessionMetaForEntryAsync } from "../../acp/runtime/session-meta-
 import { resolveSessionThreadInfo } from "../../channels/plugins/session-conversation.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../../config/legacy.default-agent-owner.js";
 import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
+import { readHandoverSupervisor } from "../../config/sessions/session-entry-lineage.js";
 import {
   sessionEntryMatchesScopedAccess,
   sessionEntryViewPrecondition,
@@ -13,6 +14,7 @@ import {
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import { resolveSessionStoreKey } from "../../gateway/session-store-key.js";
 import { shouldResumeParentSubagent } from "../../gateway/session-subagent-resume.js";
+import { readRunningCronJobId } from "../../infra/agent-run-registry.automation.js";
 import {
   logSessionOwnershipLookupFailure,
   lookupFailedDenialMessage,
@@ -493,11 +495,15 @@ export async function executeSessionsSend(
         }
       }
       let targetSessionEntry = targetSession.store[targetSession.canonicalKey];
+      const reportingJobId = readRunningCronJobId(opts?.requesterTurnRunId);
       const forwarded = {
         kind: "inter_session" as const,
         sourceSessionKey: requesterSessionKey,
         sourceChannel: opts?.agentChannel,
         sourceTool: "sessions_send",
+        ...(reportingJobId && reportingJobId === opts?.cronSelfRemoveOnlyJobId
+          ? { jobId: reportingJobId, runId: opts?.requesterTurnRunId }
+          : {}),
         ...(description ? { sourceSummary: description } : {}),
         ...(requesterIsSubagent ? { sourceRole: "subagent" as const } : {}),
         ...visibleParentInputProvenance(requesterSessionKey, deliveryKey, targetSessionEntry),
@@ -564,6 +570,7 @@ export async function executeSessionsSend(
           sourcePermissionPolicy: opts?.sessionPermissionPolicy,
           sourceExecOverrides: opts?.execOverrides,
           expectTask: opts?.expectTargetTask,
+          oneWay: timeoutSeconds === 0,
           source,
           target: targetEndpoint(),
           addressedJob,
@@ -625,6 +632,8 @@ export async function executeSessionsSend(
           targetSessionEntry,
           targetAcpMeta,
         );
+        const reportsHere =
+          readHandoverSupervisor(targetSessionEntry) === requesterSession.canonicalKey;
         const ownChild = targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
         const nativeChild = targetIsSubagent && !targetAcpMeta;
         // Notify stays passive (labeled context for the next turn); steer runs as its own turn.
@@ -783,7 +792,7 @@ export async function executeSessionsSend(
           requesterIsSubagent,
           ownedTask: communication.ownedTask,
           isIsolatedCronRequester,
-          targetIsSubagent,
+          targetIsSubagent: targetIsSubagent || reportsHere,
           sameSession,
           context: {
             callGateway: gatewayCall,
@@ -805,6 +814,7 @@ export async function executeSessionsSend(
             ownChild,
             persistentChildAccess,
             nativeChild,
+            reportsHere: reportsHere && !targetAcpMeta,
             requesterSessionKey: requesterSession.canonicalKey,
             requesterAgentId,
             requesterTurnRunId: opts?.requesterTurnRunId,
@@ -830,7 +840,7 @@ export async function executeSessionsSend(
           timeoutSeconds,
           deadlineAtMs: Date.now() + timeoutMs,
           signal: opts.signal,
-          targetIsSubagent,
+          targetIsSubagent: targetIsSubagent || reportsHere,
           isIsolatedCronRequester,
         });
       } finally {

@@ -5,6 +5,7 @@ import { openAgentMainChat, openDefaultAgentMainChat } from "../../app/agent-mai
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { hasOperatorAdminAccess, hasOperatorPairingAccess } from "../../app/operator-access.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
+import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { LearnMoreLink, SettingsPageHeader } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
@@ -84,7 +85,7 @@ export function ChannelsPage() {
     publishOperations();
   }
   let active = true;
-  let settleUnansweredPairing: (() => void) | undefined;
+  let settleUnansweredPairing: ((unread?: boolean) => void) | undefined;
   const pairingPoll = useVisiblePoll(CHANNEL_PAIRING_POLL_INTERVAL_MS, pollPairing);
   let pairingRoot: HTMLElement | undefined;
   const gatewayProjection = projectGateway(context.gateway);
@@ -247,11 +248,16 @@ export function ChannelsPage() {
           const { connected: online, pairingLoading } = channelCapability.state;
           if (operations.checkingPairing && online && !pairingLoading) {
             updateOperations({ checkingPairing: false });
+            settleUnansweredPairing?.(true);
           }
         });
       }
     } else {
       schemaLoadStarted = false;
+      const channelId = savingChannel();
+      if (channelId) {
+        setSaveFeedback({ channelId, kind: "interrupted" });
+      }
     }
   }
 
@@ -350,6 +356,7 @@ export function ChannelsPage() {
         };
       })
       .finally(() => setSavingChannel(null));
+    setSaveFeedback(null);
     if (patched) {
       finishChannelSave(channelId, edits, onSaved);
       return true;
@@ -359,7 +366,10 @@ export function ChannelsPage() {
       return false;
     }
     if (client && !isCurrentConfigConnection(config, client, configEpoch)) {
-      if (sent) {
+      if (channelCapability.state.configEdits[channelId] !== edits) {
+        return false;
+      }
+      if (sent && !(config.connected && config.client === client)) {
         interruptedSave = { channelId, edits };
         setSaveFeedback({ channelId, kind: "interrupted" });
         void confirmInterruptedSave();
@@ -401,7 +411,11 @@ export function ChannelsPage() {
     const config = context.runtimeConfig.state;
     const previous = config.configSnapshot;
     await context.runtimeConfig.refresh();
-    if (config.configSnapshot === previous || !config.connected) {
+    if (
+      config.configSnapshot === previous ||
+      !config.connected ||
+      config.configSnapshot?.valid === false
+    ) {
       interruptedSave ??= pending;
       return;
     }
@@ -654,14 +668,19 @@ export function ChannelsPage() {
       }
       const before = channelCapability.state.pairingSnapshot;
       updateOperations({ checkingPairing: true });
-      settleUnansweredPairing = () => {
+      let reported = false;
+      settleUnansweredPairing = (unread) => {
         const list = channelCapability.state.pairingSnapshot;
-        if (!list || list === before) {
+        const unchanged = !list || list === before;
+        if (unchanged && !unread) {
           return;
         }
-        settleUnansweredPairing = undefined;
-        if (list.requests.some((row) => row.requestId === target.requestId)) {
-          if (operations.prompt?.request === prompt.request) {
+        if (!unchanged) {
+          settleUnansweredPairing = undefined;
+        }
+        if (unchanged || list.requests.some((row) => row.requestId === target.requestId)) {
+          if (!reported && operations.prompt?.request === prompt.request) {
+            reported = true;
             report();
           }
         } else if (operations.prompt?.request.requestId === target.requestId) {
@@ -680,11 +699,12 @@ export function ChannelsPage() {
 
   function viewProps(): ChannelsProps {
     operationState.read();
-    gatewayProjection.read();
+    const { snapshot } = gatewayProjection.read();
     const channels = channelsProjection.read();
     const config = configProjection.read().state;
     return {
       channels,
+      connecting: snapshot.phase === "connecting" && !snapshot.lastError,
       config,
       configEdits: channels.configEdits,
       savingChannel: savingChannel(),
@@ -794,10 +814,12 @@ export function ChannelsPage() {
   const presentedProps = createMemo(viewProps);
   return (
     <openclaw-channels-page>
-      <SettingsPageHeader
-        title={t("tabs.channels")}
-        subtitle={<LearnMoreLink url={CHANNELS_DOCS_URL} />}
-      />
+      <ShellLayoutBoundary traits={{ settingsPage: true }}>
+        <SettingsPageHeader
+          title={t("tabs.channels")}
+          subtitle={<LearnMoreLink url={CHANNELS_DOCS_URL} />}
+        />
+      </ShellLayoutBoundary>
       <SettingsWorkspace>
         <ChannelsView {...presentedProps()} mutationBusy={presentation().busy} />
       </SettingsWorkspace>

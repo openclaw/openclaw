@@ -5,12 +5,14 @@ import {
   formatMediaUnderstandingBody,
 } from "../../../packages/media-understanding-common/src/format.js";
 import { resolveAgentConfig } from "../../agents/agent-scope.js";
-import type { CurrentInboundPromptContext } from "../../agents/embedded-agent-runner/run/params.js";
-import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { resolveEmbeddedFullAccessState } from "../../agents/embedded-agent-runner/sandbox-info.js";
 import { resolveRequestGitCoauthorPrompt } from "../../agents/git-coauthor-prompt.js";
 import { resolveAgentIdentity } from "../../agents/identity.js";
-import type { RuntimeContextFragment } from "../../agents/internal-runtime-context.js";
+import {
+  appendCurrentInboundContext,
+  type CurrentInboundPromptContext,
+  type RuntimeContextFragment,
+} from "../../agents/internal-runtime-context.js";
 import { buildPrAttributionPrompt, preparePrAttribution } from "../../agents/pr-attribution.js";
 import {
   isSyntheticSourceReplyTurn,
@@ -81,7 +83,10 @@ import {
   resolveInboundUserContextPromptJoiner,
 } from "./inbound-meta.js";
 import { normalizeInboundTextNewlines } from "./inbound-text.js";
-import { prepareReplyConversation } from "./prompt-session-context.js";
+import {
+  prepareReplyConversation,
+  resolveConversationSystemPrompt,
+} from "./prompt-session-context.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
@@ -176,8 +181,8 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   // An internal turn carries its producer's route. The session-stable prompt describes the
   // session's recorded conversation, so every turn in the session renders the same bytes;
   // the event's own route still decides delivery.
-  const storedConversation =
-    isSyntheticTurn &&
+  const recordedConversation =
+    (isSyntheticTurn || isInternalPromptChannel) &&
     sessionEntry &&
     (sessionEntry.delivery?.kind === "internal" || sessionEntry.delivery?.kind === "external")
       ? prepareReplyConversation({
@@ -189,7 +194,8 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           },
         })
       : undefined;
-  const stored = storedConversation?.fields.ChatType ? storedConversation : undefined;
+  const recorded = recordedConversation?.fields.ChatType ? recordedConversation : undefined;
+  const stored = isSyntheticTurn ? recorded : undefined;
   const stableConversationCtx = stored
     ? {
         ...promptSessionCtx,
@@ -314,7 +320,13 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     }
   };
   setReplyCompletion("empty");
-  const groupSystemPrompt = normalizeOptionalString(promptSessionCtx.GroupSystemPrompt) ?? "";
+  const groupSystemPrompt =
+    resolveConversationSystemPrompt({
+      cfg,
+      conversation: recorded ?? conversation,
+      recorded: isSyntheticTurn || isInternalPromptChannel,
+      messagePrompt: promptSessionCtx.GroupSystemPrompt,
+    }) ?? "";
   const inboundMetaPrompt = buildInboundMetaSystemPrompt(
     isNewSession ? promptSessionCtx : { ...promptSessionCtx, ThreadStarterBody: undefined },
     cfg,

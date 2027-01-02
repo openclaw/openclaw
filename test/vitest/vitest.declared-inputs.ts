@@ -84,6 +84,7 @@ const historicalFixtureInputs = [
 
 export const vitestDeclaredInputs = [
   ["test/scripts/whisper-transcribe.test.ts", "skills/openai-whisper-api/scripts/transcribe.sh"],
+  ["test/scripts/tmux-find-sessions.test.ts", "skills/tmux/scripts/find-sessions.sh"],
   ["test/scripts/tmux-helpers.test.ts", "skills/tmux/scripts/find-sessions.sh"],
   ["test/scripts/tmux-helpers.test.ts", "skills/tmux/scripts/wait-for-text.sh"],
   ["src/hooks/install.test.ts", "test/fixtures/hooks-install/tar-evil-id.tar"],
@@ -104,6 +105,10 @@ export const vitestDeclaredInputs = [
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime.ts"],
   ["test/scripts/ci-git-owner-auth.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
   ["test/scripts/ci-git-prerequisites.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
+  [
+    "test/scripts/openshell-workflow.lifecycle.test.ts",
+    "test/scripts/fixtures/openshell-workflow-lifecycle.ts",
+  ],
   ["test/scripts/ci-platform-checkout.test.ts", "scripts/ios-access-restart-proof.mjs"],
   ["test/scripts/ci-platform-checkout.test.ts", "scripts/lib/direct-run.mjs"],
   [

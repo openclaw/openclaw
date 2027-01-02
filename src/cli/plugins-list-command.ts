@@ -44,6 +44,7 @@ export async function runPluginsListCommand(
     const payload = {
       workspaceDir: report.workspaceDir,
       workspaceScope: report.workspaceScope,
+      runtimeChecked: false,
       registry: {
         source: report.registrySource,
         diagnostics: report.registryDiagnostics,

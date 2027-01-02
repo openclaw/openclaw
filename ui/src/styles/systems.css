@@ -186,9 +186,6 @@ button.systems-card:hover {
 .systems-card[data-stale] .systems-card__percent {
   color: var(--muted);
 }
-.systems-card--skeleton {
-  min-height: 300px;
-}
 .systems-band.skeleton {
   min-height: 92px;
 }

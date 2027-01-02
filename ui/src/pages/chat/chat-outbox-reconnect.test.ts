@@ -561,6 +561,30 @@ it("keeps a rejected offline message ahead of the later ones until it is retried
   });
 });
 
+it.each([
+  { command: "/reset", confirmed: true },
+  { command: "/reset", confirmed: false },
+  { command: "/clear", confirmed: true },
+  { command: "/clear", confirmed: false },
+])(
+  "drops the old position behind an own $command only once it succeeded: $confirmed",
+  async ({ command, confirmed }) => {
+    const queue = await saveOffline("anchor", command, "After");
+    expect(queue.at(-1)).toMatchObject({ text: "After", expectedLeafEntryId: "anchor" });
+    const send = vi.fn(ack("ok"));
+    const host = makeAnchoredHost({
+      "chat.send": send,
+      "sessions.reset": { ok: true, key: "agent:main", entry: { sessionId: "original" } },
+    });
+    host.confirmConversationReset = async () => confirmed;
+    await subscribeAndResume(host);
+    await waitForFast(() => expect(host.chatQueue).toEqual([]));
+    const sent = requireRecord(send.mock.lastCall?.[0], "message behind the command");
+    expect(sent.message).toBe("After");
+    expect(sent.expectedLeafEntryId === "anchor").toBe(!confirmed);
+  },
+);
+
 async function restoreFromEarlierPage(handlers: Record<string, unknown>) {
   const [started, waiting] = await saveOffline("anchor", "Started before the update", "Still here");
   for (let index = 0; index < sessionStorage.length; index += 1) {
@@ -1207,7 +1231,7 @@ it("keeps an offline message across a reload during a picker wait", async () => 
 });
 
 it.each(["failed history", "active run", "failed subscription", "an active roster entry"])(
-  "checks a reviewed legacy Retry against its own thread, not a sibling with %s",
+  "sends a reviewed Retry to its own thread despite a sibling with %s",
   async (siblingState) => {
     const attempted = siblingState === "failed subscription";
     const saved = idleChatHistory(second);
@@ -1225,8 +1249,9 @@ it.each(["failed history", "active run", "failed subscription", "an active roste
       chatQueue: [
         queued("retry", "Retained retry", 1, attempted ? "waiting-reconnect" : "waiting-idle", {
           sessionKey: second,
+          routingSessionKey: second,
           sessionId: "saved-session",
-          retryLifecycleRevision: "reviewed",
+          expectedLeafEntryId: "saved-leaf",
           sendRunId: "saved-key",
           sendAttempts: attempted ? 1 : 0,
         }),
@@ -1261,12 +1286,13 @@ it.each(["failed history", "active run", "failed subscription", "an active roste
       requestCalls(host.request, "chat.history").map(
         ([, params]) => requireRecord(params, "history").sessionKey,
       ),
-    ).toEqual([first, second]);
+    ).toEqual(attempted ? [first] : [first, second]);
     const sends = requestCalls(host.request, "chat.send");
     expect(sends).toHaveLength(1);
     expect(sends[0]?.[1]).toMatchObject({
       sessionKey: second,
       sessionId: "saved-session",
+      expectedSessionId: "saved-session",
       expectedLeafEntryId: "saved-leaf",
       idempotencyKey: "saved-key",
     });
@@ -1350,7 +1376,7 @@ it("keeps an unbound legacy attempt held until its saved thread is reviewed", as
 
 it("keeps the original unbound submission key after a local payload rejection", async () => {
   const history = { ...idleChatHistory(), sessionId: "original" };
-  history.sessionInfo.sessionId = history.sessionId;
+  Object.assign(history.sessionInfo, { sessionId: "original", activeLeafEntryId: "leaf" });
   const send = vi.fn(ack("ok")).mockRejectedValueOnce(new GatewayPayloadLimitError(1000, 500));
   const host = makeChatHost({
     chatQueue: [

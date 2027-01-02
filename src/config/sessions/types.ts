@@ -277,6 +277,7 @@ type SessionEntryCore = SessionEntryProvenance &
     pinnedAt?: number;
     sidebarRoot?: boolean;
     $sidebarParentKey?: string;
+    $reportsToParent?: string;
     snoozedUntil?: number;
     snoozedAt?: number;
     lastReadAt?: number;

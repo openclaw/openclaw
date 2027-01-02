@@ -78,6 +78,7 @@ describe("one-shot Gateway inference", () => {
       isControlUiVisible: false,
       lifecycleGeneration: "test-generation",
       replyOwnedByPeerSession: false,
+      peerRunJoinable: false,
     });
   });
 

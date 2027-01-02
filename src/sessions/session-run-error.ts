@@ -8,7 +8,7 @@ import {
 } from "../agents/failover/assistant-request-failure-copy.js";
 import { TEMPORARY_AUTHORIZATION_COPY } from "../agents/failover/temporary-authorization-copy.js";
 import { renderCodexAppServerFailureCopy } from "../agents/failover/user-copy.js";
-import { isHostMissingReplyNoticeText } from "../agents/reply-completion.js";
+import { isHostMissingReplyNoticeText, isSilentModelNotice } from "../agents/reply-completion.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   appendSessionTranscriptReport,
@@ -104,7 +104,9 @@ export async function recordGatewaySessionRunFailure(
         (isProviderRefusalNoticeText(sanitized)
           ? `Your request couldn't be completed: ${sanitized}`
           : undefined) ??
-        (isHostMissingReplyNoticeText(sanitized) ? sanitized : undefined) ??
+        (isHostMissingReplyNoticeText(sanitized) || isSilentModelNotice(sanitized)
+          ? sanitized
+          : undefined) ??
         (isSkillReadRecoveryMessage(sanitized.replace(/^⚠️ /u, "")) ? sanitized : undefined) ??
         authNotice ??
         renderRecordedAssistantFailureCopy(
@@ -132,6 +134,7 @@ export async function recordGatewaySessionRunFailure(
     params.summaryAsTitle ||
     content === authNotice ||
     isHostMissingReplyNoticeText(content) ||
+    isSilentModelNotice(content) ||
     (cyberPolicyNotice && !params.notice && !params.errorKind);
   // State contention already records a typed category. Persist only safe copy for
   // observations whose original diagnostics do not belong on the receipt.

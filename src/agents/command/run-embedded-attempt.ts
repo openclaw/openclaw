@@ -205,6 +205,7 @@ async function runCommandAttempts(
     () => {
       executionStarted = true;
     },
+    params.onTellPersonWaiting,
   );
   const { suppressUserTurnPersistence, userTurnTranscriptRecorder } =
     prepareCommandUserTurnTranscript(params, internalSessionTarget, sessionEntry, runContext);

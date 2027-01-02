@@ -28,6 +28,7 @@ import { formatOpenClawPathLookupCommand } from "../../infra/openclaw-path-looku
 import { formatPortCommandLine } from "../../infra/ports-format.js";
 import { formatGatewayRestartHandoffDiagnostic } from "../../infra/restart-handoff.js";
 import { isWSLEnv } from "../../infra/wsl.js";
+import { withoutFileLogging } from "../../logging/state.js";
 import { formatOfflinePluginUpdateHint } from "../../plugins/offline-plugin-update-hint.js";
 import {
   resolvePluginVersionDriftRegistryLag,
@@ -332,7 +333,11 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
     );
   }
   for (const line of formatGatewayCrashHistory(status.gateway)) {
-    printWarning(line);
+    if (status.gateway?.crashHistoryError) {
+      printWarning(line);
+    } else {
+      withoutFileLogging(() => printWarning(line));
+    }
   }
   if (status.gateway?.duelingScopesWarning) {
     printWarning(terminalText`${status.gateway.duelingScopesWarning}`);

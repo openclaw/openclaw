@@ -34,7 +34,10 @@ import {
   createModelAuthAvailabilityResolver,
   type ModelAuthAvailabilityEvaluation,
 } from "./model-auth-availability.js";
-import { createAccountCatalogOutcomes } from "./model-catalog-account-outcomes.js";
+import {
+  createAccountCatalogOutcomes,
+  createPickerListingPolicy,
+} from "./model-catalog-account-outcomes.js";
 import { scopeModelCatalogAuth } from "./model-catalog-auth-scope.js";
 import { createUnlistedClaudeCliWildcardCheck } from "./model-catalog-cli-wildcard.js";
 import { resolveCatalogDecisionRuntime } from "./model-catalog-decision-runtime.js";
@@ -57,13 +60,37 @@ import {
   createModelCatalogIdentityKeyResolver,
   openAIModelCatalogRoutePolicy,
 } from "./openai-model-routes.js";
-import { getPreparedModelFullCatalogAuth } from "./prepared-model-runtime-auth.js";
+import {
+  getPreparedModelFullCatalogAuth,
+  type SelectedAccountCatalogOutcome,
+} from "./prepared-model-runtime-auth.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import { isPreparedModelCatalogFull } from "./prepared-model-runtime.full-catalog.js";
 import { resolveProviderIdForAuth } from "./provider-auth-aliases.js";
 
 export type { ModelCatalogDecisionParams } from "./model-catalog-decisions.types.js";
 export { resolveCatalogDecisionRuntime } from "./model-catalog-decision-runtime.js";
+
+const LISTING_RENEWAL_LEAD_MS = 5_000;
+const LISTING_RETRY_MS = 30_000;
+
+function selectedListingRenewalAt(
+  profileId: string,
+  outcomes: readonly SelectedAccountCatalogOutcome[],
+) {
+  let deadline = Infinity;
+  for (const outcome of outcomes) {
+    if (outcome.profileId !== profileId) {
+      continue;
+    }
+    if (outcome.status === "ready" && outcome.listingValidUntil) {
+      deadline = Math.min(deadline, outcome.listingValidUntil - LISTING_RENEWAL_LEAD_MS);
+    } else if (outcome.status === "unavailable" && outcome.listingRetryAt) {
+      deadline = Math.min(deadline, outcome.listingRetryAt);
+    }
+  }
+  return deadline;
+}
 
 export async function prepareModelCatalogDecisions(
   params: ModelCatalogDecisionParams,
@@ -271,6 +298,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     snapshot.providerOutcomes?.filter((outcome) => !isExcludedProfile(outcome.profileId)),
   );
   const providerOutcomes = accountOutcomes.outcomes;
+  const pickerListing = createPickerListingPolicy(metadataSnapshot);
   const statusSource = snapshot;
   snapshot = {
     ...snapshot,
@@ -290,18 +318,20 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     config: params.cfg,
     env: process.env,
   });
-  const { evaluateNative: nativeEvaluator, variantsOf } = prepareModelCatalogView({
-    ...params,
-    snapshot,
-    workspaceDir,
-    profileProvider,
-    resolveOpenAIProviderRoutes,
-  });
-  const evaluateNative: typeof nativeEvaluator = (entry, host, runtimeId) =>
+  const prepareView = () =>
+    prepareModelCatalogView({
+      ...params,
+      snapshot,
+      workspaceDir,
+      profileProvider,
+      resolveOpenAIProviderRoutes,
+    });
+  let catalogView = prepareView();
+  const evaluateNative: typeof catalogView.evaluateNative = (entry, host, runtimeId) =>
     preferredProfilesByProvider.has(normalizeProviderId(entry.provider)) ||
     configuredPinForEntry(entry)
       ? host
-      : nativeEvaluator(entry, host, runtimeId);
+      : catalogView.evaluateNative(entry, host, runtimeId);
   const authValidUntil = resolveAuthStoreReadOnlyValidUntil(authStore, Date.now());
   const isPluginAuthProvider = (provider: string) =>
     resolveProviderAuthScope({
@@ -487,13 +517,16 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     assertCurrent: () => void,
     options: {
       refresh?: boolean;
+      renewListings?: boolean;
       withCurrent?: CurrentReadAuthority["withCurrent"];
       beforeRequest?: () => void;
     },
-  ): Promise<void> => {
+  ) => {
     const accountCatalog = params.accountCatalog;
+    const failedListingProviders = new Set<string>();
+    let listingRenewalAt = Infinity;
     if (!accountCatalog) {
-      return;
+      return { listingRenewalAt, failedListingProviders };
     }
     const authority = { assertCurrent, withCurrent: options.withCurrent };
     const selections = new Map(
@@ -517,51 +550,100 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       if (!credential) {
         continue;
       }
-      const request: Parameters<typeof accountCatalog.acquire>[0] = {
-        profileId,
-        credential,
-        ...options,
-        allowDiscovery: options.refresh === true,
-        load: async () => {
-          assertCurrent();
-          const provider = params.pluginRegistry?.providers.find(
-            ({ provider: candidate }) => normalizeProviderId(candidate.id) === providerId,
-          )?.provider;
-          if (!provider?.catalog) {
-            return [];
-          }
-          const { loadSelectedProviderAccountCatalog } =
-            await import("./models-config.providers.catalog-context.js");
-          assertCurrent();
-          const selectedRequest: Parameters<typeof loadSelectedProviderAccountCatalog>[0] = {
-            provider,
-            providerId,
-            profileId,
-            authStore,
-            refresh: options.refresh,
-            config: params.cfg,
-            agentDir: params.agentDir ?? resolveAgentDir(params.cfg, params.agentId),
-            workspaceDir,
-            isCurrent,
-            assertCurrent,
-            withCurrent: options.withCurrent,
-            beforeRequest: options.beforeRequest,
-          };
-          return withCurrentReadAuthority(authority, () =>
-            loadSelectedProviderAccountCatalog(selectedRequest),
-          );
-        },
-      };
-      const acquired = await withCurrentReadAuthority(authority, () =>
-        accountCatalog.acquire(request),
-      );
+      const acquired = await withCurrentReadAuthority(authority, () => {
+        const renewalAt = selectedListingRenewalAt(
+          profileId,
+          accountCatalog.readPublishedOutcomes(profileId, credential) ?? providerOutcomes,
+        );
+        const refresh =
+          options.refresh === true || (options.renewListings === true && renewalAt <= Date.now());
+        return accountCatalog.acquire({
+          profileId,
+          credential,
+          refresh,
+          allowDiscovery: refresh,
+          load: async () => {
+            assertCurrent();
+            const provider = params.pluginRegistry?.providers.find(
+              ({ provider: candidate }) => normalizeProviderId(candidate.id) === providerId,
+            )?.provider;
+            if (!provider?.catalog) {
+              return [];
+            }
+            const { loadSelectedProviderAccountCatalog } =
+              await import("./models-config.providers.catalog-context.js");
+            assertCurrent();
+            const selectedRequest: Parameters<typeof loadSelectedProviderAccountCatalog>[0] = {
+              provider,
+              providerId,
+              profileId,
+              authStore,
+              refresh,
+              config: params.cfg,
+              agentDir: params.agentDir ?? resolveAgentDir(params.cfg, params.agentId),
+              workspaceDir,
+              isCurrent,
+              assertCurrent,
+              withCurrent: options.withCurrent,
+              beforeRequest: options.beforeRequest,
+            };
+            const outcomes = await withCurrentReadAuthority(authority, () =>
+              loadSelectedProviderAccountCatalog(selectedRequest),
+            );
+            if (
+              Number.isFinite(renewalAt) &&
+              outcomes.every((outcome) => outcome.status === "unavailable")
+            ) {
+              return [
+                {
+                  provider: providerId,
+                  profileId,
+                  status: "unavailable",
+                  listingRetryAt: Date.now() + LISTING_RETRY_MS,
+                },
+              ];
+            }
+            return outcomes;
+          },
+        });
+      });
       await withCurrentReadAuthority(authority, () => {
         accountObservations.push(acquired.isCurrent);
+        if (acquired.outcomes.some((outcome) => outcome.listingRetryAt !== undefined)) {
+          failedListingProviders.add(providerId);
+        }
+        listingRenewalAt = Math.min(
+          listingRenewalAt,
+          selectedListingRenewalAt(
+            profileId,
+            acquired.hasPublishedCatalog ? acquired.outcomes : providerOutcomes,
+          ),
+        );
         if (
           !acquired.hasPublishedCatalog ||
           !accountOutcomes.replace(providerId, profileId, acquired.outcomes)
         ) {
           return;
+        }
+        const selectedDiscoveryRow = (entry: ModelCatalogEntry) =>
+          normalizeProviderId(entry.provider) === providerId &&
+          !pickerListing(entry) &&
+          (pinnedProfileForEntry(entry) ?? selectedProfileId) === profileId;
+        const selectedRows = acquired.outcomes
+          .flatMap((outcome) => outcome.listedEntries ?? [])
+          .filter(selectedDiscoveryRow);
+        if (
+          selectedRows.length ||
+          snapshot.entries.some(selectedDiscoveryRow) ||
+          snapshot.routeVariants.some(selectedDiscoveryRow)
+        ) {
+          const projectRows = (rows: ModelCatalogEntry[]) => [
+            ...rows.filter((entry) => !selectedDiscoveryRow(entry)),
+            ...selectedRows,
+          ];
+          snapshot.entries = projectRows(snapshot.entries);
+          snapshot.routeVariants = projectRows(snapshot.routeVariants);
+          catalogView = prepareView();
         }
         for (const provider of evaluations.keys()) {
           if (provider === providerId || normalizeAuthProvider(provider) === providerId) {
@@ -571,6 +653,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
         projectedCatalog = undefined;
       });
     }
+    return { listingRenewalAt, failedListingProviders };
   };
   let projectedCatalog: ModelCatalogEntry[] | undefined;
   return {
@@ -618,7 +701,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     prepareRuntimeVariant(
       entry: ModelCatalogEntry,
       runtimeId: string,
-      variants: readonly ModelCatalogEntry[] = variantsOf(entry) ?? [entry],
+      variants: readonly ModelCatalogEntry[] = catalogView.variantsOf(entry) ?? [entry],
     ) {
       const { entry: runtimeEntry, variants: runtimeVariants } = selectModelCatalogRuntimeEntry({
         entry,

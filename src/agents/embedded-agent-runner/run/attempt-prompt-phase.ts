@@ -399,6 +399,8 @@ export async function runEmbeddedAttemptPromptPhase(
           authStorage: attempt.authStorage,
         }),
         extraParams: effectiveExtraParams,
+        resolveCachePreference: (target) =>
+          attempt.runtimePlan?.transport?.resolveCachePreference?.(target),
         model: attempt.model,
         modelId: attempt.modelId,
         provider: attempt.provider,

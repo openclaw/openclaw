@@ -89,7 +89,6 @@ describe("buildDiscordNativeInteractionContext", () => {
     });
     expect(ctx.ChannelPromptContext).toBeUndefined();
     expect(ctx.ChannelStructuredContext).toBeUndefined();
-    expect(ctx.GroupSystemPrompt).toBeUndefined();
     expect(ctx.ConversationToolPolicy).toBeUndefined();
     expect(ctx.OwnerAllowFrom).toBeUndefined();
   });
@@ -189,7 +188,6 @@ describe("buildDiscordNativeInteractionContext", () => {
       ConversationRoutePeerId: "chan-1",
       NativeChannelId: "chan-1",
       InboundAccessAuthorized: true,
-      GroupSystemPrompt: "Use the runbook.",
       OwnerAllowFrom: ["user-1"],
       OriginatingTo: "channel:chan-1",
       Timestamp: 456,
@@ -220,6 +218,24 @@ describe("buildDiscordNativeInteractionContext", () => {
           groupSpace: ctx.GroupSpace,
         }),
     ).toEqual(current);
+    const promptKey = isThread ? "parent-1" : "chan-1";
+    expect(
+      discordPlugin.groups?.resolveSystemPrompt?.({
+        cfg: {
+          channels: {
+            discord: {
+              guilds: { "guild-1": { channels: { [promptKey]: { systemPrompt: "Runbook" } } } },
+            },
+          },
+        },
+        chatType: "channel",
+        recorded: false,
+        groupId: "chan-1",
+        groupParentId: ctx.ThreadParentId,
+        groupChannel: ctx.GroupPolicyChannel,
+        groupSpace: ctx.GroupSpace,
+      }),
+    ).toBe("Runbook");
     expect(ctx.GroupPolicyChannel).toBe(isThread ? (parent ?? "") : name);
     expect(ctx.MessageThreadId).toBe(isThread ? "chan-1" : undefined);
     expect(ctx.ThreadParentId).toBe(isThread ? "parent-1" : undefined);
