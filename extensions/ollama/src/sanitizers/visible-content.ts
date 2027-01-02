@@ -2,8 +2,8 @@ import {
   createKimiInlineReasoningSanitizer,
   isOllamaCloudKimiModelRef,
 } from "./kimi-inline-reasoning.js";
-export function createOllamaVisibleContentSanitizer(modelId: string) {
-  if (isOllamaCloudKimiModelRef(modelId)) {
+export function createOllamaVisibleContentSanitizer(modelId: string, provider?: string) {
+  if (isOllamaCloudKimiModelRef(modelId, provider)) {
     return createKimiInlineReasoningSanitizer();
   }
   return undefined;
@@ -11,11 +11,14 @@ export function createOllamaVisibleContentSanitizer(modelId: string) {
 
 export function sanitizeOllamaFinalVisibleContent(params: {
   modelId: string;
+  provider?: string;
   text: string;
 }): string {
   return (
-    createOllamaVisibleContentSanitizer(params.modelId)?.({ text: params.text, final: true }) ??
-    params.text
+    createOllamaVisibleContentSanitizer(
+      params.modelId,
+      params.provider,
+    )?.({ text: params.text, final: true }) ?? params.text
   );
 }
 

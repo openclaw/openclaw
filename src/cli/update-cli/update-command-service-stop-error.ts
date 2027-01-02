@@ -8,7 +8,6 @@ import {
 import { createUpdateFailureFact } from "../../infra/update-failure-facts.js";
 import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
 
-/** Preserve the rejecting owner before aggregation and public diagnostic projection. */
 export function createManagedServiceStopError(error: unknown, env?: NodeJS.ProcessEnv) {
   const cause =
     collectNestedErrorCandidates(error).findLast(
@@ -19,8 +18,6 @@ export function createManagedServiceStopError(error: unknown, env?: NodeJS.Proce
     ) ?? error;
   const reason = cause instanceof ServiceInspectionError ? cause.reason : undefined;
   const message = formatErrorMessage(cause);
-  // The path belongs to this typed refusal. Remove it before generic path
-  // redaction can consume the holder diagnostics that follow it.
   const detail =
     cause instanceof StateDatabaseAdmissionPendingError ||
     cause instanceof StateDatabaseOfflineMaintenanceError

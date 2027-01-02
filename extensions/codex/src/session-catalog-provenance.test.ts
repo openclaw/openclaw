@@ -195,12 +195,10 @@ describe("Codex catalog provenance", () => {
       openSpy.mockRestore();
     }
     expect(failedHandle?.fd).toBe(-1);
-    // An unreadable rollout supplies no durable negative provenance.
     await expect(isOpenClawManagedCodexThread(thread, path.dirname(file))).resolves.toBe(true);
   });
 });
 
-// Filesystem cases use the production budget; clock-driven cases select their own deadline.
 async function localEligibilityFixture(now = () => 0, requestTimeoutMs?: number) {
   const metadata = {
     id: "12345678-1234-1234-1234-123456789abc",

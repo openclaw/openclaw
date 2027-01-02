@@ -33,7 +33,6 @@ export const UPDATE_RUN_STEP_STATUSES = [
   "skipped",
 ] as const;
 
-/** Why a finished update attempt ended. A closed set, so reports never redact it. */
 export const UPDATE_RUN_CAUSES = [
   "none",
   "node-unsupported",

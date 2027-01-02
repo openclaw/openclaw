@@ -7,6 +7,23 @@ import { catalogToolOperation } from "./chat-tool-operation-copy.ts";
 
 const search = { id: "search", name: "web_search" };
 
+it("labels the project move handoff, not the end of the tool call", () => {
+  const move = {
+    id: "move",
+    name: "session_project",
+    args: { action: "move", projectId: "garden" },
+  };
+  for (const [status, label] of [
+    ["started", "Requested project move"],
+    ["deferred", "Move chat to project"],
+    ["moved", "Moved chat to project"],
+  ]) {
+    for (const receipt of [{ details: { status } }, { outputText: JSON.stringify({ status }) }]) {
+      expect(catalogToolOperation({ ...move, ...receipt }, "succeeded")?.label).toBe(label);
+    }
+  }
+});
+
 it.each([{ download: { path: "/tmp/report.pdf" } }, { browserDownload: true }])(
   "keeps the browser download label live and after history projection (%j)",
   (details) => {
@@ -113,4 +130,31 @@ it("lets the active locale place and quote running and blocked web search querie
   const card = { ...search, args: { query: "API docs", count: 5 } };
   expect(catalogToolOperation(card, "running")?.label).toBe("Nach „API docs“ wird im Web gesucht");
   expect(catalogToolOperation(card, "blocked")?.label).toBe("„API docs“ im Web suchen");
+});
+
+it.each([false, true])("uses the dismissal receipt for completed task copy (%s)", (dismissed) => {
+  const card = { id: "dismiss", name: "dismiss_task", args: { task_id: "task_example" } };
+  const details = { task_id: "task_example", dismissed, futureField: "accepted" };
+  for (const receipt of [
+    { details },
+    { details: { result: { details } } },
+    { outputText: JSON.stringify(details) },
+  ]) {
+    expect(catalogToolOperation({ ...card, ...receipt }, "succeeded")?.label).toBe(
+      dismissed ? "Dismissed task" : "Dismiss task",
+    );
+    expect(catalogToolOperation({ ...card, ...receipt }, "running")?.label).toBe("Dismissing task");
+    expect(catalogToolOperation({ ...card, ...receipt }, "failed")?.label).toBe("Dismiss task");
+  }
+  expect(
+    catalogToolOperation(
+      { ...card, details: { ...details, dismissed: true }, outputText: '{"dismissed":false}' },
+      "succeeded",
+    )?.label,
+  ).toBe("Dismissed task");
+});
+
+it("keeps the action label when a completed dismissal has no receipt", () => {
+  const card = { id: "dismiss", name: "dismiss_task" };
+  expect(catalogToolOperation(card, "succeeded")?.label).toBe("Dismiss task");
 });

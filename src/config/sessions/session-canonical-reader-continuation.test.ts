@@ -4,6 +4,7 @@ import { assert, expect, it } from "vitest";
 import { deferSqlitePostCommitPublication } from "../../infra/sqlite-post-commit.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { openOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
+import { refreshOpenClawAgentDatabaseSchema } from "../../state/openclaw-agent-db-schema-refresh.js";
 import * as agentDb from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { replaceSessionEntrySync } from "./session-accessor.js";
@@ -27,7 +28,6 @@ function capture(database: FixtureDatabase) {
 }
 
 function corrupt(database: FixtureDatabase) {
-  // Keep the held reader receipt while seeding the unvalidated-row fixture.
   runSqliteImmediateTransactionSync(database.db, () => seedCanonicalSessionValidation(database));
   database.db
     .prepare("UPDATE session_nodes SET entry_json = '{', entry_valid = 1 WHERE session_key = ?")
@@ -119,6 +119,27 @@ it.each(["release", "readiness", "post-commit release"])(
     }),
 );
 
+it.each([
+  { change: "an unrelated table", current: true },
+  { change: "an unrelated table and an unchecked session", current: false },
+])("after $change, a schema refresh leaves a held reader current: $current", ({ current }) =>
+  withReaders(({ database }) => {
+    using held = capture(database);
+    database.db.exec("CREATE TABLE unrelated_feature (value TEXT)");
+    if (!current) {
+      runSqliteImmediateTransactionSync(database.db, () =>
+        seedCanonicalSessionValidation(database),
+      );
+    }
+    refreshOpenClawAgentDatabaseSchema(database, () => {});
+    if (current) {
+      held.assertCurrent();
+    } else {
+      expect(() => held.assertCurrent()).toThrow("no longer current");
+    }
+  }),
+);
+
 it("does not export a proof whose readiness changed at its admission commit", () =>
   withReaders(({ database, options }) => {
     using before = capture(database);
@@ -191,7 +212,6 @@ it.each([
     }),
 );
 
-// POSIX permits replacing a pathname while both native connections remain open.
 it.runIf(process.platform !== "win32").each(["before host publication", "before worker return"])(
   "rejects physical replacement %s while the original handles remain open",
   (when) =>
@@ -220,8 +240,6 @@ it.runIf(process.platform !== "win32").each(["before host publication", "before 
     }),
 );
 
-// POSIX keeps the original handles open after replacement; the async host must
-// compare the path again before publishing evidence from their continuation.
 it.runIf(process.platform !== "win32")(
   "rejects physical replacement at async host publication",
   () =>
@@ -247,7 +265,6 @@ it.each(["capture", "publication"] as const)(
   "refuses a native owner closed during async %s observation",
   (stage) =>
     withReaders(async ({ database }) => {
-      // Confirm the actual admitted handle before exercising its close owner.
       capture(database).release();
       const held =
         stage === "publication"
@@ -261,8 +278,6 @@ it.each(["capture", "publication"] as const)(
         observing = held
           ? held.prepareCurrent()
           : canonical.prepareCanonicalSessionReaderContinuation(database);
-        // The async stat is submitted before this call; no callback can resume
-        // before this same-turn native close, so no arbitrary timer is involved.
         expect(agentDb.closeOpenClawAgentDatabaseByPath(database.path)).toBe(true);
         expect(database.db.isOpen).toBe(false);
         if (held) {

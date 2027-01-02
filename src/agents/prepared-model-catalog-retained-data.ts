@@ -29,7 +29,6 @@ const row = (
   ...estimateRetainedDataSize(roots),
 });
 
-// One weak root set per structure; diagnostics must not retain retired publications.
 const publishedCensuses = new Map<
   "catalog-remote" | "catalog-metadata",
   { roots: WeakRef<object>[]; rows: readonly DiagnosticWorkerRetainedData[] }
@@ -48,7 +47,6 @@ function measurePublishedRoots(
   ) {
     return cached.rows;
   }
-  // Keep one shared traversal budget and deduplication across the complete root set.
   const rows = measure();
   if (!isImmutable || roots.every(isImmutable)) {
     publishedCensuses.set(structure, { roots: roots.map((root) => new WeakRef(root)), rows });
@@ -102,7 +100,6 @@ function measureRemoteCatalogs(
   );
 }
 
-/** Inspect only explicit data roots; registry callbacks and hidden runtime graphs are excluded. */
 export function measurePreparedCatalogRetainedData(
   generations: Iterable<
     Pick<
@@ -140,7 +137,6 @@ export function measurePreparedCatalogRetainedData(
   return [
     row("catalog-index", [], live.length, { generations: live.length }),
     row("catalog-config", configs, configs.size),
-    // The metadata owner publishes immutable snapshots, replacing identity on lifecycle changes.
     ...measurePublishedRoots("catalog-metadata", [...metadata], () => [
       row("catalog-metadata", metadata, metadata.size),
     ]),

@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 const DEFAULT_SUBAGENT_ANNOUNCE_TIMEOUT_MS = 120_000;
 
 export class SourceOwnerChangedError extends Error {
+  readonly abortCause = "source-changed" as const;
   constructor() {
     super("subagent source lifecycle changed before completion delivery");
     this.name = "SourceOwnerChangedError";
@@ -34,10 +35,6 @@ export function summarizeDeliveryError(error: unknown): string {
   }
 }
 
-/**
- * The failed requester turn produced no reply: it never started, or the model ended without a
- * usable terminal response.
- */
 export function failedBeforeVisibleReply(error: unknown): boolean {
   return collectErrorGraphCandidates(error, (candidate) => [
     candidate.cause,
@@ -49,7 +46,6 @@ export function failedBeforeVisibleReply(error: unknown): boolean {
   });
 }
 
-/** A partly sent reply must not fall back to a second text send. */
 export function hasAnnounceSendEvidence(error: unknown): boolean {
   return collectErrorGraphCandidates(error, (candidate) => [
     candidate.cause,

@@ -1,8 +1,5 @@
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-import {
-  createSqliteQueryCache,
-  prepareSqliteQueryTakeFirstSync,
-} from "../../infra/kysely-sync.js";
+import { prepareSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
@@ -15,23 +12,26 @@ import type { TranscriptWindowUpdate } from "./session-transcript-index-postgres
 import { selectSessionTranscriptProjectionState } from "./session-transcript-index.js";
 import { foldedSessionKeyAliasCandidates, normalizeStoreSessionKey } from "./store-entry.js";
 import { transcriptEventNavigationSql } from "./transcript-payload.js";
+import { createTranscriptQueryCache } from "./transcript-v2-reads.js";
 
-export const transcriptMutationStateQuery = createSqliteQueryCache((database: EngineConnection) => {
-  const db = getSessionKysely(database);
-  return prepareSqliteQueryTakeFirstSync<
-    string,
-    { transcript_observed_at: number | null; transcript_updated_at: number | null }
-  >(database, (parameter) =>
-    db
-      .selectFrom("session_windows")
-      .select(["transcript_observed_at", "transcript_updated_at"])
-      .where(
-        "session_id",
-        "=",
-        parameter((sessionId) => sessionId),
-      ),
-  );
-});
+export const transcriptMutationStateQuery = createTranscriptQueryCache(
+  (database: EngineConnection) => {
+    const db = getSessionKysely(database);
+    return prepareSqliteQueryTakeFirstSync<
+      string,
+      { transcript_observed_at: number | null; transcript_updated_at: number | null }
+    >(database, (parameter) =>
+      db
+        .selectFrom("session_windows")
+        .select(["transcript_observed_at", "transcript_updated_at"])
+        .where(
+          "session_id",
+          "=",
+          parameter((sessionId) => sessionId),
+        ),
+    );
+  },
+);
 
 export function selectTranscriptSessionRoot(
   database: OpenClawAgentDatabase,
@@ -42,7 +42,6 @@ export function selectTranscriptSessionRoot(
     scope.sessionKey,
     ...foldedSessionKeyAliasCandidates(normalizeStoreSessionKey(scope.sessionKey)),
   ]);
-  // The seed preserves window ownership even when its logical node is absent.
   return db
     .selectFrom(db.selectNoFrom((eb) => eb.val(scope.sessionId).as("session_id")).as("target"))
     .leftJoin("session_windows as window", "window.session_id", "target.session_id")
@@ -127,37 +126,30 @@ export function selectTranscriptAppendState(
     ]);
 }
 
-/** The append-state read can carry this same latest-identity probe under its writer lock. */
 export function selectTranscriptAppendParentIdentity(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
 ) {
-  return (
-    getSessionKysely(database.db)
-      .selectFrom("transcript_event_identities as ti")
-      .innerJoin("transcript_events as te", (join) =>
-        join.onRef("te.session_id", "=", "ti.session_id").onRef("te.seq", "=", "ti.seq"),
-      )
-      .select([
-        "ti.event_type",
-        projectTranscriptNavigationSql(
-          database.db,
-          transcriptEventNavigationSql(database.db, "te"),
-        ).as("event_json"),
-      ])
-      .where("ti.session_id", "=", sessionId)
-      // Select the latest sequence first: max() is a single index probe without table
-      // statistics. ORDER BY ... LIMIT let a database lacking transcript_events stats drive
-      // the join from every event and project each payload before the sort (seconds on
-      // long sessions, under the transcript writer lock).
-      .where("ti.seq", "=", (eb) =>
-        eb
-          .selectFrom("transcript_event_identities")
-          .select((inner) => inner.fn.max<number>("seq").as("seq"))
-          .where("session_id", "=", sessionId),
-      )
-      .limit(1)
-  );
+  return getSessionKysely(database.db)
+    .selectFrom("transcript_event_identities as ti")
+    .innerJoin("transcript_events as te", (join) =>
+      join.onRef("te.session_id", "=", "ti.session_id").onRef("te.seq", "=", "ti.seq"),
+    )
+    .select([
+      "ti.event_type",
+      projectTranscriptNavigationSql(
+        database.db,
+        transcriptEventNavigationSql(database.db, "te"),
+      ).as("event_json"),
+    ])
+    .where("ti.session_id", "=", sessionId)
+    .where("ti.seq", "=", (eb) =>
+      eb
+        .selectFrom("transcript_event_identities")
+        .select((inner) => inner.fn.max<number>("seq").as("seq"))
+        .where("session_id", "=", sessionId),
+    )
+    .limit(1);
 }
 
 export function returningTranscriptMutationAuthority(

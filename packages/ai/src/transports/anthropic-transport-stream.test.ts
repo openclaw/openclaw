@@ -426,6 +426,28 @@ describe("anthropic transport stream", () => {
     expect(result.usage.cost.total).toBeCloseTo(0.00025, 10);
   });
 
+  it.each([false, true])(
+    "retains a verbose credential gateway label before clipping (JSON string: %s)",
+    async (encoded) => {
+      const body = JSON.stringify({
+        message: "setup instructions ".repeat(250),
+        error: "not_in_session",
+      });
+      guardedFetchMock.mockResolvedValueOnce(
+        new Response(encoded ? JSON.stringify(body) : body, {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      const result = await runTransportStream(makeAnthropicTransportModel(), undefined, {
+        apiKey: "test-api-key",
+      } as AnthropicStreamOptions);
+      expect(result.errorBody).toContain("[truncated]");
+      expect(result.errorMessage).toContain("[truncated]");
+      expect(result.errorCode).toBe("gateway_provider_not_in_session");
+    },
+  );
+
   it("preserves HTTP status and Retry-After in Anthropic error messages", async () => {
     guardedFetchMock.mockResolvedValueOnce(
       new Response(
@@ -789,6 +811,35 @@ describe("anthropic transport stream", () => {
     }
   });
 
+  it.each([false, true])(
+    "marks only populated tool starts before later text (seeded=%s)",
+    async (seeded) => {
+      const input = { query: "cats" };
+      mockSse([
+        startMessage("msg_tool", 5),
+        startTool(0, "tool_1", "lookup", seeded ? input : {}),
+        ...(seeded ? [] : [jsonDelta(0, JSON.stringify(input))]),
+        blockStop(0),
+        anthropicContentBlockStart(1, text("")),
+        textDelta(1, "answer"),
+        blockStop(1),
+        endMessage("tool_use", 5, 7),
+        { type: "message_stop" },
+      ]);
+      const { events, eventTypes, result } = await consumeTransportStream();
+      expect(result.stopReason).toBe("toolUse");
+      expect(eventTypes).toContain("text_delta");
+      const start = events.find((event) => event.type === "toolcall_start");
+      expect(start).toBeDefined();
+      expect(start?.buffered === true).toBe(seeded);
+      expect(events.filter((event) => event.type === "toolcall_delta")).toHaveLength(
+        seeded ? 0 : 1,
+      );
+      expect(eventTypes.indexOf("toolcall_end")).toBeGreaterThan(eventTypes.indexOf("text_delta"));
+      expect(result.content[0]).toMatchObject({ type: "toolCall", arguments: input });
+    },
+  );
+
   it("preserves a pre-tool text block without inferring a commentary phase", async () => {
     mockSse([
       startMessage("msg_defer", 5),
@@ -843,7 +894,6 @@ describe("anthropic transport stream", () => {
               controller.close();
               return;
             }
-            // Later frames must wait until the consumer snapshots mutable preview arguments.
             if (nextFrame > 2) {
               await gates[Math.min(nextFrame - 3, gates.length - 1)]?.promise;
             }
@@ -956,9 +1006,11 @@ describe("anthropic transport stream", () => {
     events: () => Record<string, unknown>[];
     content?: unknown[];
     textEvents?: string[];
+    buffered: boolean[];
   }>([
     {
       name: "preserves signed bytes and replaces only completed seed signatures",
+      buffered: [true, true, true],
       events: () => [
         startMessage("msg_1", 6),
         thinkingStart(0, `keep${String.fromCharCode(0xd83d)}signed`, "sig_1"),
@@ -980,6 +1032,7 @@ describe("anthropic transport stream", () => {
     },
     {
       name: "commits only stopped signatures across interleaved thinking blocks",
+      buffered: [true, true],
       events: () => [
         startMessage("msg_1", 6),
         thinkingStart(0, "first", ""),
@@ -993,11 +1046,31 @@ describe("anthropic transport stream", () => {
         expect.objectContaining(thinking("second", "complete-second")),
       ],
     },
-  ])("$name", async ({ events, content, textEvents: expectedText }) => {
+    {
+      name: "keeps live text and thinking deltas distinct from seeded content",
+      buffered: [false, false],
+      events: () => [
+        startMessage("msg_live", 6),
+        thinkingStart(0, "", ""),
+        anthropicContentBlockDelta(0, { type: "thinking_delta", thinking: "plan" }),
+        signatureDelta(0, "signed"),
+        blockStop(0),
+        anthropicContentBlockStart(1, text("")),
+        textDelta(1, "answer"),
+        blockStop(1),
+        endMessage("end_turn", 6, 2),
+      ],
+      content: [thinking("plan", "signed"), text("answer")],
+    },
+  ])("$name", async ({ events, content, textEvents: expectedText, buffered }) => {
     guardedFetchMock.mockResolvedValueOnce(createSseResponse(events()));
     const stream = await startTransportStream();
     const textEvents: string[] = [];
+    const outputBuffering: boolean[] = [];
     for await (const event of stream) {
+      if (event.type === "text_delta" || event.type === "thinking_delta") {
+        outputBuffering.push(event.buffered === true);
+      }
       if (event.type === "text_delta") {
         textEvents.push(event.delta);
       } else if (event.type === "text_end") {
@@ -1005,6 +1078,7 @@ describe("anthropic transport stream", () => {
       }
     }
     const result = await stream.result();
+    expect(outputBuffering).toEqual(buffered);
     if (content) {
       expect(result.content).toEqual(content);
     }
@@ -1645,8 +1719,6 @@ describe("anthropic transport stream", () => {
     responseModel?: string;
   }>([
     {
-      // Unknown Claude ids take the strict contract: manual budgets are rejected by every
-      // Claude model released since Opus 5, so a new model starts on adaptive thinking.
       name: "uses adaptive thinking for an unknown Claude model",
       model: {
         id: "claude-zzz-9-9",
@@ -1971,4 +2043,3 @@ describe("anthropic transport stream", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

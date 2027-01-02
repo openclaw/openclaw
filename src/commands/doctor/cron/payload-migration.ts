@@ -1,17 +1,14 @@
-// Legacy cron payload migration for provider/channel aliases and OpenAI Codex model refs.
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
   readStringValue as readString,
 } from "../../../../packages/normalization-core/src/string-coerce.js";
-import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
 import {
   hasCronShellToolAccess,
   parseCronAgentTurnCommandPrompt,
 } from "../../../cron/agent-turn-command-prompt.js";
 import { buildCronCommandShellArgv } from "../../../cron/command-shell.js";
 import { toCanonicalOpenAIModelRef } from "../shared/codex-route-model-ref.js";
-import { migrateGeminiModelRef } from "../shared/gemini-pilot-migration.js";
 import {
   IMAGE_INSPECTION_TOOL_NAME_MIGRATION,
   migrateLegacyToolNameList,
@@ -145,7 +142,6 @@ function readLegacyOpenAICodexCronModelRoute(
   return legacyModelRef && canonicalModelRef ? { legacyModelRef, canonicalModelRef } : undefined;
 }
 
-/** Legacy and canonical route pairs retained for namespace-specific migration blockers. */
 export function collectLegacyOpenAICodexCronModelRoutes(
   payload: UnknownRecord,
 ): LegacyOpenAICodexCronModelRoute[] {
@@ -200,34 +196,9 @@ export function migrateLegacyCronPayload(
   options: {
     migrateCodexModelRefs?: boolean;
     shouldMigrateCodexModelRef?: (modelRef: string, legacyModelRef: string) => boolean;
-    authProfileIdMap?: ReadonlyMap<string, string>;
-    migrateUnpinnedGemini?: boolean;
   } = {},
 ): boolean {
   let mutated = false;
-  const migrateGeminiRef = (ref: string) =>
-    options.authProfileIdMap &&
-    (options.migrateUnpinnedGemini !== false || splitTrailingAuthProfile(ref).profile)
-      ? migrateGeminiModelRef(ref, options.authProfileIdMap)
-      : null;
-  for (const key of ["model", "fallbacks"]) {
-    const value = payload[key];
-    if (typeof value === "string") {
-      const replacement = migrateGeminiRef(value);
-      if (replacement) {
-        payload[key] = replacement;
-        mutated = true;
-      }
-    } else if (Array.isArray(value)) {
-      payload[key] = value.map((ref) => {
-        const replacement = typeof ref === "string" ? migrateGeminiRef(ref) : null;
-        if (replacement) {
-          mutated = true;
-        }
-        return replacement ?? ref;
-      });
-    }
-  }
 
   if (migrateLegacyToolNameList(payload.toolsAllow, TASK_SUGGESTION_TOOL_NAME_MIGRATION)) {
     mutated = true;
@@ -294,7 +265,6 @@ export function migrateLegacyAgentTurnCommandPayload(payload: UnknownRecord): bo
   }
 
   payload.kind = "command";
-  // Doctor repairs the cron store on the Gateway host, so this process names its shell.
   payload.argv = buildCronCommandShellArgv(parsed.command, process.platform);
   if (parsed.cwd) {
     payload.cwd = parsed.cwd;

@@ -1,44 +1,203 @@
 import type { AgentWaitParams } from "../../../packages/gateway-protocol/src/index.js";
+import { AGENT_RUN_TERMINAL_RETRY_GRACE_MS } from "../../agents/agent-run-terminal-outcome.js";
+import { waitForExecYieldWake } from "../../agents/bash-process-registry.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
+  onResumedAgentRunReply,
+  readResumedAgentRunReply,
+} from "../../infra/resumed-agent-run-replies.js";
+import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
-  isRpcSourceQueued,
+  isEnqueuedRpcSource,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { setSafeTimeout } from "../../utils/timer-delay.js";
 import type { GatewayRequestContext } from "../server-methods/types.js";
 import { pendingChatSendDedupeKey } from "../server-shared.js";
-import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { resolveAgentWaitSource } from "./agent-dedupe.js";
 import {
   captureAgentJobSession,
   getAgentJobSession,
+  isResumingAgentRun,
+  onAgentRunResume,
   projectAgentJobObservation,
+  readAgentRunResume,
   waitForAgentJob,
 } from "./agent-job.js";
-import type { AgentJobSession } from "./types.js";
+import type { AgentJobObservation, AgentJobSession } from "./types.js";
 
 type AgentWaitContext = Pick<GatewayRequestContext, "dedupe"> &
-  Partial<Pick<GatewayRequestContext, "resolveGatewayContext" | "sessionRowProjectionOwner">>;
+  Partial<Pick<GatewayRequestContext, "resolveGatewayContext">>;
 
-/** Turn observation preserves byte-exact protocol run IDs. */
-export function prepareExactAgentTurnWait(context: AgentWaitContext, params: AgentWaitParams) {
-  return prepareAgentWaitForTurn(context, params, { exactTurnSource: true });
+export const AGENT_WAIT_DEFAULT_TIMEOUT_MS = 30_000;
+const RESUMED_WAIT_SESSION_TTL_MS = 10 * 60_000;
+const resumedWaitSessions = new Map<string, { session: Readonly<AgentJobSession>; at: number }>();
+
+function keepEndedYieldSession(runId: string) {
+  const at = Date.now();
+  const kept = getAgentJobSession(runId) ?? resumedWaitSessions.get(runId)?.session;
+  for (const [key, entry] of resumedWaitSessions) {
+    if (at - entry.at > RESUMED_WAIT_SESSION_TTL_MS) {
+      resumedWaitSessions.delete(key);
+    }
+  }
+  if (kept) {
+    resumedWaitSessions.set(runId, { session: kept, at });
+  }
+  return kept;
 }
 
-/** Capture an agent wait's initial session and defer its terminal or queued result. */
+type ReadRestoredCompletion = (
+  runId: string,
+  lifecycleGeneration: string,
+) => Promise<AgentJobObservation | undefined> | undefined;
+
+export function prepareExactAgentTurnWait(context: AgentWaitContext, params: AgentWaitParams) {
+  return params.resumed
+    ? prepareResumedAgentTurnWait(context, params)
+    : prepareAgentWaitForTurn(context, params, { exactTurnSource: true });
+}
+
+function prepareResumedAgentTurnWait(context: AgentWaitContext, params: AgentWaitParams) {
+  const timeoutMs = params.timeoutMs ?? AGENT_WAIT_DEFAULT_TIMEOUT_MS;
+  const yielded = prepareAgentWaitForTurn(context, params, { exactTurnSource: true });
+  const wait = async (readRestoredCompletion?: ReadRestoredCompletion) => {
+    const startedAt = Date.now();
+    const remainingMs = () => Math.max(0, timeoutMs - (Date.now() - startedAt));
+    let runId = params.runId;
+    const ended = keepEndedYieldSession(params.runId);
+    let session = yielded.session ?? ended;
+    let checkedAfterEnd = false;
+    let finished = false;
+    try {
+      for (;;) {
+        const known = readAgentRunResume(runId);
+        const resumed = known
+          ? { runId: known }
+          : await waitForResume(runId, session?.sessionKey, remainingMs());
+        if (resumed === "timeout") {
+          return { session, result: { runId, status: "timeout" as const } };
+        }
+        if (!resumed && ended && !getAgentJobSession(runId)) {
+          finished = true;
+          return { session, result: { runId, status: "ok" as const, yielded: true } };
+        }
+        const followedRunId = resumed?.runId ?? runId;
+        const observation = await prepareAgentWaitForTurn(
+          context,
+          { runId: followedRunId, timeoutMs: remainingMs() },
+          { exactTurnSource: true },
+        ).wait(readRestoredCompletion);
+        const { result } = observation;
+        if (result.status === "ok" && !("yielded" in result && result.yielded === true)) {
+          finished = true;
+          return isResumingAgentRun(followedRunId)
+            ? await withResumedReply(observation, followedRunId, remainingMs())
+            : observation;
+        }
+        if (result.status !== "ok" || (!resumed && checkedAfterEnd) || remainingMs() <= 0) {
+          finished = result.status !== "timeout";
+          return observation;
+        }
+        checkedAfterEnd = true;
+        runId = resumed?.runId ?? runId;
+        session = observation.session ?? session;
+      }
+    } finally {
+      if (finished) {
+        resumedWaitSessions.delete(params.runId);
+      } else {
+        keepEndedYieldSession(params.runId);
+      }
+    }
+  };
+  return { session: yielded.session, wait };
+}
+
+async function withResumedReply<T extends { result: object }>(
+  observation: T,
+  runId: string,
+  timeoutMs: number,
+) {
+  const payloads = await waitForResumedReply(runId, timeoutMs);
+  return payloads ? { ...observation, result: { ...observation.result, payloads } } : observation;
+}
+
+async function waitForResumedReply(runId: string, timeoutMs: number) {
+  const reply = Promise.withResolvers<unknown[] | undefined>();
+  const stop = onResumedAgentRunReply(runId, () => reply.resolve(readResumedAgentRunReply(runId)));
+  const timer = setSafeTimeout(
+    () => reply.resolve(undefined),
+    Math.min(timeoutMs, AGENT_RUN_TERMINAL_RETRY_GRACE_MS),
+  );
+  timer.unref?.();
+  const closed = getAsyncWorkSignal();
+  const onClose = () => reply.resolve(undefined);
+  closed?.addEventListener("abort", onClose, { once: true });
+  if (closed?.aborted) {
+    onClose();
+  }
+  try {
+    return readResumedAgentRunReply(runId) ?? (await reply.promise);
+  } finally {
+    stop();
+    clearTimeout(timer);
+    closed?.removeEventListener("abort", onClose);
+  }
+}
+
+async function waitForResume(runId: string, sessionKey: string | undefined, timeoutMs: number) {
+  const stopCommandWait = new AbortController();
+  const commands = sessionKey
+    ? waitForExecYieldWake(runId, sessionKey, stopCommandWait.signal)
+    : undefined;
+  if (!commands) {
+    return undefined;
+  }
+  const resume = Promise.withResolvers<{ runId: string } | "timeout" | undefined>();
+  const resolveResumed = () => {
+    const resumed = readAgentRunResume(runId);
+    return resumed ? { runId: resumed } : undefined;
+  };
+  const stopResumeWait = onAgentRunResume(runId, () => {
+    const resumed = resolveResumed();
+    if (resumed) {
+      resume.resolve(resumed);
+    }
+  });
+  const timer = setSafeTimeout(() => resume.resolve("timeout"), timeoutMs);
+  timer.unref?.();
+  void commands.then(() => resume.resolve(resolveResumed()));
+  const closed = getAsyncWorkSignal();
+  const onClose = () => resume.resolve("timeout");
+  closed?.addEventListener("abort", onClose, { once: true });
+  if (closed?.aborted) {
+    onClose();
+  }
+  try {
+    return await resume.promise;
+  } finally {
+    stopResumeWait();
+    clearTimeout(timer);
+    closed?.removeEventListener("abort", onClose);
+    stopCommandWait.abort();
+  }
+}
+
 export function prepareAgentWaitForTurn(
   context: AgentWaitContext,
   params: AgentWaitParams,
   options: { exactTurnSource?: boolean } = {},
 ) {
   const runId = options.exactTurnSource ? params.runId : params.runId.trim();
-  const timeoutMs = params.timeoutMs ?? 30_000;
+  const timeoutMs = params.timeoutMs ?? AGENT_WAIT_DEFAULT_TIMEOUT_MS;
   const source = resolveAgentWaitSource(context, runId);
   const lifecycleGeneration = getAgentEventLifecycleGeneration();
   const queuedResult = () => {
     const queued = getRpcSourceForGateway(runId, context.resolveGatewayContext);
-    return queued && queued.input.custody.enqueued === true && isRpcSourceQueued(queued)
+    return queued && isEnqueuedRpcSource(queued)
       ? {
           session: captureAgentJobSession({
             ...getRpcSourceIdentity(queued),
@@ -54,13 +213,17 @@ export function prepareAgentWaitForTurn(
       : undefined;
   };
   const queuedBeforeWait = queuedResult();
-  // Compaction updates this registration; a reused run ID must not replace it.
   const runContext = getAgentRunContext(runId);
   const initialSession =
     queuedBeforeWait?.session ??
     getAgentJobSession(runId, source === "chat" ? "chat" : undefined) ??
     captureAgentJobSession(runContext);
-  const wait = async (canReadRestoredSession?: (session: AgentJobSession) => Promise<boolean>) => {
+  const wait = async (
+    readRestoredCompletion?: (
+      runId: string,
+      lifecycleGeneration: string,
+    ) => Promise<AgentJobObservation | undefined> | undefined,
+  ) => {
     if (queuedBeforeWait) {
       return queuedBeforeWait;
     }
@@ -70,7 +233,7 @@ export function prepareAgentWaitForTurn(
       timeoutMs,
       source,
       canRestoreCompletion: () =>
-        canReadRestoredSession !== undefined &&
+        readRestoredCompletion !== undefined &&
         !source &&
         !runContext &&
         !getAgentRunContext(runId) &&
@@ -78,21 +241,7 @@ export function prepareAgentWaitForTurn(
         !context.dedupe.has(pendingChatSendDedupeKey(runId)) &&
         !context.dedupe.has(`chat:${runId}`) &&
         !context.dedupe.has(`agent:${runId}`),
-      readRestoredCompletion: () =>
-        getSessionRowProjection(context)
-          ?.readRestoredCompletion(runId)
-          ?.then(async (entry) => {
-            const session = entry && captureAgentJobSession({ ...entry, lifecycleGeneration });
-            if (!session || !(await canReadRestoredSession?.(session))) {
-              return undefined;
-            }
-            return {
-              status: "ok" as const,
-              startedAt: entry.startedAt,
-              endedAt: entry.endedAt,
-              session,
-            };
-          }),
+      readRestoredCompletion: () => readRestoredCompletion?.(runId, lifecycleGeneration),
       stopWaiting: () => {
         queuedDuringWait = queuedResult();
         return queuedDuringWait !== undefined;

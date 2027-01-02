@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { RelationType, type MatrixRelation } from "./send/types.js";
+import { normalizeMatrixEventId } from "./target-ids.js";
 
 type MatrixRelationContent = { "m.relates_to"?: unknown };
 
@@ -13,9 +14,10 @@ export function buildMatrixMessageRelation(params: {
   replyToId?: string;
   fallbackReplyToId?: string;
 }): MatrixRelation | undefined {
-  const threadId = params.threadId?.trim();
-  const replyToId = params.replyToId?.trim();
-  const relatedId = replyToId || (threadId ? params.fallbackReplyToId?.trim() : undefined);
+  const threadId = normalizeMatrixEventId(params.threadId);
+  const replyToId = normalizeMatrixEventId(params.replyToId);
+  const relatedId =
+    replyToId || (threadId ? normalizeMatrixEventId(params.fallbackReplyToId) : undefined);
   const reply = relatedId ? { "m.in_reply_to": { event_id: relatedId } } : undefined;
   if (!threadId) {
     return reply;
@@ -24,7 +26,6 @@ export function buildMatrixMessageRelation(params: {
     rel_type: RelationType.Thread,
     event_id: threadId,
     ...reply,
-    // Only compatibility fallback is hidden by threaded clients; selected replies remain replies.
     ...(relatedId && !replyToId ? { is_falling_back: true } : {}),
   };
 }

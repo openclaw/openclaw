@@ -2,7 +2,8 @@ import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
 
 const runtime = createRuntimeSpies();
@@ -75,22 +76,102 @@ describe("web logout", () => {
   });
 
   it.each([
-    { kind: "auth-directory", suffix: "" },
-    { kind: "intermediate", suffix: "default" },
-  ])("does not delete through $kind symlinks inside the auth root", async ({ suffix }) => {
-    const externalRoot = await createAuthCase(
+    { kind: "a symlink to an external auth directory", suffix: "", external: true },
+    { kind: "a symlink to an external parent", suffix: "default", external: true },
+    { kind: "a symlink to another managed parent", suffix: "default", external: false },
+  ])("skips cleanup through $kind", async ({ suffix, external }) => {
+    const targetRoot = await createAuthCase(
       {
         [path.join(suffix, "creds.json")]: "{}",
         [path.join(suffix, "notes.txt")]: "keep",
       },
-      true,
+      external,
     );
     const link = path.join(fixtureRoot, "oauth", "whatsapp", `linked-${caseId++}`);
     await fsPromises.mkdir(path.dirname(link), { recursive: true });
-    await fsPromises.symlink(externalRoot, link, "dir");
-    await expectPreserved(path.join(link, suffix), path.join(externalRoot, suffix), [
+    await fsPromises.symlink(targetRoot, link, "dir");
+    await expectPreserved(path.join(link, suffix), path.join(targetRoot, suffix), [
       "creds.json",
       "notes.txt",
     ]);
+  });
+});
+
+describe("whatsapp plugin logout", () => {
+  let oauthDir = "";
+  let whatsappPlugin: typeof import("./channel.js").whatsappPlugin;
+
+  beforeAll(async () => {
+    ({ whatsappPlugin } = await import("./channel.js"));
+    await (await import("./channel-runtime-loader.js")).loadWhatsAppChannelRuntime();
+  }, 60_000);
+
+  beforeEach(async () => {
+    oauthDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), "openclaw-test-wa-plugin-logout-"));
+    vi.stubEnv("OPENCLAW_OAUTH_DIR", oauthDir);
+    vi.clearAllMocks();
+    for (const dir of ["default", "work", "gongzuo"]) {
+      await fsPromises.mkdir(path.join(oauthDir, "whatsapp", dir), { recursive: true });
+      await fsPromises.writeFile(path.join(oauthDir, "whatsapp", dir, "creds.json"), "{}");
+    }
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await fsPromises.rm(oauthDir, { recursive: true, force: true });
+  });
+
+  async function logout(accountId: string, listDefault = true) {
+    const cfg = {
+      channels: {
+        whatsapp: {
+          accounts: {
+            ...(listDefault ? { default: {} } : {}),
+            work: {},
+            工作: { authDir: path.join(oauthDir, "whatsapp", "gongzuo") },
+          },
+        },
+      },
+    } as OpenClawConfig;
+    const account = whatsappPlugin.config.resolveAccount(cfg, accountId);
+    const result = await whatsappPlugin.gateway!.logoutAccount!({
+      cfg,
+      accountId,
+      account,
+      runtime,
+    });
+    const remaining = ["default", "work", "gongzuo"].filter((dir) =>
+      fs.existsSync(path.join(oauthDir, "whatsapp", dir, "creds.json")),
+    );
+    return { result, remaining };
+  }
+
+  it.each([
+    ["客服", true],
+    ["!!!", true],
+    ["__proto__", true],
+    ["客服", false],
+  ])(
+    "keeps the default account's credentials for unlisted account %j (default listed: %s)",
+    async (accountId, listDefault) => {
+      expect(await logout(accountId, listDefault)).toEqual({
+        result: { cleared: false },
+        remaining: ["default", "work", "gongzuo"],
+      });
+      expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
+        `No WhatsApp account ${JSON.stringify(accountId)} is configured, so no saved auth was cleared. Run \`openclaw channels list\` to see configured account IDs.`,
+      );
+    },
+  );
+
+  it.each([
+    ["工作", ["default", "work"]],
+    ["Work", ["default", "gongzuo"]],
+    ["default", ["work", "gongzuo"]],
+  ])("clears only account %j", async (accountId, remaining) => {
+    expect(await logout(accountId)).toEqual({
+      result: { cleared: true, loggedOut: true },
+      remaining,
+    });
   });
 });

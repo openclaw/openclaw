@@ -29,7 +29,7 @@ describe("WhatsApp text runtime", () => {
   it.each([
     ["*text*", "_text_"],
     ["", ""],
-    ["`x`1 and `y`2", "```x```1 and ```y```2"],
+    ["`x`1 and **`y`** *a `b`*", "```x```1 and *```y```* _a ```b```_"],
     ["  indented", "  indented"],
     [
       "\\*literal\\* \\_name\\_ \\~gone\\~ \\`code\\`",

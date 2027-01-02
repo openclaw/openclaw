@@ -19,7 +19,6 @@ import {
   visitPluginSourceReferences,
 } from "./plugin-source-references.js";
 
-/** Resolve one captured source's references without transferring its package or lifetime owners. */
 export function createPluginGenerationReferenceCapture({
   source,
   rootDir,
@@ -72,7 +71,6 @@ export function createPluginGenerationReferenceCapture({
   captureExecutableFile: (filename: string) => string | undefined;
   owner: Pick<PluginPackageCapture, "state">;
   sourceLinks: Pick<ReturnType<typeof createPluginSourceLinkCapture>, "contains">;
-  /** Bundled development reload keeps host-shared modules canonical; true means handled. */
   linkSharedModule?: (source: string, local: string, value: string) => boolean;
 }) {
   let acquisitions: Array<PluginInspectedModule["acquisitions"][number]> | undefined;
@@ -113,7 +111,6 @@ export function createPluginGenerationReferenceCapture({
       if (!resolved?.startsWith("file:")) {
         return resolved;
       }
-      // Native resolution may return this generation's compiler output, not a new input.
       const url = new URL(resolved);
       const filename = fileURLToPath(url);
       const captured = moduleSource?.(filename) ?? filename;
@@ -165,12 +162,9 @@ export function createPluginGenerationReferenceCapture({
       }
       let external = false;
       if (!self && scope) {
-        // Package-map resolution selects the target; string leaves identify lookup aliases only;
-        // preserve every matching alias when several names share one physical package.
         for (const alias of scope.aliases) {
           const dependency = resolveDependency(alias, scope.source);
           if (dependency && isPathInside(dependency.root, input)) {
-            // Package aliases retain metadata now; execution captures the selected body.
             if (conditions || !execute) {
               addDependency(alias, scope.source);
             }
@@ -210,7 +204,6 @@ export function createPluginGenerationReferenceCapture({
     ) {
       return undefined;
     }
-    // Dependency files retain their package owner, rather than becoming public source inputs.
     if (
       module &&
       path.isAbsolute(value) &&
@@ -218,7 +211,6 @@ export function createPluginGenerationReferenceCapture({
     ) {
       return undefined;
     }
-    // Captured local peers survive edits; deferred links enter only on executable demand.
     const fromCopy = owner.state === "body" && !sourceLinks.contains(local);
     const moduleRequest =
       nativeAdmission.resolvePreparedSource(local)?.path ??
@@ -255,7 +247,6 @@ export function createPluginGenerationReferenceCapture({
     conditions?: readonly string[],
   ) => {
     const key = `${kind}\0${reference}`;
-    // Uninspected external references differ from observed absent local inputs.
     if (!observed.has(key) || (conditions && execute && observed.get(key) === null)) {
       observed.set(key, capture(reference, kind, conditions));
     }
@@ -269,7 +260,6 @@ export function createPluginGenerationReferenceCapture({
       captureFileSteps: (filename: string) => Generator<void, void, void>,
     ): Generator<void, PluginInspectedModule, void> {
       if (inspected) {
-        // Rebind the exact acquisition order without retaining a host parser/compiler.
         for (const acquisition of inspected.acquisitions) {
           if (acquisition.kind === "file") {
             yield* captureFileSteps(acquisition.source);

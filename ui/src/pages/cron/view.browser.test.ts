@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
+import { page } from "vitest/browser";
 import { createCronViewJob, getElement, renderCronView } from "./view.test-support.ts";
 import "../../styles/base.css";
 import "../../styles/settings.css";
@@ -97,5 +98,25 @@ describe.skipIf(!hasBrowserLayout)("cron editor browser layout", () => {
     const statusCenter = centerY(status.getBoundingClientRect());
 
     expect(Math.abs(statusCenter - headingCenter)).toBeLessThanOrEqual(alignmentTolerancePx);
+  });
+
+  it("keeps the complete saved automation name readable beside its actions", async () => {
+    await page.viewport(820, 1180);
+    const name = "Regional infrastructure report for " + "NorthShore".repeat(12) + " — Alpha";
+    const job = createCronViewJob("synthetic-long-name", { name });
+    const detail = await renderCronView({ editingJob: job, detailTab: "history" });
+    detail.style.inlineSize = "728px";
+    await nextFrame();
+
+    const title = getElement(detail, ".cron-detail-title", HTMLHeadingElement);
+    const actions = getElement(detail, ".cron-detail-actions", HTMLDivElement);
+    const range = document.createRange();
+    range.selectNodeContents(title);
+    const lines = Array.from(range.getClientRects());
+    const bounds = title.getBoundingClientRect();
+    expect(title.textContent).toBe(name);
+    expect(lines.length).toBeGreaterThan(1);
+    expect(lines.every((line) => line.right <= bounds.right + 1)).toBe(true);
+    expect(bounds.right).toBeLessThan(actions.getBoundingClientRect().left);
   });
 });

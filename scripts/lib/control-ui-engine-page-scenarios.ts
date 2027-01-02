@@ -65,7 +65,6 @@ type NoChangeAction = PageAction & {
 };
 type PageDefinition = EnginePageReadiness & {
   pathname?: string;
-  /** First rows can precede the code font's final layout. */
   fontFamily?: string;
   search?: string;
   action?: PageAction;
@@ -133,14 +132,12 @@ declare global {
   }
 }
 
-/** Observe emitted bundles without replacing the terminal runtime or adding a product hook. */
 function installTerminalOutputProbe() {
   const marker = "OpenClaw mock terminal";
   const entries = new Map<
     HTMLCanvasElement,
     { tail: string; drawnAtMs: number; visibleAtMs: number }
   >();
-  // The wrapper below forwards each call with its original canvas receiver.
   // oxlint-disable-next-line typescript/unbound-method
   const fillText = CanvasRenderingContext2D.prototype.fillText;
   CanvasRenderingContext2D.prototype.fillText = function (...args) {
@@ -207,6 +204,7 @@ async function waitForTerminalOutput(page: Page) {
   return output;
 }
 const excluded: Partial<Record<RouteId, string>> = {
+  access: "Remote access exists only while OpenClaw ID is on; its Access e2e suites own it.",
   chat: "Chat transcript is owned by the active transcript lane.",
   dashboard: "Board and Board tabs are owned by the active Board lane.",
   usage: "Usage is owned by the active Usage lane.",
@@ -549,7 +547,6 @@ const definitions: Partial<Record<RouteId, PageDefinition>> = {
     action: {
       label: "Type a search to filter 200 dashboards to one match",
       run: async (page) => {
-        // Native typing attributes expected result reflow to user input; fill() does not.
         await page
           .locator("openclaw-dashboards-page input[type=search]")
           .pressSequentially("Interaction 0995");
@@ -785,7 +782,6 @@ const definitions: Partial<Record<RouteId, PageDefinition>> = {
         const input = page.locator('openclaw-profile-page input[aria-label="Display name"]');
         const before = (await gateway.getRequests("users.setDisplayName")).length;
         const readsBefore = (await gateway.getRequests("users.self")).length;
-        // Saving refreshes the authoritative profile after applying the write receipt.
         await gateway.setMethodResponse("users.self", { profile: savedProfile });
         await input.fill("Synthetic census profile");
         await input.press("Enter");
@@ -879,7 +875,6 @@ const definitions: Partial<Record<RouteId, PageDefinition>> = {
     },
   },
   skills: {
-    // The default view summarizes the full installed inventory alongside one registry page.
     ready: '.skill-installed-shelf data[value="1000"]',
     rows: {
       selector:
@@ -1108,7 +1103,7 @@ const definitions: Partial<Record<RouteId, PageDefinition>> = {
     completion: [{ selector: 'openclaw-config-page [aria-busy="true"]', minimum: 0, maximum: 0 }],
   },
   sessions: {
-    ready: ".sessions-table .session-data-row",
+    ready: ".session-list .session-row",
     source: requiredScenario(interactionScenarios, "sessions-search"),
     action: {
       label: "Search 1,000 sessions and present the matching row",
@@ -1162,7 +1157,6 @@ function unchangedPush(
         { event, payload },
       );
       await gateway.waitForRequest(method, { after: before });
-      // Config delivery also owns a 100ms roster debounce; include its resulting publication.
       if (rosterBefore !== null) {
         await gateway.waitForRequest("agents.list", { after: rosterBefore });
       }
@@ -1184,7 +1178,6 @@ const unchangedPresence = Array.from({ length: 30 }, (_, index) => ({
   ts: time,
 }));
 
-/** Diagnostic-only actions: fresh transport values, unchanged domain contents. */
 function noChangeActions(id: RouteId): NoChangeAction[] {
   const configPush = unchangedPush("config.changed", {}, "config.get");
   const actions: NoChangeAction[] = [configPush];
@@ -1538,8 +1531,6 @@ function createPageFixture(
               },
             }
           : {}),
-        // Route transitions use this shared fixture for every destination, so
-        // Skills readiness needs the registry page even when another page is the origin.
         "skills.search": {
           cases: [
             { match: { query: "Data skill 0999", limit: 20 }, response: { results: [] } },
@@ -1893,14 +1884,10 @@ async function measureVisit(
           if (readyFrames >= 2) {
             readyMs ??= performance.now() - started;
           }
-          // General redirects to the Language anchor. Controls can be ready
-          // before its smooth scroll finishes. A busy frame can pause scrolling,
-          // so require its destination as well as consecutive stable frames.
           const anchorTop =
             routeId === "config"
               ? document.getElementById("settings-language")?.getBoundingClientRect().top
               : undefined;
-          // The floating phone header reserves the anchor's scroll destination.
           const scrollPaddingTop =
             anchorTop === undefined
               ? 0
@@ -1962,7 +1949,6 @@ async function measureVisit(
   );
 }
 
-/** Recorded in the new document, so driver navigation and polling do not define readiness. */
 function installColdPageReadiness(options: { routeId: RouteId; selector: string }) {
   const timing = { startedAtMs: 0, readyMs: 0, readyAtMs: 0, contentReadyMs: 0 };
   Reflect.set(window, "__engineColdPageReadiness", timing);
@@ -1981,7 +1967,6 @@ function installColdPageReadiness(options: { routeId: RouteId; selector: string 
       visible;
     readyFrames = pageReady ? readyFrames + 1 : 0;
     if (readyFrames >= 2) {
-      // Performance time zero is this document's navigation start.
       timing.readyAtMs = performance.now();
       timing.readyMs = timing.readyAtMs;
       timing.contentReadyMs = timing.readyAtMs;
@@ -1992,7 +1977,6 @@ function installColdPageReadiness(options: { routeId: RouteId; selector: string 
   requestAnimationFrame(probe);
 }
 
-/** One fresh context per phase preserves first-visit lazy imports and isolates local drafts. */
 export function createEnginePageScenarios(
   gatewayLatencyMs = 0,
   pageOrigin: "new-session" | "chat" = "new-session",
@@ -2022,7 +2006,6 @@ export function createEnginePageScenarios(
         if (pageOrigin === "new-session") {
           return fixture;
         }
-        // Keep the boot transcript when a route replaces the fixture's other sessions.
         return {
           ...fixture,
           sessionTranscripts: {
@@ -2067,8 +2050,6 @@ export function createEnginePageScenarios(
               frameGapMs: 0,
               events: [],
             }),
-            // Successful, deterministic diagnostics keep the poll census on the data path.
-            // The existing visit/action fixtures keep their original responses.
             fixtureOverrides: (sandbox, base) => {
               const fixture = common.fixtureOverrides?.(sandbox, base) ?? {};
               return id === "debug" || id === "connection"
@@ -2268,7 +2249,6 @@ export function createEnginePageScenarios(
                   const install = document.querySelector<HTMLButtonElement>(
                     ".plugin-catalog-detail__install",
                   );
-                  // DOM readiness intentionally does not depend on the router's loader state.
                   const detailReady =
                     location.pathname === pathname &&
                     heading?.checkVisibility() &&
@@ -2605,7 +2585,6 @@ export function createEnginePageScenarios(
           });
           await frames(page);
           const mounted = { fields: await fields.count(), inputs: await inputs.count() };
-          // Native-search object leaves now have their own rows alongside the three numbers.
           assert.deepEqual(mounted, { fields: 11, inputs: 14 });
           return {
             opened: true,
@@ -2650,8 +2629,6 @@ export function createEnginePageScenarios(
       const outputEvidence = async (page: Page, target: PageDefinition) => {
         await page.evaluate(() => window.openclawEngineTerminalOutput.reset());
         const timing = await measureVisit(page, "terminal", target);
-        // Generic Terminal opens its first shell behind the Sessions picker.
-        // Select that shell; the + action would create a second one instead.
         if (!target.pathname) {
           await page.locator(firstCreateDefinition.ready).click();
         }
@@ -2748,7 +2725,6 @@ export function createEnginePageScenarios(
           await firstCreate.run(page, gateway);
           await navigate(page, "about");
           await ready(page, "about", definitions.about!);
-          // The runner settles native route preloads, network idle and fonts after prepare.
         },
         run: async (page, gateway) => {
           const openedBefore = (await gateway.getRequests("terminal.open")).length;
@@ -2914,7 +2890,6 @@ const transitionDefinitions: Partial<Record<RouteId, PageDefinition>> = {
   workboard: {
     ready: ".workboard-card",
     pathname: workboardResourceRoute,
-    // The resource fixture loads 100 cards; windowing mounts only visible rows.
     rows: { selector: ".workboard-card", minimum: 1 },
   },
   plugin: {
@@ -2928,18 +2903,19 @@ const transitionDefinitions: Partial<Record<RouteId, PageDefinition>> = {
   },
 };
 
-export const engineRouteTransitionCoverage = APP_ROUTE_IDS.map((id) => ({
+const transitionRouteIds: readonly RouteId[] = APP_ROUTE_IDS.filter((id) => id !== "access");
+
+export const engineRouteTransitionCoverage = transitionRouteIds.map((id) => ({
   id,
   path: `${transitionDefinitions[id]?.pathname ?? pathForRoute(id)}${transitionDefinitions[id]?.search ?? ""}`,
   status: "measured" as const,
 }));
 
-/** One browser context per source preserves warm route and component identities. */
 export function createEngineRouteTransitionScenarios(
   collect: EngineRouteTransitionCallback,
   targetPaths?: readonly string[],
 ): readonly EngineScenario[] {
-  const routeIds = APP_ROUTE_IDS;
+  const routeIds = transitionRouteIds;
   const targets = routeIds.map((id) => {
     const definition = transitionDefinitions[id];
     assert(definition, `Missing transition definition for ${id}`);
@@ -3009,7 +2985,6 @@ export function createEngineRouteTransitionScenarios(
   targets.push(
     ...redirects.map(({ id, search, landed, ready: redirectedReady }) => ({
       id,
-      // Inventory counts describe the whole default page, not a relocated section.
       definition: {
         ...transitionDefinitions[landed]!,
         completion: undefined,

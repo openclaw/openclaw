@@ -1,6 +1,6 @@
+import { attachInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import type { AgentToolResult } from "../../../packages/agent-core/src/types.js";
 
-// Native JSON owns these strings. Keep provenance only while the result is live.
 const encodedToolResultText = new WeakMap<object, string>();
 
 export function readEncodedToolResultText(result: AgentToolResult<unknown>): string | undefined {
@@ -23,6 +23,14 @@ export function jsonResult<TDetails>(payload: TDetails): AgentToolResult<TDetail
   return result;
 }
 
+export function memoryRecallResult<TDetails>(
+  payload: TDetails,
+  untrusted: boolean,
+): AgentToolResult<TDetails> {
+  const result = jsonResult(payload);
+  return untrusted ? attachInternalToolResultContentSource(result, "untrusted-memory") : result;
+}
+
 function stringifyToolPayload(payload: unknown): string {
   if (typeof payload === "string") {
     return payload;
@@ -32,9 +40,7 @@ function stringifyToolPayload(payload: unknown): string {
     if (typeof encoded === "string") {
       return encoded;
     }
-  } catch {
-    // Fall through to String(payload) for non-serializable values.
-  }
+  } catch {}
   return String(payload);
 }
 

@@ -16,7 +16,7 @@ scenario:
     - PNG bytes produce image/png and image kind despite misleading text extensions and HTTP headers.
   docsRefs:
     - docs/concepts/qa-e2e-automation.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - src/media/web-media.ts
     - src/media/fetch.ts

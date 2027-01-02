@@ -1,5 +1,4 @@
 // @vitest-environment node
-// One Gateway client owns question outcomes across chat panes and sidebar projections.
 import type { QuestionResolveResult } from "@openclaw/gateway-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -532,7 +531,6 @@ describe("Gateway-client question outcome ownership", () => {
     const peer = connectQuestionState(client);
     const submission = cancelQuestionPrompt(submitter, "question-1");
     await requested.promise;
-    // The protocol rejects pending requests before its reconnect lifecycle.
     pending.reject(new Error("gateway closed"));
     for (const projection of [submitter, peer]) {
       setQuestionPromptClient(projection, null);

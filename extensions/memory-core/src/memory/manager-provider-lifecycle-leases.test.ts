@@ -16,7 +16,7 @@ import {
   holdMemoryTestOperation as hold,
 } from "./manager-index.test-support.js";
 
-const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
+const memoryIndex = await import("./index.js");
 
 type QueryRuntime = { inlineQueryTimeoutMs?: number };
 type LifecycleFields = {
@@ -45,10 +45,7 @@ type LifecycleFields = {
   ensureVectorReady: () => Promise<boolean>;
 };
 describe("memory index", () => {
-  const fixture = createManagerIndexFixture({
-    getMemorySearchManager,
-    closeAllMemorySearchManagers,
-  });
+  const fixture = createManagerIndexFixture(memoryIndex);
   const { provider: providerFixture } = fixture;
   const { createConfig: createCfg, getFreshManager, getPersistentManager } = fixture;
   async function open(

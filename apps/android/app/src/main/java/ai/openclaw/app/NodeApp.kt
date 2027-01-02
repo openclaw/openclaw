@@ -1,6 +1,7 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.chat.ToolDisplayConfig
+import ai.openclaw.app.gateway.ReverseProxyBrowserSessions
 import ai.openclaw.app.i18n.NativeStringResources
 import ai.openclaw.app.i18n.notifyNativeLocaleChanged
 import ai.openclaw.app.wear.GoogleWearMessageSender
@@ -14,6 +15,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -22,9 +26,23 @@ import java.util.concurrent.atomic.AtomicReference
  */
 class NodeApp : Application() {
   val prefs: SecurePrefs by lazy { SecurePrefs(this) }
+  internal val browserSessions by lazy { ReverseProxyBrowserSessions(prefs) }
 
   internal val toolDisplayConfig: ToolDisplayConfig by lazy {
     assets.open("tool-display.json").bufferedReader().use { ToolDisplayConfig.parse(it.readText()) }
+  }
+
+  internal val toolActivityLabels: Map<String, String> by lazy {
+    assets.open("tool-operations.json").bufferedReader().use {
+      Json
+        .parseToJsonElement(it.readText())
+        .jsonObject
+        .getValue("labels")
+        .jsonObject
+        .getValue("activity")
+        .jsonObject
+        .mapValues { entry -> entry.value.jsonPrimitive.content }
+    }
   }
 
   // System share senders can create overlapping Activity tasks; keep one bounded process queue.
@@ -69,7 +87,7 @@ class NodeApp : Application() {
   private fun ensureRuntime(initialForeground: Boolean): NodeRuntime =
     synchronized(runtimeLock) {
       runtimeInstance
-        ?: NodeRuntime(this, prefs, initialForeground = initialForeground).also {
+        ?: NodeRuntime(this, prefs, initialForeground = initialForeground, browserSessions = browserSessions).also {
           runtimeInstance = it
           disconnectIfStopped(it)
         }
@@ -128,13 +146,14 @@ class NodeApp : Application() {
     val runtime =
       synchronized(runtimeLock) {
         runtimeInstance
-          ?: NodeRuntime.forGatewayAuthReset(this, prefs).also { runtimeInstance = it }
+          ?: NodeRuntime.forGatewayAuthReset(this, prefs, browserSessions).also { runtimeInstance = it }
       }
     return runtime.resetGatewaySetupAuth(stableId)
   }
 
   override fun onCreate() {
     super.onCreate()
+    browserSessions
     NativeStringResources.install(this)
     if (BuildConfig.DEBUG) {
       StrictMode.setThreadPolicy(

@@ -1,4 +1,3 @@
-/** Captures and revalidates the directory identity used by exec authorization. */
 import type fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -56,7 +55,6 @@ export async function captureApprovedCwdSnapshot(
   return { ok: true, snapshot: { cwd: cwdReal, stat: cwdStat } };
 }
 
-/** Rechecks the exact directory object immediately before process launch. */
 export async function revalidateApprovedCwdSnapshot(
   snapshot: ApprovedCwdSnapshot,
 ): Promise<boolean> {

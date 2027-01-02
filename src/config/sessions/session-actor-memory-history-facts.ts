@@ -16,10 +16,14 @@ import {
 } from "../../gateway/session-transcript-source-pages.js";
 import { hasInterSessionUserProvenance } from "../../sessions/input-provenance.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../../sessions/nested-tool-activity.js";
-import { resolveSessionTitleSource } from "../../sessions/session-title-source.js";
+import {
+  resolveSessionTitleSource,
+  SESSION_TITLE_OPENING_MAX_CHARS,
+} from "../../sessions/session-title-source.js";
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import {
   createVisibleAssistantResultEventMatcher,
+  matchesCurrentBranchOnly,
   matchesTranscriptEvent,
 } from "../../sessions/transcript-visible-record.js";
 import { buildRunUserTurnIdempotencyKey } from "../../sessions/user-turn-transcript.metadata.js";
@@ -72,6 +76,44 @@ import {
 } from "./transcript-tree.js";
 
 type Navigation = ReturnType<typeof createSessionActorMemoryHistoryNavigation>;
+
+export function readMemoryVisibilityInputs(navigation: Navigation, runIds: Set<string>) {
+  if (!runIds.size) {
+    return [];
+  }
+  const inputKeys = new Set(Array.from(runIds, buildRunUserTurnIdempotencyKey));
+  const inputs: SessionActorMemoryHistoryFactsReads["session.history.visibility-inputs"]["output"] =
+    [];
+  for (const [index, { event }] of navigation.visibleHistory.entries()) {
+    const message = asOptionalRecord(asOptionalRecord(event)?.message);
+    if (message?.role !== "user") {
+      continue;
+    }
+    const meta = asOptionalRecord(message["__openclaw"]);
+    const runId = readSessionTranscriptRunId(message);
+    const inputKey = message.idempotencyKey ?? meta?.idempotencyKey;
+    if (
+      (runId && runIds.has(runId)) ||
+      (typeof meta?.steerTargetRunId === "string" && runIds.has(meta.steerTargetRunId)) ||
+      (typeof inputKey === "string" && inputKeys.has(inputKey))
+    ) {
+      inputs.push({
+        seq: index + 1,
+        message: {
+          role: "user",
+          idempotencyKey: message.idempotencyKey,
+          provenance: message.provenance,
+          __openclaw: {
+            runId,
+            steerTargetRunId: meta?.steerTargetRunId,
+            idempotencyKey: meta?.idempotencyKey,
+          },
+        },
+      });
+    }
+  }
+  return inputs;
+}
 
 function messageEvent(row: SessionActorMemoryHistoryRow): SessionTranscriptMessageEvent {
   return { event: row.event, eventSeq: row.rawSeq, seq: row.messagePosition! + 1 };
@@ -232,6 +274,7 @@ function maintenance(
           yield { seq: row.rawSeq, facts };
         }
       })(),
+      "custom-branch",
     );
     if (window.events.length > 0) {
       assertCurrentSessionTranscriptHeader(header);
@@ -359,7 +402,6 @@ function branches(navigation: Navigation): SessionBranchSummary[] {
     });
 }
 
-/** Reads run synchronously in the owner's queue; its facade detaches only the selected result. */
 export function readSessionActorMemoryHistoryFacts(
   window: SessionActorMemoryWindow,
   query: SessionActorMemoryHistoryFactsQuery,
@@ -395,46 +437,18 @@ export function readSessionActorMemoryHistoryFacts(
   }
   const navigation = createSessionActorMemoryHistoryNavigation(window);
   switch (query.type) {
-    case "session.history.visibility-inputs": {
-      const runIds = new Set(query.input.runIds);
-      const inputKeys = new Set(query.input.runIds.map(buildRunUserTurnIdempotencyKey));
-      return navigation.visibleHistory.flatMap(({ event }, index) => {
-        const message = asOptionalRecord(asOptionalRecord(event)?.message);
-        const meta = asOptionalRecord(message?.["__openclaw"]);
-        const runId = readSessionTranscriptRunId(message);
-        const inputKey = message?.idempotencyKey ?? meta?.idempotencyKey;
-        if (
-          message?.role !== "user" ||
-          !(
-            (typeof runId === "string" && runIds.has(runId)) ||
-            (typeof meta?.steerTargetRunId === "string" && runIds.has(meta.steerTargetRunId)) ||
-            (typeof inputKey === "string" && inputKeys.has(inputKey))
-          )
-        ) {
-          return [];
-        }
-        return [
-          {
-            seq: index + 1,
-            message: {
-              role: "user" as const,
-              idempotencyKey: message.idempotencyKey,
-              provenance: message.provenance,
-              __openclaw: {
-                runId,
-                steerTargetRunId: meta?.steerTargetRunId,
-                idempotencyKey: meta?.idempotencyKey,
-              },
-            },
-          },
-        ];
-      });
-    }
+    case "session.history.visibility-inputs":
+      return readMemoryVisibilityInputs(navigation, new Set(query.input.runIds));
     case "session.history.title": {
       let firstUserMessage: string | null = null;
       for (const { event } of navigation.visibleMessages.slice(0, 100)) {
         const message = asOptionalRecord(asOptionalRecord(event)?.message);
-        const projected = projectSessionDisplayMessage(message);
+        if (message?.excludeFromContext === true) {
+          continue;
+        }
+        const projected = projectSessionDisplayMessage(message, {
+          maxChars: SESSION_TITLE_OPENING_MAX_CHARS,
+        });
         if (
           projected?.role === "user" &&
           (query.input.includeInterSession === true || !hasInterSessionUserProvenance(message))
@@ -519,7 +533,7 @@ export function readSessionActorMemoryHistoryFacts(
     }
     case "session.history.match": {
       const match = query.input.match;
-      if (match.kind === "canvas-widget") {
+      if (matchesCurrentBranchOnly(match)) {
         const row = navigation.active.findLast(({ event }) => matchesTranscriptEvent(event, match));
         return { kind: "transcript-match", result: row ? { event: row.event } : undefined };
       }

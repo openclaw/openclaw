@@ -9,7 +9,6 @@ import {
   type SessionRuntimeScope,
 } from "./session-runtime-scope.js";
 
-/** Select the newest visible run in this chat's controller owner, within this Gateway. */
 export function selectInFlightRun(
   params: SessionRuntimeScope & {
     requestedSessionKey: string;
@@ -26,9 +25,13 @@ export function selectInFlightRun(
   });
   let best: { runId: string; startedAtMs: number | undefined } | undefined;
   for (const [runId, entry] of listRpcSourceEntriesForTarget(chat)) {
+    const active = entry.input.mailbox.owner.active;
     if (
       !matchesGateway(entry.input) ||
       !resolveRpcSourceSessionProgressState(entry) ||
+      entry.input.phase === "waiting" ||
+      entry.input.phase === "injecting" ||
+      (entry.input.phase === "preparing" && active && !active.result) ||
       entry.adapter.controlUiVisible === false ||
       entry.input.abortSignal.aborted ||
       entry.adapter.kind === "agent"
@@ -36,7 +39,6 @@ export function selectInFlightRun(
       continue;
     }
     const startedAtMs = getRpcSourceStartedAt(entry);
-    // Timestamp wins over insertion order; runId breaks ties deterministically.
     if (
       best === undefined ||
       (startedAtMs ?? 0) > (best.startedAtMs ?? 0) ||
@@ -45,6 +47,5 @@ export function selectInFlightRun(
       best = { runId, startedAtMs };
     }
   }
-  // Accepted preparation must replay before execution starts or any text arrives.
   return best;
 }

@@ -2,7 +2,6 @@ import type { WebSocket } from "ws";
 import type { SerializedGatewayFrame } from "../serialized-json.js";
 import type { GatewayConnectionTransport } from "./connection-transport.js";
 
-/** Adapt physical test peers whose protocol is already owned by the fixture. */
 export function gatewayTestTextTransport(socket: WebSocket): GatewayConnectionTransport {
   return {
     get readyState() {

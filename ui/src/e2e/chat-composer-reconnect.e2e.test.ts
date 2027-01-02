@@ -1,13 +1,116 @@
 import { writeFile } from "node:fs/promises";
+import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI composer reconnect" });
 
 suite.define(() => {
+  it.each(["ready", "unavailable", "failed"] as const)(
+    "restores the composer layout when the next Talk lookup is %s",
+    async (outcome) => {
+      await suite.withPage({ viewport: { width: 1719, height: 1000 } }, async ({ page }) => {
+        const sessionKey = "agent:main:chat:aabbccdd-1234-4321-9876-123456789abc";
+        const gateway = await installMockGateway(page, {
+          sessionKey,
+          authMethod: "trusted-proxy",
+          authMode: "trusted-proxy",
+          deferredMethods: ["talk.catalog"],
+          agentModel: "openai/reasoning-example",
+          models: [
+            {
+              id: "reasoning-example",
+              name: "Reasoning example",
+              provider: "openai",
+              reasoning: true,
+              thinkingDefault: "medium",
+              thinkingLevels: [
+                { id: "low", label: "Low" },
+                { id: "medium", label: "Medium" },
+                { id: "high", label: "High" },
+              ],
+            },
+          ],
+          sessions: [
+            createControlUiSessionRow(sessionKey, "Talk layout", 1, {
+              modelProvider: "openai",
+              model: "reasoning-example",
+              modelOverrideSource: "user",
+              thinkingLevel: "high",
+              fastMode: true,
+              effectiveFastMode: true,
+            }),
+          ],
+          historyMessages: [{ role: "assistant", content: "The conversation is ready for Talk." }],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const pane = page.locator(".chat-pane-cache__pane--active");
+        const model = pane.locator("[data-chat-model-select]");
+        const effort = pane.locator("[data-chat-thinking-select]");
+        const talk = pane.getByRole("button", { name: "Tap to talk", exact: true });
+        const left = (control: Locator) => control.evaluate((el) => el.getBoundingClientRect().x);
+        const positions = () => Promise.all([left(model), left(effort)]);
+        const actions = pane.locator(".agent-chat__composer-actions");
+        const actionsWidth = () => actions.evaluate((el) => el.getBoundingClientRect().width);
+        const waitForControls = async () => {
+          await gateway.waitForRequest("talk.catalog");
+          await expect.poll(() => model.getAttribute("aria-disabled")).toBe("false");
+          await effort.waitFor();
+        };
+
+        const reload = async () => {
+          await pane.evaluate((el) => Reflect.get(el, "sessionSnapshotStore").flush());
+          await page.reload();
+          await waitForControls();
+        };
+
+        await waitForControls();
+        const compactWidth = await actionsWidth();
+        await gateway.resolveDeferred("talk.catalog");
+        await talk.waitFor();
+        await page.getByText("The conversation is ready for Talk.", { exact: true }).waitFor();
+        await effort.waitFor();
+        const readyWidth = await actionsWidth();
+        if (outcome === "unavailable") {
+          await gateway.setMethodResponse("talk.catalog", {
+            realtime: { ready: false, providers: [] },
+            transcription: { providers: [] },
+            speech: { providers: [] },
+          });
+        }
+        await reload();
+        expect(await talk.isVisible()).toBe(false);
+        if (outcome === "ready") {
+          const [modelLeft, effortLeft] = await positions();
+          await gateway.resolveDeferred("talk.catalog");
+          await talk.waitFor();
+          const [readyModel, readyEffort] = await positions();
+          expect(Math.abs(readyModel - modelLeft)).toBeLessThanOrEqual(1);
+          expect(Math.abs(readyEffort - effortLeft)).toBeLessThanOrEqual(1);
+        } else {
+          expect(await actionsWidth()).toBe(readyWidth);
+          if (outcome === "failed") {
+            await gateway.rejectDeferred("talk.catalog", {
+              code: "UNAVAILABLE",
+              message: "Catalog offline",
+            });
+          } else {
+            await gateway.resolveDeferred("talk.catalog");
+          }
+          await expect.poll(actionsWidth).toBe(compactWidth);
+          expect(await talk.isVisible()).toBe(false);
+          await reload();
+          expect(await actionsWidth()).toBe(compactWidth);
+          expect(await talk.isVisible()).toBe(false);
+        }
+      });
+    },
+  );
+
   it("retains the known effort and session menu while reconnecting", async () => {
     const artifactRoot = process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR?.trim();
     const artifactDir = artifactRoot

@@ -9,6 +9,7 @@ import { loadPersistedAuthProfileStoreAtDatabasePath } from "../agents/auth-prof
 import { updateAuthProfileStoreWithLock } from "../agents/auth-profiles/store-runtime.js";
 import { assertAgentHarnessRunAdmission } from "../agents/embedded-agent-runner/run/session-bootstrap.js";
 import { resolveRunWorkspaceDir } from "../agents/workspace-run.js";
+import type { OnboardOptions } from "../commands/onboard-types.js";
 import {
   createTestConfigFileStore,
   createThrowingTestRuntime,
@@ -49,15 +50,25 @@ import {
 const mocks = vi.hoisted(() => ({
   canonicalMutateConfigFile: vi.fn(),
   provider: undefined as MigrationProviderPlugin | undefined,
+  origin: "global" as "global" | "bundled",
   verify: vi.fn(),
   runEmbedded: vi.fn<typeof import("../agents/embedded-agent.js").runEmbeddedAgent>(),
 }));
 
-vi.mock("../plugins/migration-provider-runtime.js", () => ({
+vi.mock("../plugins/migration-provider-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/migration-provider-runtime.js")>()),
   withPluginMigrationProviders: async (
     _params: unknown,
-    run: (providers: MigrationProviderPlugin[]) => Promise<unknown>,
-  ) => await run(mocks.provider ? [mocks.provider] : []),
+    run: Parameters<
+      typeof import("../plugins/migration-provider-runtime.js").withPluginMigrationProviders
+    >[1],
+  ) =>
+    await run(
+      mocks.provider ? [mocks.provider] : [],
+      mocks.provider
+        ? [{ pluginId: "migrate-claude", origin: mocks.origin, provider: mocks.provider }]
+        : [],
+    ),
 }));
 
 vi.mock("./setup.inference-verification.js", () => ({
@@ -104,6 +115,7 @@ async function mutateConfig(
 }
 
 function provider(params: {
+  id?: string;
   source: string;
   mutateDuringApply?: (ctx: MigrationProviderContext) => Promise<void>;
   deferred?: boolean;
@@ -114,13 +126,15 @@ function provider(params: {
     ctx: MigrationProviderContext,
   ) => Promise<"error" | "migrated">;
 }): MigrationProviderPlugin {
+  const id = params.id ?? "claude";
   return {
-    id: "claude",
+    id,
     label: "Claude",
     ...(params.deferred && params.retrySafeDeferred !== false
       ? { deferredApply: { retrySafe: true as const } }
       : {}),
     async plan(ctx) {
+      const source = ctx.source ?? params.source;
       const workspace = ctx.config.agents?.defaults?.workspace;
       assert(workspace, "missing workspace");
       const items: MigrationPlan["items"] = [
@@ -129,7 +143,7 @@ function provider(params: {
           kind: "memory",
           action: "copy",
           status: "planned",
-          source: params.source,
+          source,
           target: path.join(workspace, "MEMORY.md"),
         },
       ];
@@ -146,8 +160,8 @@ function provider(params: {
         }
       }
       return {
-        providerId: "claude",
-        source: params.source,
+        providerId: id,
+        source,
         target: workspace,
         items,
         summary: summarizeMigrationItems(items),
@@ -183,7 +197,6 @@ function provider(params: {
 async function createImportFixture() {
   const root = await fs.realpath(tempRoots.make("openclaw-migration-transaction-"));
   const stateDir = path.join(root, "openclaw-state");
-  // Real imports also exercise longest-prefix routing when the workspace is under state.
   const workspace = path.join(stateDir, "workspace");
   const memoryFile = path.join(workspace, "MEMORY.md");
   const source = path.join(root, "source-memory.md");
@@ -198,16 +211,24 @@ async function createImportFixture() {
     currentConfig,
     install: (options: Omit<Parameters<typeof provider>[0], "source"> = {}) =>
       (mocks.provider = provider({ source, ...options })),
-    run: (interactivePrompter?: WizardPrompter, signal?: AbortSignal) =>
+    run: (
+      interactivePrompter?: WizardPrompter,
+      options: Partial<OnboardOptions> = {},
+      signal?: AbortSignal,
+    ) =>
       runSetupMigrationImport({
         ...(signal ? { signal } : {}),
         opts: {
           importSource: source,
           workspace,
           ...(interactivePrompter ? {} : { importFrom: "claude", nonInteractive: true }),
+          ...options,
         },
         baseConfig: {},
         detections: [],
+        providerDescriptors: mocks.provider
+          ? [{ providerId: mocks.provider.id, label: mocks.provider.label }]
+          : [],
         prompter: interactivePrompter ?? prompter(),
         runtime: createThrowingTestRuntime(),
         allowProviderBack: interactivePrompter !== undefined,
@@ -240,6 +261,7 @@ async function readImportReport(root: string): Promise<{
 
 beforeEach(async () => {
   environment = captureEnv(["OPENCLAW_STATE_DIR"]);
+  mocks.origin = "global";
   fixture = await createImportFixture();
   mocks.canonicalMutateConfigFile.mockReset();
   const configFiles = createTestConfigFileStore();
@@ -317,7 +339,7 @@ it("ends a pending imported-model verification probe when the setup session is c
     });
     return probe;
   });
-  const imported = fixture.run(undefined, controller.signal);
+  const imported = fixture.run(undefined, {}, controller.signal);
   await inProbe.promise;
   controller.abort(new WizardCancelledError());
   // A bare await would hang until the probe's own timeout, so bound the wait and fail with the cause.
@@ -346,6 +368,24 @@ async function settleWithin<T>(promise: Promise<T>, ms: number): Promise<unknown
     clearTimeout(timer);
   }
 }
+
+it.each([
+  { id: "custom-source", origin: "global" as const },
+  { id: "claude", origin: "global" as const },
+  { id: "claude", origin: "bundled" as const },
+])("imports the detected source selected by $origin provider $id", async ({ id, origin }) => {
+  mocks.origin = origin;
+  const detectedSource = path.join(fixture.root, "claude-config");
+  await fs.writeFile(detectedSource, "memory from the detected source\n", "utf8");
+  const installed = fixture.install({ id });
+  installed.detect = async () => ({ found: true, source: detectedSource });
+
+  await fixture.run(undefined, { importFrom: id, importSource: undefined });
+
+  expect(await fixture.memory()).toBe("memory from the detected source\n");
+  expect(await fs.readFile(fixture.source, "utf8")).toBe("remember this\n");
+  await fixture.cleaned();
+});
 
 it.each([true, false])(
   "verifies a pre-roster import without durable session admission (provider succeeds: %s)",
@@ -395,7 +435,6 @@ it.each([true, false])(
       expect(importedCredential(path.join(params.agentDir!, "openclaw-agent.sqlite"))).toEqual(
         credential,
       );
-      // Exercise real admission before staged promotion, not only its in-memory transcript.
       await assertAgentHarnessRunAdmission(params);
       admitted = true;
       if (!providerSucceeds) {

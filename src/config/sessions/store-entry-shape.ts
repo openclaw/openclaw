@@ -26,7 +26,6 @@ export function normalizeOptionalTimestamp(value: unknown): number | undefined {
   return value === undefined ? undefined : (asNonNegativeFiniteNumber(value) ?? 0);
 }
 
-/** Removes retired and projected fields before a session entry is persisted or returned. */
 export function projectCanonicalSessionEntryShape(
   value: Partial<
     Record<
@@ -61,8 +60,6 @@ export function projectCanonicalSessionEntryShape(
     participantCount: _projectedParticipantCount,
     ...canonicalValue
   } = value;
-  // Keep only the cycle for startup's upgrade bridge; never restore execution snapshots.
-  // Remove once stable includes the graceful-restart redesign (#185730).
   const recovery = canonicalValue.mainRestartRecovery;
   if (
     isRecord(recovery) &&
@@ -74,10 +71,10 @@ export function projectCanonicalSessionEntryShape(
   } else {
     delete canonicalValue.mainRestartRecovery;
   }
-  // Retired execution-recovery metadata is inert on existing installs.
   for (const key of Object.keys(canonicalValue)) {
     if (
       key === "pendingExecNotifications" ||
+      key === "pendingDeliveryNotice" ||
       key === "subagentRecovery" ||
       key.startsWith("restartRecovery")
     ) {
@@ -135,14 +132,14 @@ export function projectCanonicalSessionEntryShape(
     normalizePendingFinalDelivery(canonicalValue.pendingFinalDelivery),
   );
   setOptionalField(
-    "pendingDeliveryNotice",
-    normalizePendingDeliveryNotice(canonicalValue.pendingDeliveryNotice),
-  );
-  setOptionalField(
     "pendingTranscriptRepair",
     normalizePendingTranscriptRepair(canonicalValue.pendingTranscriptRepair),
   );
   setOptionalField("fallbackNotice", normalizeFallbackNotice(canonicalValue.fallbackNotice));
+  setOptionalField(
+    "ultrafastFallbackNotice",
+    normalizeUltrafastFallbackNotice(canonicalValue.ultrafastFallbackNotice),
+  );
   setOptionalField("memoryFlush", normalizeMemoryFlush(canonicalValue.memoryFlush));
   const archiveReason = normalizeSessionEntryArchiveReason(canonicalValue.archiveReason);
   if (canonicalValue.archivedAt !== undefined) {
@@ -151,9 +148,6 @@ export function projectCanonicalSessionEntryShape(
     delete canonicalValue.archivedBy;
     delete canonicalValue.archiveReason;
   }
-  // An archived entry never carries a snooze: automatic archival (cap, age,
-  // stale-dashboard) writes archive facts without the patch path, and a later
-  // restore must not resurface a still-hidden session.
   if (
     canonicalValue.archivedAt !== undefined ||
     typeof canonicalValue.snoozedUntil !== "number" ||
@@ -166,7 +160,6 @@ export function projectCanonicalSessionEntryShape(
   return canonicalValue as unknown as SessionEntry;
 }
 
-/** Removes the runtime-only skill catalog without mutating the live session snapshot. */
 export function stripRuntimeOnlySessionSkillsFields(entry: SessionEntry): SessionEntry {
   const snapshot = entry.skillsSnapshot;
   if (snapshot?.resolvedSkills === undefined && snapshot?.discoverySkills === undefined) {
@@ -245,21 +238,6 @@ function normalizePendingFinalDeliveries(
   return deliveries.length > 0 ? deliveries : undefined;
 }
 
-function normalizePendingDeliveryNotice(
-  value: unknown,
-): SessionEntry["pendingDeliveryNotice"] | undefined {
-  if (!isRecord(value) || !isRecord(value.context)) {
-    return undefined;
-  }
-  const createdAt = normalizeOptionalTimestamp(value.createdAt);
-  const intentId = normalizeOptionalString(value.intentId);
-  return createdAt !== undefined &&
-    intentId &&
-    (value.state === "owed" || value.state === "unresolved" || value.state === "acknowledged")
-    ? { createdAt, context: value.context, intentId, state: value.state }
-    : undefined;
-}
-
 function normalizePendingTranscriptRepair(
   value: unknown,
 ): SessionEntry["pendingTranscriptRepair"] | undefined {
@@ -310,6 +288,18 @@ export function normalizeFallbackNotice(
   const reason = normalizeOptionalString(value.reason);
   return selectedModel && activeModel
     ? { kind: "active", selectedModel, activeModel, ...(reason ? { reason } : {}) }
+    : undefined;
+}
+
+function normalizeUltrafastFallbackNotice(
+  value: unknown,
+): SessionEntry["ultrafastFallbackNotice"] | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const model = normalizeOptionalString(value.model);
+  return model && (value.speed === "fast" || value.speed === "standard")
+    ? { model, speed: value.speed }
     : undefined;
 }
 

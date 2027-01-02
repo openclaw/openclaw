@@ -1,9 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
-export type AgentRunTerminalOutcome = "completed" | "failed";
+export type AgentRunTerminalOutcome = "completed" | "failed" | "aborted";
 
 const AGENT_RUN_TERMINAL_OUTCOME = Symbol.for("openclaw.agentRunTerminalOutcome");
-// Keep the existing SDK outcome carrier unchanged; diagnostics must stay out of JSON.
 const AGENT_RUN_TERMINAL_ERROR = Symbol.for("openclaw.agentRunTerminalError");
 
 export function recordAgentRunTerminalOutcome<T extends object>(
@@ -22,10 +21,19 @@ export function readAgentRunTerminalOutcome(result: unknown): AgentRunTerminalOu
     isRecord(result) && Object.hasOwn(result, AGENT_RUN_TERMINAL_OUTCOME)
       ? Reflect.get(result, AGENT_RUN_TERMINAL_OUTCOME)
       : undefined;
-  return outcome === "completed" || outcome === "failed" ? outcome : undefined;
+  return outcome === "completed" || outcome === "failed" || outcome === "aborted"
+    ? outcome
+    : undefined;
 }
 
-/** Carries the producer's final diagnostic without changing the JSON response. */
+export function combineAgentRunTerminalOutcomes(
+  current: AgentRunTerminalOutcome | undefined,
+  incoming: AgentRunTerminalOutcome,
+): AgentRunTerminalOutcome {
+  const rank = { completed: 0, aborted: 1, failed: 2 } as const;
+  return current !== undefined && rank[current] >= rank[incoming] ? current : incoming;
+}
+
 export function readAgentRunTerminalError(result: unknown): string | undefined {
   if (
     !isRecord(result) ||

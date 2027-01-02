@@ -8,7 +8,6 @@ import { collectPluginDoctorStateMigrationPlans } from "../infra/state-migration
 import { closeDefaultRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { resolvePluginDoctorContractArtifact } from "./doctor-contract-artifact.js";
-import { listPluginDoctorStateMigrationEntries } from "./doctor-contract-registry.js";
 import { createDoctorGenerationFixture } from "./doctor-generation.test-support.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { withPluginGenerationSourceCustody } from "./plugin-generation-source-lookup.js";
@@ -144,18 +143,6 @@ it.for(failureModes)(
     expect(isMainThread, "Doctor sibling proof must use the actual application main thread").toBe(
       true,
     );
-    const legacy = fixture(mode);
-    await using legacyCache = createPluginCache();
-    expect(() =>
-      withPluginCache(legacyCache, () => {
-        legacy.rejectSelectedSource();
-        return listPluginDoctorStateMigrationEntries({ inventory: legacy.inventory });
-      }),
-    ).toThrow('Could not load the Doctor migration contract for plugin "invalid-plugin":');
-    expect(observed.warn).toHaveBeenCalledWith(
-      expect.stringContaining("failed to load doctor contract for invalid-plugin"),
-    );
-    observed.warn.mockClear();
 
     const candidate = fixture(mode);
     await using cache = createPluginCache();

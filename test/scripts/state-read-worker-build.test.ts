@@ -27,7 +27,6 @@ it("preserves installed native and asset locations when filesystem helpers are b
   const require = createRequire(import.meta.url);
   const packageRoot = path.dirname(require.resolve("@openclaw/fs-safe/package.json"));
   const root = fs.realpathSync(createTempDir("openclaw-reader-dependency-build-"));
-  // The native dependency and its build run in the shipped reader's process boundary.
   const result = execFileSync(
     process.execPath,
     [
@@ -158,7 +157,6 @@ it.each([
       }
       if (entryName === "worker/openclaw-state-read.worker") {
         const workerUrl = pathToFileURL(path.join(outDir, `${entryName}${extension}`)).href;
-        // Each cold process must initialize its selected owner through the emitted continuation.
         for (const mode of ["restore", "export"] as const) {
           childrenJoined = false;
           let code: number;
@@ -190,7 +188,6 @@ it.each([
             throw error;
           }
           childrenJoined = true;
-          // The child asserts the emitted URL and ordered results before it exits.
           expect(code, mode).toBe(0);
         }
       }

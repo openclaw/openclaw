@@ -101,7 +101,6 @@ suite.define(() => {
           await expect
             .poll(() => dialog.evaluate((element) => getComputedStyle(element).opacity))
             .toBe("1");
-          // Before scrolling, the card body must absorb overflow, not the shell.
           const placement = await dialog.evaluate((element) => {
             const bounds = element.getBoundingClientRect();
             const form = element.querySelector<HTMLFormElement>("form.workboard-card-draft")!;
@@ -158,8 +157,9 @@ suite.define(() => {
         expect(await gateway.getRequests("update.run")).toHaveLength(0);
         await exactButton(modal, "Update and restart").click();
         await gateway.waitForRequest("update.run");
-        await exactButton(modal, "Updating…").waitFor();
-        await inspectActions(page, modal, "openclaw-modal-actions");
+        const updating = modalFor(page, "Updating OpenClaw");
+        await exactButton(updating, "Updating…").waitFor();
+        await inspectActions(page, updating, "openclaw-modal-actions");
         expect(await gateway.getRequests("update.run")).toHaveLength(1);
       },
     ));

@@ -1,4 +1,3 @@
-// Tests ACP delivery's channel-transform ownership and suppression boundary.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReplyPayload } from "../reply-payload.js";
 import { createAcpDispatchDeliveryCoordinator } from "./dispatch-acp-delivery.js";

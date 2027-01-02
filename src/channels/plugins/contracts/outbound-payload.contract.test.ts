@@ -62,7 +62,6 @@ const channelLimit = (mediaMaxMb: number | string, withDefault = true): OpenClaw
   channels: { "media-limit-fixture": { mediaMaxMb } },
 });
 
-// Programmatic inputs, not configuration-schema acceptance. Columns: name, config, account, bytes.
 const mediaLimitCases: Array<
   [string, OpenClawConfig, string | null | undefined, number | undefined]
 > = [

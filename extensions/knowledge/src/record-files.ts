@@ -4,7 +4,6 @@ import type { Page } from "./page-context.js";
 import { button, el, type RecordDetail } from "./page-dom.js";
 import { icon } from "./ui-icons.js";
 
-/** The File details disclosure: identity facts, raw Markdown and revision history slots. */
 export function fileDetails(ui: Page, r: RecordDetail, id: string, n: number) {
   const { s, feature, failure } = ui;
   const files = el("details", undefined, "knowledge-file-details");
@@ -33,59 +32,74 @@ export function fileDetails(ui: Page, r: RecordDetail, id: string, n: number) {
     el("code", `SHA-256: ${r.hash}`),
     metadataBlock(ui, id, n),
   );
+  let next: number | null = 0;
+  let readError: HTMLParagraphElement | undefined;
+  const text = el("pre");
+  text.tabIndex = 0;
   const raw = button(t("knowledge.files.viewMarkdown"), () => {
-    raw.disabled = true;
-    let next = 0;
-    const text = el("pre");
-    const more = button(t("knowledge.files.readMore"), () => {
-      void read();
-    });
-    async function read() {
-      more.disabled = true;
-      try {
-        const page = await feature.invoke("record_detail", {
-          id,
-          view: "raw",
-          metadataView: "none",
-          offset: next,
-          maxChars: 65536,
-        });
-        if (s.disposed || !filePanel.isConnected || !s.context.host.connection.connected) {
-          return;
-        }
-        if (page.record?.hash !== r.hash) {
-          throw new Error(t("knowledge.files.changed"));
-        }
-        text.textContent += page.record.raw ?? "";
-        if (page.content.nextOffset === null) {
-          more.remove();
-        } else {
-          next = page.content.nextOffset;
-          more.disabled = false;
-        }
-      } catch (error) {
-        filePanel.append(failure(error));
-        more.disabled = false;
-      }
-    }
-    filePanel.append(text, more);
-    void read();
+    void read(raw);
   });
+  const more = button(t("knowledge.files.readMore"), () => {
+    void read(more);
+  });
+  const canPresent = () =>
+    !s.disposed && filePanel.isConnected && s.context.host.connection.connected;
+  async function read(action: HTMLButtonElement) {
+    if (next === null || action.getAttribute("aria-disabled") === "true") {
+      return;
+    }
+    action.setAttribute("aria-disabled", "true");
+    try {
+      const page = await feature.invoke("record_detail", {
+        id,
+        view: "raw",
+        metadataView: "none",
+        offset: next,
+        maxChars: 65536,
+      });
+      if (!canPresent()) {
+        return;
+      }
+      if (page.record?.hash !== r.hash) {
+        throw new Error(t("knowledge.files.changed"));
+      }
+      readError?.remove();
+      readError = undefined;
+      text.textContent += page.record.raw ?? "";
+      next = page.content.nextOffset;
+      if (action === raw) {
+        filePanel.append(text);
+        if (next !== null) {
+          filePanel.append(more);
+        }
+      }
+      if (action === raw || next === null) {
+        if (files.open && document.activeElement === action) {
+          text.focus({ preventScroll: true });
+        }
+        if (action === raw) {
+          raw.disabled = true;
+        } else {
+          more.remove();
+        }
+      }
+    } catch (error) {
+      if (canPresent()) {
+        const message = failure(error);
+        if (readError) {
+          readError.replaceWith(message);
+        } else {
+          filePanel.append(message);
+        }
+        readError = message;
+      }
+    } finally {
+      action.removeAttribute("aria-disabled");
+    }
+  }
   raw.prepend(icon("fileText", 14));
-  const historyList = el("div", undefined, "knowledge-history-list");
-  historyList.hidden = true;
-  const historyButton = button(
-    t("knowledge.files.history"),
-    () => {
-      historyList.hidden = !historyList.hidden;
-      historyButton.setAttribute("aria-expanded", String(!historyList.hidden));
-    },
-    "knowledge-quiet",
-  );
-  historyButton.prepend(icon("clock", 14));
-  historyButton.setAttribute("aria-expanded", "false");
-  fileActions.append(raw, historyButton);
-  filePanel.append(fileActions, historyList, technical);
+  fileActions.append(raw);
+  filePanel.append(fileActions, technical);
   files.append(filePanel);
-  return { files, filePanel, checkpointValue, historyList, technical };
+  return { files, filePanel, checkpointValue, technical };
 }

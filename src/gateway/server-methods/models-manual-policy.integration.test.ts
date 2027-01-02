@@ -76,7 +76,6 @@ it.each([true, false])(
           message: "/model default",
           idempotencyKey: `manual-policy-default-reset-${authenticated}`,
         });
-        // chat.send only acknowledges admission; observe command completion before its effects.
         await expect(client.request("agent.wait", { runId: started.runId })).resolves.toMatchObject(
           { status: "ok" },
         );

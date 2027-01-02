@@ -1,4 +1,3 @@
-// Gateway-owned Control UI root lifecycle and background asset preparation.
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -38,11 +37,13 @@ export type ControlUiRootState =
   | { kind: "resolved"; path: string; realPath?: string }
   | { kind: "invalid"; path: string }
   | { kind: "preparing" }
-  // The document route is unauthenticated; build diagnostics stay in Gateway logs.
   | { kind: "failed" }
   | { kind: "missing" };
 
-type ReadyRoot = Extract<ControlUiRootState, { path: string; kind: "bundled" | "resolved" }>;
+export type ReadyControlUiRoot = Extract<
+  ControlUiRootState,
+  { path: string; kind: "bundled" | "resolved" }
+>;
 type PreparedRepresentation = { asset: ControlUiRootAsset; selected: ControlUiPreparedFile };
 type RootFiles = {
   controller: AbortController;
@@ -50,6 +51,7 @@ type RootFiles = {
   pending: Map<string, Promise<ControlUiRootAsset | null>>;
   reading: Map<string, Promise<PreparedRepresentation | null>>;
   cached: LruCache<PreparedRepresentation>;
+  gzipAssets?: Promise<Set<string>>;
   assetNames?: Promise<Map<string, fs.Dirent> | null>;
 };
 type FileRuntime = {
@@ -95,9 +97,16 @@ function sameFile(a: ControlUiPreparedFile, b: ControlUiPreparedFile): boolean {
   return a.path === b.path && a.size === b.size && a.mtimeMs === b.mtimeMs;
 }
 
-/** Bundled bytes belong to this root generation; custom roots only share concurrent reads. */
+async function gzipAssetNames(owner: RootFiles, root: ReadyControlUiRoot) {
+  const files = await (owner.gzipAssets ??= readControlUiRootAsset(root, "assets/gzip.list", true)
+    .then((index) => new Set(index?.file.body?.toString().split("\n")))
+    .catch(() => new Set<string>()));
+  owner.controller.signal.throwIfAborted();
+  return files;
+}
+
 export function readControlUiRootAsset(
-  root: ReadyRoot,
+  root: ReadyControlUiRoot,
   fileRel: string,
   readBody: boolean,
   encodings: readonly HttpRepresentationEncoding[] = ["identity"],
@@ -114,8 +123,6 @@ export function readControlUiRootAsset(
   const representationKey = (encoding: HttpRepresentationEncoding) => `${encoding}:${fileRel}`;
   const sourceKey = representationKey("identity");
   const knownSource = owner.cached.peek(sourceKey);
-  // Only a confirmed absence may be skipped. When the client accepts nothing available,
-  // the admitted source still proves a 406; a missing source must be checked separately.
   const preferred = preferences.find(
     (encoding) =>
       encoding === "identity" ||
@@ -137,7 +144,6 @@ export function readControlUiRootAsset(
     workerUrl: resolveRuntimeProcessEntrypointUrl("controlUiFile"),
     workerClass: "file-reader",
     workerOptions: { resourceLimits: { maxYoungGenerationSizeMb: 16 } },
-    // Reuse the bounded reader pool across UI visits several minutes apart.
     idleTimeoutMs: 10 * 60_000,
     maxPendingTasks: 2_048,
     maxPendingBytes: 8 * 1024 * 1024,
@@ -155,7 +161,6 @@ export function readControlUiRootAsset(
     if (unchanged && (previous.selected === selected || !selected.body)) {
       return previous;
     }
-    // A sidecar must not pin identity bytes after the independent identity entry is evicted.
     const { path: sourcePath, size, mtimeMs } = source;
     const asset =
       encoding === "identity"
@@ -188,7 +193,6 @@ export function readControlUiRootAsset(
     ) {
       return Promise.resolve(candidate);
     }
-    // Only identical physical reads share work. A metadata read cannot hold up a GET or a different encoding.
     const work = `${cacheKey}:${input.filePath}`;
     const bodyKey = `body:${work}`;
     return (
@@ -246,8 +250,6 @@ export function readControlUiRootAsset(
       assetDirectory
         ? (owner.assetNames ??= fs.promises
             .readdir(assetDirectory, { withFileTypes: true })
-            // Presence remains conservative on case-insensitive filesystems;
-            // only an exact ordinary filename can select the initial body read.
             .then((entries) => new Map(entries.map((entry) => [entry.name.toLowerCase(), entry])))
             .catch(() => null))
         : Promise.resolve(null);
@@ -272,9 +274,12 @@ export function readControlUiRootAsset(
             !requestedNames?.has(
               `${requestedName}.${encoding === "br" ? "br" : "gz"}`.toLowerCase(),
             ),
-        );
-    // Pin the source's metadata and canonical path even when serving a sidecar.
-    // Known identity-only bundled files need one admitted read for metadata and body.
+        ) &&
+      !(
+        requestedNames?.has("gzip.list") &&
+        preferences.slice(0, identityIndex).includes("gzip") &&
+        (await gzipAssetNames(owner, root)).has(fileRel)
+      );
     const source = await read(
       location,
       "identity",
@@ -286,8 +291,6 @@ export function readControlUiRootAsset(
       return null;
     }
     const file = source.selected;
-    // Optional variants are sparse. One listing per bundled root generation
-    // avoids opening known-absent sidecars; canonical admission still owns every read.
     const assetNames =
       assetDirectory &&
       path.dirname(file.path) === assetDirectory &&
@@ -318,7 +321,23 @@ export function readControlUiRootAsset(
           return { file, [encoding]: error instanceof Error ? error : new Error(String(error)) };
         }
       }
-      // Pin absent variants to the admitted source, without spending an LRU slot per missing file.
+      if (
+        encoding === "gzip" &&
+        owner.cacheEnabled &&
+        (fileRel === "sw.js" ||
+          (assetNames?.has("gzip.list") !== false &&
+            (await gzipAssetNames(owner, root)).has(fileRel)))
+      ) {
+        owner.controller.signal.throwIfAborted();
+        const generated = await read({ ...location, gzip: true }, "gzip", true, file).catch(
+          () => null,
+        );
+        owner.controller.signal.throwIfAborted();
+        if (generated) {
+          return generated.asset;
+        }
+        continue;
+      }
       publish("identity", file, file).asset[encoding] = null;
     }
     return publish("identity", file, file).asset;
@@ -384,7 +403,6 @@ function prepareResolvedRootState({
   }
 }
 
-/** Prepare the stable root reference shared by every HTTP listener. */
 export function createGatewayControlUiRootLifecycle(
   params: GatewayControlUiRootParams,
 ): GatewayControlUiRootLifecycle {
@@ -426,8 +444,6 @@ export function createGatewayControlUiRootLifecycle(
     }
     try {
       if (state.kind === "preparing") {
-        // Initially disabled gateways discover assets only when enabled. Reuse a
-        // finished build after cancellation without reviving its retired preparer.
         const resolvedRoot = resolveAutoRoot();
         let assets = resolvedRoot
           ? inspectControlUiRootAssets(resolvedRoot, expectedBuildId)
@@ -449,8 +465,6 @@ export function createGatewayControlUiRootLifecycle(
           }
           assets = result.assets;
         }
-        // Listeners retain this object from before bind; replacing it would strand
-        // their routes in the preparing state after a successful background build.
         Object.assign(
           state,
           prepareResolvedRootState({
@@ -478,8 +492,6 @@ export function createGatewayControlUiRootLifecycle(
         : preparation.promise;
     }
     const controller = new AbortController();
-    // Root drain precedes sidecar.stop; cancel preparation before that wait.
-    // Capture the current generation on each start, including re-enabled dashboards.
     const signal = AbortSignal.any([controller.signal, getGatewayRestartDrainSignal()]);
     const promise = runOutsideGatewayRootWorkAdmission(() =>
       Promise.resolve().then(() => prepare(signal)),
@@ -498,12 +510,11 @@ export function createGatewayControlUiRootLifecycle(
         return;
       }
       enabled = nextEnabled;
-      // Admitted HTTP reads may finish; only enabled roots cache their results.
-      // Stop still joins every outstanding read.
       const files = rootFiles(fileRuntime(), state);
       files.cacheEnabled = enabled;
       files.cached.clear();
       files.assetNames = undefined;
+      files.gzipAssets = undefined;
       if (enabled) {
         if (state.kind === "failed") {
           Object.assign(state, { kind: "preparing" });
@@ -517,10 +528,10 @@ export function createGatewayControlUiRootLifecycle(
       stopped = true;
       preparation?.controller.abort();
       await preparation?.promise;
-      // Retire even an unused root: a late HTTP handler must not start its first read after stop.
       const files = rootFiles(fileRuntime(), state);
       files.controller.abort();
       files.assetNames = undefined;
+      files.gzipAssets = undefined;
       await Promise.allSettled(files.pending.values());
       files.cached.clear();
     },

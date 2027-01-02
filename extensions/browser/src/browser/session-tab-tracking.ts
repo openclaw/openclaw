@@ -210,7 +210,6 @@ export function resolveVolatile(
   return { tab, tabKey: target.tabKey, isExact: Boolean(exactMatch.target) };
 }
 
-/** Reads session membership without changing activity, aliases, or cleanup state. */
 export async function filterTrackedSessionBrowserTabs<
   T extends { targetId: string; tabId?: string },
 >(

@@ -3,6 +3,7 @@ import {
   UI_PERSONAL_SESSION_GROUPS_PREFERENCE_KEY,
   UI_RAIL_SHORTCUTS_PREFERENCE_KEY,
 } from "../../packages/gateway-protocol/src/schema/ui-navigation-preferences.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import type { SqliteWorkerOperationSettlement } from "../infra/sqlite-worker-operation-settlement.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as stateReads from "./openclaw-state-db-readonly.js";
@@ -10,7 +11,9 @@ import {
   closeOpenClawStateDatabaseByPathAsync,
   openOpenClawStateDatabase,
 } from "./openclaw-state-db.js";
+import { captureOpenClawStateReadWorkerContext } from "./openclaw-state-worker-context.js";
 import * as stateWorker from "./openclaw-state-worker-store.js";
+import { beginUserPreferenceMutation } from "./user-preferences-publication.js";
 import { preparePersonalSessionPins } from "./user-preferences-session-pins.js";
 import { readProfileSidebarOrder, setCanonicalUserPreferences } from "./user-preferences.js";
 import { selectPersonalPinnedSessionKeys } from "./user-preferences.store.js";
@@ -118,6 +121,25 @@ it("reads only one profile and key, stays SQL-free across other saves, and refre
   save(alice, pref, ["session:two"]);
   expect(await read()).toEqual(["two"]);
   expect(reader).toHaveBeenCalledTimes(2);
+});
+
+it("reads a sidebar order while another profile's preference write is pending", async ({
+  signal,
+}) => {
+  const options = stateOptions();
+  const alice = ensureProfileForEmail("sidebar-reader@example.test", options).id;
+  const bob = ensureProfileForEmail("other-writer@example.test", options).id;
+  const key = UI_RAIL_SHORTCUTS_PREFERENCE_KEY;
+  setUserPreferences(alice, { [key]: ["session:one"] }, options);
+  const { admission } = captureOpenClawStateReadWorkerContext(options);
+  const finish = beginUserPreferenceMutation(admission, { profileId: bob, keys: [key] });
+  const reading = readProfileSidebarOrder(alice, new Set([alice]), options);
+  try {
+    expect(await withinTest(reading, signal)).toEqual(["one"]);
+  } finally {
+    finish();
+    await reading;
+  }
 });
 
 it.each([

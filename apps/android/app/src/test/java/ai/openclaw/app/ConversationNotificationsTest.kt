@@ -1,5 +1,6 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.chat.chatTerminalPayload
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
@@ -8,9 +9,11 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ShortcutManager
 import android.net.Uri
 import android.os.Parcel
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -217,6 +220,43 @@ class ConversationNotificationsTest {
   }
 
   @Test
+  fun backgroundRepliesNameLauncherShortcutsForTheirOwnChats() =
+    runBlocking {
+      shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+      val prefs = SecurePrefs(context, context.getSharedPreferences("shortcut-test", Context.MODE_PRIVATE))
+      val runtime = NodeRuntime(context, prefs, initialForeground = false, initialReconnectSuppressed = true)
+      val gateway = NodeRuntimeGatewayTestFixture(runtime)
+      val chat = runtime.chat
+      val shortcuts = context.getSystemService(ShortcutManager::class.java)
+      val trip = "agent:main:travel"
+      val garden = "agent:main:garden"
+      val sessions = """{"sessions":[{"key":"$trip","label":"Trip plans","displayName":"Travel"},{"key":"$garden","displayName":"Garden"}]}"""
+
+      fun reply(
+        key: String,
+        run: String,
+      ): String {
+        chat.handleGatewayEvent("chat", chatTerminalPayload(key, run, seq = 1, assistantText = "Done"))
+        val id = ConversationNotificationTarget(gateway.endpoint.stableId, "main", key, run).shortcutId
+        val shortcut = shortcuts.dynamicShortcuts.single { it.id == id }
+        return shortcut.shortLabel.toString()
+      }
+
+      try {
+        gateway.respond = { if (it.method == "sessions.list") sessions else null }
+        gateway.connect()
+        chat.refreshSessions()
+        gateway.await { chat.sessions.value.any { it.key == trip } }
+        assertEquals("Trip plans", reply(trip, "one"))
+        assertEquals("Garden", reply(garden, "two"))
+        runtime.switchChatSession("agent:other:main", "other")
+        assertEquals("Trip plans", reply(trip, "three"))
+      } finally {
+        gateway.close()
+      }
+    }
+
+  @Test
   fun assistantReplyBuildsPrivateConversationNotificationWithRemoteInput() {
     val notification = postAssistantReply(target, "The task is complete.")
     val action = notification.actions.single()
@@ -226,7 +266,16 @@ class ConversationNotificationsTest {
     assertEquals(target.shortcutId, notification.shortcutId)
     assertNotNull(notification.publicVersion)
     assertEquals(Notification.VISIBILITY_PUBLIC, notification.publicVersion.visibility)
+    assertEquals(
+      "New message",
+      notification.publicVersion.extras
+        .getCharSequence(Notification.EXTRA_TEXT)
+        .toString(),
+    )
+    assertTrue(notification.publicVersion.actions.isNullOrEmpty())
     assertEquals(1, notification.actions.size)
+    assertEquals(R.drawable.ic_notification, notification.smallIcon.resId)
+    assertEquals(R.drawable.ic_notification, notification.publicVersion.smallIcon.resId)
     assertEquals("Reply", action.title.toString())
     assertEquals(1, action.remoteInputs.size)
   }
@@ -448,12 +497,9 @@ class ConversationNotificationsTest {
     assertEquals(1, notification.actions.size)
     assertEquals("Reply", action.title.toString())
     assertEquals(1, action.remoteInputs.size)
-    assertTrue(
-      notification.extras
-        .getCharSequence(Notification.EXTRA_BIG_TEXT)
-        .toString()
-        .contains("Retry this reply"),
-    )
+    val notice = "Could not queue message for later delivery."
+    assertEquals(notice, notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+    assertEquals("$notice\n\nRetry this reply", notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
   }
 
   private fun postAssistantReply(

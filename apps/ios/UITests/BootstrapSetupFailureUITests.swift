@@ -14,8 +14,9 @@ final class BootstrapSetupFailureUITests: XCTestCase {
         self.continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
         self.addUIInterruptionMonitor(withDescription: "Local network access") { alert in
-            guard alert.buttons["Allow"].exists else { return false }
-            alert.buttons["Allow"].tap()
+            let allow = alert.buttons["Allow"].firstMatch
+            guard allow.exists else { return false }
+            allow.tap()
             return true
         }
         let app = XCUIApplication()
@@ -43,15 +44,19 @@ final class BootstrapSetupFailureUITests: XCTestCase {
             let continueButton = app.buttons["Continue"]
             XCTAssertTrue(continueButton.waitForExistence(timeout: 8))
             continueButton.tap()
-            app.tap()
             let manual = app.buttons["Connect Manually"]
             XCTAssertTrue(manual.waitForExistence(timeout: 8))
             manual.tap()
         }
 
-        let setup = app.textFields[inSettings ? "Paste setup code" : "Enter setup code"]
-        XCTAssertTrue(setup.waitForExistence(timeout: 8))
-        if !inSettings {
+        let setup: XCUIElement
+        let originalManualEndpoint: (host: String, port: String)
+        if inSettings {
+            originalManualEndpoint = try self.settingsManualEndpoint(in: app)
+            setup = self.openSettingsPairingCode(in: app)
+        } else {
+            setup = app.textFields["Enter setup code"]
+            XCTAssertTrue(setup.waitForExistence(timeout: 8))
             let home = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Home Network")).firstMatch
             for _ in 0..<12 where !home.isHittable {
                 app.swipeUp()
@@ -60,23 +65,8 @@ final class BootstrapSetupFailureUITests: XCTestCase {
             XCTAssertTrue(home.isHittable)
             home.tap()
             self.continueOnboarding(in: app)
-        }
-        let originalManualEndpoint = try self.manualEndpoint(in: app)
-        if inSettings {
-            // Recycled List cells can retain pre-scroll accessibility frames. Return
-            // to the top with the status-bar gesture before targeting the setup field.
-            let statusBarHeight = app.navigationBars["Gateway"].frame.minY - app.frame.minY
-            XCTAssertGreaterThan(statusBarHeight, 0)
-            app.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: 20, dy: statusBarHeight / 2)).tap()
-        } else {
-            // The system back button: its label is the previous step's title.
-            let back = app.buttons["BackButton"]
-            XCTAssertTrue(back.isHittable)
-            back.tap()
-            for _ in 0..<12 where !setup.isHittable {
-                app.swipeDown()
-            }
+            originalManualEndpoint = try self.manualEndpoint(in: app)
+            self.returnToSetupCode(in: app, field: setup)
         }
         XCTAssertTrue(setup.exists)
         XCTAssertTrue(setup.isHittable)
@@ -84,36 +74,129 @@ final class BootstrapSetupFailureUITests: XCTestCase {
         if inSettings {
             XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
         }
-        let code = #"{"url":"wss://bootstrap-refusal.invalid:443","bootstrapToken":"test-bootstrap-refusal"}"#
+        let host = "bootstrap-refusal.invalid"
+        let code = #"{"url":"wss://\#(host):443","bootstrapToken":"test-bootstrap-refusal"}"#
         setup.typeText(code)
-        XCTAssertEqual(setup.value as? String, code, "BOOTSTRAP_SETUP_INPUT_NOT_ENTERED")
+        let entered = try XCTUnwrap(setup.value as? String)
+        if inSettings {
+            // The pairing sheet masks the code. A refusal below also verifies that it parsed.
+            XCTAssertEqual(entered.count, code.count, "BOOTSTRAP_SETUP_INPUT_NOT_ENTERED")
+        } else {
+            XCTAssertEqual(entered, code, "BOOTSTRAP_SETUP_INPUT_NOT_ENTERED")
+        }
         if !inSettings {
             app.buttons["Dismiss Keyboard"].tap()
         }
-        let connect = app.buttons[inSettings ? "Connect" : "Apply"].firstMatch
-        XCTAssertTrue(connect.isEnabled)
-        connect.tap()
+        let submit = app.buttons[inSettings ? "Connect" : "Apply"].firstMatch
+        let connect = app.buttons["Onboarding.SetupLink.Connect"].firstMatch
+        let endpoint = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@ OR value == %@", host, host)).firstMatch
 
         let failure = inSettings
             ? "Could not remove offline data for this gateway"
             : "Could not safely replace the gateway's offline data. Try again."
-        let failureVisible = app.staticTexts[failure].firstMatch.waitForExistence(timeout: 8)
+        let refusal = app.staticTexts[failure].firstMatch
+
+        // Onboarding clears the pasted code and stages the endpoint. Only Connect
+        // attempts replacement. Settings still applies the masked input directly.
+        func confirmStagedLink() {
+            guard !inSettings else { return }
+            XCTAssertTrue(connect.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            XCTAssertTrue(endpoint.exists)
+            XCTAssertFalse(refusal.exists)
+            connect.tap()
+        }
+        XCTAssertTrue(submit.isEnabled)
+        submit.tap()
+        confirmStagedLink()
+        let failureVisible = refusal.waitForExistence(timeout: 8)
         let capture = XCTAttachment(screenshot: app.screenshot())
         capture.name = inSettings ? "bootstrap-refusal-settings" : "bootstrap-refusal-onboarding"
         capture.lifetime = .keepAlways
         self.add(capture)
         XCTAssertTrue(failureVisible, "BOOTSTRAP_REFUSAL_NOT_PRESERVED")
-        // A refused setup must remain editable; the old flow cleared this field
-        // and continued into trust/connection after the preparation returned false.
-        XCTAssertEqual(setup.value as? String, code, "BOOTSTRAP_SETUP_CODE_LOST")
-        XCTAssertTrue(connect.wait(for: \.isEnabled, toEqual: true, timeout: 5))
         XCTAssertFalse(app.alerts["Trust this gateway?"].exists)
-        if !inSettings {
-            self.continueOnboarding(in: app)
+        if inSettings {
+            let retained = try XCTUnwrap(setup.value as? String)
+            XCTAssertEqual(retained.count, entered.count, "BOOTSTRAP_SETUP_CODE_LOST")
+            XCTAssertTrue(submit.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        } else {
+            XCTAssertTrue(endpoint.exists)
+            XCTAssertTrue(connect.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+            self.returnToSetupCode(in: app, field: setup)
+            setup.tap()
+            setup.typeText(code)
+            XCTAssertEqual(setup.value as? String, code)
         }
-        let refused = try self.manualEndpoint(in: app)
+        let invalidMessage = inSettings
+            ? "This setup code isn’t valid, or it uses an insecure ws:// address."
+            : "Setup code not recognized or uses an insecure ws:// gateway URL."
+        let invalid = app.staticTexts[invalidMessage].firstMatch
+        // Replace only the closing brace. Both inputs have the same masked length.
+        func replaceLastCharacter(with character: String) throws {
+            setup.tap()
+            setup.typeKey(.rightArrow, modifierFlags: .command)
+            setup.typeText(XCUIKeyboardKey.delete.rawValue + character)
+            let edited = try XCTUnwrap(setup.value as? String)
+            XCTAssertEqual(edited.count, code.count)
+            if !inSettings {
+                XCTAssertEqual(edited, String(code.dropLast()) + character)
+                app.buttons["Dismiss Keyboard"].tap()
+            }
+            submit.tap()
+        }
+        try replaceLastCharacter(with: "!")
+        XCTAssertTrue(invalid.waitForExistence(timeout: 8))
+        try replaceLastCharacter(with: "}")
+        XCTAssertTrue(invalid.waitForNonExistence(timeout: 8))
+        confirmStagedLink()
+        XCTAssertTrue(refusal.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.alerts["Trust this gateway?"].exists)
+        let refused: (host: String, port: String)
+        if inSettings {
+            app.navigationBars["Pair Gateway"].buttons["Close"].tap()
+            refused = try self.settingsManualEndpoint(in: app)
+        } else {
+            XCTAssertTrue(endpoint.exists)
+            let manual = app.buttons["Use Manual Setup"]
+            for _ in 0..<12 where !manual.isHittable {
+                app.swipeUp()
+            }
+            XCTAssertTrue(manual.isHittable)
+            manual.tap()
+            refused = try self.manualEndpoint(in: app)
+        }
         XCTAssertEqual(refused.host, originalManualEndpoint.host, "BOOTSTRAP_MANUAL_HOST_CHANGED")
         XCTAssertEqual(refused.port, originalManualEndpoint.port, "BOOTSTRAP_MANUAL_PORT_CHANGED")
+    }
+
+    private func returnToSetupCode(in app: XCUIApplication, field: XCUIElement) {
+        let back = app.buttons["BackButton"]
+        XCTAssertTrue(back.isHittable)
+        back.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        for _ in 0..<12 where !field.isHittable {
+            app.swipeDown()
+        }
+        XCTAssertTrue(field.isHittable)
+    }
+
+    private func settingsManualEndpoint(in app: XCUIApplication) throws -> (host: String, port: String) {
+        let details = app.buttons["Connection details"]
+        XCTAssertTrue(details.waitForExistence(timeout: 8))
+        details.tap()
+        let endpoint = try self.manualEndpoint(in: app)
+        app.navigationBars["Connection details"].buttons["BackButton"].tap()
+        return endpoint
+    }
+
+    private func openSettingsPairingCode(in app: XCUIApplication) -> XCUIElement {
+        let pair = app.buttons["SettingsHub.PairGateway"]
+        XCTAssertTrue(pair.waitForExistence(timeout: 8))
+        pair.tap()
+        let field = app.secureTextFields["SettingsHub.SetupCode"]
+        XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        return field
     }
 
     private func continueOnboarding(in app: XCUIApplication) {

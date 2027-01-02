@@ -1,5 +1,6 @@
 import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
+import tls from "node:tls";
 import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import {
   createPluginRuntimeMock,
@@ -9,8 +10,10 @@ import {
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { withTimeout } from "openclaw/plugin-sdk/security-runtime";
+import { PROXY_FIXTURE_CERTIFICATE, PROXY_FIXTURE_KEY } from "openclaw/plugin-sdk/test-env";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import { ircPlugin } from "./channel.js";
 import { connectIrcClient, type IrcClientOptions } from "./client.js";
 import { onIrcTestLine, startIrcTestServer as startServer } from "./irc-server.test-support.js";
@@ -86,6 +89,9 @@ async function startLoopbackIrcServer(options?: {
   return {
     ...server,
     lines,
+    get connected() {
+      return connected;
+    },
     quitReceived: quitReceived.promise,
     get socketClosed() {
       return connected ? socketClosed.promise : Promise.resolve();
@@ -102,7 +108,6 @@ async function connectAndCollectRegistration(
     ...params,
     onError: (error) => errors.push(error),
   });
-  // QUIT follows all registration writes on the same stream; wait for peer receipt.
   client.quit("test complete");
   await withTimeout(server.quitReceived, 1000, "IRC registration output");
   return { lines: server.lines, errors };
@@ -146,6 +151,33 @@ describe("irc client nickserv", () => {
 
     expect(result.lines).toContain(String.raw`PRIVMSG NickServ :IDENTIFY pa\tss\new\x41 JOIN #bad`);
   });
+
+  it("skips NickServ GHOST, IDENTIFY, and REGISTER during status probes", async () => {
+    const server = await startLoopbackIrcServer({ rejectInitialNick: true });
+    const result = await probeIrc({
+      channels: {
+        irc: {
+          host: "127.0.0.1",
+          port: server.port,
+          tls: false,
+          nick: "bot",
+          nickserv: {
+            enabled: true,
+            password: "secret",
+            register: true,
+            registerEmail: "bot@example.com",
+          },
+        },
+      },
+    });
+    expect(result.ok).toBe(true);
+    await withTimeout(server.quitReceived, 1000, "IRC probe quit");
+    expect(server.lines.filter((line) => line.startsWith("PRIVMSG "))).toEqual([]);
+    expect(server.lines.filter((line) => line.startsWith("NICK "))).toEqual([
+      "NICK bot",
+      expect.stringMatching(/^NICK bot_\d*$/),
+    ]);
+  });
 });
 
 describe("irc client server password", () => {
@@ -161,6 +193,20 @@ describe("irc client server password", () => {
 });
 
 describe("irc client readiness timeout", () => {
+  it("reports a 463 host denial instead of a generic disconnect", async () => {
+    const server = await startLoopbackIrcServer({
+      register: false,
+      onLine(socket, line) {
+        if (line.startsWith("USER ")) {
+          socket.end(":server 463 * :Your host isn't among the privileged\r\n");
+        }
+      },
+    });
+    await expect(connectTestClient(server)).rejects.toThrow(
+      "IRC login failed (463): Your host isn't among the privileged",
+    );
+  });
+
   it("closes the socket when registration never becomes ready", async () => {
     const server = await startLoopbackIrcServer({ register: false });
     await expect(connectTestClient(server, { connectTimeoutMs: 50 })).rejects.toThrow(
@@ -256,8 +302,6 @@ async function collectPrivmsgBodies(
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
-// The line recipients get: the server puts our `:nick!user@host ` in front, and 512 bytes bounds
-// that relayed line, so measure it with the longest user@host a server can give us.
 const RELAY_PREFIX = `:bot!${"u".repeat(11)}@${"h".repeat(63)} `;
 
 function maxRelayedLineBytes(bodies: string[], target = "#general"): number {
@@ -308,7 +352,6 @@ describe("irc client PRIVMSG chunking on the wire", () => {
     const connect = vi
       .spyOn(net, "connect")
       .mockImplementationOnce((...args) => socket.connect(...args));
-    // Node's named exports otherwise retain the original connection factory.
     syncBuiltinESMExports();
     onTestFinished(() => {
       connect.mockRestore();
@@ -319,7 +362,6 @@ describe("irc client PRIVMSG chunking on the wire", () => {
     const failure = new Error("socket write failed");
     const originalWrite = socket.write.bind(socket);
     let sends = 0;
-    // Socket.connect restores write, so install this fault after connection.
     const write = vi.spyOn(socket, "write").mockImplementation((...args) => {
       if (typeof args[0] === "string" && args[0].startsWith("PRIVMSG #general :")) {
         if (++sends === 2) {
@@ -566,6 +608,74 @@ describe("irc client liveness", () => {
   );
 });
 
+describe("irc client TLS record error", () => {
+  let originalCertificates: string[];
+  beforeEach(() => {
+    originalCertificates = tls.getCACertificates("default");
+    tls.setDefaultCACertificates([...originalCertificates, PROXY_FIXTURE_CERTIFICATE]);
+  });
+  afterEach(() => {
+    tls.setDefaultCACertificates(originalCertificates);
+  });
+
+  async function startTlsIrcServerBehindRelay() {
+    const sockets = new Set<net.Socket>();
+    const track = (socket: net.Socket) => {
+      sockets.add(socket);
+      socket.on("error", () => {});
+    };
+    const ircServer = tls.createServer(
+      { key: PROXY_FIXTURE_KEY, cert: PROXY_FIXTURE_CERTIFICATE },
+      (socket) => {
+        track(socket);
+        socket.setEncoding("utf8");
+        onIrcTestLine(socket, (line) => {
+          if (line.startsWith("USER ")) {
+            socket.write(":server 001 bot :welcome\r\n");
+          }
+        });
+      },
+    );
+    const ircPort = await listenOnLoopback(ircServer);
+    const clientSide = createDeferred<net.Socket>();
+    const relay = net.createServer((socket) => {
+      const serverSide = net.connect({ host: "127.0.0.1", port: ircPort });
+      track(socket);
+      track(serverSide);
+      socket.pipe(serverSide).pipe(socket);
+      clientSide.resolve(socket);
+    });
+    const port = await listenOnLoopback(relay);
+    onTestFinished(() => {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      relay.close();
+      ircServer.close();
+    });
+    return { port, clientSide: clientSide.promise };
+  }
+
+  it("drops a registered connection when a record fails authentication", async ({ signal }) => {
+    const relay = await startTlsIrcServerBehindRelay();
+    const onError = vi.fn();
+    const disconnected = createDeferred<void>();
+    const onDisconnect = vi.fn(() => disconnected.resolve());
+    const client = await connectTestClient(relay, { tls: true, onError, onDisconnect });
+    expect(client.isReady()).toBe(true);
+
+    const clientSide = await relay.clientSide;
+    clientSide.write(
+      Buffer.concat([Buffer.from([0x17, 0x03, 0x03, 0x00, 0x20]), Buffer.alloc(32, "A")]),
+    );
+
+    await withinTest(disconnected.promise, signal);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(Error));
+    expect(onDisconnect).toHaveBeenCalledTimes(1);
+    expect(client.isReady()).toBe(false);
+  });
+});
+
 describe("irc client inbound CTCP", () => {
   it("hands ACTION and plain messages to ingress but not CTCP queries", async () => {
     const inbound = [
@@ -653,6 +763,17 @@ describe("IRC formatted text on the wire", () => {
       },
     });
     cfg = { channels: { irc: { host: "127.0.0.1", port: server.port, tls: false, nick: "bot" } } };
+  });
+
+  it.each(["account", "channel"])("rejects a disabled %s before connecting", async (scope) => {
+    const irc = cfg.channels!.irc!;
+    irc.enabled = scope !== "channel";
+    irc.accounts = { work: { enabled: scope !== "account" } };
+    await expect(send("hello", { accountId: "work" })).rejects.toThrow(
+      'IRC is disabled for account "work".',
+    );
+    expect(server.connected).toBe(false);
+    expect(server.lines).toEqual([]);
   });
 
   it.each([undefined, "parent-1"])("rejects sanitized-empty (%s)", async (replyToId) => {

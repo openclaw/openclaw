@@ -46,10 +46,8 @@ try:
   task_dir=a.root/side
   for d in ['home','tmp']: (task_dir/d).mkdir(exist_ok=True)
   log=(task_dir/'measure.log').open('w');logs.append(log)
-  # Board widgets reserve Gateway port + 1 for the MCP App sandbox listener.
   cmd=['systemd-run','--scope','--quiet',f'--unit={units[side]}','-p',f'AllowedCPUs={meta["cpus"][side]}','-p','CPUWeight=10','-p','IOWeight=10','-p','MemoryMax=24G','nice','-n','10','ionice','-c3','env',f'HOME={task_dir}/home',f'OPENCLAW_HOME={task_dir}/home',f'TMPDIR={task_dir}/tmp','node','--enable-source-maps','--import','./scripts/tsx.mjs','scripts/perf/reconnect-read-wave-measure.ts','--root',str(task_dir/'state'),'--output',str(task_dir/'output'),'--entry',str(entry.resolve()),'--clients','65','--port',str(ports[side]),'--sync',str(prefix),'--side',side]
   if a.retention: cmd.append('--retention')
-  # nice is additive: reset only this new launcher before requesting workload priority 10.
   children[side]=subprocess.Popen(cmd,cwd=a.checkout,stdout=log,stderr=subprocess.STDOUT,preexec_fn=lambda:os.setpriority(os.PRIO_PROCESS,0,0))
  for wave in range(5 if a.retention else 1):
   files=[Path(f'{prefix}.wave-{wave}.{side}.ready') for side in ['base','fix']]
@@ -72,7 +70,6 @@ except BaseException as e:
  meta['valid']=False;meta['error']=str(e)
  raise
 finally:
- # Only this invocation's scopes are touched, never production services.
  for side,proc in children.items():
   if proc.poll() is None:
    subprocess.run(['systemctl','kill','--kill-whom=all',units[side]],check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)

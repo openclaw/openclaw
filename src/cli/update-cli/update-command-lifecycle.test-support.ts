@@ -51,7 +51,6 @@ export async function prepareFinalizationPackage(root: string): Promise<void> {
   vi.spyOn(updateCheck, "resolveUpdateInstallKind").mockResolvedValue("package");
 }
 
-/** Every registered lifecycle case keeps its real databases and private control scope. */
 export function registerPrivateHandoffBindingTests() {
   const dirs = createTempDirTracker();
   let binding: ReturnType<typeof createManagedHandoffTestBinding>;

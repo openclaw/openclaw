@@ -18,7 +18,6 @@ export function collectSessionRowFrames(ws: WebSocket, rawFrames?: string[]): Ev
 type AncestorRow = { key: string; ancestorRevision?: string } & Record<string, unknown>;
 type AncestorRef = { key: string; revision: string; snapshotAt: number };
 
-/** Each socket certifies ancestors under its own random revision; compare the rows only. */
 export function withoutAncestorRevisions(payload: unknown): unknown {
   const ancestors = (payload as { ancestorSessions?: AncestorRow[] } | undefined)?.ancestorSessions;
   if (!Array.isArray(ancestors)) {
@@ -31,10 +30,6 @@ export function withoutAncestorRevisions(payload: unknown): unknown {
   return { ...(payload as object), ancestorSessions: rows };
 }
 
-/**
- * Resolve legacy ancestor references the way the capable decoder does, in stream order,
- * without ancestor revisions.
- */
 export function resolveLegacyAncestorRefs(frames: EventFrame[]): EventFrame[] {
   const held = new Map<string, AncestorRow>();
   const resolvedFrames: EventFrame[] = [];

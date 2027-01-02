@@ -1,10 +1,12 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeSortedUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import {
   WORKER_PROTOCOL_MAX_FEATURE_LENGTH,
   WORKER_PROTOCOL_MAX_FEATURES,
   WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH,
 } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
-import type { WorkerSshEndpoint } from "../../plugins/capability-provider.types.js";
+import type { WorkerProfile, WorkerSshEndpoint } from "../../plugins/capability-provider.types.js";
+import { isPluginJsonValue } from "../../plugins/host-hook-json.js";
 import { isValidSecretRef } from "../../secrets/ref-contract.js";
 import type {
   WorkerEnvironmentBootstrapReceipt,
@@ -19,6 +21,13 @@ const WORKER_CREDENTIAL_HASH_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
 const OPENSSH_HOST_KEY_TYPE_PATTERN =
   /^(?:ssh|ecdsa-sha2|sk-(?:ssh|ecdsa-sha2))-[A-Za-z0-9@._+-]+$/u;
 const OPENSSH_HOST_KEY_DATA_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/u;
+export function assertWorkerProfileSnapshot(value: unknown): asserts value is WorkerProfile {
+  if (!isRecord(value) || Object.keys(value).length === 0 || !isPluginJsonValue(value)) {
+    throw new Error(
+      "Worker profile snapshot must be a non-empty JSON object. Supply the selected worker profile before creating the environment.",
+    );
+  }
+}
 export function requireWorkerEnvironmentString(value: unknown, field: string): string {
   if (typeof value !== "string" || !value.trim()) {
     throw new Error(`Worker environment ${field} must be a non-empty string`);

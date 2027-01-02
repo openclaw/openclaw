@@ -6,25 +6,26 @@ import { projectSessionsYieldItems } from "./chat-sessions-yield.ts";
 import { projectSubagentCompletions } from "./chat-subagent-completions.ts";
 import type { ChatItemsFacts } from "./chat-thread-facts.ts";
 import { groupMessages } from "./chat-thread-grouping.ts";
-import { createChatSearchMatcher, timestampAfterVisibleItems } from "./chat-thread-items.ts";
+import { timestampAfterVisibleItems } from "./chat-thread-items.ts";
 import { coalesceToolActivityMessages } from "./chat-tool-activity-coalesce.ts";
-import type { ChatReasoning } from "./tool-stream-contract.ts";
+import type { TranscriptSearchQuery } from "./chat-transcript-query.ts";
+import type { ChatReasoning, ChatRunContinuation } from "./tool-stream-contract.ts";
 
 export type ChatThreadDisplayProps = {
   runId?: string | null;
+  soleActiveRunId?: string;
+  /** The background wake now running, until its first saved reply records it. */
+  liveContinuation?: ChatRunContinuation | null;
   reasoning?: ChatReasoning | null;
   showReasoning?: boolean;
   stream: string | null;
   streamStartedAt: number | null;
   showToolCalls: boolean;
   searchOpen?: boolean;
-  searchQuery?: string;
+  searchQuery?: TranscriptSearchQuery;
   skillCommands?: readonly SlashCommandDef[];
-  /** True while the agent is visibly working (isChatRunWorking). */
   runWorking?: boolean;
-  /** People the session row lists, loaded or not, keyed by `sessionParticipantIdentityKey`. */
   replyPeople?: readonly string[];
-  /** Key of the signed-in viewer, who authors local user messages without a sender. */
   replyLocalPerson?: string;
 };
 
@@ -36,15 +37,15 @@ export function groupChatDisplayItems(
   streamOnset?: Extract<ChatItem, { kind: "stream" }>,
 ): Array<ChatItem | MessageGroup> {
   const projectYields = (source: ChatItem[], complete?: ChatItem[]) =>
-    projectSessionsYieldItems(source, props.showToolCalls, complete);
-  // Keep real user boundaries even when search hides their rows.
+    projectSessionsYieldItems(source, props.showToolCalls, complete, props.liveContinuation);
   const completionHidden = hidden ? new Set(hidden) : undefined;
   const items = projectRunFailureStreaks(
     projectSubagentCompletions(
       sourceItems,
       props.showToolCalls,
       completionHidden,
-      hidden ? createChatSearchMatcher(props.searchQuery ?? "") : undefined,
+      hidden ? props.searchQuery?.matches : undefined,
+      props.soleActiveRunId,
     ),
   );
   if (facts) {
@@ -60,7 +61,6 @@ export function groupChatDisplayItems(
   }
   const complete = hidden ? projectYields(coalesceToolActivityMessages(items)) : undefined;
   const projected = projectYields(coalesceToolActivityMessages(items, completionHidden), complete);
-  // Empty streams count as a resumed handoff. Seed only after that projection, without one.
   const onset =
     streamOnset &&
     !complete &&

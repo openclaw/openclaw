@@ -43,7 +43,6 @@ it.each(["metadata during selection", "policy revoked", "session replaced"] as c
     await closeOpenClawAgentDatabasesAsync(stateDir);
 
     let publication: Promise<void> | undefined;
-    // Hold delivery of the real worker snapshot until the metadata writer commits.
     // oxlint-disable-next-line typescript/unbound-method -- forwarding preserves the worker receiver.
     const emit = Worker.prototype.emit;
     const delivery = vi.spyOn(Worker.prototype, "emit").mockImplementation(function (
@@ -97,7 +96,6 @@ it.each(["metadata during selection", "policy revoked", "session replaced"] as c
         assertCurrentAsync: policy.assertCurrent,
         loading: "direct",
       });
-      // Complete the fake OS process immediately; exec preparation/dispatch stay real.
       command.finish();
       const response = await bridge.handleToolCall({
         threadId: "synthetic-thread",

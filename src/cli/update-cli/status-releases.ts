@@ -4,6 +4,8 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isImplicitLocalGatewayTarget } from "../../gateway/call.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { readGitMetadataDirectories } from "../../infra/git-root.js";
+import { readInstallOwner } from "../../infra/install-owner.js";
 import { compareSemverStrings } from "../../infra/npm-registry-spec.js";
 import { listPackageReleases } from "../../infra/package-release-retention.js";
 import { readPackageReleaseIdentity } from "../../infra/package-release-slot.js";
@@ -15,11 +17,11 @@ import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
 import { confirmGatewayReachable } from "../daemon-cli/restart-health-probe.js";
 
-/** Read-only projection of resident and legacy package-release facts for update status. */
 export async function inspectUpdateReleaseStatus({
   root,
   config,
   update,
+  progressUnavailable,
   inspect,
   remainingMs,
   safeMessage,
@@ -27,6 +29,7 @@ export async function inspectUpdateReleaseStatus({
   root: string | null;
   config: OpenClawConfig;
   update: UpdateCheckResult;
+  progressUnavailable: boolean;
   inspect: <T>(section: string, operation: () => T | Promise<T>, fallback: T) => Promise<T>;
   remainingMs: () => number;
   safeMessage: (message: string) => string;
@@ -44,7 +47,6 @@ export async function inspectUpdateReleaseStatus({
     ? await inspect("package releases", () => listPackageReleases(root), [])
     : [];
 
-  // The selected state slot is independent of the package that invoked this command.
   const selectedRelease = await inspect(
     "resident release",
     () =>
@@ -61,11 +63,14 @@ export async function inspectUpdateReleaseStatus({
         "resident status",
         async () => {
           const localGateway = await isImplicitLocalGatewayTarget({ config });
-          const [cliIdentity, trial, gateway] = await Promise.all([
+          const [cliIdentity, trial, releaseOwner, gateway] = await Promise.all([
             root
               ? inspect("CLI identity", () => readPackageReleaseIdentity(root), undefined)
               : undefined,
             inspect("release trial", readTrial, null),
+            update.installKind === "host"
+              ? null
+              : inspect("release owner", () => readInstallOwner(selectedRelease.path), null),
             !localGateway
               ? Promise.resolve({ kind: "unavailable" as const })
               : confirmGatewayReachable({
@@ -91,29 +96,44 @@ export async function inspectUpdateReleaseStatus({
             !cli.build ||
             !selectedRelease.build ||
             cli.build !== selectedRelease.build;
-          const command = formatCliCommand(
-            comparison !== null && comparison < 0
-              ? `openclaw update --tag ${cli.version}`
-              : "openclaw update",
-          );
-          const notice = split
-            ? comparison !== null && comparison < 0
-              ? `The selected resident release is newer than this CLI. It was not downgraded. To use ${cli.version}, run: ${command}`
-              : comparison !== null && comparison > 0
-                ? `${cli.version} is installed but is not selected by the resident launcher. Run: ${command}`
-                : `CLI and selected release builds differ or could not be verified. Run: ${command}`
-            : gateway.kind !== "responding"
-              ? "Gateway version is not verified; registry freshness describes the CLI only."
-              : gateway.version !== selectedRelease.version ||
-                  !gateway.buildId ||
-                  gateway.buildId !== selectedRelease.build
-                ? `Running Gateway and selected release differ or their builds could not be verified. Run: ${command}`
-                : undefined;
+          const olderCli = comparison !== null && comparison < 0;
+          const trialGitDir = trial
+            ? readGitMetadataDirectories(path.resolve(resolvePrefix(), trial.target))?.commonDir
+            : undefined;
+          const trialCheckout =
+            trialGitDir && path.basename(trialGitDir) === ".git"
+              ? path.dirname(trialGitDir)
+              : trialGitDir;
+          const action =
+            progressUnavailable || releaseOwner
+              ? ""
+              : olderCli
+                ? ` To use ${cli.version}, run: ${formatCliCommand(`openclaw update --tag ${cli.version}`)}`
+                : ` Run: ${formatCliCommand("openclaw update")}`;
+          const handoffOwner =
+            trial && ["pending", "trial", "restoring"].includes(trial.phase) ? null : releaseOwner;
+          const notice = handoffOwner
+            ? `${handoffOwner.displayName} selected the active release, so this CLI cannot update it. ${handoffOwner.owner === "macos-app" ? "To hand Gateway updates to this installation, follow https://docs.openclaw.ai/platforms/mac/switch-to-npm" : handoffOwner.updateHint}`
+            : split
+              ? olderCli
+                ? `The selected resident release is newer than this CLI. It was not downgraded.${action}`
+                : comparison !== null && comparison > 0
+                  ? `${cli.version} is installed but is not selected by the resident launcher.${action}`
+                  : `CLI and selected release builds differ or could not be verified.${action}`
+              : gateway.kind !== "responding"
+                ? "Gateway version is not verified; registry freshness describes the CLI only."
+                : gateway.version !== selectedRelease.version ||
+                    !gateway.buildId ||
+                    gateway.buildId !== selectedRelease.build
+                  ? `Running Gateway and selected release differ or their builds could not be verified.${action}`
+                  : undefined;
           return {
             cli,
             registryScope: "cli",
             selectedRelease,
             trial,
+            ...(trialCheckout ? { trialCheckout } : {}),
+            ...(releaseOwner ? { releaseOwner } : {}),
             gateway,
             gatewayScope: localGateway ? "local" : "remote",
             split,
@@ -123,6 +143,7 @@ export async function inspectUpdateReleaseStatus({
         undefined,
       )
     : undefined;
+  const selectedReleaseLabel = releaseStatus ? "Release directory" : "Active release";
   const releaseRows = [
     ...(releaseStatus
       ? [
@@ -145,7 +166,7 @@ export async function inspectUpdateReleaseStatus({
             ? [
                 {
                   Item: "Release trial",
-                  Value: `${releaseStatus.trial.version} · build ${releaseStatus.trial.buildId ?? "unknown"} · ${releaseStatus.trial.phase}${releaseStatus.trial.phase === "pending" ? " · starts on the next Gateway start; running Gateway unchanged" : ""}${releaseStatus.trial.outcome ? " (historical outcome)" : ""}${releaseStatus.trial.outcome?.reason ? ` · ${releaseStatus.trial.outcome.reason}` : ""}`,
+                  Value: `${releaseStatus.trial.version}${releaseStatus.trialCheckout ? ` · Git build of ${releaseStatus.trialCheckout}` : ""} · build ${releaseStatus.trial.buildId ?? "unknown"} · ${releaseStatus.trial.phase}${releaseStatus.trial.phase === "pending" ? " · starts on the next Gateway start; running Gateway unchanged" : ""}${releaseStatus.trial.outcome ? " (historical outcome)" : ""}${releaseStatus.trial.outcome?.reason ? ` · ${releaseStatus.trial.outcome.reason}` : ""}`,
                 },
               ]
             : []),
@@ -166,7 +187,7 @@ export async function inspectUpdateReleaseStatus({
       ? [{ Item: "Package recovery", Value: packageActivationError }]
       : []),
     ...packageReleases.map((release) => ({
-      Item: release.selected ? "Active release" : "Retained release",
+      Item: release.selected ? selectedReleaseLabel : "Retained release",
       Value: `${release.id} · version ${release.version ?? "unknown"} · build ${release.build ?? "unknown"}${release.leased ? " · in use" : ""}`,
     })),
   ];

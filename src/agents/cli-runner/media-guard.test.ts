@@ -1,4 +1,3 @@
-/** Paired-node attachment guard behavior through the real CLI execution entry point. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";

@@ -28,7 +28,6 @@ import {
 } from "./plugin-state-store.retention.js";
 import { prepareRegisterParams } from "./plugin-state-store.validation.js";
 
-/** The executing worker owns the transaction containing this exact native binding predicate. */
 export function deletePluginStateNativeBinding(
   store: PluginStateDatabase,
   plan: PluginStateNativeBindingPlan,
@@ -56,7 +55,6 @@ export function deletePluginStateNativeBinding(
   return { status: "deleted", value: raw };
 }
 
-/** Restore the removed payload only while its key remains absent; a successor always wins. */
 export function restorePluginStateNativeBinding(
   store: PluginStateDatabase,
   plan: PluginStateNativeBindingPlan,
@@ -90,7 +88,6 @@ export function clearPluginStateNamespace(
   pluginStatePublication.stageDeletions(db, result.rows);
 }
 
-/** The caller owns the transaction containing admission, expiry cleanup, and insertion. */
 export function registerPluginStateEntryIfAbsent(
   store: PluginStateDatabase,
   params: Omit<PluginStateRegisterEntryParams, "createdAtMs">,
@@ -104,7 +101,6 @@ export function registerPluginStateEntryIfAbsent(
     path: store.path,
   });
   deleteExpiredPluginStateEntries(store.db, now, params);
-  // The conflict predicate also replaces an expired key beyond the bounded sweep.
   const inserted = insertPluginStateEntryIfAbsent(
     store.db,
     bindPluginStateEntry({ ...params, createdAt: now, expiresAt }),
@@ -113,7 +109,6 @@ export function registerPluginStateEntryIfAbsent(
   if (!inserted) {
     return false;
   }
-  // Capacity failure rolls back the insert and its staged receipt together.
   assertCanInsertPluginStateEntry({ store, ...params, now, additionalEntries: 0 });
   enforcePostRegisterLimits({
     store,
@@ -124,7 +119,6 @@ export function registerPluginStateEntryIfAbsent(
   return true;
 }
 
-/** Apply a prepared update after the caller has read and checked the current row. */
 export function updatePluginStateEntry(
   store: PluginStateDatabase,
   params: Omit<PluginStateRegisterEntryParams, "createdAtMs">,
@@ -145,7 +139,6 @@ export function updatePluginStateEntry(
   enforcePostRegisterLimits({ ...params, store, now, protectedKey: params.key });
 }
 
-/** The caller owns the transaction containing the authoritative comparison and deletion. */
 export function deletePluginStateEntryIfEqual(
   store: PluginStateDatabase,
   params: {
@@ -162,7 +155,6 @@ export function deletePluginStateEntryIfEqual(
   return deletePluginStateEntry(store.db, params) > 0;
 }
 
-/** Decode inside the caller's write transaction so corrupt JSON rolls back deletion. */
 export function consumePluginStateEntry(
   store: PluginStateDatabase,
   params: { pluginId: string; namespace: string; key: string },

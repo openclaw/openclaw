@@ -1,6 +1,8 @@
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
+import { mainSessionTarget } from "../../../test/helpers/main-session-target.js";
 import { buildMemorySystemPromptAddition } from "../../context-engine/delegate.js";
+import { LegacyContextEngine } from "../../context-engine/legacy.js";
 import {
   registerContextEngineForOwner,
   resolveContextEngine,
@@ -19,6 +21,7 @@ import {
 import { limitHistoryTurns } from "../embedded-agent-runner/history.js";
 import * as pressure from "../embedded-agent-runner/run/preemptive-compaction.js";
 import { OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE } from "../internal-runtime-context.js";
+import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import {
   assembleHarnessContextEngine,
   bootstrapHarnessContextEngine,
@@ -106,6 +109,24 @@ function toolCallMessage(id: string, timestamp: number) {
 }
 
 describe("harness context engine lifecycle", () => {
+  it("stops before assembly when the scheduled notice cannot be handed off", async () => {
+    const assemble = vi.fn<ContextEngine["assemble"]>();
+    const failure = new Error("Notice inbox is busy");
+    await expect(
+      prepareHarnessContextEnginePrompt({
+        ...promptDefaults,
+        contextEngine: createContextEngine({ assemble }),
+        messages: [],
+        prompt: "Import finished",
+        beforePrompt: async () => {
+          throw failure;
+        },
+        warn() {},
+      }),
+    ).rejects.toBe(failure);
+    expect(assemble).not.toHaveBeenCalled();
+  });
+
   it.each(["assemble", "prompt", "fallback"] as const)(
     "shares the history budget without rescanning the rendered prompt (%s)",
     async (operation) => {
@@ -284,6 +305,82 @@ describe("harness context engine lifecycle", () => {
     },
   );
 
+  it.each([
+    { name: "keeps every message", keep: 0, shortened: undefined },
+    { name: "drops an older message", keep: 1, shortened: true },
+  ])("reports whether an engine that calls itself legacy $name", async ({ keep, shortened }) => {
+    const messages = ["first", "second", "third"].map((content, timestamp) => ({
+      role: "user" as const,
+      content,
+      timestamp,
+    }));
+    const prepared = await prepareHarnessContextEnginePrompt({
+      sessionId: "coverage",
+      modelId: "synthetic",
+      promptBudget: {
+        contextTokens: 100_000,
+        reserveTokens: 0,
+        systemPrompt: "stable",
+        prompt: "hello",
+      },
+      messages,
+      contextEngine: createContextEngine({
+        info: { id: "legacy", name: "Plugin" },
+        assemble: async (params) => ({
+          messages: params.messages.slice(keep),
+          estimatedTokens: 0,
+        }),
+      }),
+      repairToolUseResultPairing: false,
+      isOpenAIResponsesApi: false,
+      warn: () => {},
+    });
+    expect(prepared.historyShortened).toBe(shortened);
+  });
+
+  it.each([true, false])(
+    "reports complete history from the built-in engine after tool repair (OpenAI Responses: %s)",
+    async (isOpenAIResponsesApi) => {
+      const messages: AgentMessage[] = [
+        { role: "user", content: "read it", timestamp: 1 },
+        makeAgentAssistantMessage({
+          content: [
+            { type: "toolCall", id: "call_1", name: "read", arguments: {} },
+            { type: "toolCall", id: "call_2", name: "read", arguments: {} },
+          ],
+          stopReason: "toolUse",
+          timestamp: 2,
+        }),
+        {
+          role: "toolResult",
+          toolCallId: "call_1",
+          toolName: "read",
+          content: [{ type: "text", text: "first file" }],
+          isError: false,
+          timestamp: 3,
+        },
+        makeAgentAssistantMessage({ content: [{ type: "text", text: "done" }], timestamp: 4 }),
+      ];
+      const prepared = await prepareHarnessContextEnginePrompt({
+        sessionId: "coverage",
+        modelId: "synthetic",
+        promptBudget: {
+          contextTokens: 100_000,
+          reserveTokens: 0,
+          systemPrompt: "stable",
+          prompt: "hello",
+        },
+        messages,
+        contextEngine: new LegacyContextEngine(),
+        repairToolUseResultPairing: true,
+        isOpenAIResponsesApi,
+        warn: () => {},
+      });
+      expect(prepared.messages.length).toBeGreaterThanOrEqual(messages.length);
+      expect(prepared).not.toHaveProperty("historyShortened");
+    },
+  );
+
   it("bounds oversized assembly without changing stored messages", async () => {
     const messages = [
       textMessage("user", "old history ".repeat(500), 1),
@@ -379,9 +476,7 @@ describe("harness context engine lifecycle", () => {
     expect(buildMemorySystemPromptAddition({ availableTools: new Set() })).toBe("## Memory Recall");
   });
 
-  it("keeps persisted runtime-context carriers in place for append-only replay policies", async () => {
-    // Prefix-bound thinking (Anthropic family) is signed over every earlier message,
-    // including the carrier that followed its user turn; assembly must not drop it.
+  it("keeps persisted runtime-context carriers in place during assembly", async () => {
     const visibleUser = textMessage("user", "visible ask", 1);
     const persistedCarrier = runtimeContextMessage("persisted runtime context", 2);
     const visibleAssistant = textMessage("assistant", "visible answer", 3);
@@ -393,7 +488,6 @@ describe("harness context engine lifecycle", () => {
     await assembleHarnessContextEngine({
       contextEngine: createContextEngine({ assemble }),
       ...assemblySession,
-      appendOnlyRuntimeContext: true,
       messages: [visibleUser, persistedCarrier, visibleAssistant],
       modelId: "claude-test",
     });
@@ -413,7 +507,7 @@ describe("harness context engine lifecycle", () => {
       const messages = [...original];
       const contextEngine = createContextEngine({
         assemble: vi.fn(async ({ messages: workingMessages }) => {
-          expect(workingMessages).toEqual([first, second]);
+          expect(workingMessages).toEqual(original);
           workingMessages.reverse();
           workingMessages.pop();
           throw new Error("assembly failed after windowing");
@@ -444,12 +538,7 @@ describe("harness context engine lifecycle", () => {
       runtimeSettings?: ContextEngineRuntimeSettings;
       sessionTarget?: ContextEngineRuntimeContext["sessionTarget"];
     }> = [];
-    const sessionTarget = {
-      agentId: "main",
-      sessionId,
-      sessionKey,
-      storePath: "/tmp/state/openclaw.sqlite",
-    };
+    const sessionTarget = mainSessionTarget(sessionId, sessionKey, "/tmp/state/openclaw.sqlite");
     const bootstrapRuntimeContext = {
       transcriptStorage: { kind: "sqlite" as const },
       sessionTarget,
@@ -540,7 +629,6 @@ describe("harness context engine lifecycle", () => {
     }
   });
 
-  // #75541: malformed plugin results must fail before poisoning activeSession.messages.
   it.each([
     { result: undefined, error: /context engine "broken-engine"[\s\S]*messages/ },
     { result: { messages: null, estimatedTokens: 0 }, error: /messages of type null/ },

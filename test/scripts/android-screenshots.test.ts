@@ -1,5 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -10,6 +19,44 @@ const IMAGEMAGICK_CONVERT = "/usr/bin/convert";
 const IMAGEMAGICK_IDENTIFY = "/usr/bin/identify";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const command = (file: string, args: string[]) => spawnSync(file, args, { encoding: "utf8" });
+
+it.skipIf(process.platform === "win32")(
+  "waits for the snooze emulator and its offline ADB transport to settle",
+  () => {
+    const root = tempDirs.make("openclaw-snooze-teardown-");
+    const receipt = path.join(root, "process-status.txt");
+    writeFileSync(
+      receipt,
+      `serial=emulator-5554\n 42 5 Sl 01:59 /sdk/qemu-system-x86_64-headless -avd fixture\nemulator_stop_deadline=${Math.floor(Date.now() / 1000) + 30}\n`,
+    );
+    utimesSync(receipt, new Date(0), new Date(0));
+    writeFileSync(
+      path.join(root, "adb"),
+      '#!/bin/sh\necho "List of devices attached"\n[ -f first ] || printf "emulator-5554\\toffline\\n"\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      path.join(root, "ps"),
+      "#!/bin/sh\nif [ ! -f first ]; then : > first; elif [ ! -f second ]; then : > second; else exit 1; fi\necho S\n",
+      { mode: 0o755 },
+    );
+    const result = spawnSync(
+      process.execPath,
+      [path.resolve("apps/android/scripts/verify-snooze-emulator-exit.mjs"), receipt],
+      {
+        cwd: root,
+        encoding: "utf8",
+        env: { PATH: root },
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual([
+      'Teardown: pid=42 state=S ADB=["emulator-5554\\toffline"]',
+      "Teardown: pid=42 state=S ADB=[]",
+      "Teardown: pid=42 state=gone ADB=[]",
+    ]);
+  },
+);
 
 const runAndroidScreenshots = (args: string[], env: NodeJS.ProcessEnv = {}, script = SCRIPT) =>
   spawnSync("bash", [script, ...args], {
@@ -104,7 +151,6 @@ esac
 printf '%s\\n' '${"a".repeat(40)}'
 `,
   );
-  // Readiness polling is exercised without spending real time between fixed UI states.
   executable(root, "sleep", "exit 0\n");
   const result = run({
     ADB: adb,
@@ -382,4 +428,169 @@ it.runIf(existsSync(IMAGEMAGICK_CONVERT) && existsSync(IMAGEMAGICK_IDENTIFY))(
       expect(encoding.stdout).toContain("components 3");
     }
   },
+);
+
+it.skipIf(process.platform === "win32").each(["Node", "capture driver"])(
+  "preserves the previous snooze proof when the %s is missing",
+  (missing) => {
+    const { root } = captureFixture("phone");
+    const tools = path.join(root, "bin");
+    mkdirSync(tools);
+    for (const tool of ["dirname", "uname"]) {
+      symlinkSync(
+        command("/bin/sh", ["-c", 'command -v "$1"', "sh", tool]).stdout.trim(),
+        path.join(tools, tool),
+      );
+    }
+    if (missing === "capture driver") {
+      symlinkSync(process.execPath, path.join(tools, "node"));
+    }
+    const output = path.join(root, ".artifacts/android-snooze-proof/after");
+    mkdirSync(output, { recursive: true });
+    const receipt = path.join(output, "process-status.txt");
+    writeFileSync(receipt, "previous capture");
+    const result = spawnSync(
+      "/bin/bash",
+      [path.join(root, SCRIPT), "--skip-build", "--snooze-proof", "after"],
+      {
+        env: { HOME: root, PATH: tools },
+        encoding: "utf8",
+      },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      missing === "Node" ? "requires Node.js" : "capture-session-snooze.mjs",
+    );
+    expect(readFileSync(receipt, "utf8")).toBe("previous capture");
+  },
+);
+
+it.skipIf(process.platform === "win32").each(["before", "after"] as const)(
+  "captures the synthetic Android snooze %s artifacts",
+  (phase) => {
+    const { root } = captureFixture("phone");
+    const tools = path.join(root, "bin");
+    mkdirSync(tools);
+    for (const tool of [
+      "awk",
+      "bash",
+      "cat",
+      "date",
+      "dirname",
+      "find",
+      "grep",
+      "mkdir",
+      "ps",
+      "rm",
+      "sed",
+      "sleep",
+      "sort",
+      "tail",
+      "tr",
+      "uname",
+      "wc",
+    ]) {
+      symlinkSync(
+        command("/bin/sh", ["-c", 'command -v "$1"', "sh", tool]).stdout.trim(),
+        path.join(tools, tool),
+      );
+    }
+    symlinkSync(process.execPath, path.join(tools, "node"));
+    cpSync("apps/android/scripts", path.join(root, "apps/android/scripts"), { recursive: true });
+    const apk = path.join(
+      root,
+      "apps/android/app/build/outputs/apk/play/debug",
+      "fixture-play-debug.apk",
+    );
+    mkdirSync(path.dirname(apk), { recursive: true });
+    writeFileSync(apk, "prebuilt fixture");
+    const emulator = executable(
+      tools,
+      "emulator",
+      `if [[ "$1" == -list-avds ]]; then echo OpenClaw_Screenshots_API36; exit 0; fi
+: > "$PROOF_ROOT/booted"
+while [[ -f "$PROOF_ROOT/booted" ]]; do sleep 0.05; done`,
+    );
+    const adb = executable(
+      tools,
+      "adb",
+      `cd "$PROOF_ROOT"
+if [[ "$1" == devices ]]; then
+  echo 'List of devices attached'
+  if [[ -f booted ]]; then printf 'emulator-fixture\\tdevice\\n'; fi
+  exit 0
+fi
+[[ "$1" == "-s" && "$2" == "emulator-fixture" ]]
+shift 2
+case "$*" in
+  'wait-for-device') ;;
+  'emu kill') rm -f booted ;;
+  'install -r '*) [[ "$3" == "$PROOF_APK" && -f "$3" ]]; printf '%s\\n' "$3" > installed ;;
+  'shell getprop ro.kernel.qemu'|'shell getprop sys.boot_completed') echo 1 ;;
+  'shell cmd time_zone_detector is_auto_detection_enabled') echo true ;;
+  'shell getprop persist.sys.timezone') echo UTC ;;
+  'shell wm size') echo 'Physical size: 1440x2560' ;;
+  'shell wm density') echo 'Physical density: 560' ;;
+  'shell wm '*|'shell cmd '*|'shell settings '*|'shell svc '*|'shell pm '*|'shell input keyevent 224'|'shell input keyevent 82') ;;
+  'shell am force-stop '*|'shell am start '*) ;;
+  'shell input tap 2 4'|'shell input tap 3 5') ;;
+  'shell input tap 6 8') echo sleeping > screen ;;
+  'shell input swipe 4 6 4 6 800') echo active-menu > screen ;;
+  'shell input swipe 5 7 5 7 800') echo sleeping-menu > screen ;;
+  'shell input keyevent 4') echo recent > screen ;;
+  'exec-out uiautomator dump /dev/tty')
+    if [[ ! -f screen ]]; then echo 'waiting for root'; echo recent > screen; exit 0; fi
+    echo 'UIAutomator diagnostic'
+    printf '<?xml version="1.0"?><hierarchy><node>'
+    emit() { printf '<node %s="%s" bounds="[%s,%s][%s,%s]"/>' "$1" "$2" "$3" "$4" "$(($3+2))" "$(($4+2))"; }
+    case "$(cat screen)" in
+      recent)
+        emit content-desc 'Show&#32;Sidebar' 1 3; emit text Threads 2 4
+        emit text Recent 0 0; emit text Current 0 0; emit text 'Trip checklist' 3 5
+        if [[ "$PROOF_PHASE" == before ]]; then emit text 'Weekend reading' 4 6; else emit text Snoozed 5 7; fi ;;
+      active-menu)
+        if [[ "$PROOF_PHASE" == before ]]; then emit text Pin 0 0; else emit text 'Update the Gateway to change personal session pins.' 0 0; emit text Snooze 0 0; fi ;;
+      sleeping) emit text 'Weekend reading' 4 6; emit text 'Wakes tomorrow' 0 0 ;;
+      sleeping-menu)
+        if [[ "$PROOF_PHASE" == before ]]; then emit text Pin 0 0; else emit text 'Wake session · tomorrow' 0 0; fi ;;
+    esac
+    echo '</node></hierarchy>'; echo 'Hierarchy dumped to /dev/tty' ;;
+  'exec-out screencap -p') printf '\\211PNG\\r\\n\\032\\n' ;;
+  *) echo "unexpected adb command: $*" >&2; exit 97 ;;
+esac`,
+    );
+    const result = spawnSync(
+      "/bin/bash",
+      [path.join(root, SCRIPT), "--skip-build", "--snooze-proof", phase],
+      {
+        env: {
+          HOME: root,
+          PATH: tools,
+          ADB: adb,
+          ANDROID_EMULATOR: emulator,
+          PROOF_ROOT: root,
+          PROOF_PHASE: phase,
+          PROOF_APK: apk,
+        },
+        encoding: "utf8",
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(path.join(root, "installed"), "utf8").trim()).toBe(apk);
+    expect(existsSync(path.join(root, "booted"))).toBe(false);
+    const output = path.join(root, ".artifacts/android-snooze-proof", phase);
+    const phaseCapture = phase === "after" ? "threads-snoozed" : "threads-no-snoozed-pill";
+    for (const name of ["threads-recent", phaseCapture, "active-row-menu", "snoozed-row-menu"]) {
+      const xml = readFileSync(path.join(output, name + ".xml"), "utf8");
+      expect(xml.startsWith("<?xml")).toBe(true);
+      expect(xml.endsWith("</hierarchy>")).toBe(true);
+      expect(readFileSync(path.join(output, name + ".png"))).toEqual(
+        Buffer.from("89504e470d0a1a0a", "hex"),
+      );
+    }
+    expect(readFileSync(path.join(output, "last-ui-dump.txt"), "utf8")).toContain(
+      "Hierarchy dumped",
+    );
+  },
+  30_000,
 );

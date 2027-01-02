@@ -48,7 +48,6 @@ export async function loginWeb(
     );
   };
   const waitForCredentialPersistence = async () => {
-    // Baileys schedules the final LID key write on nextTick after reporting open.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
@@ -148,7 +147,6 @@ export async function loginWeb(
     runtime.error(danger(`WhatsApp Web connection ended before fully opening. ${result.message}`));
     throw new Error(result.message, { cause: result.error });
   } finally {
-    // Let Baileys flush any final events before closing the socket.
     setTimeout(closeWaSocket, 500, sock);
   }
 }

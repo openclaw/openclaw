@@ -44,7 +44,6 @@ beforeAll(async () => {
   candidateAuthorityBundledPluginsDir = candidateAuthorityRuntime.bundledPluginsDir;
 });
 afterEach(async () => {
-  // Vitest can enter teardown while the timed-out body's child and state cleanup still unwind.
   try {
     await testFixture.cleanup();
   } finally {
@@ -207,7 +206,6 @@ it.for(["healthy", "candidate-owner-replaced", "doctor-owner-replaced"] as const
               },
             });
             try {
-              // The record precedes the receipt; process settlement and socket delivery are unordered.
               const settled = pending.then(
                 () => {
                   if (!fs.existsSync(readyPath)) {
@@ -249,7 +247,6 @@ it.for(["healthy", "candidate-owner-replaced", "doctor-owner-replaced"] as const
               }
             } finally {
               fs.writeFileSync(proceed, "go");
-              // An assertion or malformed observation cannot abandon a live child.
               await pending;
             }
             return await pending;

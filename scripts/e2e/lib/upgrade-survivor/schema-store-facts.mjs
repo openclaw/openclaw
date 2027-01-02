@@ -1,4 +1,3 @@
-// Inspect crash copies, never recover the fixture before the previous release does.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -8,7 +7,6 @@ import { DatabaseSync } from "node:sqlite";
 const suffixes = ["", "-wal", "-shm"];
 const positiveVersion = (value) => Number.isSafeInteger(value) && value > 0;
 function storePaths(stateDir) {
-  // Only live owner paths: migration snapshots can contain identical basenames.
   const result = [path.join(stateDir, "state", "openclaw.sqlite")];
   const agents = path.join(stateDir, "agents");
   if (fs.existsSync(agents)) {

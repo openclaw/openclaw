@@ -108,7 +108,6 @@ export function mockRequests(
 
 export function createFirstRunContext(refreshError?: string, beforeRefresh?: () => Promise<void>) {
   const base = createContext();
-  // Replace the base capability only after installing the publishing Gateway.
   base.runtimeConfig.dispose();
   const { request, setupOptions } = base;
   const client = createTestGatewayClient((...args) =>

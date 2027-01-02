@@ -208,6 +208,7 @@ describe("cli-session helpers", () => {
   it("validates a forked binding against the child's account before resuming it", () => {
     const forked = forkCliSessionBindings(
       {
+        sessionId: "parent",
         cliSessionBindings: {
           "claude-cli": {
             sessionId: "native-parent",
@@ -219,15 +220,16 @@ describe("cli-session helpers", () => {
         },
       },
       () => true,
+      "fork",
     );
     const binding = forked?.["claude-cli"];
     const reuse = reuseBinding(binding);
 
-    // The fork marker never bypasses the fingerprint checks.
     expect(binding).toEqual({
       sessionId: "native-parent",
       resumeCheckpointId: "parent-checkpoint",
       forkNextResume: true,
+      transcriptCursor: { localSessionId: "fork", entryId: "input", runId: "run" },
       ...auth,
     });
     expect(reuse({ authProfileId: "anthropic:personal", authEpoch: "auth-epoch-b" })).toEqual(
@@ -348,7 +350,6 @@ describe("cli-session helpers", () => {
   ] as const)(
     "accepts stored auth epoch (%s, %s) on upgrade to v%s",
     (storedVersion, storedEpoch, currentVersion, profile) => {
-      // The last row is a pre-v4 Gemini binding without an identity fingerprint.
       expect(
         reuseBinding({
           ...fingerprint,

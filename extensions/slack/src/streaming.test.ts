@@ -225,7 +225,7 @@ describe("stopSlackStream finalize error handling", () => {
     ).rejects.toMatchObject(rejectedTail);
     await expect(stopSlackStream({ session })).rejects.toMatchObject(rejectedTail);
     markSlackStreamFallbackDelivered(session);
-    await expect(stopSlackStream({ session })).resolves.toEqual({});
+    await expect(stopSlackStream({ session })).resolves.toEqual({ rejected: "team_not_found" });
     await expect(stopSlackStream({ session })).resolves.toEqual({});
     expect(stop).toHaveBeenCalledTimes(2);
     expect(stop.mock.calls[1]?.[0]).not.toHaveProperty("markdown_text");
@@ -268,7 +268,9 @@ describe("stopSlackStream finalize error handling", () => {
     const metadata = { event_type: "openclaw.reply", event_payload: { turn: "qa" } };
 
     await appendSlackStream({ session, text: "short committed reply", chunks: [] });
-    await expect(stopSlackStream({ session, metadata })).resolves.toEqual({});
+    await expect(stopSlackStream({ session, metadata })).resolves.toEqual({
+      rejected: "user_not_found",
+    });
     await expect(stopSlackStream({ session, metadata })).resolves.toEqual({});
 
     expect(startStream).toHaveBeenCalledExactlyOnceWith(
