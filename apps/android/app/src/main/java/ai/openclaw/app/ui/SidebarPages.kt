@@ -48,6 +48,7 @@ internal enum class SidebarDestination(
   Desktop(stableId = "desktop", symbol = R.drawable.ic_symbol_desktop_windows, settingsRoute = SettingsRoute.Desktop),
   Agents(stableId = "agents", symbol = R.drawable.ic_symbol_smart_toy, settingsRoute = SettingsRoute.Agents),
   Skills(stableId = "skills", symbol = R.drawable.ic_symbol_book, settingsRoute = SettingsRoute.Skills),
+  Plugins(stableId = "plugins", symbol = R.drawable.ic_symbol_extension, settingsRoute = SettingsRoute.Plugins),
   ;
 
   @Composable

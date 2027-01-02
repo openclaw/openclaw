@@ -86,21 +86,22 @@ private fun chatFastModeChangeAllowed(
   viewModel: MainViewModel,
   owner: ChatComposerOwner,
 ): Boolean {
+  val chat = viewModel.chatControllerFor(owner)
   val session =
-    viewModel.chatSessions.value.firstOrNull {
-      isActiveSessionChoice(it.key, viewModel.chatSessionKey.value, viewModel.mainSessionKey.value)
+    chat.sessions.value.firstOrNull {
+      isActiveSessionChoice(it.key, chat.sessionKey.value, viewModel.mainSessionKey.value)
     }
-  val requestSupported = fastModeRequestSupportedForSelection(viewModel.chatSelectedModelRef.value, session?.modelProvider, viewModel.chatModelCatalog.value)
+  val requestSupported = fastModeRequestSupportedForSelection(chat.selectedModelRef.value, session?.modelProvider, chat.modelCatalog.value)
   return chatFastModeControlEnabled(
     supported = fastModeSupportedForSelection(requestSupported, hasConfiguredFastModeOverride = session?.fastMode != null),
     writeAuthorized = operatorScopesAllowWrite(viewModel.operatorScopes.value),
     connected = viewModel.gatewayConnectionDisplay.value.isConnected,
-    gatewayAvailable = viewModel.chatHealthOk.value,
-    loading = viewModel.chatHistoryLoading.value || viewModel.chatSessionCreating.value,
+    gatewayAvailable = chat.healthOk.value,
+    loading = chat.historyLoading.value || viewModel.chatSessionCreating.value,
     sending = owner in viewModel.chatComposerState.sendStates.value,
-    activeRun = viewModel.pendingRunCount.value > 0,
-    streaming = viewModel.chatStreamingAssistant.value?.text != null,
-    settingsMutationPending = viewModel.chatSessionKey.value in viewModel.chatPendingSessionSettingsKeys.value,
+    activeRun = chat.pendingRunCount.value > 0,
+    streaming = chat.streamingAssistant.value?.text != null,
+    settingsMutationPending = chat.sessionKey.value in chat.pendingSessionSettingsKeys.value,
   )
 }
 
@@ -112,18 +113,19 @@ internal fun ChatModelSheet(
   onDismiss: () -> Unit,
   onSignIn: (String) -> Unit,
 ) {
-  val catalog by viewModel.chatModelCatalog.collectAsState()
+  val chat = remember(opening) { viewModel.chatControllerFor(opening.composerOwner) }
+  val catalog by chat.modelCatalog.collectAsState()
   val favorites by viewModel.modelFavorites.collectAsState()
   val recents by viewModel.modelRecents.collectAsState()
-  val selectedRef by viewModel.chatSelectedModelRef.collectAsState()
-  val defaultRef by viewModel.chatDefaultModelRef.collectAsState()
-  val sessions by viewModel.chatSessions.collectAsState()
+  val selectedRef by chat.selectedModelRef.collectAsState()
+  val defaultRef by chat.defaultModelRef.collectAsState()
+  val sessions by chat.sessions.collectAsState()
   val mainSessionKey by viewModel.mainSessionKey.collectAsState()
-  val levels by viewModel.chatThinkingLevelSelection.collectAsState()
-  val level by viewModel.chatThinkingLevel.collectAsState()
-  val generation by viewModel.chatSelectionGeneration.collectAsState()
-  val pendingKeys by viewModel.chatPendingSessionSettingsKeys.collectAsState()
-  val errorText by viewModel.chatError.collectAsState()
+  val levels by chat.thinkingLevelSelection.collectAsState()
+  val level by chat.thinkingLevel.collectAsState()
+  val generation by chat.selectionGeneration.collectAsState()
+  val pendingKeys by chat.pendingSessionSettingsKeys.collectAsState()
+  val errorText by chat.errorText.collectAsState()
   val providers by viewModel.modelAuthProviders.collectAsState()
   val methods by viewModel.providerSignInMethods.collectAsState()
   val providersLoading by viewModel.providerModelCatalogRefreshing.collectAsState()
@@ -136,15 +138,15 @@ internal fun ChatModelSheet(
   var changedModel by remember { mutableStateOf<String?>(null) }
   var changed by remember { mutableStateOf(false) }
 
-  fun currentSession() = viewModel.chatSessions.value.firstOrNull { isActiveSessionChoice(it.key, opening.sessionKey, viewModel.mainSessionKey.value) }
+  fun currentSession() = chat.sessions.value.firstOrNull { isActiveSessionChoice(it.key, opening.sessionKey, viewModel.mainSessionKey.value) }
 
-  fun currentModel(ref: String) = viewModel.chatModelCatalog.value.firstOrNull { it.providerQualifiedRef() == ref }
+  fun currentModel(ref: String) = chat.modelCatalog.value.firstOrNull { it.providerQualifiedRef() == ref }
 
   fun canChooseModel() = admit() && currentSession()?.modelSelectionLocked != true
 
   fun selectionIsCurrent() =
-    admit() && viewModel.isCurrentChatSelection(opening.composerOwner, generation) &&
-      viewModel.chatSelectedModelRef.value == selectedRef && viewModel.chatThinkingLevelSelection.value.options == levels.options
+    admit() && viewModel.isCurrentChatComposerOwner(opening.composerOwner) && chat.selectionGeneration.value == generation &&
+      chat.selectedModelRef.value == selectedRef && chat.thinkingLevelSelection.value.options == levels.options
 
   ChatModelSheetContent(
     opening = opening,
@@ -168,7 +170,7 @@ internal fun ChatModelSheet(
       if (canChooseModel() && (ref == null || currentModel(ref)?.let(::chatModelPickerAction) == ChatModelPickerAction.Select)) {
         changed = true
         changedModel = ref ?: defaultRef
-        viewModel.setChatSessionModel(opening.sessionKey, ref)
+        chat.setSessionModel(opening.sessionKey, ref)
       }
     },
     onOpenProviders = { ref ->
@@ -200,14 +202,14 @@ internal fun ChatModelSheet(
       if (selectionIsCurrent()) {
         changed = true
         changedModel = null
-        viewModel.setChatThinkingLevel(next)
+        chat.setThinkingLevel(next)
       }
     },
     onFastChange = { enabled ->
       if (selectionIsCurrent() && chatFastModeChangeAllowed(viewModel, opening.composerOwner)) {
         changed = true
         changedModel = null
-        viewModel.setChatSessionFastMode(opening.sessionKey, enabled, clearOverride = !requestSupportsFast)
+        chat.setSessionFastMode(opening.sessionKey, enabled, clearOverride = !requestSupportsFast)
       }
     },
   )

@@ -97,8 +97,7 @@ internal fun ShellDestination(
             onBoardOpenChange = { nav.sessionBoard = it },
             onOpenSession = onOpenSession,
             onNewChat = {
-              viewModel.startNewChat(worktree = false)
-              nav.openDetailTab(Tab.Chat)
+              if (viewModel.startNewChat()) nav.openDetailTab(Tab.Chat)
             },
             onOpenSearch = onOpenCommand,
             onOpenAutomations = { nav.openSettingsRoute(SettingsRoute.CronJobs) },
@@ -146,10 +145,20 @@ internal fun ShellDestination(
           LaunchedEffect(nav, gatewayId) { if (!nav.automationMatchesGateway(viewModel.activeGatewayStableId.value)) nav.back() }
           return@CompositionLocalProvider
         }
-        val automationJobId = nav.automationJobId
-        if (automationJobId != null) {
-          CronJobDetailSettingsScreen(viewModel = viewModel, jobId = automationJobId, jobName = null, onBack = nav::back)
-        } else {
+        CompositionLocalProvider(
+          LocalShellLinks provides
+            ShellLinks(
+              openMenu = onOpenSidebar.takeIf { showSidebarButton },
+              openGateway = { nav.openSettingsRoute(SettingsRoute.Gateway) },
+              openFiles = { nav.openDetailTab(Tab.Files) },
+              openChat = { sessionKey, agentId ->
+                viewModel.switchChatSession(sessionKey, agentId)
+                nav.selectTab(Tab.Chat)
+              },
+              automationJobId = nav.automationJobId,
+              openAutomationFromList = nav::openAutomationFromList,
+            ),
+        ) {
           SettingsShellScreen(
             viewModel = viewModel,
             route = nav.settingsRoute,

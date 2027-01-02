@@ -45,7 +45,7 @@ export const TYPEFACES = Object.fromEntries(
   { label: string; stack: string; asset: `fonts/${TypefaceId}.css` | undefined }
 >;
 
-const THEME_TYPEFACES = {
+export const THEME_TYPEFACES = {
   claw: { ui: "instrument-sans", chat: "instrument-sans" },
   knot: { ui: "geist", chat: "geist" },
   dash: { ui: "dm-sans", chat: "fraunces" },

@@ -111,7 +111,7 @@ it.each(["unchanged", "stopped", "replaced"] as const)(
       sendAttempts: 1,
       sendRunId: "rejected-initial",
     });
-    onTestFinished(() => setChatQueuePaused(host, false));
+    onTestFinished(() => void setChatQueuePaused(host, false));
     prepareInitialTurnHandoff(host.sessionKey, item, Promise.resolve(true));
     expect(admitInitialTurnHandoff(host, host.sessionKey)).toBe(true);
     try {
@@ -393,7 +393,7 @@ it.each(["before", "after"] as const)(
       },
     });
     onTestFinished(chatOutboxOwner(host).subscribe(host));
-    onTestFinished(() => setChatQueuePaused(host, false));
+    onTestFinished(() => void setChatQueuePaused(host, false));
     await host.sessions.refresh({ agentId: "main", force: true });
     const admission = captureChatOutboxAdmission(host, host.sessionKey);
     for (const [index, text] of ["Meeting notes", "Visible follow-up"].entries()) {

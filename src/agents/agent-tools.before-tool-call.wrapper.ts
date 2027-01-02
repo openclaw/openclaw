@@ -602,6 +602,7 @@ export function wrapToolWithBeforeToolCallHook(
         const skillMatch = findSkillUsageMatch({
           toolName: normalizedToolName,
           toolParams: executeParams,
+          result,
           ctx,
         });
         if (skillMatch && terminalDiagnostic.type === "tool.execution.completed") {

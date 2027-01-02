@@ -26,6 +26,7 @@ internal class ShellNavigation(
   chatInfoOpen: Boolean = false,
   automationJobId: String? = null,
   automationGatewayId: String? = null,
+  automationFromList: Boolean = false,
 ) {
   var activeTab by mutableStateOf(activeTab)
     private set
@@ -49,6 +50,9 @@ internal class ShellNavigation(
     private set
   private var automationGatewayId by mutableStateOf(automationGatewayId)
 
+  // Back from an automation opened in the list returns to the list, not to the shell origin.
+  private var automationFromList by mutableStateOf(automationFromList)
+
   // Single-slot origin: Back from a cross-tab detail (settings route, Sessions,
   // Providers) returns to the tab that opened it; deeper history intentionally
   // collapses to Overview so the shell never accumulates a navigation stack.
@@ -71,9 +75,9 @@ internal class ShellNavigation(
     childChat = null
     settingsParents = emptyList()
     dashboardPage = null
+    clearAutomation()
     returnTab = null
     chatInfoOpen = false
-    clearAutomation()
     activeTab = tab
   }
 
@@ -93,6 +97,16 @@ internal class ShellNavigation(
     openDetailTab(Tab.Settings)
   }
 
+  /** Opens a settings route from the visible Settings page; Back returns to that page. A page already behind this one is returned to. */
+  fun openNestedSettingsRoute(route: SettingsRoute) {
+    if (route == settingsRoute && automationJobId == null) return
+    clearAutomation()
+    if (route == settingsRoute) return
+    val opened = settingsParents.indexOf(route)
+    settingsParents = if (opened >= 0) settingsParents.take(opened) else settingsParents + settingsRoute
+    settingsRoute = route
+  }
+
   /** Opens one automation from anywhere in the app; Back returns to the origin. */
   fun openAutomation(
     jobId: String,
@@ -104,19 +118,18 @@ internal class ShellNavigation(
     automationJobId = jobId
   }
 
-  fun automationMatchesGateway(gatewayId: String?): Boolean = automationJobId == null || (gatewayId != null && automationGatewayId == gatewayId)
+  fun automationMatchesGateway(gatewayId: String?): Boolean = automationJobId == null || automationFromList || (gatewayId != null && automationGatewayId == gatewayId)
+
+  /** Opens one automation from the Automations list; Back returns to the list. */
+  fun openAutomationFromList(jobId: String) {
+    automationJobId = jobId
+    automationFromList = true
+  }
 
   private fun clearAutomation() {
     automationGatewayId = null
     automationJobId = null
-  }
-
-  /** Opens a settings route from the visible Settings page; Back returns to that page. A page already behind this one is returned to. */
-  fun openNestedSettingsRoute(route: SettingsRoute) {
-    if (route == settingsRoute) return
-    val opened = settingsParents.indexOf(route)
-    settingsParents = if (opened >= 0) settingsParents.take(opened) else settingsParents + settingsRoute
-    settingsRoute = route
+    automationFromList = false
   }
 
   /** Opens a detail tab (Sessions, Providers) from another tab, remembering the origin for Back. */
@@ -179,7 +192,11 @@ internal class ShellNavigation(
       chatInfoOpen = false
       return
     }
-    if (activeTab == Tab.Settings) clearAutomation()
+    if (activeTab == Tab.Settings && automationJobId != null) {
+      val returnToList = automationFromList
+      clearAutomation()
+      if (returnToList) return
+    }
     if (activeTab == Tab.Settings && settingsRoute != SettingsRoute.Home) {
       val parent = settingsParents.lastOrNull()
       settingsRoute = parent ?: SettingsRoute.Home
@@ -226,6 +243,7 @@ internal class ShellNavigation(
             "chatInfo=true".takeIf { nav.chatInfoOpen },
             nav.automationJobId?.let { "automation=$it" },
             nav.automationGatewayId?.let { "automationGateway=$it" },
+            "automationList=true".takeIf { nav.automationFromList },
           )
         },
         restore = { saved ->
@@ -245,6 +263,7 @@ internal class ShellNavigation(
             chatInfoOpen = saved.named("chatInfo") == "true",
             automationJobId = saved.named("automation"),
             automationGatewayId = saved.named("automationGateway"),
+            automationFromList = "automationList=true" in saved.drop(5),
           )
         },
       )
