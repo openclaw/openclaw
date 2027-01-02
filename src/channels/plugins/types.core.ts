@@ -248,6 +248,7 @@ export type ChannelOutboundSessionRoute = {
   sessionKey: string;
   baseSessionKey: string;
   recipientSessionExact?: boolean | "direct-alias" | "delivery-identity";
+  sessionKeySource?: "conversation-binding";
   peer: {
     kind: ChatType;
     id: string;

@@ -108,6 +108,20 @@ describe("session sharing policy", () => {
         code: "FORBIDDEN",
         message: "Session communication settings require a direct human request.",
       });
+      const handOver = await captureMutationAuthorization({
+        client: { ...admin, internal: { syntheticClient: true } },
+        method: "sessions.patch",
+        requestParams: {
+          key: scope.sessionKey,
+          sidebarParentKey: "agent:main:supervisor",
+          reportsToParent: true,
+        },
+        context,
+      });
+      expect(handOver.error).toMatchObject({
+        code: "FORBIDDEN",
+        message: "Only a person can hand over a chat.",
+      });
       const admitted = await authorize(creator);
       creator.authenticatedUserProfile = peer.authenticatedUserProfile;
       expect(() => admitted.authorization?.assertCurrent()).toThrow(

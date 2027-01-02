@@ -52,24 +52,37 @@ suite.define(() => {
             "agents.list": agentRoster({ main: "Main", writer: "Writer" }, "main", "per-sender"),
           },
         },
-        { afterInitScript: 'window.openclawControlUiE2eGateway.deferNext("agents.list");' },
+        {
+          afterInitScript: `
+            window.openclawControlUiE2eGateway.deferNext("agents.list");
+            window.openclawControlUiE2eGateway.deferNext("sessions.messages.subscribe");
+          `,
+        },
       );
+      const failRosterRead = async () => {
+        await gateway.rejectDeferred("agents.list", {
+          code: "UNAVAILABLE",
+          message: "Temporary roster failure",
+        });
+        await expect
+          .poll(() => evaluateControlUiContext(page, ({ agents }) => agents.state.agentsError))
+          .toContain("Temporary roster failure");
+      };
       await page.goto(new URL(controlUiSessionPath("agent:main:main"), suite.server.baseUrl).href);
       await waitForControlUiGatewayReady(page);
       await gateway.waitForRequest("agents.list");
+      await gateway.waitForRequest("sessions.messages.subscribe");
       const sidebar = page.locator("openclaw-app-sidebar");
       const menu = sidebar.getByRole("button", { name: /Agent menu|Switch agent/ });
       await menu.waitFor();
-      await gateway.rejectDeferred("agents.list", {
-        code: "UNAVAILABLE",
-        message: "Temporary roster failure",
-      });
-      await expect
-        .poll(() => evaluateControlUiContext(page, ({ agents }) => agents.state.agentsError))
-        .toContain("Temporary roster failure");
+      await failRosterRead();
+      const after = await gateway.deferNext("agents.list");
+      await gateway.resolveDeferred("sessions.messages.subscribe");
+      await gateway.waitForRequest("agents.list", { after });
+      await failRosterRead();
       await menu.click();
       await sidebar.locator('[data-value="agent:writer"]').waitFor({ timeout: 4000 });
-      expect(await gateway.getRequests("agents.list")).toHaveLength(2);
+      expect(await gateway.getRequests("agents.list")).toHaveLength(3);
     }));
 
   it.each(["healthy", "transient failure", "scoped roster"] as const)(

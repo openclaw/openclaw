@@ -174,10 +174,36 @@ const qaMaturityScoreSurfaceLtsSchema = z.strictObject({
   status: z.string().trim().min(1),
 });
 
+const reviewText = z.string().trim().min(1);
+const qaMaturityReviewSchema = z.strictObject({
+  date: z.iso.date(),
+  kind: z.enum(["agent", "human"]),
+  reviewer: reviewText,
+  rationale: reviewText,
+  evidence_refs: z.array(reviewText).min(1),
+});
+
+const baselineSurface = z
+  .strictObject({
+    id: qaScorecardIdSchema,
+    quality: z.number().int().min(0).max(100),
+    completeness: z.number().int().min(0).max(100),
+    coverage_digest: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/u)
+      .optional(),
+    coverage_ids: z.array(qaCoverageIdSchema).optional(),
+  })
+  .refine((row) => Boolean(row.coverage_digest) !== Boolean(row.coverage_ids), {
+    message: "provide exactly one of coverage_digest or coverage_ids",
+  });
+
 const qaMaturityScoreCategorySchema = z.strictObject({
   name: z.string().trim().min(1),
   ...qaMaturityLegacyCoverageShape,
-  ...qaMaturityReviewedScoreShape,
+  quality: qaMaturityReviewedScoreSchema.nullable(),
+  completeness: qaMaturityReviewedScoreSchema.nullable(),
+  review: qaMaturityReviewSchema.optional(),
   lts: qaMaturityScoreCategoryLtsSchema,
 });
 
@@ -193,16 +219,36 @@ const qaMaturityScoreSurfaceSchema = z.strictObject({
       label: z.string().trim().min(1).optional(),
     }),
   ]),
-  scores: z.strictObject({
-    ...qaMaturityLegacyCoverageShape,
-    ...qaMaturityReviewedScoreShape,
-  }),
+  scores: z
+    .strictObject({
+      ...qaMaturityLegacyCoverageShape,
+      ...qaMaturityReviewedScoreShape,
+    })
+    .nullable(),
   categories: z.array(qaMaturityScoreCategorySchema),
   lts: qaMaturityScoreSurfaceLtsSchema,
   last_score_run: qaMaturityScoreLastRunSchema.optional(),
 });
 
 const qaMaturityScoresSchema = z.strictObject({
+  last_evidence_refresh: z
+    .strictObject({
+      date: z.iso.date(),
+      source_ref: reviewText,
+      run_id: reviewText,
+    })
+    .optional(),
+  baseline: z
+    .strictObject({
+      source_ref: reviewText,
+      surfaces: z
+        .array(baselineSurface)
+        .min(1)
+        .refine((rows) => new Set(rows.map((row) => row.id)).size === rows.length, {
+          message: "baseline surface IDs must be unique",
+        }),
+    })
+    .optional(),
   version: z.literal(1),
   process_version: z.number().int().positive(),
   counts: z.strictObject({
@@ -242,6 +288,7 @@ const qaMaturitySurfaceSchema = z.object({
   level_decision: qaMaturityLevelDecisionSchema.optional(),
   level_code: z.string().trim().min(1).optional(),
   archived: z.boolean().optional(),
+  ranking: z.enum(["directory", "preview", "external", "unscored"]).optional(),
   rationale: z.string().trim().min(1).optional(),
   completeness_instructions: z.string().trim().min(1).optional(),
   last_score_run: qaMaturityScoreLastRunSchema.optional(),
@@ -434,7 +481,7 @@ export type QaMaturityDecision = z.infer<
   | typeof qaMaturityLevelDecisionSchema
 >;
 export type QaMaturityScoreSurfaceLts = z.infer<typeof qaMaturityScoreSurfaceLtsSchema>;
-type QaMaturityScoreCategory = z.infer<typeof qaMaturityScoreCategorySchema>;
+type QaMaturityScoreBundle = z.infer<typeof qaMaturityScoreBundleSchema>;
 export type QaMaturityScoreSurface = z.infer<typeof qaMaturityScoreSurfaceSchema>;
 export type QaMaturityScores = z.infer<typeof qaMaturityScoresSchema>;
 export type QaMaturityTaxonomyLevel = z.infer<typeof qaMaturityLevelSchema>;
@@ -697,7 +744,13 @@ export function activeQaMaturityTaxonomySurfaces(taxonomy: QaMaturityTaxonomy) {
 
 function buildQaMaturityTaxonomyCategoryIndex(taxonomy: QaMaturityTaxonomy) {
   const active = activeQaMaturityTaxonomySurfaces(taxonomy);
-  const surfaces = new Map<string, { categories: Map<string, QaMaturityTaxonomyCategory> }>();
+  const surfaces = new Map<
+    string,
+    {
+      categories: Map<string, QaMaturityTaxonomyCategory>;
+      ranking: QaMaturityTaxonomySurface["ranking"];
+    }
+  >();
   for (const surface of active) {
     const categories = new Map<string, QaMaturityTaxonomyCategory>();
     for (const category of surface.categories) {
@@ -706,7 +759,7 @@ function buildQaMaturityTaxonomyCategoryIndex(taxonomy: QaMaturityTaxonomy) {
       }
       categories.set(category.name, category);
     }
-    surfaces.set(surface.id, { categories });
+    surfaces.set(surface.id, { categories, ranking: surface.ranking });
   }
   return { active, surfaces };
 }
@@ -761,7 +814,8 @@ function validateQaMaturityScoresAgainstTaxonomy(params: {
   }
 
   const seenSurfaceIds = new Set<string>();
-  const allScoreCategories: QaMaturityScoreCategory[] = [];
+  const surfaceScores: QaMaturityScoreBundle[] = [];
+  const categoryScores: QaMaturityScoreBundle[] = [];
   for (const scoreSurface of scoreSurfaces) {
     const surfaceId = scoreSurface.id;
     if (seenSurfaceIds.has(surfaceId)) {
@@ -772,6 +826,17 @@ function validateQaMaturityScoresAgainstTaxonomy(params: {
     const taxonomySurface = taxonomyIndex.surfaces.get(surfaceId);
     if (!taxonomySurface) {
       throw new Error(`${scoresPath}: surface ${surfaceId} is not an active taxonomy surface`);
+    }
+    const { ranking } = taxonomySurface;
+    if (!ranking) {
+      if (!scoreSurface.scores || !scoreSurface.categories.some((category) => category.quality)) {
+        throw new Error(
+          `${scoresPath}.${surfaceId}: ranked surfaces require scores and a scored category`,
+        );
+      }
+      surfaceScores.push(scoreSurface.scores);
+    } else if (ranking === "unscored" && scoreSurface.scores) {
+      throw new Error(`${scoresPath}.${surfaceId}: unscored surfaces require null scores`);
     }
     const categories = scoreSurface.categories;
     if (categories.length !== taxonomySurface.categories.size) {
@@ -788,7 +853,16 @@ function validateQaMaturityScoresAgainstTaxonomy(params: {
         throw new Error(`${scoresPath}.${surfaceId}: duplicate category name ${categoryName}`);
       }
       seenCategoryNames.add(categoryName);
-      const lts = scoreCategory.lts;
+      const { lts, quality, completeness, review } = scoreCategory;
+      if (quality && completeness) {
+        if (!ranking) {
+          categoryScores.push({ quality, completeness });
+        }
+      } else if (quality || completeness || review) {
+        throw new Error(
+          `${scoresPath}.${surfaceId}.${categoryName}: supply both scores or null scores without a review`,
+        );
+      }
 
       const taxonomyCategory = taxonomySurface.categories.get(categoryName);
       if (!taxonomyCategory) {
@@ -804,9 +878,9 @@ function validateQaMaturityScoresAgainstTaxonomy(params: {
       const coverage = params.coverageScores?.categories.get(
         qaMaturityCoverageCategoryKey(surfaceId, categoryName),
       );
-      if (coverage || taxonomyCategory.human_lts_override === true) {
+      if (!quality || coverage || taxonomyCategory.human_lts_override === true) {
         const expectedSupported =
-          (scoreCategory.quality.score > 80 && (coverage?.score ?? -1) > 90) ||
+          ((quality?.score ?? -1) > 80 && (coverage?.score ?? -1) > 90) ||
           taxonomyCategory.human_lts_override === true;
         if (lts.supported !== expectedSupported) {
           throw new Error(
@@ -817,7 +891,6 @@ function validateQaMaturityScoresAgainstTaxonomy(params: {
       if (lts.supported) {
         supportedCategories += 1;
       }
-      allScoreCategories.push(scoreCategory);
     }
 
     const surfaceLts = scoreSurface.lts;
@@ -838,11 +911,13 @@ function validateQaMaturityScoresAgainstTaxonomy(params: {
   }
 
   const rollups = params.scores.rollups;
-  const surfaceScores = scoreSurfaces.map((surface) => surface.scores);
+  if (!surfaceScores.length) {
+    throw new Error(`${scoresPath}: maturity averages require a ranked surface`);
+  }
   for (const key of QA_MATURITY_SCORE_KEYS) {
     for (const [kind, rows] of [
       ["surface_average", surfaceScores],
-      ["category_average", allScoreCategories],
+      ["category_average", categoryScores],
     ] as const) {
       const expected = Math.round(rows.reduce((sum, row) => sum + row[key].score, 0) / rows.length);
       if (rollups[kind][key].score !== expected) {

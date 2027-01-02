@@ -162,9 +162,7 @@ export function customNotice(raw: Record<string, unknown>, text: string, key: un
     case "subagent-completion-notice": {
       const helperSessionKey = details?.childSessionKey;
       return {
-        text: isWaitingUpdate(details, text)
-          ? t("chat.systemNotice.taskWaiting")
-          : t("chat.toolCards.agentsUpdated", { names: t("chat.toolCards.completionAgent") }),
+        text: t("chat.systemNotice.taskWaiting"),
         ...(typeof helperSessionKey === "string" &&
         parseAgentSessionKey(helperSessionKey) &&
         isSubagentSessionKey(helperSessionKey)
@@ -216,23 +214,11 @@ export function customNotice(raw: Record<string, unknown>, text: string, key: un
   return { text };
 }
 
-function isWaitingUpdate(details: Record<string, unknown> | null, text: string) {
-  return details?.waiting ?? / needs? your input\. (?:Its|Their) /u.test(text);
-}
-
 export function savedSubagentUpdate(
   item: Extract<ChatItem, { kind: "message" }>,
 ): ChatItem | undefined {
   const details = asRecord(asRecord(item.message)?.details);
-  if (isWaitingUpdate(details, extractTextCached(item.message) ?? "")) {
-    return undefined;
-  }
-  const saved = readSubagentCompletions(details?.completions);
-  const completions = saved.length
-    ? saved
-    : readSubagentCompletions([
-        { runId: item.key, sessionKey: details?.childSessionKey, outcome: "update" },
-      ]);
+  const completions = readSubagentCompletions(details?.completions);
   return completions.length
     ? {
         ...item,

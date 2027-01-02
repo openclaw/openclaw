@@ -5,12 +5,14 @@ import {
   formatMediaUnderstandingBody,
 } from "../../../packages/media-understanding-common/src/format.js";
 import { resolveAgentConfig } from "../../agents/agent-scope.js";
-import type { CurrentInboundPromptContext } from "../../agents/embedded-agent-runner/run/params.js";
-import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { resolveEmbeddedFullAccessState } from "../../agents/embedded-agent-runner/sandbox-info.js";
 import { resolveRequestGitCoauthorPrompt } from "../../agents/git-coauthor-prompt.js";
 import { resolveAgentIdentity } from "../../agents/identity.js";
-import type { RuntimeContextFragment } from "../../agents/internal-runtime-context.js";
+import {
+  appendCurrentInboundContext,
+  type CurrentInboundPromptContext,
+  type RuntimeContextFragment,
+} from "../../agents/internal-runtime-context.js";
 import { buildPrAttributionPrompt, preparePrAttribution } from "../../agents/pr-attribution.js";
 import {
   isSyntheticSourceReplyTurn,
@@ -84,6 +86,7 @@ import { normalizeInboundTextNewlines } from "./inbound-text.js";
 import {
   prepareReplyConversation,
   resolveConversationSystemPrompt,
+  selectSystemPromptConversation,
 } from "./prompt-session-context.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
@@ -321,7 +324,10 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   const groupSystemPrompt =
     resolveConversationSystemPrompt({
       cfg,
-      conversation: recorded ?? conversation,
+      conversation:
+        recorded && !isInternalPromptChannel
+          ? selectSystemPromptConversation(conversation, recorded, sessionEntry)
+          : (recorded ?? conversation),
       recorded: isSyntheticTurn || isInternalPromptChannel,
       messagePrompt: promptSessionCtx.GroupSystemPrompt,
     }) ?? "";

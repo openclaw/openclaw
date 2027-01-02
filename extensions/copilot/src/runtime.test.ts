@@ -6,6 +6,10 @@ import type { ClientCreateOptions } from "./client-options.js";
 import type { PoolKey } from "./runtime.js";
 import { createCopilotClientPool } from "./runtime.js";
 
+const reportSettings: NodeJS.ProcessReport & { excludeNetwork?: boolean } = process.report;
+const initialExcludeNetwork = Object.hasOwn(reportSettings, "excludeNetwork")
+  ? reportSettings.excludeNetwork
+  : null;
 const artifactMock = vi.hoisted(() => ({ capture: vi.fn(), validate: vi.fn() }));
 vi.mock("./runtime-artifact.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./runtime-artifact.js")>()),
@@ -66,6 +70,12 @@ function setup(idleTtlMs?: number, stop?: (client: FakeClient) => Promise<Error[
 }
 
 afterEach(() => {
+  if (initialExcludeNetwork === null) {
+    Reflect.deleteProperty(reportSettings, "excludeNetwork");
+  } else {
+    reportSettings.excludeNetwork = initialExcludeNetwork;
+  }
+  vi.unstubAllEnvs();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -105,6 +115,35 @@ describe("createCopilotClientPool", () => {
     }
     expect(sdk.stops.toSorted((left, right) => left - right)).toEqual([1, 2]);
   });
+
+  it.runIf(process.platform === "linux").each(["start", "createSession", "resumeSession"] as const)(
+    "keeps the SDK runtime lookup off DNS when %s launches it",
+    async (method) => {
+      vi.stubEnv("COPILOT_CLI_PATH", "");
+      vi.stubEnv("COPILOT_SDK_DEFAULT_CONNECTION", "stdio");
+      reportSettings.excludeNetwork = false;
+      const pool = createCopilotClientPool();
+      try {
+        const { client } = await pool.acquire(makeKey(), makeOptions());
+        const excluded: unknown[] = [];
+        vi.spyOn(reportSettings, "getReport").mockImplementation(() => {
+          excluded.push(reportSettings.excludeNetwork);
+          throw new Error("stop before launch");
+        });
+        const launch = {
+          start: () => client.start(),
+          createSession: () => client.createSession({}),
+          resumeSession: () => client.resumeSession("resume-test", {}),
+        }[method]();
+        expect(reportSettings.excludeNetwork).toBe(false);
+        await expect(launch).rejects.toThrow("stop before launch");
+        expect(excluded).toEqual([true]);
+        expect(reportSettings.excludeNetwork).toBe(false);
+      } finally {
+        await pool.dispose();
+      }
+    },
+  );
 
   it("stops a client whose runtime changes during awaited startup", async () => {
     const startup = createDeferred<void>();

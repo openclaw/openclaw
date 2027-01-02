@@ -179,6 +179,7 @@ export async function settleUnreachableYieldedSubagentRun(params: {
     status: "error" as const,
     error: continuation.error,
   };
+  const question = entry.requesterSettleWake?.pauseNotice?.acknowledgment;
   await complete(
     {
       runId,
@@ -192,6 +193,9 @@ export async function settleUnreachableYieldedSubagentRun(params: {
       sendFarewell: true,
       accountId: entry.requesterOrigin?.accountId,
       triggerCleanup: true,
+      ...(question && {
+        completionSnapshot: { resultText: question, capturedAt: Date.now() },
+      }),
     },
     "sweeper-unreachable-yield",
   );

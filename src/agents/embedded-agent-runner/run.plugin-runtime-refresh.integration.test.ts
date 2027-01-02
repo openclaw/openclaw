@@ -1166,7 +1166,10 @@ it.each([
   expect(result.meta.terminalReply).toEqual({ disposition: "visible", text: answer });
   const replies = result.payloads ?? [];
   if (composed) {
-    expect(getReplyPayloadMetadata(replies[0]!)?.precedingInputAnswer).toBe(true);
+    expect(getReplyPayloadMetadata(replies[0]!)).toMatchObject({
+      precedingInputAnswer: true,
+      beforeFirstInput: true,
+    });
   }
   const final = await buildReplyPayloads({
     payloads: replies,

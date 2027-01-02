@@ -9,6 +9,7 @@ import type { WidgetPresenter } from "../plugins/plugin-registration.types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import * as userProfileList from "../state/user-profile-list.native.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
@@ -1130,4 +1131,27 @@ it("offers a stable screen to native clients and gates disconnected execution", 
   const result = await disconnected.execute("show", args);
   expect(result.details).toMatchObject({ gated: true });
   expect(JSON.stringify(result)).toContain("connected requesting client");
+});
+
+it("shows a chart to a capable sender in a chat recorded from another client", async () => {
+  await withOpenClawTestState({ label: "chart-sender" }, async () => {
+    const assemble = (clientCaps: string[]) =>
+      expectToolNamed(
+        createTestOpenClawTools({
+          githubPublicationAvailable: false,
+          listingClientCaps: ["tool-events"],
+          clientCaps,
+          agentSessionKey: "agent:main:chart-sender",
+          wrapBeforeToolCallHook: false,
+        }),
+        "show_widget",
+      );
+    const capable = assemble(["inline-widgets"]);
+    const other = assemble(["tool-events"]);
+    expect(capable.description).toBe(other.description);
+    expect(capable.parameters).toEqual(other.parameters);
+    const args = { title: "Reports", widget_code: "<p>Three reports</p>" };
+    expect(JSON.stringify(await capable.execute("show", args))).toContain("assistant_message");
+    expect((await other.execute("show", args)).details).toMatchObject({ gated: true });
+  });
 });

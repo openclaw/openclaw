@@ -1,4 +1,5 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { buildBatchHeaders, type BatchHttpClientConfig } from "./batch-utils.js";
 import { resolveEmbeddingEndpointUrl } from "./embeddings-remote-client.js";
 import { formatErrorMessage } from "./error-utils.js";
@@ -47,15 +48,16 @@ export async function uploadBatchJsonlFile(params: {
         const text = await readMemoryHostResponseTextSnippet(fileRes, { signal: params.signal });
         throw new Error(`${params.errorPrefix}: ${fileRes.status} ${formatErrorMessage(text)}`);
       }
-      return (await readResponseJsonWithLimit(fileRes, {
+      return readResponseJsonWithLimit(fileRes, {
         errorPrefix: params.errorPrefix,
         maxBytes: params.maxResponseBytes,
         signal: params.signal,
-      })) as { id?: string };
+      });
     },
   });
-  if (!filePayload.id) {
+  const fileId = asOptionalRecord(filePayload)?.id;
+  if (typeof fileId !== "string" || !fileId) {
     throw new Error(`${params.errorPrefix}: missing file id`);
   }
-  return filePayload.id;
+  return fileId;
 }

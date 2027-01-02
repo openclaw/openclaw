@@ -314,6 +314,11 @@ openclaw message send --channel telegram --target -1001234567890:topic:42 --mess
 
 ### Bot-created forum topics
 
+Use `continueSession: true` on `topic-create` only when the owner explicitly
+requests sharing the current session's full context. Both surfaces stay attached
+until `/session unbind`; ordinary creation stays separate. If attachment fails
+after creation, reuse the returned topic instead of repeating `topic-create`.
+
 `requireMentionInBotThreads` applies only in forum topics the receiving bot created. `false` lets unmentioned messages start turns there; `true` requires a mention, even for replies to the bot. Without it, the ordinary mention rules apply. Set it on a group, a topic, or under `channels.telegram.accounts.<accountId>.groups`; a topic setting wins.
 
 OpenClaw learns who created a topic when it sees the creation. Topics created earlier keep the ordinary mention rules, and so do topics beyond the 2,048 most recently used. See [Mention behavior](/channels/telegram/access-control#access-control-and-activation).
