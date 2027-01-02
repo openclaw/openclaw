@@ -86,7 +86,6 @@ import type {
   SessionLeafControl,
   AppendPersistenceOptions,
   FileEntry,
-  LabelEntry,
   SessionEntry,
 } from "./session-manager-types.js";
 import type {
@@ -571,20 +570,28 @@ export class SessionManager extends SessionManagerBranching {
       prepared.appendParentId = prepared.leafId;
       prepared.boundedContextIncomplete = false;
     }
+    const lastReplayedLabel = new Map<string, string>();
     return {
       sessionManager: prepared,
-      copyClippedLabel: (sourceId: string) => {
-        const source = suffix?.omitted.get(sourceId);
-        if (source?.type !== "label" || prepared.byId.has(source.targetId)) {
-          return undefined;
+      replayLabel: async (sourceId: string, targetId: string) => {
+        const source = this.byId.get(sourceId) ?? suffix?.omitted.get(sourceId);
+        if (source?.type !== "label") {
+          throw new Error("Expected a transcript label to replay");
         }
-        // Only replay a label read from this suffix. A new label must still prove
-        // its target is loaded, even when the session has older stored messages.
-        return prepared.appendEntry({
-          ...source,
-          id: generateSessionEntryId(),
-          parentId: prepared.appendParentId,
-        }).entry.id;
+        // Only the exact target of a stored suffix label can be outside the window.
+        // New or remapped labels still require a loaded target.
+        const id =
+          suffix?.omitted.has(sourceId) &&
+          targetId === source.targetId &&
+          !prepared.byId.has(targetId)
+            ? prepared.appendEntry({
+                ...source,
+                id: generateSessionEntryId(),
+                parentId: prepared.appendParentId,
+              }).entry.id
+            : await prepared.appendLabelChangeAsync(targetId, source.label);
+        lastReplayedLabel.set(source.targetId, id);
+        return id;
       },
       commit: function* (
         this: SessionManager,
@@ -616,12 +623,22 @@ export class SessionManager extends SessionManagerBranching {
           first.parentId = parentId;
           publication.boundedParentIds.set(first.id, first.parentId);
         }
-        const lastLabel = new Map<string, LabelEntry>();
         for (const entry of entries) {
           entry.appendMode = "side";
           const original = sources.get(entry.id);
-          if (entry.type === "label" && original?.type === "label") {
-            lastLabel.set(original.targetId, entry);
+          // Preserve off-branch renames and clears only for automatic replay. An
+          // SDK rewrite can map a label to an intentional edit of that same label.
+          if (
+            entry.type === "label" &&
+            original?.type === "label" &&
+            lastReplayedLabel.get(original.targetId) === entry.id
+          ) {
+            const targetId = original.targetId;
+            const latest = suffix?.labels.get(targetId);
+            entry.label = suffix ? latest?.label : this.labelsById.get(targetId);
+            entry.timestamp =
+              (suffix ? latest?.timestamp : this.labelTimestampsById.get(targetId)) ??
+              entry.timestamp;
           }
           if (
             (entry.type === "compaction" || entry.type === "reset") &&
@@ -652,14 +669,6 @@ export class SessionManager extends SessionManagerBranching {
           if (entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE) {
             Object.assign(entry, { supersedesEntryId: original?.id });
           }
-        }
-        // Keep every branch anchor. The last replayed change must preserve the
-        // current bookmark, even if a later clear or rename lives off this path.
-        for (const [targetId, copy] of lastLabel) {
-          const latest = suffix?.labels.get(targetId);
-          copy.label = suffix ? latest?.label : this.labelsById.get(targetId);
-          copy.timestamp =
-            (suffix ? latest?.timestamp : this.labelTimestampsById.get(targetId)) ?? copy.timestamp;
         }
         // Bounded replay needs the staged index until the leaf is selected. Rebuilding
         // would hide labels with clipped targets before retainRewriteWindow can bridge them.

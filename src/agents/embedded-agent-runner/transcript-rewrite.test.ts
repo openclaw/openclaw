@@ -427,6 +427,27 @@ it.each([
   },
 );
 
+it.each([
+  { action: "rename", label: "updated" },
+  { action: "clear", label: undefined },
+  { action: "restore", label: "original" },
+])("publishes a deliberate bookmark $action in a staged rewrite", async ({ label }) => {
+  const { target, directory } = await persistedTarget("rewrite-explicit-label");
+  const owner = await SessionManager.openAsync(target, directory);
+  const id = expectDefined(await owner.appendMessageAsync(makeUserMessage("kept", 1)), "target");
+  const source = await owner.appendLabelChangeAsync(id, "original");
+  await owner.appendLabelChangeAsync(id, "later");
+  const staged = await owner.prepareTranscriptRewriteAsync();
+  await staged.sessionManager.branchAsync(id);
+  const replacement = await staged.sessionManager.appendLabelChangeAsync(id, label);
+  await staged.commit(new Map([[source, replacement]]));
+  expect(owner.getLabel(id)).toBe(label);
+  await waitForSessionTranscriptProjection(target);
+  const reopened = await SessionManager.openAsync(target, directory);
+  expect(reopened.getLabel(id)).toBe(label);
+  expect(reopened.getBranch().at(-1)?.id).toBe(replacement);
+});
+
 it("keeps the stored compaction start even when the window starts later", async () => {
   const { target, directory } = await persistedTarget("rewrite-truncated-retention");
   const seed = await SessionManager.openAsync(target, directory);
