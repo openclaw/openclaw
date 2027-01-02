@@ -1625,6 +1625,22 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(mockCallGatewayTool).not.toHaveBeenCalled();
   });
 
+  it("ignores a retained yield callback after its attempt finishes", async () => {
+    const { context } = await createExecution();
+    const completeYieldTurn = vi.fn(() => true);
+    const retained = await runTurn(
+      context,
+      (execution) => {
+        expect(execution.completeYieldTurn?.()).toBe(true);
+        return execution.completeYieldTurn;
+      },
+      { mcpCapture: { beginCapture: () => {}, completeYieldTurn } },
+    );
+
+    expect(retained?.()).toBe(false);
+    expect(completeYieldTurn).toHaveBeenCalledOnce();
+  });
+
   it("preserves a provider-error subtype if the plugin throws while draining", async () => {
     const { context } = await createExecution();
     const output: string[] = [];

@@ -614,7 +614,11 @@ export async function executePluginOwnedProcess(params: {
           },
         });
       }),
-      completeYieldTurn: params.mcpCapture?.completeYieldTurn,
+      completeYieldTurn: params.mcpCapture?.completeYieldTurn
+        ? AsyncLocalStorage.bind(
+            () => !signal.aborted && params.mcpCapture?.completeYieldTurn?.() === true,
+          )
+        : undefined,
       ...(detachReplyBackend
         ? {
             registerMessageInjection: AsyncLocalStorage.bind(
