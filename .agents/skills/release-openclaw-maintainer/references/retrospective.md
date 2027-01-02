@@ -14,7 +14,7 @@ owner, exact run/attempt, evidence, and next action; append its outcome later.
 Keep a notes file in the session scratch directory from the first finding:
 failure signatures with run and job ids, root causes, workarounds, time lost,
 and every item the operator asks to include ("put this in the retro"). Record
-each operator correction or nudge with its UTC time and exact words.
+the exact words and time (UTC and Pacific) of each operator correction or nudge.
 
 ## Mine the session
 
