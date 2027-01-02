@@ -1242,6 +1242,7 @@ it.each(["channel-access-ended", "requester-access-ended"] as const)(
       startedAt,
       {
         schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+        deleteAfterRun: true,
         ownerProfileId: "gateway-owner",
         delivery: { mode: "announce", channel: "telegram", to: "123" },
       },
@@ -1250,19 +1251,32 @@ it.each(["channel-access-ended", "requester-access-ended"] as const)(
     const error = operatorRefusalText(cause, "run this automation");
     const waits: number[] = [];
     for (let refused = 0; refused < 6; refused++) {
-      apply({ ...cronHostRefusal(new CronHostRefusalError(error)), startedAt: now, endedAt: now });
+      const refusal = cronHostRefusal(new CronHostRefusalError(error));
+      expect(apply({ ...refusal, startedAt: now, endedAt: now })).toBe(false);
       expect(job).toMatchObject({ enabled: true, state: { lastError: error } });
       expect(job.state.oneShotEnded).toBeUndefined();
       waits.push(job.state.nextRunAtMs! - now);
+      const afterRestart = { job: structuredClone(job), skipAtIfAlreadyRan: true };
+      expect(isRunnableJob({ ...afterRestart, nowMs: job.state.nextRunAtMs! - 1 })).toBe(false);
+      expect(isRunnableJob({ ...afterRestart, nowMs: job.state.nextRunAtMs! })).toBe(true);
       now = job.state.nextRunAtMs!;
     }
     expect(waits).toEqual([30_000, 60_000, 300_000, 900_000, 3_600_000, 3_600_000]);
     expect(deferredNotifications.map(({ kind }) => kind)).toEqual(["failure-alert"]);
 
-    apply({ status: "ok", startedAt: now, endedAt: now });
-    expect(job.enabled).toBe(false);
+    const switchedOff = { ...structuredClone(job), enabled: false };
+    finalizeUpdatedJob({
+      job,
+      nextJob: switchedOff,
+      now,
+      schedulingInputsRequested: true,
+      scheduleChanged: false,
+    });
+    expect(switchedOff.state.nextRunAtMs).toBeUndefined();
+    expect(isRunnableJob({ job: switchedOff, nowMs: now + 3_600_000 })).toBe(false);
+
+    expect(apply({ status: "ok", delivered: true, startedAt: now, endedAt: now })).toBe(true);
     expect(job.state.nextRunAtMs).toBeUndefined();
-    expect(job.state.lastError).toBeUndefined();
   },
 );
 
