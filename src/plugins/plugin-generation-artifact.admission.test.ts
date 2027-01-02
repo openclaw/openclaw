@@ -1071,6 +1071,19 @@ it("settles detached directories in an invalidated view without waiting for a li
     const release = first.disposeAsync();
     await started.promise;
     const live = resources.capture(cache, fixture.root);
+    const borrower = resources.cache();
+    inheritPluginNativeAdmissions(cache, borrower);
+    const released = vi.fn();
+    const close = retirePluginCache(borrower).then(released);
+    try {
+      await vi.waitFor(() => expect(released).toHaveBeenCalledOnce());
+      expect(view.borrowers.size).toBe(1);
+      expect(fs.existsSync(old.directory)).toBe(true);
+    } catch (error) {
+      resume.resolve();
+      await Promise.all([release, close]);
+      throw error;
+    }
     invalidatePluginCacheMetadata(cache);
     const settled = vi.fn();
     const settlement = settlePluginNativeAdmissions(cache).then(settled);

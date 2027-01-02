@@ -767,8 +767,6 @@ function createAdmissionScope(): AdmissionScope {
       const results: PromiseSettledResult<void>[] = [];
       for (const owned of ownedStates) {
         owned.invalidatedScopes.delete(scope);
-        results.push(...(await Promise.allSettled(owned.pending)));
-        results.push(...(await Promise.allSettled(owned.retiring)));
         owned.borrowers.delete(scope);
         const retirement =
           owned.borrowers.size > 0
