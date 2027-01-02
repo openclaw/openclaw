@@ -1111,7 +1111,7 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     expect(await fs.readFile(path.join(root, "swapped/SKILL.md"), "utf8")).toBe("operator");
     expect(await fs.readFile(path.join(guest, "original/SKILL.md"), "utf8")).toBe("approved");
 
-    for (const stage of ["remove", "move"]) {
+    for (const stage of ["remove", "move", "recreate"]) {
       const racing = await publish(stage);
       // Interleave an editor's write at the original public path with the
       // transition into private custody and with the first unlink.
@@ -1121,21 +1121,36 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
         '  mkdir -p "$public"',
         '  printf operator > "$public/SKILL.md"',
         "}",
-        stage === "move"
-          ? 'mv() { if test -d "$public"; then edit; fi; command mv "$@"; }'
-          : 'rm() { edit; command rm "$@"; }',
+        stage === "remove"
+          ? 'rm() { edit; command rm "$@"; }'
+          : `mv() { edit; command mv "$@"; ${stage === "recreate" ? 'mkdir "$public";' : ""} }`,
         "",
       ].join("\n");
       sdkMocks.runSshSandboxCommand
         .mockImplementationOnce(ssh)
         .mockImplementationOnce((params) => ssh({ ...params, stdin: edit + String(params.stdin) }));
-      await second.transport.retire!(racing);
-      expect(await fs.readFile(path.join(root, stage, "SKILL.md"), "utf8")).toBe("operator");
-      expect((await fs.readdir(path.join(root, stage))).toSorted()).toEqual(
-        stage === "move" ? ["SKILL.md", "scripts"] : ["SKILL.md"],
-      );
+      const directory = path.join(root, stage);
+      if (stage === "remove") {
+        await second.transport.retire!(racing);
+        expect(await fs.readFile(path.join(directory, "SKILL.md"), "utf8")).toBe("operator");
+        expect(await fs.readdir(directory)).toEqual(["SKILL.md"]);
+        expect((await fs.readdir(root)).filter((name) => name.startsWith("."))).toEqual([]);
+        continue;
+      }
+      const before = new Set(await fs.readdir(root));
+      const error = await second.transport.retire!(racing).catch((cause: unknown) => cause);
+      const retained = (await fs.readdir(root)).filter((name) => !before.has(name));
+      expect(retained).toEqual([expect.stringMatching(/^\.retiring-[a-f0-9-]+$/u)]);
+      expect(error).toBeInstanceOf(Error);
+      expect(String(error)).toContain("/skills/" + retained[0]);
+      expect(await fs.readFile(path.join(root, retained[0]!, "SKILL.md"), "utf8")).toBe("operator");
+      await fs.access(path.join(root, retained[0]!, files[1]!.path));
+      if (stage === "recreate") {
+        expect(await fs.readdir(directory)).toEqual([]);
+      } else {
+        await expect(fs.stat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+      }
     }
-    expect((await fs.readdir(root)).filter((name) => name.startsWith("."))).toEqual([]);
 
     for (const mutation of ["edited", "extra", "empty-dir", "mode", "replaced"]) {
       const copy = await publish(mutation);

@@ -1042,6 +1042,7 @@ class OpenShellSandboxBackendImpl {
       // Editors can replace a file at the old public path even after the
       // last reader exits. Detach the directory first, then check its identity
       // and contents again before removing anything from our working directory.
+      const held = `.retiring-${randomUUID()}`;
       const movedState = state.trimEnd().split("\n").slice(1).join("\n");
       const retired = await run([
         ...compare,
@@ -1053,14 +1054,14 @@ class OpenShellSandboxBackendImpl {
         'actual=$(stamp_here "$@") || exit 1',
         `if [ "$actual" != ${shellEscape(state.trimEnd())} ]; then printf occupied; exit 0; fi`,
         'at_target "$@" || exit 1',
-        `held=.retiring-${randomUUID()}`,
+        `held=${held}`,
         'if test -e "../$held" || test -L "../$held" || ! mv -nT "../$1" "../$held"; then printf occupied; exit 0; fi',
         'if ! actual=$(stamp_here "$held" "$2" "$3" moved) ||',
         `   [ "$actual" != ${shellEscape(movedState)} ] ||`,
         '   ! verify . "$2/$held" "$3"; then',
-        '  if ! test -e "../$1" && ! test -L "../$1"; then mv -nT "../$held" "../$1" || exit 1; fi',
-        '  if test -e "../$held" || test -L "../$held"; then echo "Changed skill retained at $2/$held" >&2; exit 1; fi',
-        "  printf occupied; exit 0",
+        // BusyBox mv -n checks its destination before rename. Moving back
+        // could overwrite a newly recreated directory at the public path.
+        "  printf retained; exit 0",
         "fi",
         'at_target "$held" "$2" "$3" || exit 1',
         `rm ${files.map((file) => shellEscape("./" + file.path)).join(" ")}`,
@@ -1071,6 +1072,11 @@ class OpenShellSandboxBackendImpl {
         'rmdir "../$held"',
         "printf verified",
       ]);
+      if (retired === "retained") {
+        throw new Error(
+          `OpenShell skill changed during cleanup. Recover its files from ${path.posix.join(root, held)}.`,
+        );
+      }
       if (retired !== "verified" && retired !== "occupied") {
         throw new Error("OpenShell did not confirm remote skill retirement");
       }
