@@ -2471,7 +2471,7 @@ describe("handleSendChat", () => {
     { name: "soft", text: "/reset soft Keep this note", confirms: false },
     { name: "hard after input cleanup", text: "/reset soft\fReview this", confirms: true },
     { name: "hard after newline cleanup", text: "/reset \r:soft Review this", confirms: true },
-    { name: "unknown stored command", text: "/resetsoft", confirms: true },
+    { name: "invalid reset input", text: "/reset soft\0", confirms: true },
   ])("preserves reset mode after queue reload ($name)", async ({ text, confirms }) => {
     const first = makeChatHost({
       chatQueue: [createQueuedLocalCommand("reset-after-reload", text)],
