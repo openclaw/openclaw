@@ -59,6 +59,7 @@ import { createTrajectoryEvent } from "../../trajectory/runtime-store.test-suppo
 import { handleGatewayRequest } from "../server-methods.js";
 import { startGatewayEventSubscriptions } from "../server-runtime-subscriptions.js";
 import { createSubscriptionTestFixture } from "../server-runtime-subscriptions.test-support.js";
+import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import { handleChatAbortRequestWithLifecycle as handler } from "./chat-abort-handler.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
@@ -716,7 +717,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     ]);
     expect(await blocked()).toBe(1);
   });
-  it.each(["ordinary", "profile", "in-process", "opaque"])(
+  it.each(["ordinary", "profile", "in-process", "same-chat", "opaque"])(
     "orders a Gateway goal edit while another chat is blocked (%s)",
     async (mode) => {
       const [a, b] = pair();
@@ -740,6 +741,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       const requestClient = createSessionMutationTestClient(expectedProfileId);
       delete requestClient.authenticatedUserId;
       const respond = vi.fn();
+      const guard = mode === "same-chat" ? await goalSource(b, "pluginOwnerId") : undefined;
       const blocked = await block(a);
       const request = {
         req: { type: "req" as const, id: "edit", method, params, expectedProfileId },
@@ -747,7 +749,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
         context,
         client: requestClient,
         isWebchatConnect: () => true,
-        sessionMutationCommitGuard: mode === "opaque" ? checkCurrent : undefined,
+        sessionMutationCommitGuard: mode === "opaque" ? checkCurrent : guard,
       };
       if (mode === "in-process") {
         bindInProcessRequestMutationAuthority(request, undefined, undefined);
@@ -806,18 +808,31 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     expect((await reaction).changed).toBe(true);
     expect((await pause).result.goal?.status).toBe("paused");
   });
-  it.each(["prepared", "opaque"])(
+  it.each(["prepared", "opaque", "principal"])(
     "rejects a goal after an earlier queued change to its %s source chat",
     async (kind) => {
       const [a, b] = pair();
       const source = await goalSource(a, "goal");
+      let guard = kind === "opaque" ? () => source() : source;
+      if (kind === "principal") {
+        const { authorization } = await resolveSessionMutationAuthorizationAsync({
+          method: "sessions.goal.update",
+          requestParams: { sessionKey: b.scope.sessionKey, sessionId: b.scope.sessionId },
+          context: createSessionMutationContext(await captureRuntimeConfigAsyncReader()()),
+          client: createSessionMutationTestClient(),
+          assertPrincipalTargetCurrent: () => source(),
+        });
+        assert(authorization);
+        onTestFinished(() => authorization.release?.());
+        guard = authorization.assertCurrent;
+      }
       using held = await reserve(a);
       const earlier = track(startGoal(a));
       const waiting = pending(a.scope.storePath);
       await poll(waiting).toBe(1);
       let finished = false;
       const later = track(
-        startGoal(b, kind === "opaque" ? () => source() : source)
+        startGoal(b, guard)
           .then(
             () => "committed",
             (error: unknown) => error,

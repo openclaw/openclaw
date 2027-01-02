@@ -133,7 +133,10 @@ export async function prepareSessionSharingSource(
 export function withPreparedSessionSharingSource(params: {
   targets: AuthorizedSessionMutationTarget[];
   sourceConfig: OpenClawConfig;
-  request: Pick<SessionMutationAuthorizationParams, "method" | "preparedTargets"> & {
+  request: Pick<
+    SessionMutationAuthorizationParams,
+    "method" | "preparedTargets" | "assertPrincipalTargetCurrent"
+  > & {
     context: Pick<SessionMutationAuthorizationParams["context"], "getRuntimeConfig">;
   };
   talk: ReturnType<typeof resolveTalkSessionTargetInput>;
@@ -289,6 +292,7 @@ export function withPreparedSessionSharingSource(params: {
   if (
     single &&
     !params.talk &&
+    !params.request.assertPrincipalTargetCurrent &&
     !boundSources.size &&
     (params.request.method === "sessions.goal.update" ||
       params.request.method === "sessions.goal.clear")
