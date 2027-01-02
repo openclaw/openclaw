@@ -62,7 +62,6 @@ export async function prepareQaTransportAdapterFactories(params: {
         return factory;
       }
       await factory.prepareSelectedScenarios(scenarioIds);
-      // Child partitions carry ready factories, so cold preparation cannot reenter their timers.
       const ready = Object.assign({}, factory);
       delete ready.prepareSelectedScenarios;
       return ready;

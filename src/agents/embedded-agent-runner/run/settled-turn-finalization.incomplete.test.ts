@@ -1,12 +1,12 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { crc32, deflateSync } from "node:zlib";
 import type { Context } from "openclaw/plugin-sdk/llm";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { encodePngRgb } from "../../../media/png-encode.js";
 import {
   cleanupPluginLoaderFixturesForTest,
   resetPluginLoaderTestStateForTest,
@@ -36,33 +36,6 @@ const cutoffNotice =
 const prompt =
   "Create a.txt containing alpha, then b.txt containing beta. Tell me when both are written.";
 
-// An incompressible 160x120 PNG: large in bytes, a flat 2,000 tokens to the estimator.
-function screenshotPng(): Buffer {
-  const chunk = (type: string, data: Buffer) => {
-    const body = Buffer.concat([Buffer.from(type), data]);
-    const size = Buffer.alloc(4);
-    size.writeUInt32BE(data.length);
-    const crc = Buffer.alloc(4);
-    crc.writeUInt32BE(crc32(body));
-    return Buffer.concat([size, body, crc]);
-  };
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(160, 0);
-  header.writeUInt32BE(120, 4);
-  header.set([8, 2, 0, 0, 0], 8);
-  const rows = Array.from({ length: 120 }, () =>
-    Buffer.concat([Buffer.alloc(1), randomBytes(480)]),
-  );
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk("IHDR", header),
-    chunk("IDAT", deflateSync(Buffer.concat(rows))),
-    chunk("IEND", Buffer.alloc(0)),
-  ]);
-}
-
-// Adapted from @ablake4427's reproduction: real writes and finalization,
-// with only provider I/O scripted. A summary cannot finish interrupted work.
 it.each([
   {
     interrupted: true,
@@ -76,8 +49,6 @@ it.each([
     steered: false,
     label: "summarizes completed work when reasoning display is on",
   },
-  // The summary reopens the session within contextWindow * 8 bytes; screenshots
-  // fill those bytes long before the token budget, so the request must survive.
   {
     interrupted: true,
     screenshots: 10,
@@ -95,14 +66,16 @@ it.each([
     ? "I wrote b.txt containing beta."
     : "Both files are written: a.txt contains alpha and b.txt contains beta.";
   const sessionId = `finalization-${interrupted}-${screenshots}-${steered}`;
-  // A session lists its whole tool set, so the run starts the session MCP runtime.
   const scheduler = createTestGatewayScheduler();
   onTestFinished(() => scheduler.stop());
   await setSessionMcpRuntimeScheduler(scheduler);
   await withOpenClawTestState({ label: sessionId }, async (state) => {
     const bundled = state.path("bundled");
     await fs.mkdir(bundled);
-    await fs.writeFile(path.join(state.workspaceDir, "shot.png"), screenshotPng());
+    if (screenshots) {
+      const pixels = randomBytes(160 * 120 * 3);
+      await fs.writeFile(path.join(state.workspaceDir, "shot.png"), encodePngRgb(pixels, 160, 120));
+    }
     const requests: string[] = [];
     const completedWrites: unknown[] = [];
     let summaryRequestHasPrompt: boolean | undefined;
@@ -325,7 +298,6 @@ it.each([
             );
             expect(summaryRequestHasPrompt).toBe(true);
             if (screenshots) {
-              // The request survives inside the replay byte bound, not by loading everything.
               expect(summaryRequestBytes).toBeLessThan(65_536 * 8);
             }
             if (!steered) {

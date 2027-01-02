@@ -12,6 +12,7 @@ import {
 
 export function scheduleRestartSentinelWakeAfterReady(params: {
   scheduler: GatewayScheduler;
+  startupStartedAt?: number;
   deps: CliDeps;
   context?: DeliveryQueueStateContext;
   log: { warn: (msg: string) => void };
@@ -34,6 +35,7 @@ export function scheduleRestartSentinelWakeAfterReady(params: {
       }
       await scheduleRestartSentinelWake({
         scheduler: params.scheduler,
+        startupStartedAt: params.startupStartedAt,
         signal,
         deps: params.deps,
         context,

@@ -1,7 +1,10 @@
+import { acceptLaterSave } from "../config/sessions/storage-wait.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
 import { SESSION_CONTROLLER_DRAIN_TIMEOUT_MS } from "../sessions/session-controller.lifecycle.js";
 import { trackSessionControllerSourceWork } from "../sessions/session-controller.mailbox.js";
 import {
@@ -9,16 +12,17 @@ import {
   isRpcSourceRegistered,
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
+import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { settlesWithin } from "../shared/settle-within.js";
 
-/** Terminal outcome and physical persistence settle independently. */
+const log = createSubsystemLogger("gateway/chat-abort");
+
 export function markChatAbortTerminalOutcome(entry: RpcSourceRef | undefined): void {
   if (entry) {
     entry.adapter.terminalOutcomeObserved = true;
   }
 }
 
-/** Retired producers may publish until another exact source owns the protocol ID. */
 export function captureChatAbortRegistrationGuard(
   captured: readonly { runId: string; entry?: RpcSourceRef }[],
 ): () => boolean {
@@ -64,7 +68,6 @@ export function findChatAbortDrainBlocker(targets: readonly ChatAbortDrainTarget
   return stopping ? ({ runId: stopping.runId, kind: "run-cleanup" } as const) : undefined;
 }
 
-/** Retain the subscription owner's receipt on the exact captured registration. */
 export function bindChatAbortTerminalDispatch(
   entries: readonly RpcSourceRef[] | undefined,
   settled: Promise<void>,
@@ -103,7 +106,6 @@ export function notifyChatAbortControllerRemoved(entry: object): void {
   }
 }
 
-/** A requester deadline never releases source, producer, or persistence custody. */
 export async function waitForChatAbortAcknowledgment<T>(settlement: Promise<T>): Promise<T> {
   if (!(await settlesWithin(settlement, SESSION_CONTROLLER_DRAIN_TIMEOUT_MS))) {
     throw new Error(
@@ -113,15 +115,12 @@ export async function waitForChatAbortAcknowledgment<T>(settlement: Promise<T>):
   return await settlement;
 }
 
-/** Cancellation joins accepted dispatch before reporting the captured terminal write outcome. */
 export async function waitForChatAbortTerminalPersistence(entry: RpcSourceRef): Promise<void> {
   const dispatch = terminalDispatchByEntry.get(entry);
   const preparedPersistence = entry.adapter.projectSessionTerminalPersistence;
   if (dispatch) {
     await dispatch.settled;
   }
-  // Dispatch can attach persistence lazily. Retain an already accepted write
-  // even if a later terminal event replaces it while this dispatch is pending.
   const persistence = preparedPersistence ?? entry.adapter.projectSessionTerminalPersistence;
   if (persistence) {
     await persistence;
@@ -137,7 +136,21 @@ export async function waitForChatAbortTerminalPersistence(entry: RpcSourceRef): 
   }
 }
 
-/** Waits for captured run registrations and their terminal persistence owner to leave. */
+export async function waitForUserStopPersistence(
+  target: RpcSourceRef | Promise<unknown>,
+): Promise<void> {
+  try {
+    await ("adapter" in target ? waitForChatAbortTerminalPersistence(target) : target);
+  } catch (error) {
+    const signal = getGatewayRestartDrainSignal();
+    const saved = runOutsideAsyncWorkScope(() => acceptLaterSave(error, signal));
+    if (!saved) {
+      throw error;
+    }
+    void saved.catch((failure: unknown) => log.warn("Delayed stop was not saved", { failure }));
+  }
+}
+
 export async function waitForChatAbortControllerRemoval(params: {
   targets: readonly ChatAbortDrainTarget[];
   timeoutMs: number;

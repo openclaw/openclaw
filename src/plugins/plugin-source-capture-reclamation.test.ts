@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { acquireSqliteStagingToken } from "../infra/sqlite-staging-token.js";
 import * as command from "../process/exec-runner.js";
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
@@ -49,6 +50,7 @@ function orphan(name: string, keepCreator = false) {
   const release = acquireSqliteStagingToken(root, "create");
   if (!keepCreator) {
     release();
+    retireSqliteDatabaseAdmissionForPath(path.join(root, "owner.sqlite"));
   }
   age(root);
   return { root, file, release };
@@ -85,7 +87,6 @@ it("reclaims a batch off main without disturbing a live host creator lock or nat
     expect(fs.existsSync(retained.file)).toBe(false);
     expect(fs.readFileSync(native, "utf8")).toBe("retained native bytes");
     expect(fs.readFileSync(busy.file, "utf8")).toBe("captured source");
-    // A second independent collector still cannot acquire the host creator's lock.
     await sweepPluginSourceCapturesForTest(stateDir);
     expect(fs.readFileSync(busy.file, "utf8")).toBe("captured source");
   } finally {

@@ -17,20 +17,18 @@ type SessionContextReportTarget = {
   sessionKey: string;
   agentId?: string;
   sessionId?: string;
+  activeModel?: string;
+  activeProvider?: string;
   model?: string;
   provider?: string;
-  used: number;
+  used?: number;
+  updatedAt?: number | null;
 };
-/** Lifetime spend for the bound session instance; the session row only carries the latest run. */
 export type SessionCostTotal = {
   usd: number;
-  /** Some usage is still being summarized or lacks a price: the total is a lower bound. */
   partial: boolean;
-  /** Usage exists but none of it has a price; never present that as $0. */
   unpriced: boolean;
-  /** Share of prompt tokens served from the provider cache; null when no prompt was billed. */
   cacheHitRate: number | null;
-  /** Lifetime uncached input and output tokens; lower bounds while `partial`. */
   input: number;
   output: number;
 };
@@ -48,12 +46,14 @@ type Entry = {
   target: SessionContextReportTarget;
   snapshot: SessionContextReportSnapshot;
   resolved: boolean;
-  accepted?: number;
+  accepted?: SessionContextReportTarget;
   retry: ReturnType<typeof createGatewayRetryOwner>;
   request?: { controller: AbortController; promise: Promise<SessionContextReportOutcome> };
 };
 const RETAINED_LIMIT = 32;
 const stores = new WeakMap<ApplicationGateway, ReturnType<typeof createSessionContextReports>>();
+const sameRevision = (left: SessionContextReportTarget, right: SessionContextReportTarget) =>
+  left.used === right.used && (left.updatedAt ?? null) === (right.updatedAt ?? null);
 const keyFor = (target: SessionContextReportTarget) =>
   JSON.stringify([
     target.sessionKey.trim(),
@@ -61,16 +61,28 @@ const keyFor = (target: SessionContextReportTarget) =>
     target.sessionId,
     target.model,
     target.provider,
+    target.activeModel,
+    target.activeProvider,
   ]);
+
+function isAlternateReportRoute(target: SessionContextReportTarget): boolean {
+  const { activeModel, activeProvider, model, provider } = target;
+  return Boolean(
+    activeModel &&
+    ((provider === "fireworks" &&
+      activeProvider === provider &&
+      !activeModel.includes("/") &&
+      model === `accounts/fireworks/routers/${activeModel}`) ||
+      (provider === "anthropic" && activeProvider === "claude-cli" && model === activeModel)),
+  );
+}
 
 function createSessionContextReports(gateway: ApplicationGateway) {
   const changes = createChangeListeners();
-  // Entries outlive their watchers so a remount or reconnect in one scope paints known values.
   const entries = new Map<string, Entry>();
   const watchers = new Map<object, { key: string; presented: boolean }>();
   const connection = createGatewayConnectionLifecycle(gateway.snapshot);
   let scope = gatewayPresentationScope(gateway).key;
-  // Usage reads are registered but intentionally omitted from the advertised method catalog.
   const canRead = () =>
     canCallGatewayMethod(gateway.snapshot, "sessions.usage", "operator.read", {
       requireAdvertisement: false,
@@ -129,9 +141,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       canRead() &&
       gatewayPresentationScope(gateway).key === requestScope;
     const target = entry.target;
-    // Usage accepts the stored key and agent separately; raw and literal rows can coexist.
     const sessionKey = target.sessionKey.trim();
-    // One whole-history read serves the context breakdown and the session's total cost.
     const promise = requestSessionUsage(
       receipt.client,
       {
@@ -163,8 +173,13 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           report &&
           sameInstance &&
           (!target.sessionId || !report.sessionId || report.sessionId === target.sessionId) &&
-          (!report.model || !target.model || report.model === target.model) &&
-          (!report.provider || !target.provider || report.provider === target.provider);
+          (target.activeModel && target.activeProvider
+            ? (report.model === target.activeModel && report.provider === target.activeProvider) ||
+              (isAlternateReportRoute(target) &&
+                report.model === target.model &&
+                report.provider === target.provider)
+            : (!report.model || !target.model || report.model === target.model) &&
+              (!report.provider || !target.provider || report.provider === target.provider));
         const unhydrated = inconclusive || (row && sameInstance && row.contextWeight === undefined);
         entry.snapshot = {
           report: matches ? report : unhydrated ? entry.snapshot.report : null,
@@ -184,10 +199,8 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           failed: false,
           offline: false,
         };
-        // Only a settled usage row is complete for its token count; anything else is provisional.
-        // Each token change replaces the target, so a count that returns mid-read still reloads.
         entry.resolved = entry.target === target;
-        entry.accepted = usage && !settling ? target.used : undefined;
+        entry.accepted = usage && !settling ? target : undefined;
         if (sameInstance && (settling || unhydrated) && entry.resolved) {
           retryLater(key, entry);
         } else {
@@ -252,7 +265,6 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       entry.retry.reset();
       entry.resolved = false;
       const next = empty();
-      // Known values stay across a reconnect in one scope, never once reads are refused.
       entry.snapshot =
         kept && !next.blockedReason && entry.target.sessionId
           ? { ...next, report: entry.snapshot.report, cost: entry.snapshot.cost }
@@ -267,7 +279,6 @@ function createSessionContextReports(gateway: ApplicationGateway) {
   }
 
   function releaseUnused() {
-    // Unwatched entries past the limit are dropped, oldest first.
     for (const [key, entry] of entries) {
       const retained = watched(key);
       if (!retained || !demanded(key)) {
@@ -277,7 +288,6 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       if (!retained) {
         entry.retry.cancel();
         entry.resolved = false;
-        // Without an instance id a reset under the same key is indistinguishable: never retain.
         if (entries.size > RETAINED_LIMIT || !entry.target.sessionId) {
           entries.delete(key);
         }
@@ -308,12 +318,10 @@ function createSessionContextReports(gateway: ApplicationGateway) {
     get(target: SessionContextReportTarget): SessionContextReportSnapshot {
       const key = keyFor(target);
       const entry = entries.get(key);
-      // A scope change is published later or, with no watcher, not observed until the next watch.
       const snapshot =
         entry && gatewayPresentationScope(gateway).key === scope ? entry.snapshot : empty();
-      // Totals are exact only for a settled read of this count with no reset or reload since.
-      // Unlike cost, a ratio of incomplete counters is no bound: withhold it.
-      return snapshot.cost && !(entry?.resolved && entry.accepted === target.used)
+      return snapshot.cost &&
+        !(entry?.resolved && entry.accepted && sameRevision(entry.accepted, target))
         ? { ...snapshot, cost: { ...snapshot.cost, partial: true, cacheHitRate: null } }
         : snapshot;
     },
@@ -337,10 +345,9 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           }),
         );
       }
-      if (entry.target.used !== target.used) {
+      if (!sameRevision(entry.target, target)) {
         entry.target = { ...target };
         entry.resolved = false;
-        // A token change supersedes a pending poll for settled values, but not an error backoff.
         if (!entry.snapshot.failed) {
           entry.retry.cancel();
         }
@@ -371,7 +378,6 @@ function createSessionContextReports(gateway: ApplicationGateway) {
   };
 }
 
-/** A retained pane and its composer popover share one scoped read and accepted result. */
 export function sessionContextReportsForGateway(gateway: ApplicationGateway) {
   let store = stores.get(gateway);
   if (!store) {

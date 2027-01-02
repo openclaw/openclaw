@@ -23,7 +23,6 @@ function report() {
   });
 }
 
-/** Count inventory on memory heartbeats; bound graph walks to once every five minutes. */
 export function observeSessionRowProjectionRetention(
   rows: ReadonlyMap<string, Row>,
   projection: Parameters<typeof unlistedSessionRowEncodingBytes>[0],
@@ -44,7 +43,6 @@ export function observeSessionRowProjectionRetention(
       }
       const now = performance.now();
       if (now >= nextEstimateAt) {
-        // Byte estimates are sampled; exact row counts remain current on every heartbeat.
         const size = estimateRetainedDataSize([rows]);
         const bytes =
           size.approximateBytes + unlistedSessionRowEncodingBytes(projection, rows.values());

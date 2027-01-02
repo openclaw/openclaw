@@ -1,4 +1,3 @@
-// Redaction ordering tests cover generic credential patterns around whole-token redaction.
 import { describe, expect, it, onTestFinished } from "vitest";
 import { redactSensitiveText, redactToolPayloadText } from "./redact.js";
 import { registerSecretValueForRedaction } from "./secret-redaction-registry.js";

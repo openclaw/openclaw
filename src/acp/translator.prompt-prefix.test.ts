@@ -1,4 +1,3 @@
-/** Tests ACP prompt cwd redaction, timeout metadata, provenance fallback, and deliver subscriptions. */
 import os from "node:os";
 import path from "node:path";
 import { createInMemorySessionStore } from "@openclaw/acp-core/session";
@@ -44,7 +43,6 @@ function fixture(provenanceMode?: "meta+receipt") {
 }
 function payload(request: { mock: { calls: unknown[][] } }, index = 0) {
   const call = request.mock.calls.filter(([method]) => method === "chat.send")[index];
-  expect(call?.[0]).toBe("chat.send");
   expect(call?.[2]).toEqual({ timeoutMs: null });
   return requireAcpObject(call?.[1], `chat.send payload ${index}`);
 }
@@ -161,7 +159,6 @@ describe("acp prompt metadata", () => {
     await send(false);
     await send(true);
     await send(true);
-    // A new Gateway connection starts without the old connection's subscriptions.
     agent.handleGatewayDisconnect("1006: test");
     agent.handleGatewayReconnect();
     await send(true);

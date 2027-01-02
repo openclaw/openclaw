@@ -38,6 +38,8 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
 
     public let directoryURL: URL
     let cacheQueue: DatabaseQueue
+    let cacheDecoder = JSONDecoder()
+    let decodedTranscriptMessages = DecodedTranscriptMessages()
     public let mediaCache: OpenClawChatMediaCache?
     let historyPageQueue: DatabaseQueue?
     let stateQueue: DatabaseQueue
@@ -45,6 +47,16 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     let composerDraftWrites = ComposerDraftWriteChain()
     public let watchMessages: OpenClawWatchMessageJournal
     private let legacyDirectoryURLs: [URL]
+    private let unreadLegacyDatabase = OSAllocatedUnfairLock(initialState: false)
+    public var hasUnreadLegacyDatabase: Bool {
+        self.unreadLegacyDatabase.withLock { $0 }
+    }
+
+    private let unfinishedGatewayRemovals = OSAllocatedUnfairLock(initialState: false)
+    public var hasUnfinishedGatewayRemovals: Bool {
+        self.unfinishedGatewayRemovals.withLock { $0 }
+    }
+
     private let requestWatchImportIfNeeded: @Sendable () -> Bool
 
     public init(
@@ -75,6 +87,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             self.historyPageQueue = nil
             databaseLogger.error("history page cache unavailable")
         }
+        self.cacheQueue.add(transactionObserver: self.decodedTranscriptMessages)
         let exactRegisteredGatewayIDs = registeredGatewayIDs.map(RegisteredGatewayIDs.init)
         self.resolvePendingGatewayRemovals(registeredGatewayIDs: exactRegisteredGatewayIDs)
         importLegacyDatabases(registeredGatewayIDs: exactRegisteredGatewayIDs)
@@ -121,6 +134,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 """)
                 return .commit
             }
+            self.decodedTranscriptMessages.entries.removeAllObjects()
             // Deletion committed even if a full disk prevents compaction.
             do {
                 try db.execute(sql: "VACUUM")
@@ -425,15 +439,20 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                     """)
             }
         } catch {
+            self.unfinishedGatewayRemovals.withLock { $0 = true }
             databaseLogger.error(
                 "pending gateway removal read failed: \(error.localizedDescription, privacy: .public)")
             return
         }
+        var hasUnfinished = false
         for row in pending {
             let gatewayHash: String = row["gateway_hash"]
             let gatewayID: String? = row["gateway_id"]
             let phase: Int = row["cleanup_phase"]
-            if let gatewayID, active.contains(gatewayID) { continue }
+            if let gatewayID, active.contains(gatewayID) {
+                hasUnfinished = true
+                continue
+            }
             do {
                 if phase == GatewayRemovalPhase.scrubbing.rawValue {
                     try self.finishGatewayRemovalScrub(gatewayHash: gatewayHash)
@@ -445,13 +464,18 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                     } else {
                         try self.commitGatewayRemoval(gatewayID: gatewayID, onClientStateErased: onClientStateErased)
                     }
+                } else {
+                    hasUnfinished = true
                 }
             } catch {
+                hasUnfinished = true
                 let reason = error.localizedDescription
                 databaseLogger.error(
                     "pending removal \(gatewayHash.prefix(12), privacy: .public) failed: \(reason, privacy: .public)")
             }
         }
+        let stillUnfinished = hasUnfinished
+        self.unfinishedGatewayRemovals.withLock { $0 = stillUnfinished }
     }
 
     /// Fail closed while an irreversible or cancelable removal marker still
@@ -500,6 +524,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         self.outboxChangeHub.finish()
         try self.mediaCache?.close()
         try self.cacheQueue.close()
+        self.decodedTranscriptMessages.entries.removeAllObjects()
         try self.historyPageQueue?.close()
         try self.stateQueue.close()
     }
@@ -592,6 +617,9 @@ extension OpenClawClientDatabases {
         self.registerOutboxQueueModeMigration(&migrator)
         self.registerComposerDraftsMigration(&migrator)
         self.registerOutboxReplyMigration(&migrator)
+        self.registerOutboxNewChatMigration(&migrator)
+        self.registerOutboxExpectedSessionMigration(&migrator)
+        self.registerOutboxMentionsMigration(&migrator)
         try migrator.migrate(queue)
         return queue
     }
@@ -795,6 +823,7 @@ extension OpenClawClientDatabases {
                     Self.removeDatabaseFiles(at: legacyURL)
                 }
             } catch {
+                self.unreadLegacyDatabase.withLock { $0 = true }
                 // The new stores remain usable, but unknown/corrupt durable
                 // bytes stay untouched for a future compatible importer.
                 let filename = legacyURL.lastPathComponent

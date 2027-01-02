@@ -36,11 +36,12 @@ import type { WebSearchProviderToolDefinition } from "openclaw/plugin-sdk/provid
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveGoogleApiClientHeaders } from "../google-api-client-header.js";
-import { GOOGLE_PLAN_DEFAULT_MODEL_ID, GOOGLE_PLAN_MODEL_IDS } from "../plan-models.js";
+import { GOOGLE_PLAN_MODEL_IDS } from "../plan-models.js";
 import { executeGeminiPlanSearch } from "./gemini-web-search-plan.js";
 import { normalizeGoogleApiBaseUrl } from "./google-api-base-url.js";
 
 const DEFAULT_GEMINI_WEB_SEARCH_MODEL = "gemini-3.6-flash";
+const DEFAULT_GEMINI_PLAN_WEB_SEARCH_MODEL = "gemini-4-hydrogen";
 
 type GeminiConfig = {
   apiKey?: unknown;
@@ -64,9 +65,6 @@ const GEMINI_PROVIDER_OWNED_HEADER_NAMES = new Set([
   "x-goog-api-key",
 ]);
 
-// Headers validates field syntax, but Undici does not implement Fetch's
-// forbidden-request-header checks. These names can otherwise be consumed,
-// ignored, or rejected only after the request reaches the transport.
 const GEMINI_UNSAFE_REQUEST_HEADER_NAMES = new Set([
   "connection",
   "content-length",
@@ -84,6 +82,22 @@ function throwMalformedGeminiResponse(): never {
   throw new Error("Gemini API error: malformed JSON response");
 }
 
+function dedupeCitations(
+  citations: { url: string; title?: string }[],
+): { url: string; title?: string }[] {
+  const seen = new Map<string, { url: string; title?: string }>();
+  for (const citation of citations) {
+    const title = normalizeOptionalString(citation.title);
+    const existing = seen.get(citation.url);
+    if (!existing) {
+      seen.set(citation.url, { url: citation.url, title });
+    } else if (!existing.title && title) {
+      existing.title = title;
+    }
+  }
+  return [...seen.values()];
+}
+
 const GEMINI_FRESHNESS_DAYS: Record<GeminiFreshness, number> = {
   day: 1,
   week: 7,
@@ -93,12 +107,6 @@ const GEMINI_FRESHNESS_DAYS: Record<GeminiFreshness, number> = {
 
 const GEMINI_DAY_FRESHNESS_HINT = "Prioritize web sources published in the last 24 hours.";
 
-// Gemini's google_search.time_range_filter accepts second-precision RFC 3339
-// only. Despite the underlying google.protobuf.Timestamp type accepting "0, 3,
-// 6 or 9 fractional digits", the Search grounding endpoint rejects any
-// non-zero fractional component with
-//   "[FIELD_INVALID] Granularity of nano is not supported".
-// Strip the fractional-second component before serializing.
 function toGeminiTimeRangeTimestamp(date: Date): string {
   return date.toISOString().replace(/\.\d+Z$/, "Z");
 }
@@ -194,8 +202,6 @@ export async function executeGeminiSearch(
 
   const { freshness, dateAfter, dateBefore } = parsedTimeFilters;
   let timeRangeFilter: GeminiTimeRangeFilter | undefined;
-  // Gemini rejects 24-hour google_search.timeRangeFilter windows, while
-  // wider freshness windows still preserve the hard grounding contract.
   if (freshness && freshness !== "day") {
     const freshnessStart = new Date(now);
     freshnessStart.setUTCDate(freshnessStart.getUTCDate() - GEMINI_FRESHNESS_DAYS[freshness]);
@@ -267,7 +273,7 @@ export async function executeGeminiSearch(
   const model = planAuth
     ? configuredModel && GOOGLE_PLAN_MODEL_IDS.has(configuredModel)
       ? configuredModel
-      : GOOGLE_PLAN_DEFAULT_MODEL_ID
+      : DEFAULT_GEMINI_PLAN_WEB_SEARCH_MODEL
     : (configuredModel ?? DEFAULT_GEMINI_WEB_SEARCH_MODEL);
   const baseUrl = normalizeGoogleApiBaseUrl(
     normalizeOptionalString(geminiConfig?.baseUrl) ??
@@ -340,7 +346,7 @@ export async function executeGeminiSearch(
         lockedProfile: true,
         forceRefresh: true,
       });
-      if (!refreshed.apiKey) {
+      if (refreshed.mode !== "oauth" || !refreshed.apiKey) {
         throw error;
       }
       result = await executeGeminiPlanSearch({ ...request, apiKey: refreshed.apiKey });
@@ -451,8 +457,6 @@ export async function executeGeminiSearch(
           ) {
             throwMalformedGeminiResponse();
           }
-          // No answer is not proof of zero search matches. Keep the thrown seam
-          // so explicit selection and automatic fallback retain their behavior.
           const reason = reasons.map((value) => normalizeOptionalString(value)).find(Boolean);
           const detail = reason ? ` (${truncateErrorDetail(reason, 120)})` : "";
           throw new Error(`Gemini search returned no final answer${detail}.`);
@@ -473,14 +477,16 @@ export async function executeGeminiSearch(
       },
     );
   }
-  for (let index = 0; index < result.citations.length; index += 10) {
+  const uniqueCitations = dedupeCitations(result.citations);
+  for (let index = 0; index < uniqueCitations.length; index += 10) {
     await Promise.all(
-      result.citations.slice(index, index + 10).map(async (citation) => {
+      uniqueCitations.slice(index, index + 10).map(async (citation) => {
         citation.url = await resolveCitationRedirectUrl(citation.url, signal);
       }),
     );
   }
   context?.signal?.throwIfAborted();
+  const citations = dedupeCitations(uniqueCitations);
   const payload = {
     query,
     provider: "gemini",
@@ -488,7 +494,7 @@ export async function executeGeminiSearch(
     tookMs: Date.now() - start,
     externalContent: externalContentStamp("gemini"),
     content: wrapWebContent(result.content),
-    citations: result.citations,
+    citations,
   };
   writeCachedSearchPayload(cacheKey, payload, cacheTtlMs);
   return payload;

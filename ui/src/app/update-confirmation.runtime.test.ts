@@ -30,7 +30,6 @@ function makeProgress(overrides: Partial<UpdateProgress> = {}): UpdateProgress {
   };
 }
 
-/** Drives the dialog the way the shell does: one live lifecycle stream. */
 function createProgressStream(initial: Partial<UpdateProgress> = {}) {
   let emit: ((progress: UpdateProgress) => void) | null = null;
   let stopped = false;
@@ -438,7 +437,6 @@ it.each([
   expect(updating.disabled).toBe(true);
   expect(modal.textContent).toContain("Starting update…");
 
-  // A temporary disconnect stays a quiet progress state, not a troubleshooting notice.
   await stream.push({ busy: true, connected: false });
   expect(modal.textContent).toContain("Reconnecting…");
   expect(modal.textContent).not.toContain("openclaw triage");
@@ -464,12 +462,16 @@ it.each([
 it("keeps the server success report visible across restart until the operator closes it", async () => {
   const stream = createProgressStream();
   const { settled } = startUpdate({ watchUpdateProgress: stream.watchUpdateProgress });
-  await getRenderedModalDialog(document.body);
+  const { dialog } = await getRenderedModalDialog(document.body);
+  const title = () => dialog.getAttribute("aria-label");
+  expect(title()).toBe("Update and restart?");
   findButton("Update and restart").click();
+  await waitForSolid(() => expect(title()).toBe("Updating OpenClaw"));
   const restarting = createUpdateRunFixture({ phase: "restarting" });
   await stream.push({ run: restarting, busy: true, connected: false });
   const view = document.body.querySelector("openclaw-update-run-view")!;
   await waitForSolid(() => expect(view.textContent).toContain("Gateway restarting…"));
+  expect(title()).toBe("Updating OpenClaw");
   await stream.push({
     run: createUpdateRunFixture({
       phase: "finished",
@@ -479,6 +481,7 @@ it("keeps the server success report visible across restart until the operator cl
     }),
   });
   flush();
+  expect(title()).toBe("Updated OpenClaw");
   expect(document.body.querySelector("openclaw-modal-dialog")).not.toBeNull();
   expect(view.querySelector(".update-run-view__report")?.textContent).toContain(
     "OpenClaw updated to 2026.9.2",
@@ -565,7 +568,6 @@ it.each([
           connection === "dropped" ? "OpenClaw update in progress: restarting" : scheduled,
         ),
       );
-      // A new run first seen on this connection earns the scheduled copy again.
       await publish({
         runId: "run-2",
         phase: "activating",
@@ -586,7 +588,6 @@ it.each([
 );
 
 it("keeps retained progress static after a reconnect until the run is read again", async () => {
-  // A frozen clock keeps every elapsed time exact across the reconnect.
   vi.useFakeTimers({ toFake: ["Date"] });
   const buildStartedAtMs = Date.now() - 90_000;
   let current = createUpdateRunFixture({
@@ -641,7 +642,6 @@ it("keeps retained progress static after a reconnect until the run is read again
     harness.emitEvent("update.run.changed", { ...current, updatedAtMs: current.updatedAtMs + 1 });
     await flushMicrotasks();
     flush();
-    // Connected again, but the run shown is the one retained from the dropped connection.
     expect(modal.querySelector(".update-run-view")?.getAttribute("data-run-id")).toBe(
       current.runId,
     );
@@ -652,7 +652,12 @@ it("keeps retained progress static after a reconnect until the run is read again
     reads = Promise.resolve();
     await flushMicrotasks();
     flush();
-    await waitForSolid(() => expect(modal.textContent).toContain("Run status read failed"));
+    await waitForSolid(() =>
+      expect(modal.textContent).toContain(
+        "Couldn’t check the update status. Run status read failed",
+      ),
+    );
+    expect(modal.textContent).not.toContain("Couldn’t update OpenClaw.");
     expect(details()).toBe("No step details recorded yet.");
     expect(buildRow()).not.toContain("·");
     expect(findButton("Check status").disabled).toBe(false);
@@ -702,7 +707,7 @@ it.each(["close", "retire"] as const)(
       expect(modal.querySelector(".update-run-view")).toBe(report);
       expect(report?.textContent).toContain("Gateway restarting…");
       expect(findButton("Checking status…")).toBe(check);
-      expect(modal.textContent).toContain("Reconnect to the Gateway");
+      expect(modal.textContent).toContain("The Gateway is disconnected.");
 
       if (exit === "close") {
         findButton("Close").click();
@@ -770,7 +775,6 @@ it.each([
     failure: "The update failed at install: ENOSPC: no space left on device, write.",
   },
 ])("reports an unaccepted update after $name as unanswered", async ({ failure }) => {
-  // Auto-advance lets the modal animate while the admission deadline is fast-forwarded.
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     const stream = createProgressStream({ failure });
@@ -790,6 +794,20 @@ it.each([
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("does not call a finished repair an update", async () => {
+  const run = createUpdateRunFixture({
+    status: "succeeded",
+    phase: "finished",
+    finishedAtMs: 4_000,
+    steps: [{ step: "repairing", status: "completed" }],
+  });
+  const { settled } = startUpdate({ existingRun: run });
+  const { dialog } = await getRenderedModalDialog(document.body);
+  expect(dialog.getAttribute("aria-label")).toBe("Update progress");
+  findButton("Close").click();
+  await settled;
 });
 
 it.each([
@@ -896,7 +914,6 @@ it.each([
       }
       const retainedView = modal.querySelector(".update-run-view");
       expect(retainedView).not.toBeNull();
-      // Reconnect the same target before exercising recovery from its retained report.
       harness.update({ phase: "reconnecting", selfUser: undefined });
       harness.update({ phase: "connected", selfUser: undefined });
       await flushMicrotasks();
@@ -906,7 +923,9 @@ it.each([
       await flushMicrotasks();
       flush();
       const view = modal.querySelector(".update-run-view")!;
-      expect(modal.textContent).toContain("Run status read failed");
+      expect(modal.textContent).toContain(
+        "Couldn’t check the update status. Run status read failed",
+      );
       expect(view).toBe(retainedView);
       expect(view.getAttribute("data-run-id")).toBe(run.runId);
       expect(view.getAttribute("data-run-status")).toBe(status);
@@ -981,7 +1000,7 @@ it.each([
       harness.update({ phase: "connecting", client: null });
       await flushMicrotasks();
       expect(findButton("Check status").disabled).toBe(true);
-      expect(modal.textContent).toContain("Reconnect to the Gateway");
+      expect(modal.textContent).toContain("The Gateway is disconnected.");
       if (status === "failed") {
         expect(findButton("Retry update").disabled).toBe(true);
       }

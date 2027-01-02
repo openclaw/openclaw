@@ -35,7 +35,6 @@ vi.mock("../../system-agent/inference-fallback.js", () => ({
   verifySystemAgentInferenceWithFallback:
     inferenceFallbackMocks.verifySystemAgentInferenceWithFallback,
 }));
-// Keep durable transcript writes real; stub only greeting discovery.
 vi.mock("../../system-agent/greeting.js", () => greetingMocks);
 
 const PRE_RESET_TURNS = [
@@ -104,6 +103,7 @@ async function resetSession(params: {
     client,
     respond,
     context: {
+      getRuntimeConfig: () => ({}),
       systemAgentSessions: params.sessions,
       ...(params.approvalManager ? { systemAgentApprovalManager: params.approvalManager } : {}),
     } as unknown as GatewayRequestContext,

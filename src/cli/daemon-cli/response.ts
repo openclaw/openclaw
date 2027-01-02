@@ -13,7 +13,6 @@ import type { GatewayRestartSnapshot } from "./restart-health.types.js";
 
 type DaemonAction = "install" | "uninstall" | "start" | "stop" | "restart";
 
-/** Stable hint category for machine-readable daemon command output. */
 type DaemonHintKind =
   | "install"
   | "container-restart"
@@ -46,10 +45,7 @@ const DAEMON_HINT_PREFIXES: readonly (readonly [string, DaemonHintKind])[] = [
   ["systemd user services are unavailable;", "systemd-unavailable"],
   ["On a headless server (SSH/no desktop session):", "systemd-headless"],
   ["Also check that XDG_RUNTIME_DIR is set:", "systemd-headless"],
-  [
-    "If you're in a container, run the gateway in the foreground instead of",
-    "container-foreground",
-  ],
+  ["If you're in a container, run the ", "container-foreground"],
   ["WSL2 needs systemd enabled:", "wsl-systemd"],
   ["Then run: wsl --shutdown", "wsl-systemd"],
   ["Verify: systemctl --user status", "wsl-systemd"],
@@ -105,7 +101,6 @@ export function createDaemonActionContext(params: {
     const rebind = currentGatewayServiceRebindReceipt();
     defaultRuntime.writeJson({ ...payloadWithContext, ...(rebind ? { rebind } : {}) });
   };
-  // Message-bearing successes opt into text; emit remains JSON-only.
   const emitMessage: (payload: Omit<DaemonActionResponse, "action">) => void = (payload) => {
     emit(payload);
     if (!params.json && payload.message) {
@@ -115,7 +110,11 @@ export function createDaemonActionContext(params: {
   const fail = (
     message: string,
     hints?: string[],
-    result?: "restart-health-failed" | "still-starting",
+    result?:
+      | "restart-health-failed"
+      | "still-starting"
+      | "container-shares-host-manager"
+      | "unsafe-permissions",
   ) => {
     if (params.json) {
       emit({
@@ -156,14 +155,7 @@ export async function installDaemonServiceAndEmit(params: {
   emit: (payload: Omit<DaemonActionResponse, "action">) => void;
   fail: (message: string, hints?: string[]) => void;
   install: () => Promise<void>;
-  /** Distinguishes successful registration from application readiness. */
   successMessage?: string;
-  /**
-   * Runs only after the service has been written AND verified as loaded, but
-   * before the success payload is emitted. Use this for post-success
-   * diagnostics (e.g. linger warnings) so they never accompany a failed
-   * install or a verification failure. Throwing here surfaces as a failure.
-   */
   onVerified?: () => Promise<void>;
 }) {
   let installed: boolean;

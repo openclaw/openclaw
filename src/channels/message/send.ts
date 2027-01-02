@@ -7,6 +7,7 @@ import {
 import type { CronRunDeliveryReceipt } from "../../cron/store/run-receipt.types.js";
 import type { DeliveryQueueStateContext } from "../../infra/delivery-queue-state-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { AGENT_REPLY_DELIVERY_RETENTION } from "../../infra/outbound/agent-reply-delivery.js";
 import {
   type OutboundDeliveryResult,
   isOutboundDeliveryError,
@@ -97,7 +98,6 @@ export type DurableMessageBatchSendResult =
       payloadOutcomes?: DurableMessagePayloadDeliveryOutcome[];
     };
 
-/** Whether platform delivery completed or advanced far enough that retry could duplicate it. */
 export function durableMessageBatchMayHaveReachedRecipient(
   result: DurableMessageBatchSendResult,
 ): boolean {
@@ -130,7 +130,6 @@ export type SerializedDurableMessagePayloadOutcome =
 export function serializeDurableMessagePayloadOutcomes(
   outcomes: DurableMessageBatchSendResult["payloadOutcomes"],
   options?: {
-    /** Internal diagnostics may retain hook metadata; model-facing JSON results must omit it. */
     includeHookEffect?: boolean;
   },
 ): SerializedDurableMessagePayloadOutcome[] | undefined {
@@ -165,7 +164,6 @@ const neverAbortedSignal = new AbortController().signal;
 
 export type DurableMessageSendContextParams = DurableMessageBatchSendParams & {
   durability?: Exclude<MessageDurabilityPolicy, "disabled">;
-  /** Runs after the durable queue intent exists and before platform delivery starts. */
   onDeliveryIntent?: (intent: DurableMessageSendIntent) => void;
   preview?: LiveMessageState<ReplyPayload>;
   onPreviewUpdate?: (
@@ -272,7 +270,6 @@ async function withMessageSendContext<T>(
       try {
         const results = await deliver({
           ...deliveryParams,
-          // Public SDK callers cannot select a private conversation storage target.
           conversationDeliveryTarget,
           onDeliveryBatch: undefined,
           sessionGeneration: undefined,
@@ -416,6 +413,13 @@ async function sendMessageBatch(
         durability: "required" as const,
       }
     : {};
+  const deliveryId = pendingFinalCompletion?.deliveryId ?? params.deliveryIntentId;
+  const agentReplyDelivery = deliveryId?.startsWith(AGENT_REPLY_DELIVERY_RETENTION.idPrefix)
+    ? {
+        completionRetention: AGENT_REPLY_DELIVERY_RETENTION,
+        ...(deliveryId.endsWith(":recorded") ? {} : { durability: "required" as const }),
+      }
+    : {};
   const ephemeralWriterAuthorities = pendingFinalCompletion
     ? []
     : params.payloads.flatMap((payload) => {
@@ -449,6 +453,7 @@ async function sendMessageBatch(
       {
         ...params,
         ...pendingFinalDelivery,
+        ...agentReplyDelivery,
         onPlatformSendDispatch,
         assertDirectAdapterHandoff,
       },

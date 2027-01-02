@@ -27,8 +27,6 @@ export function installProcessFailureListener(event: FailureEvent, handle: Failu
       return owner;
     },
   );
-  // Each module load has its own exit barriers. A live command uses its reporter.
-  // After cleanup, the last installed reporter owns the process's exit.
   registration.handle = handle;
   const context = getCliFailureContext();
   if (context) {
@@ -45,7 +43,6 @@ export async function withCliFailureContext<T>(run: () => Promise<T>): Promise<T
   try {
     return await failureContext.run(invocation, run);
   } finally {
-    // Detached callbacks may outlive cleanup. Release both argv and its reporters.
     invocation.active = undefined;
   }
 }

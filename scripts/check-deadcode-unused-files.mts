@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Enforces a hard-zero policy for Knip's unused files.
 import { fileURLToPath } from "node:url";
 import {
   isLikelyRepoFilePath,

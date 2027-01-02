@@ -11,14 +11,11 @@ import {
   buildDefaultToolPolicyPipelineSteps,
   type ToolPolicyPipelineStep,
 } from "./tool-policy-pipeline.js";
-import { isToolExecutionAllowlist } from "./tool-policy-shared.js";
 import {
-  attachToolAllowlistIntersection,
-  attachToolExecutionAllowlist,
   buildPluginToolGroups,
   expandPolicyWithPluginGroups,
+  extendToolAllowlist,
   mergeAlsoAllowPolicy,
-  readToolAllowlistIntersection,
   type ToolPolicyLike,
 } from "./tool-policy.js";
 
@@ -52,38 +49,14 @@ function mergePolicyAllowlist<TPolicy extends ToolPolicyLike>(
   return mergeAlsoAllowPolicy(policy, alsoAllow);
 }
 
-function withSourceBoundCompletionMessage(
+export function withSourceBoundCompletionMessage(
   policy: ToolPolicyLike | undefined,
 ): ToolPolicyLike | undefined {
-  const allow = policy?.allow;
-  if (
-    !isToolExecutionAllowlist(allow) &&
-    !readToolAllowlistIntersection(allow ?? [])?.some(isToolExecutionAllowlist)
-  ) {
-    return mergePolicyAllowlist(policy, ["message"]);
-  }
-  if (!allow?.length || isFrozenTemplateToolAllowPolicy(policy)) {
-    return policy;
-  }
-  const extend = (limit: string[]) => {
-    if (!limit.length || limit.includes("message")) {
-      return limit;
-    }
-    const names = limit.concat("message");
-    return isToolExecutionAllowlist(limit) ? attachToolExecutionAllowlist(names) : names;
-  };
-  const limits = readToolAllowlistIntersection(allow);
-  if (!limits) {
-    return { ...policy, allow: extend(allow) };
-  }
-  const extended = limits.map(extend);
-  return { ...policy, allow: attachToolAllowlistIntersection(extended.flat(), extended) };
+  return !policy?.allow?.length || isFrozenTemplateToolAllowPolicy(policy)
+    ? policy
+    : { ...policy, allow: extendToolAllowlist(policy.allow, ["message"]) };
 }
 
-/**
- * Resolves the shared policy layers once so local and remote fixed tool surfaces cannot
- * diverge on profile `alsoAllow`, sender, sandbox, delegation, or runtime-cap semantics.
- */
 export function resolveConversationToolPolicies(params: {
   capabilityProfile: Pick<ResolvedConversationCapabilityProfile, "policy">;
   additionalProfileAllow?: readonly string[];
@@ -124,11 +97,11 @@ export function resolveConversationToolPolicies(params: {
   };
 }
 
-/** Builds the canonical ordered policy pipeline for a resolved conversation. */
 export function buildConversationToolPolicyPipelineSteps(params: {
   capabilityProfile: ResolvedConversationCapabilityProfile;
   policies: ReturnType<typeof resolveConversationToolPolicies>;
   includeRuntimeToolPolicy: boolean;
+  includeParticipation?: boolean;
   unavailableCoreToolReason?: string;
 }): ToolPolicyPipelineStep[] {
   const profile = params.capabilityProfile.policy;
@@ -166,7 +139,7 @@ export function buildConversationToolPolicyPipelineSteps(params: {
       ? [step(params.policies.runtimeToolPolicy, "runtime tools.allow", "runtime")]
       : []),
     step(params.policies.inheritedToolPolicy, "inherited tools"),
-    ...(profile.operatorAuthority?.participationCeiling
+    ...(profile.operatorAuthority?.participationCeiling && params.includeParticipation !== false
       ? [
           step(
             participationToolPolicy(profile.operatorAuthority.participationCeiling),
@@ -178,7 +151,6 @@ export function buildConversationToolPolicyPipelineSteps(params: {
   ];
 }
 
-/** Projects a fixed runtime catalog through the exact conversation policy pipeline. */
 export function projectConversationToolNames<TName extends string>(params: {
   capabilityProfile: ResolvedConversationCapabilityProfile;
   toolNames: readonly TName[];

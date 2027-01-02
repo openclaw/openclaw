@@ -1,5 +1,3 @@
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/tokenjuice-rule-cache-measure.ts
-// Alternate --owner baseline/head paths, five pairs plus A/A. Allocation is a separate run.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
@@ -77,7 +75,6 @@ const event = (index: number): AgentToolResultMiddlewareEvent => ({
     details: { status: "completed", exitCode: 0 },
   },
 });
-// Warm runtime compilation independently of cache cardinality, then drop fixture-owned rules.
 if (!values["first-capacity"]) {
   for (let index = 0; index < 128; index++) {
     await middleware(event(0), { runtime: "openclaw" });

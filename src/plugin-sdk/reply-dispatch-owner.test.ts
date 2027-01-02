@@ -158,7 +158,6 @@ describe("SDK reply dispatch ownership", () => {
     const body = vi.fn(async () => ({ handled: true, ...result }));
     const unexpected = vi.fn(async () => undefined);
     reply.tryDispatchAcpReplyHook.mockImplementationOnce(async () => {
-      // Capture a descendant of the accepted operation, not just the ambient host.
       inherited = releaseLateCall.promise.then(() => host.trackSharedStateWork(unexpected));
       await resume.promise;
       return host.trackSharedStateWork(body);

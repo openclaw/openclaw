@@ -22,7 +22,6 @@ it.for([
     args: [],
   },
   {
-    // An unsafe default directory drops file logs; resolving the path must not fail callers.
     name: "resolves default log targets, including an unsafe directory, off the main thread",
     args: ["--disposable-default-root"],
   },

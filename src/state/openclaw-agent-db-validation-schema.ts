@@ -17,7 +17,6 @@ import {
   type OpenClawAgentDatabaseValidation,
 } from "./openclaw-agent-db-validation-facts.js";
 
-/** Consume only a live physical owner's schema proof at connection admission. */
 export function adoptAgentValidationSchema(
   database: { db: EngineConnection },
   validation: OpenClawAgentDatabaseValidation | undefined,
@@ -25,8 +24,6 @@ export function adoptAgentValidationSchema(
   required: boolean,
 ): boolean {
   const schema = validation?.schema;
-  // The cache owner already matched physical identity; read admission supplies the same
-  // schema markers as native adoption, even when a sibling retained its own catalog.
   const admitted =
     reuseIntegrity && schema && !database.db.isTransaction
       ? getAdmittedSqliteSchemaFacts(database.db)
@@ -88,7 +85,6 @@ export function matchesValidationSchema(
   );
 }
 
-/** The open/migration owner calls this only after complete canonical schema validation. */
 export function publishAgentValidationSchema(
   database: { db: EngineConnection },
   validation: OpenClawAgentDatabaseValidation | undefined,
@@ -99,7 +95,6 @@ export function publishAgentValidationSchema(
     : undefined;
   const next = postgres ? { postgres } : facts ? { facts } : undefined;
   if (validation && next && !database.db.isTransaction) {
-    // A reopened worker can see new markers without observing the DDL that changed them.
     if (validation.schema && !matchesValidationSchema(validation.schema, next)) {
       Atomics.store(new Int32Array(validation.schema.valid), 0, 0);
     }

@@ -7,10 +7,14 @@ import {
 } from "../../../src/infra/update-run-record.js";
 import { isReportableUpdateRun } from "../../../src/shared/update-outcome-classification.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
+import type { GatewayHelloOk } from "../api/gateway.ts";
 import type { UpdateHoldResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
-import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
+import {
+  pendingReconnectReply,
+  type ConnectionBootstrapCoordinator,
+} from "./connection-bootstrap.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import { readGatewayOperatorAccess } from "./operator-access.ts";
 import type { ApplicationUpdateOverlaySnapshot } from "./overlays-types.ts";
@@ -41,15 +45,30 @@ import {
 
 export type ApplicationUpdateOverlayHooks = {
   connectionBootstrap?: ConnectionBootstrapCoordinator;
-  getActiveSessionKey?: () => string | undefined;
-  /** Barrier awaited after update-running is published and before update.run
-   * is issued, so in-flight config writes cannot overlap the install. */
   drainConfigWrites?: () => Promise<void>;
   onUpdateFailure?: (failure: UpdateFailureTriage, admission: UpdateTriageAdmission) => void;
 };
 
 type UpdateHistory = { kind: "unknown" } | { kind: "known"; runId: string | null };
-type UpdateAdmissionAttempt = { history: UpdateHistory; requestSent: boolean };
+type UpdateAdmissionAttempt = {
+  history: UpdateHistory;
+  unanswered: boolean;
+  connection: number;
+  before: GatewayHelloOk["server"];
+  wantedVersion: string | undefined;
+  judge?: typeof import("./update-missing-run.runtime.ts").judgeMissingRun;
+};
+
+const GATEWAY_RETURN_TIMEOUT_MS = 5 * 60_000;
+
+async function loadMissingRunJudge() {
+  try {
+    const { judgeMissingRun } = await import("./update-missing-run.runtime.ts");
+    return judgeMissingRun;
+  } catch {
+    return undefined;
+  }
+}
 
 export function createApplicationUpdateOverlays(
   gateway: ApplicationGateway,
@@ -78,10 +97,6 @@ export function createApplicationUpdateOverlays(
     controlUiRefreshRequired: false,
   };
   let disposed = false;
-  // The restarting phase begins while the old Gateway still serves. Only the connection that
-  // first saw the run before that phase can tell; any later connection, including one that
-  // republishes or refetches earlier progress, cannot. Every disconnect advances the serial,
-  // so a read records its run and connection.
   let connectionSerial = 0;
   let lastRead: { runId: string; connection: number; early: boolean } | null = null;
   let activeClient = gateway.snapshot.client;
@@ -100,6 +115,7 @@ export function createApplicationUpdateOverlays(
   let runId: string | null = null;
   let updateHistory: UpdateHistory = { kind: "unknown" };
   let updateAttempt: UpdateAdmissionAttempt | null = null;
+  let gatewayReturnTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let currentFailure: UpdateFailureTriage | null = null;
   let diagnosticGeneration = 0;
 
@@ -171,8 +187,6 @@ export function createApplicationUpdateOverlays(
       (gateway.snapshot.selfUser?.id ?? null) === profile &&
       !snapshot.updateRunning &&
       !snapshot.updateReconciliationPending;
-    // Consent belongs to this click. Loading, refreshing, or reconnecting never
-    // creates an admission, and a delayed panel cannot reuse an earlier click.
     let admitted = false;
     hooks.onUpdateFailure?.(owned, {
       isCurrent,
@@ -186,6 +200,21 @@ export function createApplicationUpdateOverlays(
     });
   }
 
+  const lacksResult = () => Boolean(updateAttempt?.unanswered && !runId && !snapshot.updateRun);
+  const awaitsGateway = () =>
+    lacksResult() && connectedSource === null && !snapshot.updateStatusBanner;
+
+  const missingRunBanner = () =>
+    (updateAttempt &&
+      updateAttempt.connection !== connectionSerial &&
+      !snapshot.updateStatusCheckBanner &&
+      updateAttempt.judge?.(
+        updateAttempt.before,
+        activeHello?.server,
+        updateAttempt.wantedVersion,
+      )) ||
+    resolveUnknownUpdateOutcomeBanner();
+
   function publish(syncCampaign = false) {
     const campaign = snapshot.updateSchedule?.campaign;
     const applying =
@@ -194,7 +223,8 @@ export function createApplicationUpdateOverlays(
       ...snapshot,
       updateRunning: updateRequestRunning || snapshot.updateRun?.status === "running" || applying,
       updateReconciliationPending:
-        runId !== null && (!snapshot.updateRun || snapshot.updateRun.status === "running"),
+        awaitsGateway() ||
+        (runId !== null && (!snapshot.updateRun || snapshot.updateRun.status === "running")),
       updateRunLive:
         lastRead?.runId === snapshot.updateRun?.runId && lastRead?.connection === connectionSerial,
     };
@@ -246,7 +276,9 @@ export function createApplicationUpdateOverlays(
       updateStatusBanner: {
         ...(source ? { source } : {}),
         tone: "danger",
-        text: t("updates.error", { error: formatUiError(error) }),
+        text: t(source === "read" ? "updates.runStatusReadError" : "updates.error", {
+          error: formatUiError(error),
+        }),
       },
     };
     publish();
@@ -255,17 +287,13 @@ export function createApplicationUpdateOverlays(
   const applyRun = (run: UpdateRunRecord, failure: UpdateFailureTriage | null) => {
     const current = snapshot.updateRun;
     if (current?.runId === run.runId && current.updatedAtMs > run.updatedAtMs) {
-      // A status read can still carry independently newer schedule fields.
       publish();
       return;
     }
-    // Ledger writes monotonically advance this revision. Keep identical
-    // reconnect results, but retire consent when the authoritative row changes.
     if (current?.runId !== run.runId || current.updatedAtMs !== run.updatedAtMs) {
       invalidateFailureReport();
     }
     runId = run.runId;
-    // Early: the first read preceded the restart phase and every read since used this connection.
     lastRead = {
       runId: run.runId,
       connection: connectionSerial,
@@ -310,19 +338,12 @@ export function createApplicationUpdateOverlays(
         }
         applyRun(response.run, failure);
         if (response.run.status !== "running") {
-          // Refresh the install owner's availability after completion so closing
-          // the report cannot re-offer the just-installed target.
           void refreshUpdateStatus("completion");
         }
       } else {
-        // A missing row is an explicit unknown outcome, never inferred success.
         runId = null;
         setCurrentFailure(null);
-        snapshot = {
-          ...snapshot,
-          updateRun: null,
-          updateStatusBanner: resolveUnknownUpdateOutcomeBanner(),
-        };
+        snapshot = { ...snapshot, updateRun: null, updateStatusBanner: missingRunBanner() };
         publish();
       }
     } catch (error) {
@@ -339,23 +360,18 @@ export function createApplicationUpdateOverlays(
     const generation = ++statusProjectionGeneration;
     const run = response.activeRun ?? response.lastRun;
     const runFailure = run ? await projectUpdateRunFailure(run) : null;
-    // Newer status or a changed connection/grant can win the cold formatter load.
     if (generation !== statusProjectionGeneration || !isCurrent()) {
       return;
     }
     const { failure, updateStatusBanner, recordedUpdateAttempt, ...status } =
       projectUpdateStatusResponse(response, snapshot);
     const history = updateAttempt?.history;
-    // A failed history read is not an empty baseline. Until a current identity
-    // is observed, a status check cannot certify terminal history as this attempt.
     const previousOutcome =
       history !== undefined &&
       (!run ||
         (history.kind === "known" && run.runId === history.runId) ||
         (history.kind === "unknown" && run.status !== "running" && run.runId !== runId));
     updateHistory = { kind: "known", runId: run?.runId ?? null };
-    // Availability may refresh independently. Only the selected outcome owner
-    // can replace a run report or its current read error.
     snapshot = {
       ...snapshot,
       ...status,
@@ -404,6 +420,15 @@ export function createApplicationUpdateOverlays(
       publish();
     },
   });
+  const findMissingRun = async () => {
+    const attempt = updateAttempt;
+    const epoch = connectedEpoch;
+    await refreshUpdateStatus("completion");
+    if (attempt === updateAttempt && epoch === connectedEpoch && lacksResult()) {
+      snapshot = { ...snapshot, updateStatusBanner: missingRunBanner() };
+      publish();
+    }
+  };
   const hasPendingOcmRun = () => runId?.startsWith("ocm:") && snapshot.updateReconciliationPending;
   const updateCampaignPoller = createUpdateCampaignStatusPoller({
     canPoll: () =>
@@ -421,17 +446,16 @@ export function createApplicationUpdateOverlays(
     },
   });
   const runConnectionBootstrap = (key: string, task: () => Promise<unknown>) =>
-    hooks.connectionBootstrap?.run(key, task) ?? task();
+    hooks.connectionBootstrap?.run(key, task, {
+      background: Boolean(!runId && activeClient && pendingReconnectReply(activeClient)),
+    }) ?? task();
 
   const synchronizeGateway = (next: ApplicationGateway["snapshot"]) => {
     const nextScope = gatewayCredentialScope(gateway.connection.gatewayUrl);
-    // Reconnect can admit hello before users.self resolves; only a known profile retires it.
     const nextProfile = next.selfUser === undefined ? profileId : (next.selfUser?.id ?? null);
     const nextAccess = readGatewayOperatorAccess(next);
     const accessGranted = !operatorAccess.canAdmin && nextAccess.canAdmin;
     const connected = next.phase === "connected";
-    // Disconnects can omit identity. An explicit new auth grant is authoritative
-    // even when build-skew fencing delays connection admission.
     const targetChanged =
       nextScope !== updateGatewayScope || (connected && nextProfile !== profileId);
     const scopeChanged = targetChanged || (Boolean(next.hello?.auth) && !nextAccess.canAdmin);
@@ -473,13 +497,9 @@ export function createApplicationUpdateOverlays(
       connectionSerial++;
       updateFailureReporter.invalidate();
       snapshot = { ...snapshot, updateFailureReportBusy: false, updateStatusRefreshing: false };
-      if (
-        updateAttempt?.requestSent &&
-        !runId &&
-        !snapshot.updateRun &&
-        !snapshot.updateStatusBanner
-      ) {
-        snapshot = { ...snapshot, updateStatusBanner: resolveUnknownUpdateOutcomeBanner() };
+      globalThis.clearTimeout(gatewayReturnTimer);
+      if (connected && lacksResult()) {
+        snapshot = { ...snapshot, updateStatusBanner: null };
       }
       connectedEpoch++;
       updateRunGeneration++;
@@ -494,13 +514,25 @@ export function createApplicationUpdateOverlays(
         updateCampaignStatusHydrated: true,
       };
       updateCampaignPoller.stop();
+      if (awaitsGateway()) {
+        if (["offline", "stopped", "reload-required"].includes(next.phase)) {
+          snapshot = { ...snapshot, updateStatusBanner: resolveUnknownUpdateOutcomeBanner() };
+        } else if (connectedSourceChanged) {
+          gatewayReturnTimer = globalThis.setTimeout(() => {
+            if (awaitsGateway()) {
+              const text = t("updates.failureReasons.restartUnhealthy");
+              snapshot = { ...snapshot, updateStatusBanner: { tone: "danger", text } };
+              publish();
+            }
+          }, GATEWAY_RETURN_TIMEOUT_MS);
+        }
+      }
       if (next.phase === "reload-required") {
         snapshot = { ...snapshot, controlUiRefreshRequired: true };
       } else if (!next.client) {
         connectedEpoch = 0;
         snapshot = { ...snapshot, controlUiRefreshRequired: false };
       } else if (next.hello && helloChanged) {
-        // Only a newly fenced hello means build skew; transport loss retains the old one.
         snapshot = { ...snapshot, controlUiRefreshRequired: true };
       }
       publish();
@@ -511,16 +543,12 @@ export function createApplicationUpdateOverlays(
       ...(connectedSourceChanged || helloChanged
         ? projectConnectedUpdateSnapshot(snapshot, next.hello)
         : {}),
-      // The gateway store owns build staleness: it fences a stale same-origin
-      // hello (projected above) and connects only builds this document may
-      // drive. Cross-origin skew stays unsupported; reloading cannot change a
-      // document that Gateway did not serve (ui/AGENTS.md "Gateway Coupling").
       controlUiRefreshRequired: false,
     };
     publish(true);
     if ((connectedSourceChanged || scopeChanged || accessGranted) && operatorAccess.canAdmin) {
       void runConnectionBootstrap("update-run", () =>
-        runId ? refreshRun() : refreshUpdateStatus("background"),
+        runId ? refreshRun() : lacksResult() ? findMissingRun() : refreshUpdateStatus("background"),
       );
     }
   };
@@ -547,8 +575,6 @@ export function createApplicationUpdateOverlays(
       if (current?.runId === payload.runId && payload.updatedAtMs <= current.updatedAtMs) {
         return;
       }
-      // The event is an invalidation, not the run itself. Privileged facts are
-      // fetched under the current authenticated connection and ordered by row revision.
       setCurrentFailure(null);
       updateFailureReporter.invalidate();
       snapshot = { ...snapshot, updateFailureReportBusy: false };
@@ -579,7 +605,6 @@ export function createApplicationUpdateOverlays(
     captureUpdateTarget(this: void) {
       const generation = confirmationTargetGeneration;
       const revision = gateway.connectionRevision;
-      // Keep target identity across reconnects; each action checks its live authority separately.
       return () =>
         !disposed &&
         generation === confirmationTargetGeneration &&
@@ -604,14 +629,19 @@ export function createApplicationUpdateOverlays(
         return;
       }
       const generation = ++updateRunGeneration;
-      const sessionKey = hooks.getActiveSessionKey?.();
       const attempt: UpdateAdmissionAttempt = {
         history: snapshot.updateRun
           ? { kind: "known", runId: snapshot.updateRun.runId }
           : updateHistory,
-        requestSent: false,
+        unanswered: false,
+        connection: connectionSerial,
+        before: activeHello?.server,
+        wantedVersion: snapshot.updateAvailable?.latestVersion,
       };
       updateAttempt = attempt;
+      void loadMissingRunJudge().then((judge) => {
+        attempt.judge = judge;
+      });
       runId = null;
       updateRequestRunning = true;
       setCurrentFailure(null);
@@ -626,23 +656,23 @@ export function createApplicationUpdateOverlays(
       publish();
       const isCurrent = () => generation === updateRunGeneration && isCurrentClient(client);
       try {
-        // The published interlock suspends new config writes; drain existing writes before admission.
         await hooks.drainConfigWrites?.();
         if (!isCurrent() || snapshot.updateSchedule?.campaign?.state === "applying") {
           return;
         }
         const response = await client.request<UpdateRunResponse>(
           "update.run",
-          sessionKey ? { sessionKey } : {},
+          {},
           {
             onSent: () => {
-              attempt.requestSent = true;
+              attempt.unanswered = true;
             },
           },
         );
         if (!isCurrent()) {
           return;
         }
+        attempt.unanswered = false;
         if (response.runId) {
           runId = response.runId;
           await refreshRun();
@@ -663,9 +693,9 @@ export function createApplicationUpdateOverlays(
       } catch (error) {
         if (isCurrent()) {
           publishError(error);
-          // A correlated rejection is the outcome of this request. Only transport
-          // loss after send needs discovery; retained history cannot replace a refusal.
-          if (attempt.requestSent && !(error instanceof GatewayRequestError)) {
+          if (error instanceof GatewayRequestError) {
+            attempt.unanswered = false;
+          } else if (attempt.unanswered) {
             await refreshUpdateStatus("completion");
           }
         }
@@ -704,8 +734,6 @@ export function createApplicationUpdateOverlays(
           return false;
         }
         const updateSchedule = response.schedule;
-        // Installation owns its interlock; other same-campaign display updates
-        // settle in completion order and converge on the next status refresh.
         if (canPublish() && (updateSchedule !== undefined || response.ok)) {
           snapshot = {
             ...snapshot,
@@ -732,6 +760,7 @@ export function createApplicationUpdateOverlays(
     reportUpdateFailure: updateFailureReporter.report,
     dispose() {
       disposed = true;
+      globalThis.clearTimeout(gatewayReturnTimer);
       updateFailureReporter.invalidate();
       updateRunGeneration++;
       updateCampaignPoller.stop();

@@ -50,7 +50,6 @@ export function createGatewayUpdateCheck(params: {
       updateRuntime = await import("./update-startup.js");
       await updateRuntime.runGatewayUpdateCheck(params, lifecycle);
     } catch (error) {
-      // Discovery failures must not crash or retire the Gateway update loop.
       if (!lifecycle.signal.aborted) {
         params.log.info("update check failed; retrying at the next scheduled check", {
           error: String(error),
@@ -78,7 +77,6 @@ export function createGatewayUpdateCheck(params: {
     return next === undefined ? interval : Math.min(interval, Math.max(1, next - now));
   };
   const checkRemoteCatalog = async () => {
-    // Leave scarce cgroup memory to requests before allocating a new catalog generation.
     if (isMemoryPressureHigh()) {
       return 60_000;
     }
@@ -95,7 +93,7 @@ export function createGatewayUpdateCheck(params: {
         result.status === "fresh" ? result.nextCheckInMs : REMOTE_MODEL_CATALOG_TTL_MS;
       if (result.status === "error") {
         params.log.info(
-          "remote model catalog refresh failed; next check in 6 hours, or run openclaw models refresh",
+          "remote model catalog refresh failed; next check in 6 hours, or restart the Gateway after the problem is fixed (interrupts running agents)",
           { error: result.error },
         );
       } else if (result.status !== "disabled") {
@@ -124,10 +122,6 @@ export function createGatewayUpdateCheck(params: {
         return;
       }
       started = true;
-      // Config publication already emits these notifications after installing the
-      // live snapshot. Re-arm the existing owner, not a second polling scheduler.
-      // Jobs keep their registrant's async context, and a notification runs inside the
-      // publishing reload, whose plugin inventory retires when it ends. Re-arm as this owner.
       const asOwner = AsyncLocalStorage.snapshot();
       stopConfigListener = sessionChanges.subscribe((change) => {
         if (
@@ -138,7 +132,6 @@ export function createGatewayUpdateCheck(params: {
         ) {
           return;
         }
-        // A new catalog source applies now, not at the next 6-hour check.
         const nextSource = catalogSource();
         if (source !== nextSource) {
           source = nextSource;

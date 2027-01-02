@@ -68,7 +68,6 @@ export function emitSessionAutoResetHook(params: {
     previousSessionMemory: params.previousSessionMemory,
   });
 
-  // The unawaited hook outlives the resetting turn; it must not inherit that turn's ownership.
   void runWithSessionControllerCleanup(() =>
     runWithGatewayDetachedWorkContinuation(
       () => triggerInternalHook(event),

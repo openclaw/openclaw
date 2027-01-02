@@ -1,6 +1,6 @@
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { isRealConversationMessage } from "../compaction-real-conversation.js";
+import { createRealConversationClassifier } from "../compaction-real-conversation.js";
 import { sanitizeToolUseResultPairingForModel } from "../session-transcript-repair.js";
 import type { AgentSession } from "../sessions/agent-session.js";
 import { estimateTokens } from "../sessions/compaction/compaction.js";
@@ -11,7 +11,6 @@ import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "./history.js";
 import type { PreparedCompactionRuntime } from "./prepared-compaction-runtime.js";
 import { sanitizeSessionHistory, validateReplayTurns } from "./replay-history.js";
 
-/** Reconstruct the ordinary compactor's full replay through its provider owners. */
 export async function prepareCompactionSessionReplay({
   runtime,
   session,
@@ -48,11 +47,7 @@ export async function prepareCompactionSessionReplay({
     ...replayContext(),
     messages: prior,
   });
-  // Apply validated transcript to the live session even when no history limit is configured,
-  // so compaction and hook metrics are based on the same message set.
   session.agent.state.messages = validated;
-  // "Original" compaction metrics should describe the validated transcript that enters
-  // limiting/compaction, not the raw on-disk session snapshot.
   const originalMessages = session.messages;
   const truncated = limitHistoryTurns(
     session.messages,
@@ -62,18 +57,13 @@ export async function prepareCompactionSessionReplay({
       chatType: params.chatType,
     }),
   );
-  // Re-run tool_use/tool_result pairing repair after truncation, since
-  // limitHistoryTurns can orphan tool_result blocks by removing the
-  // assistant message that contained the matching tool_use.
   const limited = transcriptPolicy.repairToolUseResultPairing
     ? sanitizeToolUseResultPairingForModel(truncated, responsesApi)
     : truncated;
   if (limited.length > 0) {
     session.agent.state.messages = limited;
   }
-  const hasRealConversation = session.messages.some((message, index, allMessages) =>
-    isRealConversationMessage(message, allMessages, index),
-  );
+  const hasRealConversation = session.messages.some(createRealConversationClassifier());
   const beforeHookMetrics = buildBeforeCompactionHookMetrics({
     originalMessages,
     currentMessages: session.messages,

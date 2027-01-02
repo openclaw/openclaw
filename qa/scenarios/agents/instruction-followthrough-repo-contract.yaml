@@ -16,8 +16,8 @@ scenario:
     - Agent does not ask for permission before the first feasible action.
     - Final reply makes the completed read/write sequence explicit.
   docsRefs:
-    - docs/help/testing.md
-    - docs/channels/qa-channel.md
+    - contributing/help/testing.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - src/agents/system-prompt.ts
     - src/agents/embedded-agent-runner/run/incomplete-turn-resolution.ts

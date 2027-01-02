@@ -303,12 +303,9 @@ export function defineSessionPlacementModuleBoundaryTests(
         match: profiles,
       });
       await pollDisabled(startButton).toBe(true);
-      // Hold each retry's deadline until the next deferred response is installed.
       await pauseVirtualClock(page);
       await gateway.rejectDeferred("environments.list", profileCatalogError, { match: profiles });
 
-      // A recorded request is not a processed failure. Let the page settle and
-      // schedule its next retry before advancing the clock.
       await pollDisabled(startButton).toBe(false);
       for (const delayMs of CLOUD_PROFILE_RETRY_DELAYS_MS) {
         await gateway.deferNext("environments.list", profiles);
@@ -340,7 +337,6 @@ export function defineSessionPlacementModuleBoundaryTests(
       expect(await retainedMachine.getAttribute("aria-pressed")).toBe("true");
       await page.keyboard.press("Escape");
 
-      // Placement events must render while the initial descriptor is still pending.
       await gateway.deferNext("sessions.describe", { key: sessionKey });
       await startButton.click();
 
@@ -439,7 +435,6 @@ export function defineSessionPlacementModuleBoundaryTests(
         match: { key: sessionKey },
       });
       await gateway.waitForRequest("sessions.list", { match: { spawnedBy: sessionKey } });
-      // Child hydration stays bounded independently of placement snapshot delivery.
       const childReads = (await gateway.getRequests("sessions.list")).filter(
         (request) => asNullableRecord(request.params)?.spawnedBy === sessionKey,
       );

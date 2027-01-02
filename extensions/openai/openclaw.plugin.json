@@ -3,6 +3,8 @@
   "doctorHealthChecks": true,
   "doctorContract": { "configRepair": true },
   "categories": ["models"],
+  "homepage": "https://openai.com/api/",
+  "termsOfServiceUrl": "https://openai.com/policies/services-agreement/",
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "providerCatalogEntry": "./provider-discovery.ts",
   "sessionRouteStateOwners": [
@@ -232,6 +234,67 @@
             }
           },
           {
+            "id": "gpt-6.2-cyber",
+            "name": "GPT-6.2 Cyber",
+            "inference": {
+              "chat": true,
+              "chatEvidence": "unlikely"
+            },
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "contextWindow": 1050000,
+            "contextTokens": 272000,
+            "maxTokens": 128000,
+            "cost": {
+              "input": 40,
+              "output": 200,
+              "cacheRead": 2,
+              "cacheWrite": 50,
+              "tieredPricing": [
+                {
+                  "range": [
+                    0,
+                    272001
+                  ],
+                  "input": 40,
+                  "output": 200,
+                  "cacheRead": 2,
+                  "cacheWrite": 50
+                },
+                {
+                  "range": [
+                    272001
+                  ],
+                  "input": 80,
+                  "output": 300,
+                  "cacheRead": 4,
+                  "cacheWrite": 100
+                }
+              ]
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": "low",
+              "xhigh": "xhigh",
+              "max": "max"
+            },
+            "compat": {
+              "defaultThinkingLevel": "medium",
+              "supportsReasoningEffort": true,
+              "supportedReasoningEfforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "supportsTemperature": false
+            }
+          },
+          {
             "id": "gpt-6-astra",
             "name": "GPT-6 Astra",
             "reasoning": true,
@@ -391,7 +454,28 @@
             "contextWindow": 1050000,
             "contextTokens": 272000,
             "maxTokens": 128000,
-            "cost": { "input": 5, "output": 30, "cacheRead": 0.5, "cacheWrite": 6.25 },
+            "cost": {
+              "input": 5,
+              "output": 30,
+              "cacheRead": 0.5,
+              "cacheWrite": 6.25,
+              "tieredPricing": [
+                {
+                  "range": [0, 272001],
+                  "input": 5,
+                  "output": 30,
+                  "cacheRead": 0.5,
+                  "cacheWrite": 6.25
+                },
+                {
+                  "range": [272001],
+                  "input": 10,
+                  "output": 45,
+                  "cacheRead": 1,
+                  "cacheWrite": 12.5
+                }
+              ]
+            },
             "thinkingLevelMap": { "off": "none", "xhigh": "xhigh", "max": "max" },
             "compat": {
               "supportsReasoningEffort": true,

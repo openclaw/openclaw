@@ -1,4 +1,3 @@
-// Preview warning tests cover doctor warnings for preview or experimental config state.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -114,7 +113,6 @@ vi.mock("./channel-doctor.js", async (importOriginal) => ({
   shouldSkipChannelDoctorDefaultEmptyGroupAllowlistWarning: vi.fn(() => false),
 }));
 
-// Keep metadata discovery synthetic while exercising the actual blocker policy.
 vi.mock("../../../channels/plugins/bundled-ids.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../channels/plugins/bundled-ids.js")>()),
   listBundledChannelIds: () =>
@@ -302,11 +300,18 @@ describe("doctor preview warnings", () => {
           signal: {
             dmPolicy: "open",
           },
+          whatsapp: {
+            dmPolicy: "open",
+            allowFrom: ["+15550001111"],
+          },
         },
       },
       doctorFixCommand: "openclaw doctor --fix",
     });
 
+    expect(warnings).toContainEqual(
+      expect.stringContaining('channels.whatsapp.dmPolicy is "open"'),
+    );
     expect(
       warnings.some(
         (warning) =>

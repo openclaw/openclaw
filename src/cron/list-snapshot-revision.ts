@@ -6,7 +6,6 @@ import type { CronJob } from "./types.js";
 
 type CronListSnapshotRow = { job: CronJob; revision: string; source: CronJob };
 
-/** Reconcile published rows against detached snapshots, including in-place runtime edits. */
 export function resolveCronListSnapshotRows(
   jobs: readonly CronJob[],
   previous?: ReadonlyMap<string, CronListSnapshotRow>,
@@ -35,7 +34,6 @@ export function resolveCronListSnapshotRevision(
   jobs: readonly CronJob[],
   rows: ReadonlyMap<string, CronListSnapshotRow>,
 ): string {
-  // Ordered, fixed-width row digests cover off-page changes without rehashing payloads.
   const hash = createHash("sha256");
   for (const job of jobs) {
     hash.update(rows.get(job.id)!.revision);

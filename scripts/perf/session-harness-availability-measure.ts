@@ -1,9 +1,3 @@
-/**
- * Session row model-facts owner benchmark over 2,000 synthetic rows.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-harness-availability-measure.ts timing
- * Also run "counts" and "allocation" in separate processes. An optional source
- * directory overlays repo-relative files from the pinned baseline.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

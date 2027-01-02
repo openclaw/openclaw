@@ -45,7 +45,6 @@ export function resolveSessionProjectedAutoRuntime(
   );
 }
 
-/** Share model-route decisions within a projection batch. */
 export function createSessionRuntimeResolution(cfg: OpenClawConfig) {
   const metadata = new Map<string, ReturnType<typeof resolveCurrentSessionAgentRuntimeMetadata>>();
   const effective = new Map<string, string>();
@@ -135,7 +134,6 @@ export function createSessionRuntimeResolution(cfg: OpenClawConfig) {
       const key = JSON.stringify([...selectionKey(params), route?.api, modelBaseUrl]);
       let value = effective.get(key);
       if (value === undefined) {
-        // Without a catalog route the caller has already resolved the policy to auto.
         value = route
           ? resolveEffectiveAgentRuntime({
               cfg,

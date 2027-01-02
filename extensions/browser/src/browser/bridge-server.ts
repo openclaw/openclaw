@@ -1,9 +1,3 @@
-/**
- * Loopback browser bridge server.
- *
- * Hosts the browser control routes on an authenticated local port for sandbox,
- * host, and node browser integrations that need HTTP access to browser control.
- */
 import type { Server } from "node:http";
 import { isIPv6, type AddressInfo } from "node:net";
 import { promisify } from "node:util";
@@ -20,7 +14,9 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import { deleteBridgeAuthForPort, setBridgeAuthForPort } from "./bridge-auth-registry.js";
 import type { ResolvedBrowserConfig } from "./config.js";
 import { listenBrowserHttpServer } from "./http-listen.js";
+import { normalizeCdpUrl } from "./pw-session-state.js";
 import { stopBrowserBridgeRuntime } from "./runtime-lifecycle.js";
+import { releaseSandboxDownloadDirs, retainSandboxDownloadDir } from "./sandbox-downloads.js";
 import type { BrowserServerState, ProfileContext } from "./server-context.js";
 import {
   hasVerifiedBrowserAuth,
@@ -181,6 +177,13 @@ export async function startBrowserBridgeServer(params: {
   state.port = resolvedPort;
   state.resolved.controlPort = resolvedPort;
   bridgeStates.set(server, state);
+  if (params.resolveSandboxNoVncToken) {
+    for (const { cdpUrl } of Object.values(state.resolved.profiles)) {
+      if (cdpUrl) {
+        retainSandboxDownloadDir(normalizeCdpUrl(cdpUrl), server);
+      }
+    }
+  }
 
   setBridgeAuthForPort(resolvedPort, { token: authToken, password: authPassword });
 
@@ -195,12 +198,8 @@ async function stopBrowserBridgeServerOnce(server: Server): Promise<void> {
     if (address?.port) {
       port = address.port;
     }
-  } catch {
-    // ignore
-  }
+  } catch {}
   const state = bridgeStates.get(server);
-  // Calling close stops new accepts synchronously; its callback waits for
-  // already-admitted requests, which runtime invalidation below will abort.
   const httpClose = closeBridgeHttpServer(server);
   if (state) {
     deleteBridgeAuthForPort(state.port);
@@ -213,11 +212,13 @@ async function stopBrowserBridgeServerOnce(server: Server): Promise<void> {
   }
   const runtimeClose = stopBrowserBridgeRuntime({
     current: state,
-    // Retain the exact state until ingress and resource cleanup both succeed.
     clearState: () => {},
     onWarn: () => {},
   });
   const settled = await Promise.allSettled([httpClose, runtimeClose]);
+  if (settled[0].status === "fulfilled") {
+    releaseSandboxDownloadDirs(server);
+  }
   const failed = settled.find(
     (result): result is PromiseRejectedResult => result.status === "rejected",
   );

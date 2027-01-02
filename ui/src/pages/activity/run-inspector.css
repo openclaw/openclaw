@@ -1,15 +1,10 @@
-.activity-mode-tabs {
-  margin-bottom: var(--space-3);
-}
-
 .run-inspector button:focus-visible,
 .run-inspector__receipt-list a:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
-.settings-workspace--fill-height #activity-mode-panel,
-.settings-workspace--fill-height #activity-live-panel {
+.settings-workspace--fill-height #activity-mode-panel {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
@@ -22,8 +17,6 @@
   min-width: 0;
 }
 
-/* Desktop suppresses document scrolling, so the Run branch must own its
-   overflow. Narrow layouts dismantle the height chain and keep page scroll. */
 @media (min-width: 769px) and (min-height: 501px), (min-width: 933px) {
   .settings-workspace--fill-height #activity-mode-panel > .run-inspector {
     flex: 1 1 auto;

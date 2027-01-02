@@ -20,7 +20,6 @@ import type {
   SessionMutationAuthorization,
 } from "./types.js";
 
-/** Admitted Archive Undo issuer; checked again before each Archive drain and response. */
 export type ArchiveUndoCaller = {
   profileId: string;
   connId: string;
@@ -35,6 +34,7 @@ export type MutationTarget = SessionPatchTargetIdentity & {
 export type PreparedPatchTarget = SessionPatchArchiveTarget & {
   archivePreparation?: SessionPatchArchivePreparation;
   index: number;
+  rowAlreadyPublished?: true;
   targetAgentId: string;
   permissionChange?: ActiveSessionPermissionChange;
   accessProgramChange?: { previous: SessionEntry["cyberAccessProgram"] };
@@ -48,7 +48,7 @@ export type MutationOutcome =
       entry: SessionEntry;
       archiveUndoToken?: string;
     }
-  | { ok: false; error: ErrorShape };
+  | { ok: false; error: ErrorShape; archivedLabelConflict?: { label: string; keys: string[] } };
 
 export type GroupMutationOperation = {
   replacements?: SessionEntryCanonicalReplacement[];
@@ -66,6 +66,8 @@ export type GroupAdmissionResult =
 
 export type ExecuteSessionPatchMutationsParams = {
   client: GatewayClient | null;
+  canManageCron?: boolean;
+  archivedWithParent?: boolean;
   participationOnly?: boolean;
   context: GatewayRequestContext;
   signal?: AbortSignal;
@@ -75,6 +77,8 @@ export type ExecuteSessionPatchMutationsParams = {
   operatorAuthority?: Promise<{ authority: AdmittedRunOperatorAuthority } | undefined>;
   followSharingRegistration?: SessionMutationAuthorization["followRegistration"];
   readSessionSharing?: SessionMutationAuthorization["readTargetSharing"];
+  onResponseBaseline?: (json: string | undefined) => void;
+  onLabelCommitted?: () => void;
   onCreatedSessionCommitted?: SessionMutationAuthorization["recordCreatedSession"];
   patch: Omit<SessionsPatchParams, keyof SessionPatchTargetIdentity>;
   targets: readonly MutationTarget[];

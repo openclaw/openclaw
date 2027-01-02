@@ -5,7 +5,10 @@ import { readSessionEntryInWorker } from "../../config/sessions/session-entry-re
 import { bindUserTurnInputActor } from "../../config/sessions/session-input-actor.js";
 import { derivePersistedSessionLifecyclePatch } from "../../config/sessions/session-run-lifecycle-projection.js";
 import { buildSessionTranscriptTurnExpectedState } from "../../config/sessions/session-transcript-turn-state.js";
-import { captureMemoryImportStart } from "../../gateway/operator-run-recovery-source.js";
+import {
+  captureChatRunRecoveryStart,
+  isRecoverableChatInput,
+} from "../../gateway/operator-run-recovery-source.js";
 import { resolveSessionWorkerPlacementContext } from "../../gateway/session-worker-placement-context.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
@@ -21,10 +24,12 @@ import {
   acquireReplyOperationSessionActor,
   getReplyOperationSessionTarget,
 } from "../../sessions/session-controller.state.js";
+import { captureRunSourcePolicy } from "../../sessions/source-policy.js";
 import { bindDeferredUserTurnAdmission } from "../../sessions/user-turn-transcript.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.shared.js";
 import type { RunReplyAgentParams } from "./agent-runner-core.js";
+import { resolveFollowupReplyAnchor } from "./queue/delivery-context.js";
 import { readReplyAdmissionSession } from "./reply-input-placement.js";
 
 export type PendingReplyDelivery = {
@@ -34,7 +39,6 @@ export type PendingReplyDelivery = {
   text: string;
 };
 
-/** Transfers accepted input and its running identity in one transcript transaction. */
 export function createReplyInputAdmission(params: {
   followupRun: RunReplyAgentParams["followupRun"];
   replyOperation: ReplyOperation;
@@ -113,28 +117,44 @@ export function createReplyInputAdmission(params: {
         assertCurrent,
       });
       const input = followupRun.controllerInput;
-      const selection = followupRun.run.toolBindings?.knowledge_scribe;
-      const memoryImportStart =
-        selection !== undefined &&
-        ((input?.protocolRunId &&
-          getRpcSourceForSignal(input.protocolRunId, input.abortSignal)?.adapter.kind ===
-            "chat-send") ||
-          (followupRun.run.internalEventExecution?.requiredQueuedStartScope === "operator.write" &&
-            followupRun.run.inputProvenance?.sourceTool === "restart"))
-          ? captureMemoryImportStart(
-              params.runId,
-              selection,
-              followupRun.operatorAuthority,
-              followupRun.originatingChannel,
-            )
+      const provenance = followupRun.run.inputProvenance;
+      const authority = followupRun.operatorAuthority;
+      const recoveryStart =
+        ((authority?.channelOwner ||
+          authority?.channelRecoverySource ||
+          (input?.protocolRunId &&
+            getRpcSourceForSignal(input.protocolRunId, input.abortSignal)?.adapter.kind ===
+              "chat-send")) &&
+          isRecoverableChatInput(provenance, entry)) ||
+        (followupRun.run.internalEventExecution &&
+          provenance?.kind === "internal_system" &&
+          provenance.sourceTool === "restart")
+          ? captureChatRunRecoveryStart({
+              runId: params.runId,
+              sessionKey,
+              entry,
+              authority,
+              permissionCeiling: input?.sourceAdapter?.permissionCeiling,
+              sourcePolicy: captureRunSourcePolicy(followupRun),
+              route: followupRun.recoveryRoute && {
+                ...followupRun.recoveryRoute,
+                replyToId: followupRun.run.internalEventExecution
+                  ? followupRun.run.internalEventExecution.restartRequester?.replyToId
+                  : followupRun.originatingReplyToId ||
+                      followupRun.recoveryRoute.channel !== "slack"
+                    ? undefined
+                    : resolveFollowupReplyAnchor(followupRun),
+              },
+              memoryImport: followupRun.run.toolBindings?.knowledge_scribe,
+            })
           : undefined;
       if (
         !stagedWorkerInput &&
         recorder &&
         !recorder.hasPersisted() &&
         !(
-          !memoryImportStart &&
-          followupRun.run.inputProvenance?.kind === "internal_system" &&
+          !recoveryStart &&
+          provenance?.kind === "internal_system" &&
           recorder.getPendingInputMessage?.()
         )
       ) {
@@ -159,12 +179,10 @@ export function createReplyInputAdmission(params: {
             },
           }),
           activeWriterRunId: params.runId,
-          ...memoryImportStart,
+          ...recoveryStart,
         };
         bindUserTurnInputActor(recorder, { phase: "adoptRun", acquire });
         if (deferToBeforeAgentRun) {
-          // Keep pending input custody as the sole recovery owner until before_agent_run
-          // resolves; on approval, commit the transcript and lifecycle/writer handoff together.
           bindDeferredUserTurnAdmission(recorder, {
             target: admissionTarget,
             sessionLifecyclePatch,
@@ -175,12 +193,6 @@ export function createReplyInputAdmission(params: {
             target: admissionTarget,
             expectedSessionId: entry.sessionId,
             expectedSessionState: buildSessionTranscriptTurnExpectedState(entry),
-            // Consuming queued custody must not precede the durable run fact used
-            // by restart recovery, even if execution dies before source adoption.
-            // Like fresh chat input, this run also takes the writer claim here:
-            // runtimes that do not claim it themselves (such as Claude CLI) would
-            // otherwise leave the previous run's claim in place, and Stop would
-            // refuse to save this run's partial reply.
             sessionLifecyclePatch,
           });
           if (persisted?.sessionEntry) {

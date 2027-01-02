@@ -20,7 +20,6 @@ function report(message: TerminalPtyEvent, done?: () => void): void {
   process.send?.(message, () => done?.());
 }
 
-/** Stock Bun cannot pause a PTY read, so the helper blocks until its host drains the pipe. */
 function writeBunOutput(data: string): void {
   const bytes = Buffer.from(data);
   for (let offset = 0; offset < bytes.length;) {
@@ -61,7 +60,6 @@ process.once("SIGTERM", close);
 process.once("SIGINT", close);
 process.stdout.on("error", close);
 process.stdout.on("drain", () => pty?.resume());
-// Only the spawning host writes this channel; launch authority is checked separately.
 process.on("message", (message: TerminalPtyControl) => {
   if (message.type === "start" || message.type === "prepare") {
     if (starting || parentLost) {
@@ -132,5 +130,4 @@ process.on("message", (message: TerminalPtyControl) => {
   }
 });
 
-// A source loader can yield before installing the IPC listener; admit starts only now.
 report({ type: "boot" });

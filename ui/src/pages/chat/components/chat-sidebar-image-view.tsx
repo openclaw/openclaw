@@ -7,13 +7,14 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import { readBlobAsDataUrl } from "../../../lib/blob-data-url.ts";
 import { copyToClipboard } from "../../../lib/clipboard.ts";
+import { copyImageToClipboard, convertImageBlobToPng } from "../../../lib/image-clipboard.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { createTimeout } from "../../../lib/reactive/timers.ts";
 import { isAbsolutePath } from "../../new-session/path.ts";
 import { FileDownloadButton } from "./chat-file-download-button.tsx";
+import { FilePluginPreview } from "./chat-file-plugin-preview.tsx";
 import type { FileViewControls } from "./chat-file-reader-controls.ts";
 import { FileSessionMenu } from "./chat-file-session-menu.tsx";
-import { copyImageToClipboard, convertImageBlobToPng } from "./chat-image-actions.tsx";
 import type {
   AttachmentSidebarRuntime,
   FilePreviewSource,
@@ -26,7 +27,6 @@ registerEnglishCatalog(registerChatComposerEnglish);
 
 registerEnglishCatalog(registerChatMediaEnglish);
 
-/** The workspace owns identity and original downloads; this view operates on displayed pixels. */
 export function SidebarImage(props: {
   content: Extract<SidebarContent, { kind: "image" }>;
   controls: FileViewControls;
@@ -42,8 +42,6 @@ export function SidebarImage(props: {
   onSettled(() => () => {
     disposed = true;
   });
-  // Pinning a preview can re-derive its presentation object without changing
-  // the file or pixels. Async feedback follows that identity, not the wrapper.
   const isCurrentImage = (content: typeof props.content) =>
     !disposed &&
     props.content.src === content.src &&
@@ -93,8 +91,6 @@ export function SidebarImage(props: {
     props.controls.onSelectContent?.();
     setImageError(false);
     try {
-      // SVG URLs remain blocked by the native lightbox. Rasterize the displayed
-      // image instead of weakening that policy or opening active SVG documents.
       const src =
         content.mimeType === "image/svg+xml"
           ? await readBlobAsDataUrl(
@@ -287,29 +283,34 @@ export function SidebarFileFallback(props: {
         </div>
       </div>
       <div class="sidebar-file-view__workspace-body">
-        <PanelEmptyState
-          presentation="desktop"
-          icon={<Icon name="fileText" />}
-          heading={t("chat.attachments.previewUnavailable")}
-          description={t("chat.detailPanel.downloadToView")}
-          action={
-            <FileDownloadButton
-              scopeKey={props.file.artifactId ?? props.file.path}
-              download={props.file.download}
-              class="btn btn--sm"
-              showLabel
-            />
-          }
-        />
+        <FilePluginPreview
+          renderer={props.controls.filePreviewRenderer}
+          name={props.name}
+          source={props.file}
+          active={props.controls.active}
+        >
+          <PanelEmptyState
+            presentation="desktop"
+            icon={<Icon name="fileText" />}
+            heading={t("chat.attachments.previewUnavailable")}
+            description={t("chat.detailPanel.downloadToView")}
+            action={
+              <FileDownloadButton
+                scopeKey={props.file.artifactId ?? props.file.path}
+                download={props.file.download}
+                class="btn btn--sm"
+                showLabel
+              />
+            }
+          />
+        </FilePluginPreview>
       </div>
     </section>
   );
 }
 
-/** Desktop presentation adapter; the file owner retains editing and mobile source behavior. */
 export function SidebarSvgFile(props: {
   content: FileSidebarContent;
-  /** The editor owner publishes this buffer even when it retains the file object. */
   source: string;
   controls: FileViewControls;
   onOpenImage?: (item: ImageLightboxItem) => void;

@@ -3,6 +3,7 @@ import { HTTPClient, type Fetcher } from "@mistralai/mistralai/lib/http";
 import type {
   ChatCompletionStreamRequest,
   ChatCompletionStreamRequestMessage,
+  CompletionChunk,
   ContentChunk,
   FunctionTool,
   ReasoningEffort,
@@ -10,11 +11,22 @@ import type {
 import { ReasoningEffort$inboundSchema } from "@mistralai/mistralai/models/components/reasoningeffort.js";
 import { Chat } from "@mistralai/mistralai/sdk/chat";
 import { omitNullRequestHeaders } from "@openclaw/llm-core";
-import { appendAssistantThinking } from "@openclaw/llm-core/event-stream";
+import {
+  appendAssistantThinking,
+  recordAssistantToolSnapshot,
+} from "@openclaw/llm-core/event-stream";
 import { getAiTransportHost } from "../host.js";
 import { isImageWithMediaPayload } from "../media-payload.js";
 import { calculateCost, clampThinkingLevel } from "../model-utils.js";
 import { transformProviderMessages as transformMessages } from "../provider-transcript-transform.js";
+import {
+  PROVIDER_MODEL_INPUT,
+  resolveProviderContext,
+  type ProviderContext,
+  type ProviderMessage,
+  type ProviderModel,
+  type ProviderStreamOptions,
+} from "../provider-types.js";
 import { createAssistantOutput } from "../transports/assistant-output.js";
 import {
   awaitProviderLifecycleCallback,
@@ -28,7 +40,6 @@ import type {
   Message,
   SimpleStreamOptions,
   StreamFunction,
-  StreamOptions,
   TextContent,
   ThinkingContent,
   ToolCall,
@@ -46,6 +57,7 @@ import { requireApiKey } from "../utils/required-api-key.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import { boundResponseBody } from "../utils/streaming-byte-guard.js";
 import { stripSystemPromptCacheBoundary } from "../utils/system-prompt-cache-boundary.js";
+import { resolveOpenAICacheSplit } from "./openai-cache-split.js";
 import { mapOpenAIStopReason } from "./openai-stop-reason.js";
 import { buildBaseOptions, clampMaxTokensToModel } from "./simple-options.js";
 import {
@@ -57,10 +69,8 @@ import { getPublishedRuntimeToolInputSchema } from "./tool-schema-json-projectio
 
 const MISTRAL_TOOL_CALL_ID_LENGTH = 9;
 
-// Bound compatible endpoints as well as the first-party streaming API.
 const MISTRAL_STREAM_BODY_MAX_BYTES = 16 * 1024 * 1024;
 
-/** Cap the SDK's response reader while preserving bodyless error responses. */
 export function createBoundedMistralFetcher(upstreamFetch: Fetcher): Fetcher {
   return async (input, init) => {
     const response = init == null ? await upstreamFetch(input) : await upstreamFetch(input, init);
@@ -72,7 +82,7 @@ export function createBoundedMistralFetcher(upstreamFetch: Fetcher): Fetcher {
   };
 }
 
-interface MistralOptions extends StreamOptions {
+interface MistralOptions extends ProviderStreamOptions {
   toolChoice?:
     | "auto"
     | "none"
@@ -109,27 +119,34 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
           reportedResponse = response;
         }
       });
-      // Use the public chat subclient so standalone bundles omit unrelated Mistral APIs.
-      // Intentionally per-request: avoids shared SDK mutable state across concurrent consumers.
       const chat = new Chat({
         apiKey,
         serverURL: model.baseUrl,
-        // Keep bounded fetch and response hooks on every streaming attempt.
         httpClient,
         retryConfig: { strategy: "none" },
       });
 
+      const input = options?.[PROVIDER_MODEL_INPUT] ?? model.input;
+      const requestModel: ProviderModel<"mistral-conversations"> =
+        input === model.input ? model : { ...model, input };
+      const requestContext: ProviderContext = input.includes("audio")
+        ? await resolveProviderContext(context, options)
+        : context;
       const normalizeMistralToolCallId = createMistralToolCallIdNormalizer();
       const transformedMessages = transformMessages(
-        context.messages,
-        model,
+        requestContext.messages,
+        requestModel,
         normalizeMistralToolCallId,
       );
 
       let payload: ChatCompletionStreamRequest = {
         model: model.id,
         stream: true,
-        messages: toChatMessages(transformedMessages, model.input.includes("image")),
+        messages: toChatMessages(
+          transformedMessages,
+          requestModel.input.includes("image"),
+          requestModel.input.includes("audio"),
+        ),
       };
       let convertedToolNames: Set<string> | undefined;
 
@@ -198,13 +215,10 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         payload = nextPayload as ChatCompletionStreamRequest;
       }
       const headers = mergeTransportHeaders(model.headers, options?.headers) ?? {};
-      // Mistral infrastructure uses `x-affinity` for KV-cache reuse (prefix caching).
-      // Respect explicit caller-provided header values.
       if (resolveMistralPromptCacheKey(options) && options?.sessionId) {
         const affinityHeader = Object.keys(headers).find(
           (name) => name.toLowerCase() === "x-affinity",
         );
-        // Null suppresses affinity; an empty string keeps the existing session default.
         if (!affinityHeader || headers[affinityHeader] === "") {
           headers[affinityHeader ?? "x-affinity"] = options.sessionId;
         }
@@ -224,7 +238,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
       stream.push({ type: "start", partial: output });
       const signal = options?.signal;
       let currentBlock: TextContent | ThinkingContent | null = null;
-      let terminalFinishReason: string | undefined;
+      let terminalAt: number | undefined;
       const blocks = output.content;
       const blockIndex = () => blocks.length - 1;
       type ToolBlock = {
@@ -235,12 +249,9 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         functionNames: Set<string>;
         indexes: Set<number>;
       };
-      // Persist every identity fact across chunks. The SDK defaults omitted indexes
-      // to zero, so only a unique compatible candidate may receive later arguments.
       const toolBlocks: ToolBlock[] = [];
+      const toolAcceptance: { confirmed?: boolean } = {};
       const normalizeMissingToolCallId = createMistralToolCallIdNormalizer();
-      // Some Mistral-compatible endpoints omit tool-call ids. Their streamed index
-      // is only response-local, so namespace the fallback before strict-9 hashing.
       const missingToolCallIdScope = randomUUID();
       const createMissingToolCallId = (contentIndex: number) =>
         normalizeMissingToolCallId(`${missingToolCallIdScope}:toolcall:${contentIndex}`);
@@ -294,9 +305,6 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
             idCompatibleCandidates.length <= 1 &&
             (toolCallIndex === undefined || toolCallIndex === 0)
           ) {
-            // A unique persistent name is stronger than the SDK's default index
-            // zero. Preserve nonzero indices, which unambiguously start or resume a
-            // different call even when the provider repeats a function name.
             return requireSingleCandidate(idCompatibleCandidates);
           }
           const indexCompatibleCandidates = idCompatibleCandidates.filter(
@@ -313,8 +321,6 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
             ? []
             : available.filter((identity) => identity.indexes.has(toolCallIndex));
 
-        // Adopt newly supplied identity only into a block that still lacks it.
-        // Index alone must remain unambiguous even when the SDK defaults it to zero.
         return requireSingleCandidate(
           indexCandidates.filter(
             (identity) =>
@@ -360,14 +366,8 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         });
       };
 
-      for await (const event of mistralStream) {
-        notifyLlmRequestActivity(signal);
-        const chunk = event.data;
-        // Mistral's streamed CompletionChunk carries an id field. Keep the first non-empty one,
-        // mirroring how OpenAI-style streaming exposes a stable response identifier per stream.
+      const reduceChunk = (chunk: CompletionChunk) => {
         output.responseId ||= chunk.id;
-        // Retain the provider-returned model when it differs from the requested id so
-        // routed responses are not misattributed, matching the OpenAI sibling stream.
         if (typeof chunk.model === "string" && chunk.model.length > 0 && chunk.model !== model.id) {
           output.responseModel ||= chunk.model;
         }
@@ -375,7 +375,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         if (chunk.usage) {
           const usageOutput = output.usage;
           const usage = chunk.usage;
-          const terminal = Boolean(terminalFinishReason || chunk.choices[0]?.finishReason);
+          const terminal = terminalAt !== undefined || Boolean(chunk.choices[0]?.finishReason);
           const promptTokens = usage.promptTokens || 0;
           // SAFETY: SDK usage permits extra cache fields; only finite numeric counts are accepted below.
           const record = usage as {
@@ -389,11 +389,15 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
             record.prompt_tokens_details?.cached_tokens ??
             record.cachedTokens ??
             record.cached_tokens;
-          const cachedTokens =
-            typeof rawCachedTokens === "number" && Number.isFinite(rawCachedTokens)
-              ? rawCachedTokens
-              : 0;
-          const cacheRead = Math.min(promptTokens, Math.max(0, cachedTokens));
+          const split = resolveOpenAICacheSplit({
+            read: rawCachedTokens,
+            write: undefined,
+            prompt: promptTokens,
+          });
+          // Preserve Mistral's billing clamp. A clamped overflow is not a
+          // measurement of a full cache hit, even when the result is positive.
+          const cacheRead = Math.min(promptTokens, split.cacheRead);
+          usageOutput.cacheTelemetry = split.cacheTelemetry ?? { state: "unavailable" };
           usageOutput.input = Math.max(0, promptTokens - cacheRead);
           usageOutput.output = usage.completionTokens || 0;
           usageOutput.cacheRead = cacheRead;
@@ -401,7 +405,6 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
           usageOutput.totalTokens =
             usage.totalTokens || usageOutput.input + usageOutput.output + cacheRead;
           usageOutput.usageReport = { state: terminal ? "available" : "unavailable" };
-          // Mistral's `usage.prompt_tokens` is the measured request size, cached tokens included.
           usageOutput.contextUsage =
             terminal && promptTokens > 0
               ? {
@@ -415,15 +418,18 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
 
         const choice = chunk.choices[0];
         if (!choice) {
-          continue;
+          return;
         }
 
         if (choice.finishReason) {
-          terminalFinishReason = choice.finishReason;
+          terminalAt ??= Date.now();
           const { stopReason, errorMessage } = mapOpenAIStopReason(
             choice.finishReason === "model_length" ? "length" : choice.finishReason,
           );
           output.stopReason = stopReason;
+          if (stopReason !== "toolUse") {
+            toolAcceptance.confirmed = false;
+          }
           if (errorMessage) {
             output.errorMessage = errorMessage;
           }
@@ -450,9 +456,6 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         }
 
         const toolCalls = delta.toolCalls || [];
-        // One streamed delta carries at most one fragment per logical call. Reusing
-        // a block here would collapse parallel siblings before persistent identity
-        // candidates can distinguish their later continuations.
         const usedToolBlockIndexes = new Set<number>();
         for (const toolCall of toolCalls) {
           if (currentBlock) {
@@ -516,45 +519,54 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
               ? toolCall.function.arguments
               : JSON.stringify(toolCall.function.arguments || {});
           block.partialJson = (block.partialJson || "") + argsDelta;
-          // Preview refresh is scheduled geometrically; the terminal strict parse
-          // below re-reads the full buffer authoritatively either way.
           if (identity.preview(block.partialJson.length)) {
             block.arguments = parseStreamingJson(block.partialJson);
           }
-          stream.push({
-            type: "toolcall_delta",
+          const preview = {
+            type: "toolcall_delta" as const,
             contentIndex,
             delta: argsDelta,
+            ...(typeof toolCall.function.arguments === "string" ? {} : { buffered: true as const }),
             partial: output,
-          });
+          };
+          recordAssistantToolSnapshot(stream, preview, toolAcceptance);
+          stream.push(preview);
+        }
+      };
+
+      for await (const event of mistralStream) {
+        notifyLlmRequestActivity(signal);
+        try {
+          reduceChunk(event.data);
+        } catch (error) {
+          toolAcceptance.confirmed = false;
+          throw error;
         }
       }
 
       finishCurrentBlock();
-      // Only an authoritative tool terminal can make strictly parsed arguments executable.
-      if (!terminalFinishReason || output.stopReason !== "toolUse") {
+      if (terminalAt === undefined || output.stopReason !== "toolUse") {
         blocks.splice(0, blocks.length, ...blocks.filter((block) => block.type !== "toolCall"));
-        if (!terminalFinishReason) {
+        if (terminalAt === undefined) {
           throw new Error("Mistral stream ended without a terminal finish reason");
         }
       } else {
+        toolAcceptance.confirmed = false;
         finalizeTerminalToolCallArguments(
           toolBlocks.map(({ block }) => block),
           (block) => block.partialJson ?? "",
           "Mistral completed tool call has invalid JSON arguments",
         );
+        toolAcceptance.confirmed = true;
         for (const { block, contentIndex } of toolBlocks) {
-          // Finalize in-place and strip the scratch buffer so replay only
-          // carries parsed arguments.
           delete block.partialJson;
           stream.push({ type: "toolcall_end", contentIndex, toolCall: block, partial: output });
         }
       }
 
-      finalizeTransportStream({ stream, output, signal: options?.signal });
+      finalizeTransportStream({ stream, output, signal: options?.signal, terminalAt });
     } catch (error) {
       const terminal = assignTransportErrorDetails(output, error, options?.signal);
-      // Failed or canceled generations must never retain partially repaired tool calls.
       output.content = output.content.filter((block) => block.type !== "toolCall");
       stream.push({ type: "error", reason: terminal.stopReason, error: output });
       stream.end();
@@ -642,8 +654,9 @@ function resolveMistralPromptCacheKey(options?: MistralOptions): string | undefi
 }
 
 function toChatMessages(
-  messages: Message[],
+  messages: readonly (Message | ProviderMessage)[],
   supportsImages: boolean,
+  supportsAudio: boolean,
 ): ChatCompletionStreamRequestMessage[] {
   const result: ChatCompletionStreamRequestMessage[] = [];
 
@@ -655,10 +668,18 @@ function toChatMessages(
       }
       const hadImages = msg.content.some((item) => item.type === "image");
       const content: ContentChunk[] = msg.content
-        .filter((item) => item.type === "text" || supportsImages)
-        .map((item) => {
+        .filter(
+          (item) =>
+            item.type === "text" ||
+            (item.type === "image" && supportsImages) ||
+            (item.type === "audio" && supportsAudio),
+        )
+        .map((item): ContentChunk => {
           if (item.type === "text") {
             return { type: "text", text: sanitizeSurrogates(item.text) };
+          }
+          if (item.type === "audio") {
+            return { type: "input_audio", inputAudio: item.data };
           }
           return { type: "image_url", imageUrl: `data:${item.mimeType};base64,${item.data}` };
         });

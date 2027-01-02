@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
+import {
+  GatewayClientRequestError,
+  GatewayClientRequestTimeoutError,
+} from "../../../packages/gateway-client/src/request-error.js";
 import type { WizardNextResult, WizardStep } from "../../../packages/gateway-protocol/src/index.js";
 import {
   GatewayLocalBackendSharedAuthUnavailableError,
@@ -60,11 +63,14 @@ const step = (value: WizardStep): WizardNextResult => ({ done: false, step: valu
 const authUrl = "https://example.test/authorize";
 const browserStep = step({ id: "code", type: "text", externalUrl: authUrl });
 const done: WizardNextResult = { done: true, status: "done" };
-function gateway(results: Array<WizardNextResult | Error>) {
+function gateway(
+  results: Array<WizardNextResult | Error>,
+  closingStatus: "cancelled" | "done" = "cancelled",
+) {
   const calls: Array<{ method: string; params: unknown }> = [];
   const request: GatewayRequestFunction = async <T>(method: string, params?: unknown) => {
     calls.push({ method, params });
-    const result = method === "wizard.cancel" ? { status: "cancelled" } : results.shift();
+    const result = method === "wizard.cancel" ? { status: closingStatus } : results.shift();
     if (!result || result instanceof Error) {
       throw result ?? new Error("Unexpected wizard request");
     }
@@ -79,6 +85,7 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 beforeEach(() => {
   gatewayMocks.callGateway.mockReset();
@@ -307,6 +314,27 @@ it("routes --device-code to the declared device-code sign-in under another metho
   ).resolves.toEqual({ sessionId: "login", authChoice: "openai/openai", agentId: undefined });
 });
 
+it("sends a free start to setup, which also selects its model", async () => {
+  vi.mocked(resolveManifestDeclaredProviderAuthChoices).mockReturnValueOnce([
+    {
+      pluginId: "fixture",
+      providerId: "fixture",
+      methodId: "free",
+      choiceId: "fixture-free",
+      choiceLabel: "Fixture free models",
+      appGuidedAuth: "oauth",
+      onboardingFree: true,
+    },
+  ]);
+  await expect(
+    readGatewayLoginParams(
+      { provider: "fixture", method: "free" },
+      "login",
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow("openclaw onboard --auth-choice fixture-free");
+});
+
 it("renders device codes and sends selection answers on the admitted session", async () => {
   prompts.select.mockResolvedValueOnce("keep");
   const h = gateway([
@@ -355,6 +383,31 @@ it("closes the admitted session when a terminal prompt is cancelled", async () =
   );
 });
 
+it("does not fail a completed sign-in when optional terminal input breaks", async () => {
+  prompts.text.mockRejectedValueOnce(new Error("Terminal input unavailable"));
+  const h = gateway([step({ id: "name", type: "text", initialValue: "Example" })], "done");
+  await expect(h.run()).resolves.toBeUndefined();
+  expect(h.calls.at(-1)).toEqual({
+    method: "wizard.cancel",
+    params: { sessionId: "login", closeInput: true },
+  });
+  expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("sign-in saved"));
+});
+
+it("displays a nonfatal naming warning from the Gateway before reporting success", async () => {
+  prompts.text.mockResolvedValueOnce("Work");
+  const warning = "Account connected, but its name was not saved.";
+  const h = gateway([
+    step({ id: "name", type: "text", initialValue: "Example" }),
+    step({ id: "warning", type: "note", format: "plain", message: warning }),
+    done,
+  ]);
+  await h.run();
+  expect(prompts.note).toHaveBeenCalledWith(warning, undefined);
+  expect(h.calls).toEqual([next(), next("name", "Work"), next("warning")]);
+  expect(runtime.error).not.toHaveBeenCalled();
+});
+
 it("observes browser completion while manual input remains open and retires the prompt", async () => {
   vi.useFakeTimers();
   let promptSignal: AbortSignal | undefined;
@@ -370,6 +423,29 @@ it("observes browser completion while manual input remains open and retires the 
   await finished;
   expect(promptSignal?.aborted).toBe(true);
   expect(h.calls).toEqual([next(), next()]);
+  expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("confirmed"));
+});
+
+it("keeps the browser sign-in open when one status check gets no reply", async () => {
+  vi.useFakeTimers();
+  prompts.text.mockImplementationOnce((_options, signal: AbortSignal) => {
+    const { promise, reject } = Promise.withResolvers<string>();
+    signal.addEventListener("abort", () => reject(new WizardCancelledError()), { once: true });
+    return promise;
+  });
+  const h = gateway([
+    browserStep,
+    new GatewayClientRequestTimeoutError({
+      method: "wizard.next",
+      timeoutMs: 30_000,
+      requestSent: true,
+    }),
+    done,
+  ]);
+  const finished = h.run();
+  await vi.advanceTimersByTimeAsync(2_000);
+  await finished;
+  expect(h.calls).toEqual([next(), next(), next()]);
   expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("confirmed"));
 });
 
@@ -406,9 +482,11 @@ it("keeps restart guidance when legacy status refresh fails", async () => {
       throw new Error("legacy refresh failed");
     },
   );
+  vi.stubEnv("OPENCLAW_PROFILE", "default");
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
   await expectRefresh(
     "gateway-rejected",
-    "Warning: Model auth changes were saved, but the running Gateway could not refresh them. Run `openclaw gateway restart` to apply the saved changes.",
+    "Warning: Model auth changes were saved, but the running Gateway could not refresh them. Run `openclaw --profile default gateway restart` to apply the saved changes.",
   );
   expect(gatewayMocks.callGateway).toHaveBeenCalledTimes(2);
   expect(gatewayMocks.callGateway).toHaveBeenLastCalledWith(

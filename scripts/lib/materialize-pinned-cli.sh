@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Sourced by the pinned CLI entrypoints before release credentials are exposed.
+
 package_json="${source_root}/package.json"
 package_lock="${source_root}/package-lock.json"
 test -f "${package_json}"
@@ -25,7 +25,7 @@ cli_integrity="$(node -p 'require(require("node:path").resolve(process.argv[1]))
   exit 1
 }
 
-# npm 12 misvalidates the lockfile root with --prefix; use the copied project.
+
 (
   cd "${destination}"
   npm ci \

@@ -254,7 +254,6 @@ async function run() {
       /database or disk is full/,
     );
 
-    // Export manifests retain deleted sequence highs even when an image is compacted.
     identityRestored.exec("DELETE FROM sqlite_sequence");
     const matchedStage = stage();
     const matched = await port(

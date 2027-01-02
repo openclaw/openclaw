@@ -46,6 +46,7 @@ type ApplyProviderAuthChoiceParams = {
   runtime: RuntimeEnv;
   agentDir?: string;
   setDefaultModel: boolean;
+  selectSetupModel?: boolean;
   preserveExistingDefaultModel?: boolean;
   agentId?: string;
   workspaceDir?: string;
@@ -66,9 +67,7 @@ type ApplyProviderAuthChoiceResult = {
 };
 
 type PreparedApplyProviderAuthChoiceResult = ApplyProviderAuthChoiceResult & {
-  /** Retain installer detail when the setup wizard retires its progress steps. */
   installError?: string;
-  /** Installer-owned records captured before provider authentication executes. */
   pendingPluginInstalls?: Record<string, PluginInstallRecord>;
   authProfiles: ProviderAuthResult["profiles"];
   persistAuthProfiles: (profiles?: ProviderAuthResult["profiles"]) => Promise<void>;
@@ -167,10 +166,11 @@ export async function runProviderPluginAuthMethod(params: {
 }
 
 async function prepareProviderPluginAuthMethod(
-  params: Parameters<typeof runProviderPluginAuthMethod>[0],
+  params: Parameters<typeof runProviderPluginAuthMethod>[0] & { selectSetupModel?: boolean },
 ): Promise<{
   config: OpenClawConfig;
   defaultModel?: string;
+  setupError?: string;
   authProfiles: ProviderAuthResult["profiles"];
   persistAuthProfiles: (profiles?: ProviderAuthResult["profiles"]) => Promise<void>;
 }> {
@@ -184,6 +184,7 @@ async function prepareProviderPluginAuthMethod(
   const result = await runProviderPluginAuthMethodUnpersisted({
     config: params.config,
     existingProfiles,
+    selectSetupModel: params.selectSetupModel,
     env: params.env,
     runtime: params.runtime,
     prompter: params.prompter,
@@ -230,12 +231,12 @@ async function prepareProviderPluginAuthMethod(
   return {
     config: nextConfig,
     ...(defaultModel ? { defaultModel } : {}),
+    setupError: result.setupError,
     authProfiles: result.profiles,
     persistAuthProfiles,
   };
 }
 
-/** Complete provider-dependent preparation before releasing its imported generation. */
 export async function prepareAuthChoiceLoadedPluginProvider<T>(
   params: ApplyProviderAuthChoiceParams,
   consume: (
@@ -255,7 +256,6 @@ export async function prepareAuthChoiceLoadedPluginProvider<T>(
     resolveProviderPluginChoice,
     runProviderModelSelectedHook,
   } = await import("./provider-auth-choice.runtime.js");
-  // Import the reviewed generation while locked; authentication may outlive the lease.
   const leaseOptions = {
     env: params.env,
     signal: params.signal,
@@ -313,6 +313,7 @@ export async function prepareAuthChoiceLoadedPluginProvider<T>(
           {
             env: params.env,
             workspaceDir,
+            preserveBundledDefaultEnablement: true,
             onCapabilityConsent: createPluginCapabilityConsentPrompter(
               params.prompter,
               params.beforePersistentEffect,
@@ -398,7 +399,6 @@ export async function prepareAuthChoiceLoadedPluginProvider<T>(
         if (installRecord) {
           pendingPluginInstalls = { [installResult.pluginId]: structuredClone(installRecord) };
         }
-        // Installer facts need a fresh view without replacing the Gateway's inventory.
         cache = installedCache;
         providers = resolveScopedRuntimeProviders(nextConfig, pendingPluginInstalls);
         resolved = withPluginCache(cache, () => resolveChoice(providers, nextConfig));
@@ -424,6 +424,7 @@ export async function prepareAuthChoiceLoadedPluginProvider<T>(
     const { resolved } = prepared;
 
     const applied = await prepareProviderPluginAuthMethod({
+      selectSetupModel: params.selectSetupModel,
       config: nextConfig,
       providerId: resolved.provider.id,
       env: params.env,
@@ -446,6 +447,15 @@ export async function prepareAuthChoiceLoadedPluginProvider<T>(
       opts: params.opts,
     });
 
+    if (applied.setupError) {
+      return await consume(
+        preparedWithoutAuthProfiles({
+          config: entryConfig,
+          retrySelection: true,
+          installError: applied.setupError,
+        }),
+      );
+    }
     const consumeAuthenticated = (result: ApplyProviderAuthChoiceResult) =>
       consume(
         {
@@ -516,11 +526,6 @@ export async function prepareAuthChoiceLoadedPluginProvider<T>(
             workspaceDir,
           });
           if (installed.codexInstalled) {
-            // Offer Codex CLI state migration whenever the harness is in place for
-            // the selected model, regardless of whether this run was a fresh install
-            // or a repair against an already-present harness. The user can always
-            // decline the prompt; surfacing it again costs nothing if there is no
-            // migratable state to find.
             const { offerPostInstallMigrations } =
               await import("../wizard/setup.post-install-migration.js");
             const migrationResult = await offerPostInstallMigrations({

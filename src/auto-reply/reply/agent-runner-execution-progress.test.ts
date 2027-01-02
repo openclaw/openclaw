@@ -6,6 +6,8 @@ import {
   resetDiagnosticRunActivityForTest,
 } from "../../logging/diagnostic-run-activity.js";
 import { markDiagnosticModelStartedForTest } from "../../logging/diagnostic-run-activity.test-support.js";
+import { POSSIBLE_TOOL_SIDE_EFFECTS_NOTE } from "../../shared/assistant-error-format.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../shared/provider-refusal-notice.test-support.js";
 import type { PartialReplyPayload } from "../get-reply-options.types.js";
 import type { GetReplyOptions } from "../types.js";
 import {
@@ -267,6 +269,42 @@ describe("executeAgentTurn: lifecycle progress", () => {
       await Promise.resolve();
     }
   });
+
+  it.each(["start", "update"])(
+    "observes rejected tool %s progress when typing throws synchronously",
+    async (phase) => {
+      const typingError = new Error("typing failed");
+      const typingSignals = createMockTypingSignaler();
+      vi.mocked(typingSignals.signalToolStart).mockImplementation(() => {
+        throw typingError;
+      });
+      const observedPhases: Array<string | undefined> = [];
+      const onToolStart = async (payload: { phase?: string }) => {
+        observedPhases.push(payload.phase);
+        throw new Error("tool progress failed");
+      };
+      const onUnhandled = vi.fn();
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+          await expect(params.onAgentEvent?.(toolStart("exec", {}, { phase }))).rejects.toBe(
+            typingError,
+          );
+          return finalResult();
+        });
+        const result = await executeTestTurn({ opts: { onToolStart }, typingSignals });
+        expect(result.kind).toBe("success");
+        expect(observedPhases).toEqual([phase]);
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(onUnhandled).not.toHaveBeenCalled();
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
+    },
+  );
+
   it("starts presentation callbacks in source order while typing signals are slow", async () => {
     const callbackOrder: string[] = [];
     const record = (event: string) => () => {
@@ -478,6 +516,44 @@ describe("executeAgentTurn: lifecycle progress", () => {
       replayInvalid: false,
     });
     expect(typeof lifecycleData.endedAt).toBe("number");
+  });
+
+  it.each([false, true])("keeps the settled refusal warning (deferred=%s)", async (deferred) => {
+    const refusal = PROVIDER_REFUSAL_NOTICE;
+    const settled = `${refusal} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      await sendEvents(params, [
+        lifecycle({ phase: "start" }),
+        ...(deferred ? [lifecycle({ phase: "finishing", error: refusal })] : []),
+      ]);
+      return {
+        payloads: [{ text: refusal, isError: true }],
+        meta: {
+          error: { kind: "incomplete_turn", message: settled, fallbackSafe: false },
+          stopReason: "error",
+        },
+      };
+    });
+    await executeTestTurn({ opts: { runId: "run-settled-refusal" } });
+    expectRecordFields(terminalData("run-settled-refusal"), { phase: "error", error: settled });
+  });
+
+  it("preserves the selected fallback without a lifecycle callback", async () => {
+    const text = "No tool ran for that call. Check the request and try again.";
+    const refusal = PROVIDER_REFUSAL_NOTICE;
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      await sendEvents(params, [lifecycle({ phase: "start" })]);
+      return {
+        payloads: [{ text, isError: true }],
+        meta: {
+          error: { kind: "incomplete_turn", message: refusal, fallbackSafe: false },
+          stopReason: "error",
+        },
+      };
+    });
+    const result = await executeTestTurn({ opts: { runId: "run-selected-payload" } });
+    expect(result).toMatchObject({ runResult: { payloads: [{ text, isError: true }] } });
+    expectRecordFields(terminalData("run-selected-payload"), { phase: "error", error: text });
   });
 
   it("preserves explicit deferred guidance over distinct timeout metadata and payload errors", async () => {

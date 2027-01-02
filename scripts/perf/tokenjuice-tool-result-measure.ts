@@ -1,15 +1,3 @@
-/**
- * Tokenjuice owner CPU/allocation, with synthetic outputs and no stats writes:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/tokenjuice-tool-result-measure.ts --module extensions/tokenjuice/tool-result-middleware.ts --mode timing --iterations 2000
- * Repeat with --mode allocation (collected objects included); alternate revisions
- * in separate processes, five times each. --module can name an unchanged source
- * snapshot with its runtime-api.ts sibling. Compare outputSha256 before costs.
- * The real-cwd churn case uses 160 results to include a full 128-scope eviction;
- * all other cases use --iterations. Warmup is 40 results per case.
- * Output hashes cover every prepared event after measurement. The 64 KiB
- * sampling interval bounds profiler overhead. Timing and allocation are separate
- * passes; setup, hashing, and GC are outside measurement.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";

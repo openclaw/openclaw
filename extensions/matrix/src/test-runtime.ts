@@ -1,4 +1,3 @@
-// Matrix plugin module implements test runtime behavior.
 import fs from "node:fs";
 import path from "node:path";
 import {

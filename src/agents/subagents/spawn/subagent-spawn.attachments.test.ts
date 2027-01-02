@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db-cache.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../subagent-attachment-paths.js";
 import {
   cleanupMaterializedSubagentAttachments,
@@ -49,12 +50,16 @@ beforeEach(async () => {
   setupAcceptedSubagentGatewayMock(callGatewayMock);
 });
 
-afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    fs.rmSync(dir, { recursive: true, force: true });
+afterEach(async () => {
+  try {
+    await closeOpenClawStateDatabaseAsync();
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    workspaceDirOverride = stateDirOverride = "";
+  } finally {
+    vi.unstubAllEnvs();
   }
-  workspaceDirOverride = stateDirOverride = "";
-  vi.unstubAllEnvs();
 });
 
 const ctx = {
@@ -144,7 +149,6 @@ it.each(["foo/bar", "..", ".manifest.json", "receipt<final>.jpg", "", "foo\nbar"
 );
 
 it("rejects a raw-valid path list whose wrapped prompt exceeds the budget", async () => {
-  // Raw path stays under 4096; wrapper label/tags push the rendered block over.
   const result = await spawnWithName(`${"n".repeat(4000)}.bin`);
   expectAttachmentError(result, "attachments_prompt_paths_exceeded");
   expect(result.error).toContain("maxChars=4096");

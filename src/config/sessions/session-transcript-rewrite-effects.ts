@@ -12,8 +12,6 @@ import {
   transcriptEventContextEligibility,
 } from "./session-transcript-projection-append.js";
 
-// On the parsed comparison copy, ignore a complete first correlation. A partial
-// identity or replacement must remain visible to the full-event comparison.
 function stripFirstNativeIdentity(
   previous: Record<string, unknown> | undefined,
   metadata: Record<string, unknown>,
@@ -45,7 +43,6 @@ export function transcriptRewritePreservesAdmission(
     const message =
       isRecord(after) && after.type === "message" ? asOptionalRecord(after.message) : undefined;
     const metadata = asOptionalRecord(message?.["__openclaw"]);
-    // WebChat has already delivered the answer when Claude supplies its checkpoint.
     if (
       !message ||
       metadata?.importedFrom !== "claude-cli" ||
@@ -82,7 +79,6 @@ export function transcriptRewritePreservesAdmission(
         stripFirstNativeIdentity(beforeMetadata, metadata);
       }
       delete metadata.steerTargetRunId;
-      // Recording already-identical replay text must not revoke earlier completed turns.
       if (event === after && previousProjection === undefined && metadata.modelPromptProjection) {
         const projection = metadata.modelPromptProjection;
         if (
@@ -106,7 +102,35 @@ export function transcriptRewritePreservesAdmission(
   return isDeepStrictEqual(before, after);
 }
 
+export function isRecordingConfirmation(beforeJson: string, afterJson: string): boolean {
+  const before: unknown = JSON.parse(beforeJson);
+  if (
+    !isRecord(before) ||
+    before.type !== "message" ||
+    !isUserMessage(before.message) ||
+    before.message.excludeFromContext !== true ||
+    !before.message["__openclaw"]?.chatSendRuntime?.recordingRevision
+  ) {
+    return false;
+  }
+  delete before.message.excludeFromContext;
+  return isDeepStrictEqual(before, JSON.parse(afterJson));
+}
+
 export function transcriptRewritePreservesProjection(
+  beforeJson: string,
+  afterJson: string,
+): boolean {
+  return (
+    transcriptRewritePreservesActivePath(beforeJson, afterJson) &&
+    isDeepStrictEqual(
+      extractTranscriptIndexEntry(JSON.parse(beforeJson), 0),
+      extractTranscriptIndexEntry(JSON.parse(afterJson), 0),
+    )
+  );
+}
+
+export function transcriptRewritePreservesActivePath(
   beforeJson: string,
   afterJson: string,
 ): boolean {
@@ -117,12 +141,9 @@ export function transcriptRewritePreservesProjection(
   }
   const { message: _beforeMessage, ...beforeEnvelope } = before;
   const { message: _afterMessage, ...afterEnvelope } = after;
-  // Equal envelopes preserve tree topology and timestamp; exact rewrites retain created_at,
-  // so the index extractor's fallback timestamp is identical for both versions as well.
   return (
     isDeepStrictEqual(beforeEnvelope, afterEnvelope) &&
     hasTranscriptMessage(before) === hasTranscriptMessage(after) &&
-    transcriptEventContextEligibility(before) === transcriptEventContextEligibility(after) &&
-    isDeepStrictEqual(extractTranscriptIndexEntry(before, 0), extractTranscriptIndexEntry(after, 0))
+    transcriptEventContextEligibility(before) === transcriptEventContextEligibility(after)
   );
 }

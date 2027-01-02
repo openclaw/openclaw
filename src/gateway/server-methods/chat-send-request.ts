@@ -40,6 +40,7 @@ import {
   readProviderReviewAcknowledgment,
   type ProviderReviewAcknowledgment,
 } from "../../sessions/provider-review.js";
+import { isBangCommandInput } from "../../shared/bash-command-input.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import {
   isBrowserCopilotClient,
@@ -50,18 +51,21 @@ import type { ChatAttachment } from "../chat-attachments.js";
 import { sanitizeChatSendMessageInput } from "../chat-input-sanitize.js";
 import { gatewayInputOriginScopeError } from "../operator-refusal.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
-import { normalizeRpcAttachmentsToChatAttachments } from "./attachment-normalize.js";
+import {
+  hasIncompleteRecording,
+  INCOMPLETE_RECORDING_MESSAGE,
+  normalizeRpcAttachmentsToChatAttachments,
+} from "./attachment-normalize.js";
 import { normalizeChatHumanMentions } from "./chat-human-mentions.js";
 import {
   normalizeExplicitChatSendOrigin,
   normalizeOptionalChatSystemReceipt,
   type ChatSendExplicitOrigin,
 } from "./chat-origin-routing.js";
-import { resolveControlUiReconnectResumeParams } from "./chat-server-timing.js";
+import { resolveControlUiSendParams } from "./chat-server-timing.js";
 import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-// TypeBox validates these string enums narrowly but infers them as string.
 type ChatSendRequestParams = Omit<
   Static<typeof ChatSendParamsSchema>,
   "queueMode" | "systemInputProvenance"
@@ -84,6 +88,7 @@ export function isChatSendTextCommand(
 }
 
 export type NormalizedChatSendRequest = {
+  ordinaryChat?: boolean;
   activeSteer?: { runId: string; profileId: string };
   participating?: true;
   normalizeThinkingLevelOverride?: boolean;
@@ -102,24 +107,32 @@ export type NormalizedChatSendRequest = {
   systemInputProvenance?: InputProvenance;
   systemProvenanceReceipt?: string;
   suppressCommandInterpretation: boolean;
-  /** True when p.widgetPrompt claimed agent-authored widget provenance. */
   widgetPrompt?: true;
   toolBindings?: Readonly<Record<string, unknown>>;
   stopCommand: boolean;
   turnKind: "btw" | "main";
   normalizedAttachments: ChatAttachment[];
   rawMessage: string;
-  /** Submitted annotation identity is immutable even when profile aliases later merge. */
   requestIdentity?: string;
+  unnamedRequestIdentity?: string;
   mentions?: HumanMention[];
-  /** Selected people are the recipients; the agent records the message without a turn. */
   humanAddressed?: true;
   appContext?: ChatAppContextAttachment[];
   workContext?: AttachedChatWorkContext;
   reconnectResumeRequested: boolean;
+  recordingRunId?: string;
 };
 
-/** Talk settings are machine preferences, not user commands for a particular model. */
+export function isSameChatSendRequest(
+  request: Pick<NormalizedChatSendRequest, "requestIdentity" | "unnamedRequestIdentity">,
+  identity: string | undefined,
+): boolean {
+  return (
+    identity === request.requestIdentity ||
+    (identity !== undefined && identity === request.unnamedRequestIdentity)
+  );
+}
+
 function shouldNormalizeTalkThinking(
   request: Pick<NormalizedChatSendRequest, "p" | "systemInputProvenance">,
 ): boolean {
@@ -134,7 +147,6 @@ type NormalizeChatSendRequestResult =
   | { ok: true; value: NormalizedChatSendRequest }
   | { ok: false; error: string; reason?: string };
 
-/** Attach host-admitted participation after wire normalization, before session preparation. */
 export function applyChatSendParticipation(
   request: NormalizedChatSendRequest,
 ): NormalizeChatSendRequestResult {
@@ -168,7 +180,6 @@ export function applyChatSendParticipation(
   return { ok: true, value: request };
 }
 
-/** Validate and normalize the wire request before session or lifecycle work begins. */
 export function normalizeChatSendRequest(params: {
   params: Record<string, unknown>;
   client: GatewayRequestHandlerOptions["client"];
@@ -193,14 +204,14 @@ export function normalizeChatSendRequest(params: {
     (isOperatorUiClient(clientInfo) || isNativeAppUiClient(clientInfo)) &&
     params.client?.connect?.scopes?.includes("operator.admin") === true &&
     hasGatewayClientCap(params.client?.connect?.caps, GATEWAY_CLIENT_CAPS.TASK_SUGGESTIONS);
-  const controlUiReconnectResume = resolveControlUiReconnectResumeParams(params.params, clientInfo);
-  if (!validateChatSendParams(controlUiReconnectResume.params)) {
+  const controlUiSend = resolveControlUiSendParams(params.params, clientInfo);
+  if (!validateChatSendParams(controlUiSend.params)) {
     return reject(
       `invalid chat.send params: ${formatValidationErrors(validateChatSendParams.errors)}`,
     );
   }
 
-  const p = controlUiReconnectResume.params as ChatSendRequestParams;
+  const p = controlUiSend.params as ChatSendRequestParams;
   const providerReview = params.providerReviewAcknowledgment
     ? readProviderReviewAcknowledgment(params.providerReviewAcknowledgment)
     : undefined;
@@ -226,11 +237,6 @@ export function normalizeChatSendRequest(params: {
     return reject("Provider continuation no longer matches the reviewed input.");
   }
   const suppressCommandInterpretation = p.suppressCommandInterpretation === true;
-  // Agent-authored widget prompts are conversational text with the operator's
-  // click as their only human gesture; they can never become commands or
-  // directives, whatever the client-side filter allowed through. The claim is
-  // one-way: it only removes command privilege, so any authenticated client
-  // may set it and no scope gate is needed.
   const widgetPromptSuppression = p.widgetPrompt === true;
   const explicitOriginResult = normalizeExplicitChatSendOrigin({
     originatingChannel: p.originatingChannel,
@@ -298,7 +304,6 @@ export function normalizeChatSendRequest(params: {
       p.useTalkSettings ||
       p.timeoutMs !== undefined)
   ) {
-    // Recovery reads the persisted input and session settings, not transient run overrides.
     return reject(
       "Goal start uses the session settings and local delivery; per-request runtime or routing overrides are not supported.",
     );
@@ -315,7 +320,6 @@ export function normalizeChatSendRequest(params: {
     hasGoalOperation ||
     providerReview !== undefined ||
     params.activeSteer !== undefined;
-  // This text comes from the current provider review, not a browser-supplied command.
   const inboundMessage = p.intent || providerReview ? p.message : sanitizedMessageResult.message;
   const systemInputProvenance = params.goalContinuation
     ? { kind: "internal_system" as const, sourceTool: "session_goal_resume" }
@@ -326,8 +330,6 @@ export function normalizeChatSendRequest(params: {
   const systemProvenanceReceipt = systemReceiptResult.receipt;
   const stopCommand = !commandInterpretationSuppressed && isAbortRequestText(inboundMessage);
   if (p.toolBindings && Object.hasOwn(p.toolBindings, "knowledge_scribe")) {
-    // The Scribes page starts a one-time run as its operator. No other bindings or
-    // delegated caller may use this path, including a paired browser copilot.
     const scribe = p.toolBindings.knowledge_scribe;
     if (
       !client ||
@@ -358,11 +360,23 @@ export function normalizeChatSendRequest(params: {
   ) {
     return reject("browser copilot runs require an explicit browser tool binding");
   }
-  // The browser plugin owns the binding schema and validates it while tools are
-  // constructed, before model execution. Gateway owns only paired-client admission.
   const turnKind =
     !commandInterpretationSuppressed && isBtwRequestText(inboundMessage) ? "btw" : "main";
   const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(p.attachments);
+  const uploadedImage = normalizedAttachments.find((item) => item.imageUploadId !== undefined);
+  if (
+    uploadedImage &&
+    (p.attachments?.length !== 1 ||
+      uploadedImage.content !== undefined ||
+      uploadedImage.videoUploadId !== undefined ||
+      uploadedImage.type === "native-audio" ||
+      !uploadedImage.sha256)
+  ) {
+    return reject("Send the uploaded image as a single attachment without inline data.");
+  }
+  if (hasIncompleteRecording(normalizedAttachments)) {
+    return reject(INCOMPLETE_RECORDING_MESSAGE);
+  }
   const rawMessage = hasGoalOperation || providerReview ? inboundMessage : inboundMessage.trim();
   if (!rawMessage && normalizedAttachments.length === 0) {
     return reject("message or attachment required");
@@ -380,7 +394,32 @@ export function normalizeChatSendRequest(params: {
     !stopCommand &&
     turnKind === "main" &&
     !rawMessage.startsWith("/") &&
-    !rawMessage.startsWith("!");
+    !isBangCommandInput(rawMessage);
+  if (p.retryAbortedAttempt && !p.requireIdle) {
+    return reject("Retrying a stopped attempt requires idle admission.");
+  }
+  const targetPrecondition = captureSessionWorkTarget(p);
+  if (
+    p.requireIdle &&
+    (!ordinaryChat ||
+      params.activeSteer ||
+      providerReview ||
+      p.queueMode ||
+      !p.sessionId?.trim() ||
+      !targetPrecondition?.matches({ sessionId: p.sessionId }) ||
+      !p.expectedLeafEntryId?.trim())
+  ) {
+    return reject("Idle admission requires an anchored ordinary message.");
+  }
+  if (
+    p.replacesQueued &&
+    (!ordinaryChat ||
+      params.activeSteer ||
+      p.queueMode !== "followup" ||
+      p.replacesQueued === p.idempotencyKey)
+  ) {
+    return reject("Only an ordinary follow-up message can replace a queued message.");
+  }
   if (
     mentions.value &&
     (!(isBrowserOperatorUiClient(clientInfo) || isNativeAppUiClient(clientInfo)) ||
@@ -415,30 +454,48 @@ export function normalizeChatSendRequest(params: {
   const modelMessage = workContext
     ? [rawMessage, formatChatWorkContext(workContext.snapshot)].filter(Boolean).join("\n\n")
     : rawMessage;
-  const targetPrecondition = captureSessionWorkTarget(p);
-  const requestInput = JSON.stringify([
-    p.message,
-    ...(params.activeSteer
-      ? [{ operation: "active-steer", sessionId: p.sessionId, ...params.activeSteer }]
-      : []),
-    p.mentions?.map(({ profileId, start, end }) => [profileId, start, end]) ?? [],
-    ...(p.toolBindings?.knowledge_scribe
-      ? [{ knowledgeScribe: p.toolBindings.knowledge_scribe }]
-      : []),
-    ...(workContext ? [workContext.snapshot] : []),
-    ...(p.useTalkSettings ? [{ useTalkSettings: true }] : []),
-    ...(p.appContext ? [{ appContext: stableStringify(p.appContext) }] : []),
-    ...(providerReview ? [providerReview.review.id, providerReview.target.sessionId] : []),
-    ...(targetPrecondition ? [targetPrecondition.requestIdentity] : []),
-  ]);
+  const ordinaryInput = p.requireIdle
+    ? undefined
+    : [
+        p.message,
+        ...(uploadedImage
+          ? [{ imageUploadId: uploadedImage.imageUploadId, sha256: uploadedImage.sha256 }]
+          : []),
+        ...(params.activeSteer
+          ? [{ operation: "active-steer", sessionId: p.sessionId, ...params.activeSteer }]
+          : []),
+        p.mentions?.map(({ profileId, start, end }) => [profileId, start, end]) ?? [],
+        ...(p.toolBindings?.knowledge_scribe
+          ? [{ knowledgeScribe: p.toolBindings.knowledge_scribe }]
+          : []),
+        ...(workContext ? [workContext.snapshot] : []),
+        ...(p.useTalkSettings ? [{ useTalkSettings: true }] : []),
+        ...(p.replacesQueued ? [{ replacesQueued: p.replacesQueued }] : []),
+        ...(p.appContext ? [{ appContext: stableStringify(p.appContext) }] : []),
+        ...(providerReview ? [providerReview.review.id, providerReview.target.sessionId] : []),
+      ];
+  const requestInput = ordinaryInput
+    ? JSON.stringify([
+        ...ordinaryInput,
+        ...(targetPrecondition ? [targetPrecondition.requestIdentity] : []),
+      ])
+    : stableStringify({
+        ...p,
+        attachments: normalizedAttachments,
+        thinking,
+        fastMode,
+        retryAbortedAttempt: undefined,
+      });
 
   const value: NormalizedChatSendRequest = {
+    ordinaryChat,
     ...(params.activeSteer ? { activeSteer: params.activeSteer } : {}),
     chatSendReceivedAtMs,
     clientInfo,
     supportsTaskSuggestions,
     p: {
       ...p,
+      ...(p.intent && !params.goalContinuation ? { queueMode: "steer" as const } : {}),
       ...(thinking !== undefined ? { thinking } : {}),
       ...(fastMode !== undefined ? { fastMode } : {}),
     },
@@ -474,7 +531,8 @@ export function normalizeChatSendRequest(params: {
     normalizedAttachments,
     rawMessage: modelMessage,
     ...(mentions.value ? { mentions: mentions.value } : {}),
-    reconnectResumeRequested: controlUiReconnectResume.resumeRequested,
+    reconnectResumeRequested: controlUiSend.resumeRequested,
+    recordingRunId: recoveredInput || p.requireIdle ? undefined : controlUiSend.recordingRunId,
   };
   if (recoveredInput?.operatorAuthority?.participationCeiling) {
     const attached = applyChatSendParticipation(value);
@@ -486,7 +544,6 @@ export function normalizeChatSendRequest(params: {
     return { ok: true, value };
   }
   if (recoveredInput) {
-    // Approved text may differ from the submitted bytes; retries keep their original identity.
     const requestIdentity = recoveredInput.target.message["__openclaw"]?.chatRequestIdentity;
     return {
       ok: true,
@@ -494,10 +551,17 @@ export function normalizeChatSendRequest(params: {
     };
   }
   return loadChatRequestIdentityKeyAsync().then((key) => {
-    // A keyed verifier survives redaction without storing an offline prompt digest.
-    const request: NormalizedChatSendRequest = key
-      ? { ...value, requestIdentity: createHmac("sha256", key).update(requestInput).digest("hex") }
-      : value;
+    if (!key) {
+      return { ok: true as const, value };
+    }
+    const sign = (input: string) => createHmac("sha256", key).update(input).digest("hex");
+    const request: NormalizedChatSendRequest = {
+      ...value,
+      requestIdentity: sign(requestInput),
+      ...(ordinaryInput && targetPrecondition
+        ? { unnamedRequestIdentity: sign(JSON.stringify(ordinaryInput)) }
+        : {}),
+    };
     return { ok: true as const, value: request };
   });
 }

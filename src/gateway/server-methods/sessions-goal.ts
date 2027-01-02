@@ -15,8 +15,10 @@ import {
 } from "../../config/sessions/goals-operations.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "../../config/sessions/session-entry-current-check.js";
 import {
+  bindExactSessionEntryCheck,
   captureExternalSessionCommitGuard,
   composeSessionSourceAssertion,
+  isSessionSourceLocalTo,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
@@ -125,7 +127,6 @@ async function handleSessionGoalMutation(
     const assertTarget = (
       current: Awaited<ReturnType<typeof resolveSessionSharingTargetAsync>>,
     ) => {
-      // Reset can keep the same session ID. Fence the lifecycle and resolved store as well.
       if (
         !current ||
         current.agentId !== target.agentId ||
@@ -183,6 +184,18 @@ async function handleSessionGoalMutation(
             return { assertCurrent, checks: [] };
           },
         });
+    const entry = targetRead?.entryCurrent?.source;
+    const sharing = authorization.authorization?.assertCurrent;
+    if (
+      entry &&
+      targetRead &&
+      isSessionSourceLocalTo(targetRead.source, entry) &&
+      (!options.sessionMutationCommitGuard ||
+        isSessionSourceLocalTo(options.sessionMutationCommitGuard, entry)) &&
+      (!sharing || isSessionSourceLocalTo(sharing, entry))
+    ) {
+      bindExactSessionEntryCheck(source, entry);
+    }
     const identity = { operationId: request.operationId, goalId: request.goalId };
     const resumeAuthorization: SessionMutationAuthorization = {
       retainForRun: authorization.authorization?.retainForRun,
@@ -193,7 +206,6 @@ async function handleSessionGoalMutation(
           authorization.authorization?.takeRelease?.() ??
           authorization.authorization?.retain?.() ??
           authorization.authorization?.release;
-        // The ACK ends this request; accepted chat keeps both current-source owners.
         targetReadTransferred = true;
         return () => {
           try {

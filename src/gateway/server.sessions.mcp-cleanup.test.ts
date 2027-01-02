@@ -1,12 +1,8 @@
-// Session lifecycle mutations own reclamation even when the idle sweep started it.
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, expect, test } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { startCatalogRecoveryMcpServer } from "../agents/agent-bundle-mcp-catalog-recovery.test-support.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import {
@@ -35,7 +31,7 @@ test.for(["sessions.reset", "sessions.delete", "sessions.patch"] as const)(
   "%s waits for its idle MCP transport to close before mutating the session",
   async (method, { signal }) => {
     const beforeSettlement = (gate: Promise<unknown>, work: Promise<unknown>, message: string) =>
-      withinTest(awaitGateBeforeSettlement(gate, work, message), signal);
+      waitForGate(gate, work, message, signal);
     const { dir, storePath } = await createSessionStoreDir();
     const sessionId = `idle-mcp-${method}`;
     const sessionKey = "agent:main:idle-mcp-cleanup";
@@ -68,7 +64,6 @@ test.for(["sessions.reset", "sessions.delete", "sessions.patch"] as const)(
     let mutationFinished = false;
     const pending: Promise<unknown>[] = [];
     bundleMcpRuntimeMocks.retireSessionMcpRuntime.mockImplementation(async (params) => {
-      // Observe the existing fixture seam while the real manager owns retirement.
       const retirement = retireSessionMcpRuntime(params);
       retirementStarted.resolve();
       const result = await retirement;

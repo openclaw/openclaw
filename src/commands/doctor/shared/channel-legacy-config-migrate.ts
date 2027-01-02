@@ -1,5 +1,3 @@
-// Legacy config migration bridge for channel doctor compatibility contracts.
-
 import { z } from "zod";
 import { isChannelConfigMetadataKey } from "../../../channels/config-metadata.js";
 import { getBootstrapChannelPlugin } from "../../../channels/plugins/bootstrap-registry.js";
@@ -28,7 +26,6 @@ export const LegacyHeartbeatVisibilitySchema = z
   .strict()
   .optional();
 
-/** Feishu owns visibility/intervalMs; only its shared heartbeat keys belong to retirement. */
 export function selectLegacyHeartbeatVisibility(
   channel: string,
   entry: Record<string, unknown> | undefined,
@@ -127,7 +124,6 @@ export type ChannelDoctorCompatibilityOptions = {
   | { pluginContracts?: true; pluginCompatibility: PluginDoctorConfigContracts }
 );
 
-/** Apply bundled and plugin channel compatibility migrations to a legacy config object. */
 export function applyChannelDoctorCompatibilityMigrations(
   cfg: Record<string, unknown>,
   options: ChannelDoctorCompatibilityOptions,
@@ -168,7 +164,6 @@ export function applyChannelDoctorCompatibilityMigrations(
     options.pluginContracts === false
       ? { config: bundled.config, changes: [] }
       : options.pluginCompatibility.applyCompatibilityMigrations(bundled.config);
-  // Bundled and installed contract views can report the same warning-only condition.
   const warnings = [...new Set([...(bundled.warnings ?? []), ...(plugins.warnings ?? [])])];
   return {
     next: plugins.config,

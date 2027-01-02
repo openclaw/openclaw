@@ -42,8 +42,6 @@ export function resolveSdkRunWaitStatus(payload: unknown): RunResult["status"] {
   if (!facts) {
     return "failed";
   }
-  // A wait deadline carries no terminal observation. Run timeout attribution,
-  // cancellation, and terminal metadata still settle the caller's run handle.
   if (
     facts.reason === "timed_out" &&
     readSdkRunTimestamp(record.endedAt) === undefined &&

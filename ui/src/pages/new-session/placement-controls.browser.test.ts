@@ -124,7 +124,6 @@ it.each([
     await expect
       .element(button(`Where: ${profileId}, Windows (WSL2) · Large`))
       .toHaveAccessibleDescription("Cloud provider: AWS");
-    // Exercise the real workspace popover after reflow, not a static label facsimile.
     await button(`What: ${workspaceLabel}`).click();
     await expect.element(button(workspaceLabel)).toBeVisible();
     const panel = query("#new-session-project-popover");

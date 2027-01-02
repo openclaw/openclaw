@@ -14,7 +14,6 @@ vi.mock("../auth-profiles/external-cli-sync.js", () => ({
   resolveExternalCliAuthProfiles: () => [],
 }));
 
-// Simulate config-scoped plugin auth without loading the plugin runtime.
 const authMocks = vi.hoisted(() => ({ resolveEnvApiKey: vi.fn() }));
 
 vi.mock("../model-auth.js", async (importOriginal) => {
@@ -128,8 +127,6 @@ describe("hasProviderAuthForTool", () => {
     );
   });
   it("accepts env-key plugin provider auth only when config reaches env resolution", () => {
-    // "acme" is not in models.json, so custom-provider auth is false; the only
-    // path to true is the config-aware env lookup.
     const cfg = { models: { providers: {} } } as OpenClawConfig;
     expect(hasProviderAuthForTool({ provider: "acme", cfg, workspaceDir: "/ws" })).toBe(true);
     expect(authMocks.resolveEnvApiKey).toHaveBeenCalledWith("acme", undefined, {

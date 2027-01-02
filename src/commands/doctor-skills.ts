@@ -2,7 +2,8 @@ import { existsSync } from "node:fs";
 import { posix as posixPath, win32 as win32Path } from "node:path";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { listAgentIds, resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
+import { getSelectedCliProfile } from "../cli/profile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshotScopeRunner } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { SkillStatusEntry } from "../skills/discovery/status.js";
@@ -29,7 +30,6 @@ function describeGhConfigDirHint(skills: SkillStatusEntry[]): string[] {
   const appData = env.APPDATA?.trim();
   const profile = env.USERPROFILE?.trim();
   const processHome = env.HOME?.trim();
-  // Match gh's config-dir precedence before searching alternate operator homes.
   const effective = xdg
     ? paths.join(xdg, "gh")
     : platform === "win32" && appData
@@ -43,7 +43,6 @@ function describeGhConfigDirHint(skills: SkillStatusEntry[]): string[] {
     return [];
   }
 
-  // Redirected Gateway homes can hide the operator's existing gh login.
   const homes = new Set<string>();
   if (platform !== "win32") {
     homes.add("/root");
@@ -81,7 +80,6 @@ function describeGhConfigDirHint(skills: SkillStatusEntry[]): string[] {
   return [];
 }
 
-/** Checks every agent's skill readiness without disabling skills for missing local binaries. */
 export async function maybeRepairSkillReadiness(params: {
   cfg: OpenClawConfig;
   prompter: DoctorPrompter;
@@ -104,7 +102,6 @@ export async function maybeRepairSkillReadiness(params: {
       ? params.runWithPluginMetadataSnapshot({ config: params.cfg, workspaceDir }, buildReport)
       : buildReport();
   });
-  // A locally missing binary may be provided by a paired node for this agent.
   const preservedKeys = new Set(
     reports.flatMap(({ skills }) =>
       skills
@@ -155,7 +152,11 @@ export async function maybeRepairSkillReadiness(params: {
         );
       }
       if (includesGlobalCandidate && !willRepair) {
-        lines.push(`Disable unused skills: ${formatCliCommand("openclaw doctor --fix")}`);
+        const repairCommand = formatRecoveryCommand("openclaw doctor --fix", {
+          ...process.env,
+          OPENCLAW_PROFILE: getSelectedCliProfile(),
+        });
+        lines.push(`Disable unused skills: ${repairCommand}`);
       }
       lines.push(
         `Inspect details: ${formatCliCommand("openclaw skills check --agent <id>")} or ${formatCliCommand("openclaw skills info <name> --agent <id>")}`,
@@ -167,7 +168,6 @@ export async function maybeRepairSkillReadiness(params: {
     return params.cfg;
   }
 
-  // Updating may migrate required state, but must not disable optional skills for this environment.
   const shouldDisable = await params.prompter.confirmRuntimeRepair({
     message:
       agentIds.length === 1

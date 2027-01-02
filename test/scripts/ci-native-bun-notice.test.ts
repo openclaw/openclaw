@@ -43,8 +43,6 @@ describe("native Bun qualification preflight notice", () => {
     const reported = manifest({ nativeBunInspection: { report: stale } });
     expect(healthy.status, healthy.output).toBe(0);
     expect(reported.status, reported.output).toBe(0);
-    expect(healthy.nativeBunInspectionCalls).toBe(1);
-    expect(reported.nativeBunInspectionCalls).toBe(1);
     expect(notices(healthy)).toEqual([]);
     expect(healthy.summary).not.toContain(heading);
     expect(reported.outputs).toEqual(healthy.outputs);

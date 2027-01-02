@@ -1,13 +1,3 @@
-// Private ingress for the OpenClaw ID tunnel child (the ingress contract):
-// - a Unix socket (0600, in a 0700 directory) that only the Gateway's own
-//   user can reach, instead of a loopback TCP port;
-// - a per-boot proxy token the child receives over IPC and must present on
-//   every request, so no other local process can pose as the tunnel;
-// - the authenticated peer key passed out of band from client headers: the
-//   child sets it from the QUIC handshake after stripping client copies.
-// Requests that pass are marked as relayed (`openclaw-id-tunnel`) before the
-// Gateway sees them, so they can never count as direct loopback. Requests for
-// the OpenClaw ID tunnel API (`/_openclaw-id/v1/`) go to `handleApi` instead.
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs/promises";
 import http, { type IncomingMessage, type Server as HttpServer } from "node:http";
@@ -19,39 +9,38 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { markGatewayIngressTransport } from "../ingress-attribution.js";
 import { isTunnelApiRequest } from "./tunnel-api.js";
+import { TUNNEL_CHANNEL_ID_HEADER as channelHeader } from "./tunnel-ipc.js";
+import type { OpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
 
-/** A running ingress listener. */
+export type ResolveBrowserChannel = (
+  id: number,
+  peer: string,
+) => OpenClawIdTunnelPrincipal | undefined;
+
 export type OpenClawIdIngressListener = {
   socketPath: string;
-  /** Per-boot token; handed to the tunnel child over IPC only. */
   proxyToken: string;
   close(): Promise<void>;
 };
 
 type IngressLogger = { warn: (message: string) => void };
 
-/** Serves an OpenClaw ID tunnel API request from the authenticated device `peerKey`. */
 export type TunnelApiHandler = (
   req: IncomingMessage,
   res: http.ServerResponse,
   peerKey: string,
 ) => Promise<void>;
 
-/**
- * Listens on `socketPath` and hands every authenticated request or upgrade to
- * `gatewayServer` (the Gateway's primary listener) after marking it relayed.
- */
 export async function startOpenClawIdIngressListener(params: {
   socketPath: string;
   gatewayServer: () => HttpServer | undefined;
   log: IngressLogger;
   handleApi?: TunnelApiHandler;
+  channel?: ResolveBrowserChannel;
 }): Promise<OpenClawIdIngressListener> {
   const proxyToken = randomBytes(32).toString("base64url");
   const expected = Buffer.from(proxyToken);
 
-  // Checks the token, then strips the contract headers and marks the request.
-  // Returns the authenticated peer key, or undefined when refused.
   const admit = async (req: IncomingMessage): Promise<string | undefined> => {
     const token = req.headers[INGRESS_HEADERS.proxyToken];
     const peerKey = req.headers[INGRESS_HEADERS.peerKey];
@@ -64,11 +53,31 @@ export async function startOpenClawIdIngressListener(params: {
       params.log.warn("openclaw-id: refused an ingress request without a valid proxy token");
       return undefined;
     }
+    const rawId = req.headers[channelHeader];
+    const channel = params.channel;
+    const id = Number(rawId);
+    if (
+      channel ? !Number.isSafeInteger(id) || id < 1 || String(id) !== rawId : rawId !== undefined
+    ) {
+      return undefined;
+    }
+    const principal = channel?.(id, peerKey);
+    if (channel && principal?.peerKey !== peerKey) {
+      return undefined;
+    }
+    const resolveChannel = channel
+      ? () => (channel(id, peerKey) === principal ? principal : undefined)
+      : undefined;
+    const clientIp = await syntheticPeerAddress(peerKey);
+    if (resolveChannel && !resolveChannel()) {
+      return undefined;
+    }
     stripContractHeaders(req);
     markGatewayIngressTransport(req, {
       kind: "openclaw-id-tunnel",
       peerKey,
-      clientIp: await syntheticPeerAddress(peerKey),
+      clientIp,
+      ...(resolveChannel ? { resolveChannel } : {}),
     });
     return peerKey;
   };
@@ -121,12 +130,12 @@ export async function startOpenClawIdIngressListener(params: {
   };
 }
 
-// Removes the ingress contract headers so nothing downstream can read or forward them.
-// Node builds `headers` and `headersDistinct` lazily from `rawHeaders` using the
-// header count it parsed, so both views are built and cleaned before rawHeaders
-// shrinks; a view built afterwards would read past the end of the shorter array.
 function stripContractHeaders(req: IncomingMessage): void {
-  const names = new Set<string>([INGRESS_HEADERS.proxyToken, INGRESS_HEADERS.peerKey]);
+  const names = new Set<string>([
+    INGRESS_HEADERS.proxyToken,
+    INGRESS_HEADERS.peerKey,
+    channelHeader,
+  ]);
   const distinct = req.headersDistinct;
   for (const name of names) {
     delete req.headers[name];
@@ -142,13 +151,11 @@ function stripContractHeaders(req: IncomingMessage): void {
   raw.splice(0, raw.length, ...kept);
 }
 
-// Binds a Unix socket only the Gateway user can open: 0700 directory, 0600 socket.
 async function listenPrivateSocket(server: HttpServer, socketPath: string): Promise<void> {
   if (process.platform !== "win32") {
     const dir = socketPath.slice(0, socketPath.lastIndexOf("/"));
     await fs.mkdir(dir, { recursive: true, mode: 0o700 });
     await fs.chmod(dir, 0o700);
-    // A socket left by a crashed Gateway would make listen fail with EADDRINUSE.
     await fs.rm(socketPath, { force: true });
   }
   await new Promise<void>((resolve, reject) => {

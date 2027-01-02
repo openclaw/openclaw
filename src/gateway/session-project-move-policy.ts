@@ -32,9 +32,7 @@ export function describeSessionProjectSandboxBlocker(
   return undefined;
 }
 
-/** Registered projects this requester may move a conversation into. */
 export async function listSessionProjects(cfg: OpenClawConfig, requester: ProjectRequester) {
-  // An unbound conversation already works in its agent workspace.
   const registered = (await listProjectRegistry(cfg)).filter(
     (project) => project.source !== "workspace",
   );

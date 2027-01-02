@@ -16,14 +16,12 @@ export function toCodeModeJsonSafe(value: unknown): unknown {
   if (value === undefined) {
     return null;
   }
-  // Strings, booleans and null need no detachment or JSON normalization.
   if (value === null || typeof value === "string" || typeof value === "boolean") {
     return value;
   }
   return JSON.parse(stringifyCodeModeJsonSafe(value)) as unknown;
 }
 
-/** Serialize once before checking a data allowance; detachment can happen after admission. */
 export function stringifyCodeModeJsonSafe(value: unknown): string {
   try {
     return JSON.stringify(value) ?? "null";
@@ -75,7 +73,6 @@ function retainSource(
       };
 }
 
-/** Capture after guest conversion, before any public projection discards source facts. */
 export function captureCodeModeValue(
   value: unknown,
   maxBytes: number,
@@ -233,7 +230,6 @@ type TerminalChannels = {
 };
 type DeliveredChannels = { output: unknown[]; value?: unknown; error?: string };
 
-/** One bounded cumulative source and delivery receipt, shared across every worker leg. */
 export class CodeModeOutputState {
   source: CodeModeOutputSource = EMPTY_CODE_MODE_OUTPUT;
   private delivered: DeliveryReceipt = { kind: "entries", count: 0 };
@@ -253,8 +249,6 @@ export class CodeModeOutputState {
     }
     const previous = this.source.source;
     const originalBytes = sourceBytes(previous) + sourceBytes(leg.source) - 1;
-    // Nonempty array concatenation removes two brackets and adds one comma.
-    // A missing earlier suffix forbids appending any later prefix after that hole.
     const json =
       previous.kind === "prefix"
         ? previous.json
@@ -298,7 +292,6 @@ export class CodeModeOutputState {
     const fit = (channels: TerminalChannels) => {
       const project = this.createProjector(channels, metadata);
       const fitsTrial = (limit: number) => {
-        // Network content needs the sanitizer's complete rendered text.
         if (networkContent || !this.modelBudget) {
           return fits(project(limit));
         }
@@ -316,7 +309,6 @@ export class CodeModeOutputState {
         );
         return !rendered.overBudget && toolResultFitsBudget(rendered.text, this.modelBudget);
       };
-      // Small results need their decoded channels anyway; reject large sources before decoding.
       const projection =
         !networkContent &&
         this.modelBudget &&
@@ -354,7 +346,6 @@ export class CodeModeOutputState {
       );
     }
     let projection = original;
-    // Retention metadata may shrink, but cannot invalidate already fitted success.
     const fitNonRetention = (guidance: string) =>
       fit({ ...params, valueGuidance: guidance }) ??
       fit({ ...params, valueGuidance: "Not retained; return less data." }) ??
@@ -389,8 +380,6 @@ export class CodeModeOutputState {
     }
     const prior = this.delivered;
     const { receipt, channels } = projection;
-    // Trial projections never acknowledge delivery. Charge the cumulative output
-    // before suppressing earlier entries or an unchanged replacement summary.
     this.delivered = receipt;
     const output =
       receipt.kind === "entries"
@@ -421,7 +410,6 @@ export class CodeModeOutputState {
       ? Math.min(outputBytes, outputMarker(0).jsonBytes + 2)
       : 0;
     const errorBytes = fullError === undefined ? 0 : jsonUtf8Bytes(fullError);
-    // Reuse decoded channels only within this fit; later deliveries need fresh objects.
     let completeOutput: unknown[] | undefined;
     let completeValue: { value: unknown } | undefined;
     let envelopeBudget: ReturnType<typeof jsonBudget> | undefined;
@@ -443,7 +431,6 @@ export class CodeModeOutputState {
       maxBytes: number,
       mode = "channels",
     ): Projection | ReturnType<typeof jsonBudget> {
-      // Short channels donate their unused share; diagnostics retain their leading cause.
       const errorAllowance =
         maxBytes - Math.min(outputBytes + valueBytes, Math.floor(maxBytes / 2));
       const fittedError =
@@ -459,7 +446,6 @@ export class CodeModeOutputState {
       let fittedOutput: ReturnType<ReturnType<typeof createTruncationMarker>> | undefined;
       let chargedOutputBytes: number;
       if (outputBytes <= outputAllowance) {
-        // A retained prefix has originalBytes > maxBytes and cannot fit this allowance.
         chargedOutputBytes = outputBytes;
       } else {
         const fitted = (fittedOutput = (outputMarker ??= createTruncationMarker(

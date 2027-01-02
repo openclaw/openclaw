@@ -12,12 +12,6 @@ import "./phone-sheet.css";
 
 export { createPhoneSheetLayout };
 
-/**
- * A modal bottom sheet with a popover's trigger, handle, and in-place children, so a surface can
- * swap between the two. Children stay mounted while closed: form fields keep submitting. The
- * backdrop shares the panel's native top layer, so page stacking cannot leave anything tappable
- * behind the dim.
- */
 export function PhoneSheet(props: {
   id: string;
   label: string;
@@ -27,6 +21,7 @@ export function PhoneSheet(props: {
   triggerId?: string;
   triggerClass?: JSX.HTMLAttributes<HTMLButtonElement>["class"];
   triggerTitle?: string;
+  triggerAriaLabel?: string;
   children?: JSX.Element;
   onOpenChange?(open: boolean): void;
   ref?(handle: PopoverHandle): void;
@@ -37,7 +32,6 @@ export function PhoneSheet(props: {
   let grabber!: HTMLElement;
   let closeButton!: HTMLButtonElement;
   let closing = false;
-  // An exit leaves the panel off screen; the next opening starts from a clean slate.
   let moved = false;
   const stops: (() => void)[] = [];
   const dismiss = () => {
@@ -58,17 +52,11 @@ export function PhoneSheet(props: {
     }
     moved = false;
     for (const element of [panel, backdrop]) {
-      for (const animation of element.getAnimations()) {
-        if (animation.effect?.getTiming().fill === "forwards") {
-          animation.cancel();
-        }
-      }
       element.style.removeProperty("transform");
       element.style.removeProperty("opacity");
       element.style.removeProperty("pointer-events");
     }
   };
-  // The sheet is modal: Tab wraps between its first and last controls.
   const wrapTab = (event: KeyboardEvent) => {
     if (event.key !== "Tab" || event.defaultPrevented) {
       return;
@@ -77,7 +65,6 @@ export function PhoneSheet(props: {
     const boundary = event.shiftKey ? tabbable[0] : tabbable.at(-1);
     const target = event.shiftKey ? tabbable.at(-1) : tabbable[0];
     const active = panel.ownerDocument.activeElement;
-    // A restored search hides Close, leaving the surface itself initially focused.
     if (!target || active === boundary || active === event.currentTarget) {
       event.preventDefault();
       target?.focus({ preventScroll: true });
@@ -97,6 +84,7 @@ export function PhoneSheet(props: {
       triggerId={props.triggerId}
       triggerClass={props.triggerClass}
       triggerTitle={props.triggerTitle}
+      triggerAriaLabel={props.triggerAriaLabel}
       class={["oc-sheet", props.class]}
       dismissOutsidePointer={false}
       dismissOutsideFocus={false}
@@ -116,7 +104,6 @@ export function PhoneSheet(props: {
         props.ref?.({
           ...value,
           hide: () => {
-            // A form can submit with the sheet closed; a late dismiss would close its next opening.
             if (!value.overlay.open) {
               return false;
             }
@@ -128,7 +115,6 @@ export function PhoneSheet(props: {
       onOpenChange={(open) => {
         if (open) {
           restore();
-          // Focus the close button, not the first field, so a tap doesn't raise the keyboard.
           queueMicrotask(() => closeButton.focus({ preventScroll: true }));
         }
         props.onOpenChange?.(open);

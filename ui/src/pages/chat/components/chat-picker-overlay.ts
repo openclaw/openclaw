@@ -7,7 +7,6 @@ import { consumeTooltipEscape } from "../../../components/tooltip.ts";
 import { focusComposerInput } from "../../../lib/composer-input.ts";
 import { acquireNativeOverlaySurface } from "../../../lib/native-overlay-occlusion.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
-import { clearChatModelSearchOnEscape } from "./chat-model-picker-search.ts";
 
 const MOBILE_COMPOSER_OVERLAY_QUERY =
   "(max-width: 640px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)";
@@ -21,19 +20,21 @@ type InvocationMenu = { element: HTMLElement; getTextarea: () => HTMLTextAreaEle
 const invocationMenus = new WeakMap<Document, Set<InvocationMenu>>();
 let nextPickerId = 0;
 
-/** Keep native details selectors while the shared overlay owns visibility and dismissal. */
+type PickerChange = (details: HTMLDetailsElement, trigger: HTMLElement) => void;
+
 function bindChatPickerOverlay(
   details: HTMLDetailsElement,
   trigger: HTMLElement,
   surface: HTMLElement,
-  onOpenChange: ((details: HTMLDetailsElement) => void) | undefined,
+  onOpenChange: PickerChange | undefined,
   placement: OverlayPlacement,
+  onEscape?: (event: KeyboardEvent) => boolean,
 ) {
   const overlay = createOverlay(`chat-picker-${++nextPickerId}`, findOverlayParent(trigger), {
     exclusiveGroup: "menu",
     interactionElements: () => [details],
     acquireOcclusion: acquireNativeOverlaySurface,
-    onEscape: clearChatModelSearchOnEscape,
+    onEscape,
   });
   trigger.id = `${overlay.id}-trigger`;
   const desktopPlacement = details.closest("[data-picker-below]")
@@ -63,12 +64,11 @@ function bindChatPickerOverlay(
   };
   details.setAttribute("data-chat-native-picker", "");
   let lastOpen = overlay.open;
-  // Mirror each open/close edge into native details and its dismissal callback synchronously.
   const stop = overlay.subscribe((open) => {
     details.open = open;
     if (open !== lastOpen) {
       lastOpen = open;
-      onOpenChange?.(details);
+      onOpenChange?.(details, trigger);
     }
   });
   const toggle = (returnFocus = false) => {
@@ -102,17 +102,24 @@ function bindChatPickerOverlay(
   };
 }
 
-/** The ref only publishes the node; the component owner binds and releases its surface. */
 export function createChatPickerOverlay(
-  onOpenChange?: (details: HTMLDetailsElement) => void,
+  onOpenChange?: PickerChange,
   placement: OverlayPlacement = "top-end",
+  onEscape?: (event: KeyboardEvent) => boolean,
 ) {
   let details!: HTMLDetailsElement;
   let trigger!: HTMLElement;
   let surface!: HTMLElement;
   let binding: ReturnType<typeof bindChatPickerOverlay> | undefined;
   onSettled(() => {
-    const current = bindChatPickerOverlay(details, trigger, surface, onOpenChange, placement);
+    const current = bindChatPickerOverlay(
+      details,
+      trigger,
+      surface,
+      onOpenChange,
+      placement,
+      onEscape,
+    );
     binding = current;
     return () => {
       binding = undefined;
@@ -128,7 +135,6 @@ export function createChatPickerOverlay(
   };
 }
 
-/** Invocation menus publish their owned nodes instead of searching other composers' DOM. */
 export function registerChatComposerInvocationMenu(
   element: HTMLElement,
   getTextarea: () => HTMLTextAreaElement | null,
@@ -141,8 +147,6 @@ export function registerChatComposerInvocationMenu(
   return () => menus.delete(entry);
 }
 
-// Split panes and Home can overlap New Session. Keep one document listener set
-// until the last mounted composer releases it.
 export function installChatComposerPickerDismissal(ownerDocument: Document): () => void {
   const dismissal = composerPickerDismissals.get(ownerDocument) ?? {
     owners: new Set<symbol>(),
@@ -169,7 +173,10 @@ function connectChatComposerPickerDismissal(ownerDocument: Document): () => void
     for (const { element } of invocationMenus.get(ownerDocument) ?? []) {
       if (element.isConnected && !path.includes(element)) {
         element.parentElement?.dispatchEvent(
-          new CustomEvent(CHAT_COMPOSER_DISMISS_INVOCATIONS_EVENT, { bubbles: true }),
+          new CustomEvent(CHAT_COMPOSER_DISMISS_INVOCATIONS_EVENT, {
+            bubbles: true,
+            detail: "outside",
+          }),
         );
       }
     }
@@ -182,7 +189,6 @@ function connectChatComposerPickerDismissal(ownerDocument: Document): () => void
       event.defaultPrevented ||
       consumeTooltipEscape(event, ownerDocument) ||
       event.key !== "Escape" ||
-      // The modal navigation drawer owns focus and Escape within its subtree.
       event
         .composedPath()
         .some((node) => node instanceof Element && node.matches(".shell-nav[aria-modal='true']"))
@@ -201,13 +207,15 @@ function connectChatComposerPickerDismissal(ownerDocument: Document): () => void
     event.preventDefault();
     event.stopPropagation();
     menu.element.parentElement?.dispatchEvent(
-      new CustomEvent(CHAT_COMPOSER_DISMISS_INVOCATIONS_EVENT, { bubbles: true }),
+      new CustomEvent(CHAT_COMPOSER_DISMISS_INVOCATIONS_EVENT, {
+        bubbles: true,
+        detail: "escape",
+      }),
     );
     focusComposerInput(menu.getTextarea(), { preventScroll: true });
   }
 
   listen(ownerDocument, "pointerdown", dismissChatComposerPickersOutside, options);
-  // Native surfaces consume Escape before invocation menus beneath them.
   if (ownerDocument.defaultView) {
     listen(
       ownerDocument.defaultView,

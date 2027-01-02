@@ -1,20 +1,13 @@
-/**
- * Real openclaw.chat -> engine -> system-agent -> embedded admission proof.
- * The synthetic dispatch seam is reached only after real lane admission.
- */
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent-runner/run-orchestrator.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import * as embeddedAgent from "../../agents/embedded-agent.js";
+import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import { createTestConfigSnapshot } from "../../commands/test-runtime-config-helpers.js";
 import * as configModule from "../../config/config.js";
 import {
@@ -63,7 +56,6 @@ vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
 }));
 
 vi.mock("../../agents/embedded-agent-runner/cli-backend-dispatch.js", () => ({
-  // This function is called inside run-orchestrator's admitted global-lane task.
   runEmbeddedAgentViaCliBackendIfEligible: dispatch,
 }));
 // mock-isolation: Isolate machine-wide audit persistence while proving nested model admission.
@@ -288,13 +280,10 @@ describe("system-agent nested inference through real Gateway admission", () => {
         throw new Error("gateway handler did not start");
       }
       try {
-        // The parent holds the process-wide main lane until finally; bind the wait to the test.
-        const observation = await withinTest(
-          awaitGateBeforeSettlement(
-            conversation.observed.promise,
-            handler,
-            "fixture did not reach the real runner admission boundary",
-          ),
+        const observation = await waitForGate(
+          conversation.observed.promise,
+          handler,
+          "fixture did not reach the real runner admission boundary",
           signal,
         );
         await new Promise<void>((resolve) => {
@@ -306,8 +295,6 @@ describe("system-agent nested inference through real Gateway admission", () => {
           inference: getCommandLaneSnapshot(CommandLane.SystemAgentInference),
           dispatchCount: dispatch.mock.calls.length,
         };
-        // The repair changes this from waiting/queued-on-main to dispatched on
-        // the dedicated inference lane while main remains occupied.
         expect(observation, JSON.stringify(snapshot)).toBe("dispatched");
         expect(snapshot.main.queuedCount).toBe(0);
         expect(snapshot.inference.queuedCount).toBe(0);

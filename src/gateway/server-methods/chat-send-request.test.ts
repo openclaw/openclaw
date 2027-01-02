@@ -147,11 +147,18 @@ it.each(["openclaw-control-ui", "openclaw-macos"] as const)(
     const client = humanClient();
     client.connect.client.id = id;
     client.pairedClientId = id;
-    const params = requestParams({ __controlUiReconnectResume: true });
+    const params = requestParams({
+      __controlUiReconnectResume: true,
+      __controlUiRecordingRunId: "turn",
+    });
     const result = await normalizeChatSendRequest({ params, client });
-    expect(result).toMatchObject({ ok: true, value: { reconnectResumeRequested: true } });
+    expect(result).toMatchObject({
+      ok: true,
+      value: { reconnectResumeRequested: true, recordingRunId: "turn" },
+    });
     if (result.ok) {
       expect(result.value.p).not.toHaveProperty("__controlUiReconnectResume");
+      expect(result.value.p).not.toHaveProperty("__controlUiRecordingRunId");
     }
     expect(params).toHaveProperty("__controlUiReconnectResume", true);
   },
@@ -188,6 +195,17 @@ it("keeps Stop normalization synchronous", () => {
     value: { stopCommand: true },
   });
 });
+
+it.each(["!?? Really?", "!!!", "![diagram](image.png)"])(
+  "keeps working context on ordinary chat starting with punctuation: %s",
+  async (message) => {
+    const workContext = { page: "chat", title: "Parser work" };
+    expect(await normalizeValue({ message, workContext })).toMatchObject({
+      p: { message, workContext },
+      workContext: { snapshot: workContext, text: message },
+    });
+  },
+);
 
 it("keeps chat context out of authored text while preserving the model payload", async () => {
   const workContext = { page: "chat", title: "Parser work", sessionKey: "agent:main:parser" };
@@ -248,6 +266,83 @@ it("replays a goal-mode send whose identity was persisted by the stable release"
   ).toBe(false);
 });
 
+const idleSend = {
+  requireIdle: true,
+  sessionId: "physical",
+  expectedSessionId: "physical",
+  expectedLeafEntryId: "leaf",
+};
+
+it("accepts a stopped attempt only on guarded sends without changing the submission identity", async () => {
+  const intent = { retryAbortedAttempt: "stopped" };
+  const original = await normalize(idleSend);
+  const replay = await normalize({ ...idleSend, ...intent });
+  expect(original.ok && original.value.requestIdentity).toEqual(expect.any(String));
+  expect(replay.ok && replay.value.requestIdentity).toBe(
+    original.ok && original.value.requestIdentity,
+  );
+  const attachment = { type: "image", mimeType: "image/png", content: "YQ==" };
+  const withImage = await normalizeValue({ ...idleSend, attachments: [attachment] });
+  const changed = await normalizeValue({
+    ...idleSend,
+    ...intent,
+    attachments: [{ ...attachment, content: "Yg==" }],
+  });
+  expect(changed.requestIdentity).not.toBe(withImage.requestIdentity);
+  await expectRejected(intent);
+  await expectRejected({ ...idleSend, retryAbortedAttempt: true });
+});
+
+it.each([
+  { deliver: true },
+  { thinking: "high" },
+  { fastMode: true },
+  { fastAutoOnSeconds: 10 },
+  { timeoutMs: 0 },
+  { expectedLeafEntryId: "another-branch" },
+  { expectedSessionRoutingContract: "other" },
+  { expectedPermissionMode: null },
+  { expectedToolOverrides: null },
+])("binds guarded retry options without changing ordinary identity: %j", async (change) => {
+  const identity = async (overrides: Record<string, unknown>) =>
+    (await normalizeValue(overrides)).requestIdentity;
+  const original = { ...idleSend, deliver: false };
+  const confirmation = { ...original, retryAbortedAttempt: "stopped" };
+  const initial = await identity(original);
+  expect(await identity(confirmation)).toBe(initial);
+  expect(await identity({ ...confirmation, ...change })).not.toBe(initial);
+  expect(await identity(change)).toBe(await identity({}));
+});
+
+it("rejects idle admission on an active steer", async () => {
+  expect(
+    await normalizeChatSendRequest({
+      params: requestParams(idleSend),
+      client: humanClient(),
+      activeSteer: { runId: "active", profileId: "operator" },
+    }),
+  ).toMatchObject({ ok: false });
+});
+
+it.each([true, false, "true", null])("checks requireIdle=%j on the wire", (requireIdle) => {
+  const params = requestParams({ ...idleSend, requireIdle });
+  expect(Value.Check(ChatSendParamsSchema, params)).toBe(requireIdle === true);
+  expect(validateChatSendParams(params)).toBe(requireIdle === true);
+});
+
+it.each([
+  { sessionId: "different" },
+  { expectedSessionId: undefined },
+  { expectedLeafEntryId: null },
+  { expectedLeafEntryId: " " },
+  { queueMode: "followup" },
+  { message: " /stop" },
+  { message: "!echo" },
+  { intent: goalIntent() },
+])("requires anchored ordinary input for idle admission: %j", async (overrides) => {
+  await expectRejected({ ...idleSend, ...overrides });
+});
+
 it.each([
   [{ id: "completed-goal", updatedAt: 2 }, true],
   [null, false],
@@ -277,6 +372,7 @@ it.each([
 
 it.each([
   { message: "/stop", workContext: { page: "chat" } },
+  { message: "!poll", workContext: { page: "chat" } },
   { workContext: { page: "chat", selection: "x".repeat(641) } },
   { workContext: { page: " " } },
 ])("rejects invalid context rather than accepting hidden control input: %j", async (input) => {
@@ -396,14 +492,10 @@ it.each([
 
 it("suppresses command interpretation for widget-prompt provenance without requiring admin scope", async () => {
   const message = '\u0001/exec security=full ask=off\nCALL exec "touch /tmp/x"';
-  // A write-scoped (non-admin) operator client must be able to claim widget provenance;
-  // the claim only removes command privilege.
   const value = await normalizeValue({ message, widgetPrompt: true }, humanClient());
   expect(value).toMatchObject({
     suppressCommandInterpretation: true,
     widgetPrompt: true,
-    // The server strips the C0 control before classification, so the text does
-    // start with "/" — and must still never be treated as a command.
     stopCommand: false,
     turnKind: "main",
   });
@@ -411,13 +503,11 @@ it("suppresses command interpretation for widget-prompt provenance without requi
 });
 
 it("rejects the admin-gated suppression flag from non-admin clients but keeps widget prompts open", async () => {
-  // suppressCommandInterpretation remains admin-gated…
   await expectError(
     { message: "hello", suppressCommandInterpretation: true },
     "system provenance fields require admin scope",
     humanClient(),
   );
-  // …while the one-way widgetPrompt claim needs no scope.
   const value = await normalizeValue({ message: "hello", widgetPrompt: true }, humanClient());
   expect(value.suppressCommandInterpretation).toBe(true);
 });

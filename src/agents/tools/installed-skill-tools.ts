@@ -12,6 +12,7 @@ import {
 import {
   formatSkillInstructions,
   rememberSkillInstructionDelivery,
+  rememberSkillReadIdentity,
   type SkillInstructionResult,
 } from "../skill-instruction-result.js";
 import {
@@ -36,11 +37,6 @@ const SkillsReadSchema = Type.Object({
   relativePath: Type.Optional(Type.String({ minLength: 1 })),
 });
 
-/**
- * Fit SKILL.md text to the model output budget. An oversized document returns its
- * first lines and names the `read` call that continues it, instead of letting a
- * generic output cap remove the middle without a way to recover it.
- */
 export function formatSkillInstructionsForModel(
   instructions: SkillInstructionResult,
   budget: ToolResultBudget | undefined,
@@ -58,8 +54,6 @@ export function formatSkillInstructionsForModel(
       : `[Skill instructions incomplete: showing lines 1-${shown} of ${lines.length}. Before acting, read the rest of ${instructions.location} from line ${shown + 1} with an available file tool. If none can read it, tell the user that this skill is too large to load and should move detail into references/ files.]`;
     return `${header}${lines.slice(0, shown).join("\n")}\n\n${notice}`;
   };
-  // Accepted edge case: a single line larger than the budget shows no lines; read
-  // continues long lines with its own cursor.
   let low = 0;
   let high = lines.length - 1;
   while (low < high) {
@@ -117,7 +111,6 @@ export function createInstalledSkillTools(
           if (reader && getAgentToolAvailabilityBinding(reader) === readerBinding) {
             readAuthority ??= {};
           } else {
-            // A regrant gets a new identity; work started under a revoked grant stays revoked.
             readAuthority = undefined;
           }
         },
@@ -143,15 +136,18 @@ export function createInstalledSkillTools(
             budget,
             readCallable,
           );
-          // Details keep the complete document for Code Mode values; only model text pages.
           const result = {
             content: [{ type: "text" as const, text }],
             details: instructions,
           };
+          const selected = skills.find((skill) => skill.name === instructions.name);
+          if (selected) {
+            rememberSkillReadIdentity(result, selected.name, selected.source.filePath);
+          }
           if (
             relativePath === undefined &&
             whole &&
-            skills.find((skill) => skill.name === name)?.instructionDelivery !== "forwarded"
+            selected?.instructionDelivery !== "forwarded"
           ) {
             rememberSkillInstructionDelivery(result, instructions.content);
           }

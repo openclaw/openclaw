@@ -82,14 +82,12 @@ export async function readNativeVitestExecutionFailure(params: {
   if (testNamePattern) {
     let requestedTestName: RegExp;
     try {
-      // Vitest resolves string --testNamePattern values with the same RegExp constructor.
       requestedTestName = new RegExp(testNamePattern);
     } catch {
       return `Vitest exited successfully with an invalid requested test name pattern ${JSON.stringify(testNamePattern)}.`;
     }
     if (
       !passedAssertions.some((assertion) => {
-        // Native JSON fullName uses spaces; v5 selection joins the title chain with >.
         return (
           typeof assertion.title === "string" &&
           isStringArray(assertion.ancestorTitles) &&

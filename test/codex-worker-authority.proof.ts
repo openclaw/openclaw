@@ -189,7 +189,6 @@ it.each([
             preparedAuth: connection.startupPreparedAuth,
             authRequirement: connection.startupAuthRequirement,
             assertCurrent: connection.assertModelExecutionCurrent,
-            // Preserve run-attempt-runtime's production cancellation binding.
             abandonSignal: connection.runAbortController.signal,
           });
           await Promise.race([worker.admitted, opening]);

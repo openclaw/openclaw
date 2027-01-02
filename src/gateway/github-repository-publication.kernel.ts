@@ -56,7 +56,6 @@ export function checkRepositoryGitHubPublication(
   return row;
 }
 
-/** Managed history identifies the accepted input; live requester authority still gates every retry. */
 export function matchesRepositoryGitHubPublicationInput(
   row: RepositoryGitHubPublicationRow,
   published: RepositoryGitHubPublicationRow,
@@ -97,6 +96,33 @@ export function matchesRepositoryGitHubPublicationInput(
     requester !== undefined &&
     publishedRequester !== undefined &&
     matchesGitHubPublicationRequester(requester, publishedRequester)
+  );
+}
+
+export function terminalRepositoryGitHubPublication(
+  row: Pick<RepositoryGitHubPublicationRow, "status">,
+): boolean {
+  return row.status === "published" || row.status === "failed";
+}
+
+export function retryableRepositoryGitHubPublication(
+  row: RepositoryGitHubPublicationRow,
+  managedInput?: RepositoryGitHubPublicationRow,
+): boolean {
+  return (
+    row.owner_profile_id === null &&
+    row.status === "failed" &&
+    (row.error_code === "unavailable" ||
+      ((row.error_code === "push_rejected" ||
+        row.error_code === "identity_unavailable" ||
+        row.error_code === "workspace_changed") &&
+        managedInput !== undefined &&
+        matchesRepositoryGitHubPublicationInput(row, managedInput))) &&
+    row.checkpoint_ref !== null &&
+    row.checkpoint_digest !== null &&
+    row.head_commit === null &&
+    row.pushed_head_commit === null &&
+    row.pull_request_url === null
   );
 }
 

@@ -1,4 +1,3 @@
-// Builds the canonical reviewer-safe projection for durable approvals.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -101,8 +100,6 @@ function buildApprovalPresentation(
     if (!rawTitle || !rawDescription) {
       return null;
     }
-    // Plugin text crosses every reviewer surface. Apply the same redaction and
-    // spoof-resistant escaping as exec prompts before enforcing wire-size limits.
     const title = sanitizeExecApprovalDisplayText(rawTitle);
     const description = sanitizeExecApprovalWarningText(rawDescription);
     if (
@@ -163,7 +160,6 @@ function buildApprovalPresentation(
   };
 }
 
-/** Prepares the validated reviewer projection before approval persistence. */
 export function prepareExecApprovalPresentation(
   kind: ApprovalKind,
   request: unknown,
@@ -178,7 +174,6 @@ export function prepareExecApprovalPresentation(
       normalized.push(decision);
     }
   }
-  // Denial remains valid even when the request supplies malformed allowed decisions.
   if (!normalized.includes("deny")) {
     normalized.push("deny");
   }

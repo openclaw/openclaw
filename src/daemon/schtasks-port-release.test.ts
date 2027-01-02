@@ -1,6 +1,7 @@
 import net from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import { waitForGatewayPortRelease } from "./schtasks-port-diagnostics.js";
 
 vi.mock("../process/exec.js", async (importOriginal) => ({
@@ -12,10 +13,7 @@ vi.mock("../infra/ports-lsof.js", async (importOriginal) => ({
   resolveLsofCommand: async () => "lsof",
 }));
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
+afterEach(restoreMocksAndTimers);
 
 describe("Scheduled Task port settlement", () => {
   it.each([
@@ -25,7 +23,6 @@ describe("Scheduled Task port settlement", () => {
   ] as const)(
     "settles a delayed $answer after $delay ms as $expected",
     async ({ answer, delay, expected }) => {
-      // Simulate OS bind success and Windows TCP completion timing at the socket boundary.
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       vi.spyOn(net.Server.prototype, "listen").mockImplementation(function (this: net.Server) {
         queueMicrotask(() => this.emit("listening"));

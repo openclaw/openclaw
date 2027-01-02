@@ -110,7 +110,6 @@ function context(overrides: Partial<ProviderAuthContext> = {}): ProviderAuthCont
       for (const id of callbackClientIds) {
         callback.searchParams.append("client_id", id);
       }
-      // SSH forwards commonly target IPv4 even when localhost resolves to IPv6 first.
       callback.hostname = "127.0.0.1";
       callbackResponse = fetch(callback);
       void callbackResponse.catch((error: unknown) => callbackOwner.abort(error));
@@ -265,7 +264,6 @@ describe("ChatGPT token-sharing authorization", () => {
     };
     ctx.prompter.openUrl = ctx.openUrl;
     ctx.prompter.note = vi.fn(async (message) => {
-      // WizardSession attaches a queued external URL to the next emitted step.
       expect(pendingUrl).toBeDefined();
       expect(message).not.toContain(pendingUrl!);
       const { port } = new URL(new URL(pendingUrl!).searchParams.get("redirect_uri")!);
@@ -276,7 +274,6 @@ describe("ChatGPT token-sharing authorization", () => {
   });
 
   it("signs in on a free callback port while another app holds 8080", async () => {
-    // The sign-in once fixed its callback to 8080. An already busy 8080 is the same case.
     const occupant = createServer((_request, response) => response.end("other app"));
     await new Promise<void>((resolve) => {
       occupant.once("error", () => resolve());
@@ -541,7 +538,6 @@ describe("ChatGPT token-sharing authorization", () => {
         ...(replacement ? { refresh_token: replacement } : {}),
         ...(scope === undefined ? {} : { scope }),
       });
-      // Existing SIWC profiles may retain the verified token without its email metadata.
       const refreshed = await refreshTokenSharingCredential({ ...credential, email: undefined });
       expect(Object.fromEntries(request.mock.calls[0]![0].init.body)).toEqual({
         grant_type: "refresh_token",

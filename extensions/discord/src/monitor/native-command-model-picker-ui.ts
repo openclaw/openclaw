@@ -10,6 +10,7 @@ import {
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
 import {
+  canonicalizeMainSessionAlias,
   getSessionEntryAsync,
   resolveStorePath,
   type SessionEntry,
@@ -49,7 +50,11 @@ export function createDiscordModelPickerSessionReader(
     getSessionEntryAsync({
       agentId: params.route.agentId,
       storePath,
-      sessionKey,
+      sessionKey: canonicalizeMainSessionAlias({
+        cfg: params.cfg,
+        agentId: params.route.agentId,
+        sessionKey,
+      }),
       ...(readConsistency ? { readConsistency } : {}),
     });
 }

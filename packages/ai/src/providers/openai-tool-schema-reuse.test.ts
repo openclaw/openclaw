@@ -66,7 +66,6 @@ it("does not traverse admitted request schemas again on normalization cache hits
     entries.mockRestore();
   }
   expect(traversals).toBe(0);
-  // Admission expires with the conversion: direct mutable callers still detect cycles.
   parameters.properties = { self: parameters };
   expect(() => normalize(parameters)).toThrow("circular reference");
 });
@@ -163,7 +162,6 @@ it("reuses published provider variants without changing current compatibility op
   assert(isRecord(projection.schema));
   const tools = [choose(projection.schema)];
   const plain = payloadSchema(tools);
-  // Routes that accept the field send every tool non-strict.
   expect(wireTool(tools).strict).toBe(false);
   expect(payloadSchema(tools)).toBe(plain);
   const stripped = normalizePrepared(tools, stripEnumCompat);

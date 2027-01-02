@@ -14,10 +14,9 @@ import type { TemplateCronGateway } from "./cron.js";
 
 type TemplateCronCreatorCapture = CronAddOptions & {
   assertPersonalModelSelectionCurrent?: () => void;
-  disposeOperatorSource?: () => void;
+  release?: () => void;
 };
 
-/** Both transports use the ordinary scheduler owner, with the same declaration and commit guards. */
 export function createTemplateCronGateway(
   cron: Pick<
     CronServiceContract,
@@ -53,7 +52,11 @@ export function createTemplateCronGateway(
         creator = await captureCreator?.(normalized, config);
         await assertValidCronCreateDelivery(
           config,
-          { ...normalized, createdActor: creator?.createdActor },
+          {
+            ...normalized,
+            createdActor: creator?.createdActor,
+            sourceConversation: creator?.sourceConversation,
+          },
           cron.getDefaultAgentId(),
         );
         guard();
@@ -77,7 +80,7 @@ export function createTemplateCronGateway(
           },
         );
       } finally {
-        creator?.disposeOperatorSource?.();
+        creator?.release?.();
       }
     },
     get: async (id) => {

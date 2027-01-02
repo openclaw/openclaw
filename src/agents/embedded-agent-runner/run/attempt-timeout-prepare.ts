@@ -1,12 +1,9 @@
-/** Owns the execution deadline, approval pauses, and one compaction grace. */
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
-import { createChangeListeners } from "../../../shared/listeners.js";
 import { monotonicNow } from "../../../shared/monotonic-time.js";
 import { observeAgentRunApprovalWait } from "../../agent-run-approval-wait.js";
-import { readToolTurnHandoff } from "../../agent-tools.abort.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { log } from "../logger.js";
-import { SESSIONS_YIELD_ABORT_REASON } from "./attempt-sessions-yield.js";
+import { isAcceptedTurnHandoff } from "./attempt-sessions-yield.js";
 import {
   resolveRunTimeoutDuringCompaction,
   shouldFlagCompactionTimeout,
@@ -50,13 +47,9 @@ export function prepareEmbeddedAttemptTimeout(input: {
   let deadline: ExecutionDeadline = { kind: "unlimited" };
   let abortTimer: NodeJS.Timeout | undefined;
   let abortWarnTimer: NodeJS.Timeout | undefined;
-  const deadlineChanged = createChangeListeners();
   const approvalWait = observeAgentRunApprovalWait(attempt);
   const oneShotStop = attempt.oneShotCliRun ? new AbortController() : undefined;
-  const isYieldHandoff = () =>
-    oneShotStop &&
-    (runAbortSignal.reason === SESSIONS_YIELD_ABORT_REASON ||
-      readToolTurnHandoff(runAbortSignal.reason) !== undefined);
+  const isYieldHandoff = () => oneShotStop && isAcceptedTurnHandoff(runAbortSignal.reason);
   const onRunAbort = () => {
     if (isYieldHandoff()) {
       return;
@@ -70,8 +63,6 @@ export function prepareEmbeddedAttemptTimeout(input: {
     runAbortSignal.removeEventListener("abort", onRunAbort);
     clearTimeout(abortTimer);
     clearTimeout(abortWarnTimer);
-    deadlineChanged.publish();
-    deadlineChanged.clear();
   };
   const timeout = {
     ...(oneShotStop && {
@@ -81,7 +72,6 @@ export function prepareEmbeddedAttemptTimeout(input: {
     }),
     getRunAbortDeadlineAtMs: () =>
       deadline.kind === "bounded" ? deadline.deadlineAtMs : undefined,
-    onRunAbortDeadlineChanged: deadlineChanged.subscribe,
     clearTimers,
   };
   if (runAbortSignal.aborted && !isYieldHandoff()) {
@@ -124,8 +114,6 @@ export function prepareEmbeddedAttemptTimeout(input: {
           return;
         }
 
-        // Close scheduling before abort callbacks can resolve approvals or dispose
-        // the attempt. Arm the warning first so synchronous cleanup can clear it.
         clearTimers();
         abortWarnTimer = setTimeout(() => {
           if (activeSession.isStreaming && !input.isProbeSession) {
@@ -144,7 +132,6 @@ export function prepareEmbeddedAttemptTimeout(input: {
         if (shouldFlagCompactionTimeout({ isTimeout: true, ...compaction })) {
           input.markTimedOutDuringCompaction();
         }
-        // Settlement revalidates timeout ownership before publishing partial output.
         input.markTimedOutByRunBudget();
         oneShotStop?.abort();
         input.abortRun(true);
@@ -152,15 +139,10 @@ export function prepareEmbeddedAttemptTimeout(input: {
       Math.max(1, delayMs),
     );
     attempt.onAttemptDeadlineChanged?.({ kind: "bounded", deadlineAtMs: armed.deadlineAtMs });
-    deadlineChanged.publish();
   };
 
   approvalWait.onChange = (pending) => {
     if (pending && deadline.kind === "bounded") {
-      // Human review preserves the unused execution or compaction-grace budget;
-      // the lane and async-task waiter must not retain its old wall-clock deadline.
-      // Compute remaining on the monotonic clock so a wall-clock jump during the
-      // approval pause cannot shrink or stretch the remaining budget.
       deadline = {
         kind: "paused",
         remainingMs: Math.max(1, deadline.monotonicDeadlineMs - monotonicNow()),
@@ -168,7 +150,6 @@ export function prepareEmbeddedAttemptTimeout(input: {
       };
       clearTimeout(abortTimer);
       attempt.onAttemptDeadlineChanged?.({ kind: "unlimited" });
-      deadlineChanged.publish();
     } else if (!pending && deadline.kind === "paused") {
       scheduleAbortTimer(deadline.remainingMs, deadline.compactionGraceUsed);
     }

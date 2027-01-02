@@ -10,7 +10,6 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { runDoctorAgentDatabaseOperationAsync } from "./doctor-agent-database-operation.js";
 
-/** Run after key repairs, whose source claims include workspace metadata. */
 export async function repairLegacySessionWorktreeWorkspaces(params: {
   apply: boolean;
   cfg: OpenClawConfig;

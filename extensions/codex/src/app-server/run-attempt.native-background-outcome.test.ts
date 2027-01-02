@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { initializeGlobalHookRunner, registerInternalHook } from "openclaw/plugin-sdk/hook-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -8,6 +9,7 @@ import {
   isCodexAppServerLiveThreadProtected,
   retainCodexAppServerLiveThread,
 } from "./client-runtime.js";
+import { createDynamicToolCall } from "./dynamic-tools.test-support.js";
 import { ownCodexInferenceClient } from "./inference-routing.js";
 import { isJsonObject, type JsonObject } from "./protocol.js";
 import { itemNotification } from "./protocol.test-helpers.js";
@@ -19,6 +21,8 @@ import {
 } from "./run-attempt-continuity.test-support.js";
 import { seedRunSessionOwnerForTest } from "./run-attempt-session-owners.test-support.js";
 import {
+  bindProductionHarnessHostCapabilitiesForTest,
+  setCodexTestModelSupportsTools,
   createParams,
   createStartedThreadHarness,
   createTestParams,
@@ -86,14 +90,11 @@ describe("Codex app-server skill catalog delivery", () => {
         params.bootstrapContextRunKind = "cron";
       }
       if (index === 3) {
-        // Allow the real before_compaction history worker to start.
         params.timeoutMs = 60_000;
       }
       const run = runCodexAppServerAttempt(params);
       await run.waitForTurnAccepted();
       if (index === 3) {
-        // Native compaction rebuilds from the creation catalog; the relay still carries
-        // the edit on the continuation request of this turn.
         await harness.notify(
           itemNotification("item/started", { type: "contextCompaction", id: "compact-1" }),
         );
@@ -111,7 +112,6 @@ describe("Codex app-server skill catalog delivery", () => {
         );
       }
     }
-    // The relay carries the current catalog only while the native one differs.
     expect(received[0]).not.toContain("available_skills");
     expect(received[2]).toContain("refreshable thread instructions are empty");
     for (const text of [received[1], received[2], received[3], received[4]]) {
@@ -127,7 +127,6 @@ describe("Codex app-server skill catalog delivery", () => {
         ["thread/start", "thread/resume", "thread/inject_items"].includes(method) &&
         !isCodexTurnContextHandoff(params),
     );
-    // Creation, two refreshes, then the edit again and its post-compaction restore.
     expect(nativeRequests.map(({ method }) => method)).toEqual([
       "thread/start",
       "thread/inject_items",
@@ -168,7 +167,6 @@ describe("Codex app-server skill catalog delivery", () => {
       ).length;
     const runTurn = async (runId: string, catalog: string, options: { compact?: boolean } = {}) => {
       const params = createParams(sessionFile, workspaceDir, { sessionKey, runId });
-      // Allow the real before_compaction history worker to start.
       params.timeoutMs = 60_000;
       params.skillsSnapshot = { prompt: catalog, skills: [] };
       const run = runCodexAppServerAttempt(params);
@@ -189,8 +187,6 @@ describe("Codex app-server skill catalog delivery", () => {
     await runTurn("run-2", SECOND_CATALOG);
     expect(injectCount()).toBe(1);
 
-    // A failed restore leaves the thread on the creation-time catalog. Recording
-    // the refresh as still delivered would strand it there for the whole session.
     failNextInject = true;
     await runTurn("run-3", SECOND_CATALOG, { compact: true });
     expect(injectCount()).toBe(2);
@@ -205,11 +201,17 @@ describe("Codex app-server skill catalog delivery", () => {
   });
 });
 
-it("delivers fresh prompt-hook parent context on the same protected thread", async () => {
+it("refreshes prompt-hook context and retains the audio reader on the same protected thread", async () => {
   const agentDir = path.join(tempDir, "wire-agent");
   const codexHome = resolveCodexAppServerHomeDir(agentDir);
   const rolloutPath = path.join(codexHome, "sessions", "hook-parent.jsonl");
   let nativeTools: unknown;
+  const wav = Buffer.from(
+    "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+    "hex",
+  );
+  const file = path.join(tempDir, "clip.wav");
+  await fs.writeFile(file, wav);
   const contexts = ["Synthetic first-turn recall", "Synthetic second-turn recall"];
   let context = contexts[0];
   let systemPrompt: string | undefined;
@@ -225,7 +227,6 @@ it("delivers fresh prompt-hook parent context on the same protected thread", asy
       },
     ]),
   );
-  const source = new AbortController();
   const received: string[] = [];
   const command = runningCommand("background-listener", "synthetic-callback-listener", "12345");
   const harness = createStartedThreadHarness(
@@ -266,14 +267,26 @@ it("delivers fresh prompt-hook parent context on the same protected thread", asy
         prompt: "<available_skills><skill><name>synthetic-skill</name></skill></available_skills>",
         skills: [],
       };
-      params.hostCapabilities = {
-        ...params.hostCapabilities,
-        retainSourceAuthority: retainSourceAuthority(source.signal),
-      };
+
+      setCodexTestModelSupportsTools(params, true);
+      await bindProductionHarnessHostCapabilitiesForTest(params, undefined, true);
       const run = runCodexAppServerAttempt(params);
       await run.waitForTurnAccepted();
       if (index === 0) {
         await harness.notify(itemNotification("item/started", command));
+      } else {
+        expect(
+          await harness.handleServerRequest({
+            id: "read",
+            method: "item/tool/call",
+            params: createDynamicToolCall("read", { path: file }),
+          }),
+        ).toEqual({
+          success: true,
+          contentItems: [
+            { type: "inputAudio", audioUrl: `data:audio/wav;base64,${wav.toString("base64")}` },
+          ],
+        });
       }
       await harness.notify(answerCompleted("Ready."));
       await run;
@@ -306,7 +319,6 @@ it("delivers fresh prompt-hook parent context on the same protected thread", asy
     expect(JSON.stringify(harness.requests)).not.toMatch(/Synthetic (first|second)-turn recall/);
     expect(harness.requests.filter(({ method }) => method === "turn/start")).toHaveLength(2);
   } finally {
-    source.abort(new Error("fixture cleanup"));
     harness.close();
   }
 });
@@ -353,7 +365,6 @@ it.each([
     try {
       for (const [index, catalog] of [FIRST_CATALOG, SECOND_CATALOG, SECOND_CATALOG].entries()) {
         if (index === 2) {
-          // The listener ends: the first unprotected turn must make the edit native.
           listenerRunning = false;
           await harness.notify(
             itemNotification("item/completed", { ...command, status: "completed", exitCode: 0 }),
@@ -372,7 +383,6 @@ it.each([
           retainSourceAuthority: retainSourceAuthority(source.signal),
         };
         const run = runCodexAppServerAttempt(params);
-        // A refused cold resume rejects the run before any turn is accepted.
         await Promise.race([run.waitForTurnAccepted(), run]);
         if (index === 0) {
           await harness.notify(itemNotification("item/started", command));
@@ -390,7 +400,6 @@ it.each([
       expect(threadRequests.map(({ method }) => method)).toEqual([
         "thread/start",
         "thread/inject_items",
-        // Cold resume makes the edited catalog native, then hands the current policy over.
         "thread/unsubscribe",
         "thread/resume",
         "thread/inject_items",
@@ -564,7 +573,6 @@ it("session Stop ends a native command a finished turn left running so follow-up
           return { terminated: false };
         }
         alive = false;
-        // Codex publishes the terminal item after acknowledging termination.
         void harness.notify(
           itemNotification("item/completed", { ...command, status: "failed", exitCode: 143 }),
         );
@@ -607,13 +615,15 @@ it("session Stop ends a native command a finished turn left running so follow-up
     expect(isCodexAppServerLiveThreadProtected(harness.client, "thread-1")).toBe(true);
 
     const refused = runCodexAppServerAttempt(paramsFor("follow-up", "Changed operator policy."));
+    await expect(refused).rejects.not.toHaveProperty("code", "NATIVE_THREAD_BUSY");
     await expect(refused).rejects.toMatchObject({
       name: "AgentHarnessPreflightError",
+      userMessage: expect.stringContaining("send /stop"),
+      summaryAsTitle: true,
       message:
         "Codex thread thread-1 still has background work after waiting for cleanup; stop its running work and retry.",
     });
 
-    // Another requester's session Stop is not this command's owner.
     expect((await stop(() => false)).killed).toBe(0);
     expect(alive).toBe(true);
     const incomplete = await stop((custody) => custody === requestCustody);

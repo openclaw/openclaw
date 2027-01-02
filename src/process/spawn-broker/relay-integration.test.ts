@@ -22,7 +22,6 @@ afterEach(() => vi.restoreAllMocks());
 
 it("settles a streamless native spawn failure and releases its execution scope", async () => {
   const child = new ChildProcess();
-  // Observe the OS error independently from the owner's startup and cleanup promises.
   child.on("error", () => {});
   vi.mocked(spawnProcess).mockReturnValue(child);
   const supervisor = createProcessSupervisor();
@@ -36,6 +35,7 @@ it("settles a streamless native spawn failure and releases its execution scope",
       scopeKey: "failed-native-relay",
     }),
   ]);
+  await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledOnce());
   const failure = Object.assign(new Error(`spawn ${process.execPath} EMFILE`), { code: "EMFILE" });
   child.emit("error", failure);
   child.emit("close", -24, null);

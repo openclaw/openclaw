@@ -43,7 +43,6 @@ export function parseByteSize(raw: string): number {
   }
 
   const bytes = Math.round(value * multiplier);
-  // Validate the rounded byte count; fractional inputs may safely round back into range.
   if (!Number.isSafeInteger(bytes)) {
     throw invalidByteSize(raw);
   }

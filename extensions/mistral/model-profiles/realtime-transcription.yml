@@ -1,0 +1,20 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: mistral-realtime-transcription
+extends: openclaw/base
+appliesTo:
+  providers: [mistral]
+  classes: ["openclaw:mistral-realtime-transcription"]
+  runtimes: [embedded]
+  tasks: [transcription]
+spec:
+  common:
+    behavior:
+      transcription:
+        mode: streaming
+        inputAudio:
+          encoding: g711_ulaw
+          sampleRateHz: 8000
+          channels: 1

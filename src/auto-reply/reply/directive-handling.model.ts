@@ -20,6 +20,7 @@ import type { InternalSessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readSessionFallbackModelAsync } from "../../status/session-fallback-model.js";
 import { shortenHomePath } from "../../utils.js";
+import { MODEL_LIST_DIRECTIVE, MODEL_STATUS_DIRECTIVE } from "../command-normalize-primitives.js";
 import { resolveSelectedAndActiveModel } from "../model-runtime.js";
 import { resolveSupportedThinkingLevel } from "../thinking.js";
 import type { ThinkingCatalogEntry } from "../thinking.shared.js";
@@ -69,7 +70,6 @@ export async function maybeHandleModelDirectiveInfo(params: {
   agentDir: string;
   activeAgentId: string;
   provider: string;
-  /** Undefined when nothing configured or selected a model. */
   model: string | undefined;
   defaultProvider: string;
   defaultModel: string | undefined;
@@ -91,9 +91,9 @@ export async function maybeHandleModelDirectiveInfo(params: {
 
   const directive = normalizeOptionalLowercaseString(params.directives.rawModelDirective);
   const isLiteralModelDirective = params.directives.modelDirectiveSource !== "alias";
-  const wantsStatus = isLiteralModelDirective && directive === "status";
+  const wantsStatus = isLiteralModelDirective && directive === MODEL_STATUS_DIRECTIVE;
   const wantsSummary = isLiteralModelDirective && !directive;
-  const wantsLegacyList = isLiteralModelDirective && directive === "list";
+  const wantsLegacyList = isLiteralModelDirective && directive === MODEL_LIST_DIRECTIVE;
   if (!wantsSummary && !wantsStatus && !wantsLegacyList) {
     return undefined;
   }
@@ -157,6 +157,7 @@ export async function maybeHandleModelDirectiveInfo(params: {
       ? [
           "Tap below to select a model, or use:",
           "/model <provider/model> -s for this session only",
+          "/model @<profile-id> to switch accounts on this model",
           "/model <provider/model> -a to update this agent's default",
           "/model <provider/model> -g to update the global default",
           "/model <provider/model> --runtime <runtime> -s to switch harnesses",
@@ -164,6 +165,7 @@ export async function maybeHandleModelDirectiveInfo(params: {
         ]
       : [
           "Session: /model <provider/model> -s",
+          "Account: /model @<profile-id> (this session only)",
           "Agent default: /model <provider/model> -a",
           "Global default: /model <provider/model> -g",
           "Runtime: /model <provider/model> --runtime <runtime> -s",

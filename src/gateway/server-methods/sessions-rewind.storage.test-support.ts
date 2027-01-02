@@ -99,7 +99,6 @@ export function invokeMessageCut(
     context: messageCutContext(),
     ...options,
   });
-  // Observe rejection immediately while the test controls an earlier queued writer.
   const error = completion.then(
     () => undefined,
     (failure: unknown) => failure,

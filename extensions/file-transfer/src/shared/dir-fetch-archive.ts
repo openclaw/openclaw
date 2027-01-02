@@ -17,8 +17,6 @@ export async function inspectDirFetchArchive(bytes: Buffer, timeoutMs: number): 
   if (bytes.byteLength > DIR_FETCH_ARCHIVE_LIMITS.maxArchiveBytes) {
     throw new ArchiveLimitError(ARCHIVE_LIMIT_ERROR_CODE.ARCHIVE_SIZE_EXCEEDS_LIMIT);
   }
-  // Authorize the admitted identities that extraction uses, never tar's display
-  // spelling. The private input copy also keeps policy tied to these exact bytes.
   return await withTempWorkspace(
     { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-dir-fetch-" },
     async (workspace) => {

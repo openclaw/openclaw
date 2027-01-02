@@ -167,8 +167,6 @@ describe("config CLI explicit reference values", () => {
             "--json",
           ),
         );
-        // This harness excludes the backend from its catalog. The model must reach
-        // that resolver and be refused, not remain unchecked due to missing read-time env.
         expect(JSON.parse(logs.join("\n"))).toMatchObject({
           ok: false,
           refsChecked: 1,
@@ -361,7 +359,6 @@ describe("config cli SecretRef builder schema validation", () => {
 });
 
 describe("config CLI file imports", () => {
-  // Windows normalizes trailing spaces, so these require distinct POSIX filenames.
   it.skipIf(process.platform === "win32").each([
     { command: "patch", flag: "--file", siblingLevel: "error" },
     { command: "set", flag: "--batch-file", siblingLevel: "warn" },

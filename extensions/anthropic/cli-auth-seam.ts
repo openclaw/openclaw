@@ -22,8 +22,6 @@ const CLAUDE_CLI_AUTH_METHODS = [
   "none",
 ] as const;
 
-// Mirrors the CLI runner's child-env contract (src/agents/cli-runner/execute.ts): keys listed
-// here survive the Claude clear list for native-login runs, so readiness must probe them too.
 const CLI_BACKEND_PRESERVE_ENV = "OPENCLAW_LIVE_CLI_BACKEND_PRESERVE_ENV";
 
 function readPreservedCliEnv(env: NodeJS.ProcessEnv): ReadonlySet<string> {
@@ -41,7 +39,6 @@ function readPreservedCliEnv(env: NodeJS.ProcessEnv): ReadonlySet<string> {
   return new Set(raw.split(/[,\s]+/).filter(Boolean));
 }
 
-/** Ask Claude CLI whether its own login is usable without reading token material. */
 export async function probeClaudeCliAuthStatus(params?: {
   command?: string;
   env?: NodeJS.ProcessEnv;
@@ -62,9 +59,6 @@ export async function probeClaudeCliAuthStatus(params?: {
     });
     const invocation = materializeWindowsSpawnProgram(program, ["auth", "status", "--json"]);
     params?.signal?.throwIfAborted();
-    // `auth status` refreshes an expiring OAuth token under Claude Code's refresh lock, and a
-    // killed refresh leaves that lock behind, stalling or failing the next Claude turn. So a
-    // cancelled caller still joins the probe's own exit; only the deadline terminates it.
     const result = await runUtf8CommandWithTimeout([invocation.command, ...invocation.argv], {
       baseEnv: env,
       maxOutputBytes: 64 * 1024,
@@ -106,7 +100,6 @@ export async function probeClaudeCliAuthStatus(params?: {
     };
   } catch (error) {
     params?.signal?.throwIfAborted();
-    // A host without the executable cannot run native login; only an installed CLI is inconclusive.
     return {
       status:
         isRecord(error) && error.code === "ENOENT"

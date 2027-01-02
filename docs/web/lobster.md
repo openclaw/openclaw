@@ -42,7 +42,7 @@ While the new composer is open, status visits keep their own schedule: **when yo
 
 Settings → Appearance → **Lobster visits**.
 
-The toggle is browser-local and does exactly what it says. Off means never, including the worried disconnect pacing. Your Gateway status dot continues to work regardless; the lobster was never your only source of truth, just the most sympathetic one.
+Mobile browsers skip the lobster and other visitors, even if **Lobster visits** is on. On desktop, the toggle applies to the current browser. Off means never, including the worried disconnect pacing. Your Gateway status dot continues to work regardless; the lobster was never your only source of truth, just the most sympathetic one.
 
 A theme without a mascot hides the resident lobster and visiting lobster strangers while it is active. Ordinary critters can still cross the composer ledge when **Lobster visits** is enabled. Your toggle stays unchanged, and enabled lobster visits return when you switch to a theme with the mascot.
 
@@ -66,7 +66,6 @@ Hover a filled slot and it will tell you who visited first, and when. The Lobste
 
 Collected observations from people who spend too much time watching their composer:
 
-- Lobsters visit the [dream scene](/concepts/memory) too — the Memory tab on the Agents page — where they are asleep. Observers report the sleeping lobster looks suspiciously familiar.
 - Night-shift users report their visitors yawn a lot after 10pm.
 - Lobsters have been seen shedding. Witnesses describe the experience as "a lot" and the lobster afterwards as "noticeably bigger."
 - Some visitors do not come alone.
@@ -83,7 +82,6 @@ Collected observations from people who spend too much time watching their compos
 - After bad news, some lobsters tidy the ledge. It seems to help them.
 - Lobsters remember anniversaries even when you do not. If yours shows up in a party hat on an unremarkable day, check the Lobsterdex for the date you met.
 - Devoted hosts report their lobsters acquiring titles over the years. There is no known ceremony.
-- The dream-scene sleeper is not entirely asleep. Press gently and see.
 
 ## Privacy
 

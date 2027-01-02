@@ -6,7 +6,6 @@ import { sharedSessionsRevision } from "../reactive/shared-application-projectio
 import { resolveSessionDisplayName } from "../session-display.ts";
 import { readSessionDefaults } from "../sessions/session-key.ts";
 
-/** Name only exact, agent-qualified targets whose row is already visible to this connection. */
 export function createCronSessionTargetLabel(): (target: string) => string {
   const app = useOptionalApplication();
   if (!app) {
@@ -32,7 +31,6 @@ export function createCronSessionTargetLabel(): (target: string) => string {
     const key = target.slice("session:".length).trim();
     const scoped = parseAgentSessionKeyParts(key);
     const mainKey = readSessionDefaults(app.gateway.snapshot)?.mainKey;
-    // Main aliases can be redirected by the scheduler; raw global keys carry no agent scope.
     if (!scoped || scoped.rest === "main" || scoped.rest === normalizeMainKey(mainKey)) {
       return target;
     }

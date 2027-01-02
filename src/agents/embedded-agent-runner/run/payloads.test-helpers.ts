@@ -1,6 +1,4 @@
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
-// Payload test helpers provide stable defaults and assertion helpers for the
-// embedded run reply payload builder.
 import { expect } from "vitest";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { buildEmbeddedRunPayloads } from "./payloads.js";
@@ -27,8 +25,6 @@ export function makePayloadToolAssistant(name: string, args: Record<string, unkn
 }
 
 export function buildPayloads(overrides: Partial<BuildPayloadParams> = {}) {
-  // Defaults mirror a quiet interactive session so tests opt into cron,
-  // verbose, tool-result, or current-assistant behavior explicitly.
   return buildEmbeddedRunPayloads({
     assistantTexts: [],
     lastAssistant: undefined,
@@ -61,8 +57,6 @@ export function expectSingleToolErrorPayload(
   payloads: RunPayloads,
   params: { title: string; detail?: string; absentDetail?: string },
 ): void {
-  // Tool error payloads intentionally omit raw details unless the case opts in;
-  // absentDetail catches accidental leakage in compact modes.
   expect(payloads).toHaveLength(1);
   expect(payloads[0]?.isError).toBe(true);
   expect(payloads[0]?.text).toContain(params.title);

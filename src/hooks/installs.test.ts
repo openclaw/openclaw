@@ -112,8 +112,6 @@ async function withHookInstallFixture(
             ? resolvePackageDirInstallTransaction(result)
             : undefined;
           let readyForPersistence = false;
-          // Retain the real installer's payload transaction; this suite owns the later
-          // record/config commit rather than repeating artifact discovery and copying.
           vi.spyOn(hookInstaller, "installHooksFromPath").mockImplementation(async () => {
             readyForPersistence = true;
             return {

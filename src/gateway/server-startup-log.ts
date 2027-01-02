@@ -11,6 +11,7 @@ import {
 } from "../agents/model-thinking-default-core.js";
 import { resolveThinkingDefault } from "../agents/model-thinking-default.js";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatGatewayNodePrefixStartupWarning } from "../daemon/node-version-prefix.js";
 import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
@@ -20,6 +21,7 @@ import {
 } from "../infra/bun-sqlite-library.js";
 import { resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { realpathOrResolve } from "../infra/path-existence.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { getTrackedWorkerLifecycleSnapshot } from "../infra/worker-cpu.js";
 import { getWorkerComputeCapacity } from "../infra/worker-task-capacity.js";
@@ -28,7 +30,33 @@ import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { collectEnabledInsecureOrDangerousFlagsFromCurrentSnapshot } from "../security/dangerous-config-flags-current.js";
 import { VERSION } from "../version.js";
 
-/** Emit startup summary lines after Gateway bind and plugin loading complete. */
+export async function collectBlockedChannelWarnings(
+  params: Pick<
+    Parameters<typeof logGatewayStartup>[0],
+    "cfg" | "activationSourceConfig" | "env" | "manifestRecords" | "ambientEnvTriggers"
+  >,
+  installedPluginIds?: ReadonlySet<string>,
+): Promise<string[]> {
+  const blockers = await import("../commands/doctor/shared/channel-plugin-blockers.js");
+  const hits = blockers.scanConfiguredChannelPluginBlockers(
+    params.cfg,
+    params.env,
+    params.activationSourceConfig,
+    { manifestRecords: params.manifestRecords, ambientEnvTriggers: params.ambientEnvTriggers },
+  );
+  return blockers
+    .collectConfiguredChannelPluginBlockerWarnings(
+      installedPluginIds
+        ? hits.filter(
+            (hit) =>
+              installedPluginIds.has(hit.pluginId) &&
+              (hit.reason === "missing explicit enablement" || hit.reason === "not in allowlist"),
+          )
+        : hits,
+    )
+    .map((warning) => `configured channel warning: ${warning.replace(/^[-]\s*/u, "")}`);
+}
+
 export async function logGatewayStartup(params: {
   cfg: OpenClawConfig;
   activationSourceConfig?: OpenClawConfig;
@@ -52,7 +80,7 @@ export async function logGatewayStartup(params: {
     });
   } else {
     params.log.info(
-      "agent model: not configured (choose one in Settings → Models or run `openclaw models set <provider/model>`)",
+      `agent model: not configured (choose one in Settings → Models or run \`${formatRecoveryCommand("openclaw models set <provider/model>", params.env)}\`)`,
     );
   }
   const startupDurationMs =
@@ -74,9 +102,10 @@ export async function logGatewayStartup(params: {
       { useCache: false },
     );
     if (cliPath) {
+      const cliEntry = await realpathOrResolve(cliPath);
       const [gatewayRoot, cli] = await Promise.all([
         resolveOpenClawPackageRoot({ moduleUrl: import.meta.url }),
-        summarizeGatewayServiceLayout({ programArguments: [cliPath, "gateway"] }),
+        summarizeGatewayServiceLayout({ programArguments: [cliEntry, "gateway"] }),
       ]);
       if (
         gatewayRoot &&
@@ -89,9 +118,7 @@ export async function logGatewayStartup(params: {
         );
       }
     }
-  } catch {
-    // Optional PATH/package inspection must never prevent Gateway startup.
-  }
+  } catch {}
   try {
     const packageRoot = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
     const nodePrefixSkew = packageRoot
@@ -100,9 +127,7 @@ export async function logGatewayStartup(params: {
     if (nodePrefixSkew) {
       params.log.warn(nodePrefixSkew);
     }
-  } catch {
-    // Version-prefix detection must never prevent Gateway startup.
-  }
+  } catch {}
   const sqliteLibrary = ensureSqliteLibrarySelected();
   params.log.info(
     `native runtime: ${JSON.stringify({
@@ -136,17 +161,10 @@ export async function logGatewayStartup(params: {
   }
 
   const { cfg, activationSourceConfig, ambientEnvTriggers, env, manifestRecords } = params;
-  const [blockerModule, presencePolicyModule] = await Promise.all([
-    import("../commands/doctor/shared/channel-plugin-blockers.js"),
+  const [blockerWarnings, presencePolicyModule] = await Promise.all([
+    collectBlockedChannelWarnings(params),
     import("../plugins/channel-presence-policy.js"),
   ]);
-  const hits = blockerModule.scanConfiguredChannelPluginBlockers(cfg, env, activationSourceConfig, {
-    manifestRecords,
-    ambientEnvTriggers,
-  });
-  const blockerWarnings = blockerModule
-    .collectConfiguredChannelPluginBlockerWarnings(hits)
-    .map((warning) => `configured channel warning: ${warning.replace(/^[-]\s*/u, "")}`);
   const missingOwnerWarnings = presencePolicyModule
     .resolveConfiguredChannelPresencePolicy({
       config: cfg,
@@ -195,8 +213,6 @@ export async function logGatewayStartup(params: {
       "Run `openclaw security audit`.";
     params.log.warn(warning);
   }
-  // Not a dangerous flag; the audit owns its marker (security.audit.suppressions.active),
-  // and this keeps hidden findings visible in the startup log.
   const auditSuppressionCount = params.cfg.security?.audit?.suppressions?.length ?? 0;
   if (auditSuppressionCount > 0) {
     params.log.warn(
@@ -206,7 +222,6 @@ export async function logGatewayStartup(params: {
   }
 }
 
-/** Format the startup model line from the model ref already selected by the caller. */
 function formatAgentModelStartupLogLine(params: {
   cfg: OpenClawConfig;
   provider: string;
@@ -229,8 +244,6 @@ function formatAgentModelStartupDetails(params: {
   let thinking = resolveConfiguredThinkingDefaultCore({ ...params, agentId: soleAgentId });
   if (thinking === undefined) {
     const configuredCatalog = buildThinkingCatalog(params);
-    // Catalog reasoning=false is authoritative; avoid loading provider policy artifacts
-    // only to discard their default below.
     if (
       configuredCatalog.some(
         (entry) =>

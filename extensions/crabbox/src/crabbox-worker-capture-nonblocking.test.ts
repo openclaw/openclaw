@@ -195,7 +195,6 @@ describe("Crabbox first capture without upload wait", () => {
       const { provider, calls } = pendingCapture(() => {
         entered.resolve();
         if (monotonicMs > 0) {
-          // Fail promptly if the expired budget still permits another provider read.
           throw new Error("checkpoint polled past capture deadline");
         }
         return availability();

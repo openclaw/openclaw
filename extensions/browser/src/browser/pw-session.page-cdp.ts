@@ -7,10 +7,8 @@ import { readCdpDocumentIdentities, type CdpDocumentIdentities } from "./cdp-pag
 
 type MarkBackendDomRef = { ref: string; backendDOMNodeId: number };
 
-/** Attribute used to mark DOM nodes that correspond to generated browser refs. */
 export const BROWSER_REF_MARKER_ATTRIBUTE = "data-openclaw-browser-ref";
 
-/** Run a function with a CDP send helper scoped to one Playwright page. */
 export async function withPageScopedCdpClient<T>(opts: {
   page: Page;
   frame?: Frame;
@@ -34,7 +32,6 @@ export async function withPageScopedCdpClient<T>(opts: {
         session = await opts.page.context().newCDPSession(ownerFrame ?? opts.page);
         break;
       } catch (error) {
-        // Same-process frames share the ancestor's CDP target; OOP frames own one.
         if (
           !ownerFrame ||
           !(error instanceof Error) ||
@@ -52,8 +49,6 @@ export async function withPageScopedCdpClient<T>(opts: {
       opts.signal?.throwIfAborted();
       return await opts.fn(session.send.bind(session));
     } finally {
-      // Chromium may defer detach until a modal closes. The completed read must
-      // remain available so the caller can inspect or handle that same dialog.
       void releaseSession();
     }
   })();
@@ -64,14 +59,11 @@ export async function withPageScopedCdpClient<T>(opts: {
       "Page CDP operation",
     );
   } finally {
-    // Release a timed-out command now; a late attach releases itself before
-    // running any work. A stuck detach must not extend the operation's deadline.
     released = true;
     void releaseSession();
   }
 }
 
-/** Bind the already-resolved selector element to its native DOM identity, including shadow roots. */
 export async function withCdpSnapshotRoot<T>(opts: {
   root: ElementHandle<Element>;
   send: CDPSession["send"];
@@ -107,7 +99,6 @@ export async function withCdpSnapshotRoot<T>(opts: {
   }
 }
 
-/** Read committed document identities through one bounded page session. */
 export async function readDocumentIdentitiesForPage(
   page: Page,
   timeoutMs?: number,
@@ -121,7 +112,6 @@ export async function readDocumentIdentitiesForPage(
   });
 }
 
-/** Mark backend DOM node ids on the page with browser ref attributes. */
 export async function markBackendDomRefsOnPage(opts: {
   page: Page;
   frame?: Frame;
@@ -139,8 +129,6 @@ export async function markBackendDomRefsOnPage(opts: {
   const marked = new Set<string>();
   const mark = async (send: CDPSession["send"]) => {
     opts.assertCurrent();
-    // Backend-id pushes require a bound document in this fresh session.
-    // getDocument also enables DOM; depth zero avoids fetching the subtree.
     const { root } = await send("DOM.getDocument", { depth: 0 });
     opts.assertCurrent();
     const { object } = await send("DOM.resolveNode", {
@@ -151,8 +139,6 @@ export async function markBackendDomRefsOnPage(opts: {
       if (!object.objectId) {
         throw new Error("Snapshot document changed before refs were bound; retry.");
       }
-      // Keep query and mutation in one browser invocation: Playwright evaluateAll
-      // awaits its selector read internally, letting canceled captures clear newer refs.
       const cleared = await send("Runtime.callFunctionOn", {
         objectId: object.objectId,
         functionDeclaration: `function(attribute) {
@@ -208,9 +194,7 @@ export async function markBackendDomRefsOnPage(opts: {
           value: entry.ref,
         });
         marked.add(entry.ref);
-      } catch {
-        // An unavailable DOM node remains unbound; never replace its identity by name.
-      }
+      } catch {}
       opts.assertCurrent();
     }
 

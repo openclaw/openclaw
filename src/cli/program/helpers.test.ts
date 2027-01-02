@@ -1,4 +1,3 @@
-// Program helper tests cover shared command registration and help helpers.
 import { describe, expect, it } from "vitest";
 import { collectOption, parseStrictPositiveIntOption } from "./helpers.js";
 

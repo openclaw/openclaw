@@ -14,17 +14,15 @@ import {
 import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
-import type { SessionSourceAssertion } from "./session-source-authority.js";
+import { isSessionSourceLocalTo, type SessionSourceAssertion } from "./session-source-authority.js";
 import type { SessionEntry } from "./types.js";
 
 export type { SessionGoalOperation, SessionGoalOperationResult } from "./goals-operations.types.js";
 export { SessionGoalOperationError } from "./goals-operations.types.js";
 
-/** Goal changes are plain writes to the session row; chat turns stay with chat.send. */
 export async function mutateSessionGoal(
   options: SessionAccessScope &
     SessionGoalManagementInput & {
-      /** Revalidate the Gateway-owned authorization after waiting for the writer queue. */
       assertCurrent?: SessionSourceAssertion;
     },
 ): Promise<{ result: SessionGoalOperationResult; sessionEntry?: SessionEntry }> {
@@ -88,10 +86,12 @@ export async function mutateSessionGoal(
     expectedSessionId: options.expectedSessionId,
     operation: options.operation,
   };
+  const assertion = options.assertCurrent;
+  const chatKeys =
+    !assertion || isSessionSourceLocalTo(assertion, resolved) ? [input.sessionKey] : [];
   return runExclusiveSqliteSessionWrite(
     resolved,
     async () => {
-      // The existing writer owns durable Goal changes and publishes them before FIFO release.
       const execution = await captureOpenClawAgentDatabaseExecutionAsync(databaseOptions);
       const client = await import("./goals-management.js").catch(async (error: unknown) => {
         await execution.release();
@@ -102,9 +102,14 @@ export async function mutateSessionGoal(
         resolved.agentId,
         execution,
         input,
-        options.assertCurrent,
+        chatKeys,
+        assertion,
       );
     },
     "session.goal.mutate",
+    undefined,
+    "foreground",
+    undefined,
+    chatKeys,
   );
 }

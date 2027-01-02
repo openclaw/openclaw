@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writePackageDistInventory } from "../../../scripts/lib/package-dist-inventory.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -38,6 +38,7 @@ import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { VERSION } from "../../version.js";
 import type { UpdateCommandOptions } from "./shared.js";
 import { readUpdateConfigSnapshot } from "./update-command-config-snapshot.js";
@@ -66,8 +67,6 @@ vi.mock("../../infra/gateway-lock.js", async (importOriginal) => ({
   readActiveGatewayLockPort: async () => 19101,
 }));
 
-// Keep the finalizer, swap/completion, executor, SQLite lease, ledger, and both
-// report consumers real. Unrelated plugin/native work has already succeeded.
 vi.mock("./update-command-convergence.js", () => ({
   convergeUpdatePlugins: async (params: { result: unknown }) => ({
     resultWithPostUpdate: params.result,
@@ -87,7 +86,7 @@ vi.mock("./shared.js", async (original) => ({
   tryWriteCompletionCache: async () => undefined,
 }));
 
-const dirs = useAutoCleanupTempDirTracker(afterEach);
+const dirs = createTempDirTracker();
 let base: string;
 let temporary: string;
 let jsonOutput: unknown[];
@@ -116,13 +115,14 @@ beforeEach(async () => {
     errorOutput.push(String(value));
   });
 });
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
   __setFsSafeTestHooksForTest(undefined);
-  closeOpenClawStateDatabaseForTest();
   clearRuntimeConfigSnapshot();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  await closeStateDatabaseForTest();
+  dirs.cleanup();
 });
 
 async function scenario(
@@ -158,7 +158,6 @@ async function scenario(
   if (kind === "unverified-completion") {
     const fixture = await createPackageSwapFixture(base);
     const rename = fs.rename.bind(fs);
-    // The denied move is the backup move of a publication without an exchange.
     const exchange = publishWithoutPathExchange();
     const effect = vi.spyOn(fs, "rename").mockImplementation(async (...args) => {
       if (String(args[0]) === fixture.packageRoot) {
@@ -343,8 +342,6 @@ async function scenario(
     }
     await unlink(...args);
     if (kind === "transient-read" && String(args[0]) === swap.transaction.backupRoot) {
-      // The real lease owner next reads its real DB path once; its subsequent
-      // reads recover. No executor or transaction method is replaced.
       failNextLeaseRead = true;
     }
   });
@@ -370,8 +367,6 @@ async function scenario(
           recordUpdateRunVerification(run.runId, verification, { env: run.env });
           result.verification = verification;
           closeOpenClawStateDatabaseForTest();
-          // State stays unavailable through reporting; cohort settlement can read
-          // it before the terminal row, so a single failing metadata call is insufficient.
           stateReadUnavailable = true;
           return "ok";
         });
@@ -421,15 +416,11 @@ async function scenario(
             repeatedCompletion = await swap.transaction.complete({ activationVerified: true }, () =>
               run.executorFence!.assertCurrent(),
             );
-          } catch {
-            // Failure is checked through the terminal outcome below.
-          }
+          } catch {}
         }
       }
       if (kind === "release-failure") {
         injected = true;
-        // A persistent trigger affects only this disposable lease database and
-        // only the final DELETE. Acquisition and current-owner reads stay real.
         mutateLease(
           "CREATE TRIGGER deny_terminal_release BEFORE DELETE ON managed_update_handoffs BEGIN SELECT RAISE(FAIL, 'fixture final lease delete denied'); END",
         );
@@ -538,7 +529,6 @@ describe("composed cleanup and terminal outcome", () => {
     expect(value.lease).toBe("absent");
     expect(value.retainedExists).toBe(false);
     expect(value.observedResults).toEqual([expect.objectContaining({ status: "ok" })]);
-    // Verified retirement is recorded with its wall time, not only on warnings.
     for (const name of ["package-backup-retention", "post-update-maintenance-timing"]) {
       expect(value.observedResults[0]?.steps).toContainEqual(
         expect.objectContaining({ name, exitCode: 0, durationMs: expect.any(Number) }),
@@ -574,7 +564,6 @@ describe("composed cleanup and terminal outcome", () => {
     expect(value.package.version).toBe("2.0.0");
   });
   it("keeps recovery claims in the report when a changed backup link fails cleanup", async () => {
-    // Service verification is supplied data; publication, cleanup and owner failure are real.
     const value = await scenario("link-changed", { preparedRecovery: true });
     const reason = "package-backup-retention-failed";
     expect(value.injected).toBe(true);
@@ -648,7 +637,6 @@ describe("composed cleanup and terminal outcome", () => {
     expect(value).toMatchObject({ exitCode: 0, history: { status: "succeeded" } });
     expect(value.package.version).toBe("2.0.0");
     expect(value.launcher).toBe("candidate launcher\n");
-    // Cleanup stops at the link, so the warning also names the launcher backup it left.
     const globalRoot = path.dirname(value.expectedRetained);
     const shimBackup = (await fs.readdir(globalRoot)).find((name) =>
       name.startsWith(".openclaw.shim-backup-"),
@@ -670,7 +658,6 @@ describe("composed cleanup and terminal outcome", () => {
         ]),
       }),
     ]);
-    // The link is not removed another way, and its checkout is never followed.
     expect(value.linkTarget).toBeDefined();
     expect(value.retainedLinkTarget).toBe(value.linkTarget);
     expect(

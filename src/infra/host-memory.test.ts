@@ -1,8 +1,11 @@
 import * as fs from "node:fs";
 import os from "node:os";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { buildPreparedCliRunContext } from "../agents/cli-runner.test-helpers.js";
-import { ensureCliLiveSessionMemory } from "../agents/cli-runner/cli-live-session-registry.js";
+import {
+  finishCliLiveSessionTurn,
+  prepareCliLiveSessionStart,
+} from "../agents/cli-runner/cli-live-session-registry.js";
 import {
   captureCgroupV2WorkingSetReader,
   readCgroupV2MemoryLimits,
@@ -14,7 +17,6 @@ import { resolveUpdateHashWorkerCount } from "./worker-pool-sizing.js";
 const PAGE_BYTES = 16 * 1024;
 const MiB = 1024 ** 2;
 const GiB = 1024 ** 3;
-// vm_statistics_data_t counters reported by the simulated macOS kernel.
 const mach = vi.hoisted(() => ({ free: 0, inactive: 0, purgeable: 0 }));
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -75,22 +77,24 @@ const bunVersion = Object.getOwnPropertyDescriptor(process.versions, "bun");
 
 let isMemoryPressureHigh: typeof import("./host-memory.js").isMemoryPressureHigh;
 let readProcessMemory: typeof import("./host-memory.js").readProcessMemory;
+let readProcessMemoryLimitBytes: typeof import("./host-memory.js").readProcessMemoryLimitBytes;
+let processAvailableMemorySpy: MockInstance<() => number>;
+let osFreeMemorySpy: MockInstance<() => number>;
 
-// A fresh module forgets the cgroup view it mapped for an earlier membership.
 async function loadMemoryPressureCheck() {
   vi.resetModules();
   const hostMemory = await import("./host-memory.js");
   readProcessMemory = hostMemory.readProcessMemory;
+  readProcessMemoryLimitBytes = hostMemory.readProcessMemoryLimitBytes;
   return hostMemory.isMemoryPressureHigh;
 }
 
 beforeEach(async () => {
   isMemoryPressureHigh = await loadMemoryPressureCheck();
-  // Bun on macOS: availableMemory() equals freemem() and constrainedMemory() is physical RAM.
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
   Object.defineProperty(process.versions, "bun", { configurable: true, value: "1.4.4" });
-  vi.spyOn(process, "availableMemory").mockReturnValue(512 * MiB);
-  vi.spyOn(os, "freemem").mockReturnValue(512 * MiB);
+  processAvailableMemorySpy = vi.spyOn(process, "availableMemory").mockReturnValue(512 * MiB);
+  osFreeMemorySpy = vi.spyOn(os, "freemem").mockReturnValue(512 * MiB);
   vi.spyOn(process, "constrainedMemory").mockReturnValue(48 * GiB);
 });
 
@@ -131,15 +135,120 @@ it("keeps Node's own macOS available-memory reading and its free-memory fallback
   expect(readHostFreeMemoryBytes()).toBe(512 * MiB);
 });
 
+async function expectCliSwapAdmission(weight: number | undefined, admitted: boolean) {
+  const context = buildPreparedCliRunContext({
+    provider: "claude-cli",
+    config: { agents: { defaults: { cliLiveSessionSwapWeight: weight } } },
+  });
+  const signal = new AbortController().signal;
+  try {
+    const start = prepareCliLiveSessionStart(context, signal);
+    if (admitted) {
+      await expect(start).resolves.toBeUndefined();
+    } else {
+      await expect(start).rejects.toMatchObject({ code: "cli_live_session_host_memory" });
+    }
+  } finally {
+    finishCliLiveSessionTurn(signal);
+  }
+}
+
+it.each([
+  { platform: "linux", weight: undefined, admitted: false },
+  { platform: "linux", weight: 0, admitted: false },
+  { platform: "linux", weight: 0.25, admitted: false },
+  { platform: "linux", weight: 0.5, admitted: true },
+  { platform: "win32", weight: 1, admitted: false },
+] as const)(
+  "checks the CLI memory floor on $platform with swap weight $weight",
+  async ({ platform, weight, admitted }) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+    const meminfo = "MemAvailable: 524288 kB\nSwapTotal: 8388608 kB\nSwapFree: 1048576 kB\n";
+    const read = mockCgroupFiles(
+      new Map([
+        ["/proc/meminfo", meminfo],
+        ["/proc/self/cgroup", "1:name=systemd:/service\n"],
+      ]),
+    );
+    await expectCliSwapAdmission(weight, admitted);
+    if (!weight || platform !== "linux") {
+      expect(read).not.toHaveBeenCalledWith("/proc/meminfo", "utf8");
+    }
+    expect(readHostFreeMemoryBytes()).toBe(512 * MiB);
+  },
+);
+
+it.each([undefined, "0::invalid\n"])(
+  "withholds CLI swap credit for unavailable membership %s",
+  async (membership) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    const files = new Map([["/proc/meminfo", "MemAvailable: 524288 kB\nSwapFree: 2097152 kB\n"]]);
+    if (membership !== undefined) {
+      files.set("/proc/self/cgroup", membership);
+    }
+    mockCgroupFiles(files);
+    await expectCliSwapAdmission(0.5, false);
+  },
+);
+
+it.each([
+  { name: "disabled", leafMax: "0", parentUsed: 0, admitted: false },
+  { name: "parent nearly full", leafMax: "max", parentUsed: 1536 * MiB, admitted: false },
+  { name: "parent has room", leafMax: "max", parentUsed: GiB, admitted: true },
+])(
+  "bounds CLI swap credit by cgroup headroom: $name",
+  async ({ leafMax, parentUsed, admitted }) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    mockCgroupFiles(
+      new Map([
+        ["/proc/meminfo", "MemAvailable: 524288 kB\nSwapFree: 2097152 kB\n"],
+        ["/proc/self/cgroup", "0::/pod/gateway\n"],
+        ["/proc/self/mountinfo", "1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n"],
+        ["/sys/fs/cgroup/pod/gateway/memory.swap.max", leafMax],
+        ["/sys/fs/cgroup/pod/gateway/memory.swap.current", "0"],
+        ["/sys/fs/cgroup/pod/memory.swap.max", String(2 * GiB)],
+        ["/sys/fs/cgroup/pod/memory.swap.current", String(parentUsed)],
+      ]),
+    );
+    await expectCliSwapAdmission(0.5, admitted);
+  },
+);
+
+it.each([
+  { name: "masked service", mask: "/service", limit: "0" },
+  { name: "masked limit", mask: "/service/memory.swap.max", limit: "0" },
+  { name: "missing limit", mask: "", limit: undefined },
+  { name: "malformed limit", mask: "", limit: "unknown" },
+])("withholds CLI swap credit for a delegated $name", async ({ mask, limit }) => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  const mount = "/sys/fs/cgroup";
+  const base = `30 1 0:27 /pod ${mount} rw - cgroup2 cgroup rw`;
+  const files = new Map([
+    ["/proc/meminfo", "MemAvailable: 524288 kB\nSwapFree: 2097152 kB\n"],
+    ["/proc/self/cgroup", "0::/pod/service"],
+    [
+      "/proc/self/mountinfo",
+      mask ? `${base}\n31 30 0:28 / ${mount}${mask} ro - tmpfs tmpfs rw` : base,
+    ],
+    [`${mount}/memory.swap.max`, "max"],
+  ]);
+  if (limit !== undefined) {
+    files.set(`${mount}/service/memory.swap.max`, limit);
+  }
+  mockCgroupFiles(files);
+  await expectCliSwapAdmission(0.5, false);
+});
+
 it("admits a CLI live session under Bun on macOS unless reclaimable memory is low", async () => {
   const context = buildPreparedCliRunContext({ provider: "claude-cli", sessionId: "bun-macos" });
   const signal = new AbortController().signal;
 
   setMachMemory({ free: 512 * MiB, inactive: 16 * GiB, purgeable: 2 * GiB });
-  await expect(ensureCliLiveSessionMemory(context, signal)).resolves.toBeUndefined();
+  await expect(prepareCliLiveSessionStart(context, signal)).resolves.toBeUndefined();
+  finishCliLiveSessionTurn(signal);
 
   setMachMemory({ free: 128 * MiB, inactive: 128 * MiB, purgeable: 0 });
-  await expect(ensureCliLiveSessionMemory(context, signal)).rejects.toMatchObject({
+  await expect(prepareCliLiveSessionStart(context, signal)).rejects.toMatchObject({
     code: "cli_live_session_host_memory",
   });
 });
@@ -193,7 +302,6 @@ it.each([
   Object.defineProperty(process.versions, "bun", { configurable: true, value: sample.bun });
   vi.spyOn(process, "constrainedMemory").mockReturnValue(sample.limit);
   vi.spyOn(process, "availableMemory").mockReturnValue(sample.available ?? GiB);
-  // Node/Linux os.freemem() exposes MemAvailable, including reclaimable pages, not MemFree.
   vi.spyOn(os, "freemem").mockReturnValue(sample.free ?? 200 * MiB);
   vi.spyOn(os, "totalmem").mockReturnValue(sample.total ?? 353 * MiB);
 
@@ -218,7 +326,6 @@ it.each([0, 1000])("tracks sibling pressure with native leaf limit %i", (leafLim
     [`${parent}/memory.stat`, "inactive_file 200"],
   ]);
   mockCgroupFiles(files);
-  // The intermediate service controller is unreadable. The next visible ancestor still counts.
   expect(isMemoryPressureHigh()).toBe(false);
   files.set(`${parent}/memory.current`, "1799");
   expect(isMemoryPressureHigh()).toBe(false);
@@ -233,6 +340,33 @@ it.each([0, 1000])("tracks sibling pressure with native leaf limit %i", (leafLim
   files.set(`${parent}/memory.current`, "1800");
   files.set("/proc/self/cgroup", "0::/");
   expect(isMemoryPressureHigh()).toBe(false);
+});
+
+it.each(["/", "/pod"])("reads inherited limits without sampling working sets under %s", (root) => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  delete (process.versions as { bun?: string }).bun;
+  vi.spyOn(process, "constrainedMemory").mockReturnValue(8192);
+  const parent = "/sys/fs/cgroup/slice";
+  const leaf = `${parent}/service`;
+  const files = new Map([
+    ["/proc/self/cgroup", `0::${root === "/" ? "" : root}/slice/service`],
+    ["/proc/self/mountinfo", `30 1 0:27 ${root} /sys/fs/cgroup rw - cgroup2 cgroup rw`],
+    [`${leaf}/memory.max`, "4096"],
+    [`${parent}/memory.max`, "2048"],
+    [`${parent}/memory.high`, "max"],
+  ]);
+  const reads = mockCgroupFiles(files);
+
+  expect(readProcessMemoryLimitBytes()).toBe(2048);
+  files.set(`${parent}/memory.high`, "1024");
+  expect(readProcessMemoryLimitBytes()).toBe(1024);
+  files.set(`${leaf}/memory.max`, "512");
+  expect(readProcessMemoryLimitBytes()).toBe(512);
+  expect(processAvailableMemorySpy).not.toHaveBeenCalled();
+  expect(osFreeMemorySpy).not.toHaveBeenCalled();
+  expect(reads.mock.calls.some(([file]) => /\/memory\.(?:current|stat)$/u.test(String(file)))).toBe(
+    false,
+  );
 });
 
 it.each(["/", "/pod"])(
@@ -258,7 +392,6 @@ it.each(["/", "/pod"])(
     mockCgroupFiles(files);
     expect(readProcessMemory()).toEqual({ limitBytes: 2000, availableBytes: 600 });
 
-    // The leaf has the lower cap, but siblings leave less headroom in the parent.
     files.set(`${leaf}/memory.max`, "1000");
     expect(readProcessMemory()).toEqual({ limitBytes: 1000, availableBytes: 600 });
     files.set(`${parent}/memory.stat`, "inactive_file 200");
@@ -521,7 +654,6 @@ it.each(["/", "/pod"])(
     delete (process.versions as { bun?: string }).bun;
     vi.spyOn(os, "freemem").mockReturnValue(8 * GiB);
     vi.spyOn(os, "totalmem").mockReturnValue(16 * GiB);
-    // libuv's raw reading of the same leaf: the limit minus a charge that includes page cache.
     vi.spyOn(process, "constrainedMemory").mockReturnValue(GiB);
     vi.spyOn(process, "availableMemory").mockReturnValue(4 * MiB);
     const leaf = "/sys/fs/cgroup/service";
@@ -538,12 +670,10 @@ it.each(["/", "/pod"])(
     expect(readProcessMemory()).toEqual({ limitBytes: GiB, availableBytes: 984 * MiB });
     expect(isMemoryPressureHigh()).toBe(false);
 
-    // Anonymous memory holds the same charge.
     files.set(stat, `anon ${1000 * MiB}\nfile ${20 * MiB}\ninactive_file ${10 * MiB}\n`);
     expect(readProcessMemory().availableBytes).toBe(14 * MiB);
     expect(isMemoryPressureHigh()).toBe(true);
 
-    // Above memory.high the working set still exceeds the limit; no cache credit is added to 0.
     files.set(`${leaf}/memory.high`, String(512 * MiB));
     files.set(`${leaf}/memory.current`, String(768 * MiB));
     files.set(stat, `anon ${640 * MiB}\nfile ${128 * MiB}\ninactive_file ${128 * MiB}\n`);

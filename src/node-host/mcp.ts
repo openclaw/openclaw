@@ -1,4 +1,3 @@
-/** Process-lifetime MCP clients owned by the headless node host. */
 import { isDeepStrictEqual } from "node:util";
 import { Client, SdkErrorCode, type Tool } from "@modelcontextprotocol/client";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
@@ -16,10 +15,7 @@ import {
   sanitizeMcpMetadataText,
   summarizeServerCapabilities,
 } from "../agents/mcp-metadata.js";
-import {
-  McpSdkCompatibilityError,
-  mcpCallToolResultSchema,
-} from "../agents/mcp-sdk-compatibility.js";
+import { mcpCallToolResultSchema } from "../agents/mcp-sdk-compatibility.js";
 import { createListedMcpToolFilter } from "../agents/mcp-tool-filter.js";
 import {
   normalizeMcpToolCatalog,
@@ -131,7 +127,6 @@ function reserveDescriptorName(baseName: string, usedNames: Set<string>): string
   }
 }
 
-/** Builds provider-safe MCP descriptors in stable server/tool order. */
 function buildNodeMcpToolDescriptors(
   listedTools: ReadonlyArray<{ serverName: string; tool: Tool }>,
 ): NodePluginToolDescriptor[] {
@@ -187,7 +182,6 @@ async function disposeNodeHostMcpSession(
   }
 }
 
-/** Starts process-lifetime MCP server state for the node host. */
 export async function startNodeHostMcpManager(
   servers: Record<string, McpServerConfig> | undefined,
   deps: NodeHostMcpManagerDeps = {},
@@ -325,8 +319,6 @@ export async function startNodeHostMcpManager(
 
   const connectAndList = (state: NodeHostMcpServerState, signal: AbortSignal): Promise<void> =>
     connectionAdmission(async () => {
-      // Admission rechecks lifecycle so close can drain queued work without
-      // creating a late client or transport.
       if (closed || signal.aborted) {
         return;
       }
@@ -376,7 +368,6 @@ export async function startNodeHostMcpManager(
         };
         session = createdSession;
         state.current = createdSession;
-        // MCP Client exposes callback properties rather than an EventTarget surface.
         // oxlint-disable-next-line unicorn/prefer-add-event-listener
         client.onclose = () => {
           if (createdSession.connected && invalidateCurrent(state, createdSession)) {
@@ -400,8 +391,6 @@ export async function startNodeHostMcpManager(
         await enqueueCatalogWork(state, () =>
           updateCatalog(state, createdSession, listSignal, true),
         );
-        // A notification received during startup queues behind the initial list.
-        // Wait for that refresh so the manager never publishes the older snapshot.
         await state.catalogWork;
       } catch (error) {
         const lostOwnership = session !== undefined && state.current !== session;
@@ -556,9 +545,6 @@ export async function startNodeHostMcpManager(
         validateResult?.(result);
         return result;
       } catch (error) {
-        if (error instanceof McpSdkCompatibilityError) {
-          throw error;
-        }
         const sessionExpired = isMcpHttpSessionExpired(session, error);
         if (sessionExpired && invalidateCurrent(state, session)) {
           enqueueWork(state, async () => {
@@ -607,8 +593,6 @@ export async function startNodeHostMcpManager(
         if (session) {
           await disposeNodeHostMcpSession(state.serverName, session);
         }
-        // Lifecycle work accepted before close may append catalog work. Drain it
-        // first, then await the latest catalog tail before releasing ownership.
         await state.work;
         await state.catalogWork;
       });

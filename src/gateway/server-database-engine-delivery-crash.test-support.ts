@@ -100,8 +100,6 @@ export function createDeliveryCrashPreload({
   } else {
     matches = `command?.type === "deliveryQueue.ack" && input?.id === ${identity}`;
   }
-  // Windows hold receipt/ACK requests or committed transport-failure replies.
-  // Restart observes real terminal replies with one clock across Gateway threads.
   return `data:text/javascript,${encodeURIComponent(`
     import threads, { Worker, isMainThread } from "node:worker_threads";
     import { syncBuiltinESMExports } from "node:module";

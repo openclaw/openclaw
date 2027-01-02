@@ -12,7 +12,10 @@ import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-
 import { settlePendingFinalDelivery } from "../../infra/outbound/delivery-completion.js";
 import type { ChannelDeliveryInfo } from "./types.js";
 
-type DirectPendingFinalCustody = Pick<ChannelDeliveryInfo, "bindPendingFinalDelivery"> & {
+type DirectPendingFinalCustody = Pick<
+  ChannelDeliveryInfo,
+  "bindPendingFinalDelivery" | "onPlatformSendRejected"
+> & {
   assertPlatformSendAuthorized: () => void;
   onPlatformSendDispatch: () => Promise<void>;
   release: () => void;
@@ -61,8 +64,17 @@ export async function createDirectPendingFinalCustody(
       }),
     assertPlatformSendAuthorized: () => assertSessionWriterDeliveryAuthorized(authority),
     release,
+    onPlatformSendRejected: async () => {
+      const admitted = await admission?.then(
+        () => true,
+        () => false,
+      );
+      if (completion && admitted) {
+        await settlePendingFinalDelivery(completion, "prepared", ["unknown"]);
+        admission = undefined;
+      }
+    },
     onPlatformSendDispatch: async () => {
-      // One logical delivery retains custody across all of its physical posts.
       await (admission ??= (async () => {
         if (!completion) {
           return;
@@ -89,7 +101,6 @@ export function toCoreManagedDeliveryInfo(info: ChannelDeliveryInfo, payload: Re
       ? {}
       : { assistantMessageIndex: info.assistantMessageIndex }),
     ...(blockSource ? { blockSourceRange: blockSource.sourceRange } : {}),
-    // The waiting reply's card handoff belongs to the adapter contract, not to custody.
     ...(info.adoptProgressDraft ? { adoptProgressDraft: info.adoptProgressDraft } : {}),
   };
 }

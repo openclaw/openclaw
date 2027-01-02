@@ -761,6 +761,7 @@ private func waitForMainActorWork(
 @MainActor
 @Observable
 private final class MockWatchMessagingService: @preconcurrency WatchMessagingServicing, @unchecked Sendable {
+    var chatChanges: [OpenClawWatchChatDeliveryContext] = []
     var currentStatus = WatchMessagingStatus(
         supported: true,
         paired: true,
@@ -1014,6 +1015,10 @@ final class WatchDeliveryFixture {
     let context: OpenClawWatchChatDeliveryContext
     let gateway = GatewayNodeSession()
     fileprivate let messaging = MockWatchMessagingService()
+    var chatChanges: [OpenClawWatchChatDeliveryContext] {
+        self.messaging.chatChanges
+    }
+
     let coordinator: WatchReplyCoordinator
 
     init(legacy: OpenClawWatchMessageLegacyImport = .init(messages: [], recentMessageIDs: [])) async throws {
@@ -1043,7 +1048,8 @@ final class WatchDeliveryFixture {
             messaging: self.messaging,
             reportStorageWarning: { message in
                 if message != nil { Issue.record("unexpected journal failure") }
-            })
+            },
+            chatChanged: { [messaging = self.messaging] in messaging.chatChanges.append($0) })
     }
 
     func command(
@@ -1793,6 +1799,26 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(appModel.chatSessionPreview(for: "agent:main:release-notes") == nil)
     }
 
+    @Test @MainActor func `a message opened from search reaches its chat once and is dropped by the next chat`() async throws {
+        let registryIsolation = await GatewayRegistryTestIsolation()
+        defer { registryIsolation.restore() }
+        let appModel = NodeAppModel()
+        defer { appModel.chatPresentation.viewModel?.detachTransport() }
+        appModel.openChat(sessionKey: "agent:main:garden", messageID: "m7")
+        appModel.chatPresentation.sync(appModel: appModel)
+        let chat = try #require(appModel.chatPresentation.viewModel)
+        #expect(chat.openedMessage?.messageID == "m7")
+
+        chat.openedMessage = nil
+        appModel.chatPresentation.sync(appModel: appModel)
+        #expect(chat.openedMessage == nil)
+
+        appModel.openChat(sessionKey: "agent:main:garden", messageID: "m7")
+        appModel.openChat(sessionKey: "agent:main:pricing")
+        appModel.chatPresentation.sync(appModel: appModel)
+        #expect(appModel.chatPresentation.viewModel?.openedMessageID == nil)
+    }
+
     @Test @MainActor func `opening nil chat session clears explicit chat focus`() {
         let appModel = NodeAppModel()
         appModel.gatewayDefaultAgentId = "main"
@@ -2215,6 +2241,38 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         let prompt = try #require(appModel.pendingExecApprovalInboxItems.first?.prompt)
         #expect(prompt.kind == kind.rawValue)
         #expect(prompt.allowedDecisions == ["allow-once", "deny"])
+    }
+
+    @Test @MainActor func `participant approvals carry their arguments verbatim with allow once`() throws {
+        let prompt = try #require(
+            try NodeAppModel._test_decodeUnifiedExecApprovalPrompt(
+                #"""
+                {
+                  "approval": {
+                    "id": "plugin:participant",
+                    "status": "pending",
+                    "urlPath": "/approve/plugin%3Aparticipant",
+                    "createdAtMs": 100,
+                    "expiresAtMs": 200,
+                    "presentation": {
+                      "kind": "plugin",
+                      "title": "Allow Carol to use write?",
+                      "description": "Carol is a participant in this session.",
+                      "detail": "{\n  \"content\": \"a  b\"\n}",
+                      "severity": "warning",
+                      "pluginId": null,
+                      "toolName": "write",
+                      "agentId": "main",
+                      "allowedDecisions": ["allow-once", "deny"]
+                    }
+                  },
+                  "canDecide": true
+                }
+                """#,
+                approvalID: "plugin:participant"))
+        #expect(prompt.detailText == "{\n  \"content\": \"a  b\"\n}")
+        #expect(prompt.allowedDecisions == ["allow-once", "deny"])
+        #expect(prompt.cardDecisions == [.deny, .allowOnce])
     }
 
     @Test @MainActor func `unified approval get accepts matching exec and plugin presentations`() throws {
@@ -2710,6 +2768,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             gatewayStableID: prompt.gatewayStableID)
         #expect(appModel._test_pendingExecApprovalState().resolving)
         #expect(appModel._test_pendingExecApprovalState().error == uncertainMessage)
+        #expect(appModel.pendingExecApprovalFailureText == nil)
 
         let restoredModel = makeNodeModelWithMockServices()
         configureMockApprovalRoute(restoredModel, stableID: prompt.gatewayStableID)
@@ -3396,6 +3455,60 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         appModel.voiceWake.stop()
     }
 
+    @Test @MainActor func `Gateway PTT shows the Talk bar while it records`() async throws {
+        let (talkMode, appModel) = makeTalkModel()
+        talkMode.updateGatewayConnected(true)
+        defer { appModel.voiceWake.stop() }
+        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+
+        #expect(await appModel.handleInvoke(talkRequest(id: "start-stop", command: .pttStart)).ok)
+        var control = ChatProTab.talkControl(appModel: appModel)
+        #expect(control.isEnabled)
+        #expect(control.phase == .listening)
+        #expect(control.toggleMicrophone == nil)
+        #expect(ChatProTab.voiceAccessibilityStatus(appModel: appModel) == String(localized: "Listening"))
+        #expect(control.endAccessibilityLabel == String(localized: "Cancel recording"))
+        #expect(control.cameraFacing == nil)
+        #expect(control.flipCamera == nil)
+        #expect(await appModel.handleInvoke(talkRequest(id: "stop", command: .pttStop)).ok)
+        let stopped = ChatProTab.talkControl(appModel: appModel)
+        #expect(!stopped.isEnabled)
+        #expect(ChatProTab.voiceAccessibilityStatus(appModel: appModel) == String(localized: "Voice off"))
+        #expect(stopped.endAccessibilityLabel == nil)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            #expect(stopped.flipCamera != nil)
+        }
+
+        #expect(await appModel.handleInvoke(talkRequest(id: "start-cancel", command: .pttStart)).ok)
+        #expect(ChatProTab.talkControl(appModel: appModel).isEnabled)
+        #expect(await appModel.handleInvoke(talkRequest(id: "cancel", command: .pttCancel)).ok)
+        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+
+        #expect(await appModel.handleInvoke(talkRequest(id: "start-end", command: .pttStart)).ok)
+        control = ChatProTab.talkControl(appModel: appModel)
+        control.toggle("main")
+        #expect(!talkMode.isEnabled)
+        #expect(!talkMode.isPushToTalkActive)
+        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+        #expect(await appModel.handleInvoke(talkRequest(id: "stop-after-end", command: .pttStop)).ok)
+
+        talkMode.updateGatewayConnected(false)
+        #expect(await appModel.handleInvoke(talkRequest(id: "start-offline", command: .pttStart)).ok == false)
+        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+        talkMode.updateGatewayConnected(true)
+        await talkMode.setMicrophoneMuted(true)
+        #expect(await appModel.handleInvoke(talkRequest(id: "start-after-mute", command: .pttStart)).ok)
+        control = ChatProTab.talkControl(appModel: appModel)
+        #expect(control.isEnabled)
+        #expect(!control.isMicrophoneMuted)
+        #expect(await appModel.handleInvoke(talkRequest(id: "cancel-after-mute", command: .pttCancel)).ok)
+        await talkMode.setMicrophoneMuted(false)
+        let dictation = try await talkMode.beginPushToTalk(transcriptionOnly: true)
+        #expect(talkMode.isPushToTalkActive)
+        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+        _ = talkMode.cancelPushToTalk(captureId: dictation.captureId)
+    }
+
     @Test @MainActor func `PTT start preserves an active voice note`() async {
         let capture = MockVoiceNoteAudioCapture()
         let recorder = OpenClawVoiceNoteRecorder(capture: capture)
@@ -3606,6 +3719,37 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(talkMode.isGatewayConnected)
         #expect(appModel.chatSessionRoutingContract == identity.contract)
         #expect(talkMode.isUsingMainSessionKey(appModel.chatSessionKey))
+    }
+
+    @Test @MainActor func `a connection attempt during launch keeps the saved chat route`() async throws {
+        let appModel = NodeAppModel()
+        let barrier = TalkPreparationBarrier()
+        let stableID = "launch-routing-restore-\(UUID().uuidString)"
+        let databases = try OpenClawClientDatabases(
+            directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
+        let identity = try #require(OpenClawChatSessionRoutingIdentity(
+            scope: "per-sender", mainSessionKey: "saved-main", defaultAgentID: "main"))
+        let store = databases.store(gatewayID: stableID)
+        await store.storeSessionRoutingIdentity(identity)
+        await store.retire()
+        appModel.connectedGatewayID = stableID
+        appModel.testChatSessionRoutingRestoreHandler = { await barrier.suspendFirstPreparation() }
+        defer {
+            barrier.release()
+            appModel.testChatSessionRoutingRestoreHandler = nil
+            try? databases.removeGatewayData(gatewayID: stableID)
+            appModel.voiceWake.stop()
+        }
+
+        let restore = Task { @MainActor in await appModel.restoreChatSessionRoutingIdentityIfNeeded() }
+        await barrier.waitUntilEntered()
+        _ = appModel.beginGatewayConnectAttempt()
+        barrier.release()
+        await restore.value
+
+        #expect(appModel.chatSessionRoutingContract == identity.contract)
+        #expect(appModel.hasVerifiedChatOfflineRoutingIdentity)
+        await appModel.purgeChatTranscriptCache(gatewayID: stableID)
     }
 
     @Test @MainActor func `cancelled routing restore cannot apply after SQLite load`() async throws {
@@ -4616,18 +4760,21 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(appModel._test_pttVoiceWakeLeaseCaptureIds().isEmpty)
     }
 
-    @Test @MainActor func `backgrounding cancels chat dictation and preserves audio admission`() async throws {
+    @Test(arguments: [nil, "Meet at noon"]) @MainActor
+    func `backgrounding keeps recognized chat dictation and releases audio`(partial: String?) async throws {
         let (talkMode, appModel) = makeTalkModel()
         defer { appModel.setScenePhase(.active) }
         let transcription = Task { @MainActor in
             try await appModel.transcribeChatDraft()
         }
-        await waitForTalkCondition { appModel.isChatDictationActive }
+        await waitForTalkCondition { appModel.chatDictationPhase == .listening }
+        let id = try #require(talkMode._test_activePushToTalkCaptureId())
+        await talkMode._test_handlePushToTalkTranscript(partial ?? "", isFinal: false, captureId: id)
 
         appModel.setScenePhase(.background)
 
         let transcript = try await transcription.value
-        #expect(transcript == nil)
+        #expect(transcript == partial)
         #expect(!appModel.isChatDictationActive)
         #expect(talkMode._test_activePushToTalkCaptureId() == nil)
         #expect(appModel._test_pttVoiceWakeLeaseCaptureIds().isEmpty)
@@ -6319,7 +6466,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         await writeGate.resume()
         await firstWrite.value
         #expect(!appModel._test_pendingExecApprovalState().resolving)
-        #expect(appModel._test_pendingExecApprovalState().error == "simulated approval write failure")
+        #expect(appModel.pendingExecApprovalFailureText == "simulated approval write failure")
     }
 
     @Test @MainActor func `phone and watch decisions share one exact owner write lease`() async throws {
@@ -6487,6 +6634,26 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(snapshot.talkStatus.verbatim == nil)
         #expect(snapshot.talkEnabled == true)
         #expect(snapshot.pendingApprovalCount == 0)
+    }
+
+    @Test @MainActor func `watch chat refresh without a Gateway leaves synced messages in place`() async throws {
+        let (watchService, appModel) = makeWatchModel()
+
+        watchService.emitAppSnapshotRequest(
+            WatchAppSnapshotRequestEvent(
+                requestId: "app-snapshot-offline-chat",
+                sentAtMs: 123,
+                transport: "sendMessage"))
+        for _ in 0..<20 {
+            if watchService.lastSentAppSnapshot != nil {
+                break
+            }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        let snapshot = try #require(watchService.lastSentAppSnapshot)
+        #expect(snapshot.chatItems == nil)
+        #expect(snapshot.chatStatus?.code == .chatConnectIPhone)
     }
 
     @Test @MainActor func `watch gateway problem keeps localization semantics`() async throws {
@@ -7183,11 +7350,15 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(items[0].id != items[1].id)
     }
 
-    @Test func `watch chat preview disambiguates projected rows sharing server ID`() throws {
+    @Test func `watch chat preview skips tool results and keeps the assistant mirror`() throws {
         let rawMessages = try [
+            makeWatchChatRawMessage(role: "assistant", text: "Ready", timestamp: 100),
+            makeWatchChatRawMessage(role: "user", text: "Send the update", timestamp: 200),
+            makeWatchChatRawMessage(role: "tool", text: "Draft created", timestamp: 300),
+            makeWatchChatRawMessage(role: "tool_result", text: "Draft saved", timestamp: 400),
             makeProjectedWatchChatRawMessage(
                 role: "toolResult",
-                text: "Update sent",
+                text: #"{"sent":true}"#,
                 timestamp: 1000,
                 serverId: "shared-result"),
             makeProjectedWatchChatRawMessage(
@@ -7200,8 +7371,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
 
         let items = OpenClawChatHistoryPresentation.makeWatchItems(from: rawMessages)
 
-        #expect(items.count == 2)
-        #expect(items[0].id != items[1].id)
+        #expect(items.map(\.text) == ["Ready", "Send the update", "Update sent"])
     }
 
     @Test func `watch chat preview keeps message I ds stable when window rolls`() throws {
@@ -7738,6 +7908,42 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
     }
 
     @Test @MainActor
+    func `Gateway settings import Watch messages only for live saved profiles`() async throws {
+        let defaults = UserDefaults.standard
+        let queue = "watch.chat.command.queue.v1"
+        let metadata = "watch.message.outbox.metadata.v1"
+        let keys = [queue, metadata, "talk.background.enabled"]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        let (_, demo) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+        let (_, model) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+        let owner = "gateway-settings-\(UUID().uuidString)"
+        let commandID = UUID().uuidString
+        let databases = try OpenClawClientDatabases(directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
+        defer {
+            for (key, value) in zip(keys, saved) {
+                defaults.set(value, forKey: key)
+            }
+            try? databases.removeGatewayData(gatewayID: owner)
+            try? databases.close()
+            model.disconnectGateway()
+        }
+        demo.enterAppleReviewDemoMode()
+        let data = try makeLegacyWatchQueue(commandID, gateway: owner, text: "Held")
+        defaults.set(data, forKey: queue)
+        defaults.removeObject(forKey: metadata)
+        await SettingsProTab.prepareGatewayWatchJournal(appModel: demo, hasSavedGateways: true)
+        #expect(defaults.data(forKey: queue) == data)
+        await SettingsProTab.prepareGatewayWatchJournal(appModel: model, hasSavedGateways: false)
+        #expect(defaults.data(forKey: queue) == data)
+        await SettingsProTab.prepareGatewayWatchJournal(appModel: model, hasSavedGateways: true)
+        try #require(defaults.data(forKey: queue) == nil)
+        let imported = try await model.watchMessageJournal().entries().filter { $0.commandId == commandID }
+        #expect(imported.count == 1)
+        #expect(imported.first?.displayText == "Held")
+        #expect(imported.first?.phase == .needsReview)
+    }
+
+    @Test @MainActor
     func `simultaneous first Watch journal callers both receive completed preparation`() async throws {
         let defaults = UserDefaults.standard
         let queueKey = "watch.chat.command.queue.v1"
@@ -7942,7 +8148,8 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                         storageWarnings.append(message)
                         warningEvents.continuation.yield(message)
                     }
-                })
+                },
+                chatChanged: { _ in })
             @MainActor func stopCoordinator() async {
                 gate.release()
                 await coordinator.stopAndWait()
@@ -8221,7 +8428,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         }
     }
 
-    @Test(arguments: ["history", "removal", "side", "side-error"])
+    @Test(arguments: ["history", "legacy", "budget", "removal", "side", "side-error"])
     @MainActor func `Watch reconnect resumes accepted readback after the old observer exits`(
         scenario: String) async throws
     {
@@ -8264,9 +8471,11 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                     let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
                     let method = try #require(frame["method"] as? String)
                     if method == "connect" { return }
-                    _ = await requests.holdFirstSend(commandID: method)
+                    let attempt = await requests.holdFirstSend(commandID: method)
                     let payload: [String: Any]
                     switch method {
+                    case "agent.wait" where ["side", "legacy"].contains(scenario) && attempt == 2:
+                        payload = ["status": "timeout", "runId": command.commandId]
                     case "agent.wait":
                         var reply: [String: Any] = ["text": "Ordinary output"]
                         if side {
@@ -8281,16 +8490,42 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                     case "chat.history":
                         if holdingHistory {
                             _ = await historyGate.holdFirstSend(commandID: command.commandId)
+                        } else if scenario == "legacy",
+                                  (frame["params"] as? [String: Any])?["inputRunIds"] != nil
+                        {
+                            let message = "invalid chat.history params: at root: unexpected property 'inputRunIds'"
+                            try socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.errorResponseData(
+                                id: #require(frame["id"] as? String),
+                                code: "INVALID_REQUEST",
+                                message: message,
+                                details: [:])))
+                            return
                         }
                         if holdingHistory || side {
                             payload = ["sessionKey": command.context.deliverySessionKey, "messages": []]
                         } else {
-                            payload = ["sessionKey": command.context.deliverySessionKey, "messages": [[
+                            var messages: [[String: Any]] = [[
                                 "role": "assistant",
                                 "content": [["type": "text", "text": "Recovered after reconnect"]],
                                 "stopReason": "stop",
                                 "__openclaw": ["runId": command.commandId],
-                            ]]]
+                            ]]
+                            if scenario == "budget" {
+                                // The accepted reply fits the server's 512 KiB recovery window, but not a UI page.
+                                let newer: [[String: Any]] = (0..<40).map { index in
+                                    ["role": "user", "content": [[
+                                        "type": "text",
+                                        "text": "Newer \(index): " + String(repeating: "x", count: 8192),
+                                    ]]]
+                                }
+                                let maxBytes = (frame["params"] as? [String: Any])?["maxBytes"] as? Int ??
+                                    512 * 1024
+                                messages += newer
+                                while try JSONSerialization.data(withJSONObject: messages).count > maxBytes {
+                                    messages.removeFirst()
+                                }
+                            }
+                            payload = ["sessionKey": command.context.deliverySessionKey, "messages": messages]
                         }
                     default:
                         Issue.record("Accepted recovery unexpectedly requested \(method)")
@@ -8349,9 +8584,14 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                 return false
             }
             #expect(recovered)
+            if scenario == "legacy" {
+                #expect(Array(requests.commandIDs.suffix(2)) == ["chat.history", "chat.history"])
+            }
             #expect(!requests.commandIDs.contains("chat.send"))
             let stored = try #require(try await fixture.journal.entries(owner: owner).first)
             #expect(stored.receipt?.terminal?.outcome == expected)
+            #expect(stored.receipt?.terminal?.isSideAnswer == (scenario == "side"))
+            #expect(fixture.chatChanges == [fixture.context])
             #expect(stored.attemptVersion == claim.attemptVersion)
         }
     }
@@ -8382,7 +8622,8 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                 messaging: fixture.messaging,
                 reportStorageWarning: { message in
                     if message != nil { Issue.record("unexpected recovery storage failure") }
-                })
+                },
+                chatChanged: { _ in })
 
             let socket = GatewayTestWebSocketTask(sendHook: { _, _, index in
                 if index > 0 { throw URLError(.unsupportedURL) }
@@ -8537,6 +8778,36 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         }
         #expect(retried)
         #expect(try await journal.pendingReceipts(owner: route.owner).first?.receipt == receipt)
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `a Watch message refreshes the Watch only while its chat is open`(isOpen: Bool) async throws {
+        let (messaging, model) = makeWatchModel()
+        let gatewayID = "watch-open-chat-\(UUID().uuidString)"
+        let databases = try OpenClawClientDatabases(directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
+        defer {
+            try? databases.removeGatewayData(gatewayID: gatewayID)
+            try? databases.close()
+            model.disconnectGateway()
+        }
+        let cache = databases.store(gatewayID: gatewayID)
+        try await cache.storeSessionRoutingIdentity(#require(OpenClawChatSessionRoutingIdentity(
+            scope: "per-sender", mainSessionKey: "main", defaultAgentID: "main")))
+        await cache.retire()
+        configureMockApprovalRoute(model, stableID: gatewayID)
+        model.gatewayDefaultAgentId = "main"
+        await model.syncWatchAppSnapshot(reason: "test")
+        let open = try #require(messaging.lastSentAppSnapshot?.chatDeliveryContext)
+        messaging.lastSentAppSnapshot = nil
+        let other = OpenClawWatchChatDeliveryContext(
+            gatewayStableID: open.gatewayStableID,
+            routeGeneration: open.routeGeneration,
+            agentId: open.agentId,
+            sessionKey: "agent:main:other",
+            deliverySessionKey: "agent:main:other",
+            sessionRoutingContract: open.sessionRoutingContract)
+        await model.syncWatchAppSnapshot(reason: "test", onlyFor: isOpen ? open : other)
+        #expect(messaging.lastSentAppSnapshot?.chatDeliveryContext == (isOpen ? open : nil))
     }
 
     @Test(arguments: [
@@ -9484,6 +9755,43 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
 
         UserDefaults.standard.set(false, forKey: NotificationServingPreference.storageKey)
         #expect(await appModel.canPublishAPNsRegistration() == false)
+    }
+
+    @Test @MainActor func `apple token arriving after a retry moves notification setup past waiting for Apple`() async {
+        let key = "push.apns.deviceTokenHex"
+        let saved = UserDefaults.standard.object(forKey: key)
+        UserDefaults.standard.removeObject(forKey: key)
+        defer {
+            if let saved {
+                UserDefaults.standard.set(saved, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+        let (_, appModel) = makeNotificationModel(status: .authorized)
+        func state() -> NotificationDeliveryState {
+            NotificationDeliveryState.resolve(
+                choiceOn: true,
+                inputs: NotificationDeliveryInputs(
+                    gatewayConnected: true,
+                    hasDeviceToken: appModel.hasAPNsDeviceToken,
+                    registrationSubmitted: false))
+        }
+        #expect(state() == .waitingForApple)
+        await appModel.retryNotificationRegistration(shouldContinue: { true })
+        #expect(state() == .waitingForApple)
+        appModel.updateAPNsDeviceToken(Data(repeating: 0xAB, count: 32))
+        #expect(appModel.hasAPNsDeviceToken)
+        #expect(state() == .notReady)
+
+        let (_, restored) = makeNotificationModel(status: .authorized)
+        restored.receiveAppleRegistration(.failure(.temporary))
+        #expect(restored.hasAPNsDeviceToken)
+        #expect(restored.appleRegistrationFailure == nil)
+        #expect(UserDefaults.standard.string(forKey: key) == String(repeating: "ab", count: 32))
+        restored.receiveAppleRegistration(.failure(.unavailable))
+        #expect(!restored.hasAPNsDeviceToken)
+        #expect(UserDefaults.standard.object(forKey: key) == nil)
     }
 
     @Test @MainActor func `chat push without speech returns unavailable when notifications off`() async throws {

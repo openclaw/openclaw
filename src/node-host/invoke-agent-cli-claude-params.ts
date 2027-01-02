@@ -11,9 +11,6 @@ const MAX_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const MIN_IDLE_TIMEOUT_MS = 1_000;
 const MAX_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
-// Mirror the Claude flags produced by extensions/anthropic/cli-shared.ts and
-// cli-backend.ts. Node execution intentionally excludes file/plugin/MCP/tool
-// flags so gateway-local paths can never escape onto the remote host.
 const BARE_ARGS = new Set([
   "-p",
   "--print",
@@ -44,11 +41,6 @@ const VALUE_ARGS = new Set([
   "--fallback-model",
   "--prompt-suggestions",
   "--max-budget-usd",
-  // Native tool policy projected from the gateway. --allowedTools stays
-  // rejected: Claude reads it as auto-approval, which must not bypass this
-  // node's own approval surface. The gateway always sends these as one
-  // comma-joined value (resolveClaudeCliToolAvailabilityArgs); a multi-token
-  // variadic form fails closed as an unsupported argument.
   "--tools",
   "--disallowedTools",
 ]);
@@ -149,7 +141,6 @@ function optionalBoundedString(
   return value === undefined ? undefined : requireBoundedString(value, label, maxBytes);
 }
 
-/** Claude CLI session ids are bounded, non-option argv values. */
 export function validateClaudeSessionId(value: unknown): string {
   const sessionId = requireBoundedString(value, "threadId", MAX_ARG_BYTES).trim();
   if (!sessionId || sessionId.startsWith("-")) {
@@ -196,7 +187,6 @@ function validateTimeout(value: unknown, label: string, min: number, max: number
   return value;
 }
 
-/** Select framing before the command handler validates the complete narrow request. */
 export function requestsClaudeNodeSkillRuntime(raw?: string | null): boolean {
   if (!raw || Buffer.byteLength(raw, "utf8") > MAX_REQUEST_BYTES) {
     return false;
@@ -204,7 +194,6 @@ export function requestsClaudeNodeSkillRuntime(raw?: string | null): boolean {
   return safeParseJsonRecord(raw)?.skillRuntime === true;
 }
 
-/** Resource bytes use the negotiated duplex, never argv or node filesystem paths. */
 export async function decodeClaudeCliNodeRunParams(raw?: string | null) {
   if (Buffer.byteLength(raw ?? "", "utf8") > MAX_REQUEST_BYTES) {
     throw new Error("INVALID_REQUEST: Claude CLI request is too large");

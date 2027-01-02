@@ -1,9 +1,10 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { updateLinkReaderDisplay } from "../../../components/markdown-link-display.ts";
 import { extractText } from "../../../lib/chat/message-extract.ts";
 import type { ChatDisplayFacts, ChatRowDisplayFacts } from "../../../lib/chat/row-display-facts.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { queued } from "../chat-thread-fixtures.test-support.ts";
 import { createProps } from "../chat-thread.test-support.ts";
 import { buildCachedChatItems } from "../chat-thread.ts";
 import { render } from "../test-helpers/chat-transcript-native.tsx";
@@ -12,11 +13,10 @@ import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 import { threadFixture } from "./chat-transcript-fixture.test-support.tsx";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
   threadProps,
   transcriptMessage as msg,
   requireElement as required,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 const click = (root: ParentNode, selector: string) => required(root, selector).click();
 const selectedSession = (props: ReturnType<typeof threadProps>) => ({
@@ -25,18 +25,66 @@ const selectedSession = (props: ReturnType<typeof threadProps>) => ({
   updatedAt: 1,
 });
 function updatingThread(props: ReturnType<typeof threadProps>) {
-  const fixture = threadFixture(props);
-  return {
-    ...fixture,
-    rerender: () => {
-      fixture.rerender();
-      fixture.transcript.update();
-    },
-  };
+  const { transcript, container, rerender } = threadFixture(props);
+  onTestFinished(() => {
+    render(null, container);
+    transcript.dispose();
+  });
+  function update() {
+    rerender();
+    transcript.update();
+  }
+  update();
+  transcript.start();
+  return { container, rerender: update };
 }
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 describe("receipt fanout", () => {
+  it("numbers only visible Retry targets when no Edit action is available", async () => {
+    const retry = vi.fn();
+    const discard = vi.fn();
+    const second = queued("second", "Second message", 3, "failed", {
+      sendAttempts: 1,
+      sendRunId: "second-run",
+    });
+    const props = threadProps("retry-targets", "agent:main:retry-targets", [], {
+      queue: [
+        queued("shelf", "On the queue shelf", 1, "failed"),
+        queued("first", "First message", 2, "failed", { sendAttempts: 1, sendRunId: "first-run" }),
+        second,
+      ],
+      onRetryQueuedMessage: retry,
+      onDiscardQueuedMessage: discard,
+    });
+    const { container, rerender } = updatingThread(props);
+    const names = () =>
+      Array.from(container.querySelectorAll(".chat-send-status__retry"), (button) =>
+        button.getAttribute("aria-label"),
+      );
+    await waitForSolid(() =>
+      expect(names()).toEqual(["Retry queued message 1 of 2", "Retry queued message 2 of 2"]),
+    );
+    click(container, '[aria-label="Retry queued message 2 of 2"]');
+    expect(retry).toHaveBeenCalledExactlyOnceWith("second");
+
+    props.queue = [
+      queued("first", "First message", 2, "failed", {
+        sendAttempts: 0,
+        sendSubmittedAtMs: 1,
+        sendRunId: "first-run",
+      }),
+      second,
+    ];
+    props.editingQueuedMessageId = "first";
+    rerender();
+    await waitForSolid(() => expect(names()).toEqual(["Retry queued message"]));
+    click(container, '[aria-label="Retry queued message"]');
+    expect(retry.mock.calls).toEqual([["second"], ["second"]]);
+    expect(container.querySelectorAll(".chat-send-status__discard")).toHaveLength(1);
+    click(container, ".chat-send-status__discard");
+    expect(discard).toHaveBeenCalledExactlyOnceWith("second");
+  });
+
   it("keeps unrelated tool rows idle and discards through the current owner", async () => {
     const firstDiscard = vi.fn();
     const currentDiscard = vi.fn();
@@ -59,13 +107,7 @@ describe("receipt fanout", () => {
         showToolCalls: true,
       },
     );
-    const { transcript, container, rerender } = updatingThread(props);
-    onTestFinished(() => {
-      render(null, container);
-      transcript.dispose();
-    });
-    rerender();
-    transcript.start();
+    const { container, rerender } = updatingThread(props);
     const discard = await waitForSolid(() => required(container, ".chat-send-status__discard"));
 
     for (const index of [1, 2, 3]) {
@@ -120,34 +162,25 @@ describe("receipt fanout", () => {
   });
 
   it("keeps tool identity, focus and disclosure state while dispatching current file actions", async () => {
-    const first = msg(
-      "assistant",
+    const readPair = (id: string, output: string, at: number) =>
       [
-        { type: "text", text: "Inspect the first file." },
-        { type: "toolCall", id: "first", name: "read", arguments: { path: "src/first.ts" } },
-      ],
-      1_000,
-      { __openclaw: { id: "first-call", runId: "tools" } },
-    );
-    const firstResult = msg("toolResult", "First output", 2_000, {
-      toolCallId: "first",
-      toolName: "read",
-      __openclaw: { id: "first-result", runId: "tools" },
-    });
-    const second = msg(
-      "assistant",
-      [
-        { type: "text", text: "Inspect the second file." },
-        { type: "toolCall", id: "second", name: "read", arguments: { path: "src/second.ts" } },
-      ],
-      3_000,
-      { __openclaw: { id: "second-call", runId: "tools" } },
-    );
-    const secondResult = msg("toolResult", "Second output", 4_000, {
-      toolCallId: "second",
-      toolName: "read",
-      __openclaw: { id: "second-result", runId: "tools" },
-    });
+        msg(
+          "assistant",
+          [
+            { type: "text", text: `Inspect the ${id} file.` },
+            { type: "toolCall", id, name: "read", arguments: { path: `src/${id}.ts` } },
+          ],
+          at,
+          { __openclaw: { id: `${id}-call`, runId: "tools" } },
+        ),
+        msg("toolResult", output, at + 1_000, {
+          toolCallId: id,
+          toolName: "read",
+          __openclaw: { id: `${id}-result`, runId: "tools" },
+        }),
+      ] as const;
+    const [first, firstResult] = readPair("first", "First output", 1_000);
+    const [second, secondResult] = readPair("second", "Second output", 3_000);
     const oldOpen = vi.fn();
     const newOpen = vi.fn();
     const props = threadProps(
@@ -163,13 +196,7 @@ describe("receipt fanout", () => {
       },
     );
     props.selectedSession = selectedSession(props);
-    const { transcript, container, rerender } = updatingThread(props);
-    onTestFinished(() => {
-      render(null, container);
-      transcript.dispose();
-    });
-    rerender();
-    transcript.start();
+    const { container, rerender } = updatingThread(props);
     await settleToolBridges(container);
     const summary = await waitForSolid(() => {
       const element = required(container, ".chat-activity-group__summary");
@@ -270,13 +297,7 @@ describe("receipt fanout", () => {
         displayFacts: displayOwner(oldWrite),
       },
     );
-    const { transcript, container, rerender } = updatingThread(props);
-    onTestFinished(() => {
-      render(null, container);
-      transcript.dispose();
-    });
-    rerender();
-    transcript.start();
+    const { container, rerender } = updatingThread(props);
     const link = await waitForSolid(() => required(container, "a.markdown-github-item"));
     expect(link.getAttribute("aria-description")).toBe("Open");
     props.displayFacts = displayOwner(newWrite);
@@ -367,13 +388,7 @@ describe("receipt fanout", () => {
       ],
       { replyMessageAccess: access },
     );
-    const { transcript, container, rerender } = updatingThread(props);
-    onTestFinished(() => {
-      render(null, container);
-      transcript.dispose();
-    });
-    rerender();
-    transcript.start();
+    const { container, rerender } = updatingThread(props);
     await waitForSolid(() =>
       expect(container.querySelector(".chat-reply-attribution--pending")).not.toBeNull(),
     );

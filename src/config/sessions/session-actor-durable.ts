@@ -1,3 +1,4 @@
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
 import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
 import type { OpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution-contract.js";
@@ -15,7 +16,6 @@ import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { createSessionActorReplica } from "./session-actor-replica.js";
 import { createSessionActor } from "./session-actor.js";
 
-/** Capture once; every command borrows the existing physical writer admission. */
 export async function captureDurableSessionActor(params: {
   database: OpenClawAgentDatabaseOptions & { path: string };
   target: SessionActorTarget & {
@@ -55,22 +55,27 @@ function bindDurableSessionActor(
       execution.assertCurrent();
     },
   };
+  const replica = createSessionActorReplica({
+    target: params.target,
+    lifetime,
+    postgres: Boolean(getDatabaseEngineInput("agent")),
+    currentGeneration(postgresWriter) {
+      return execution.capturePreparedGenerationClaim(postgresWriter)?.incarnation;
+    },
+  });
+  const liveWriter = () => replica.read()?.version.postgresWriter;
   return createSessionActor({
     target: params.target,
     lifetime,
-    replica: createSessionActorReplica({
-      target: params.target,
-      lifetime,
-      currentGeneration() {
-        return execution.capturePreparedGenerationClaim()?.incarnation;
-      },
-    }),
+    replica,
     transport: {
       agentId: database.agentId,
-      run: (operation, authorize, concurrentBoardReads, source) => {
-        const prepared = concurrentBoardReads
-          ? execution.capturePreparedGenerationClaim()
-          : undefined;
+      run: (operation, authorize, concurrentBoardReads, source, postgresWriter, chatKeys) => {
+        const postgres = getDatabaseEngineInput("agent");
+        let prepared =
+          concurrentBoardReads && !postgres
+            ? execution.capturePreparedGenerationClaim()
+            : undefined;
         const assertCurrent = () => {
           lifetime.assertCurrent();
           prepared?.assertCurrent();
@@ -80,7 +85,9 @@ function bindDurableSessionActor(
           execution.fileIdentity?.physicalIdentity,
           assertCurrent,
           async (_execution, preparedSource) => {
-            // Cold preparation retains exclusive admission; a qualified append cannot reopen.
+            if (postgres && concurrentBoardReads) {
+              prepared = execution.capturePreparedGenerationClaim();
+            }
             if (prepared) {
               prepared.assertCurrent();
             } else {
@@ -113,6 +120,8 @@ function bindDurableSessionActor(
           prepared ? concurrentBoardReads : undefined,
           source?.workspaceEvidence,
           source?.readCustody,
+          chatKeys ?? [params.target.sessionKey],
+          postgresWriter ?? (postgres && chatKeys ? liveWriter : undefined),
         );
       },
       release: () => execution.release(),
@@ -125,7 +134,6 @@ type AcquisitionTarget = {
   sessionKey: string;
 };
 
-/** One actor contract selects either its durable worker or memory owner at acquisition. */
 export function createSessionActorFactory(
   database: OpenClawAgentDatabaseOptions & { path: string },
 ) {

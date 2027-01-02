@@ -39,7 +39,6 @@ export class LazyHovercardBootstrap<TElement extends HTMLElement> {
   async define(): Promise<void> {
     await ensureCustomElementDefined(this.params.tag, async () => {
       const provider = await this.params.load();
-      // Another loader may register the tag while this import is pending.
       if (!customElements.get(this.params.tag)) {
         customElements.define(this.params.tag, provider);
       }

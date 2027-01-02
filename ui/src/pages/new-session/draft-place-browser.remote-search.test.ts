@@ -50,7 +50,6 @@ describe("remote project search", () => {
     const previousRead = browser.projectSearchRead!;
     browser.changeProjectQuery("current");
     expect(browser.projectSearchRead).toBeNull();
-    // Retirement does not wait for a transport that ignores its AbortSignal.
     await expect(previousRead.completed).resolves.toBeNull();
     await vi.advanceTimersByTimeAsync(PICKER_INPUT_DEBOUNCE_MS);
     const currentRead = browser.projectSearchRead!;
@@ -68,7 +67,6 @@ describe("remote project search", () => {
     request.mockRejectedValueOnce(failure);
     browser.changeProjectQuery("failed");
     await vi.advanceTimersByTimeAsync(PICKER_INPUT_DEBOUNCE_MS);
-    // Closed pickers do not consume the outcome, so failures must not reject here.
     await expect(browser.projectSearchRead!.completed).resolves.toEqual({ error: failure });
 
     request.mockResolvedValueOnce(project);

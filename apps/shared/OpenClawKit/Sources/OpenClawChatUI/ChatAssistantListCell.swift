@@ -13,17 +13,22 @@ struct ChatAssistantListCell: Identifiable {
     let group: ChatAssistantRunGroup
     let position: Int
     private let partIndex: Int
+    private(set) var hasLaterAnswer = false
 
     var part: ChatAssistantRunGroup.Part? {
         self.partIndex < self.group.parts.count ? self.group.parts[self.partIndex] : nil
     }
 
-    var joinsAbove: Bool {
-        self.group.runID != nil && self.partIndex > 0
+    private(set) var joinsAbove = false
+    private(set) var joinsBelow = false
+
+    var isTurnLine: Bool {
+        guard case .row(.delegatedActivity)? = self.part else { return false }
+        return true
     }
 
-    var joinsBelow: Bool {
-        self.group.runID != nil && self.partIndex + 1 < self.group.cellCount
+    private var carriesTurn: Bool {
+        self.isTurnLine ? self.joinsAbove : self.group.runID != nil
     }
 
     /// The messages and tool calls the cell shows. An older page can re-identify a surviving cell:
@@ -144,8 +149,7 @@ struct ChatAssistantListCell: Identifiable {
                 // belong to a historical group; don't guess its placement.
                 if let extra {
                     let part = ChatAssistantRunGroup.Part.row(extra)
-                    guard part.runID == nil || previous.search ||
-                        (part.runID == previous.liveRunID && previous.liveRunID != nil) else { return nil }
+                    guard part.runID == nil || previous.search else { return nil }
                     group = ChatAssistantRunGroup(id: .row(extra.id), runID: nil, parts: [part])
                 }
             } else {
@@ -155,6 +159,7 @@ struct ChatAssistantListCell: Identifiable {
                     guard part.runID == group.runID else { return nil }
                     group.parts.append(part)
                 }
+                if case let .run(_, _, segment) = group.id, segment > 0, group.answerID == nil { return nil }
             }
             var cells = previous.cells
             cells.removeLast(live.group.parts.count + 1)
@@ -165,9 +170,20 @@ struct ChatAssistantListCell: Identifiable {
 
     static func cells(_ groups: ArraySlice<ChatAssistantRunGroup>) -> [Self] {
         var cells: [Self] = []
+        var lastAnswers: [String: Int] = [:]
         cells.reserveCapacity(groups.reduce(0) { $0 + $1.cellCount })
         for group in groups {
+            if case let .run(run, _, segment) = group.id, segment > 0, group.includesLive || group.answerID != nil {
+                lastAnswers[run] = segment
+            }
             self.append(group, to: &cells)
+        }
+        if !lastAnswers.isEmpty {
+            for index in cells.indices {
+                if case let .run(run, _, segment) = cells[index].group.id, segment < lastAnswers[run, default: 0] {
+                    cells[index].hasLaterAnswer = true
+                }
+            }
         }
         return cells
     }
@@ -178,11 +194,24 @@ struct ChatAssistantListCell: Identifiable {
             case let .row(row): Self.rowID(row)
             case let .tool(tool): .tool(tool.runID, tool.id)
             }
-            cells.append(Self(id: id, group: group, position: cells.count, partIndex: index))
+            self.join(Self(id: id, group: group, position: cells.count, partIndex: index), to: &cells)
         }
         if group.includesLive {
-            cells.append(Self(id: .live, group: group, position: cells.count, partIndex: group.parts.count))
+            self.join(
+                Self(id: .live, group: group, position: cells.count, partIndex: group.parts.count),
+                to: &cells)
         }
+    }
+
+    private static func join(_ cell: Self, to cells: inout [Self]) {
+        var cell = cell
+        if let above = cells.indices.last {
+            cell.joinsAbove = cell.group.runID != nil && cell.partIndex > 0 ||
+                cells[above].carriesTurn && cell.part?.boundaryID == nil &&
+                (cell.isTurnLine || cells[above].isTurnLine && cell.group.runID != nil)
+            cells[above].joinsBelow = cell.joinsAbove
+        }
+        cells.append(cell)
     }
 }
 

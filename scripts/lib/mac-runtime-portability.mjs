@@ -3,11 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-// The verifier owns containment and loader policy; inventory only observes types.
 function auditMacPortability(runtime, executable, app = false) {
   const inside = (candidate) => candidate === runtime || candidate.startsWith(`${runtime}/`);
   const systemLibrary = (candidate) => {
-    // A system-looking prefix must not hide a load path that escapes with ../.
     const normalized = path.normalize(candidate);
     return normalized.startsWith("/usr/lib/") || normalized.startsWith("/System/Library/");
   };
@@ -31,8 +29,6 @@ function auditMacPortability(runtime, executable, app = false) {
       }
       const magic = header.readUInt32BE(0);
       sliceCount = magic === 0xcafebabe || magic === 0xcafebabf ? header.readUInt32BE(4) : 1;
-      // Stable descriptor labels keep filenames out of the tool's record framing.
-      // Explicit all-slice selection is required even when a host slice exists.
       output = execFileSync("/usr/bin/otool", ["-arch", "all", "-h", "-l", "/dev/fd/3"], {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe", fd],
@@ -69,7 +65,6 @@ function auditMacPortability(runtime, executable, app = false) {
       }
       const commands = blocks.flatMap((block) => {
         const command = /^\s*cmd (LC_\w+)$/mu.exec(block)?.[1];
-        // LC_ID_DYLIB is an install ID, not a file the loader will open.
         if (!command || !/^LC_(?:LOAD.*DYLIB|REEXPORT_DYLIB|RPATH)$/u.test(command)) {
           return [];
         }
@@ -144,8 +139,6 @@ function auditMacPortability(runtime, executable, app = false) {
       inspected.add(key);
       const rpaths = [...rpathsFor(filename, slice, entrypoint), ...inheritedRpaths];
       for (const { command, value } of slice.commands) {
-        // Swift Build can retain unused toolchain search paths. Only resolved
-        // load dependencies must be portable; the runtime's stricter audit stays separate.
         if (command === "LC_RPATH") {
           continue;
         }
@@ -177,15 +170,11 @@ function auditMacPortability(runtime, executable, app = false) {
         }
       }
     }
-    // Each MH_EXECUTE starts a fresh dyld process, including nested Sparkle,
-    // MLX, and runtime helpers. Sibling executables never supply its runpaths.
     for (const entrypoint of executables) {
       for (const slice of images.get(entrypoint)) {
         visit(entrypoint, slice, entrypoint, [], new Set());
       }
     }
-    // dlopen-only libraries are absent from executable load-command graphs.
-    // Runtime addons keep Bun as their host; other app libraries use OpenClaw.
     const privateRuntime = path.join(runtime, "Contents/Resources/runtime");
     for (const [filename, slices] of images) {
       const entrypoint = filename.startsWith(`${privateRuntime}/`)
@@ -211,7 +200,6 @@ function auditMacPortability(runtime, executable, app = false) {
   for (const filename of native) {
     const slices = filename === resolvedExecutable ? executableSlices : loadSlices(filename);
     for (const { architecture, commands } of slices) {
-      // A working slice must not supply missing loader paths to another slice.
       const rpaths = [
         ...(executableRpaths.get(architecture) ?? []),
         ...commands.filter(({ command }) => command === "LC_RPATH"),

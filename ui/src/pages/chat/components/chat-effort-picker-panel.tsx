@@ -8,8 +8,8 @@ import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { createMediaQuerySource } from "../../../lib/reactive/platform.ts";
 import { ChatAccessProgramControl } from "./chat-access-program-control.tsx";
 import { formatEffortLabel, type ChatEffortPickerParams } from "./chat-effort-picker.tsx";
+import "./chat-effort-picker-panel.css";
 
-/** Speed radio behavior; the session preference remains the caller's state. */
 function ChatPreferenceSegments<T extends string>(props: {
   label: string;
   options: readonly { value: T; label: string; disabled?: boolean }[];
@@ -109,6 +109,7 @@ type ChatEffortPickerPanelProps = Pick<
     sliderStops: ChatEffortPickerParams["thinking"]["options"];
     showReasoning: boolean;
     hasThinkingOverride: boolean;
+    adjusted: boolean;
     selectedThinkingValue: string;
     sliderIndex: number;
     sliderUnanchored: boolean;
@@ -179,7 +180,6 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
       if (!element || !animation || animation.playState === "finished") {
         return undefined;
       }
-      // Freeze the current light and halo before fading; cancelling first would snap to zero.
       const { opacity, transform, boxShadow } = getComputedStyle(element);
       animation.cancel();
       return element.animate(
@@ -246,7 +246,6 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
       );
     }
   };
-  // Catalog and status refreshes must not overwrite an uncommitted native drag.
   const committedSliderValue = createMemo(() => String(view().sliderIndex));
   const sliderFraction = (index: number, count: number) => (count > 1 ? index / (count - 1) : 0);
   const syncSliderPreview = (
@@ -316,7 +315,11 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
     input.value = String(index);
     animateChange(previewIndex ?? view().sliderIndex, index);
     resetSliderPreview(input);
-    if (props.thinkingDisabled || !stop || stop.value === view().selectedThinkingValue) {
+    if (
+      props.thinkingDisabled ||
+      !stop ||
+      (!view().adjusted && stop.value === view().selectedThinkingValue)
+    ) {
       return;
     }
     void props.onThinkingSelect(stop.value, props.sessionKey);
@@ -420,7 +423,7 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                 ref={liveValue(committedSliderValue)}
                 data-chat-thinking-slider="true"
                 data-chat-thinking-values={view()
-                  .sliderStops.map((stop) => stop.value)
+                  .sliderStops.map((stop) => stop.value || "default")
                   .join(",")}
                 aria-label={t("chat.selectors.thinkingLevel")}
                 aria-valuetext={view().reasoningValueLabel}
@@ -442,7 +445,7 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                 }}
                 onClick={(event: MouseEvent) => {
                   if (
-                    view().sliderUnanchored &&
+                    (view().sliderUnanchored || view().adjusted) &&
                     !pointerCommitted &&
                     // SAFETY: This click handler belongs to the range input.
                     Number((event.currentTarget as HTMLInputElement).value) === view().sliderIndex
@@ -500,13 +503,13 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                   "chat-controls__reasoning-option--selected": view().onlyStopSelected,
                 },
               ]}
-              data-chat-thinking-option={view().onlyStop?.value}
+              data-chat-thinking-option={view().onlyStop?.value || "default"}
               type="button"
               aria-pressed={view().onlyStopSelected ? "true" : "false"}
               disabled={props.thinkingDisabled}
               onClick={(event: MouseEvent) => {
                 event.stopPropagation();
-                if (props.thinkingDisabled || view().onlyStopSelected) {
+                if (props.thinkingDisabled || (view().onlyStopSelected && !view().adjusted)) {
                   event.preventDefault();
                   return;
                 }

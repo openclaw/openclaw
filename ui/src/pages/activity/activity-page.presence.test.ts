@@ -81,21 +81,20 @@ it("expires presence without replacing its disclosure and stops on page disposal
     try {
       publishPresence(Date.now() - 119_000);
       const identity = page.container.querySelector('[data-activity-identity="person"]')!;
-      const details = identity.querySelector<HTMLDetailsElement>(
-        ".activity-feed__connection-details",
-      )!;
-      details.open = true;
-      expect(identity.querySelector(".settings-status")?.textContent).toContain("Online · Active");
+      const presence = identity.querySelector<HTMLElement>(".activity-profile__presence")!;
+      const trigger = presence.querySelector(".activity-profile__presence-trigger");
+      expect(presence.dataset.presence).toBe("active");
+      expect(presence.textContent).toContain("Online");
 
       await vi.advanceTimersByTimeAsync(1_000);
       flush();
-      expect(identity.querySelector(".settings-status")?.textContent).toContain("Online · Idle");
+      expect(presence.dataset.presence).toBe("idle");
+      expect(presence.textContent).toContain("Idle for 2m");
       expect(page.container.querySelector('[data-activity-identity="person"]')).toBe(identity);
-      expect(identity.querySelector(".activity-feed__connection-details")).toBe(details);
-      expect(details.open).toBe(true);
+      expect(presence.querySelector(".activity-profile__presence-trigger")).toBe(trigger);
 
       publishPresence(Date.now());
-      expect(identity.querySelector(".settings-status")?.textContent).toContain("Online · Active");
+      expect(presence.dataset.presence).toBe("active");
       const disposedExpiry = latestExpiry();
       page.dispose();
       expect(clearedTimers).toHaveBeenCalledWith(disposedExpiry);

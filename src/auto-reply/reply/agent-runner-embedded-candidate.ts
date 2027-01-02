@@ -8,6 +8,7 @@ import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
 import { resolveGroupSessionKey } from "../../config/sessions.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { resolveCronSavedSubscription } from "../../cron/inference-binding.js";
 import { logVerbose } from "../../globals.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
@@ -21,6 +22,7 @@ import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal
 import { resolveTerminalReplyDelivery } from "./agent-runner-core.js";
 import {
   createAgentRunEventHandler,
+  type CompactionNoticeState,
   type MessageToolDeliveryState,
 } from "./agent-runner-event-handler.js";
 import type { CompletedAgentAuthSelection } from "./agent-runner-execution.types.js";
@@ -44,7 +46,7 @@ export async function runEmbeddedFallbackCandidate(
     directBlockDeliveries: DirectBlockDelivery[];
     getLifecycleGeneration: () => string;
     onLifecycleGeneration: (generation: string) => void;
-    notifyUserAboutCompaction: boolean;
+    compactionNotices: CompactionNoticeState;
     messageToolDeliveryState: MessageToolDeliveryState;
     onCompactionFacts: (facts: {
       accounting?: CompactionAccountingFact;
@@ -58,19 +60,20 @@ export async function runEmbeddedFallbackCandidate(
   const turn = params.turn;
   const resolveReplyDeliveryFacts: NonNullable<
     SourceReplyRunParams["resolveReplyDeliveryFacts"]
-  > = async (minimumAssistantMessageIndex) => {
+  > = async (minimumAssistantMessageIndex, refusedAssistantMessageIndex) => {
     let source: ReplyDeliveryState = "pending";
     const terminal = await resolveTerminalReplyDelivery({
       blockReplyPipeline: turn.blockReplyPipeline,
       directBlockDeliveries: params.directBlockDeliveries,
       minimumAssistantMessageIndex,
-      resolveReplyDelivery: async (minimum) => {
-        const facts = await turn.opts?.resolveReplyDeliveryFacts?.(minimum);
+      refusedAssistantMessageIndex,
+      resolveReplyDelivery: async (minimum, refused) => {
+        const facts = await turn.opts?.resolveReplyDeliveryFacts?.(minimum, refused);
         if (facts) {
           source = facts.source;
           return facts.terminal;
         }
-        source = (await turn.opts?.resolveReplyDelivery?.(minimum)) ?? "missing";
+        source = (await turn.opts?.resolveReplyDelivery?.(minimum, refused)) ?? "missing";
         return source;
       },
     });
@@ -92,7 +95,7 @@ export async function runEmbeddedFallbackCandidate(
     provider: params.provider,
     runId: params.runId,
     promptCacheKey: turn.opts?.promptCacheKey,
-    allowTransientCooldownProbe: params.allowTransientCooldownProbe,
+    cooldownProbe: params,
     model: params.model,
     agentRuntime: params.plan.runtime,
   });
@@ -115,13 +118,13 @@ export async function runEmbeddedFallbackCandidate(
     runId: params.runId,
     sessionKey: turn.sessionKey,
     onTerminalEvent: turn.followupRun.run.internalEventExecution?.onTerminalEvent,
+    suppressErrorNotice: turn.followupRun.run.internalEventExecution?.suppressErrorNotice,
     getLifecycleGeneration: params.getLifecycleGeneration,
     resolveTerminationFields: (error) =>
       resolveReplyOperationTerminationFields(error, params.runAbortSignal, turn.replyOperation),
   });
   params.onLifecycleBackstop(lifecycleBackstop);
   try {
-    // Profiler milestone. Exposes pre-dispatch delay without normal-path logging.
     params.timing.logMilestoneIfSlow({
       runId: params.runId,
       sessionId: turn.followupRun.run.sessionId,
@@ -133,11 +136,21 @@ export async function runEmbeddedFallbackCandidate(
       let toolResultChain: Promise<void> = Promise.resolve();
       const embeddedRunParams: SourceReplyRunParams = {
         ...runBaseParams,
-        beforeRecoveryCompaction: async (recovery) => {
-          if (turn.recoveryMemoryFlushAttempted) {
-            return "skipped: already attempted this turn";
+        savedSubscription: resolveCronSavedSubscription(
+          params.candidateRun.scheduledAutomation?.job,
+          params.provider,
+          params,
+        ),
+        beforeRecoveryCompaction: async ({
+          preflightAdmission,
+          onlyAccount,
+          servedSpeed,
+          reuseChatPrompt,
+          ...recovery
+        }) => {
+          if (turn.recoveryMemoryFlushFailed) {
+            return "skipped: already failed this turn";
           }
-          turn.recoveryMemoryFlushAttempted = true;
           const entry =
             turn.sessionKey && turn.storePath
               ? await readSessionEntryInWorker({
@@ -148,6 +161,7 @@ export async function runEmbeddedFallbackCandidate(
           if (entry?.sessionId !== recovery.sessionId) {
             return "skipped: source session changed";
           }
+          turn.recoveryMemoryFlushFailed = true;
           const flushed = await runMemoryFlushIfNeeded({
             cfg: params.runtimeConfig,
             followupRun: {
@@ -156,6 +170,10 @@ export async function runEmbeddedFallbackCandidate(
               run: { ...candidateRun, ...recovery },
             },
             recoveryContextTokenBudget: recovery.contextTokenBudget,
+            preflightAdmission,
+            onlyAccount,
+            servedSpeed,
+            reuseChatPrompt,
             defaultModel: recovery.model,
             resolvedVerboseLevel: turn.resolvedVerboseLevel,
             sessionEntry: entry,
@@ -165,8 +183,10 @@ export async function runEmbeddedFallbackCandidate(
             storePath: turn.storePath,
             replyOperation: turn.replyOperation,
             abortSignal: params.runAbortSignal,
+            attemptSignal: recovery.signal,
             opts: { runId: params.runId },
           });
+          turn.recoveryMemoryFlushFailed = ["failed", "exhausted"].includes(flushed.outcome);
           return flushed.outcome;
         },
         lifecycleGeneration: params.getLifecycleGeneration(),
@@ -180,6 +200,8 @@ export async function runEmbeddedFallbackCandidate(
           normalizeOptionalString(turn.sessionCtx.GroupSubject),
         groupSpace: normalizeOptionalString(turn.sessionCtx.GroupSpace),
         ...buildFallbackCandidateTurnParams(params),
+        requestedThinkLevel: params.plan.requestedThinkLevel,
+        thinkingTurnExplicit: params.plan.thinkingTurnExplicit,
         ...turn.resumedCollector,
         contextWindow: turn.getActiveSessionEntry()?.contextWindow,
         sessionPromptDelivery: turn.getActiveSessionEntry()?.delivery,
@@ -204,13 +226,10 @@ export async function runEmbeddedFallbackCandidate(
           turn.followupRun.run.suppressTranscriptOnlyAssistantPersistence,
         assistantErrorTranscript: params.assistantErrorTranscript,
         authProfileFailurePolicy: params.authProfileFailurePolicy,
-        ...(params.cyberAccessProgram
-          ? {
-              cyberAccessProgram: params.cyberAccessProgram,
-              ...(params.authProfileId
-                ? { authProfileId: params.authProfileId, authProfileIdSource: "user" as const }
-                : {}),
-            }
+        ...(params.cyberAccessProgram ? { cyberAccessProgram: params.cyberAccessProgram } : {}),
+        ...(params.authProfileId &&
+        (params.cyberAccessProgram || runBaseParams.authProfileIdSource !== "user")
+          ? { authProfileId: params.authProfileId, authProfileIdSource: "user" as const }
           : {}),
         onAutoCompactionSucceeded: (count) => {
           attemptCompactionCount = Math.max(attemptCompactionCount, count);
@@ -220,7 +239,6 @@ export async function runEmbeddedFallbackCandidate(
           return !channel || isMarkdownCapableMessageChannel(channel) ? "markdown" : "plain";
         })(),
         toolProgressDetail: turn.toolProgressDetail,
-        // Marks reply-owned policy; final attempt preparation binds its concrete route.
         toolAuthorityFingerprint: turn.replyOperation?.toolAuthorityFingerprint,
         deferTerminalLifecycle: true,
         onAttemptStart: lifecycleBackstop.beginAttempt,
@@ -260,10 +278,8 @@ export async function runEmbeddedFallbackCandidate(
         },
         blockReplyBreak: turn.resolvedBlockStreamingBreak,
         blockReplyChunking: turn.blockReplyChunking,
-        // Subscriber callbacks are detached. Stage channel presentation before typing I/O.
         onPartialReply: async (payload) => {
           if (params.preserveProgressCallbackStartOrder && turn.pendingToolTasks.size > 0) {
-            // Earlier tool callbacks may still be waiting to enter the reply dispatcher.
             await racePromiseWithAbortSignal(toolResultChain, params.runAbortSignal);
           }
           return params.presentation.presentPartialReply(payload, "embedded");
@@ -273,7 +289,6 @@ export async function runEmbeddedFallbackCandidate(
             turn.opts?.onAssistantMessageStart?.(assistantMessageIndex),
           );
         },
-        // Block streaming already delivers this text as a durable block.
         onCommentaryText:
           turn.opts?.onItemEvent &&
           shouldBridgePreambleEvents(turn.opts) &&
@@ -324,7 +339,7 @@ export async function runEmbeddedFallbackCandidate(
             provider: params.provider,
             model: params.model,
             effectiveSessionId: params.effectiveRun.sessionId,
-            notifyUserAboutCompaction: params.notifyUserAboutCompaction,
+            compactionNotices: params.compactionNotices,
             onCompactionCompleted: () => {
               attemptCompactionCount += 1;
               return attemptCompactionCount;
@@ -332,10 +347,9 @@ export async function runEmbeddedFallbackCandidate(
           });
           return eventHandler(event);
         },
-        // Flush-before-tool requires a handler even when regular block streaming is off.
         onBlockReply: params.presentation.blockReplyHandler,
-        resolveReplyDelivery: async (minimumAssistantMessageIndex) =>
-          (await resolveReplyDeliveryFacts(minimumAssistantMessageIndex)).terminal,
+        resolveReplyDelivery: async (minimum, refused) =>
+          (await resolveReplyDeliveryFacts(minimum, refused)).terminal,
         resolveReplyDeliveryFacts,
         confirmSourceProgress:
           !turn.opts?.resolveReplyDelivery && !turn.opts?.resolveReplyDeliveryFacts
@@ -351,7 +365,6 @@ export async function runEmbeddedFallbackCandidate(
         shouldEmitToolOutput: turn.shouldEmitToolOutput,
         onToolResult: turn.opts?.onToolResult
           ? (payload: ReplyPayload) => {
-              // Serialized delivery preserves tool result order across detached callbacks.
               const delivery = toolResultChain.then(async () => {
                 turn.replyOperation?.recordActivity();
                 const { text, skip } = params.presentation.normalizeStreamingText(payload);
@@ -363,7 +376,6 @@ export async function runEmbeddedFallbackCandidate(
                 }
                 await turn.opts?.onToolResult?.({ ...payload, text });
               });
-              // Keep later results best-effort while exposing this delivery to awaiting owners.
               toolResultChain = delivery.catch((err: unknown) => {
                 logVerbose(`tool result delivery failed: ${String(err)}`);
               });
@@ -394,7 +406,6 @@ export async function runEmbeddedFallbackCandidate(
       maintenanceAuthProfile,
     };
   } finally {
-    // Runtime event/result counts are observable, but cannot prove a durable write target.
     const accounting: CompactionAccountingFact | undefined =
       compactionAccounting ??
       (attemptCompactionCount > 0

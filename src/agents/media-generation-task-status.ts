@@ -7,7 +7,6 @@ import {
 
 export const IMAGE_GENERATION_TASK_KIND = "image_generation";
 
-/** Image generation keeps multi-task status and prompt-specific duplicate lookup. */
 export const {
   listActiveTasksForSession: listActiveImageGenerationTasksForSession,
   findDuplicateGuardTaskForSession: findDuplicateGuardImageGenerationTaskForSession,
@@ -55,12 +54,10 @@ export const {
 
 export const MEDIA_TASKS_HEADING = "## Media Generation Tasks";
 
-/** Shared by embedded and CLI prompts; all sections use this turn's owner snapshot. */
 export async function buildMediaTaskRuntimeContext(params: {
   capabilityToolNames: ReadonlySet<string>;
   sessionKey?: string;
   agentId: string;
-  /** Retained carriers need explicit empty snapshots to supersede older facts. */
   includeEmptySnapshots?: boolean;
 }): Promise<string | undefined> {
   const sections = [

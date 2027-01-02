@@ -9,7 +9,6 @@ import type {
 import { defaultRuntime } from "../runtime.js";
 import { runCap } from "./capability-cli.test-harness.js";
 
-/** Audio and video `--file` paths resolve like the OS does; `--model` pins the requested model. */
 export function registerMediaPathCapabilityCliTests({
   mocks,
   tempDirs,
@@ -85,6 +84,28 @@ export function registerMediaPathCapabilityCliTests({
     expect(defaultRuntime.error).toHaveBeenCalledWith(
       expect.stringContaining(`Cannot ${action} ${path.resolve(file)}: Exceeds 4096 bytes.`),
     );
+  });
+
+  it.each([
+    [
+      "missing",
+      { outcome: "skipped" as const, attachments: [{ attachmentIndex: 0, attempts: [] }] },
+      "No video understanding provider is configured or ready. Configure a video-capable tools.media.models entry, or pass --model <provider/model> after configuring that provider's auth/API key.",
+    ],
+    [
+      "disabled",
+      { outcome: "disabled" as const, attachments: [] },
+      "Video understanding is disabled (tools.media.video.enabled is false). Set tools.media.video.enabled to true, or ask the person who manages this installation to enable it.",
+    ],
+  ])("reports %s video provider guidance", async (_mode, decision, expected) => {
+    mocks.describeVideoFile.mockResolvedValueOnce({
+      text: undefined,
+      decision: { capability: "video", ...decision },
+    });
+    await expect(runCap("infer", "video", "describe", "--file", "clip.mp4")).rejects.toThrow(
+      "exit 1",
+    );
+    expect(defaultRuntime.error).toHaveBeenCalledWith(expect.stringContaining(expected));
   });
 
   it("pins --model, reports actual audio attribution and forwards request hints", async () => {

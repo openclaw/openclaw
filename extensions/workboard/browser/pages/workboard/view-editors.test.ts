@@ -465,7 +465,7 @@ describe("WorkboardView", () => {
     const allowed: boolean[] = [];
     link.addEventListener("click", (event) => {
       allowed.push(!event.defaultPrevented);
-      event.preventDefault(); // Record navigation admission without leaving the test page.
+      event.preventDefault();
     });
     const click = (init: MouseEventInit = {}) =>
       link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init }));
@@ -527,7 +527,6 @@ describe("WorkboardView", () => {
       container.querySelector<HTMLElement>(".workboard-detail__labels-popover"),
       ".workboard-detail__labels-popover",
     );
-    // Native top-layer geometry is covered in the browser; this suite covers editor ownership.
     popup.showPopover = vi.fn();
     const trigger = expectDefined(
       container.querySelector<HTMLButtonElement>(".workboard-detail__text-trigger--labels"),
@@ -779,6 +778,12 @@ describe("WorkboardView", () => {
         await waitForFast(() => expect(state.error).toBe("Note unavailable"));
         renderView();
         expect(note.value).toBe(comment.body);
+        expect(note.readOnly).toBe(true);
+        expect(container.textContent).toContain("Note not confirmed");
+        textButton(container, "Keep editing").click();
+        renderView();
+        expect(client.request).toHaveBeenCalledTimes(1);
+        expect(note.readOnly).toBe(false);
         textButton(container, "Add note").click();
       } else {
         renderView();
@@ -802,6 +807,20 @@ describe("WorkboardView", () => {
         expect(client.request).toHaveBeenCalledTimes(2);
         expect(state.error).toBeNull();
         expect(note.value).toBe("");
+        client.request.mockRejectedValueOnce(new Error("Note unavailable"));
+        note.value = "Discard this copy";
+        note.dispatchEvent(new InputEvent("input", { bubbles: true }));
+        renderView();
+        textButton(container, "Add note").click();
+        await waitForFast(() => expect(state.error).toBe("Note unavailable"));
+        renderView();
+        expect(note.readOnly).toBe(true);
+        textButton(container, "Discard").click();
+        renderView();
+        expect(client.request).toHaveBeenCalledTimes(3);
+        expect(note.readOnly).toBe(false);
+        expect(note.value).toBe("");
+        expect(state.detailCommentDrafts.has(card.id)).toBe(false);
       } else {
         expect(client.request).toHaveBeenCalledWith("workboard.cards.comment", {
           id: card.id,

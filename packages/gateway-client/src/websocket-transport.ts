@@ -136,7 +136,6 @@ export function resolveGatewayWebSocketTransport(
   const options: GatewayWebSocketClientOptions = { ...params.options };
   if (usesTls && params.tlsServerName) {
     const peerName = params.tlsServerName;
-    // SNI accepts DNS names, while certificate identity also permits IP SANs.
     options.servername = isIP(peerName) ? "" : peerName;
     options.checkServerIdentity = (_hostname, certificate) =>
       checkServerIdentity(peerName, certificate);
@@ -147,7 +146,6 @@ export function resolveGatewayWebSocketTransport(
   return { options };
 }
 
-// The enrolled auxiliary streams share pin enforcement without inheriting URL policy.
 export function applyGatewayWebSocketTlsPin(
   options: Pick<GatewayWebSocketClientOptions, "headers" | "rejectUnauthorized" | "finishRequest">,
   expectedFingerprint: string,
@@ -184,7 +182,6 @@ export function applyGatewayWebSocketTlsPin(
           );
           return;
         }
-        // Validate pin before upgrade, including deferred Expect headers.
         for (const [key, value] of deferredHeaders) {
           if (value !== undefined) {
             request.setHeader(key, value);

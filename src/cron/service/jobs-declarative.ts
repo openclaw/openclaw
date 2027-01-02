@@ -1,5 +1,8 @@
+import { omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { CronStoredJob } from "../types.js";
+import { hashCronJobDefinition } from "../definition-hash.js";
+import { deliveryToJson } from "../store/delivery-codec.js";
+import type { CronDelivery, CronStoredJob } from "../types.js";
 
 const CRON_DECLARATIVE_LABEL_MAX_LENGTH = 200;
 
@@ -20,13 +23,33 @@ export function normalizeDeclarativeLabel(
   return normalized;
 }
 
+export function declaredDeliveryFields(delivery: CronDelivery | undefined) {
+  return delivery && deliveryToJson(omitUndefinedFields({ ...delivery }));
+}
+
+export function failureDeliveryIntent(job: CronStoredJob, declared: CronDelivery) {
+  return hashCronJobDefinition({
+    declarationKey: job.declarationKey,
+    declared: declaredDeliveryFields(declared),
+    selected: declaredDeliveryFields(job.delivery),
+  });
+}
+
+export function replaysFailureDelivery(job: CronStoredJob, declared: CronDelivery | undefined) {
+  return Boolean(
+    job.failureDeliveryIntent &&
+    job.declarationKey &&
+    declared &&
+    job.failureDeliveryIntent === failureDeliveryIntent(job, declared),
+  );
+}
+
 export function declarativeFields(job: CronStoredJob, includeEnabled: boolean) {
-  const { operatorSource } = job;
   return {
     pluginCommand: job.pluginCommand,
+    lifetime: job.lifetime,
     schedule: job.schedule,
     streamSandbox: job.streamSandbox,
-    streamOperatorSource: job.streamOperatorSource,
     pacing: job.pacing,
     activeHours: job.activeHours,
     idleOnly: job.idleOnly,
@@ -37,13 +60,9 @@ export function declarativeFields(job: CronStoredJob, includeEnabled: boolean) {
     toolsAllowProvenance: job.toolsAllowProvenance,
     toolsAllowExecTarget: job.toolsAllowExecTarget,
     runtimeAuthority: job.runtimeAuthority,
-    // Each direct Gateway request gets a fresh run ID, even for the same saved grant.
-    operatorSource:
-      operatorSource?.source.kind === "gateway"
-        ? { ...operatorSource, source: { ...operatorSource.source, sourceRunId: undefined } }
-        : operatorSource,
     runtimeAuthorityRecoveryRequired: job.runtimeAuthorityRecoveryRequired,
     delivery: job.delivery,
+    failureDeliveryIntent: job.failureDeliveryIntent,
     displayName: job.displayName,
     ...(includeEnabled
       ? {

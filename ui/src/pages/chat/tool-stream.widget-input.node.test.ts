@@ -100,7 +100,7 @@ it("uses cumulative run-scoped widget snapshots and retires them on result or ca
       ),
     );
   input("run", 1, "<p>First");
-  input("run", 3, "<p>First complete</p><p>Second"); // A dropped intermediate frame needs no replay.
+  input("run", 3, "<p>First complete</p><p>Second");
   input("run", 2, "<p>Stale");
   input("other-run", 1, "<p>Other call");
   input("run", 4, "<p>Wrong session", "different");

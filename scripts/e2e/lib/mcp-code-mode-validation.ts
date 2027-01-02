@@ -2,7 +2,6 @@ type McpCodeModeEvent =
   | { kind: "call"; callId: string; name: string; args: Record<string, unknown> }
   | { kind: "result"; callId: string; isError: boolean; output: unknown };
 
-// This helper also runs from the packaged Docker client without workspace dependencies.
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -37,8 +36,6 @@ function parseOutput(output: unknown): Record<string, unknown> {
   if (!Array.isArray(parsed)) {
     return record(parsed);
   }
-  // Codex native exec/wait returns a status header followed by content items,
-  // not the OpenClaw JSON envelope. Failed/terminated headers never prove success.
   const header = text([parsed[0]]);
   const cellId = /^Script running with cell ID ([^\s\n]+)/u.exec(header)?.[1];
   if (cellId) {
@@ -57,7 +54,6 @@ function parseOutput(output: unknown): Record<string, unknown> {
 
 function callArgs(value: unknown): Record<string, unknown> {
   const args = record(value);
-  // The Codex transcript projector preserves function arguments as serialized JSON.
   return typeof args.arguments === "string" ? record(parseJson(args.arguments)) : args;
 }
 
@@ -73,8 +69,6 @@ function requestOutputs(
   if (start < 0 || !hasAttemptMarker(text(record(input[start]).content), attemptMarker)) {
     return [];
   }
-  // Snapshot toolOutput flattens native content items. Preserve their status header
-  // and every same-ID output so the matcher can reject conflicting observations.
   return input
     .slice(start + 1)
     .filter((item) => {
@@ -86,7 +80,6 @@ function requestOutputs(
     })
     .map((item) => {
       const entry = record(item);
-      // The snapshot flag describes only its latest output, not every retained item.
       return {
         output: entry.output,
         isError:
@@ -140,7 +133,6 @@ export function extractMcpCodeModeTranscriptEvidence(
   return evidence;
 }
 
-/** Requests are already bounded by the caller's pre-attempt provider cursor. */
 export function extractMcpCodeModeRequestEvidence(
   requests: readonly unknown[],
   attemptMarker: string,
@@ -151,7 +143,6 @@ export function extractMcpCodeModeRequestEvidence(
     if (typeof request.prompt !== "string" || !hasAttemptMarker(request.prompt, attemptMarker)) {
       continue;
     }
-    // A request consumes the previous result before planning its next call.
     if (typeof request.toolOutputCallId === "string" && request.toolOutputCallId) {
       for (const result of requestOutputs(request, attemptMarker)) {
         evidence.push({

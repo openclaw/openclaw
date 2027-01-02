@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { getNodeSqliteKysely } from "./kysely-sync.js";
+import { createMainThreadStallMonitor } from "./main-thread-stall.js";
 import {
   readEntryIds as readEntries,
   sqliteMaintenanceFixture,
@@ -101,7 +102,6 @@ it.each([String.raw`C:\OpenClaw\agent.sqlite`, String.raw`\\Server\Share\agent.s
     const writer = openDatabase(filename);
     reader.exec("CREATE TABLE proof(value TEXT); PRAGMA busy_timeout=100");
     writer.exec("BEGIN IMMEDIATE");
-    // Native SQLite locking stays real; supply the two measured Windows filename spellings.
     vi.spyOn(reader, "location").mockReturnValue(plain);
     vi.spyOn(writer, "location").mockReturnValue(path.win32.toNamespacedPath(plain));
     mockProcessPlatform("win32");
@@ -118,7 +118,6 @@ it.each([String.raw`C:\OpenClaw\agent.sqlite`, String.raw`\\Server\Share\agent.s
     );
     expect(release).toHaveBeenCalledOnce();
     expect(reader.prepare("SELECT value FROM proof").all()).toEqual([{ value: "committed" }]);
-    // Removing the last service must remove it for both spellings.
     writer.exec("BEGIN IMMEDIATE");
     reader.exec("PRAGMA busy_timeout=20");
     const started = Date.now();
@@ -222,8 +221,6 @@ describe("runSqliteImmediateTransactionSync", () => {
             throw primaryError;
           }),
         );
-        // Even a caller that catches the failure cannot publish or autocommit
-        // a continuation after SQLite has aborted the enclosing transaction.
         expect(stagedValue).toBe("before");
         expect(() =>
           db.prepare("INSERT INTO entries VALUES ('continuation', 'must not persist')").run(),
@@ -340,13 +337,87 @@ describe("runSqliteImmediateTransactionSync", () => {
     },
   );
 
+  it.each([
+    { failure: "full disk", errcode: 13, usable: true },
+    { failure: "active transaction", errcode: 13, usable: true },
+    { failure: "closed connection", errcode: 13, usable: false },
+    { failure: "I/O error", errcode: 1034, usable: false },
+  ])("settles COMMIT refused by $failure (usable: $usable)", ({ failure, errcode, usable }) => {
+    const db = createDatabase();
+    const commitError = Object.assign(new Error(failure), { errcode });
+    const events: string[] = [];
+    const exec = db.exec.bind(db);
+    const spy = vi.spyOn(db, "exec").mockImplementation((sql) => {
+      if (sql === "COMMIT") {
+        if (failure === "closed connection") {
+          db.close();
+        } else if (failure !== "active transaction") {
+          exec("ROLLBACK");
+        }
+        throw commitError;
+      }
+      exec(sql);
+    });
+
+    const error = thrownBy(() =>
+      transaction(db, () => {
+        db.prepare("INSERT INTO entries VALUES ('lost', 'unsaved')").run();
+        stageSqliteTransactionState(db, {
+          stage: () => events.push("stage"),
+          rollback: () => events.push("rollback"),
+          invalidate: () => events.push("invalidate"),
+          commit: () => events.push("commit"),
+        });
+        deferSqlitePostCommitPublication(db, () => events.push("publish"));
+      }),
+    );
+    expect(spy.mock.calls.some(([sql]) => sql === "ROLLBACK")).toBe(
+      failure === "active transaction" || !usable,
+    );
+    spy.mockRestore();
+
+    expect(error).toBe(commitError);
+    expect(events).toEqual(["stage", usable ? "rollback" : "invalidate"]);
+    expect(db.isOpen).toBe(usable);
+    if (usable) {
+      expectRecovery(db);
+    }
+  });
+
+  it("fences a durable commit when timing reports a full disk after SQLite returns", () => {
+    const { db, databasePath } = fileDatabase("CREATE TABLE entries (id TEXT PRIMARY KEY)");
+    const failure = Object.assign(new Error("timing failed"), { errcode: 13 });
+    let wrote = false;
+    const monitor = createMainThreadStallMonitor(() => {
+      if (wrote && db.isOpen && !db.isTransaction) {
+        wrote = false;
+        throw failure;
+      }
+      return performance.now();
+    });
+    try {
+      expect(() =>
+        transaction(db, () => {
+          db.exec("INSERT INTO entries VALUES ('committed')");
+          wrote = true;
+        }),
+      ).toThrow(failure);
+    } finally {
+      monitor.stop();
+    }
+    expect(db.isOpen).toBe(false);
+    expect(readEntries(openDatabase(databasePath))).toEqual(["committed"]);
+  });
+
   it.each(["throw", "promise"] as const)(
     "fences the connection when the commit owner fails after COMMIT (%s)",
     (failure) => {
       const { db, databasePath } = fileDatabase(
         "CREATE TABLE entries (id TEXT PRIMARY KEY, value TEXT)",
       );
-      const ownerError = new Error("commit owner failed after commit");
+      const ownerError = Object.assign(new Error("commit owner failed after commit"), {
+        errcode: 13,
+      });
       const withCommit =
         failure === "throw"
           ? (commit: () => void) => {
@@ -465,7 +536,6 @@ describe("runSqliteImmediateTransaction", () => {
               } catch (error) {
                 primaryError = error;
               } finally {
-                // Keep the admission timer from resuming until its real deadline expires.
                 if (expireDeadline) {
                   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, busyTimeoutMs + 20);
                 }

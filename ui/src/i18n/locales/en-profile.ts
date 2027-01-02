@@ -4,6 +4,22 @@ import { en } from "./en.ts";
 const identity = en.profilePage.identity;
 
 const enProfile = {
+  connection: {
+    scopeUpgrade: {
+      guidance: "Ask an admin to approve this browser in Devices.",
+      roleGuidance: "Only admins can manage access. Ask an admin for access.",
+      request: "Request admin",
+      requesting: "Requesting admin access…",
+      requestingAction: "Requesting…",
+      pending:
+        "Ask an admin to approve this browser in Devices or run {command} on the Gateway. Retry checks the same request. Cancel stops waiting.",
+      retry: "Retry",
+      cancel: "Cancel",
+      rejected: "The admin access request wasn’t approved. Select Retry to request access again.",
+      expired: "The admin access request expired. Select Retry to request access again.",
+      error: "Couldn’t request admin access. Try again. {error}",
+    },
+  },
   profilePage: {
     discord: {
       title: "Discord account",
@@ -17,6 +33,8 @@ const enProfile = {
       connectShort: "Connect",
       disconnect: "Disconnect",
       verified: "Verified",
+      roleAllowsDms: "DMs allowed by role",
+      noRoleDms: "Role doesn’t grant DMs",
       notConnected: "Not connected",
       waiting: "Waiting for Discord…",
       continue: "Continue in Discord",
@@ -102,6 +120,7 @@ const enProfile = {
       linkedEmails: identity.linkedEmails,
       linkedEmailsDescription:
         "Used for sign-in and profile linking. Commit credit can use a different address.",
+      ssoEmail: "SSO email",
       attribution: identity.attribution,
       githubAccount: "GitHub sign-in",
       githubAccountDescription:
@@ -143,7 +162,7 @@ const enProfile = {
 
 export const registerProfileEnglish = Object.assign(
   () => {
-    // Shared menu/search labels stay eager; editor copy loads with its consumers.
+    Object.assign(en.connection, enProfile.connection);
     Object.assign(en.profilePage, {
       discord: enProfile.profilePage.discord,
       channelAccounts: enProfile.profilePage.channelAccounts,

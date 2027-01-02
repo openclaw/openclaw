@@ -27,8 +27,6 @@ describe("resolvePendingDeviceApprovalState", () => {
   });
 
   it("drops non-string role entries from malformed pairing records instead of crashing", () => {
-    // Legacy/malformed on-disk pairing records can carry non-string roles/role (blind-cast JSON);
-    // before the shared-normalizer guard these crashed normalizeRoleList on .trim().
     type PendingArg = Parameters<typeof resolvePendingDeviceApprovalState>[0];
     type PairedArg = NonNullable<Parameters<typeof resolvePendingDeviceApprovalState>[1]>;
     expect(

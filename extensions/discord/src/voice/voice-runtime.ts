@@ -81,7 +81,6 @@ export class DiscordVoiceManager {
     guildId: string;
     channelId: string;
   }) => ReturnType<typeof resolveDiscordTranscriptsCapture>;
-  // Room watchers outlive individual bot sessions; only unsubscribe/destroy retires them.
   private readonly occupancyWatchers = new Set<{ guildId: string; refresh: () => void }>();
   private destroyed = false;
   private readonly abort = new AbortController();
@@ -90,7 +89,6 @@ export class DiscordVoiceManager {
     scheduler: PluginServiceSchedulerV1;
     readPolicy?: DiscordLivePolicyReader;
     client: Client;
-    /** Reads the current runtime config, so hot-reloaded media, model and TTS settings apply. */
     readConfig: () => OpenClawConfig;
     discordConfig: DiscordAccountConfig;
     accountId: string;
@@ -164,6 +162,7 @@ export class DiscordVoiceManager {
       destroyed: () => this.destroyed,
       getTranscripts: this.getTranscripts,
       membership: this.membership,
+      updateChannelNames: (channels) => this.updateChannelNames(channels),
       onLeaveFollowState: (guildId) => this.following.clearFollowedGuild(guildId),
       onSessionStopped: (entry, reason, selfStopped) => {
         const lifecycle = this.guildLifecycles.get(entry.guildId);
@@ -190,6 +189,24 @@ export class DiscordVoiceManager {
       receive: this.receive,
       sessions: this.sessions,
     });
+  }
+
+  updateChannelNames(channels: ReadonlyArray<{ id: string; name?: string | null }>): void {
+    const names = new Map(channels.map(({ id, name }) => [id, name]));
+    for (const entry of this.sessions.values()) {
+      const session = entry.agentSessionContext;
+      const sessionChannelId = session.groupParentId ?? session.groupId ?? "";
+      for (const id of [entry.channelId, sessionChannelId]) {
+        if (names.get(id)) {
+          entry.renamedChannelIds.add(id);
+        }
+      }
+      entry.channelName = names.get(entry.channelId) ?? entry.channelName;
+      if (entry.voiceSession) {
+        entry.voiceSession.agentSessionContext.groupChannel = entry.channelName;
+      }
+      session.groupChannel = names.get(sessionChannelId) ?? session.groupChannel;
+    }
   }
 
   refreshGuildRoster(guildId: string): void {
@@ -321,8 +338,6 @@ export class DiscordVoiceManager {
     const target = { guildId: params.guildId.trim(), channelId: params.channelId.trim() };
     const capture = options?.captureOnly ? this.getTranscripts(target) : undefined;
     const residency = this.guildLifecycles.get(target.guildId);
-    // Configured conversation handoffs retain this source subscription and residency,
-    // rather than borrowing a fresh subscription or a newer join's transport ownership.
     return this.joinOwned(
       params,
       options,
@@ -330,7 +345,6 @@ export class DiscordVoiceManager {
         ? {
             isCurrent: () =>
               capture !== undefined &&
-              // A recording handoff retains pending transport work for this admitted source.
               this.getTranscripts(target)?.subscriptionToken === capture.subscriptionToken &&
               (capture.started || residency?.status !== "starting" || !residency.cancelled),
             isResidencyUnchanged: () => this.guildLifecycles.get(target.guildId) === residency,
@@ -384,7 +398,6 @@ export class DiscordVoiceManager {
       if (this.destroyed) {
         return { ok: false, message: "Discord voice manager is stopped.", guildId, channelId };
       }
-      // A queued recovery must not invalidate the manual join it just waited behind.
       if (!captureIsCurrent()) {
         return { ok: false, message: "Discord voice join was cancelled.", guildId, channelId };
       }
@@ -399,8 +412,6 @@ export class DiscordVoiceManager {
           if (!resolved.ok) {
             return resolved.error;
           }
-          // Validation claims no residency. Reread joins and entries after the lookup;
-          // never scan an old entry or displace a newer transport with this capture.
           deferredTargetValidated = true;
           continue;
         }
@@ -410,9 +421,6 @@ export class DiscordVoiceManager {
     if (captureOrigin) {
       const entry = this.sessions.get(guildId);
       const autoJoin = this.resolveAutoJoinTarget(guildId);
-      // Recheck after queued joins, before claiming a generation: a valid capture
-      // never displaces existing or configured residency, including during recovery.
-      // A transport left during validation does not turn a dormant start into a join.
       if (
         entry ||
         (autoJoin && (autoJoin.channelId !== channelId || !captureOrigin.isResidencyUnchanged())) ||
@@ -474,7 +482,6 @@ export class DiscordVoiceManager {
         captureIsCurrent()
       );
     };
-    // Reserve before provider callbacks, and hold through the owner's physical cleanup.
     const joinCompletion = createDeferred<void>();
     this.joinTasks.set(guildId, joinCompletion.promise);
     try {
@@ -489,7 +496,6 @@ export class DiscordVoiceManager {
         !isCurrent() ||
         (!result.ok && entry.captureOnly && !entry.transcripts)
       ) {
-        // Stop only this attempt's transport; cancellation or failed promotion can leave no owner.
         if (entry?.generation === generation) {
           await entry.stop("voice join ended without an owner");
         }
@@ -500,8 +506,6 @@ export class DiscordVoiceManager {
           ? { ...result, ok: false, message: "Discord voice join was cancelled." }
           : result;
       }
-      // Starting owns a pending normal join. Commit residency only on success; a failed
-      // promotion keeps the previous owner active so capture, stop, and occupancy still work.
       if (result.ok && !options?.captureOnly) {
         entry.captureOnly = false;
         entry.autoJoinWhenOccupied = options?.autoJoinWhenOccupied === true;
@@ -509,12 +513,10 @@ export class DiscordVoiceManager {
       this.guildLifecycles.set(guildId, { status: "active", generation, instance: entry });
       if (result.ok) {
         this.fatalAutoJoinFailures.delete(`${guildId}:${channelId}`);
-        // Recovery can finish after the last human leaves. Keep capture registered, not presence.
         if (waitingForOccupancy()) {
           await this.leave({ guildId, channelId });
           return waitingResult;
         }
-        // Speech can begin before readiness installs listeners; continuous packets emit no new start.
         if (entry.transcripts) {
           this.receive.captureCurrentSpeakers(entry);
         }
@@ -534,8 +536,6 @@ export class DiscordVoiceManager {
     const guildId = params.guildId.trim();
     const lifecycle = this.guildLifecycles.get(guildId);
     if (lifecycle?.status === "starting") {
-      // Queued initial captures retain this join owner after cleanup. Explicit
-      // leave cancels that intent; retiring another capture does not cancel it.
       lifecycle.cancelled = !options?.captureRetirement;
       this.guildLifecycles.set(guildId, {
         status: "stopped",
@@ -625,8 +625,6 @@ export class DiscordVoiceManager {
     ) {
       return false;
     }
-    // Conversation promotion must not pause an already-ready recorder. A starting
-    // generation may receive only through its exact existing same-channel transport.
     return lifecycle.status === "active"
       ? lifecycle.instance === entry
       : lifecycle.status === "starting" &&
@@ -678,8 +676,6 @@ export class DiscordVoiceManager {
       return { ok: false, message: fatalFailure.message };
     }
 
-    // Capture-triggered work keeps its original source/residency guards through
-    // joinOwned. Ordinary reconciliation alone owns leaving an empty channel.
     if (entry.whenOccupied && !captureOrigin) {
       const humanCount = this.countHumanParticipants(entry);
       if (humanCount === null) {
@@ -720,7 +716,6 @@ export class DiscordVoiceManager {
       { autoJoinWhenOccupied: entry.whenOccupied === true },
       captureOrigin,
     );
-    // A retired capture's late provider failure must not suppress ordinary autoJoin.
     if (captureOrigin && !captureOrigin.isCurrent()) {
       return { ok: false, message: "Discord voice join was cancelled." };
     }

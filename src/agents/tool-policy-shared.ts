@@ -1,9 +1,12 @@
-/**
- *
- * Keeps aliases, groups, profile expansion, and prefix matching consistent across allow/deny paths.
- */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { exactToolGrant, isExactToolGrant, type ToolGrant } from "../shared/tool-grant.js";
+import {
+  IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW,
+  pickSandboxToolPolicy,
+  type SandboxToolPolicyConfig,
+} from "./sandbox-tool-policy.js";
+import type { SandboxToolPolicy } from "./sandbox/types.js";
 import { CORE_TOOL_GROUPS } from "./tool-catalog.js";
 
 export { resolveCoreToolProfilePolicy as resolveToolProfilePolicy } from "./tool-catalog.js";
@@ -12,9 +15,7 @@ export type { ToolProfileId } from "./tool-catalog.js";
 const TOOL_NAME_ALIASES = new Map<string, string>([
   ["bash", "exec"],
   ["apply-patch", "apply_patch"],
-  // v2026.10.1 policies must still govern the renamed Tool Search dispatcher.
   ["tool_call", "dispatch_action"],
-  // Permanent scheduler-tool alias (owner decision, RFC 0026), like bash -> exec.
   ["cron", "automations"],
 ]);
 
@@ -38,10 +39,6 @@ export function isToolExecutionAllowlist(
   return toolsAllow?.[TOOL_EXECUTION_ALLOWLIST] === true;
 }
 
-/**
- * Preserves independent allowlists until a concrete tool surface can evaluate
- * them. Intersections of overlapping globs cannot be represented by one glob list.
- */
 export function attachToolAllowlistIntersection(
   toolsAllow: string[],
   restrictions: readonly string[][],
@@ -54,17 +51,66 @@ export function attachToolAllowlistIntersection(
   return toolsAllow;
 }
 
-/** Reads independent restrictions attached by a modifying-hook merger. */
 export function readToolAllowlistIntersection(
-  toolsAllow: readonly string[],
+  toolsAllow: ToolGrant<readonly string[]>,
 ): readonly string[][] | undefined {
+  if (isExactToolGrant(toolsAllow)) {
+    return undefined;
+  }
   return (toolsAllow as ToolAllowlistWithIntersection)[TOOL_ALLOWLIST_INTERSECTION];
 }
 
-/**
- * Normal (non-error) result for a tool that keeps its schema but sits outside the run's
- * execution allowlist. Background runs treat it as guidance, never as a run failure.
- */
+export function intersectToolPolicies(
+  policy: SandboxToolPolicyConfig | undefined,
+  ceiling: SandboxToolPolicyConfig | undefined,
+): SandboxToolPolicy | undefined {
+  if (!policy || !ceiling) {
+    const only = policy ?? ceiling;
+    return only?.alsoAllow ? pickSandboxToolPolicy(only) : only;
+  }
+  const policies = [policy, ceiling].flatMap((entry) => pickSandboxToolPolicy(entry) ?? []);
+  const limits = policies.flatMap(({ allow }) => {
+    if (!allow) {
+      return [];
+    }
+    return (
+      readToolAllowlistIntersection(allow) ??
+      (allow.length > 0 || isToolExecutionAllowlist(allow) ? [allow] : [])
+    );
+  });
+  const deny = policies.flatMap((entry) => entry.deny ?? []);
+  return pickSandboxToolPolicy({
+    allow: limits.length > 0 ? attachToolAllowlistIntersection(limits.flat(), limits) : undefined,
+    deny: deny.length > 0 ? deny : undefined,
+    [IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW]: policies.some(
+      (entry) => IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW in entry,
+    ),
+  });
+}
+
+export function copyToolGrant(grant: ToolGrant<readonly string[]>): ToolGrant;
+export function copyToolGrant(
+  grant: ToolGrant<readonly string[]> | undefined,
+): ToolGrant | undefined;
+export function copyToolGrant(
+  grant: ToolGrant<readonly string[]> | undefined,
+): ToolGrant | undefined {
+  if (!grant) {
+    return undefined;
+  }
+  if (isExactToolGrant(grant)) {
+    return exactToolGrant([...grant.allow]);
+  }
+  const copy = [...grant];
+  const restrictions = readToolAllowlistIntersection(grant);
+  return restrictions
+    ? attachToolAllowlistIntersection(
+        copy,
+        restrictions.map((list) => list.slice()),
+      )
+    : copy;
+}
+
 export function formatToolExecutionGatedMessage(
   toolName: string,
   allowNames: readonly string[],
@@ -78,7 +124,21 @@ export function isToolExecutionAllowed(allowNames: readonly string[], toolName: 
   return allowNames.some((name) => normalizeToolPolicyName(name) === target);
 }
 
-/** Snapshot exact names for one synchronous batch; never retain this matcher across awaits. */
+export function canReadInstalledSkills(allowNames: readonly string[] | undefined): boolean {
+  return (
+    !allowNames ||
+    isToolExecutionAllowed(allowNames, "read") ||
+    isToolExecutionAllowed(allowNames, "skills_read")
+  );
+}
+
+export function explicitlyGrantsSkillRead(grant: {
+  toolExecutionAllow?: readonly string[];
+  toolsAllow?: readonly string[];
+}): boolean {
+  return isToolExecutionAllowed(grant.toolExecutionAllow ?? grant.toolsAllow ?? [], "skills_read");
+}
+
 export function createToolExecutionMatcher(allowNames: readonly string[]) {
   const allowed = new Set(allowNames.map(normalizeToolPolicyName));
   return (toolName: string) => allowed.has(normalizeToolPolicyName(toolName));
@@ -87,6 +147,16 @@ export function createToolExecutionMatcher(allowNames: readonly string[]) {
 export function normalizeToolPolicyName(name: string): string {
   const normalized = normalizeLowercaseStringOrEmpty(name);
   return TOOL_NAME_ALIASES.get(normalized) ?? normalized;
+}
+
+export function findConfiguredToolAlias(entries: readonly string[] | undefined, name: string) {
+  const canonical = normalizeToolPolicyName(name);
+  if (!entries || entries.some((entry) => normalizeLowercaseStringOrEmpty(entry) === canonical)) {
+    return undefined;
+  }
+  return entries
+    .find((entry) => TOOL_NAME_ALIASES.get(normalizeLowercaseStringOrEmpty(entry)) === canonical)
+    ?.trim();
 }
 
 export function couldNormalizeToolNamePrefixToAllowedTool(
@@ -133,7 +203,6 @@ export function couldNormalizeToolNamePrefixToAllowedTool(
   return false;
 }
 
-/** Normalizes a configured allow/deny list while dropping blank entries. */
 export function normalizeToolList(list?: string[]) {
   if (!list) {
     return [];
