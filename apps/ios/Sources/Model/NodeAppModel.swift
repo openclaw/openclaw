@@ -4828,16 +4828,9 @@ extension NodeAppModel {
             }
             var reconnectOptions = nodeOptions
             reconnectOptions.allowStoredDeviceAuth = true
-            let reconnectConfig = GatewayConnectConfig(
-                url: config.url,
-                stableID: config.stableID,
-                tls: config.tls,
-                token: config.token,
-                bootstrapToken: nil,
-                password: config.password,
-                nodeOptions: reconnectOptions,
-                ingressAuthorization: config.ingressAuthorization,
-                personalTailscaleAuthentication: config.personalTailscaleAuthentication)
+            var reconnectConfig = config
+            reconnectConfig.bootstrapToken = nil
+            reconnectConfig.nodeOptions = reconnectOptions
             self.activeGatewayConnectConfig = reconnectConfig
 
             if self.operatorGatewayTask == nil,

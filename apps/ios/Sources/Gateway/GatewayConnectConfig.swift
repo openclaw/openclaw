@@ -24,7 +24,7 @@ struct GatewayConnectConfig: Sendable {
     }
 
     let token: String?
-    let bootstrapToken: String?
+    var bootstrapToken: String?
     let password: String?
     var nodeOptions: GatewayConnectOptions
     var ingressAuthorization: GatewayIngressAuthorization?
