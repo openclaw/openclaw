@@ -350,9 +350,32 @@ Run only one Gateway per state volume. In Docker Swarm, use `replicas: 1`,
 use `replicas: 1` and the `Recreate` strategy, as the
 [provided manifest](/install/kubernetes) does.
 
-**If the Gateway keeps restarting or exits with code `78`**, it could not migrate the state
-safely. Stop the Gateway and wait until its container or pod is gone. Then run Doctor with
-the same image, mounts, and environment:
+**If the Gateway keeps restarting or exits with code `78`**, check the Gateway logs.
+An invalid config can cause the same exit code as a failed state migration.
+
+With Compose, a Gateway restart can interrupt `openclaw-cli` before Doctor reports
+the problem. Stop the Gateway and run Doctor in a one-off container instead.
+Doctor can restore the last-known-good config. Review the result before restarting.
+
+```bash
+docker compose stop openclaw-gateway
+docker compose run --rm --no-deps --entrypoint node \
+  openclaw-gateway openclaw.mjs doctor --fix
+```
+
+For a syntax error, fix the file named in Doctor's error message. For example, if Doctor
+reports `Failed to parse include file: ./agents.json5`, edit `agents.json5`, not
+`openclaw.json`. Then validate the config:
+
+```bash
+docker compose run --rm --no-deps --entrypoint node \
+  openclaw-gateway openclaw.mjs config validate
+```
+
+Once the problem is resolved, run `docker compose up -d openclaw-gateway`.
+
+Without Compose, stop the Gateway and wait until its container or pod is gone.
+Run Doctor with the same image, mounts, and environment:
 
 ```bash
 docker run --rm -v <openclaw-state>:/home/node/.openclaw <image> openclaw doctor --fix

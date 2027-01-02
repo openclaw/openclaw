@@ -13,6 +13,7 @@ import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts"
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   getAcceptedChatHistorySession,
+  getNewerChatHistorySession,
   getChatHistoryLoadState,
   isExpiredIncognitoSession,
   isInitialChatHistoryUnavailable,
@@ -105,14 +106,8 @@ export function resolveQueuedChatLeaf(
 }
 
 function historyAwaitsResult(host: ChatHost): boolean {
-  const accepted = getAcceptedChatHistorySession(host);
-  if (!accepted || !isSessionAwaitingResult(accepted)) {
-    return false;
-  }
-  const row = chatProviderReviewRow(host);
-  const readAt = ({ snapshotAt, updatedAt }: typeof accepted) =>
-    Math.max(snapshotAt ?? 0, updatedAt ?? 0);
-  return !row || readAt(accepted) > readAt(row);
+  const accepted = getNewerChatHistorySession(host, chatProviderReviewRow(host));
+  return Boolean(accepted && isSessionAwaitingResult(accepted));
 }
 
 export function canSteerSessionTurn(host: ChatHost): boolean {

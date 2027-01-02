@@ -130,6 +130,21 @@ extension NodeAppModel {
         return self.sidebarCredentialBinding(for: gatewayID, config: self.activeGatewayConnectConfig)
     }
 
+    func mediaCredentialBinding(for gatewayID: String, fresh: Bool = false) -> String? {
+        let authority = self.operatorAuthorityGeneration
+        let revision = GatewaySettingsStore.credentialRevision.load(ordering: .relaxed)
+        if let ingress = self.activeGatewayConnectConfig?.ingressAuthorization, !ingress.isCurrent() { return nil }
+        if !fresh, self.connection.operator.connectedInfo != nil, let known = self.knownMediaBinding,
+           known.authority == authority, known.revision == revision,
+           GatewayStableIdentifier.matches(known.gatewayID, gatewayID)
+        {
+            return known.value
+        }
+        let value = self.sidebarCredentialBinding(for: gatewayID, config: self.activeGatewayConnectConfig)
+        self.knownMediaBinding = value.map { (authority, revision, gatewayID, $0) }
+        return value
+    }
+
     private func sidebarCredentialBinding(for gatewayID: String, config: GatewayConnectConfig?) -> String? {
         let credentials = GatewaySettingsStore.loadGatewayCredentials(
             instanceId: GatewaySettingsStore.loadStableInstanceID() ?? "", gatewayStableID: gatewayID)
