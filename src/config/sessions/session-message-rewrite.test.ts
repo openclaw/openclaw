@@ -275,7 +275,11 @@ it("hands deferred transcript reconciliation back with the committed rewrite", a
           "Rewrite fixture",
           (context) => () =>
             applySessionMessageRewrite(
-              { ...selection, expected, message: { role: "user", content: "rewritten" } },
+              {
+                ...selection,
+                expected,
+                message: { role: "user", content: "rewritten", excludeFromContext: true },
+              },
               context,
               (_database, candidate) => candidate,
             ),

@@ -15,6 +15,7 @@ import {
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
 import { readActiveTranscriptEntryAnchor } from "../../config/sessions/session-accessor.sqlite-transcript-admitted-read.js";
+import { rewriteTranscriptMessageAtAnchor } from "../../config/sessions/session-accessor.transcript.js";
 import { waitForSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
 import * as reconcile from "../../config/sessions/session-transcript-reconcile.js";
 import {
@@ -31,6 +32,7 @@ import { preparePersistedUserTurnMessageForTranscriptWrite } from "../../session
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { pendingChatSendDedupeKey } from "../server-shared.js";
+import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
 import {
   holdSessionWriter,
@@ -39,6 +41,7 @@ import {
 import * as attachments from "./chat-send-attachments.js";
 import { useBrowserFollowupFixture } from "./chat-send-pending-inputs.test-support.js";
 import { settleCommittedAssistantMedia } from "./chat-transcript-media-enrichment.js";
+import { initializeSessionReadContext } from "./sessions-read-cache.test-support.js";
 import type { RespondFn } from "./types.js";
 
 vi.mock("node:worker_threads", async () =>
@@ -230,10 +233,10 @@ it("preserves the order of two sends across the same repair", async ({ signal })
   ).toEqual([fixture.params.message, secondParams.message]);
 });
 
-it("rebuilds after outgoing media settles in a large chat and admits a send during the rebuild once", async ({
-  signal,
-}) => {
-  await using fixture = await createRebuildingFixture();
+async function preparePictureReply(
+  fixture: Awaited<ReturnType<typeof createRebuildingFixture>>,
+  originalText: string,
+) {
   const { scope, databaseOptions } = fixture;
   await appendTranscriptMessage(scope, {
     eventId: "long",
@@ -244,7 +247,7 @@ it("rebuilds after outgoing media settles in a large chat and admits a send duri
     eventId: "report",
     message: {
       role: "assistant",
-      content: [{ type: "text", text: "Chart ready.\nMEDIA:" + url }],
+      content: [{ type: "text", text: originalText }],
       stopReason: "stop",
       timestamp: 4,
       __openclaw: { runId: "chart-run" },
@@ -259,16 +262,7 @@ it("rebuilds after outgoing media settles in a large chat and admits a send duri
       .get(scope.sessionId);
   expect(state()).toMatchObject({ needs_rebuild: 0, leaf_event_id: "report" });
   const media = { type: "image" as const, url };
-  const hold = holdReconcileAck(observer, "plan-start", scope.sessionId);
-  const timeout = AbortSignal.timeout.bind(AbortSignal);
-  using timer = vi.spyOn(AbortSignal, "timeout").mockImplementation((milliseconds) => {
-    if (milliseconds === 3000) {
-      hold.release();
-    }
-    return timeout(milliseconds);
-  });
-  let accepted: Awaited<ReturnType<typeof fixture.send>>;
-  try {
+  const settle = async () => {
     const result = await settleCommittedAssistantMedia({
       scope,
       messageId: "report",
@@ -280,6 +274,74 @@ it("rebuilds after outgoing media settles in a large chat and admits a send duri
       assertCurrent() {},
     });
     expect(result?.messageId).toBe("report");
+  };
+  return { state, settle };
+}
+
+it.each([
+  ["changes the", "Chart ready.\nMEDIA:https://example.test/chart.png"],
+  ["adds the first", ""],
+])(
+  "keeps chat.history readable when a picture reply %s caption in a large chat",
+  async (_, originalText) => {
+    await using fixture = await createRebuildingFixture();
+    await initializeSessionReadContext(fixture.context);
+    await getSessionRowProjection(fixture.context)!.ensureMaterialized();
+    const history = async () => {
+      const response = await fixture.send("chat.history", {
+        sessionKey: fixture.scope.sessionKey,
+        limit: 1,
+      });
+      const [ok, payload, error] = response.mock.calls[0]!;
+      expect(ok, error?.message).toBe(true);
+      return payload;
+    };
+    await history();
+    const { state, settle } = await preparePictureReply(fixture, originalText);
+    const hold = holdReconcileAck(observer, "plan-start", fixture.scope.sessionId);
+    try {
+      await settle();
+      expect(state()).toMatchObject({ needs_rebuild: 0, leaf_event_id: "report" });
+      expect(await history()).toMatchObject({
+        messages: [
+          {
+            role: "assistant",
+            content: [{ type: "text", text: "Chart ready." }, { type: "image" }],
+          },
+        ],
+      });
+    } finally {
+      observer.onTask = undefined;
+      hold.release();
+    }
+  },
+);
+
+it("rebuilds after a message leaves the context of a large chat and admits a send during the rebuild once", async ({
+  signal,
+}) => {
+  await using fixture = await createRebuildingFixture();
+  const { scope } = fixture;
+  const { state, settle } = await preparePictureReply(
+    fixture,
+    "Chart ready.\nMEDIA:https://example.test/chart.png",
+  );
+  const hold = holdReconcileAck(observer, "plan-start", scope.sessionId);
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  using timer = vi.spyOn(AbortSignal, "timeout").mockImplementation((milliseconds) => {
+    if (milliseconds === 3000) {
+      hold.release();
+    }
+    return timeout(milliseconds);
+  });
+  let accepted: Awaited<ReturnType<typeof fixture.send>>;
+  try {
+    await settle();
+    const anchor = readActiveTranscriptEntryAnchor({ ...scope, entryId: "long" });
+    await rewriteTranscriptMessageAtAnchor(anchor!, (message) => ({
+      ...(message as Record<string, unknown>),
+      excludeFromContext: true,
+    }));
     await withinTest(hold.paused, signal);
     fixture.params.expectedLeafEntryId = "report";
     accepted = await fixture.send();

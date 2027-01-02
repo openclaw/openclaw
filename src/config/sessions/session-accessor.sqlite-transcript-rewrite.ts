@@ -24,6 +24,7 @@ import { withSessionActorTranscriptRewrite } from "./session-actor-transcript-pu
 import { modelContextPageWriteScope } from "./session-model-context-pages.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import {
+  activeMessagesOwnIdentities,
   markSessionTranscriptIndexDirtyInTransaction,
   replaceTranscriptSearchTextInTransaction,
   sessionTranscriptIndexNeedsReconcile,
@@ -83,10 +84,11 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
     !projectionUnchanged &&
     projectionCurrent &&
     !options.legacyTextStorage &&
-    isTranscriptV2(database.db, resolved.sessionId) &&
     rewrites.every((row) =>
       transcriptRewritePreservesActivePath(row.expectedEventJson, row.eventJson),
-    );
+    ) &&
+    (isTranscriptV2(database.db, resolved.sessionId) ||
+      activeMessagesOwnIdentities(database.db, resolved.sessionId));
   const single = rewrites.length === 1 ? rewrites[0] : undefined;
   const confirmation =
     options.confirmRecording &&

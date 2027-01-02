@@ -14,6 +14,7 @@ import {
 import { readSessionTranscriptBoundedMessageTailPage } from "./session-accessor.sqlite-active-events.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { readActiveTranscriptStats } from "./session-accessor.sqlite-history.test-support.js";
+import { seedUnindexedTranscriptForTest } from "./session-accessor.sqlite-import.test-support.js";
 import {
   readTranscriptEventRows,
   readTranscriptEventRowsDigest,
@@ -453,7 +454,7 @@ it("keeps oversized metadata current but hides changed text until the real worke
     using work = observeSql(db, ["fts"], (sql) =>
       /\bsession_transcript_fts\b/i.test(sql) ? "fts" : null,
     );
-    rewrite({ ...rewriteEvents[1], message: { ...message, content: "changed" } });
+    rewrite({ ...rewriteEvents[1], timestamp: 1, message: { ...message, content: "changed" } });
     expect(work.counts.fts).toBe(0);
     expect(sessionTranscriptIndexNeedsReconcile(db, scope.sessionId)).toBe(true);
     expect(() => readActiveTranscriptStats(scope)).toThrow(
@@ -466,6 +467,86 @@ it("keeps oversized metadata current but hides changed text until the real worke
       { messageId: "user" },
     ]);
     expect(readActiveTranscriptStats(scope).eventCount).toBe(2);
+  });
+});
+
+it("updates search in a large chat when text changes, clears or first appears", async () => {
+  const events = [
+    timedMessageEvent("old", null, "2026-09-01T00:00:01.000Z", {
+      role: "assistant",
+      content: "shared original",
+      provenance: "x".repeat(SYNC_REBUILD_MAX_BYTES + 1),
+    }),
+    timedMessageEvent("new", "old", "2026-09-01T00:00:02.000Z", {
+      role: "user",
+      content: "shared question",
+    }),
+  ];
+  await withRewriteFixture(async ({ db, rewrite, scope }) => {
+    await waitForSessionTranscriptIndexReconcile(scope);
+    const hits = (query: string, order?: "recent") =>
+      searchSessionTranscripts({ ...scope, query, order }).hits.map((hit) => hit.messageId);
+    for (const [content, found] of [
+      ["shared edited", ["new", "old"]],
+      ["", ["new"]],
+      ["shared caption", ["new", "old"]],
+    ] as const) {
+      rewrite({ ...events[0], message: { ...events[0]!.message, content } }, 0);
+      expect(sessionTranscriptIndexNeedsReconcile(db, scope.sessionId)).toBe(false);
+      expect(readActiveTranscriptStats(scope).eventCount).toBe(2);
+      expect(hits("shared", "recent")).toEqual(found);
+    }
+    expect(hits("caption")).toEqual(["old"]);
+    expect(hits("original")).toEqual([]);
+    expect(hits("edited")).toEqual([]);
+  }, events);
+});
+
+it.each([
+  ["only the edited copy owns the ID", [1, 2]],
+  ["no copy owns the ID", []],
+])("keeps every copy of a repeated message ID searchable when %s", async (_, identitySeqs) => {
+  await withOpenClawTestState({ label: "rewrite-repeated-id" }, async (state) => {
+    const { scope, db, write } = createTranscriptFixture(state, "repeated-id");
+    const message = (id: string, content: string) => ({
+      type: "message",
+      id,
+      message: { role: "user", content },
+    });
+    const events = [
+      message("a", "first copy"),
+      message("b", "between"),
+      message("a", "second copy"),
+    ];
+    await seedUnindexedTranscriptForTest({
+      ...scope,
+      entry: { sessionId: scope.sessionId, updatedAt: 1 },
+      events: events.map((event, seq) => ({
+        session_id: scope.sessionId,
+        seq,
+        created_at: seq + 1,
+        event_json: JSON.stringify(event),
+      })),
+    });
+    const own = db.prepare(
+      "INSERT INTO transcript_event_identities (session_id, event_id, seq, event_type, created_at) VALUES (?, ?, ?, 'message', 1)",
+    );
+    identitySeqs.forEach((seq) => own.run(scope.sessionId, events[seq]!.id, seq));
+    const hits = () =>
+      ["first", "second", "edited"].map(
+        (query) => searchSessionTranscripts({ ...scope, query }).hits.length,
+      );
+    expect(hits()).toEqual([1, 1, 0]);
+    write((database) =>
+      rewriteSqliteTranscriptEventRowsInTransaction(database, scope, [
+        {
+          seq: 2,
+          expectedEventJson: JSON.stringify(events[2]),
+          event: message("a", "edited copy"),
+        },
+      ]),
+    );
+    expect(hits()).toEqual([1, 0, 1]);
   });
 });
 

@@ -1810,9 +1810,9 @@ const reviewedOperations = new Map([
       },
       {
         tier: "T3",
-        operations: ["replaceTranscriptSearchTextInTransaction"],
+        operations: ["activeMessagesOwnIdentities", "replaceTranscriptSearchTextInTransaction"],
         evidence:
-          "Called only by rewriteSqliteTranscriptEventRowsInTransaction when isTranscriptV2 is true. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+          "Called only by rewriteSqliteTranscriptEventRowsInTransaction, and only when a rewrite changes search text. Those rewrites run in session-message-rewrite.worker.ts or in the native adapters of session-message-rewrite.ts and session-transcript-correction.ts, each under !isMainThread. The media persistence migration also calls it, but moves only attachment fields, so search text stays equal and neither operation runs.",
       },
       {
         tier: "T3",
