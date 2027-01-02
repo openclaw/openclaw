@@ -41,7 +41,12 @@ export const PluginNotificationsListResultSchema = closedObject({
   items: Type.Array(PluginNotificationItemSchema, {
     maxItems: PLUGIN_NOTIFICATION_LIST_MAX_ITEMS,
   }),
-  mutedPluginIds: Type.Array(PluginNotificationIdSchema, { uniqueItems: true }),
+  mutedPlugins: Type.Array(
+    closedObject({
+      id: PluginNotificationIdSchema,
+      name: Type.String({ minLength: 1, maxLength: 256 }),
+    }),
+  ),
 });
 export const PluginNotificationsDismissParamsSchema = closedObject({
   ids: Type.Array(PluginNotificationIdSchema, {

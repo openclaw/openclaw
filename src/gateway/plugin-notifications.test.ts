@@ -111,7 +111,10 @@ it("hides muted and unavailable plugins without deleting their items", () =>
   withNotifications(async ({ notifications, installed }) => {
     await notifications.publish("decide", decision());
     await notifications.mute(josh, { pluginId: "decide", muted: true });
-    expect(await notifications.list(josh)).toMatchObject({ items: [], mutedPluginIds: ["decide"] });
+    expect(await notifications.list(josh)).toMatchObject({
+      items: [],
+      mutedPlugins: [{ id: "decide", name: "Decide" }],
+    });
     await notifications.mute(josh, { pluginId: "decide", muted: false });
     installed.clear();
     expect(await titles(notifications, josh)).toEqual([]);
@@ -119,12 +122,16 @@ it("hides muted and unavailable plugins without deleting their items", () =>
     expect(await titles(notifications, josh)).toEqual(["Pick a color"]);
   }));
 
-it("ends a pending alert once the item is cleared", () =>
+it("alerts only people who can still see the item", () =>
   withNotifications(async ({ notifications, onAlert }) => {
     await notifications.publish("decide", decision());
     const alert = onAlert.mock.calls[0]![0];
-    expect(alert.isCurrent()).toBe(true);
+    expect([josh, reader, outsider].map(alert.canReceive)).toEqual([true, false, false]);
+    await notifications.mute(josh, { pluginId: "decide", muted: true });
+    expect(alert.canReceive(josh)).toBe(false);
+    await notifications.mute(josh, { pluginId: "decide", muted: false });
+    expect(alert.canReceive(josh)).toBe(true);
     await notifications.clear("decide", "decision:D-1");
-    expect(alert.isCurrent()).toBe(false);
+    expect(alert.canReceive(josh)).toBe(false);
     expect(await titles(notifications, josh)).toEqual([]);
   }));

@@ -68,11 +68,9 @@ type Rows = ReturnType<typeof readPluginNotificationRows>;
 type Row = Rows["notifications"][number];
 type Viewer = { client: GatewayClient; profileId: string };
 export type PluginNotificationAlert = {
-  pluginName: string;
   item: PluginNotificationItem;
-  audience: PluginNotificationAudience;
   requiredScopes: readonly OperatorScope[];
-  isCurrent: () => boolean;
+  canReceive: (client: GatewayClient) => boolean;
 };
 
 export type PluginNotificationsOptions = {
@@ -242,12 +240,15 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
       gatewayInstanceId: options.gatewayInstanceId,
       revision,
       items: visible(current, viewer).map(({ item }) => item),
-      mutedPluginIds: mutedPluginIds(current, viewer.profileId),
+      mutedPlugins: mutedPluginIds(current, viewer.profileId).map((id) => ({
+        id,
+        name: options.readPluginName(id) ?? id,
+      })),
     };
   }
 
   function signature(result: PluginNotificationsListResult): string {
-    return sha256Hex(JSON.stringify([result.items, result.mutedPluginIds]));
+    return sha256Hex(JSON.stringify([result.items, result.mutedPlugins]));
   }
 
   function publishViews(): void {
@@ -318,26 +319,37 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
       publishViews();
       const pluginName = options.readPluginName(pluginId);
       if (result.alerted && parsed.kind === "action" && pluginName && options.onAlert) {
-        const isCurrentRow = (row: Row) =>
-          row.plugin_id === pluginId &&
-          row.entry_key === parsed.key &&
-          Number(row.alerted_at_ms) === result.alertedAt;
-        const row = rows?.notifications.find(isCurrentRow);
+        const row = rows?.notifications.find(
+          (entry) => entry.plugin_id === pluginId && entry.entry_key === parsed.key,
+        );
         if (row) {
+          const id = itemId(row);
           options.onAlert({
-            pluginName,
-            audience: parsed.audience,
             requiredScopes: audienceScopes(parsed.audience),
             item: {
-              id: itemId(row),
+              id,
               pluginName,
               kind: "action",
               title: parsed.title,
               ...(parsed.body ? { body: parsed.body } : {}),
               page,
+              ...("sessionKey" in parsed.audience
+                ? {
+                    sessionKey: parsed.audience.sessionKey,
+                    ...(parsed.audience.agentId ? { agentId: parsed.audience.agentId } : {}),
+                  }
+                : {}),
               alertedAt: result.alertedAt,
             },
-            isCurrent: () => !closed && rows?.notifications.some(isCurrentRow) === true,
+            canReceive: (client) => {
+              const viewer = readViewer(client);
+              return Boolean(
+                !closed &&
+                rows &&
+                viewer &&
+                visible(rows, viewer).some((entry) => entry.item.id === id),
+              );
+            },
           });
         }
       }

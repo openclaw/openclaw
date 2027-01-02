@@ -2175,6 +2175,7 @@ const enSettings = {
       agentFinished: "Agent finished",
       agentQuestion: "Agent question",
       humanMentioned: "Someone mentions me",
+      pluginAction: "Plugin needs you",
       scheduledTaskFailed: "Scheduled task failed",
       accountSecurity: "Account security",
       lockScreenDetail: "Lock-screen detail",

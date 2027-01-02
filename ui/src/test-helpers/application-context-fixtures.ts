@@ -21,7 +21,7 @@ const unavailableMentionsCapability = {
   snapshot: {
     phase: "unavailable",
     items: [],
-    mutedPluginIds: [],
+    mutedPlugins: [],
     dismissing: [],
     error: null,
   },

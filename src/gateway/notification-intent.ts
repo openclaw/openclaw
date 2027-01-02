@@ -18,6 +18,7 @@ import { APPROVALS_SCOPE, QUESTIONS_SCOPE } from "./method-scopes.js";
 import type { OwnerAttention } from "./openclaw-id/owner-attention.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import { ADMIN_SCOPE, READ_SCOPE } from "./operator-scopes.js";
+import type { PluginNotificationAlert } from "./plugin-notifications.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
 import type { NotificationRunFacts } from "./server-methods/shared-types.js";
 import type { GatewayClient } from "./server-methods/types.js";
@@ -313,6 +314,35 @@ export function humanMentionNotificationIntent(
     urgency: "normal",
     canReceive: sessionEventVisibility({ event: "human-mentioned", agentId, sessionKeys }),
     ...(snippet ? { detail: `“${snippet}”` } : {}),
+  };
+}
+
+export function pluginNotificationIntent(alert: PluginNotificationAlert): NotificationIntent {
+  const { item } = alert;
+  const search = new URLSearchParams({ plugin: item.page.pluginId, id: item.page.id });
+  for (const [key, value] of Object.entries(item.page.params ?? {})) {
+    search.set(`p.${key}`, value);
+  }
+  const pluginName = normalizeWebPushDisplayLabel(item.pluginName) ?? "A plugin";
+  const detail = sanitizeNotificationDetail(
+    item.body ? `${item.title}\n${item.body}` : item.title,
+    NOTIFICATION_DETAIL_MAX_LENGTH,
+    true,
+  );
+  return {
+    category: "plugin-action",
+    title: "Plugin needs you",
+    identifiedTitle: pluginName,
+    body: "Open OpenClaw to see what it needs.",
+    identifiedBody: "Needs your attention.",
+    tag: `openclaw-plugin-${item.id}`,
+    path: `plugin?${search}`,
+    ...(item.agentId ? { agentId: item.agentId } : {}),
+    sessionKeys: item.sessionKey ? [item.sessionKey] : [],
+    requiredScopes: alert.requiredScopes,
+    urgency: "normal",
+    canReceive: ({ client }) => alert.canReceive(client),
+    ...(detail ? { detail } : {}),
   };
 }
 

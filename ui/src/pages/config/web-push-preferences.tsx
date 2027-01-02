@@ -15,6 +15,7 @@ const WEB_PUSH_CATEGORIES = [
   "agentFinished",
   "agentQuestion",
   "humanMentioned",
+  "pluginAction",
   "scheduledTaskFailed",
   "accountSecurity",
 ] as const;

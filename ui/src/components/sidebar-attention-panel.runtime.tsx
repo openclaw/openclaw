@@ -12,7 +12,12 @@ import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-atte
 import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { bindSheetDismissGesture, slideSheetOut } from "../lib/motion/sheet-dismiss.ts";
-import { projectGateway, projectMentions, projectOverlays } from "../lib/reactive/application.ts";
+import {
+  projectGateway,
+  projectMentions,
+  projectPluginNotifications,
+  projectOverlays,
+} from "../lib/reactive/application.ts";
 import { useApplication } from "../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { createScrollStateRef } from "../lib/reactive/scroll-state.ts";
@@ -551,6 +556,7 @@ export function SidebarAttentionPanel(
     },
   );
   const pluginSource = context.sidebarAttention.pluginNotifications;
+  const pluginNotifications = pluginSource && projectPluginNotifications(pluginSource);
   const pluginExit =
     pluginSource &&
     createSidebarPersonalExit(
@@ -832,6 +838,27 @@ export function SidebarAttentionPanel(
               aria-hidden="true"
             />
           </div>
+          <Show when={selectedTab() === "plugins"}>
+            <For
+              each={pluginNotifications?.read().mutedPlugins ?? []}
+              keyed={(plugin) => plugin.id}
+            >
+              {(plugin) => (
+                <footer class="sidebar-issues-panel__mentions-note">
+                  <span>{t("attention.plugins.muted", { plugin: plugin().name })}</span>
+                  <button
+                    ref={focus.ref()}
+                    type="button"
+                    class="sidebar-issues-panel__action"
+                    aria-label={t("attention.plugins.unmutePlugin", { plugin: plugin().name })}
+                    onClick={() => void pluginSource?.mutePlugin(plugin().id, false)}
+                  >
+                    {t("attention.plugins.unmute")}
+                  </button>
+                </footer>
+              )}
+            </For>
+          </Show>
           <Show when={mentionsTab()}>
             <footer class="sidebar-issues-panel__mentions-note">
               <span>{t("attention.mentions.retention")}</span>

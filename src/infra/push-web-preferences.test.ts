@@ -16,6 +16,7 @@ describe("Web Push notification preferences", () => {
       agentFinished: false,
       agentQuestion: false,
       humanMentioned: false,
+      pluginAction: false,
       scheduledTaskFailed: false,
       accountSecurity: true,
     });

@@ -14,6 +14,7 @@ import { createMentionInbox } from "./mention-inbox.js";
 import { authorizeOperatorScopesForRequiredScope } from "./method-scopes.js";
 import { isProfileInvolvedInSession } from "./notification-authority.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
+import { pluginNotificationIntent } from "./notification-intent.js";
 import { createNotificationSummarizer } from "./notification-summary.js";
 import { createPluginNotifications } from "./plugin-notifications.js";
 import { createPresenceRecipientProjection } from "./presence-projection.js";
@@ -302,6 +303,7 @@ export function createGatewayConnectionState(params: {
       const profile = resolveCurrentUserProfileDisplay(profileId);
       return profile.kind === "resolved" ? profile.profileId : profileId;
     },
+    onAlert: (alert) => notifications.deliver(pluginNotificationIntent(alert)),
   });
   const agentRunSeq = new Map<string, number>();
   const dedupe = new Map<string, import("./server-shared.js").DedupeEntry>();

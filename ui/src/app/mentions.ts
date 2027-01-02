@@ -21,7 +21,7 @@ import type { ApplicationGateway } from "./gateway.ts";
 type PersonalInboxSnapshot<Item> = {
   phase: "unavailable" | "loading" | "ready" | "error";
   items: readonly Item[];
-  mutedPluginIds: readonly string[];
+  mutedPlugins: readonly { id: string; name: string }[];
   dismissing: readonly string[];
   error: string | null;
 };
@@ -30,7 +30,7 @@ type PersonalInboxListResult<Item> = {
   gatewayInstanceId: string;
   revision: number;
   items: Item[];
-  mutedPluginIds?: string[];
+  mutedPlugins?: { id: string; name: string }[];
 };
 
 type PersonalInboxSource = {
@@ -100,7 +100,7 @@ function createPersonalInbox<Item extends { id: string }>(
   let snapshot: PersonalInboxSnapshot<Item> = {
     phase: "unavailable",
     items: [],
-    mutedPluginIds: [],
+    mutedPlugins: [],
     dismissing: [],
     error: null,
   };
@@ -144,7 +144,7 @@ function createPersonalInbox<Item extends { id: string }>(
       publish({
         phase: "ready",
         items: result.items,
-        mutedPluginIds: result.mutedPluginIds ?? [],
+        mutedPlugins: result.mutedPlugins ?? [],
         error: null,
       });
     } catch (error) {

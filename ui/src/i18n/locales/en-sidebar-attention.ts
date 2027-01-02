@@ -85,6 +85,9 @@ const enSidebarAttention = {
     plugins: {
       open: "Open",
       mute: "Mute {plugin}",
+      muted: "{plugin} is muted",
+      unmute: "Unmute",
+      unmutePlugin: "Unmute {plugin}",
       emptyTitle: "Nothing from your plugins.",
       emptyBody: "Plugins can tell you here when they need you or have an update.",
     },
