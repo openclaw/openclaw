@@ -343,8 +343,10 @@ To skip one scanner, use `SKIP=actionlint pnpm check:workflows` or
 `SKIP=zizmor pnpm check:workflows`. The repository checks still run.
 The standard actionlint hook runs with `SKIP`, `PREK_SKIP` and `PREK_BINARY`
 cleared after selection. On platforms with a prek npm package, the checker
-tries an installed prek 0.6.2, then an installed `pre-commit` or
-`python3 -m pre_commit`, before asking pnpm for the pinned prek package.
+tries an installed prek 0.6.2 first. If the pinned actionlint hook is cached,
+it checks whether pnpm can run that prek version offline. Otherwise it tries
+an installed `pre-commit` or `python3 -m pre_commit` before asking pnpm to
+download prek. The stock pre-commit path splits long file lists into batches.
 An installed runner can still need Git or Go downloads on its first run.
 
 If you change a hook, repeat its ID or add global settings, the checker

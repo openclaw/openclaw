@@ -29,7 +29,7 @@ import { resolvePathEnvKey } from "../windows-cmd-helpers.mjs";
 import { parseStrictIntegerOption } from "./strict-integer-option.ts";
 
 export const PREK_VERSION = "0.6.2";
-const PREK_BUILDS = [`prek ${PREK_VERSION}`, `prek ${PREK_VERSION} (8b60ba11d 2026-12-21)`];
+export const PREK_BUILDS = [`prek ${PREK_VERSION}`, `prek ${PREK_VERSION} (8b60ba11d 2026-12-21)`];
 function securityFastPins() {
   const installer = readFileSync(
     new URL("../../.github/actions/install-security-scanners.sh", import.meta.url),
@@ -1166,14 +1166,14 @@ function protectedGoCommands(dir: string, { args = [] }: GoHook) {
   return true;
 }
 
-function protectedGoHook(dir: string, hook: GoHook) {
+function goHookState(dir: string, hook: GoHook) {
   const file = join(dir, ".prek-hook.json");
   const marker = lstatSync(file, { throwIfNoEntry: false });
   if (!marker) {
-    return true;
+    return "cold";
   }
   if (!marker.isFile() || !cacheEntryAllowed(file, marker, "execute")) {
-    return false;
+    return "unsafe";
   }
   try {
     const info: {
@@ -1191,24 +1191,36 @@ function protectedGoHook(dir: string, hook: GoHook) {
       info.repo.rev !== hook.revision ||
       JSON.stringify(info.dependencies) !== JSON.stringify(hook.dependencies ?? [])
     ) {
-      return true;
+      return "cold";
     }
     if (typeof info.toolchain !== "string") {
-      return false;
+      return "unsafe";
     }
     const toolchain =
       process.platform === "win32"
         ? info.toolchain
         : info.toolchain.replaceAll(/\/(?:\.?\/)+/g, "/");
-    return (
+    const trusted =
       sameHookDirectory(info.env_path, dir) &&
       isAbsolute(toolchain) &&
       resolve(toolchain) === toolchain &&
       protectedGoDirectory(dirname(toolchain)) &&
-      protectedGoCommands(dirname(toolchain), hook)
+      protectedGoCommands(dirname(toolchain), hook);
+    if (!trusted) {
+      return "unsafe";
+    }
+    const scanner = join(
+      dir,
+      "bin",
+      process.platform === "win32" ? "actionlint.exe" : "actionlint",
     );
+    if (!lstatSync(scanner, { throwIfNoEntry: false })?.isFile()) {
+      return "cold";
+    }
+    accessSync(scanner, constants.X_OK);
+    return "ready";
   } catch (error) {
-    return error instanceof SyntaxError;
+    return error instanceof SyntaxError ? "cold" : "unsafe";
   }
 }
 
@@ -1225,7 +1237,10 @@ function nearestCacheParent(dir: string) {
   return parent;
 }
 
-function protectedPrekHome(dir: string, hook: GoHook) {
+function protectedPrekHome(dir: string, hook: GoHook, cachedOnly: boolean) {
+  if (cachedOnly && !existsSync(join(dir, "hooks"))) {
+    return undefined;
+  }
   const parent = nearestCacheParent(dir);
   if (parent !== dir) {
     if (!cacheParentsAllowed(join(realpathSync.native(parent), basename(dir)))) {
@@ -1261,19 +1276,29 @@ function protectedPrekHome(dir: string, hook: GoHook) {
     }
   }
   const hooks = join(home, "hooks");
+  let ready = false;
   if (existsSync(hooks)) {
     for (const entry of readdirSync(hooks, { withFileTypes: true })) {
       const child = join(hooks, entry.name);
-      if (
-        !protectedCacheEntry(child) ||
-        (entry.isDirectory() &&
-          (!protectedCacheEntry(join(child, "bin")) ||
-            !protectedGoCommands(join(child, "bin"), hook) ||
-            !protectedGoHook(child, hook)))
-      ) {
+      if (!protectedCacheEntry(child)) {
         return undefined;
       }
+      if (!entry.isDirectory()) {
+        continue;
+      }
+      const bin = join(child, "bin");
+      if (!protectedCacheEntry(bin) || !protectedGoCommands(bin, hook)) {
+        return undefined;
+      }
+      const state = goHookState(child, hook);
+      if (state === "unsafe") {
+        return undefined;
+      }
+      ready ||= state === "ready";
     }
+  }
+  if (cachedOnly && !ready) {
+    return undefined;
   }
   accessSync(home, constants.W_OK);
   return home;
@@ -1416,14 +1441,26 @@ function* prekHomes() {
   }
 }
 
-/** Keep the normalized hook config registered so prek GC preserves its offline environment. */
-export function preparePrekConfig(contents: string, hook: GoHook) {
+function selectPrekConfig(contents: string, hook: GoHook, cachedOnly: boolean) {
   for (const dir of prekHomes()) {
-    const home = tryToolInstall(() => protectedPrekHome(dir, hook));
+    const home = tryToolInstall(() => protectedPrekHome(dir, hook, cachedOnly));
     const file = home && tryToolInstall(() => writeHookConfig(home, Buffer.from(contents)));
     if (home && file) {
       return { home, file };
     }
+  }
+  return undefined;
+}
+
+export function cachedPrekConfig(contents: string, hook: GoHook) {
+  return selectPrekConfig(contents, hook, true);
+}
+
+/** Keep the normalized hook config registered so prek GC preserves its offline environment. */
+export function preparePrekConfig(contents: string, hook: GoHook) {
+  const config = selectPrekConfig(contents, hook, false);
+  if (config) {
+    return config;
   }
   throw new Error(
     "Cannot prepare the pinned Go hook. Set PREK_HOME to a private writable directory.",

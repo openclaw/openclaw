@@ -114,6 +114,119 @@ function readWindowsProbe() {
 
 describe("check-workflows", () => {
   it.skipIf(process.platform === "win32" || !hasPrekPackage()).each([
+    { store: "ready", expected: ["probe", "offline"], status: 7 },
+    { store: "missing-runner", expected: ["probe", "fallback"], status: 0 },
+    { store: "different-revision", expected: ["fallback"], status: 0 },
+    { store: "missing-hook", expected: ["fallback"], status: 0 },
+    { store: "shared", expected: ["fallback"], status: 0 },
+  ])(
+    "chooses the offline prek runner only with a matching protected hook ($store)",
+    ({ store, expected, status }) => {
+      const { temp } = workflowFixture();
+      const base = realpathSync(temp);
+      const bin = path.join(base, "bin");
+      const home = path.join(base, "prek");
+      const hook = path.join(home, "hooks", "go-hook");
+      const tools = path.join(hook, "bin");
+      mkdirSync(bin);
+      mkdirSync(tools, { recursive: true });
+      writeCommand(bin, "node", ["exit 0"]);
+      writeCommand(bin, "pre-commit", [
+        'if [ "$1" = "--version" ]; then exit 0; fi',
+        "echo fallback >> calls",
+      ]);
+      writeCommand(bin, "pnpm", [
+        'test "$1 $2 $3" = "--offline dlx @j178/prek@0.6.2" || exit 21',
+        'if [ "$4" = --version ]; then',
+        "  echo probe >> calls",
+        store === "missing-runner" ? "  exit 1" : "  echo 'prek 0.6.2'",
+        "  exit 0",
+        "fi",
+        'test "$4 $5" = "run --config" && test -f "$6" || exit 22',
+        'test "$7 $8 $9" = "actionlint --files0-from -" || exit 23',
+        'test "$PREK_HOME" = "$HOME/prek" || exit 24',
+        "echo offline >> calls",
+        "/bin/cat > selected",
+        "exit 7",
+      ]);
+      writeFileSync(
+        path.join(hook, ".prek-hook.json"),
+        JSON.stringify({
+          schema_version: 1,
+          language: "golang",
+          repo: {
+            url: "https://github.com/rhysd/actionlint",
+            rev:
+              store === "different-revision"
+                ? "previous"
+                : "011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7",
+          },
+          dependencies: [],
+          env_path: hook,
+          toolchain: path.join(bin, "go"),
+        }),
+      );
+      if (store !== "missing-hook") {
+        writeCommand(tools, "actionlint", ["exit 33"]);
+      }
+      if (store === "shared") {
+        chmodSync(tools, 0o775);
+      }
+      const result = spawnSync(testNodeExecPath, [scriptPath], {
+        cwd: base,
+        encoding: "utf8",
+        env: { PATH: bin, HOME: base, PREK_HOME: home, SKIP: "zizmor" },
+      });
+      expect(result.status, result.stderr).toBe(status);
+      expect(readFileSync(path.join(base, "calls"), "utf8").trimEnd().split("\n")).toEqual(
+        expected,
+      );
+      if (store === "ready") {
+        expect(readFileSync(path.join(base, "selected"), "utf8")).toBe(
+          ".github/workflows/a.yaml\0",
+        );
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || !hasPrekPackage())(
+    "bounds pre-commit argv without dropping a stock workflow",
+    () => {
+      const { temp, workflowDir } = workflowFixture();
+      const bin = path.join(temp, "bin");
+      mkdirSync(bin);
+      const expected = [".github/workflows/a.yaml"];
+      for (let i = 0; i < 175; i++) {
+        const name = `${i} ${"x".repeat(185)}.yml`;
+        writeFileSync(path.join(workflowDir, name), "");
+        expected.push(".github/workflows/" + name);
+      }
+      writeCommand(bin, "node", ["exit 0"]);
+      writeCommand(bin, "pre-commit", [
+        'if [ "$1" = --version ]; then exit 0; fi',
+        'test "$1 $2 $4 $5" = "run --config actionlint --files" || exit 21',
+        'test "$#" -gt 5 || exit 22',
+        'line="$*"',
+        'test "${#line}" -lt 24576 || exit 23',
+        'echo "$3" >> batches',
+        "shift 5",
+        'printf "%s\\n" "$@" >> selected',
+      ]);
+      const result = spawnSync(testNodeExecPath, [scriptPath], {
+        cwd: temp,
+        encoding: "utf8",
+        env: { PATH: bin, HOME: temp, SKIP: "zizmor" },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const batches = readFileSync(path.join(temp, "batches"), "utf8").trimEnd().split("\n");
+      expect(batches.length).toBeGreaterThan(1);
+      expect(new Set(batches).size).toBe(1);
+      const names = readFileSync(path.join(temp, "selected"), "utf8").trimEnd().split("\n");
+      expect(names.toSorted()).toEqual(expected.toSorted());
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || !hasPrekPackage()).each([
     { command: "pre-commit", status: 0 },
     { command: "python3", status: 13 },
   ])("runs stock actionlint once via installed $command before npm", ({ command, status }) => {

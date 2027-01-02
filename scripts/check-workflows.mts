@@ -30,12 +30,14 @@ import {
   installedPrek,
   matchesVersion,
   pinnedActionlintBuild,
+  PREK_BUILDS,
   PREK_VERSION,
   stageZizmor,
   withConfiguredHook,
   withPreCommitStage,
   workflowHookEnv,
   windowsPreCommitPython,
+  cachedPrekConfig,
   preparePrekConfig,
   ZIZMOR_VERSION,
   zizmorWheel,
@@ -596,11 +598,15 @@ function runHookRunner(
     });
     return withConfiguredHook(configText, caches, ({ home, file }) => {
       env.PRE_COMMIT_HOME = home;
-      run(
-        runner.command,
-        [...runner.args, "run", "--config", file, tool, "--files", ...selected],
-        env,
-      );
+      const args = [...runner.args, "run", "--config", file, tool, "--files"];
+      if (plan.kind === "stock" && tool === "actionlint") {
+        const failure = runHookBatches(tool, runner.command, args, [selected], env);
+        if (failure) {
+          throw new WorkflowFailure(failure);
+        }
+        return;
+      }
+      run(runner.command, [...args, ...selected], env);
     });
   };
   if (installed) {
@@ -637,21 +643,43 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
     return runHookRunner(plan, selected, env);
   }
   const local = installedPrek(env);
-  if (!local && hasPrekPackage()) {
+  const packaged = !local && hasPrekPackage();
+  const warm = packaged ? cachedPrekConfig(configText, plan.cache) : undefined;
+  const offline = Boolean(warm && cachedPrekAvailable(env));
+  if (packaged && !offline) {
     const runner = installedPreCommit(env);
     if (runner) {
       return runHookRunner(plan, selected, env, runner);
     }
   }
-  const { home, file } = preparePrekConfig(configText, plan.cache);
+  const { home, file } = warm ?? preparePrekConfig(configText, plan.cache);
   env.PREK_HOME = home;
   const args = ["run", "--config", file, tool, "--files0-from", "-"];
-  if (!local && !hasPrekPackage()) {
+  if (!local && !packaged) {
     return runCargoTool("prek", PREK_VERSION, (command) =>
       runPrek({ command, args: [] }, args, env, selected, tool),
     );
   }
-  runPrek(local, args, env, selected, tool);
+  runPrek(local, args, env, selected, tool, offline);
+}
+
+function npmPrek(env: NodeJS.ProcessEnv, args: string[], offline: boolean) {
+  return createPnpmRunnerSpawnSpec({
+    env,
+    pnpmArgs: [...(offline ? ["--offline"] : []), "dlx", `@j178/prek@${PREK_VERSION}`, ...args],
+  });
+}
+
+function cachedPrekAvailable(env: NodeJS.ProcessEnv) {
+  const spec = npmPrek(env, ["--version"], true);
+  const probe = spawnSync(spec.command, spec.args, {
+    ...spec.options,
+    stdio: "pipe",
+    encoding: "utf8",
+  });
+  return (
+    probe.status === 0 && PREK_BUILDS.includes(probe.stdout.split(/\r?\n/u, 1)[0]?.trim() ?? "")
+  );
 }
 
 function runPrek(
@@ -660,13 +688,11 @@ function runPrek(
   env: NodeJS.ProcessEnv,
   selected: string[],
   tool: HookCache["tool"],
+  offline = false,
 ) {
   const spec = local
     ? { command: local.command, args: [...local.args, ...args], options: { env } }
-    : createPnpmRunnerSpawnSpec({
-        env,
-        pnpmArgs: ["dlx", `@j178/prek@${PREK_VERSION}`, ...args],
-      });
+    : npmPrek(env, args, offline);
   const mask = process.platform === "win32" ? undefined : process.umask(0o077);
   try {
     const result = spawnSync(spec.command, spec.args, {
