@@ -14392,7 +14392,10 @@ struct ChatViewModelTests {
             vm.applyTransportHealth(false)
             vm.applyTransportHealth(true)
         }
-        await transport.waitForState { $0.abortedRunIds.count >= 2 }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await transport.calls.abortedRunIds.count < 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(await transport.calls.abortedRunIds == [runId, runId])
         #expect(await MainActor.run { vm.errorText } == nil)
     }
