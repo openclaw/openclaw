@@ -126,12 +126,25 @@ describe("browser client", () => {
       ["/set/device", { profile }],
       ["/errors", { targetId: "tab & one", clear: "false", profile }],
     ]);
+    expect(calls[1]!.init?.timeoutMs).toBe(25000);
     expect(calls[2]!.init?.method).toBe("POST");
     const deviceBody = calls[2]!.init?.body;
     if (typeof deviceBody !== "string") {
       throw new Error("expected a JSON request body");
     }
     expect(JSON.parse(deviceBody)).toEqual({ targetId: "t1", name: "iPhone 15" });
+  });
+
+  it("passes the text extraction grace to proxy transports", async () => {
+    const requests: Array<{ path: string; timeoutMs?: number }> = [];
+    const target = async (request: { path: string; timeoutMs?: number }) => {
+      requests.push(request);
+      return { ok: true, targetId: "t1", text: "hello", truncated: false };
+    };
+    await expect(
+      browserPageText(target, { targetId: "t1", selector: "#absent", maxChars: 100 }),
+    ).resolves.toMatchObject({ text: "hello" });
+    expect(requests).toEqual([expect.objectContaining({ path: "/text", timeoutMs: 25000 })]);
   });
 
   it("uses the expected endpoints + methods for common calls", async () => {
