@@ -50,9 +50,10 @@ function measure(root, label, stage, command, cwd, env) {
     } = Bun.spawnSync(command, { cwd, env, stdin: "ignore", stdout: fd, stderr: fd });
     const wallMs = performance.now() - start;
     const after = io();
+    const signal = typeof signalCode === "number" ? signalCode : constants.signals[signalCode];
     row = {
       command,
-      exit: signalCode ? -constants.signals[signalCode] : exitCode,
+      exit: signal ? -signal : exitCode,
       wallMs,
       cpuMs: Number(usage.cpuTime.total) / 1000,
       maxRssKiB: usage.maxRSS / 1024,
@@ -177,17 +178,11 @@ function campaign() {
     );
     const dest = absent(join(mount, label));
     const selected = kind === "mismatched" ? join(store, "runtime") : builder;
+    const snapshotStore = join(dest, "node_modules/.pnpm-store");
     const allowed =
       kind === "default"
-        ? [
-            join(env.HOME, ".local/share/pnpm/store"),
-            join(mount, ".pnpm-store"),
-            join(dest, ".pnpm-store"),
-          ]
+        ? [join(env.HOME, ".local/share/pnpm/store"), join(mount, ".pnpm-store"), snapshotStore]
         : [selected];
-    for (const candidate of allowed) {
-      absent(candidate);
-    }
     const consumer = { ...env };
     const command = [...install];
     let evidence = null;
@@ -223,6 +218,9 @@ function campaign() {
       "fork-review",
     ]);
     record("checkout", ["git", "checkout", "--quiet", "-B", "review", "FETCH_HEAD"]);
+    for (const candidate of allowed) {
+      absent(candidate);
+    }
     const sample = "node_modules/fixture-dep-000/lib/file-000.txt";
     const file = join(dest, sample);
     const before = statSync(file, { bigint: true }).ino;
@@ -270,7 +268,7 @@ function campaign() {
     run("btrfs", "subvolume", "delete", ownedDirectory(dest));
     sync();
     run("btrfs", "subvolume", "sync", mount);
-    if (existsSync(parent)) {
+    if (parent !== snapshotStore && existsSync(parent)) {
       rmSync(ownedDirectory(parent), { recursive: true });
     }
     console.log(JSON.stringify({ label, kind, total }));

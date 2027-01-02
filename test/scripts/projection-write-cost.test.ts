@@ -128,6 +128,13 @@ describe.runIf(process.platform === "linux")("projection campaign", () => {
     expect(run("cold").status).toBe(1);
     expect(json("metrics/cold-create.json")).toEqual(row);
   });
+  it.each([15, 35])("records the numeric wait status for signal %i", (signal) => {
+    const { run, json, tool } = fixture();
+    tool("node", "kill -" + signal + " $$");
+    const result = run("cold");
+    expect(result.status, result.stderr).toBe(1);
+    expect(json("metrics/cold-create.json").exit).toBe(-signal);
+  });
   it("keeps A/A controls separate and preserves stage medians and maximum p95", () => {
     const { root, run, json } = fixture();
     const lines = [1000, 1, 7, 4, 2].map((n, index) => {
