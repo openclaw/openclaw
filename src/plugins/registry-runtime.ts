@@ -442,6 +442,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
             (gateway) => {
               const withIdentity = gateway.withUserProfileIdentity;
               const resolveGitHubAccount = gateway.resolveGitHubAccount;
+              const { publishNotification, clearNotification } = gateway;
               return {
                 isAvailable: () => runWithPluginScope(() => gateway.isAvailable(), false),
                 request: async (method, params, options) => {
@@ -456,6 +457,12 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
                 readSessionFacts: (params) =>
                   runWithCurrentPluginScope(() => gateway.readSessionFacts(params)),
                 notifyPage: (params) => runWithCurrentPluginScope(() => gateway.notifyPage(params)),
+                publishNotification: publishNotification
+                  ? (params) => runWithCurrentPluginScope(() => publishNotification(params))
+                  : undefined,
+                clearNotification: clearNotification
+                  ? (params) => runWithCurrentPluginScope(() => clearNotification(params))
+                  : undefined,
                 appendAgentMessage: (params) =>
                   runWithCurrentPluginScope(() => gateway.appendAgentMessage(params)),
                 withSessionFacts: (select, run) =>

@@ -58,6 +58,10 @@ import {
   getInProcessGatewayRequestContext,
 } from "./server-plugin-in-process-dispatch.js";
 import {
+  clearOwnedPluginNotification,
+  publishOwnedPluginNotification,
+} from "./server-plugin-notifications.js";
+import {
   readTrustedPluginSessionFacts,
   withTrustedPluginSessionFacts,
 } from "./server-plugin-session-facts.js";
@@ -87,7 +91,9 @@ export { runWithOperatorToolGatewayCleanupContext } from "./server-plugin-in-pro
 export { hasInProcessGatewayContext } from "./server-plugins-node-runtime.js";
 export {
   appendTrustedPluginAgentMessage,
+  clearOwnedPluginNotification,
   notifyPluginPage,
+  publishOwnedPluginNotification,
   readTrustedPluginSessionFacts,
   withTrustedPluginSessionFacts,
   withTrustedPluginUserProfileIdentity,
@@ -373,6 +379,10 @@ function createGatewayPluginRuntimeBindings(
         withSessionFacts: (select, run) =>
           withTrustedPluginSessionFacts(select, run, resolveBoundGatewayContext),
         notifyPage: (params) => notifyPluginPage(params, resolveBoundGatewayContext),
+        publishNotification: (params) =>
+          publishOwnedPluginNotification(params, resolveBoundGatewayContext),
+        clearNotification: (params) =>
+          clearOwnedPluginNotification(params, resolveBoundGatewayContext),
         appendAgentMessage: (params) =>
           appendTrustedPluginAgentMessage(params, resolveBoundGatewayContext),
         subscribeSessionChanges: subscribeRuntimeSessionChanges,

@@ -10,6 +10,10 @@ import {
   PLUGIN_NOTIFICATION_TITLE_MAX_LENGTH,
 } from "../../packages/gateway-protocol/src/schema/plugin-notifications.js";
 import { createSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
+import type {
+  PluginNotificationAudience,
+  PluginNotificationInput,
+} from "../plugins/runtime/notification.types.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
@@ -36,7 +40,6 @@ const pluginNotificationAudience = z.union([
   z.strictObject({ profileId: z.string().min(1).max(256), requiredScopes }),
   z.strictObject({ admins: z.literal(true) }),
 ]);
-export type PluginNotificationAudience = z.infer<typeof pluginNotificationAudience>;
 
 const line = (max: number) =>
   z
@@ -60,7 +63,6 @@ const pluginNotificationInput = z.strictObject({
   }),
   alert: z.boolean().optional(),
 });
-export type PluginNotificationInput = z.input<typeof pluginNotificationInput>;
 
 type Rows = ReturnType<typeof readPluginNotificationRows>;
 type Row = Rows["notifications"][number];

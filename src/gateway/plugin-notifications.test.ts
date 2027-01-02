@@ -1,8 +1,8 @@
 import { expect, it, vi } from "vitest";
+import type { PluginNotificationInput } from "../plugins/runtime/notification.types.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   createPluginNotifications,
-  type PluginNotificationInput,
   type PluginNotificationsOptions,
 } from "./plugin-notifications.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
