@@ -1233,7 +1233,13 @@ export function verifiedMaintainerWait(snapshot, now) {
   ) {
     return { state: "unknown" };
   }
-  if (pr.state !== "open" || pr.merged || pr.draft || securityProtection(snapshot.comments, pr)) {
+  if (
+    pr.state !== "open" ||
+    pr.merged ||
+    pr.draft ||
+    snapshot.changeRequestedAt ||
+    securityProtection(snapshot.comments, pr)
+  ) {
     return { state: "not-ready" };
   }
   const observed = pendingHandoff(
@@ -1257,7 +1263,7 @@ export function verifiedMaintainerWait(snapshot, now) {
       return { state: "unknown" };
     }
   }
-  if (snapshot.changeRequestedAt || (activeAuthor && !(authorAt && renewed > authorAt))) {
+  if (activeAuthor && !(authorAt && renewed > authorAt)) {
     return { state: "not-ready" };
   }
   if (ci.task || since < handoff.since) {
