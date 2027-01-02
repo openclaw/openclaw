@@ -666,6 +666,8 @@ export async function syncWorkspaceSkills(params: {
     entries.push(...libraryEntries);
 
     phases.mark("attempt.setup.sandbox.layout.skills_sync.plan");
+    const resolveDestination = (filePath: string) =>
+      resolveSandboxPath({ filePath, cwd: targetSkillsDir, root: targetSkillsDir });
     const plans: Array<{
       destinationPath?: string;
       entry: SkillEntry;
@@ -687,11 +689,7 @@ export async function syncWorkspaceSkills(params: {
         if (!base || base === "." || base === "..") {
           throw new Error("invalid source directory name");
         }
-        destinationPath = resolveSandboxPath({
-          filePath: base,
-          cwd: targetSkillsDir,
-          root: targetSkillsDir,
-        }).resolved;
+        destinationPath = resolveDestination(base).resolved;
       } catch (error) {
         const message = error instanceof Error ? error.message : JSON.stringify(error);
         skillsLogger.warn(`Failed to resolve safe destination for ${entry.skill.name}: ${message}`);
@@ -1035,13 +1033,20 @@ export async function syncWorkspaceSkills(params: {
       return identity !== undefined && (fresh || usedEntries.has(identity));
     };
     const allocateDestination = async (base: string, fresh = false) => {
+      if (fresh && !isSkillRuntimeDestination(base)) {
+        throw new Error("Invalid sandbox skill generation name.");
+      }
       let name = base;
       for (let index = 2; await destinationUsed(name, fresh); index += 1) {
         name = `${base}-${index}`;
       }
+      const destination = resolveDestination(`./${name}`);
+      if (path.basename(destination.relative) !== name) {
+        throw new Error("Expected a single sandbox skill directory.");
+      }
       usedDirNames.add(destinationKey(name));
       await reserveEntry(name);
-      return name;
+      return destination;
     };
     const ordinaryPlans = plans.filter(
       (plan): plan is typeof plan & { destinationPath: string } =>
@@ -1070,8 +1075,8 @@ export async function syncWorkspaceSkills(params: {
       if (priorOrdinaryPlans.has(plan)) {
         continue;
       }
-      const name = await allocateDestination(path.basename(plan.destinationPath));
-      plan.destinationPath = path.join(targetSkillsDir, name);
+      const next = await allocateDestination(path.basename(plan.destinationPath));
+      plan.destinationPath = next.resolved;
     }
     const hasNonAsciiDestination = plans.some(
       (plan) =>
@@ -1357,8 +1362,9 @@ export async function syncWorkspaceSkills(params: {
         if (!existing) {
           const copy = runtimeCopies.get(plan.identity)!;
           if (await entryIdentity(generation.destination)) {
-            generation.destination = await allocateDestination(copy.base, true);
-            plan.destinationPath = path.join(targetSkillsDir, generation.destination);
+            const next = await allocateDestination(copy.base, true);
+            generation.destination = next.relative;
+            plan.destinationPath = next.resolved;
           }
           const written = await writeGeneration(
             plan.destinationPath,
@@ -1485,11 +1491,8 @@ export async function syncWorkspaceSkills(params: {
               if (!previous || !copy || !plan || previous.destination !== path.basename(folder)) {
                 throw new Error("The remote workspace already owns the released skill path.");
               }
-              const fresh = {
-                ...previous,
-                destination: await allocateDestination(copy.base, true),
-              };
-              const nextPath = path.join(targetSkillsDir, fresh.destination);
+              const { relative, resolved: nextPath } = await allocateDestination(copy.base, true);
+              const fresh = { ...previous, destination: relative };
               const written = await writeGeneration(nextPath, files, fresh.revision);
               if (!written.ok) {
                 throw new Error("Could not allocate a fresh sandbox skill generation.");

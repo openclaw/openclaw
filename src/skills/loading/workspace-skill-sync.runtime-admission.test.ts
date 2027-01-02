@@ -786,7 +786,10 @@ it("keeps a released remote helper until the guest can run the replacement", asy
   expect(recovered?.sourceRevision).toBe(current!.sourceRevision);
   expect(publish.mock.calls.at(-2)![0].destination).toBe(delivered.destination);
   const relocated = publish.mock.calls.at(-1)![0];
-  expect(relocated.destination).toBe(path.basename(path.dirname(recovered!.readPath)));
+  expect(relocated.destination).toBe(`${delivered.destination}-2`);
+  expect(recovered!.readPath).toBe(
+    path.join(f.target, "skills", relocated.destination, "SKILL.md"),
+  );
   expect(relocated.files).toEqual(delivered.files);
   expect(await fs.readFile(current!.readPath)).toEqual(await fs.readFile(recovered!.readPath));
   expect(await sync()).toMatchObject([{ readPath: recovered!.readPath }]);
