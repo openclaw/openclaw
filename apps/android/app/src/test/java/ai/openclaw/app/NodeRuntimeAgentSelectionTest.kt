@@ -2058,7 +2058,7 @@ class NodeRuntimeAgentSelectionTest {
         }
         val catalogCreation =
           if (catalogId == null) {
-            runtime.startNewChat()
+            runtime.startNewChat(worktree = true)
             null
           } else {
             async { runtime.createSessionCatalogEntry(catalogId) }
@@ -2164,7 +2164,7 @@ class NodeRuntimeAgentSelectionTest {
 
       val catalogCreation =
         if (catalogId == null) {
-          runtime.startNewChat()
+          runtime.startNewChat(worktree = true)
           null
         } else {
           async { runtime.createSessionCatalogEntry(catalogId) }

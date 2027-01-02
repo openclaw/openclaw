@@ -316,7 +316,7 @@ struct ChatProTab: View {
                         let found = try await ChatSideChat.findExisting(
                             parentKey: row.key, on: self.appModel.operatorSession, route: supported.route)
                         guard isCurrent() else { return }
-                        self.foundSideChats = ChatSideChatLookup(owner: owner, chats: found)
+                        self.foundSideChats = found.isEmpty ? nil : ChatSideChatLookup(owner: owner, chats: found)
                         show(found.first { !self.archivingSideChats.contains($0.key) })
                     } catch {
                         guard isCurrent() else { return }
@@ -708,10 +708,12 @@ struct ChatProTab: View {
         guard self.selectLinkedSession != nil, !self.areSessionActionsDisabled, let model = self.viewModel else {
             return nil
         }
+        let authority = self.appModel.operatorAuthorityGeneration
         return OpenClawForwardedSessionAccess(
-            generation: self.appModel.operatorAuthorityGeneration,
+            generation: authority,
             missing: self.$unavailableSessionLinks,
-            readSend: { await self.appModel.readSentMessage(sessionKey: $0, runID: $1) },
+            readSend: { await self.appModel.readSentMessage(sessionKey: $0, runID: $1, authority: authority) },
+            resender: self.appModel.sentMessageResender,
             read: { try await self.appModel.readLinkedSession($0, model: model) })
     }
 
@@ -832,6 +834,13 @@ struct ChatProTab: View {
                     presentingDetail: self.linkedAutomation != nil,
                     open: { self.linkedAutomation = .init(id: $0, gatewayID: gatewayID) }))
             }
+            .environment(\.openClawAutomationName) { id in
+                let gatewayID = self.appModel.chatTranscriptCacheGatewayID
+                guard let client = await AutomationGateway.connected(self.appModel, gatewayID: gatewayID),
+                      let job = try? await client.read(ChatInfoAutomation.self, "cron.get", ["id": .init(id)]),
+                      job.id == id else { return nil }
+                return job.displayName ?? job.name
+            }
             .environment(\.openClawForwardedSessionAccess, self.forwardedSessionAccess)
             .environment(
                 \.openClawForwardedSession,
@@ -913,7 +922,7 @@ struct ChatProTab: View {
                     ChatSideChatSheet(
                         visit: visit,
                         assistantName: self.agentDisplayName,
-                        userAccent: self.chatUserAccent,
+                        userAccent: OpenClawBrand.accent,
                         options: self
                             .chatTraceDisplayOptions(reasoningVisible: visit.model.currentSessionReasoningVisible),
                         dictationControl: self.parentHoldsDictation ? nil : Self
@@ -950,6 +959,7 @@ struct ChatProTab: View {
             }
             .onDisappear {
                 self.sideChatRequest = nil
+                self.foundSideChats = nil
                 // A kept draft and its voice note end with this presenter.
                 self.discardSideChatDraft()
                 self.discardSideChatVoiceNote()
@@ -966,9 +976,14 @@ struct ChatProTab: View {
             }
             .task(id: self.foundSideChats?.id) {
                 guard let id = self.foundSideChats?.id else { return }
-                for await frame in await self.appModel.operatorSession.subscribeServerEvents() {
+                let subscription = await ChatSideChatLookup.makeSessionEventSubscription(
+                    gateway: self.appModel.operatorSession)
+                defer { subscription.cancel() }
+                for await frame in subscription.events {
                     guard self.foundSideChats?.id == id else { return }
-                    self.foundSideChats?.apply(frame)
+                    if var lookup = self.foundSideChats, lookup.apply(frame) {
+                        self.foundSideChats = lookup
+                    }
                 }
             }
             .task(id: self.viewModel?.gatewayHasMultiplePeople) {
@@ -984,6 +999,7 @@ struct ChatProTab: View {
                 self.discardSideChatDraft()
                 self.sideChat = nil
                 self.sideChatRequest = nil
+                self.foundSideChats = nil
             }
     }
 
@@ -1135,7 +1151,7 @@ struct ChatProTab: View {
                 loadsOnAppear: false,
                 drawsBackground: true,
                 showsSessionSwitcher: false,
-                userAccent: self.chatUserAccent,
+                userAccent: OpenClawBrand.accent,
                 displayOptions: self.chatTraceDisplayOptions(
                     reasoningVisible: owner.activeSessionPresentation?.reasoningVisible == true),
                 assistantName: self.agentDisplayName,
@@ -1301,6 +1317,7 @@ struct ChatProTab: View {
                     .foregroundStyle(.primary)
                     .frame(minHeight: 44)
                 }
+                .disabled(viewModel.hasProjectSelection)
                 .accessibilityIdentifier("chat-draft-agent-picker")
             } else {
                 Text(verbatim: self.agentDisplayName)
@@ -1631,10 +1648,6 @@ struct ChatProTab: View {
             (self.isAttachmentOwnerPinned
                 ? self.appModel.chatPresentation.hasVerifiedOfflineRoutingIdentity
                 : self.appModel.hasVerifiedChatOfflineRoutingIdentity)
-    }
-
-    private var chatUserAccent: Color {
-        ColorHexSupport.color(fromHex: self.appModel.gatewayAccentColorHex) ?? OpenClawBrand.accent
     }
 
     private var isAttachmentOwnerPinned: Bool {

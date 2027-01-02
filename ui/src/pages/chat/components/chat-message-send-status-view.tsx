@@ -106,7 +106,9 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
   };
   const label = (state: NonNullable<SendStatus>["state"]) => {
     if (restoring()) {
-      return t("connection.restoring");
+      return props.status?.reconciling === "admission"
+        ? t("chat.queue.states.waitingForConfirmation")
+        : t("connection.restoring");
     }
     if (state === "failed") {
       return props.status?.savedRecording
@@ -121,7 +123,11 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
     );
   };
   return (
-    <Show when={(slow() || needsReview() || reconnecting()) && props.status}>
+    <Show
+      when={
+        (slow() || needsReview() || reconnecting() || restoring() === "admission") && props.status
+      }
+    >
       {(status) => (
         <span
           class="chat-send-status"

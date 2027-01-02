@@ -176,6 +176,8 @@ export type ReplyOperation = {
   captureOwnedSessionIds(): Set<string>;
   recordActivity(): void;
   setPhase(next: ReplyOperationActivePhase): void;
+  readonly backendReadinessHeld: boolean;
+  holdBackendReadiness(): () => void;
   markWaitingForDeferredMaintenance(): void;
   markDeferredMaintenanceWaitEnded(): void;
   markWaitingForGlobalLane(): void;
@@ -465,6 +467,7 @@ export type Mutation = {
   targets: SessionTarget[];
   kind?: SessionMutationKind;
   phase: "queued" | "active" | "released";
+  pendingInputBarrier?: Deferred;
   operations: Set<ReplyOperation>;
   ready: Deferred;
 };

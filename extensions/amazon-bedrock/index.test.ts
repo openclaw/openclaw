@@ -1,3 +1,4 @@
+import { ConverseStreamCommand } from "@aws-sdk/client-bedrock-runtime";
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -5,17 +6,20 @@ import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { withEnvAsync } from "openclaw/plugin-sdk/test-env";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BedrockOptions } from "./bedrock-options.js";
 import {
   bedrockModel,
   checkpoint,
+  mockStream,
   runtimeUser,
+  userContext,
   wireText,
   wireUser,
 } from "./bedrock.test-support.js";
 import amazonBedrockPlugin from "./index.js";
 
 type InferenceProfileResult =
-  | { models: Array<{ modelArn: string }> }
+  | { models: Array<{ modelArn?: string }> }
   | { stall: (signal: AbortSignal) => void }
   | { error: Error };
 const inferenceProfileGetResults: InferenceProfileResult[] = [];
@@ -563,6 +567,104 @@ describe("amazon-bedrock provider plugin", () => {
     );
     expect(payload.inferenceConfig).toEqual({ maxTokens: 10 });
     expectClientRegion("us-west-2");
+  });
+
+  describe("application profile sampling", () => {
+    const nova = "amazon.nova-pro-v1:0";
+    const claude = "anthropic.claude-sonnet-4-6";
+    const grok = "xai.grok-4.6";
+
+    async function captureProfile(
+      model: Model<"bedrock-converse-stream">,
+      options: BedrockOptions,
+    ) {
+      const provider = await registerWithConfig();
+      const streamContext = { provider: "amazon-bedrock", modelId: model.id, model };
+      const wrapped = provider.wrapStreamFn?.({
+        ...streamContext,
+        streamFn: provider.createStreamFn?.(streamContext) ?? undefined,
+      });
+      if (!wrapped) {
+        throw new Error("expected a wrapped Bedrock profile stream");
+      }
+      const send = mockStream();
+      try {
+        const stream = await wrapped(model, userContext(), { temperature: 0.3, ...options });
+        await stream.result();
+        const command = send.mock.calls[0]?.[0];
+        if (!(command instanceof ConverseStreamCommand)) {
+          throw new Error("expected ConverseStreamCommand");
+        }
+        return command.input;
+      } finally {
+        send.mockRestore();
+      }
+    }
+
+    it.each(["Nova deployment", "Nova replacement for Claude"])(
+      "adds topP before the caller hook for %s",
+      async (name) => {
+        inferenceProfileGetResults.push(profileTargets(nova));
+        const model = bedrockModel({ id: profileArn(name.replaceAll(" ", "-")), name });
+        const onPayload = vi.fn((payload: unknown) => {
+          expect(payload).toHaveProperty("inferenceConfig.topP", 0.4);
+        });
+        const input = await captureProfile(model, { topP: 0.4, onPayload });
+        expect(onPayload).toHaveBeenCalledOnce();
+        expect(input.inferenceConfig).toEqual({ temperature: 0.3, topP: 0.4 });
+        expect(sendBedrockCommand).toHaveBeenCalledOnce();
+      },
+    );
+
+    it.each([
+      ["claude", profileTargets(claude)],
+      ["gpt-5-6", profileTargets("openai.gpt-5.6-sol")],
+      ["grok", profileTargets(grok)],
+      ["mixed", profileTargets(nova, claude)],
+      ["no-targets", profileTargets()],
+      ["missing-arn", { models: [{}] }],
+      ["lookup-failure", { error: new Error("profile lookup failed") }],
+    ] satisfies [string, InferenceProfileResult][])(
+      "omits topP and keeps temperature for %s",
+      async (name, targets) => {
+        inferenceProfileGetResults.push(targets);
+        const input = await captureProfile(bedrockModel({ id: profileArn(name) }), { topP: 0.4 });
+        expect(input.inferenceConfig).toEqual({ temperature: 0.3 });
+        expect(sendBedrockCommand).toHaveBeenCalled();
+      },
+    );
+
+    it("omits an out-of-range topP after resolving a Nova profile", async () => {
+      inferenceProfileGetResults.push(profileTargets(nova));
+      const input = await captureProfile(bedrockModel({ id: profileArn("nova-range") }), {
+        topP: 1.2,
+      });
+      expect(input.inferenceConfig).toEqual({ temperature: 0.3 });
+      expect(sendBedrockCommand).toHaveBeenCalledOnce();
+    });
+
+    it("omits topP on the path that skips profile identity resolution", async () => {
+      const input = await captureProfile(
+        bedrockModel({
+          id: profileArn("canonical-profile"),
+          params: { canonicalModelId: "claude-sonnet-4-6" },
+        }),
+        { topP: 0.4 },
+      );
+      expect(input.inferenceConfig).toEqual({ temperature: 0.3 });
+      expect(sendBedrockCommand).not.toHaveBeenCalled();
+    });
+
+    it("keeps the Grok profile payload unchanged when prompt caching is forced", async () => {
+      await withEnvAsync({ AWS_BEDROCK_FORCE_CACHE: "1" }, async () => {
+        inferenceProfileGetResults.push(profileTargets(grok));
+        const model = bedrockModel({ id: profileArn("grok-forced-cache") });
+        const expected = await captureProfile(model, {});
+        const input = await captureProfile(model, { topP: 0.4 });
+        expect(input).toEqual(expected);
+        expect(input.inferenceConfig).toEqual({ temperature: 0.3 });
+      });
+    });
   });
 
   it("stamps an opaque profile's backing Claude model instead of reading its name", async () => {

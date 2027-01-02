@@ -629,11 +629,11 @@ scene_ready_text() {
 
 
     chat) printf '%s\n' 'content-desc="Mermaid diagram"' ;;
-    settings) printf '%s\n' "Device name and identity" ;;
-    voice-wake) printf '%s\n' "Wake listener" ;;
+    settings) printf '%s\n' "Device profile" ;;
+    voice-wake) printf '%s\n' "Voice Wake" ;;
 
 
-    gateway) printf '%s\n' "Connection between this phone and OpenClaw." ;;
+    gateway) printf '%s\n' "Add Gateway" ;;
     *)
       echo "Unknown Android screenshot scene: $1" >&2
       return 1

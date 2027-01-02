@@ -79,7 +79,7 @@ class GlobalSearchScreenTest {
   @Test
   fun workspacePageRemainsReachableThroughPagesMenuAndSearchWithBackToOrigin() {
     val page = nativeString("Usage")
-    val pageDescription = nativeString("Provider limits and quota health.")
+    val pageDescription = nativeString("Plan limits")
     withShell(HomeDestination.Connect) { backDispatcher, assertRuntimeUnchanged ->
       composeRule.onNodeWithTag("sidebar-open-overview").performClick()
       composeRule.onNodeWithText(nativeString("More")).performClick()
@@ -96,11 +96,23 @@ class GlobalSearchScreenTest {
         .onNode(hasText(page) and hasClickAction() and hasAnyAncestor(searchResults))
         .performClick()
       composeRule.onNodeWithText(pageDescription).assertIsDisplayed()
-      composeRule.onNodeWithContentDescription(nativeString("Back")).performClick()
+      composeRule.runOnIdle { backDispatcher.onBackPressed() }
       composeRule.onNodeWithTag("sidebar-open-overview").assertIsDisplayed()
       assertRuntimeUnchanged()
     }
   }
+
+  @Test
+  @Config(qualifiers = "w1000dp-h800dp-mdpi")
+  fun wideSearchLeavesTheDrawerUsable() =
+    withShell(HomeDestination.Connect) { _, _ ->
+      val drawer = hasAnyAncestor(hasTestTag("sidebar-permanent"))
+      composeRule.onNode(hasContentDescription(nativeString("Search")) and drawer).performClick()
+      composeRule.onNodeWithTag("search-results").assertIsDisplayed()
+      composeRule.onNode(hasText(nativeString("Usage")) and drawer).performClick()
+      composeRule.onNodeWithTag("search-results").assertDoesNotExist()
+      composeRule.onNodeWithText(nativeString("Plan limits")).assertIsDisplayed()
+    }
 
   @Test
   fun pageSearchFindsAvailablePagesByNameOrCategory() {

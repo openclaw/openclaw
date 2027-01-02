@@ -312,8 +312,14 @@ struct ChatMermaidBlockView: View {
     #endif
 
     #if os(iOS)
-    static let surface = OpenClawChatTheme.contentBlock
-    private static let lines = Color(uiColor: OpenClawIOSBrand.tertiaryText)
+    static var surface: Color {
+        OpenClawChatTheme.contentBlock
+    }
+
+    private static var lines: Color {
+        Color(uiColor: OpenClawIOSBrand.tertiaryText)
+    }
+
     private static let visibleHeight: Double? = 280
     #else
     static let surface = OpenClawChatTheme.assistantBubble

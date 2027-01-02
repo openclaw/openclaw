@@ -16,6 +16,7 @@ import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-ad
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import { resolveStateDir } from "../state-dir.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
+import { toolUsageOrderKeys } from "./session-actor-command.js";
 import { prepareSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import { resolveSessionStorePathForScope } from "./session-store-path.js";
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
@@ -37,6 +38,10 @@ export type {
 } from "./tool-usage.types.js";
 
 type UsageOperation = Extract<keyof AgentDatabaseOperations, `toolUsage.${string}`>;
+
+function usageKeys(sessionKey: string | undefined, resources: readonly string[]) {
+  return sessionKey?.trim() ? [sessionKey, ...resources] : undefined;
+}
 
 function withDatabase<T>(
   input: AgentToolUsageOptions,
@@ -71,7 +76,9 @@ async function runUsageOperation<Key extends UsageOperation>(
   );
   const source = createSessionWorkerExecutionSource(assertCurrent, "Tool usage database changed");
   try {
-    return await runOpenClawAgentWorkerWrite(options, async () => {
+    const chatKeys = "postgresSessionKey" in input ? input.postgresSessionKey : undefined;
+    const admissionScope = chatKeys && { chatKeys };
+    return await runOpenClawAgentWorkerWrite({ ...options, admissionScope }, async () => {
       const acquired = await captured;
       if (!acquired.ok) {
         throw acquired.error;
@@ -123,7 +130,10 @@ export async function readAgentToolUsage(input: AgentToolUsageOptions): Promise<
 }
 
 export async function readAgentToolUsageForRanking(
-  input: AgentToolUsageOptions & { sightings: Readonly<Record<string, number>> },
+  input: AgentToolUsageOptions & {
+    sessionKey?: string;
+    sightings: Readonly<Record<string, number>>;
+  },
 ): Promise<Pick<AgentToolUsageStatus, "rows" | "firstSeen">> {
   const now = input.now ?? Date.now();
   const status = await readAgentToolUsageStatus({ ...input, now });
@@ -134,13 +144,18 @@ export async function readAgentToolUsageForRanking(
     return status;
   }
   const firstSeen = await withDatabase(input, (options, current) =>
-    write(options, current, "toolUsage.firstSeen", { sightings, now }),
+    write(options, current, "toolUsage.firstSeen", {
+      sightings,
+      now,
+      postgresSessionKey: usageKeys(input.sessionKey, ["resource:tool-first-seen"]),
+    }),
   );
   return { rows: status.rows, firstSeen };
 }
 
 export function flushAgentToolUsage(
   input: AgentToolUsageOptions & {
+    sessionKey?: string;
     rows: readonly ToolUsageRow[];
     generation: number;
     runId?: string;
@@ -151,6 +166,7 @@ export function flushAgentToolUsage(
   const rows = input.rows.map((row) => ({ ...row }));
   return withDatabase(input, (options, current) =>
     write(options, current, "toolUsage.flush", {
+      postgresSessionKey: usageKeys(input.sessionKey, toolUsageOrderKeys(input.runId, rows)),
       rows,
       generation: input.generation,
       runId: input.runId,

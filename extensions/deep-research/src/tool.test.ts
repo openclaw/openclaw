@@ -187,6 +187,54 @@ describe("deep research tool", () => {
     expect(output.gaps).toContainEqual(expect.stringContaining(reason));
   });
 
+  it.each([
+    { retryable: true, searches: 1, calls: 1 },
+    { retryable: true, searches: 6, calls: 2 },
+    { retryable: false, searches: 6, calls: 1 },
+  ])(
+    "bounds search recovery to $calls calls (retryable=$retryable, budget=$searches)",
+    async ({ retryable, searches, calls }) => {
+      const { tool, request } = fixture();
+      request.mockReset().mockResolvedValue({
+        ok: true,
+        output: { details: { kind: "error", error: "provider_error" }, metadata: { retryable } },
+      });
+      const result = await tool.execute("search", {
+        question: "River length",
+        budget: { searches },
+      });
+      expect(request).toHaveBeenCalledTimes(calls);
+      expect(result.usage.searches).toBe(calls);
+      expect(result.status).toBe("partial");
+      expect(result.gaps.filter((gap) => gap === "Search unavailable: river length")).toHaveLength(
+        1,
+      );
+    },
+  );
+
+  it("retains the failed query when the deadline interrupts its retry", async () => {
+    const { tool, request } = fixture();
+    const deadline = new AbortController();
+    using _ = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+    request
+      .mockReset()
+      .mockResolvedValueOnce({
+        ok: true,
+        output: {
+          details: { kind: "error", error: "provider_error" },
+          metadata: { retryable: true },
+        },
+      })
+      .mockImplementationOnce(async () => {
+        deadline.abort();
+        return { ok: true, output: { details: { results: [] } } };
+      });
+    const result = await tool.execute("search", { question: "River length" });
+    expect(result.status).toBe("partial");
+    expect(result.gaps).toContain("Research deadline reached.");
+    expect(result.report).toContain("Search unavailable: river length");
+  });
+
   it("does not fetch or publish when authority is revoked during search", async () => {
     const { tool, request, current } = fixture();
     request.mockReset();

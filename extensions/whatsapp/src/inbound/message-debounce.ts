@@ -519,7 +519,11 @@ export function createWhatsAppInboundMessageDebouncer(options: {
         }
       }
     }
-    if (!album && !input.event.revision && !input.payload.media) {
+    if (
+      !album &&
+      !input.event.revision &&
+      !input.payload.channelStructuredContext?.some((entry) => entry.type === "media")
+    ) {
       for (const [albumKey, batch] of pendingKeys) {
         if (!batch.albumMembers || batch.senderKey !== senderKey(input)) {
           continue;
