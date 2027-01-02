@@ -1,5 +1,6 @@
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { collectForRetentionCheck } from "../test-utils/retention.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 
@@ -127,5 +128,53 @@ describe("MCP OAuth bearer fetch", () => {
         rejectedAccessToken: "test-auth-token",
       }),
     );
+  });
+
+  it("aborts every request after garbage collection when the caller cancels", async () => {
+    oauthMocks.resolve
+      .mockResolvedValueOnce("decoy-token")
+      .mockResolvedValueOnce("test-auth-token");
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const fetchFn = vi.fn<FetchLike>(async (_input, init) => {
+      signals.push(init?.signal);
+      return makeResponse(signals.length <= 2 ? 401 : 200);
+    });
+    const wrapped = wrap(fetchFn);
+    const controller = new AbortController();
+
+    await wrapped(IDENTITY.serverUrl, { signal: controller.signal });
+    await wrapped("https://auth.example.com/token", { signal: controller.signal });
+    const coordinatorSignals = [
+      ...oauthMocks.resolve.mock.calls,
+      ...oauthMocks.recordAuthorizationRequired.mock.calls,
+    ].map(([params]) => params.signal);
+    expect(coordinatorSignals).toHaveLength(3);
+    for (const signal of [...signals, ...coordinatorSignals]) {
+      expect(signal).toBe(controller.signal);
+    }
+    await collectForRetentionCheck("mcp-oauth-fetch-abort");
+    controller.abort();
+
+    expect(signals.map((signal) => signal?.aborted)).toEqual([true, true, true]);
+  });
+
+  it("aborts a Request input after garbage collection when its caller cancels", async () => {
+    oauthMocks.resolve.mockResolvedValue("test-auth-token");
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const fetchFn = vi.fn<FetchLike>(async (_input, init) => {
+      signals.push(init?.signal);
+      return makeResponse();
+    });
+    const wrapped = wrap(fetchFn);
+    const controller = new AbortController();
+    const request = new Request(IDENTITY.serverUrl, { signal: controller.signal });
+
+    await wrapped(request);
+    await wrapped(request, { signal: null });
+    await collectForRetentionCheck("mcp-oauth-fetch-request-abort");
+    controller.abort();
+
+    expect(request.signal.aborted).toBe(true);
+    expect(signals.map((signal) => signal?.aborted)).toEqual([true, false]);
   });
 });
