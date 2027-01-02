@@ -16,6 +16,7 @@ import {
 } from "../runtime/errors.js";
 import {
   matchesAcpSessionControlBinding,
+  matchesAcpSessionRuntimeLocator,
   resolveAcpSessionControlOwner,
 } from "../runtime/session-control-owner.js";
 import type { AcpSessionRuntimeLocator } from "../runtime/session-meta-control.types.js";
@@ -44,6 +45,17 @@ import {
   resolveRuntimeOptionsFromMeta,
   runtimeOptionsEqual,
 } from "./runtime-options.js";
+
+const RUNTIME_ID_KEYS = ["acpxRecordId", "acpxSessionId", "agentSessionId"] as const;
+
+function matchesRuntimeBinding(left: SessionAcpMeta, right: SessionAcpMeta): boolean {
+  const a = resolveSessionIdentityFromMeta(left);
+  const b = resolveSessionIdentityFromMeta(right);
+  return (
+    matchesAcpSessionRuntimeLocator(left, right) &&
+    RUNTIME_ID_KEYS.every((id) => a?.[id] === b?.[id])
+  );
+}
 
 export async function ensureManagerRuntimeHandle(
   params: Parameters<EnsureManagerRuntimeHandle>[0] & {
@@ -96,6 +108,7 @@ export async function ensureManagerRuntimeHandle(
     ) {
       throw createSupersededActorError(params.sessionKey);
     }
+    return current?.acp;
   };
   assertCurrent();
   const agent =
@@ -261,9 +274,11 @@ export async function ensureManagerRuntimeHandle(
   };
   const ensuredIdentity = createIdentityFromEnsure({ handle: ensured, now });
   if (
-    identityForEnsure?.acpxRecordId &&
-    ensuredIdentity?.acpxRecordId &&
-    identityForEnsure.acpxRecordId !== ensuredIdentity.acpxRecordId
+    RUNTIME_ID_KEYS.some((id) => {
+      const previous = identityForEnsure?.[id];
+      const next = ensuredIdentity?.[id];
+      return previous && next && previous !== next;
+    })
   ) {
     identityForEnsure = undefined;
   }
@@ -275,11 +290,14 @@ export async function ensureManagerRuntimeHandle(
     }) ?? identityForEnsure;
   const nextHandleIdentifiers = resolveRuntimeHandleIdentifiersFromIdentity(nextIdentity);
   const normalizedBackend = ensured.backend || backend.id;
-  const nextHandle: AcpRuntimeHandle = {
+  const ensuredHandle: AcpRuntimeHandle = {
     ...ensured,
     backend: normalizedBackend,
     sessionKey: params.sessionKey,
     agentId: params.agentId,
+  };
+  const nextHandle: AcpRuntimeHandle = {
+    ...ensuredHandle,
     ...(nextHandleIdentifiers.backendSessionId
       ? { backendSessionId: nextHandleIdentifiers.backendSessionId }
       : {}),
@@ -307,13 +325,13 @@ export async function ensureManagerRuntimeHandle(
     previousMeta.cwd !== nextMeta.cwd ||
     !runtimeOptionsEqual(previousMeta.runtimeOptions, nextMeta.runtimeOptions) ||
     hasLegacyAcpIdentityProjection(previousMeta);
+  const publication: { closeOnFailure?: boolean; refusal?: { error: unknown } } = {};
   try {
     assertCurrent();
     if (shouldPersistMeta) {
       const control = params.readAcpControl?.();
       const writeLocator = control?.runtimeLocator ?? setupLocator;
       const acpControl = control ? { ...control, runtimeLocator: writeLocator } : undefined;
-      const publication: { refusal?: { error: unknown } } = {};
       const assertPublicationCurrent = () => {
         try {
           assertCurrent();
@@ -330,22 +348,29 @@ export async function ensureManagerRuntimeHandle(
         }
       };
       assertPublicationCurrent();
-      await params.writeSessionMeta({
+      const bindingChanged = !matchesRuntimeBinding(previousMeta, nextMeta);
+      publication.closeOnFailure = bindingChanged;
+      const persisted = await params.writeSessionMeta({
         assertCommitAllowed: assertPublicationCurrent,
-        ...(expectedControlBinding ? { expectedControlBinding, failOnError: true } : {}),
-        ...(acpControl ? { acpControl, failOnError: true } : {}),
+        failOnError: bindingChanged || Boolean(expectedControlBinding || acpControl),
+        expectedControlBinding,
+        acpControl,
         cfg: params.cfg,
         sessionKey: params.sessionKey,
         agentId: params.agentId,
         isCurrentActor,
         mutate: (_current, entry) => {
-          assertCurrent();
+          assertPublicationCurrent();
           return entry ? nextMeta : null;
         },
       });
       if (publication.refusal) {
         throw publication.refusal.error;
       }
+      if (bindingChanged && (!persisted?.acp || !matchesRuntimeBinding(persisted.acp, nextMeta))) {
+        throw new Error("The session store did not return the new ACP binding.");
+      }
+      publication.closeOnFailure = false;
     }
     assertCurrent();
     params.runtimeHandles.set(params, {
@@ -371,6 +396,31 @@ export async function ensureManagerRuntimeHandle(
         handle: nextHandle,
         sessionKey: params.sessionKey,
       });
+    } else if (publication.closeOnFailure && !publication.refusal) {
+      try {
+        const readCurrent =
+          params.readCurrentControlMeta ??
+          (expectedControlBinding || params.readAcpControl?.()
+            ? assertControlBindingCurrent
+            : undefined);
+        const current = readCurrent ? await readCurrent() : previousMeta;
+        assertCurrent();
+        if (current && matchesRuntimeBinding(current, previousMeta)) {
+          await runtime.close({ handle: ensuredHandle, reason: "ensure-meta-failed" });
+        }
+      } catch (cleanupError) {
+        logVerbose(
+          `acp-manager: cleanup failed after metadata write error for ${params.sessionKey}: ${String(cleanupError)}`,
+        );
+      }
+      throw new AcpRuntimeError(
+        "ACP_SESSION_INIT_FAILED",
+        "Could not save the new ACP conversation.",
+        {
+          cause: error,
+          detailCode: AcpRuntimeError.metadataWriteFailed,
+        },
+      );
     }
     throw error;
   }

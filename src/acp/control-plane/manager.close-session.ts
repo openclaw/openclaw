@@ -3,7 +3,7 @@ import {
   resolveSessionIdentityFromMeta,
 } from "@openclaw/acp-core/runtime/session-identity";
 import type { SessionEntry } from "../../config/sessions/types.js";
-import { toAcpRuntimeError } from "../runtime/errors.js";
+import { AcpRuntimeError, toAcpRuntimeError } from "../runtime/errors.js";
 import { matchesAcpSessionControlBinding } from "../runtime/session-control-owner.js";
 import type { ManagerRuntimeHandleCache } from "./manager.runtime-handle-cache.js";
 import { isAcpOwnerRepairRequired } from "./manager.runtime-owner.js";
@@ -141,7 +141,11 @@ export async function runManagerCloseSession(params: {
         fallbackCode: "ACP_TURN_FAILED",
         fallbackMessage: "ACP close failed before completion.",
       });
-      if (!params.isCurrentActor() || isSupersededActorError(acpError)) {
+      if (
+        !params.isCurrentActor() ||
+        isSupersededActorError(acpError) ||
+        acpError.detailCode === AcpRuntimeError.metadataWriteFailed
+      ) {
         throw acpError;
       }
       input.assertActive?.();

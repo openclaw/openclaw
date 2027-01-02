@@ -18,6 +18,7 @@ export type AcpRuntimeErrorCode = (typeof ACP_ERROR_CODES)[number];
 const ACP_ERROR_CODE_SET = new Set<AcpRuntimeErrorCode>(ACP_ERROR_CODES);
 
 export class AcpRuntimeError extends Error {
+  static readonly metadataWriteFailed = "ACP_METADATA_WRITE_FAILED";
   static readonly sessionChangedBeforeSend = "ACP_SESSION_CHANGED_BEFORE_SEND";
   readonly code: AcpRuntimeErrorCode;
   readonly detailCode?: string;

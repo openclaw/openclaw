@@ -12,6 +12,16 @@ describe("formatAcpRuntimeErrorText", () => {
     );
   });
 
+  it("recommends retrying a failed save without recreating the session", () => {
+    const text = formatAcpRuntimeErrorText(
+      new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "Could not save the new ACP conversation.", {
+        detailCode: "ACP_METADATA_WRITE_FAILED",
+      }),
+    );
+    expect(text).toContain("Retry when session storage is writable.");
+    expect(text).not.toContain("/acp spawn");
+  });
+
   it("surfaces redacted numeric RequestError details in runtime failure text", () => {
     const token = "sk-abcdefghijklmnopqrstuvwxyz123456";
     const requestError = Object.assign(new Error("Internal error"), {

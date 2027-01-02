@@ -361,6 +361,8 @@ export async function runManagerTurn(params: {
                   signal.aborted
                     ? (cancellationControl ?? control?.initialRead.constraint)
                     : undefined,
+                readCurrentControlMeta: async () =>
+                  (await control?.readCurrent(input.cfg))?.session.acp,
                 assertMetadataCommitAllowed: (locator) => {
                   if (signal.aborted) {
                     assertCancellationCurrent();
@@ -668,9 +670,16 @@ export async function runManagerTurn(params: {
               assertActorCurrent();
               if (
                 !activeTurnStarted &&
-                acpError.detailCode === AcpRuntimeError.sessionChangedBeforeSend
+                (acpError.detailCode === AcpRuntimeError.sessionChangedBeforeSend ||
+                  acpError.detailCode === AcpRuntimeError.metadataWriteFailed)
               ) {
                 skipPostTurnCleanup = true;
+                if (acpError.detailCode === AcpRuntimeError.metadataWriteFailed) {
+                  params.recordTurnCompletion({
+                    startedAt: turnStartedAt,
+                    errorCode: acpError.code,
+                  });
+                }
                 await recordTerminalState("error", signal.aborted);
                 throw acpError;
               }

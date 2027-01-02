@@ -219,11 +219,7 @@ export function managerFixture(
     id: "acpx",
     runtime: runtimeState.runtime,
   });
-  hoisted.readAcpSessionEntryMock.mockReturnValue({
-    sessionKey,
-    storeSessionKey: sessionKey,
-    acp: meta,
-  });
+  mockMutableSession(sessionKey, { currentMeta: meta });
   const manager = new AcpSessionManager();
   const target = { cfg, sessionKey };
   const turnInput = { ...target, provenance: "system" as const, mode: "prompt" as const };
