@@ -65,6 +65,8 @@ Legacy `provider: "auto"` means `openai`.
 
 For [oMLX](/providers/omlx), set `provider: "omlx"` and an embedding model ID from the server's `/v1/models` endpoint. Memory shares its URL and credentials with chat. For a memory-only connection, set `memory.search.remote.apiKey`, for example to `"${OMLX_API_KEY}"`.
 
+For [Rapid-MLX](/providers/rapid-mlx), set `provider: "rapid-mlx"` and an embedding model ID from the server's `/v1/models` endpoint. Memory shares `models.providers.rapid-mlx.baseUrl` and credentials with chat. For a memory-only connection, set `memory.search.remote.apiKey`, for example to `"${RAPID_MLX_API_KEY}"`.
+
 <Warning>
 Changing the embedding provider, model, provider settings, sources, scope,
 chunking, or tokenizer can make the existing index incompatible.
@@ -126,6 +128,7 @@ For Azure OpenAI, set `baseUrl` to the deployment URL and put `api-version` in t
 | Ollama         | `OLLAMA_API_KEY` (placeholder)                      | --                                  |
 | oMLX           | `OMLX_API_KEY` (via setup or `remote.apiKey`)       | `models.providers.omlx.apiKey`      |
 | OpenAI         | `OPENAI_API_KEY`                                    | `models.providers.openai.apiKey`    |
+| Rapid-MLX      | `RAPID_MLX_API_KEY` (setup / `remote.apiKey`)       | `models.providers.rapid-mlx.apiKey` |
 | Voyage         | `VOYAGE_API_KEY`                                    | `models.providers.voyage.apiKey`    |
 
 Bedrock can use instance roles, SSO, access keys, or a Bedrock API key.
@@ -275,7 +278,7 @@ If you point an Ollama alias at a different model, OpenClaw normally notices aft
     | ---------------------- | -------- | ------------- | ---------------------------------------------- |
     | `outputDimensionality` | `number` | model default | Requested vector size, sent as `dimensions`    |
 
-    This applies to `openai-compatible`, `omlx`, and custom OpenAI-compatible
+    This applies to `openai-compatible`, `omlx`, `rapid-mlx`, and custom OpenAI-compatible
     providers. Set it only when the server supports `dimensions` for the model.
 
     ```json5
