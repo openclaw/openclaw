@@ -74,6 +74,7 @@ export type StoredChatOutboxReadiness =
       status: "send";
       item: ChatQueueItem;
       backgroundRetryLeaf?: string | null;
+      backgroundRevision?: string | null;
     };
 
 export type QueuedChatSendResult = "sent" | "pending" | "failed" | "storage-failed";
@@ -88,6 +89,7 @@ export type QueuedChatSendOptions = PendingComposerSnapshot & {
   retryGuard?: RetryGuard;
   offlineAdmission?: { isCurrent: () => boolean };
   expectedLeafEntryId?: string | null;
+  backgroundRevision?: string | null;
   verifyBackgroundRetry?: (item: ChatQueueItem) => Promise<StoredChatOutboxReadiness>;
   pendingSettings?: Promise<boolean>;
   restoreOnTerminalFailure?: boolean;
@@ -607,6 +609,7 @@ async function drainStoredChatOutbox(
       return stop();
     }
     let acceptedItem = item;
+    let backgroundRevision: string | null | undefined;
     let idleConfirmed = false;
     let offlineAdmission: QueuedChatSendOptions["offlineAdmission"];
     const backgroundRetry = !visible && reviewedRetry;
@@ -639,6 +642,7 @@ async function drainStoredChatOutbox(
         continue;
       }
       acceptedItem = reconciled.item;
+      backgroundRevision = reconciled.backgroundRevision;
       idleConfirmed = true;
       if (offline) {
         offlineAdmission = { isCurrent: offline.isCurrent };
@@ -683,6 +687,7 @@ async function drainStoredChatOutbox(
       item.id,
       {
         ...pendingOptions,
+        backgroundRevision,
         idleConfirmed,
         retryGuard,
         ...(offlineAdmission ? { offlineAdmission, routingSessionKey: host.sessionKey } : {}),

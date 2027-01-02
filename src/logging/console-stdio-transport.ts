@@ -12,15 +12,12 @@ const NO_CLOSE_FS = {
   close: (_fd: number, cb: (err: NodeJS.ErrnoException | null) => void) => cb(null),
 };
 
-export type AsyncConsoleSink = {
+type AsyncConsoleSink = {
   write: (line: string) => boolean;
   flush: () => Promise<void>;
 };
 
-export function createAsyncConsoleSink(
-  fd: number,
-  maxQueuedBytes = MAX_QUEUED_BYTES,
-): AsyncConsoleSink {
+function createAsyncConsoleSink(fd: number): AsyncConsoleSink {
   const stream = fs.createWriteStream("", {
     fd,
     autoClose: false,
@@ -47,7 +44,7 @@ export function createAsyncConsoleSink(
         return false;
       }
       const chunk = `${line}\n`;
-      if (stream.writableLength + Buffer.byteLength(chunk, "utf8") > maxQueuedBytes) {
+      if (stream.writableLength + Buffer.byteLength(chunk, "utf8") > MAX_QUEUED_BYTES) {
         dropped += 1;
         return true;
       }
