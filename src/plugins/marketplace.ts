@@ -1005,6 +1005,7 @@ export async function installPluginFromMarketplace(
     const gitCommit = head && isImmutableGitCommitRef(head) ? head : undefined;
     const sourceRecord = {
       source: "marketplace" as const,
+      spec: `${entry.name}@${params.marketplace}`,
       marketplaceSource: params.marketplace,
       marketplacePlugin: entry.name,
       ...(gitCommit ? { gitCommit } : {}),

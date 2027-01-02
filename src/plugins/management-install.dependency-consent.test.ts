@@ -183,7 +183,9 @@ it("reuses consent for a Git marketplace bundle until it adds an MCP server", as
           runtime: { log() {} },
         }),
       ).rejects.toMatchObject({ capabilityConsent: { pluginId: id } });
-      expect(onCapabilityConsent).toHaveBeenCalledOnce();
+      expect(onCapabilityConsent).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ source: expect.objectContaining({ spec: `${id}@${source}` }) }),
+      );
       onCapabilityConsent.mockClear();
       await writeBundle("1.1.0");
       await commitSource(source);
@@ -193,14 +195,22 @@ it("reuses consent for a Git marketplace bundle until it adds an MCP server", as
       const installed = next.config.plugins?.installs?.[id];
       expect(installed?.gitCommit).not.toBe(records?.[id]?.gitCommit);
       expect(installed?.acceptedSurfaceIntegrity).toBe(installed?.gitCommit);
+      await state.writeJson("source/plugins/example/metadata.json", { revision: 2 });
+      await commitSource(source);
+      const revised = await update(next.config);
+      expect(revised.outcomes[0]?.status).toBe("updated");
+      expect(onCapabilityConsent).not.toHaveBeenCalled();
+      const current = revised.config.plugins?.installs?.[id];
+      expect(current?.gitCommit).not.toBe(installed?.gitCommit);
+      expect(current?.acceptedSurfaceIntegrity).toBe(current?.gitCommit);
       await writeBundle("1.2.0", true);
       await commitSource(source);
-      const declined = await update(next.config);
+      const declined = await update(revised.config);
       expect(onCapabilityConsent).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ widened: { mcpServers: ["extra"] } }),
       );
       expect(declined.outcomes[0]?.status).toBe("error");
-      expect(declined.config.plugins?.installs?.[id]).toEqual(installed);
+      expect(declined.config.plugins?.installs?.[id]).toEqual(current);
     },
   );
 });
