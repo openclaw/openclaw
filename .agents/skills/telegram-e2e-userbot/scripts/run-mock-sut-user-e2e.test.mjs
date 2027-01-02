@@ -15,6 +15,7 @@ import {
   ownChild,
   runCommand,
   summarizeScenarioCommand,
+  summarizeScenarioCompletion,
   watchChildCompletion,
   writeConfig,
 } from "./run-mock-sut-user-e2e.mjs";
@@ -232,6 +233,26 @@ test("value-taking options reject a missing value before acquiring credentials",
     assert.equal(result.status, 1);
     assert.ok(result.stderr.includes(`Missing value for ${flag}.`), result.stderr);
   }
+});
+
+test("only a clean recorder and completed gateway actions can certify a scenario", () => {
+  const done = [{ status: "completed" }];
+  assert.deepEqual(summarizeScenarioCompletion(0, undefined, done), {
+    exitCode: 0,
+    completed: true,
+  });
+  assert.deepEqual(summarizeScenarioCompletion(0, undefined, [{ status: "failed" }]), {
+    exitCode: 1,
+    completed: false,
+  });
+  assert.deepEqual(summarizeScenarioCompletion(null, undefined, done), {
+    exitCode: 1,
+    completed: false,
+  });
+  assert.deepEqual(summarizeScenarioCompletion(3, { status: "failed" }, done), {
+    exitCode: 3,
+    completed: false,
+  });
 });
 
 test("config patches restart before releasing their scenario barrier", async (context) => {

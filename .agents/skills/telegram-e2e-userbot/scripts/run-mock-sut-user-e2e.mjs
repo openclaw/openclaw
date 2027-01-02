@@ -83,6 +83,12 @@ export function summarizeScenarioCommand({ action, result, elapsedMs, durationMs
   };
 }
 
+export function summarizeScenarioCompletion(code, actionFailure, gatewayActions) {
+  const completed =
+    code === 0 && !actionFailure && !gatewayActions.some((action) => action.status === "failed");
+  return { exitCode: completed ? 0 : code || 1, completed };
+}
+
 export function createGatewayEnvironment({ baseEnv = process.env, configPath, stateDir }) {
   return {
     ...sanitizeChildEnvironment(baseEnv),
@@ -1723,9 +1729,11 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
         },
       });
     }
-    const actionFailed =
-      Boolean(actionFailure) || gatewayActions.some((action) => action.status === "failed");
-    const exitCode = code === 0 && !actionFailed ? 0 : (code ?? 1) || 1;
+    const { exitCode, completed } = summarizeScenarioCompletion(
+      code,
+      actionFailure,
+      gatewayActions,
+    );
     const requestRows = countNdjsonRows(requestLog);
     const redactRunnerText = (text) =>
       [creds.sutToken, tester.id, tester.username, sut.id, sut.username, temp.root, repoRoot]
@@ -1734,7 +1742,7 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
     return {
       exitCode,
       report: {
-        completed: exitCode === 0,
+        completed,
         credentialSource: creds.credentialSource,
         mode: recording ? "record" : "probe",
         scratchRemovedAfterExit: true,

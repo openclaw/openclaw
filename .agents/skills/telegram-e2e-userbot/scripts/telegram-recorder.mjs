@@ -884,6 +884,7 @@ export async function recordSelectedChat({
       const { index, action: scheduledAction, files, barriers } = item;
       const due = Math.min(deadline, recorder.startedAt + scheduledAction.atMs);
       await recorder.observeUntil(due, signal);
+      let windowEnded;
       try {
         await recorder.waitForBarriers(barriers, deadline, signal);
         signal?.throwIfAborted();
@@ -891,7 +892,8 @@ export async function recordSelectedChat({
         if (closed) {
           throw closed;
         }
-        if (due < deadline && scheduledAction.type !== "click" && clock() >= deadline) {
+        windowEnded = due === deadline || clock() >= deadline;
+        if (windowEnded && due < deadline && scheduledAction.type !== "click") {
           throw new Error("Recording deadline passed before the scheduled send");
         }
       } catch (error) {
@@ -904,7 +906,7 @@ export async function recordSelectedChat({
         ).message;
         break;
       }
-      if (due === deadline) {
+      if (windowEnded) {
         if (actions.some((a) => a.awaitReply)) {
           actionError = recorder.actionFailure(
             index,
