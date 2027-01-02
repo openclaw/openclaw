@@ -1405,9 +1405,11 @@ extension OpenClawChatSQLiteTranscriptCache {
         guard let reset, OpenClawChatOutboxCommand.resetsConversation(reset["text"]) else { return }
         try db.execute(sql: """
         UPDATE outbox_commands SET expected_session_id = NULL
-        WHERE gateway_id = ? AND session_key = ? AND agent_id = ? AND (created_at, enqueue_sequence) > (?, ?)
+        WHERE gateway_id = ? AND (delivery_session_key = ? OR session_key = ?)
+          AND (agent_id = ? OR '' IN (agent_id, ?)) AND (created_at, enqueue_sequence) > (?, ?)
         """, arguments: [
-            gatewayID, reset["session_key"] as String, reset["agent_id"] as String,
+            gatewayID, reset["delivery_session_key"] as String, reset["session_key"] as String,
+            reset["agent_id"] as String, reset["agent_id"] as String,
             reset["created_at"] as Double, reset["enqueue_sequence"] as Int64,
         ])
     }

@@ -2129,7 +2129,8 @@ final class ChatCommandOutboxStoreTests: ClientDatabaseTestSuite, @unchecked Sen
         #expect(await store.claimNextCommand()?.expectedSessionID == "session")
     }
 
-    @Test func `a message written before an own reset is proven is released with it`() async throws {
+    @Test(arguments: ["main", "agent:main:main"])
+    func `a message written before an own reset is proven is released with it`(sessionKey: String) async throws {
         let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
         #expect(await store.enqueueCommand(outboxCommand(id: "reset", text: "/reset plan the week")))
         let state = try #require(await store.branchState(for: scope))
@@ -2137,10 +2138,15 @@ final class ChatCommandOutboxStoreTests: ClientDatabaseTestSuite, @unchecked Sen
         let reset = try #require(await store.claimNextCommand())
         #expect(await store.markCommandAwaitingConfirmation(
             id: reset.id, attemptVersion: reset.attemptVersion) == .updated)
-        var later = outboxCommand(id: "later", text: "Written while the reset runs")
+        var later = outboxCommand(id: "later", sessionKey: sessionKey, text: "Written while the reset runs")
         later.expectedSessionID = "session"
         #expect(await store.enqueueCommand(later))
         #expect(await store.confirmCommand(id: reset.id, attemptVersion: reset.attemptVersion) == .updated)
+        if sessionKey != scope.sessionKey {
+            let alias = OpenClawChatOutboxScope(sessionKey: sessionKey, agentID: "main")
+            let aliasState = try #require(await store.branchState(for: alias))
+            _ = try #require(await store.reconcileForTest(alias, previousState: aliasState, gatewayChecksLeaf: true))
+        }
         let released = try #require(await store.claimNextCommand())
         #expect(released.id == "later")
         #expect(released.expectedSessionID == nil)
