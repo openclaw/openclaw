@@ -1680,6 +1680,9 @@ export function cachedPreCommitHome(contents: string, plan: PreCommitPlan) {
   if (external) {
     return { home: external, root: external };
   }
+  if (plan.completedOnly && !existsSync(join(cacheHome(), "openclaw", "hooks"))) {
+    return undefined;
+  }
   const root = tryToolInstall(privateHookHome);
   if (!root) {
     return undefined;

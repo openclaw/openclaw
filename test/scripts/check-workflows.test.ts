@@ -301,7 +301,11 @@ describe("check-workflows", () => {
         );
         vi.stubEnv("XDG_CACHE_HOME", path.join(base, ".cache"));
         try {
-          retained = withConfiguredHook(JSON.stringify({ repos }), undefined, ({ home }) => home);
+          retained = withConfiguredHook(
+            JSON.stringify({ repos }),
+            undefined,
+            (entry) => entry.home,
+          );
         } finally {
           vi.unstubAllEnvs();
         }

@@ -694,7 +694,7 @@ function runHookRunner(
   plan: WorkflowPlan,
   selected: string[],
   env: NodeJS.ProcessEnv,
-  installed: PreCommitRunner | undefined,
+  supplied: PreCommitRunner | undefined,
   {
     temporaryPrek,
     completedOnly,
@@ -709,9 +709,10 @@ function runHookRunner(
   });
   const cached =
     temporaryPrek || completedOnly
-      ? cachedPreCommitHome(configText, preCommit(installed?.command ?? "python3"))
+      ? cachedPreCommitHome(configText, preCommit(supplied?.command ?? "python3"))
       : undefined;
-  if (completedOnly && !cached) {
+  const installed = completedOnly ? cached && installedPreCommit(env) : supplied;
+  if (completedOnly && !installed) {
     return;
   }
   const invoke = (runner: PreCommitRunner) => {
@@ -769,19 +770,13 @@ function runHookRunner(
   });
 }
 
-function runInstalledHook(
-  plan: WorkflowPlan,
-  files: string[],
-  env: NodeJS.ProcessEnv,
-  completedOnly = false,
-) {
+function runInstalledHook(plan: WorkflowPlan, files: string[], env: NodeJS.ProcessEnv) {
   const runner = installedPreCommit(env);
   if (!runner) {
     return undefined;
   }
-  return runHookRunner(plan, files, env, runner, { completedOnly }) === true
-    ? (true as const)
-    : undefined;
+  runHookRunner(plan, files, env, runner);
+  return true as const;
 }
 
 function runStockBuild(
@@ -819,7 +814,11 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
   const warm = packaged ? cached() : undefined;
   const scan = (runner: typeof local) => {
     let config = runner ? cached(runner) : warm;
-    if (runner && !config && runInstalledHook(plan, selected, env, true)) {
+    if (
+      runner &&
+      !config &&
+      runHookRunner(plan, selected, env, undefined, { completedOnly: true })
+    ) {
       return;
     }
     config ??= prepare();
