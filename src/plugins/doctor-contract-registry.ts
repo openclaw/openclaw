@@ -21,7 +21,10 @@ import { areBundledPluginsDisabled } from "./bundled-dir.js";
 import { resolveBundledPluginScanDir } from "./bundled-plugin-scan.js";
 import { hasPluginConfigMigrationSource } from "./config-contract-matches.js";
 import { normalizePluginsConfig } from "./config-state.js";
-import { findUninspectedPluginDiagnostic } from "./discovery-availability.js";
+import {
+  findUninspectedPluginDiagnostic,
+  warnUninspectedPluginDiagnostics,
+} from "./discovery-availability.js";
 import { discoverConfiguredPluginLoadPaths } from "./discovery.js";
 import {
   applyResolvedPluginDoctorCompatibilityMigrations,
@@ -616,11 +619,11 @@ function resolvePluginDoctorContracts(
 } {
   const loadPaths = params.config?.plugins?.load?.paths ?? [];
   if (params.surface === "configRepair" && loadPaths.length > 0) {
-    const warning = findUninspectedPluginDiagnostic(
+    const warning = warnUninspectedPluginDiagnostics(
       discoverConfiguredPluginLoadPaths({ loadPaths, env: params.env }).diagnostics,
+      (message) => log.warn(message),
     );
     if (warning) {
-      log.warn(warning.message);
       return { entries: [], skippedForDiscovery: warning };
     }
   }

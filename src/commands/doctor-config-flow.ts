@@ -17,6 +17,7 @@ import { withDoctorProgress } from "../flows/doctor-health-startup.js";
 import { formatDoctorProgressPhase } from "../infra/doctor-progress.js";
 import type { PreparedAgentDatabaseMigrationDiscovery } from "../infra/state-migrations.media-persistence-targets.js";
 import type { LegacyStateMigrationStepReceipt } from "../infra/state-migrations.types.js";
+import { withUninspectedPluginWarningScope } from "../plugins/discovery-availability.js";
 import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createPluginCapabilityConsentPrompter } from "../wizard/plugin-capability-consent.js";
@@ -53,7 +54,7 @@ import type { DoctorPluginMetadataSnapshotState } from "./doctor/shared/plugin-m
 import { planProviderRenames } from "./doctor/shared/provider-rename.js";
 import { canWriteDoctorInclude } from "./doctor/shared/roster-include-write.js";
 
-export async function loadAndMaybeMigrateDoctorConfig(params: {
+type LoadAndMaybeMigrateDoctorConfigParams = {
   options: DoctorOptions;
   retiredStateAdmitted?: boolean;
   stateSchemaPreparation?: LegacyStateMigrationStepReceipt;
@@ -63,7 +64,19 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   runtime?: RuntimeEnv;
   prompter?: DoctorPrompter;
   reportFindings?: notes.DoctorFindingReporter;
-}) {
+};
+
+export async function loadAndMaybeMigrateDoctorConfig(
+  params: LoadAndMaybeMigrateDoctorConfigParams,
+) {
+  return withUninspectedPluginWarningScope(() =>
+    loadAndMaybeMigrateDoctorConfigWithinWarningScope(params),
+  );
+}
+
+async function loadAndMaybeMigrateDoctorConfigWithinWarningScope(
+  params: LoadAndMaybeMigrateDoctorConfigParams,
+) {
   await using preparingResources = new AsyncDisposableStack();
   const mode = resolveDoctorRepairMode(params.options);
   const { shouldRepair, nonInteractive } = mode;

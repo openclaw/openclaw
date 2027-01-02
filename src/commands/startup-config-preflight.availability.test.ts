@@ -11,6 +11,8 @@ import {
   recordStartupMigrationWarnings,
 } from "../infra/state-migrations.messages.js";
 import { buildUpdateRehearsalPathEnv } from "../infra/update-rehearsal-paths.js";
+import { resetLogger, setLoggerOverride } from "../logging/logger.js";
+import { loggingState } from "../logging/state.js";
 import { resolvePluginNpmProjectDir } from "../plugins/install-paths.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../plugins/installed-plugin-index-records.js";
 import {
@@ -39,6 +41,52 @@ async function writeJson(file: string, value: unknown) {
 async function withStartupHome(run: (home: string) => Promise<void>) {
   return withDoctorConfigPreflightHome((home) =>
     withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () => run(home)),
+  );
+}
+
+async function captureDoctorContractWarnings<T>(
+  run: () => Promise<T>,
+): Promise<{ result: T; warnings: string[] }> {
+  setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "json" });
+  const consoleSink = loggingState.rawConsole ?? console;
+  const warnSpy = vi.spyOn(consoleSink, "warn").mockImplementation(() => undefined);
+  try {
+    const result = await run();
+    const warnings = warnSpy.mock.calls.flatMap(([value]) => {
+      const text = String(value).trim();
+      if (!text) {
+        return [];
+      }
+      try {
+        const record: unknown = JSON.parse(text);
+        if (
+          typeof record === "object" &&
+          record !== null &&
+          "level" in record &&
+          "subsystem" in record &&
+          "message" in record &&
+          record.level === "warn" &&
+          record.subsystem === "plugins/doctor-contracts" &&
+          typeof record.message === "string"
+        ) {
+          return [record.message];
+        }
+      } catch {}
+      return [];
+    });
+    return { result, warnings };
+  } finally {
+    warnSpy.mockRestore();
+    setLoggerOverride(null);
+    resetLogger();
+  }
+}
+
+function expectedUnavailableLoadPathWarning(loadPath: string): string {
+  return (
+    `Configured plugin load path is unavailable: ${loadPath}. ` +
+    "Uninspected plugin configuration is preserved. Restore access to the path, " +
+    "then run `openclaw doctor --fix`."
   );
 }
 
@@ -309,3 +357,64 @@ exports.legacyConfigRules = [{
       }
     }),
 );
+
+it.each([
+  { label: "one missing path", missingNames: ["missing-a"] },
+  { label: "two distinct missing paths", missingNames: ["missing-a", "missing-b"] },
+])(
+  "emits each unavailable plugin load path warning once per gateway startup preflight ($label)",
+  ({ missingNames }) =>
+    withStartupHome(async (home) => {
+      const missingPaths = missingNames.map((name) => path.join(home, name));
+      const configPath = path.join(home, ".openclaw", "openclaw.json");
+      const config: OpenClawConfig = {
+        gateway: localGateway,
+        plugins: {
+          load: { paths: missingPaths },
+          entries: { [pluginId]: { enabled: true, config: { authored: "preserve me" } } },
+        },
+      };
+      const configBytes = await writeJson(configPath, config);
+
+      const { result: ready, warnings } = await captureDoctorContractWarnings(() =>
+        runStartupConfigPreflight({ gateway: true, observe: false }),
+      );
+      try {
+        expect(ready.snapshot.valid).toBe(true);
+        expect(warnings).toEqual(missingPaths.map(expectedUnavailableLoadPathWarning));
+        expect(await fs.readFile(configPath, "utf8")).toBe(configBytes);
+      } finally {
+        await ready.pluginCache?.[Symbol.asyncDispose]();
+      }
+    }),
+);
+
+it("warns again on consecutive independent gateway startup preflights for same and changed paths", async () => {
+  const sameRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-preflight-same-path-"));
+  const sameMissing = path.join(sameRoot, "missing-same");
+  const changedMissing = path.join(sameRoot, "missing-changed");
+  try {
+    for (const targetPath of [sameMissing, sameMissing, changedMissing]) {
+      await withStartupHome(async (home) => {
+        const configPath = path.join(home, ".openclaw", "openclaw.json");
+        const config: OpenClawConfig = {
+          gateway: localGateway,
+          plugins: { load: { paths: [targetPath] } },
+        };
+        const configBytes = await writeJson(configPath, config);
+        const { result: ready, warnings } = await captureDoctorContractWarnings(() =>
+          runStartupConfigPreflight({ gateway: true, observe: false }),
+        );
+        try {
+          expect(ready.snapshot.valid).toBe(true);
+          expect(warnings).toEqual([expectedUnavailableLoadPathWarning(targetPath)]);
+          expect(await fs.readFile(configPath, "utf8")).toBe(configBytes);
+        } finally {
+          await ready.pluginCache?.[Symbol.asyncDispose]();
+        }
+      });
+    }
+  } finally {
+    await fs.rm(sameRoot, { recursive: true, force: true });
+  }
+});

@@ -4,7 +4,7 @@ import { getBootstrapChannelPlugin } from "../../../channels/plugins/bootstrap-r
 import { loadBundledChannelDoctorContractApi } from "../../../channels/plugins/doctor-contract-api.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
-import { findUninspectedPluginDiagnostic } from "../../../plugins/discovery-availability.js";
+import { warnUninspectedPluginDiagnostics } from "../../../plugins/discovery-availability.js";
 import { discoverConfiguredPluginLoadPaths } from "../../../plugins/discovery.js";
 import { applyPluginDoctorCompatibilitySequence } from "../../../plugins/doctor-compatibility-migration.js";
 import type { PluginDoctorCompatibilityNormalizer } from "../../../plugins/doctor-contract-module.js";
@@ -119,6 +119,7 @@ function resolveBundledChannelCompatibilityNormalizer(
 
 export type ChannelDoctorCompatibilityOptions = {
   historicalWebhookListeners?: boolean;
+  env?: NodeJS.ProcessEnv;
 } & (
   | { pluginContracts: false; pluginCompatibility?: never }
   | { pluginContracts?: true; pluginCompatibility: PluginDoctorConfigContracts }
@@ -132,15 +133,18 @@ export function applyChannelDoctorCompatibilityMigrations(
   changes: string[];
   warnings?: string[];
 } {
+  if (options.pluginContracts !== false && options.pluginCompatibility.skippedForDiscovery) {
+    return { next: cfg, changes: [] };
+  }
   // SAFETY: Compatibility hooks accept legacy config before canonical validation.
   const config = cfg as OpenClawConfig;
   const loadPaths = config.plugins?.load?.paths ?? [];
   if (loadPaths.length > 0) {
-    const warning = findUninspectedPluginDiagnostic(
-      discoverConfiguredPluginLoadPaths({ loadPaths }).diagnostics,
+    const warning = warnUninspectedPluginDiagnostics(
+      discoverConfiguredPluginLoadPaths({ loadPaths, env: options.env }).diagnostics,
+      (message) => log.warn(message),
     );
     if (warning) {
-      log.warn(warning.message);
       return { next: cfg, changes: [] };
     }
   }

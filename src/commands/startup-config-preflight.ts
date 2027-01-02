@@ -9,6 +9,7 @@ import type { StartupMigrationLease } from "../infra/startup-migration-checkpoin
 import { recordStartupMigrationWarnings } from "../infra/state-migrations.messages.js";
 import { RetiredStateFormatError } from "../infra/state-migrations.retired-files.js";
 import { assertNoRetiredRuntimeStateFiles } from "../infra/state-migrations.retired-runtime-files.js";
+import { withUninspectedPluginWarningScope } from "../plugins/discovery-availability.js";
 import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import {
   getPluginCache,
@@ -48,30 +49,34 @@ export async function runStartupConfigPreflight(
   options: StartupConfigPreflightOptions,
 ): Promise<StartupConfigPreflightResult> {
   assertDatabasePortStartupAllowed(resolveStateDir(process.env));
-  for (let attempt = 1; ; attempt++) {
-    await using snapshots = createConfigPreflightSnapshotReader();
-    const { withSqliteReadOnlyWorkerScope } = await import("../infra/sqlite-readonly-worker.js");
-    try {
-      const prepared = await withSqliteReadOnlyWorkerScope(() =>
-        prepareStartupConfig(options, snapshots),
-      );
-      return {
-        ...prepared,
-        pluginCache: await snapshots.takePluginCache(prepared.pluginMetadataSnapshot),
-      };
-    } catch (error) {
-      const { StartupMigrationLeaseLostError } =
-        await import("../infra/startup-migration-checkpoint.js");
-      if (error instanceof StartupMigrationLeaseLostError && attempt < STARTUP_LEASE_ATTEMPTS) {
-        recordStartupMigrationWarnings(["Startup migration lease lost; reacquiring and retrying."]);
-        continue;
+  return withUninspectedPluginWarningScope(async () => {
+    for (let attempt = 1; ; attempt++) {
+      await using snapshots = createConfigPreflightSnapshotReader();
+      const { withSqliteReadOnlyWorkerScope } = await import("../infra/sqlite-readonly-worker.js");
+      try {
+        const prepared = await withSqliteReadOnlyWorkerScope(() =>
+          prepareStartupConfig(options, snapshots),
+        );
+        return {
+          ...prepared,
+          pluginCache: await snapshots.takePluginCache(prepared.pluginMetadataSnapshot),
+        };
+      } catch (error) {
+        const { StartupMigrationLeaseLostError } =
+          await import("../infra/startup-migration-checkpoint.js");
+        if (error instanceof StartupMigrationLeaseLostError && attempt < STARTUP_LEASE_ATTEMPTS) {
+          recordStartupMigrationWarnings([
+            "Startup migration lease lost; reacquiring and retrying.",
+          ]);
+          continue;
+        }
+        if (options.gateway) {
+          rethrowStartupConfigFailure(error);
+        }
+        throw error;
       }
-      if (options.gateway) {
-        rethrowStartupConfigFailure(error);
-      }
-      throw error;
     }
-  }
+  });
 }
 
 function readStartupStateWarnings(env: NodeJS.ProcessEnv): string[] {
