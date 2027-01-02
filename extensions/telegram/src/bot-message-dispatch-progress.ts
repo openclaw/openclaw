@@ -396,7 +396,7 @@ export async function handleItemEvent(
       payload.suppressDurableProgress !== true
     ) {
       turn.pendingQuestionContext =
-        turn.streamMode !== "progress" && (await turn.verboseProgressActive())
+        turn.progressPreambleEnabled !== true && (await turn.verboseProgressActive())
           ? undefined
           : payload.progressText?.trim();
     }

@@ -477,16 +477,22 @@ async function deliverReplyWithNormalization(
           ));
         if (filteredContext && hasOutboundReplyContent(filteredContext)) {
           const normalizedContext = normalizePreparedDeliveryPayload(turn, filteredContext);
-          const contextDelivery = await turn.deliverLaneText({
-            laneName: "answer",
-            text: normalizedContext.text ?? "",
-            payload: normalizedContext,
-            infoKind: "tool",
-            finalizePreview: true,
-            onPlatformSendDispatch: info.onPlatformSendDispatch,
-            assertPlatformSendAuthorized: info.assertPlatformSendAuthorized,
-          });
-          await handlePreviewFinalizedResult(turn, contextDelivery, normalizedContext);
+          try {
+            const contextDelivery = await turn.deliverLaneText({
+              laneName: "answer",
+              text: normalizedContext.text ?? "",
+              payload: normalizedContext,
+              infoKind: "tool",
+              finalizePreview: true,
+              onPlatformSendDispatch: info.onPlatformSendDispatch,
+              assertPlatformSendAuthorized: info.assertPlatformSendAuthorized,
+            });
+            await handlePreviewFinalizedResult(turn, contextDelivery, normalizedContext);
+          } catch {
+            turn.runtime.error?.(
+              "telegram question context delivery failed; continuing with question",
+            );
+          }
         }
       }
       if (verbose) {
