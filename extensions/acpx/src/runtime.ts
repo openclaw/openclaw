@@ -1050,7 +1050,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     const resource = assertAcpxSessionOwnerLocator(input, this.legacyBareSessionKeys);
     const generation = this.generationRegistry.currentGeneration(resource);
     return this.runInGeneration(input, { generation }, async () => {
-      const handle = await (generation.delegate ?? this.delegate).findSession({
+      const handle = await this.generationRegistry.resolveReadDelegate(generation).findSession({
         sessionKey: resource,
         agent: input.agent,
       });
@@ -1566,7 +1566,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     input: Parameters<NonNullable<AcpRuntime["getStatus"]>>[0],
   ): Promise<AcpRuntimeStatus> {
     return this.runWithOperationSnapshot(input.handle, async ({ generation }) => {
-      const delegate = generation.delegate ?? this.delegate;
+      const delegate = this.generationRegistry.resolveReadDelegate(generation);
       try {
         return await delegate.getStatus(toAcpxResourceInput(input));
       } finally {

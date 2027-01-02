@@ -51,7 +51,7 @@ export class AcpxGenerationRegistry {
     isolate = false,
   ): BaseAcpxRuntime {
     this.assertRunning();
-    if (generation.delegate && generation.nativeTools !== nativeTools) {
+    if (generation.nativeTools !== undefined && generation.nativeTools !== nativeTools) {
       throw new AcpRuntimeError("ACP_TURN_FAILED", "ACP session tool ownership changed.", {
         detailCode: "ACPX_TOOL_OWNERSHIP_CHANGED",
       });
@@ -59,10 +59,22 @@ export class AcpxGenerationRegistry {
     if (!generation.delegate) {
       generation.delegate =
         generation.afterReset || isolate ? this.createDelegate() : this.delegate;
-      generation.nativeTools = nativeTools;
       if (generation.delegate !== this.delegate) {
         this.privateDelegates.add(generation.delegate);
       }
+    }
+    generation.nativeTools = nativeTools;
+    return generation.delegate;
+  }
+
+  resolveReadDelegate(generation: AcpxGeneration): BaseAcpxRuntime {
+    this.assertRunning();
+    if (!generation.delegate) {
+      if (!generation.afterReset) {
+        return this.delegate;
+      }
+      generation.delegate = this.createDelegate();
+      this.privateDelegates.add(generation.delegate);
     }
     return generation.delegate;
   }
