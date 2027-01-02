@@ -12,7 +12,7 @@ export function buildRemoteCommand(argv: string[]): string {
 export function remoteExecEnvironment(env: Record<string, string>, pathPrepend?: string[]) {
   const prefixes = omitGatewayAgentCliPath(normalizePathPrepend(pathPrepend));
   const exportedEnv =
-    prefixes.length > 0
+    prefixes.length > 0 || (Boolean(pathPrepend?.length) && Object.hasOwn(env, "PATH"))
       ? {
           ...env,
           PATH: normalizePathPrepend([...prefixes, ...(env.PATH ?? "").split(":")]).join(":"),

@@ -5,6 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasErrnoCode } from "../../infra/errno.js";
+import {
+  clearGatewayAgentCliShim,
+  mergeGatewayAgentCliPath,
+  prepareGatewayAgentCliShim,
+} from "../../infra/openclaw-cli-shim.js";
 import { spawnCommand } from "../../process/exec.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { resolvePreparedExecEnvironment } from "../bash-tools.exec-request-preparation.js";
@@ -29,7 +34,10 @@ import { admitSandboxSkillRuntime, canRunReleasedSkill } from "./skill-runtime.j
 type RemoteShellUploadParams = Parameters<RemoteShellSandboxSession["uploadDirectory"]>[0];
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  clearGatewayAgentCliShim();
+  vi.unstubAllEnvs();
+});
 
 function sandboxConfig(workspaceRoot: string, scope?: "session") {
   const sandbox = {
@@ -757,7 +765,9 @@ const sessionFor = (
     buildCommand: ({ remoteCommand }) => ({ argv: argv(remoteCommand), env, cwd: root }),
   });
 
-it.runIf(process.platform !== "win32").each(["default", "prefix", "override", "per-call"])(
+it
+  .runIf(process.platform !== "win32")
+  .each(["default", "prefix", "override", "per-call", "automatic-override", "automatic-per-call"])(
   "resolves remote commands with the SSH %s PATH",
   async (mode) => {
     const root = await fs.realpath(tempDirs.make("remote-exec-path-"));
@@ -771,20 +781,30 @@ it.runIf(process.platform !== "win32").each(["default", "prefix", "override", "p
     const remotePath = bin + ":/usr/bin:/bin";
     const cfg = sandboxConfig(path.join(root, "remote"));
     const override = `/usr/bin: ${bin} :/bin::/usr/bin`;
-    if (mode === "override" || mode === "per-call") {
-      cfg.docker.env = { PATH: mode === "override" ? override : "/usr/bin:/bin" };
+    const automaticOnly = mode.startsWith("automatic-");
+    const perCall = mode.endsWith("per-call");
+    const explicitPath = mode === "override" || perCall || automaticOnly;
+    if (explicitPath) {
+      cfg.docker.env = { PATH: perCall ? "/usr/bin:/bin" : override };
+    }
+    if (automaticOnly) {
+      vi.stubEnv("OPENCLAW_STATE_DIR", root);
+      await prepareGatewayAgentCliShim();
     }
     const backend = await createBackend(
       workspace,
       async () => sessionFor(root, undefined, { PATH: remotePath }),
       { cfg, skillsWorkspaceDir: undefined },
     );
-    const explicitPath = mode === "override" || mode === "per-call";
     const prefix = explicitPath ? path.join(root, "addons") : bin;
-    const pathPrepend = mode === "default" ? [] : [prefix];
+    const pathPrepend = automaticOnly
+      ? mergeGatewayAgentCliPath()
+      : mode === "default"
+        ? []
+        : [prefix];
     const command = 'set -e; remote-command; printf "%s\\n" "$PATH"';
     const { env } = resolvePreparedExecEnvironment({
-      execParams: { command, ...(mode === "per-call" ? { env: { PATH: override } } : {}) },
+      execParams: { command, ...(perCall ? { env: { PATH: override } } : {}) },
       host: "sandbox",
       defaultPathPrepend: pathPrepend,
       warnings: [],
@@ -803,7 +823,7 @@ it.runIf(process.platform !== "win32").each(["default", "prefix", "override", "p
         cwd: prepared.cwd,
       });
       const expectedPath = explicitPath
-        ? `${prefix}:/usr/bin:${bin}:/bin`
+        ? `${automaticOnly ? "" : prefix + ":"}/usr/bin:${bin}:/bin`
         : (mode === "prefix" ? bin + ":" : "") + remotePath;
       expect(result.stdout).toBe("remote\n" + expectedPath);
     } finally {
