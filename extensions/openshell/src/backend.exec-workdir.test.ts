@@ -1062,9 +1062,9 @@ async function remoteRetirementFixture(workspaceAccess: "ro" | "none") {
   return { open, first, second, files, guest, publish, root: path.join(guest, "skills") };
 }
 
-it.runIf(process.platform === "linux")(
-  "resumes a staging interruption between scripts before publishing the entrypoint",
-  async () => {
+it.runIf(process.platform === "linux").each(["complete", "partial", "before chmod"] as const)(
+  "resumes a staging interruption with a %s script before publishing the entrypoint",
+  async (state) => {
     const { first, second, files, root } = await remoteRetirementFixture("ro");
     const request = {
       destination: "interrupted-scripts",
@@ -1078,7 +1078,10 @@ it.runIf(process.platform === "linux")(
       sdkMocks.runSshSandboxCommand.mockImplementationOnce((params) =>
         ssh({
           ...params,
-          stdin: 'chmod() { command chmod "$@" || exit 1; exit 42; }\n' + String(params.stdin),
+          stdin:
+            (state === "complete"
+              ? 'chmod() { command chmod "$@" || exit 1; exit 42; }\n'
+              : "chmod() { exit 42; }\n") + String(params.stdin),
         }),
       );
     };
@@ -1088,17 +1091,30 @@ it.runIf(process.platform === "linux")(
     await expect(fs.access(path.join(staged, "SKILL.md"))).rejects.toMatchObject({
       code: "ENOENT",
     });
+    const script = path.join(staged, "scripts", "second");
+    if (state === "partial") {
+      await fs.truncate(script, 3);
+    }
     const retry = await second.transport.publish!({
       ...request,
       knownReceipt,
       checkpoint: async () => {},
     });
     expect(retry).toHaveProperty("created");
-    await expect(fs.access(staged)).rejects.toMatchObject({ code: "ENOENT" });
+    if (state === "complete") {
+      await expect(fs.access(staged)).rejects.toMatchObject({ code: "ENOENT" });
+    } else {
+      expect(await fs.readFile(script, "utf8")).toBe(state === "partial" ? "sec" : "second");
+      await expect(fs.access(path.join(staged, "SKILL.md"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    }
     if (typeof retry === "object") {
       await second.transport.retire!({ ...request, receipt: retry.created });
     }
-    expect(await fs.readdir(root)).toEqual(["ordinary"]);
+    expect((await fs.readdir(root)).toSorted()).toEqual(
+      state === "complete" ? ["ordinary"] : [path.basename(staged), "ordinary"],
+    );
   },
 );
 

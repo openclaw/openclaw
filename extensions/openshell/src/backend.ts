@@ -879,7 +879,7 @@ class OpenShellSandboxBackendImpl {
 
   private async syncRemoteSkillAfterSeed({
     destination,
-    files,
+    files: inputFiles,
     signal,
     receipt,
     verifyOnly,
@@ -920,8 +920,8 @@ class OpenShellSandboxBackendImpl {
       return result.stdout.toString("utf8");
     };
     if (
-      !files.some((file) => file.path === "SKILL.md") ||
-      files.some(
+      !inputFiles.some((file) => file.path === "SKILL.md") ||
+      inputFiles.some(
         (file) =>
           file.path.split("/").some((part) => !part || part === "." || part === "..") ||
           createHash("sha256").update(file.bytes).digest("hex") !== file.sha256,
@@ -929,9 +929,9 @@ class OpenShellSandboxBackendImpl {
     ) {
       throw new Error("OpenShell received an invalid skill bundle");
     }
-    // The staging and retirement inventories must be exact inverses. An interrupted write
-    // then leaves a suffix that retirement can verify, with the entrypoint written last.
-    files = files.toSorted((a, b) => Number(b.path === "SKILL.md") - Number(a.path === "SKILL.md"));
+    const files = inputFiles.toSorted(
+      (a, b) => Number(b.path === "SKILL.md") - Number(a.path === "SKILL.md"),
+    );
     const directories = new Set<string>();
     for (const { path: file } of files) {
       const parts = file.split("/");

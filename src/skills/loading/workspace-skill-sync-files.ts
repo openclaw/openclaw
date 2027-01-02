@@ -87,7 +87,7 @@ export type SkillsSyncFilesystemOperation =
       target: SkillsSyncTarget;
       qualified: SyncedSkillGeneration[];
       registeredConsumers?: string[];
-      settledGuestCopies?: { copy: SyncedGuestCopy; host: string }[];
+      settledGuestCopies?: SyncedGuestCopy[];
     }
   | { operation: "remove"; target: SkillsSyncTarget; relativePath: string }
   | {
@@ -230,11 +230,12 @@ export async function runSkillsSyncFilesystem(
       );
       assertMutationCurrent();
       const copies = runtime.guestCopies ?? [];
-      const recorded = copies.map((copy) => {
-        const done = request.settledGuestCopies?.find((row) => isDeepStrictEqual(row.copy, copy));
-        return done ? { ...copy, retiredHost: done.host } : copy;
-      });
-      const remaining = recorded.filter((copy) => !copy.retiredHost);
+      const recorded = copies.map((copy) =>
+        request.settledGuestCopies?.some((done) => isDeepStrictEqual(done, copy))
+          ? { ...copy, retired: true as const }
+          : copy,
+      );
+      const remaining = recorded.filter((copy) => !copy.retired);
       if (!planned && remaining.length === copies.length) {
         break;
       }
@@ -259,15 +260,13 @@ export async function runSkillsSyncFilesystem(
             await removeSyncedSkillPath(target, destination, assertMutationCurrent);
             continue;
           }
-          // Guest retirement crosses an asynchronous boundary. Recheck the original directory
-          // and its files before deletion, including on a retry after a durable checkpoint.
           const folder = path.join(request.target.directory, destination);
           const guard = capturePathRemovalGuard(folder);
           if (!guard) {
             continue;
           }
           if (
-            (await readSyncedSkillHost(folder)) !== settled.retiredHost ||
+            (await readSyncedSkillHost(folder)) !== settled.host ||
             prepareSkillBundle(await readSkillBundleTree(folder)).revision !== settled.revision
           ) {
             (retirement.guestCopies ??= []).push(settled);

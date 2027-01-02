@@ -167,7 +167,8 @@ export function prepareOpenShellSkillPublication({
     ) {
       return "occupied";
     }
-    const changed = moved ? "retained" : "occupied";
+    const retryingUnverifiedStage = reserved && stagedOnly && !resuming;
+    const changed = moved && !retryingUnverifiedStage ? "retained" : "occupied";
     const retired = await run([
       ...verify(removed),
       ...stamp,

@@ -177,7 +177,7 @@ export async function retireWorkspaceSkillGenerations(params: {
         const registeredConsumers = params.registeredConsumers?.map((name) => sha256Hex(name));
         const manifest = parseSyncedSkillsManifest(prepared.manifest);
         const runtime = manifest?.runtime;
-        const settledGuestCopies: { copy: SyncedGuestCopy; host: string }[] = [];
+        const settledGuestCopies: SyncedGuestCopy[] = [];
         const remote = params.managedRemote;
         const retireGuest = remote?.skillRuntimeTransport?.retire;
         const owner = guestCopyOwner(remote);
@@ -221,16 +221,11 @@ export async function retireWorkspaceSkillGenerations(params: {
           let deferred = false;
           for (const copy of runtime.guestCopies) {
             const { destination, revision, receipt } = copy;
-            if (copy.owner !== owner || !obsolete.has(destination) || copy.retiredHost) {
+            if (copy.owner !== owner || !obsolete.has(destination) || copy.retired) {
               continue;
             }
             try {
               const folder = path.join(directory, destination);
-              const host = await readSyncedSkillHost(folder);
-              if (!host) {
-                deferred = true;
-                continue;
-              }
               const bundle = prepareSkillBundle(await readSkillBundleTree(folder));
               assertCurrent();
               if (bundle.revision !== revision) {
@@ -246,7 +241,7 @@ export async function retireWorkspaceSkillGenerations(params: {
               });
               assertCurrent();
               signal.throwIfAborted();
-              settledGuestCopies.push({ copy, host });
+              settledGuestCopies.push(copy);
             } catch (error) {
               defer(error);
               deferred = true;
@@ -255,7 +250,7 @@ export async function retireWorkspaceSkillGenerations(params: {
           if (
             deferred &&
             !settledGuestCopies.length &&
-            !runtime.guestCopies.some((copy) => copy.retiredHost)
+            !runtime.guestCopies.some((copy) => copy.retired)
           ) {
             return;
           }
@@ -1129,6 +1124,7 @@ export async function syncWorkspaceSkills(params: {
         const folder = path.dirname(usage.readPath);
         const expected = generation?.revision ?? usage.sourceRevision;
         try {
+          const host = owner && !verifyOnly ? await readSyncedSkillHost(folder) : undefined;
           const files = await readSkillBundleTree(folder);
           const bundle = prepareSkillBundle(files);
           assertCurrent?.();
@@ -1146,10 +1142,10 @@ export async function syncWorkspaceSkills(params: {
           const known = guestCopies.find(matches);
           const recordCopy = async (receipt: string) => {
             assertCurrent?.();
-            if (!owner || !isSkillRuntimeReceipt(receipt)) {
+            if (!owner || !host || !isSkillRuntimeReceipt(receipt)) {
               throw new Error("Skill publication requires a scoped guest receipt.");
             }
-            const copy = { owner, destination, revision: bundle.revision, receipt };
+            const copy = { owner, destination, revision: bundle.revision, receipt, host };
             const previous = guestCopies.findIndex(matches);
             if (previous < 0) {
               guestCopies.push(copy);
@@ -1169,7 +1165,7 @@ export async function syncWorkspaceSkills(params: {
               : await publishSelection({
                   ...request,
                   knownReceipt:
-                    known?.revision === bundle.revision && !known.retiredHost
+                    known?.revision === bundle.revision && !known.retired
                       ? known.receipt
                       : undefined,
                   checkpoint: owner ? recordCopy : undefined,

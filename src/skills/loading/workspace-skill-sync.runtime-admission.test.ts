@@ -1540,7 +1540,7 @@ describe("registered guests upgrading a released workspace", () => {
     },
   );
 
-  it.each(["edited", "missing", "disconnected", "swapped", "changed"] as const)(
+  it.each(["edited", "missing", "disconnected", "swapped", "changed", "lost-reply"] as const)(
     "retires independent guest copies around a deferred %s copy",
     async (fault) => {
       const f = await createFixture();
@@ -1601,7 +1601,7 @@ describe("registered guests upgrading a released workspace", () => {
       const mode = (await fs.stat(file)).mode & 0o777;
       f.config.skills!.entries = { demo: { enabled: false } };
       expect(await f.sync()).toEqual([]);
-      if (fault === "disconnected") {
+      if (fault === "disconnected" || fault === "lost-reply") {
         blocked = middle;
       } else if (!inFlight) {
         await fs.rm(file);
@@ -1625,6 +1625,13 @@ describe("registered guests upgrading a released workspace", () => {
       await cleanup("gateway");
       const order = inFlight ? [first, middle, last] : [first, last, middle];
       expect(retired).toEqual(inFlight ? order : [first, last]);
+      if (fault === "lost-reply") {
+        blocked = undefined;
+        await fs.rename(path.dirname(file), saved);
+        await fs.cp(saved, path.dirname(file), { recursive: true });
+        await cleanup("gateway");
+        expect(retired).toEqual(order);
+      }
       const manifest = JSON.parse(
         await fs.readFile(path.join(root, ".openclaw-sync.json"), "utf8"),
       );
@@ -1641,7 +1648,7 @@ describe("registered guests upgrading a released workspace", () => {
         await cleanup("gateway");
         expect(retired).toEqual(order);
       }
-      if (fault === "swapped") {
+      if (fault === "swapped" || fault === "lost-reply") {
         expect(await fs.readFile(file)).toEqual(bytes);
         await fs.rm(path.dirname(file), { recursive: true });
         await fs.rename(saved, path.dirname(file));
@@ -1650,7 +1657,7 @@ describe("registered guests upgrading a released workspace", () => {
         expect(await fs.readFile(file, "utf8")).toBe("operator edit");
         await fs.rm(file);
       }
-      if (fault !== "disconnected" && fault !== "swapped") {
+      if (fault !== "disconnected" && fault !== "swapped" && fault !== "lost-reply") {
         await fs.writeFile(file, bytes, { flag: "wx", mode });
       }
       blocked = undefined;
