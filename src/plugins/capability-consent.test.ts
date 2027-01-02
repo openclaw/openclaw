@@ -361,6 +361,7 @@ it.each<[string, string, object, Record<string, object>]>([
   ["Claude manifest", ".claude-plugin/plugin.json", bundleMcpServers, {}],
   ["Codex .mcp.json", ".codex-plugin/plugin.json", {}, { ".mcp.json": bundleMcpServers }],
   ["Cursor .mcp.json", ".cursor-plugin/plugin.json", {}, { ".mcp.json": bundleMcpServers }],
+  ["Cursor mcp.json", ".cursor-plugin/plugin.json", {}, { "mcp.json": bundleMcpServers }],
 ])(
   "requires fresh review when a bundle update adds an MCP server in %s",
   async (_label, manifestPath, manifestFields, files) => {
@@ -586,6 +587,7 @@ it("selects the canonical installed artifact integrity in precedence order", () 
         gitCommit: "commit",
       },
       { npmIntegrity: "npm", gitCommit: "commit" },
+      { integrity: "", npmIntegrity: "npm", gitCommit: "commit" },
       { clawpackSha256: "clawpack" },
       { gitCommit: "commit" },
       {},
@@ -593,10 +595,29 @@ it("selects the canonical installed artifact integrity in precedence order", () 
   ).toEqual([
     { integrity: "primary", integrityKind: "ssri" },
     { integrity: "npm", integrityKind: "ssri" },
+    { integrity: "commit", integrityKind: "git-commit" },
     { integrity: "clawpack", integrityKind: "sha256" },
     { integrity: "commit", integrityKind: "git-commit" },
     undefined,
   ]);
+});
+
+it("preserves accepted git integrity when the primary npm integrity is empty", () => {
+  const surface = createDeclaredSurface({ mcpServers: ["notes"] });
+  expect(
+    resolveAcceptedSurfaceCurrent(
+      {
+        source: "git",
+        integrity: "",
+        npmIntegrity: "npm",
+        gitCommit: "commit",
+        acceptedSurface: surface,
+        acceptedSurfaceHash: computeDeclaredSurfaceHash(surface),
+        acceptedSurfaceIntegrity: "commit",
+      },
+      surface,
+    ),
+  ).toBe(true);
 });
 
 it("carries verified consent for an unchanged replacement when the old plugin no longer runs on this host", async () => {
