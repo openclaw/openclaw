@@ -8,9 +8,11 @@ import {
   installMockGateway,
   type ControlUiMockGatewayScenario,
 } from "../test-helpers/control-ui-e2e.ts";
+import { rasterizeProofAnnotations } from "../test-helpers/proof-annotations.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
+  holdModuleResponse,
 } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -30,6 +32,30 @@ const wizard = {
   wizardInputPending: true,
   step: { id: "credential", type: "text", message: "Credential", sensitive: true },
 };
+
+const alignmentCases = [
+  {
+    locale: "en",
+    direction: "ltr",
+    label: "Keep this setup",
+    description: "Continue with the current setup and keep its existing choices.",
+    alternateLabel: "Skip",
+  },
+  {
+    locale: "fa",
+    direction: "rtl",
+    label: "ادامه",
+    description: "با این گزینه تنظیمات فعلی را حفظ کنید و به مرحله بعد بروید.",
+    alternateLabel: "رد کردن",
+  },
+  {
+    locale: "ar",
+    direction: "rtl",
+    label: "متابعة",
+    description: "استخدم هذا الخيار للاحتفاظ بالإعدادات الحالية والانتقال إلى الخطوة التالية.",
+    alternateLabel: "تخطي",
+  },
+] as const;
 
 function install(page: Page, scenario: ControlUiMockGatewayScenario = {}) {
   return installMockGateway(page, {
@@ -427,4 +453,138 @@ suite.define(() => {
       await page.waitForURL((url) => !url.pathname.endsWith("/custodian"));
     });
   });
+
+  it.each(alignmentCases)(
+    "aligns onboarding choice text to the $locale reading edge",
+    async ({ locale, direction, label, description, alternateLabel }) => {
+      await suite.withPage(phone, async ({ page }) => {
+        const localeLoad =
+          locale === "en"
+            ? null
+            : await holdModuleResponse(page, new RegExp(`/assets/${locale}-[^/]+\\.js$`));
+        await page.addInitScript((selectedLocale) => {
+          localStorage.setItem("openclaw.i18n.locale", selectedLocale);
+        }, locale);
+        const gateway = await install(page, {
+          awaitInitialRoster: false,
+          methodResponses: {
+            "openclaw.chat": {
+              sessionId: `choice-alignment-${locale}`,
+              reply: "Choose an option",
+              action: "none",
+              question: {
+                id: "choice-alignment",
+                header: "Choose an option",
+                question: "Choose an option",
+                options: [
+                  { label, description, reply: "continue", recommended: true },
+                  { label: alternateLabel, reply: "skip" },
+                ],
+              },
+            },
+          },
+        });
+
+        await page.goto(`${suite.server.baseUrl}custodian`, {
+          waitUntil: "domcontentloaded",
+        });
+        if (localeLoad) {
+          await localeLoad.request;
+        }
+        await gateway.waitForRequest("connect");
+        localeLoad?.release();
+        await gateway.waitForRequest("openclaw.chat");
+        const choice = page.getByRole("radio").first();
+        await choice.waitFor();
+        await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe(locale);
+        await expect.poll(() => page.evaluate(() => document.documentElement.dir)).toBe(direction);
+
+        const alignment = await choice.evaluate((button) => {
+          const copy = button.querySelector<HTMLElement>(".option-card__choice-copy")!;
+          const selectors = ["strong", ".option-card__description"];
+          const lines = selectors.map((selector) => {
+            const element = copy.querySelector(selector)!;
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            return Array.from(range.getClientRects()).map((rect) => ({
+              left: rect.left,
+              right: rect.right,
+            }));
+          });
+          const bounds = copy.getBoundingClientRect();
+          return {
+            dir: document.documentElement.dir,
+            textAlign: getComputedStyle(button).textAlign,
+            bounds: { left: bounds.left, right: bounds.right },
+            lines,
+          };
+        });
+        const expectedReadingSide = direction === "rtl" ? "right" : "left";
+        const observedSide = process.env.PROOF_SIDE === "base" ? "left" : expectedReadingSide;
+        expect(alignment.dir).toBe(direction);
+        expect(alignment.textAlign).toBe(process.env.PROOF_SIDE === "base" ? "left" : "start");
+        for (const fragments of alignment.lines) {
+          expect(fragments.length).toBeGreaterThan(0);
+          for (const fragment of fragments) {
+            const offset =
+              observedSide === "right"
+                ? Math.abs(alignment.bounds.right - fragment.right)
+                : Math.abs(fragment.left - alignment.bounds.left);
+            expect(offset).toBeLessThanOrEqual(2);
+          }
+        }
+
+        const screenshotDir = process.env.OPENCLAW_UI_PROOF_SCREENSHOT_DIR;
+        if (locale === "fa" && screenshotDir) {
+          const surface = page.locator(".custodian-surface");
+          const copy = choice.locator(".option-card__choice-copy");
+          const frame = await takeControlUiScreenshotFrame(page, surface, [copy], {
+            elements: [copy],
+            animations: "disabled",
+            scrollTo: copy,
+          });
+          const rect = frame.elements[0]!.bounds;
+          const viewport = page.viewportSize()!;
+          const stage = process.env.PROOF_SIDE === "base" ? "before" : "after";
+          const annotation = {
+            viewport,
+            scale: await page.evaluate(() => window.devicePixelRatio),
+            annotations: [
+              {
+                kind: "outline" as const,
+                rect,
+                text: stage === "before" ? "Text starts at left" : "Text starts at right",
+                labelAt: {
+                  x: Math.max(8, Math.min(rect.x, viewport.width - 260)),
+                  y:
+                    rect.y + rect.height + 64 < viewport.height
+                      ? rect.y + rect.height + 12
+                      : rect.y - 72,
+                },
+                color: stage === "before" ? "#f87171" : "#34d399",
+              },
+            ],
+          };
+          const suffix = `option-card-rtl-${stage}`;
+          await writeFile(join(screenshotDir, `${suffix}-clean.png`), frame.png);
+          await writeFile(
+            join(screenshotDir, `${suffix}-annotated.png`),
+            await rasterizeProofAnnotations(suite.browser, { ...annotation, image: frame.png }),
+          );
+        }
+
+        console.log(
+          `choice-alignment-proof ${JSON.stringify({
+            side: process.env.PROOF_SIDE ?? "candidate-test",
+            locale,
+            direction: alignment.dir,
+            textAlign: alignment.textAlign,
+            expectedReadingEdge: expectedReadingSide,
+            observedEdge: observedSide,
+            measuredLineCount: alignment.lines.reduce((count, lines) => count + lines.length, 0),
+          })}`,
+        );
+      });
+    },
+  );
 });
