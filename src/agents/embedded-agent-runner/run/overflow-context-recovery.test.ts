@@ -798,6 +798,41 @@ it.each([
   );
 });
 
+it.each([
+  ["direct", "with summary-login"],
+  [undefined, "with summary-login"],
+  ["group", "with your model provider"],
+  ["channel", "with your model provider"],
+] as const)("fits an expired summary key to a %s chat", async (chatType, expected) => {
+  await withRecovery(
+    SessionManager.inMemory("/tmp/workspace"),
+    "run-summary-expired-key",
+    async (input) => {
+      input.contextEngine.compact = vi.fn(async () => ({
+        ok: false,
+        compacted: false,
+        reason: "401 status code",
+        failure: {
+          reason: "auth",
+          provider: "summary-login",
+          status: 401,
+          code: "api_key_expired",
+        },
+      }));
+      const outcome = await recoverEmbeddedRunOverflow({
+        ...input,
+        runParams: { ...input.runParams, chatType },
+        promptError: new Error(
+          "This model's maximum context length is 128000 tokens. However, your messages resulted in 190000 tokens.",
+        ),
+        attempt: makeAttemptResult({}),
+      });
+      assert(outcome.action === "surface");
+      expect(outcome.userText).toContain(expected);
+    },
+  );
+});
+
 it.each(["summary-login", undefined])(
   "names only a known login when a summary cannot sign in: %s",
   async (provider) => {

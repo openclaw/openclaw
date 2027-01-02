@@ -422,10 +422,15 @@ export async function recoverEmbeddedRunOverflow(
       code: loginFailure.code,
       status: result.failure?.status,
     });
+  const { chatType } = input.runParams;
+  const inGroup = chatType === "group" || chatType === "channel";
   const accessText =
     access === "api_key_rejected"
       ? undefined
-      : renderSpecificProviderAccessFailureCopy(access, result.failure?.provider);
+      : renderSpecificProviderAccessFailureCopy(
+          access,
+          inGroup ? undefined : result.failure?.provider,
+        );
   const signInText =
     loginFailure &&
     (accessText ??

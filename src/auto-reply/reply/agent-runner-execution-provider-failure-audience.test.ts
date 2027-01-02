@@ -397,6 +397,25 @@ describe("provider failures in configured shared rooms", () => {
     }
   });
 
+  it.each([
+    ["a member", member, ownerAllowFrom, false],
+    ["the owner", owner, ownerAllowFrom, false],
+    ["a group without configured owners", member, [], false],
+    ["a private chat", dm, ownerAllowFrom, true],
+  ] as const)("names the provider of an expired key only in private: %s", async (...row) => {
+    const [, ctx, owners, named] = row;
+    const error = new FailoverError("401 status code", {
+      reason: "auth",
+      provider: "openai",
+      model: "gpt-5.5",
+      status: 401,
+      code: "api_key_expired",
+    });
+    const { text } = await replyTo(error, ctx, owners);
+    expect(text).toMatch(/key .*has expired/iu);
+    expect(/openai/iu.test(text ?? "")).toBe(named);
+  });
+
   describe("a credential gateway without the provider's key", () => {
     const exhausted = (authMode?: string) => {
       const requested = { provider: "openai", model: "gpt-5.5" };

@@ -496,7 +496,7 @@ export async function handleAgentExecutionError(params: {
   const specificAccessCopy = !reply.summaryAsTitle
     ? renderSpecificProviderAccessFailureCopy(
         failoverFacts.specificProviderAccessFailure,
-        failoverFacts.provider,
+        isNonDirectConversationContext(turn.sessionCtx) ? undefined : failoverFacts.provider,
       )
     : undefined;
   if (specificAccessCopy) {
