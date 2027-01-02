@@ -31,6 +31,7 @@ import {
   GatewayLockError,
   type GatewayLockHandle,
 } from "../infra/gateway-lock.js";
+import { GIT_RELEASE_LAUNCHER, servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
 import { readPackageName } from "../infra/package-json.js";
 import { packageReleaseGlobalRoot } from "../infra/package-release-slot-path.js";
@@ -823,9 +824,24 @@ async function resolveStateCleanupWorkspaces(
       paths.add(installation);
     }
     if (process.platform === "linux") {
-      const { prepareStateCleanupReleasePaths } = await import("../update/state-cleanup.js");
-      for (const installation of await prepareStateCleanupReleasePaths(env, assertCurrent)) {
-        paths.add(installation);
+      const { isManagedReleaseLauncher } = await import("../update/launcher.js");
+      const { readTrial, resolvePrefix, switchLink } = await import("../update/store.js");
+      const prefix = resolvePrefix(env);
+      const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
+      if (await isManagedReleaseLauncher(launcher, env).catch(() => false)) {
+        const slot = servingGitReleaseSlot(prefix);
+        paths.add(launcher);
+        paths.add(slot);
+        const trial = await readTrial(prefix);
+        if (trial?.v === 2 && trial.phase === "restoring") {
+          paths.add(await fs.realpath(slot));
+          const previous = await fs.realpath(path.resolve(prefix, trial.previous));
+          paths.add(previous);
+          if (assertCurrent) {
+            assertCurrent();
+            await switchLink(previous, prefix);
+          }
+        }
       }
     }
   }
