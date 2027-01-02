@@ -50,6 +50,20 @@ type MarkdownRichListSource = {
 };
 
 function collectMarkdownRichListSources(ir: MarkdownIR): MarkdownRichListSource[] {
+  const codeRanges = ir.styles.filter(
+    (span) => span.style === "code" || span.style === "code_block",
+  );
+  const detailsBoundaries = (ir.htmlTags ?? [])
+    .filter(
+      (tag) =>
+        tag.name === "details" &&
+        !tag.closing &&
+        tag.start > 0 &&
+        ir.text[tag.start - 1] === "\n" &&
+        !codeRanges.some((range) => tag.start >= range.start && tag.start < range.end),
+    )
+    .map((tag) => tag.start)
+    .toSorted((left, right) => left - right);
   const byListId = new Map<number, MarkdownRichListItemSource[]>();
   for (const item of ir.listItems ?? []) {
     if (
@@ -65,9 +79,10 @@ function collectMarkdownRichListSources(ir: MarkdownIR): MarkdownRichListSource[
       ? ir.text.slice(item.taskMarker.start, item.taskMarker.end)
       : "";
     const value = item.kind === "ordered" ? Number.parseInt(markerText, 10) : undefined;
+    const boundary = detailsBoundaries.find((start) => start > item.start && start < item.end);
     const source = {
       start: item.start,
-      end: item.end,
+      end: boundary ?? item.end,
       contentStart: item.taskMarker?.end ?? item.listMarker.end,
       task: item.task === true,
       checked: /^\[[xX]\]/u.test(taskText),
@@ -77,13 +92,25 @@ function collectMarkdownRichListSources(ir: MarkdownIR): MarkdownRichListSource[
     list.push(source);
     byListId.set(item.listId, list);
   }
-  return [...byListId.values()].map((items) => {
+  return [...byListId.values()].flatMap((items) => {
     items.sort((left, right) => left.start - right.start);
-    return {
-      start: Math.min(...items.map((item) => item.start)),
-      end: Math.max(...items.map((item) => item.end)),
-      items,
-    };
+    const groups: MarkdownRichListItemSource[][] = [];
+    for (const item of items) {
+      const previous = groups.at(-1)?.at(-1);
+      if (
+        !previous ||
+        detailsBoundaries.some((start) => start >= previous.end && start < item.start)
+      ) {
+        groups.push([item]);
+      } else {
+        groups.at(-1)!.push(item);
+      }
+    }
+    return groups.map((group) => ({
+      start: Math.min(...group.map((item) => item.start)),
+      end: Math.max(...group.map((item) => item.end)),
+      items: group,
+    }));
   });
 }
 
