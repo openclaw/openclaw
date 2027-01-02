@@ -19,7 +19,7 @@ describe("mistral model definitions", () => {
   });
 
   it.each([
-    ["zai-glm-5-4", ["text", "image"], 1.4, 4.4, 0.14],
+    ["zai-glm-5-4", ["text", "image"], 1.4, 4.4, 0.18],
     ["zai-glm-5-3", ["text"], 1.4, 4.4, 0.14],
     ["zai-glm-5", ["text"], 1.4, 4.4, 0.14],
     ["zai-glm-latest", ["text"], 1.4, 4.4, 0.14],
