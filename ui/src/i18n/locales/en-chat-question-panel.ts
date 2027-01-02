@@ -34,6 +34,7 @@ const enChatQuestionPanel = {
       storeEntry: "Stores {name} as {kind}",
       storeReplacement: "Replaces {name} — last updated {updated}",
       storeReplacementBy: "Replaces {name} — last updated {updated} by {updatedBy}",
+      storeReplacementHosts: "Currently allowed hosts: {hosts}",
       submitting: "Submitting…",
       submitFailed: "Couldn’t submit your answer. Try again. {error}",
       answered: "Answered",

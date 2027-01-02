@@ -271,7 +271,7 @@ describe("TUI questions", () => {
         questionId: "credential",
         isSecret: true,
         secretStore: { ...secretStore, reason: "Access the example service" },
-        secretStoreExisting: { updatedAtMs: 0 },
+        secretStoreExisting: { updatedAtMs: 0, allowedHosts: ["old.example.test"] },
       }),
     );
     harness.input(`\x1b[200~${secret}\x1b[201~`);
@@ -280,6 +280,7 @@ describe("TUI questions", () => {
     expect(harness.render()).toContain("Secret store entry: EXAMPLE_KEY");
     expect(harness.render()).toContain("Reason: Access the example service");
     expect(harness.render()).toContain("Allowed hosts (accept as proposed): api.example.test");
+    expect(harness.render()).toContain("Currently allowed hosts: old.example.test");
     expect(harness.render()).toContain("An existing value will be replaced.");
     expect(harness.rawRender(80).split("\n").length).toBeLessThanOrEqual(24);
     await harness.answer();

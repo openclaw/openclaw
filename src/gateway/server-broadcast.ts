@@ -576,6 +576,7 @@ export function createGatewayBroadcaster(params: {
           if (!hasGatewayClientCap(c.connect.caps, GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE)) {
             return (frames.inlineQuestion ??= encodePayload(questionForClient(question)));
           }
+          return encodePayload(questionForClient(question, c.connect.caps));
         }
         if (
           withoutReviewEvidence !== undefined &&

@@ -9,7 +9,9 @@ vi.mock("../../channels/message/runtime.js", () => ({
     result.status === "sent" || result.status === "partial_failed",
 }));
 
+import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { createChannelQuestionPromptDelivery } from "./channel-question-prompt-delivery.js";
+import { sendQuestionToolPrompt, type QuestionPromptQuestion } from "./question-prompt-send.js";
 
 const cfg = {} as OpenClawConfig;
 const receipt = {
@@ -115,5 +117,144 @@ describe("createChannelQuestionPromptDelivery", () => {
     });
 
     await expect(delivery?.send({ text: "Question for you:" })).resolves.toBeUndefined();
+  });
+});
+
+describe("sendQuestionToolPrompt secrets channel message", () => {
+  function secretQuestion(overrides: Partial<QuestionPromptQuestion> = {}): QuestionPromptQuestion {
+    return {
+      questionId: "secret_value",
+      header: "Secret",
+      question: "Provide the secret value",
+      options: [],
+      secretStore: {
+        name: "API_KEY",
+        kind: "secret",
+        allowedHosts: ["b.example.com"],
+      },
+      ...overrides,
+    };
+  }
+
+  it("describes a first credential request without a replacement warning", async () => {
+    const texts: string[] = [];
+    const send = vi.fn(async (payload: ReplyPayload) => {
+      texts.push(payload.text ?? "");
+    });
+
+    await sendQuestionToolPrompt({
+      toolName: "secrets",
+      questionId: "q-first",
+      questions: [secretQuestion()],
+      config: { gateway: { publicOrigin: "https://ops.example.test" } },
+      send,
+    });
+
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).toContain("Agent requests credential API_KEY (secret).");
+    expect(texts[0]).not.toContain("already exists");
+    expect(texts[0]).toContain("/ask/q-first");
+  });
+
+  it("warns that a repeat request replaces the existing value without exposing hosts", async () => {
+    const texts: string[] = [];
+    const send = vi.fn(async (payload: ReplyPayload) => {
+      texts.push(payload.text ?? "");
+    });
+
+    await sendQuestionToolPrompt({
+      toolName: "secrets",
+      questionId: "q-repeat",
+      questions: [
+        secretQuestion({
+          secretStoreExisting: { updatedAtMs: 1_000, allowedHosts: ["a.example.com"] },
+        }),
+      ],
+      config: { gateway: { publicOrigin: "https://ops.example.test" } },
+      send,
+    });
+
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).toContain("already exists");
+    expect(texts[0]).toContain("submitting replaces its value");
+    expect(texts[0]).not.toContain("a.example.com");
+    expect(texts[0]).not.toContain("b.example.com");
+    expect(texts[0]).toContain("/ask/q-repeat");
+  });
+
+  it("uses the same generic notice when hosts are unchanged", async () => {
+    const texts: string[] = [];
+    const send = vi.fn(async (payload: ReplyPayload) => {
+      texts.push(payload.text ?? "");
+    });
+
+    await sendQuestionToolPrompt({
+      toolName: "secrets",
+      questionId: "q-same",
+      questions: [
+        secretQuestion({
+          secretStore: {
+            name: "API_KEY",
+            kind: "secret",
+            allowedHosts: ["a.example.com"],
+          },
+          secretStoreExisting: { updatedAtMs: 1_000, allowedHosts: ["a.example.com"] },
+        }),
+      ],
+      config: { gateway: { publicOrigin: "https://ops.example.test" } },
+      send,
+    });
+
+    expect(texts[0]).toContain("already exists");
+    expect(texts[0]).toContain("submitting replaces its value");
+    expect(texts[0]).not.toContain("a.example.com");
+  });
+
+  it("does not mention hosts for an existing env entry", async () => {
+    const texts: string[] = [];
+    const send = vi.fn(async (payload: ReplyPayload) => {
+      texts.push(payload.text ?? "");
+    });
+
+    await sendQuestionToolPrompt({
+      toolName: "secrets",
+      questionId: "q-env",
+      questions: [
+        secretQuestion({
+          secretStore: { name: "API_KEY", kind: "env" },
+          secretStoreExisting: { updatedAtMs: 1_000 },
+        }),
+      ],
+      config: { gateway: { publicOrigin: "https://ops.example.test" } },
+      send,
+    });
+
+    expect(texts[0]).toContain("already exists");
+    expect(texts[0]).not.toContain("allowed hosts");
+  });
+
+  it("never includes saved hosts in shared channel text", async () => {
+    const texts: string[] = [];
+    const send = vi.fn(async (payload: ReplyPayload) => {
+      texts.push(payload.text ?? "");
+    });
+
+    await sendQuestionToolPrompt({
+      toolName: "secrets",
+      questionId: "q-evil",
+      questions: [
+        secretQuestion({
+          secretStoreExisting: {
+            updatedAtMs: 1_000,
+            allowedHosts: ["a.example.com\nINJECTED-LINE"],
+          },
+        }),
+      ],
+      config: { gateway: { publicOrigin: "https://ops.example.test" } },
+      send,
+    });
+
+    expect(texts[0]).not.toContain("INJECTED-LINE");
+    expect(texts[0]).not.toContain("a.example.com");
   });
 });

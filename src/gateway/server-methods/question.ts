@@ -88,6 +88,7 @@ async function normalizeQuestions(
               secretStoreExisting: {
                 updatedAtMs: existing.updatedAtMs,
                 ...(existing.updatedBy ? { updatedBy: existing.updatedBy } : {}),
+                ...(existing.allowedHosts ? { allowedHosts: [...existing.allowedHosts] } : {}),
               },
             }
           : {}),

@@ -29,6 +29,7 @@ import {
 import { callGatewayTool } from "./gateway.js";
 import {
   type QuestionPromptDelivery,
+  type QuestionPromptQuestion,
   QuestionPromptUnavailableError,
   sendQuestionToolPrompt,
 } from "./question-prompt-send.js";
@@ -150,6 +151,57 @@ async function fetchSecretStore(gatewayCall: GatewayQuestionCall, signal?: Abort
   return result;
 }
 
+// Display-only annotation for the owner's channel prompt: after the
+// question is registered, read back the Gateway-enriched question so both
+// delivery paths (tool-owned and reserved subscriber, which share the
+// prompt state) can say the credential already exists. The annotation is
+// applied to the prompt copies only, never sent back to the Gateway.
+// Fail-open to the unannotated questions when the read is unavailable,
+// except that an abort always propagates.
+async function annotateSecretPromptQuestions(params: {
+  questions: QuestionPromptQuestion[];
+  gatewayCall: GatewayQuestionCall;
+  questionId: string;
+  signal?: AbortSignal;
+}): Promise<void> {
+  const [question] = params.questions;
+  if (!question?.secretStore) {
+    return;
+  }
+  try {
+    const result = await params.gatewayCall(
+      "question.get",
+      { timeoutMs: 1_000 },
+      { id: params.questionId },
+      {
+        scopes: [ADMIN_SCOPE],
+        requireAgentRuntimeIdentity: true,
+        ...(params.signal ? { signal: params.signal } : {}),
+      },
+    );
+    const record = asNullableRecord(asNullableRecord(result)?.question);
+    const questions = record?.questions;
+    const existing = Array.isArray(questions)
+      ? asNullableRecord(asNullableRecord(questions[0])?.secretStoreExisting)
+      : undefined;
+    if (!existing) {
+      return;
+    }
+    const allowedHosts = existing.allowedHosts;
+    question.secretStoreExisting = {
+      ...(typeof existing.updatedAtMs === "number" ? { updatedAtMs: existing.updatedAtMs } : {}),
+      ...(typeof existing.updatedBy === "string" ? { updatedBy: existing.updatedBy } : {}),
+      ...(Array.isArray(allowedHosts)
+        ? { allowedHosts: allowedHosts.filter((host): host is string => typeof host === "string") }
+        : {}),
+    };
+  } catch {
+    if (params.signal?.aborted) {
+      throw params.signal.reason;
+    }
+  }
+}
+
 export function createSecretsTool(params: {
   config?: OpenClawConfig;
   agentId?: string;
@@ -207,13 +259,16 @@ export function createSecretsTool(params: {
         throw new ToolInputError(`Unknown secrets action: ${action}`);
       }
       const request = normalizeSecretsRequestParams(input);
+      const promptQuestions: QuestionPromptQuestion[] = request.questions.map((question) => ({
+        ...question,
+      }));
       using prompt = createQuestionPromptLifetime(signal);
       const delivery = beginAskUserPromptDelivery({
         toolCallId,
         sessionKey: params.sessionKey,
         runId: params.runId,
         agentId: params.agentId,
-        questions: request.questions,
+        questions: promptQuestions,
         timeoutSeconds: request.timeoutSeconds,
         ...(publishOwnPrompt
           ? {
@@ -221,7 +276,7 @@ export function createSecretsTool(params: {
                 sendQuestionToolPrompt({
                   toolName: "secrets",
                   questionId,
-                  questions: request.questions,
+                  questions: promptQuestions,
                   config: params.config,
                   send: publishOwnPrompt,
                   signal: prompt.signal,
@@ -277,6 +332,13 @@ export function createSecretsTool(params: {
           timeoutMs,
           ...(signal ? { signal } : {}),
         }).finally(prompt.close);
+        await annotateSecretPromptQuestions({
+          questions: promptQuestions,
+          gatewayCall: questionGatewayCall,
+          questionId: delivery.questionId,
+          signal,
+        });
+        signal?.throwIfAborted();
         delivery.markReady();
         let questionResult: QuestionWaitAnswerResult | undefined;
         if (delivery.hasSubscriber) {

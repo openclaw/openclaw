@@ -7,6 +7,14 @@ import { buildAgentHarnessQuestionPromptPayload } from "../harness/user-input-br
 
 export type QuestionPromptToolName = "ask_user" | "secrets";
 
+export type QuestionPromptQuestion = QuestionRequestQuestion & {
+  secretStoreExisting?: {
+    updatedAtMs?: number;
+    updatedBy?: string;
+    allowedHosts?: readonly string[];
+  };
+};
+
 export type QuestionPromptSend = (
   payload: ReplyPayload,
   options?: { signal?: AbortSignal },
@@ -22,7 +30,7 @@ export class QuestionPromptUnavailableError extends Error {}
 export async function sendQuestionToolPrompt(params: {
   toolName: QuestionPromptToolName;
   questionId: string;
-  questions: readonly QuestionRequestQuestion[];
+  questions: readonly QuestionPromptQuestion[];
   config?: OpenClawConfig;
   send: QuestionPromptSend;
   signal?: AbortSignal;
@@ -38,8 +46,12 @@ export async function sendQuestionToolPrompt(params: {
       return;
     }
     const controlUiBase = resolveControlUiSessionLinkBase(params.config);
+    const existing = questions[0]?.secretStoreExisting;
+    const existingText = existing
+      ? " This credential already exists \u2014 submitting replaces its value."
+      : "";
     const text = controlUiBase
-      ? `🔑 Agent requests credential ${binding.name} (${binding.kind}). Reply is disabled for secrets — open to provide it: ${controlUiBase}/ask/${encodeURIComponent(questionId)}`
+      ? `🔑 Agent requests credential ${binding.name} (${binding.kind}).${existingText} Reply is disabled for secrets — open to provide it: ${controlUiBase}/ask/${encodeURIComponent(questionId)}`
       : "Credential request unavailable here: no reachable Control UI link. Open a trusted Control UI or native app and retry, or ask the operator to enable Control UI and configure gateway.publicOrigin. Never send credentials in chat.";
     await send({ text, channelData: { askUser: { questionId } } });
     if (!controlUiBase) {

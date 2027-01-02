@@ -66,6 +66,7 @@ export const QuestionSecretStoreBindingSchema = closedObject({
 export const QuestionSecretStoreExistingSchema = closedObject({
   updatedAtMs: Type.Integer({ minimum: 0 }),
   updatedBy: Type.Optional(NonEmptyString),
+  allowedHosts: Type.Optional(withSince("2026.12", QuestionSecretStoreAllowedHostsSchema)),
 });
 
 const QuestionInputFields = {

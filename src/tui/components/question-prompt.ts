@@ -401,6 +401,11 @@ export class QuestionPrompt implements Component, Focusable {
       lines.push(
         `Allowed hosts (accept as proposed): ${binding.allowedHosts?.map(safeText).join(", ") || "none"}`,
       );
+      if (question.secretStoreExisting?.allowedHosts) {
+        lines.push(
+          `Currently allowed hosts: ${question.secretStoreExisting.allowedHosts.map(safeText).join(", ") || "none"}`,
+        );
+      }
       if (question.secretStoreExisting) {
         lines.push(theme.accent("An existing value will be replaced."));
       }
