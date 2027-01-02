@@ -774,14 +774,55 @@ describe("xai provider plugin", () => {
     expect(probe({ config: {}, env: {} })).toBeNull();
   });
 
-  function resolveModel(modelId: string, api = "openai-responses") {
+  function resolveModel(modelId: string, api = "openai-responses", baseUrl = apiUrl) {
     return registeredProvider.resolveDynamicModel?.({
       provider: "xai",
       modelId,
       modelRegistry: { find: () => null } as never,
-      providerConfig: { api, baseUrl: "https://api.x.ai/v1" },
+      providerConfig: { api, baseUrl },
     } as never);
   }
+
+  it.each([
+    { baseUrl: apiUrl, window: 576000, efforts: ["low", "medium", "high", "max"] },
+    { baseUrl: proxyUrl, window: 256000, efforts: ["low", "medium", "high"] },
+    { baseUrl: `${proxyUrl}/`, window: 256000, efforts: ["low", "medium", "high"] },
+  ])(
+    "uses route defaults on a Grok 5 Beta registry miss at $baseUrl",
+    ({ baseUrl, window, efforts }) => {
+      const model = resolveModel("xai/GROK-5-BETA", "openai-responses", baseUrl);
+      expect(model).toMatchObject({
+        id: "grok-5-beta",
+        baseUrl,
+        contextWindow: window,
+        maxTokens: 128000,
+        compat: { supportedReasoningEfforts: efforts },
+      });
+    },
+  );
+
+  it.each(["oauth", "token"] as const)(
+    "bounds static Grok 5 Beta defaults for %s",
+    async (mode) => {
+      const result = await registeredProvider.staticCatalog?.run(
+        catalogContext(
+          { apiKey: undefined, mode, source: "profile" },
+          { models: { providers: { xai: { baseUrl: proxyUrl, models: [] } } } },
+        ),
+      );
+      assert(result && "provider" in result);
+      const model = result.provider.models.find(({ id }) => id === "grok-5-beta");
+      assert(model);
+      expect(model.contextWindow).toBe(256000);
+      expect(model.compat?.thinkingLevels ?? []).not.toContain("max");
+      const profile = registeredProvider.resolveThinkingProfile?.({
+        provider: "xai",
+        modelId: model.id,
+        compat: model.compat,
+      });
+      expect(profile?.levels.map(({ id }) => id)).toEqual(["low", "medium", "high"]);
+    },
+  );
 
   it("registers model resolution with normalized IDs and configured transport", () => {
     expect(resolveModel("xai/GROK-4.3", "openai-completions")).toMatchObject({

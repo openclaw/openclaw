@@ -13,6 +13,7 @@ import {
   XAI_BASE_URL,
 } from "./model-definitions.js";
 import { normalizeXaiModelId } from "./model-id.js";
+import { resolveXaiBundledModelForRoute } from "./provider-routing.js";
 import { applyXaiRuntimeModelCompat } from "./runtime-model-compat.js";
 
 const XAI_MODERN_MODEL_PREFIXES = buildXaiCatalogModels().map(({ id }) => id);
@@ -33,18 +34,19 @@ export function resolveXaiForwardCompatModel(params: {
   providerId: string;
   ctx: ProviderResolveDynamicModelContext;
 }) {
-  const definition = resolveXaiForwardCompatDefinition(params.ctx.modelId);
-  if (!definition) {
+  const bundled = resolveXaiForwardCompatDefinition(params.ctx.modelId);
+  if (!bundled) {
     return undefined;
   }
-
+  const baseUrl = normalizeOptionalString(params.ctx.providerConfig?.baseUrl) ?? XAI_BASE_URL;
+  const definition = resolveXaiBundledModelForRoute(bundled, baseUrl);
   return applyXaiRuntimeModelCompat(
     normalizeModelCompat({
       id: definition.id,
       name: definition.name,
       api: params.ctx.providerConfig?.api ?? "openai-responses",
       provider: params.providerId,
-      baseUrl: normalizeOptionalString(params.ctx.providerConfig?.baseUrl) ?? XAI_BASE_URL,
+      baseUrl,
       reasoning: definition.reasoning,
       input: definition.input,
       cost: definition.cost,

@@ -22,9 +22,8 @@ import {
   normalizeXaiReasoningEfforts,
   resolveXaiReasoningEfforts,
   XAI_GROK_5_BETA,
-  XAI_GROK_5_SUBSCRIPTION_WINDOW,
 } from "./model-id.js";
-import { XAI_GROK_OAUTH_BASE_URL } from "./provider-routing.js";
+import { resolveXaiBundledModelForRoute, XAI_GROK_OAUTH_BASE_URL } from "./provider-routing.js";
 
 const PROVIDER_ID = "xai";
 const XAI_MODELS_ENDPOINT = `${XAI_BASE_URL}/models`;
@@ -39,11 +38,12 @@ export function buildXaiProvider(
   api: ModelProviderConfig["api"] = "openai-responses",
   authMode?: "oauth" | "token",
 ): ModelProviderConfig {
+  const baseUrl = authMode ? XAI_GROK_OAUTH_BASE_URL : XAI_BASE_URL;
   return {
-    baseUrl: authMode ? XAI_GROK_OAUTH_BASE_URL : XAI_BASE_URL,
+    baseUrl,
     api: authMode ? "openai-responses" : api,
     ...(authMode ? { auth: authMode } : {}),
-    models: buildXaiCatalogModels(),
+    models: buildXaiCatalogModels().map((model) => resolveXaiBundledModelForRoute(model, baseUrl)),
   };
 }
 
@@ -81,7 +81,8 @@ function buildXaiOauthModelFromLiveRow(row: unknown): ModelDefinitionConfig | un
   if (!modelId) {
     return undefined;
   }
-  const fallback = resolveXaiCatalogEntry(modelId === "grok-build" ? "grok-build-0.1" : modelId);
+  const bundled = resolveXaiCatalogEntry(modelId === "grok-build" ? "grok-build-0.1" : modelId);
+  const fallback = bundled && resolveXaiBundledModelForRoute(bundled, XAI_GROK_OAUTH_BASE_URL);
   if ((XAI_IMAGE_MODELS as readonly string[]).includes(modelId)) {
     return undefined;
   }
@@ -102,7 +103,7 @@ function buildXaiOauthModelFromLiveRow(row: unknown): ModelDefinitionConfig | un
   const beta = fallback?.id === XAI_GROK_5_BETA;
   const contextWindow =
     readLiveModelCatalogPositiveSafeIntegerField(row, ["context_window", "contextWindow"]) ??
-    (beta ? XAI_GROK_5_SUBSCRIPTION_WINDOW : fallback?.contextWindow) ??
+    fallback?.contextWindow ??
     XAI_DEFAULT_CONTEXT_WINDOW;
   const maxTokens =
     readLiveModelCatalogPositiveSafeIntegerField(row, [
