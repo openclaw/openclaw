@@ -4,6 +4,7 @@ import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagn
 import { PROVIDER_REFUSAL_NOTICE } from "../../../shared/provider-refusal-notice.test-support.js";
 import { renderStorageFailureSummary } from "../../failover/assistant-request-failure-copy.js";
 import { AgentHarnessPreflightError } from "../../harness/errors.js";
+import { TEXT_TOOL_CALL_FAILURE_TEXT } from "../../reply-completion.js";
 import { createUsageAccumulator, mergeUsageIntoAccumulator } from "../usage-accumulator.js";
 import {
   resolveEmbeddedRunTerminal,
@@ -156,12 +157,28 @@ it("keeps a delivered real answer on webchat without starting text-call recovery
   expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
 });
 
+it("preserves a delivered webchat JSON-only example without tool retry on explicit LITERAL verdict", async () => {
+  const first = makeTextCallInput({}, toolCallText, { messageChannel: "webchat" }, "literal");
+  first.prepared.replyDeliveryState = "delivered";
+
+  const resolved = await resolveEmbeddedRunTerminal(first);
+  expectComplete(resolved);
+  expect(first.resolveDeliveredTextToolCallIntent).toHaveBeenCalledWith({
+    toolName: "write",
+    assistantText: toolCallText,
+  });
+  expect(resolved.result.meta.error).toBeUndefined();
+  expect(resolved.result.payloads).toEqual([{ text: toolCallText }]);
+  expect(first.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+  expect(first.retryState.textToolCallAttempts).toBe(0);
+  expect(first.retryState.pendingTextToolCallName).toBeUndefined();
+});
+
 it.each([
-  { name: "explicit LITERAL verdict", intent: "literal" as const },
   { name: "indeterminate intent verdict", intent: "indeterminate" as const },
   { name: "unavailable intent resolver", intent: null },
 ])(
-  "preserves a delivered webchat JSON-only example without tool retry on $name",
+  "skips tool retry but warns that no tool ran on delivered webchat text call with $name",
   async ({ intent }) => {
     const first = makeTextCallInput({}, toolCallText, { messageChannel: "webchat" }, intent);
     first.prepared.replyDeliveryState = "delivered";
@@ -174,11 +191,26 @@ it.each([
         assistantText: toolCallText,
       });
     }
-    expect(resolved.result.meta.error).toBeUndefined();
-    expect(resolved.result.payloads).toEqual([{ text: toolCallText }]);
     expect(first.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
     expect(first.retryState.textToolCallAttempts).toBe(0);
     expect(first.retryState.pendingTextToolCallName).toBeUndefined();
+    const expectedNotice = `${TEXT_TOOL_CALL_FAILURE_TEXT} Please try again or use a model with native tool calling.`;
+    expect(resolved.result.meta.error).toMatchObject({
+      kind: "incomplete_turn",
+      message: expectedNotice,
+      notice: expectedNotice,
+    });
+    expect(resolved.result.payloads).toEqual([{ text: expectedNotice, isError: true }]);
+    const deferred = resolveDeferredLifecycleTerminal(
+      resolved.result,
+      undefined,
+      resolved.result.payloads?.[0]?.text,
+    );
+    expect(deferred.error).toBe(expectedNotice);
+    expect(deferred.metadata).toMatchObject({
+      errorNotice: expectedNotice,
+      summaryAsTitle: true,
+    });
   },
 );
 
@@ -289,38 +321,72 @@ it("returns indeterminate when the tool-disabled intent request throws or harnes
       harness: {},
     }),
   ).resolves.toBe("indeterminate");
-  await expect(
-    runDeliveredTextToolCallIntentCheck({
-      ...base,
-      pluginHarnessOwnsTransport: true,
-      harness: {
-        runIsolatedCompletionV2: vi.fn(async () => ({
-          assistant: textAssistant("EXECUTE", { stopReason: "stop" }),
-        })),
-      },
-    }),
-  ).resolves.toBe("indeterminate");
-  const harnessRun = vi.fn(async () => ({
+  const pluginHarnessRun = vi.fn(async () => ({
     assistant: textAssistant("EXECUTE", { stopReason: "stop" }),
   }));
   await expect(
     runDeliveredTextToolCallIntentCheck({
       ...base,
       pluginHarnessOwnsTransport: true,
-      authPlan: { kind: "native" } as unknown as Parameters<
-        typeof runDeliveredTextToolCallIntentCheck
-      >[0]["authPlan"],
-      authProfileStore: { version: 1, profiles: {} } as Parameters<
-        typeof runDeliveredTextToolCallIntentCheck
-      >[0]["authProfileStore"],
-      harness: { runIsolatedCompletionV2: harnessRun },
+      harness: { runIsolatedCompletionV2: pluginHarnessRun },
     }),
-  ).resolves.toBe("execute");
-  expect(harnessRun).toHaveBeenCalledWith(
-    expect.objectContaining({
-      authorization: expect.objectContaining({ owner: "harness" }),
-    }),
-  );
+  ).resolves.toBe("indeterminate");
+  expect(pluginHarnessRun).not.toHaveBeenCalled();
+});
+
+it("clears stale costUsd when intent usage lacks provider cost so reply accounting prices combined tokens", async () => {
+  const usageAccumulator = createUsageAccumulator();
+  mergeUsageIntoAccumulator(usageAccumulator, {
+    input: 100,
+    output: 20,
+    total: 120,
+    cost: { total: 0.001 },
+  });
+  const agentMeta: Parameters<typeof runDeliveredTextToolCallIntentCheck>[0]["agentMeta"] = {
+    sessionId: "sess-1",
+    provider: "openai",
+    model: "gpt-5.6",
+    usage: { input: 100, output: 20, total: 120, cost: { total: 0.001 } },
+    costUsd: 0.001,
+  };
+  const intent = await runDeliveredTextToolCallIntentCheck({
+    harness: {
+      runIsolatedCompletionV2: vi.fn(async () => ({
+        assistant: textAssistant("LITERAL", {
+          stopReason: "stop",
+          usage: {
+            input: 50,
+            output: 5,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 55,
+          } as unknown as Parameters<typeof textAssistant>[1] extends { usage?: infer U }
+            ? U
+            : never,
+        }),
+      })),
+    },
+    pluginHarnessOwnsTransport: false,
+    auth: { apiKey: "test-key", mode: "api-key" } as Parameters<
+      typeof runDeliveredTextToolCallIntentCheck
+    >[0]["auth"],
+    model: {} as Parameters<typeof runDeliveredTextToolCallIntentCheck>[0]["model"],
+    provider: "openai",
+    modelId: "gpt-5.6",
+    config: {},
+    agentId: "main",
+    agentDir: "/tmp/agent",
+    workspaceDir: "/tmp/workspace",
+    userPrompt: "Show me a JSON-only write example.",
+    toolName: "write",
+    assistantText: toolCallText,
+    timeoutMs: 10_000,
+    usageAccumulator,
+    agentMeta,
+  });
+  expect(intent).toBe("literal");
+  expect(agentMeta.usage).toMatchObject({ input: 150, output: 25, total: 175 });
+  expect(agentMeta.costUsd).toBeUndefined();
 });
 
 it.each([

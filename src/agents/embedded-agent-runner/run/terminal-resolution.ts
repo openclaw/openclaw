@@ -15,7 +15,6 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
 import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
-import { captureModelCostPricing } from "../../../model-catalog/usage-pricing.js";
 import type { ProviderRouteOverridePresence } from "../../../plugin-sdk/provider-model-types.js";
 import { readSourceReplyProgress } from "../../../sessions/session-controller.contracts.js";
 import {
@@ -23,10 +22,6 @@ import {
   withToolSideEffectsNotice,
 } from "../../../shared/assistant-error-format.js";
 import { isInternalMessageChannel } from "../../../utils/message-channel.js";
-import {
-  estimateAggregateUsageCost,
-  estimateAggregateUsageCostAsync,
-} from "../../../utils/usage-format.js";
 import {
   classifyAgentRunTerminalOutcome,
   projectAgentRunAttemptTerminal,
@@ -136,11 +131,6 @@ export async function runDeliveredTextToolCallIntentCheck(params: {
   harness: Pick<AgentHarnessImplementation, "runIsolatedCompletionV2">;
   pluginHarnessOwnsTransport: boolean;
   auth: ResolvedProviderAuth | null;
-  authPlan?: Extract<
-    AgentHarnessIsolatedCompletionParamsV2["authorization"],
-    { owner: "harness" }
-  >["plan"];
-  authProfileStore?: AuthProfileStore;
   model: Extract<
     AgentHarnessIsolatedCompletionParamsV2["authorization"],
     { owner: "host" }
@@ -161,31 +151,18 @@ export async function runDeliveredTextToolCallIntentCheck(params: {
   agentMeta: EmbeddedAgentMeta;
 }): Promise<DeliveredTextToolCallIntent> {
   if (
+    !params.auth ||
     !params.agentDir ||
+    params.pluginHarnessOwnsTransport ||
     !params.harness.runIsolatedCompletionV2 ||
     !params.userPrompt.trim() ||
     !params.assistantText.trim()
   ) {
     return "indeterminate";
   }
-  const authorization: AgentHarnessIsolatedCompletionParamsV2["authorization"] | undefined =
-    params.pluginHarnessOwnsTransport
-      ? params.authPlan && params.authProfileStore
-        ? {
-            owner: "harness",
-            plan: params.authPlan,
-            authProfileStore: params.authProfileStore,
-          }
-        : undefined
-      : params.auth
-        ? { owner: "host", model: params.model, auth: params.auth }
-        : undefined;
-  if (!authorization) {
-    return "indeterminate";
-  }
   try {
     const isolated = await params.harness.runIsolatedCompletionV2({
-      authorization,
+      authorization: { owner: "host", model: params.model, auth: params.auth },
       provider: params.provider,
       modelId: params.modelId,
       config: params.config,
@@ -208,32 +185,10 @@ export async function runDeliveredTextToolCallIntentCheck(params: {
       mergeUsageIntoAccumulator(params.usageAccumulator, isolatedUsage);
       const updatedUsage = toNormalizedUsage(params.usageAccumulator);
       params.agentMeta.usage = updatedUsage;
-      if (updatedUsage?.costStatus === "partial") {
-        delete params.agentMeta.costUsd;
-        delete updatedUsage.cost;
+      if (updatedUsage?.cost && updatedUsage.costStatus !== "partial") {
+        params.agentMeta.costUsd = updatedUsage.cost.total;
       } else {
-        const directCost = estimateAggregateUsageCost({ usage: updatedUsage });
-        if (directCost !== undefined) {
-          params.agentMeta.costUsd = directCost;
-        } else {
-          const pricing = await captureModelCostPricing(params.config, params.agentDir);
-          const estimated = await estimateAggregateUsageCostAsync({
-            usage: updatedUsage,
-            prepareCost: async () =>
-              pricing.resolve(params.agentMeta.provider, params.agentMeta.model),
-          });
-          if (estimated !== undefined) {
-            params.agentMeta.costUsd = estimated;
-            if (updatedUsage) {
-              updatedUsage.cost = { ...updatedUsage.cost, total: estimated };
-            }
-          } else {
-            delete params.agentMeta.costUsd;
-            if (updatedUsage) {
-              delete updatedUsage.cost;
-            }
-          }
-        }
+        delete params.agentMeta.costUsd;
       }
     }
     if (isolated.assistant.stopReason === "error" || isolated.assistant.stopReason === "aborted") {
@@ -256,7 +211,7 @@ export async function runDeliveredTextToolCallIntentCheck(params: {
       throw error;
     }
     log.debug(
-      `delivered text-tool-call intent check indeterminate; preserving delivered reply: ${formatErrorMessage(error)}`,
+      `delivered text-tool-call intent check indeterminate; skipping tool retry: ${formatErrorMessage(error)}`,
     );
     return "indeterminate";
   }
@@ -379,6 +334,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     input.prepared.replyDeliveryState === "delivered" &&
     isInternalMessageChannel(runParams.messageChannel ?? runParams.messageProvider);
   let deliveredTextToolCall = false;
+  let deliveredTextToolCallRetryAllowed = true;
   if (deliveredTextToolCallCandidate) {
     if (runParams.trigger === "cron" || Boolean(retryState.pendingTextToolCallName)) {
       deliveredTextToolCall = true;
@@ -392,15 +348,18 @@ export async function resolveEmbeddedRunTerminal(input: {
       !promptError &&
       !attempt.lastToolError &&
       !attempt.replayMetadata.hadPotentialSideEffects &&
-      Boolean(attempt.textToolCallName) &&
-      input.resolveDeliveredTextToolCallIntent
+      Boolean(attempt.textToolCallName)
     ) {
-      const intent = await input.resolveDeliveredTextToolCallIntent({
-        toolName: attempt.textToolCallName!,
-        assistantText:
-          input.prepared.finalAssistantRawText?.trim() || attempt.assistantTexts.join("\n").trim(),
-      });
-      deliveredTextToolCall = intent === "execute";
+      const intent: DeliveredTextToolCallIntent = input.resolveDeliveredTextToolCallIntent
+        ? await input.resolveDeliveredTextToolCallIntent({
+            toolName: attempt.textToolCallName!,
+            assistantText:
+              input.prepared.finalAssistantRawText?.trim() ||
+              attempt.assistantTexts.join("\n").trim(),
+          })
+        : "indeterminate";
+      deliveredTextToolCall = intent !== "literal";
+      deliveredTextToolCallRetryAllowed = intent === "execute";
     }
   }
   const replyRecoverySuppressed =
@@ -471,6 +430,7 @@ export async function resolveEmbeddedRunTerminal(input: {
   if (
     !nextReasoningOnlyRetryInstruction &&
     nextEmptyResponseRetryInstruction &&
+    (!textToolCallAttempt || deliveredTextToolCallRetryAllowed) &&
     retryState[emptyResponseRetryCounter] < DEFAULT_EMPTY_RESPONSE_RETRY_LIMIT
   ) {
     retryState[emptyResponseRetryCounter] += 1;

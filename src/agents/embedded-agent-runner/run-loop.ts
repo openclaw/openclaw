@@ -771,8 +771,6 @@ export async function runPreparedEmbeddedLoop(
               harness: agentHarness,
               pluginHarnessOwnsTransport,
               auth: getApiKeyInfo(),
-              authPlan: terminalAuthPlan,
-              authProfileStore: preparedRuntime.attemptAuthProfileStore,
               model: dispatchedAttempt.preparedAttempt.model,
               provider,
               modelId,
