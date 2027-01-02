@@ -129,6 +129,19 @@ Path rules:
 - Under `"allowlist"`, a non-empty `groupAllowFrom` (or `allowFrom` when it is unset or empty) applies to every room; senders must also match a room's non-empty `allowFrom`.
 - To block all room messages, set `groupPolicy: "disabled"`.
 
+## Approve with reactions
+
+OpenClaw adds a reaction to each approval prompt for every decision the request allows. Select ✅ to allow the request once, ♾️ to always allow it, or ❌ to deny it. ♾️ is missing when the request cannot be allowed permanently. The bot's own reactions never count as a decision. The `/approve` command in the prompt keeps working.
+
+Reactions need all of the following. Otherwise prompts stay text-only:
+
+- `approvals.exec.enabled` or `approvals.plugin.enabled` is true, with `mode` set to `session` (default) or `both`. See [exec approvals](/tools/exec-approvals).
+- `channels.nextcloud-talk.allowFrom` lists the approvers by user ID. `"*"` does not make everyone an approver.
+- The bot has the `reaction` feature (Talk 21 or later). Talk shows bot features only to administrators, so OpenClaw can keep prompts text-only for a bot without it only when `apiUser` is an administrator. Otherwise the prompt offers reactions that never arrive; use `/approve`.
+- `apiUser` and its app password are set, and that user is in the room. Talk does not return an ID for bot messages, so OpenClaw reads the room history to find its prompt.
+
+Only a listed approver who is also allowed to message the bot in that room can decide. If OpenClaw cannot find its prompt within 10 seconds, it asks you to use `/approve`. For a slow server, set `timeouts["nextcloud-talk.approval-prompt-lookup"]` to a longer wait in milliseconds. Turning off `approvals.exec` or `approvals.plugin` also stops reactions on prompts that are already waiting. If OpenClaw processes ✅ or ♾️ more than a minute after it receives the reaction, it ignores it; remove the reaction and add it again. Removing a reaction does not undo a decision.
+
 ## Quoted replies
 
 On Talk 21 and later, the agent sees the quoted message's text and author, subject to the context-visibility policy. Quoted files contribute only their caption or filename.

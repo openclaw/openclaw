@@ -56,6 +56,8 @@ export type NextcloudTalkInboundQuote = {
   body: string;
 };
 
+export type NextcloudTalkApprovalDecision = "allow-once" | "allow-always" | "deny";
+
 export type NextcloudTalkInboundMessage = {
   messageId: string;
   roomToken: string;
@@ -70,6 +72,7 @@ export type NextcloudTalkInboundMessage = {
   attachment?: NextcloudTalkInboundAttachment;
   attachmentIssue?: "media_missing_metadata";
   quote?: NextcloudTalkInboundQuote;
+  approvalDecision?: NextcloudTalkApprovalDecision;
 };
 
 export type NextcloudTalkWebhookHeaders = {
@@ -86,6 +89,6 @@ export type NextcloudTalkWebhookTarget = {
   isBackendAllowed?: (backend: string) => boolean;
   trustedProxies?: string[];
   allowRealIpFallback?: boolean;
-  onWebhook: (rawBody: string) => Promise<"accepted" | "ignored">;
+  onWebhook: (rawBody: string, nonce: string) => Promise<"accepted" | "ignored">;
   onError?: (error: Error) => void;
 };

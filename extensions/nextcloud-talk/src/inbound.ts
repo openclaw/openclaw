@@ -33,7 +33,7 @@ import {
   type OpenClawConfig,
   type RuntimeEnv,
 } from "../runtime-api.js";
-import type { ResolvedNextcloudTalkAccount } from "./accounts.js";
+import { resolveNextcloudTalkAccount, type ResolvedNextcloudTalkAccount } from "./accounts.js";
 import {
   classifyNextcloudTalkMediaFailure,
   isNextcloudTalkMediaSenderAllowed,
@@ -70,10 +70,14 @@ export async function handleNextcloudTalkInbound(params: {
   statusSink?: (patch: { lastInboundAt?: number; lastOutboundAt?: number }) => void;
   turnAdoptionLifecycle?: Parameters<typeof bindIngressLifecycleToReplyOptions>[0];
 }): Promise<void> {
-  const { message, account, config, runtime, statusSink } = params;
+  const { message, runtime, statusSink } = params;
   const ingressAbortSignal = params.turnAdoptionLifecycle?.abortSignal;
   ingressAbortSignal?.throwIfAborted();
   const core = getNextcloudTalkRuntime();
+  const config = message.approvalDecision ? (core.config.current() as CoreConfig) : params.config;
+  const account = message.approvalDecision
+    ? resolveNextcloudTalkAccount({ cfg: config, accountId: params.account.accountId })
+    : params.account;
   const pairing = createChannelPairingController({
     core,
     channel: CHANNEL_ID,
@@ -82,7 +86,7 @@ export async function handleNextcloudTalkInbound(params: {
 
   const rawBody = message.text?.trim() ?? "";
   const hasInboundMedia = Boolean(message.attachment || message.attachmentIssue);
-  if (!rawBody && !hasInboundMedia) {
+  if (!rawBody && !hasInboundMedia && !message.approvalDecision) {
     logInboundDrop({
       log: (messageLocal) => runtime.log?.(messageLocal),
       channel: CHANNEL_ID,
@@ -90,6 +94,19 @@ export async function handleNextcloudTalkInbound(params: {
       target: message.senderId,
     });
     return;
+  }
+
+  if (message.approvalDecision) {
+    const { hasNextcloudTalkApprovalReactionTarget } = await import("./approval-reactions.js");
+    const isApprovalPrompt = await hasNextcloudTalkApprovalReactionTarget({
+      accountId: account.accountId,
+      roomToken: message.roomToken,
+      messageId: message.messageId,
+    });
+    ingressAbortSignal?.throwIfAborted();
+    if (!isApprovalPrompt) {
+      return;
+    }
   }
 
   const roomKind = await resolveNextcloudTalkRoomKind({
@@ -275,7 +292,7 @@ export async function handleNextcloudTalkInbound(params: {
       return;
     }
   } else if (access.senderAccess.decision !== "allow") {
-    if (access.senderAccess.decision === "pairing") {
+    if (access.senderAccess.decision === "pairing" && !message.approvalDecision) {
       if (await ignoreOwnOutboundFileShare()) {
         return;
       }
@@ -297,6 +314,22 @@ export async function handleNextcloudTalkInbound(params: {
       });
     }
     runtime.log?.(`nextcloud-talk: drop DM sender ${senderId} (reason=${accessReason})`);
+    return;
+  }
+
+  if (message.approvalDecision) {
+    const { resolveNextcloudTalkApprovalReaction } = await import("./approval-reactions.js");
+    ingressAbortSignal?.throwIfAborted();
+    await resolveNextcloudTalkApprovalReaction({
+      cfg: core.config.current() as OpenClawConfig,
+      accountId: account.accountId,
+      roomToken,
+      messageId: message.messageId,
+      senderId,
+      decision: message.approvalDecision,
+      receivedAtMs: message.timestamp,
+      log: (messageLocal) => runtime.log?.(messageLocal),
+    });
     return;
   }
 

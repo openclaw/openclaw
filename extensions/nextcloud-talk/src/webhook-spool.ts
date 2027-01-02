@@ -122,24 +122,28 @@ export function createNextcloudTalkWebhookSpool(options: {
     : Promise.resolve();
 
   const monitor = createChannelIngressMonitor<
-    string,
+    Pick<NextcloudTalkIngressPayload, "rawEvent" | "nonce">,
     Omit<NextcloudTalkIngressPayload, "version">,
     NextcloudTalkIngressPayload
   >({
     queue: getQueue,
-    inspect: inspectNextcloudTalkWebhookEnvelope,
-    inspectAsync: async (rawEvent) => {
+    inspect: ({ rawEvent, nonce }) => inspectNextcloudTalkWebhookEnvelope(rawEvent, nonce),
+    inspectAsync: async ({ rawEvent, nonce }) => {
       await startAfterMigration;
-      return inspectNextcloudTalkWebhookEnvelope(rawEvent);
+      return inspectNextcloudTalkWebhookEnvelope(rawEvent, nonce);
     },
     payload: {
       version: NEXTCLOUD_TALK_INGRESS_PAYLOAD_VERSION,
-      serialize: (rawEvent, { receivedAt }) => ({ receivedAt, rawEvent }),
-      deserialize: (body) => body.rawEvent,
+      serialize: (event, { receivedAt }) => ({ receivedAt, ...event }),
+      deserialize: ({ rawEvent, nonce }) => ({ rawEvent, nonce }),
       encode: ({ body }) => ({ version: NEXTCLOUD_TALK_INGRESS_PAYLOAD_VERSION, ...body }),
       decode: (payload) => ({
         version: payload.version,
-        body: { receivedAt: payload.receivedAt, rawEvent: payload.rawEvent },
+        body: {
+          receivedAt: payload.receivedAt,
+          rawEvent: payload.rawEvent,
+          nonce: payload.nonce,
+        },
       }),
       createClaimError: (kind, claim) =>
         new NextcloudTalkWebhookPayloadError(
@@ -177,11 +181,11 @@ export function createNextcloudTalkWebhookSpool(options: {
 
   return {
     ready: async () => await startAfterMigration,
-    receive: (rawEvent: string) => {
+    receive: (rawEvent: string, nonce?: string) => {
       if (stopping) {
         return Promise.reject(new Error("Nextcloud Talk ingress stopped"));
       }
-      return monitor.admit(rawEvent).then((result): "accepted" | "ignored" => {
+      return monitor.admit({ rawEvent, nonce }).then((result): "accepted" | "ignored" => {
         if (result.kind === "ignored") {
           options.runtime.log?.(
             `nextcloud-talk: ignored non-message webhook event (${describeIgnoredWebhookEvent(rawEvent)})`,

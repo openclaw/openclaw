@@ -58,7 +58,7 @@ function createFileClient(account: ResolvedNextcloudTalkAccount) {
     pathname: string,
     init: RequestInit,
     read: (response: Response) => Promise<T>,
-    options: { signal?: AbortSignal; beforeRequest?: () => void } = {},
+    options: { signal?: AbortSignal; timeoutMs?: number; beforeRequest?: () => void } = {},
   ): Promise<T> {
     options.signal?.throwIfAborted();
     const headers = new Headers(init.headers);
@@ -78,7 +78,7 @@ function createFileClient(account: ResolvedNextcloudTalkAccount) {
         ),
         hostnameAllowlist: [base.hostname],
       },
-      timeoutMs: 120_000,
+      timeoutMs: options.timeoutMs ?? 120_000,
       signal: options.signal,
       beforeRequest: options.beforeRequest,
       auditContext: "nextcloud-talk-outbound-file",
@@ -235,6 +235,30 @@ export async function isNextcloudTalkOutboundFileEcho(params: {
     params.signal?.throwIfAborted();
     return false;
   }
+}
+
+export async function findNextcloudTalkBotMessageId(params: {
+  account: ResolvedNextcloudTalkAccount;
+  roomToken: string;
+  referenceId: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}): Promise<string | undefined> {
+  const { account, roomToken, referenceId, signal, timeoutMs } = params;
+  const history = await createFileClient(account).history(roomToken, undefined, {
+    signal,
+    timeoutMs,
+  });
+  const ids = history.flatMap((entry) =>
+    isRecord(entry) &&
+    entry.token === roomToken &&
+    entry.actorType === "bots" &&
+    entry.referenceId === referenceId &&
+    /^[1-9]\d*$/u.test(String(entry.id))
+      ? [String(entry.id)]
+      : [],
+  );
+  return ids.length === 1 ? ids[0] : undefined;
 }
 
 export async function sendMediaNextcloudTalk(
