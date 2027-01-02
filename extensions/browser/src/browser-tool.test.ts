@@ -746,6 +746,56 @@ it.each([
   }
 });
 
+it.each([
+  ["a full-page capture shrunk to fit", { width: 1280, height: 9400 }, 1],
+  ["a capture that already fits", { width: 1200, height: 675 }, 0],
+  ["no captured size", undefined, 0],
+] as const)("tells the model about %s", async (_case, capturedSize, notes) => {
+  actions.browserScreenshotAction.mockResolvedValueOnce({
+    ok: true,
+    path: "/tmp/test.png",
+    targetId: "tab-1",
+    ...(capturedSize && { capturedSize }),
+  });
+  runtime.imageResultFromFile.mockResolvedValueOnce({
+    content: [{ type: "image", data: grayPng(1200, 675), mimeType: "image/png" }],
+    details: {},
+  });
+  const result = await execute({
+    action: "screenshot",
+    target: "host",
+    targetId: "tab-1",
+    fullPage: true,
+  });
+  const downscaled = result.content.filter(
+    (block) => block.type === "text" && block.text.includes("downscaled"),
+  );
+  expect(downscaled).toHaveLength(notes);
+  if (notes) {
+    expect(downscaled[0]).toMatchObject({
+      text: "[This image was downscaled from the 1280x9400 capture to 1200x675 to fit image limits; small text may be unreadable.]",
+    });
+  }
+});
+
+it("adds only the viewport note to a resized viewport screenshot", async () => {
+  actions.browserScreenshotAction.mockResolvedValueOnce({
+    ok: true,
+    path: "/tmp/test.png",
+    targetId: "tab-1",
+    viewport: { width: 1920, height: 1080 },
+    capturedSize: { width: 1920, height: 1080 },
+  });
+  runtime.imageResultFromFile.mockResolvedValueOnce({
+    content: [{ type: "image", data: grayPng(1200, 675), mimeType: "image/png" }],
+    details: {},
+  });
+  const result = await execute({ action: "screenshot", target: "host", targetId: "tab-1" });
+  const texts = result.content.flatMap((block) => (block.type === "text" ? [block.text] : []));
+  expect(texts.filter((text) => text.includes("clickCoords"))).toHaveLength(1);
+  expect(texts.filter((text) => text.includes("downscaled"))).toHaveLength(0);
+});
+
 it.each(["image sanitization", "vision text", "vision failure", "sharing failure"] as const)(
   "keeps screenshots private through %s",
   async (outcome) => {

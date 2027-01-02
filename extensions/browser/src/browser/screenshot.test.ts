@@ -20,6 +20,15 @@ describe("browser screenshot normalization", () => {
     expect(normalized.buffer[1]).toBe(0xd8);
   }, 120_000);
 
+  it("reports the captured size of a screenshot above the image probe limit", async () => {
+    const tallPng = createSolidPngBuffer(1000, 25_100, { r: 250, g: 250, b: 250 });
+    expect(await getImageMetadata(tallPng)).toBeNull();
+
+    const normalized = await normalizeBrowserScreenshot(tallPng, { maxSide: 2000 });
+
+    expect(normalized.sourceDimensions).toEqual({ width: 1000, height: 25_100 });
+  }, 120_000);
+
   it("keeps already-small screenshots unchanged", async () => {
     const jpeg = await fs.readFile("test/fixtures/media/roof-camera-sky.jpg");
 

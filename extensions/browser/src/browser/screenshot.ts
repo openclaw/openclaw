@@ -44,16 +44,18 @@ export async function normalizeBrowserScreenshot(
 }> {
   const { buildImageResizeSideGrid, getImageMetadata, IMAGE_REDUCE_QUALITY_STEPS, resizeToJpeg } =
     await import("openclaw/plugin-sdk/media-runtime");
+  const { readImageMetadataFromHeader } = await import("openclaw/plugin-sdk/image-header-runtime");
   const maxSide = Math.max(1, Math.round(opts?.maxSide ?? DEFAULT_BROWSER_SCREENSHOT_MAX_SIDE));
   const maxBytes = DEFAULT_BROWSER_SCREENSHOT_MAX_BYTES;
 
   const meta = await getImageMetadata(buffer);
+  const sourceDimensions = meta ?? readImageMetadataFromHeader(buffer);
   const width = meta?.width ?? 0;
   const height = meta?.height ?? 0;
   const maxDim = Math.max(width, height);
 
   if (buffer.byteLength <= maxBytes && (maxDim === 0 || (width <= maxSide && height <= maxSide))) {
-    return { buffer, sourceDimensions: meta };
+    return { buffer, sourceDimensions };
   }
 
   const sideStart = maxDim > 0 ? Math.min(maxSide, maxDim) : maxSide;
@@ -72,7 +74,7 @@ export async function normalizeBrowserScreenshot(
       smallestSize = Math.min(smallestSize ?? Infinity, out.byteLength);
 
       if (out.byteLength <= maxBytes) {
-        return { buffer: out, contentType: "image/jpeg", sourceDimensions: meta };
+        return { buffer: out, contentType: "image/jpeg", sourceDimensions };
       }
     }
   }
