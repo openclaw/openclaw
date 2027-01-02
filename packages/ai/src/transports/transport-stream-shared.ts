@@ -185,7 +185,7 @@ export type WritableTransportStream = Pick<
 >;
 
 const EMPTY_TOOL_RESULT_TEXT = "(no output)";
-const MALFORMED_TOOL_CALL_TERMINAL_ERROR_MESSAGE =
+export const MALFORMED_TOOL_CALL_TERMINAL_ERROR_MESSAGE =
   "Provider completed tool call with malformed JSON arguments";
 export function sanitizeTransportPayloadText(text: string): string {
   if (typeof text !== "string") {
@@ -219,7 +219,31 @@ export class IncompleteToolCallError extends Error {
   readonly code = "incomplete_tool_call";
 }
 
-const MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE = "malformed_tool_call_arguments";
+export const MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE = "malformed_tool_call_arguments";
+
+export function malformedTerminalArgumentsError(
+  text: string | undefined,
+  repairAttempted: boolean,
+  errorMessage: string,
+): Error {
+  const diagnostics: {
+    code: typeof MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE;
+    argumentChars: number;
+    argumentHash: string;
+    repairAttempted: boolean;
+  } = {
+    code: MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE,
+    argumentChars: text?.length ?? 0,
+    argumentHash: text === undefined ? "" : shortHash(text),
+    repairAttempted,
+  };
+  const error = new Error(errorMessage, { cause: diagnostics });
+  Object.assign(error, {
+    errorCode: MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE,
+    errorBody: JSON.stringify(diagnostics),
+  });
+  return error;
+}
 
 function repairTerminalToolCallArguments(value: string): Record<string, unknown> | null {
   const repaired = repairJson(value, { preserveValidControlEscapes: true });
@@ -246,23 +270,7 @@ export function parseTerminalToolCallArguments(
     }
   }
   const text = typeof value === "string" ? value : undefined;
-  const diagnostics: {
-    code: typeof MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE;
-    argumentChars: number;
-    argumentHash: string;
-    repairAttempted: boolean;
-  } = {
-    code: MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE,
-    argumentChars: text?.length ?? 0,
-    argumentHash: text === undefined ? "" : shortHash(text),
-    repairAttempted: repairStringLiterals,
-  };
-  const error = new Error(errorMessage, { cause: diagnostics });
-  Object.assign(error, {
-    errorCode: MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE,
-    errorBody: JSON.stringify(diagnostics),
-  });
-  throw error;
+  throw malformedTerminalArgumentsError(text, repairStringLiterals, errorMessage);
 }
 
 export function finalizeTerminalToolCallArguments<T extends { arguments: Record<string, unknown> }>(

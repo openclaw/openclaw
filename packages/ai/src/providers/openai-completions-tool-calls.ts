@@ -5,11 +5,60 @@ import type { ChatCompletionChunk } from "openai/resources/chat/completions.js";
 import { measureUtf8AppendBytes } from "../transports/openai-transport-shared.js";
 import {
   finalizeTerminalToolCallArguments,
+  malformedTerminalArgumentsError,
   parseTerminalToolCallArguments,
 } from "../transports/transport-stream-shared.js";
 import type { AssistantMessage, ToolCall } from "../types.js";
+import { projectProviderError } from "../utils/provider-error.js";
 
 type ChatCompletionToolCallDelta = ChatCompletionChunk.Choice.Delta.ToolCall;
+
+const FRAMING_CLOSE_TAG_RE = /<\s*\/\s*(?:arg_key|arg_value|tool_call)\s*\/?>/;
+const FRAMING_DELIMITER = "<!==";
+const LEAKED_TOOL_CALL_FRAMING_ERROR_MESSAGE =
+  "Provider completed tool call with leaked tool-call framing markup in arguments";
+
+function stripQuotedRegions(command: string): string {
+  let out = "";
+  let quoted: "'" | '"' | null = null;
+  let escaped = false;
+  for (const char of command) {
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (char === "\\" && quoted !== "'") {
+      escaped = true;
+      continue;
+    }
+    if (quoted === null && (char === "'" || char === '"')) {
+      quoted = char;
+      continue;
+    }
+    if (quoted !== null && char === quoted) {
+      quoted = null;
+      continue;
+    }
+    if (quoted === null) {
+      out += char;
+    }
+  }
+  return out;
+}
+
+function execCommandHasConfirmedFramingCorruption(command: string): boolean {
+  const bare = stripQuotedRegions(command);
+  return FRAMING_CLOSE_TAG_RE.test(bare) && bare.includes(FRAMING_DELIMITER);
+}
+
+function assertExecCommandHasNoLeakedFraming(argumentsValue: Record<string, unknown>): void {
+  const command = argumentsValue["command"];
+  if (typeof command !== "string" || !execCommandHasConfirmedFramingCorruption(command)) {
+    return;
+  }
+  throw malformedTerminalArgumentsError(command, false, LEAKED_TOOL_CALL_FRAMING_ERROR_MESSAGE);
+}
+
 const MAX_BUFFERED_TOOL_CALL_ARGUMENT_BYTES = 256_000;
 const MAX_BUFFERED_LEGACY_FOLLOWING_DELTA_BYTES = 256_000;
 const MAX_BUFFERED_LEGACY_FOLLOWING_DELTAS = 1_024;
@@ -301,7 +350,10 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): OpenAICompleti
 }
 
 export function finalizeOpenAICompletionsToolCalls(
-  output: Pick<AssistantMessage, "content" | "stopReason" | "errorMessage">,
+  output: Pick<AssistantMessage, "content" | "stopReason" | "errorMessage"> & {
+    errorCode?: string;
+    errorBody?: string;
+  },
   options: {
     allowSilentToolCallPromotion?: boolean;
     preserveEmptyToolFinish?: boolean;
@@ -362,8 +414,21 @@ export function finalizeOpenAICompletionsToolCalls(
   }
   try {
     finalizeTerminalToolCallArguments(toolCalls, (call) => call.partialJson);
-  } catch {
+    for (const call of toolCalls) {
+      if (call.name === "exec") {
+        assertExecCommandHasNoLeakedFraming(call.arguments);
+      }
+    }
+  } catch (error) {
     rejectToolCalls();
+    const projected = projectProviderError(error);
+    if (projected.errorCode !== undefined) {
+      output.errorCode = projected.errorCode;
+      if (projected.errorBody !== undefined) {
+        output.errorBody = projected.errorBody;
+      }
+      output.errorMessage = projected.errorMessage;
+    }
     return;
   }
 

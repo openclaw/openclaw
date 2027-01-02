@@ -13,7 +13,7 @@ import {
   notifyProviderHttpMetadata,
   notifyProviderHttpResponse,
   notifyProviderStreamOpened,
-  parseTerminalToolCallArguments as parseArguments,
+  parseTerminalToolCallArguments,
   withProviderAcceptanceObserver,
   withProviderResponseHook,
 } from "./transport-stream-shared.js";
@@ -120,7 +120,9 @@ function captureError(run: () => unknown): Error & { errorCode?: string; errorBo
 }
 
 it("repairs invalid escapes by preserving the backslash the model meant", () => {
-  expect(parseArguments('{"command":"grep -E \\d+ file"}', undefined, REPAIR)).toEqual({
+  expect(
+    parseTerminalToolCallArguments('{"command":"grep -E \\d+ file"}', undefined, REPAIR),
+  ).toEqual({
     command: "grep -E \\d+ file",
   });
 });
@@ -129,7 +131,7 @@ it.each([null, '{"command":"rm -rf /srv/app/tmp/bu'])(
   "rejects non-object or malformed terminal input %# without exposing it",
   (value) => {
     for (const options of [undefined, REPAIR]) {
-      const thrown = captureError(() => parseArguments(value, undefined, options));
+      const thrown = captureError(() => parseTerminalToolCallArguments(value, undefined, options));
       const diagnostics = {
         code: "malformed_tool_call_arguments",
         argumentChars: value?.length ?? 0,

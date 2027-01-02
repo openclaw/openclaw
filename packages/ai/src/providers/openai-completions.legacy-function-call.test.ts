@@ -256,8 +256,15 @@ describe("OpenAI Chat Completions stream", () => {
         reason === "incomplete JSON" ? streamOpenAICompletions : createManagedFixtureStream,
       );
       expect(result.stopReason).toBe("error");
-      expect(result.errorMessage).toContain("incomplete or malformed tool call");
       expect(result.content.filter((block) => block.type === "toolCall")).toHaveLength(0);
+      if (reason === "incomplete JSON") {
+        expect(result.errorMessage).toBe(
+          "Provider completed tool call with malformed JSON arguments",
+        );
+        expect(result.errorCode).toBe("malformed_tool_call_arguments");
+      } else {
+        expect(result.errorMessage).toContain("incomplete or malformed tool call");
+      }
       expect(eventTypes).not.toContain("toolcall_end");
     },
   );

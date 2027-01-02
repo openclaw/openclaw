@@ -874,3 +874,126 @@ describe("openai-completions stop-reason tool-call guard", () => {
     );
   });
 });
+
+describe("openai-completions chat-completions exec framing guard (issue #238596)", () => {
+  const CLOSER = "<" + "/arg_value>";
+  const DELIM = "<!" + "==";
+
+  it("rejects a terminal exec command with unpaired framing closers", async () => {
+    const command = `echo hello${CLOSER}   ${DELIM}  title${"<"}/arg_key>  Test exec`;
+    mockChunksRef.chunks = [
+      makeToolCallChunk("call_1", "exec", JSON.stringify({ command })),
+      makeFinishChunk("tool_calls"),
+    ];
+    const result = await request().result();
+    expect(result).toMatchObject({
+      stopReason: "error",
+      errorMessage:
+        "Provider completed tool call with leaked tool-call framing markup in arguments",
+      errorCode: "malformed_tool_call_arguments",
+    });
+    const cause = JSON.parse(result.errorBody ?? "{}") as Record<string, unknown>;
+    expect(cause).toMatchObject({ code: "malformed_tool_call_arguments", repairAttempted: false });
+    const surfaced = `${result.errorMessage ?? ""}${JSON.stringify(cause)}`;
+    expect(surfaced).not.toContain("arg_value");
+    expect(result.content.some((block) => block.type === "toolCall")).toBe(false);
+  });
+
+  it("executes a here-document carrying a closing tag as literal data", async () => {
+    const command = `cat <<'XML'\n${CLOSER}\nXML`;
+    mockChunksRef.chunks = [
+      makeToolCallChunk("call_1", "exec", JSON.stringify({ command })),
+      makeFinishChunk("tool_calls"),
+    ];
+    const result = await request().result();
+    expect(result.content.some((block) => block.type === "toolCall")).toBe(true);
+  });
+
+  it("executes a quoted argument carrying both framing markers as a copied trace", async () => {
+    const command = `printf '%s\\n' '${CLOSER} ${DELIM}'`;
+    mockChunksRef.chunks = [
+      makeToolCallChunk("call_1", "exec", JSON.stringify({ command })),
+      makeFinishChunk("tool_calls"),
+    ];
+    const result = await request().result();
+    expect(result.content.some((block) => block.type === "toolCall")).toBe(true);
+  });
+
+  it("rejects the confirmed framing signature: close tag together with the delimiter", async () => {
+    const command = `true ${CLOSER}   ${DELIM}  title${"</arg_value>"}  Test exec`;
+    mockChunksRef.chunks = [
+      makeToolCallChunk("call_1", "exec", JSON.stringify({ command })),
+      makeFinishChunk("tool_calls"),
+    ];
+    const result = await request().result();
+    expect(result).toMatchObject({
+      stopReason: "error",
+      errorCode: "malformed_tool_call_arguments",
+    });
+    expect(result.content.some((block) => block.type === "toolCall")).toBe(false);
+  });
+
+  it("rejects the bare framing delimiter in an exec command even alongside paired markup", async () => {
+    mockChunksRef.chunks = [
+      makeToolCallChunk(
+        "call_1",
+        "exec",
+        JSON.stringify({ command: `echo <arg_value x>hi${"</arg_value>"} && echo a${"<!=="}b` }),
+      ),
+      makeFinishChunk("tool_calls"),
+    ];
+    const result = await request().result();
+    expect(result).toMatchObject({
+      stopReason: "error",
+      errorCode: "malformed_tool_call_arguments",
+    });
+  });
+
+  it("admits paired literal markup in exec commands (opener precedes closer)", async () => {
+    mockChunksRef.chunks = [
+      makeToolCallChunk(
+        "call_1",
+        "exec",
+        JSON.stringify({ command: `echo <arg_value x>hello${CLOSER}` }),
+      ),
+      makeFinishChunk("tool_calls"),
+    ];
+    const result = await request().result();
+    expect(result.content.some((block) => block.type === "toolCall")).toBe(true);
+  });
+
+  it("leaves the recoverable trailing close-tag suffix to param-layer repair", async () => {
+    mockChunksRef.chunks = [
+      makeToolCallChunk("call_1", "exec", JSON.stringify({ command: `echo notes.txt${CLOSER}>` })),
+      makeFinishChunk("tool_calls"),
+    ];
+    const result = await request().result();
+    expect(result.content.some((block) => block.type === "toolCall")).toBe(true);
+  });
+
+  it("executes a valid command whose quoted argument carries literal framing-like text", async () => {
+    mockChunksRef.chunks = [
+      makeToolCallChunk(
+        "call_1",
+        "exec",
+        JSON.stringify({ command: `printf '%s\\n' '${"</arg_value>"}'` }),
+      ),
+      makeFinishChunk("tool_calls"),
+    ];
+    const result = await request().result();
+    expect(result.content.some((block) => block.type === "toolCall")).toBe(true);
+  });
+
+  it("keeps text-bearing payloads on non-exec tools byte-for-byte (CDATA closer)", async () => {
+    const content = "<root><![CDATA[Example: " + CLOSER + "]]></root>";
+    mockChunksRef.chunks = [
+      makeToolCallChunk("call_1", "write", JSON.stringify({ content })),
+      makeFinishChunk("tool_calls"),
+    ];
+    const result = await request().result();
+    const call = result.content.find((block) => block.type === "toolCall") as unknown as {
+      arguments: Record<string, unknown>;
+    };
+    expect(call.arguments["content"]).toBe(content);
+  });
+});
