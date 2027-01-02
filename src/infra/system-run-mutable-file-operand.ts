@@ -139,6 +139,41 @@ const NODE_RUNTIME_VALUE_OPTIONS = new Set([
   "--use-largepages",
   "--v8-pool-size",
 ]);
+const NODE_V8_TRACE_FLAGS = `
+all-uses asm-parser asm-scanner asm-time backing-store baseline baseline-batch-compilation
+block-coverage code-range-allocation compilation-dependencies compiler-dispatcher
+concurrent-marking concurrent-recompilation context-disposal contexts
+creation-allocation-sites
+deopt deopt-verbose detached-contexts elements-transitions environment-liveness evacuation
+evacuation-candidates experimental-regexp-engine file-names flush-code for-in-enumerate
+fragmentation fragmentation-verbose
+gc gc-freelists gc-freelists-verbose gc-heap-layout gc-heap-layout-ignore-minor-gc
+gc-ignore-scavenger gc-nvp gc-object-stats gc-verbose generalization
+heap-broker heap-broker-memory heap-broker-verbose idle-notification idle-notification-verbose
+ignition-codegen incremental-marking isolates lazy liftoff
+maglev-escape-analysis maglev-graph-building maglev-inlining maglev-inlining-verbose
+maglev-kna-processor maglev-loop-speeling maglev-object-tracking maglev-phi-untagging
+maglev-range-analysis maglev-regalloc maglev-truncation
+memory-balancer memory-reducer migration minor-ms-parallel-marking module-status
+mutator-utilization normalization number-string-cache
+opt opt-stats opt-status opt-verbose osr page-promotions parallel-scavenge pending-allocations
+pretenuring pretenuring-statistics protector-invalidation prototype-users rail
+read-only-promotion read-only-promotion-verbose
+regexp-assembler regexp-bytecode-analysis regexp-bytecodes regexp-compiler regexp-graph
+regexp-graph-building regexp-parser regexp-peephole-optimization regexp-tier-up
+representation resize-large-object serializer side-effect-free-debug-evaluate
+store-elimination stress-marking stress-scavenge temporal track-allocation-sites
+turbo turbo-alloc turbo-bailouts turbo-ceq turbo-escape turbo-graph turbo-inlining turbo-jt
+turbo-load-elimination turbo-loop turbo-reduction turbo-scheduled turbo-scheduler
+turbo-stack-accesses turbo-trimming turbo-types unmapper verify-csa
+wasm wasm-code-gc wasm-compilation-hints wasm-compilation-times wasm-compiler wasm-decoder
+wasm-generate-compilation-hints wasm-globals wasm-inlining wasm-instances
+wasm-lazy-compilation wasm-loop-peeling wasm-memory wasm-native-heap wasm-offheap-memory
+wasm-serialization wasm-simd-shuffle wasm-stack-switching wasm-streaming wasm-typer
+zone-stats zone-type-stats
+`
+  .trim()
+  .split(/\s+/u);
 const NODE_BARE_FLAGS = new Set([
   "-c",
   "--prof",
@@ -163,26 +198,7 @@ const NODE_BARE_FLAGS = new Set([
     "perf-prof-unwinding-info",
     "predictable",
     "print-opt-code",
-    "trace-compilation-dependencies",
-    "trace-concurrent-recompilation",
-    "trace-deopt",
-    "trace-deopt-verbose",
-    "trace-file-names",
-    "trace-gc",
-    "trace-gc-freelists",
-    "trace-gc-freelists-verbose",
-    "trace-gc-heap-layout",
-    "trace-gc-heap-layout-ignore-minor-gc",
-    "trace-gc-ignore-scavenger",
-    "trace-gc-nvp",
-    "trace-gc-object-stats",
-    "trace-gc-verbose",
-    "trace-opt",
-    "trace-opt-stats",
-    "trace-opt-status",
-    "trace-opt-verbose",
-    "trace-osr",
-    "trace-turbo-inlining",
+    ...NODE_V8_TRACE_FLAGS.map((name) => `trace-${name}`),
     "turbo-inlining",
     "use-strict",
     "wasm-lazy-compilation",
