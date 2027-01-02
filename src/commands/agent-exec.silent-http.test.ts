@@ -38,7 +38,7 @@ it.each([
         request.resume();
         requests += 1;
         response.writeHead(200, { "content-type": "text/event-stream" });
-        if (emptyAt.some((request) => request === requests)) {
+        if (emptyAt.some((position) => position === requests)) {
           response.end(
             `data: ${JSON.stringify({
               id: "chatcmpl_empty_fixture",
