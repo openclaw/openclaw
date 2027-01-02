@@ -18,6 +18,8 @@ export type SessionResetBoundaryRequest =
   | {
       context: "preserve-tail";
       reason: Extract<SessionResetBoundaryReason, "reset" | "idle" | "daily" | "cron-stale">;
+      /** Defaults to the reset policy default when omitted. */
+      tailMessages?: number;
     };
 
 type SessionResetBoundaryEvent = {
@@ -97,6 +99,7 @@ export function buildSessionResetBoundaryEvent(
             activeEntries,
             params.reason === "idle" || params.reason === "daily",
           ),
+          params.tailMessages,
         )
       : [];
   return createSessionResetBoundaryEvent({

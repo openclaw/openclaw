@@ -406,6 +406,66 @@ it.each([
   },
 );
 
+it.each([
+  [2, true],
+  [0, true],
+  [100, false],
+] as const)(
+  "keeps tailMessages=%s recent messages on an automatic reset of a long chat",
+  async (tailMessages, fromTail) => {
+    const sessionId = `long-tail-${tailMessages}`;
+    const sessionKey = `agent:main:long-tail-${tailMessages}`;
+    const entry = { sessionId, updatedAt: 10 };
+    await upsertSessionEntryCore({ sessionKey, storePath }, entry);
+    const options = {
+      agentId: "main",
+      path: resolveSqliteTargetFromSessionStorePath(storePath, { agentId: "main" }).path,
+    };
+    const scope = { ...options, sessionId, sessionKey };
+    const events = [
+      { type: "message", id: "m0", parentId: null, message: { role: "user", content: "m0" } },
+      ...Array.from({ length: 399 }, (_, index) =>
+        tailMessage(`m${index + 1}`, `m${index}`, index % 2 === 0 ? "assistant" : "user"),
+      ),
+    ].map((event) => Object.assign({ timestamp: "2026-12-01T00:00:00.000Z" }, event));
+    const boundary = {
+      context: "preserve-tail",
+      reason: "daily",
+      boundaryId: "boundary",
+      tailMessages,
+    } as const;
+    let expected: unknown;
+    const reads = vi.spyOn(transcriptReads, "loadTranscriptEventsFromDatabase");
+    let fullReads: number;
+    try {
+      agentDatabase.runOpenClawAgentWriteTransaction((writer) => {
+        appendTranscriptEventsInTransaction(writer, scope, events);
+        reconcileSessionTranscriptIndexInTransaction(writer.db, sessionId);
+        expected = buildSessionResetBoundaryEvent({
+          events: transcriptReads.loadTranscriptEventsFromDatabase(writer, sessionId, {
+            projection: "reset-boundary",
+          }),
+          ...boundary,
+        });
+        reads.mockClear();
+        appendSessionResetBoundary(writer, scope, entry, { ...boundary, cwd: "/tmp/workspace" });
+      }, options);
+      fullReads = reads.mock.calls.filter(
+        (call) => call[2]?.projection === "reset-boundary",
+      ).length;
+    } finally {
+      reads.mockRestore();
+    }
+
+    const stored = (await loadTranscriptEvents({ sessionId, sessionKey, storePath })).at(-1);
+    expect(stored).toEqual({ ...Object(expected), timestamp: expect.any(String) });
+    expect(Object(stored).firstKeptEntryId).toBe(
+      tailMessages === 0 ? undefined : tailMessages === 2 ? "m398" : "m300",
+    );
+    expect(fullReads).toBe(fromTail ? 0 : 1);
+  },
+);
+
 it("preserves navigation nulls and raw parser semantics in reset reads", async () => {
   const sessionId = "reset-projection";
   await upsertSessionEntryCore(
