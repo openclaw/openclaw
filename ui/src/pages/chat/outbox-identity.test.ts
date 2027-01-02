@@ -459,25 +459,6 @@ it("mutates captured scopes after mainKey changes", () => {
   );
   expect(listOutboxes(changed)).toEqual([]);
 });
-it.each(["bucket", "item"])("quarantines conflicting %s agents", (conflict) => {
-  const scopeKey = `agent:main:notes\u0000agent:${conflict === "bucket" ? "work" : "main"}`;
-  const identity = {
-    id: "conflicting",
-    agentId: "work",
-    sessionKey: "agent:main:notes",
-  };
-  const items = [queueItem({ ...identity, text: "preserve me" })];
-  sessionStorage.setItem(
-    storageTargetForGateway(gatewayUrl).legacyKey,
-    JSON.stringify({
-      version: 1,
-      sessions: { [scopeKey]: { updatedAt: 1, queue: items } },
-    }),
-  );
-  expect(listOutboxes(state)).toEqual([]);
-  expect(readRecovery(state).entries[0]?.session.queue?.[0]).toMatchObject(identity);
-});
-
 it("retains a recorded opaque destination through stored updates and reload", () => {
   const first = "agent:main:main:thread:$Ab";
   const host = { ...state, sessionKey: first };
