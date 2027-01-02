@@ -42,6 +42,62 @@ describe("resolveIrcAccount", () => {
   afterEach(() => vi.unstubAllEnvs());
 
   it.each([
+    ["work", undefined, "work", "work"],
+    ["home", undefined, "home", "home"],
+    ["null", null, "work", "work"],
+    ["empty", "", "work", "work"],
+    ["spaces", "  ", " WORK ", "work"],
+    ["explicit", " HOME ", "work", "home"],
+    ["literal default", "default", "work", "default"],
+    ["unknown ID", "other", "work", "other"],
+    ["absent preference", undefined, undefined, "default"],
+    ["empty preference", undefined, "", "default"],
+    ["blank preference", undefined, "  ", "default"],
+    ["unknown preference", undefined, "missing", "default"],
+  ] as const)("selects the IRC connection for %s", (_, accountId, defaultAccount, expected) => {
+    const base = { host: "base.invalid", nick: "base" };
+    const work = { host: "work.invalid", nick: "work" };
+    const home = { host: "home.invalid", nick: "home" };
+    const cfg = asConfig({ ...base, defaultAccount, accounts: { work, home } });
+    const connection = expected === "work" ? work : expected === "home" ? home : base;
+    expect(resolveIrcAccount({ cfg, accountId })).toMatchObject({
+      accountId: expected,
+      ...connection,
+      config: connection,
+    });
+  });
+
+  it.each([
+    ["named only", "work", "work"],
+    ["implicit choice", undefined, "home"],
+    ["environment", "work", "work"],
+  ] as const)("resolves without a top-level connection: %s", (source, defaultAccount, expected) => {
+    vi.stubEnv("IRC_HOST", source === "environment" ? "base.invalid" : undefined);
+    vi.stubEnv("IRC_NICK", source === "environment" ? "base" : undefined);
+    const cfg = asConfig({
+      defaultAccount,
+      accounts: {
+        work: { host: "work.invalid", nick: "work" },
+        home: { host: "home.invalid", nick: "home" },
+      },
+    });
+    expect(resolveIrcAccount({ cfg })).toMatchObject({ accountId: expected, nick: expected });
+  });
+
+  it.each([
+    ["disabled", { enabled: false }, { enabled: false, configured: true }],
+    ["incomplete", { host: " " }, { enabled: true, configured: false }],
+  ] as const)("keeps a %s named default visible", (_, work, status) => {
+    const cfg = asConfig({
+      host: "base.invalid",
+      nick: "base",
+      defaultAccount: "work",
+      accounts: { work },
+    });
+    expect(resolveIrcAccount({ cfg })).toMatchObject({ accountId: "work", ...status });
+  });
+
+  it.each([
     { accountId: "default", credential: "password" },
     { accountId: "default", credential: "nickserv" },
   ])(
