@@ -19,6 +19,7 @@ import {
   inspectPluginRegistry,
   loadPluginRegistrySnapshotWithMetadata,
 } from "./plugin-registry.js";
+import { resolveManifestSyntheticAuthProviderRefState } from "./synthetic-auth.runtime.js";
 import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
 import {
   createInstalledPluginIndex,
@@ -136,6 +137,34 @@ async function installedFixture(sourceDir?: string) {
   return { stateDir, pluginDir, candidate, env, config };
 }
 
+function listedPluginsFixture(bundledDir?: string) {
+  const stateDir = makeTempDir();
+  const addPlugin = (pluginId: string, rootDir = makeTempDir()) => {
+    fs.mkdirSync(rootDir, { recursive: true });
+    createPackagedCandidate(rootDir);
+    writeManifest(rootDir, { id: pluginId, syntheticAuthRefs: [`${pluginId}-auth`] });
+    return { pluginId, rootDir, source: path.join(rootDir, "index.ts") };
+  };
+  const listInConfigFile = (
+    paths: string[],
+    entries: Record<string, { enabled: boolean }> = {},
+  ) => {
+    const config = { plugins: { entries, load: { paths } } };
+    writeJson(path.join(stateDir, "openclaw.json"), config);
+    return config;
+  };
+  const caller = {
+    stateDir,
+    workspaceDir: path.join(stateDir, "workspace"),
+    env: hermeticEnv({
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_BUNDLED_PLUGINS_DIR: bundledDir,
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: bundledDir ? undefined : "1",
+    }),
+  };
+  return { addPlugin, caller, listInConfigFile };
+}
+
 describe("plugin registry inspection", () => {
   it.for(
     ["missing", "symlink-loop"].flatMap((failure) =>
@@ -187,6 +216,195 @@ describe("plugin registry inspection", () => {
       expect(hasWarning(repaired.diagnostics)).toBe(!removed);
     },
   );
+
+  it("goes back to the installed plugin once the config file no longer lists a local copy", async () => {
+    const { addPlugin, caller, listInConfigFile } = listedPluginsFixture();
+    const installed = addPlugin("first", path.join(caller.stateDir, "extensions", "first"));
+    const [first, second] = [addPlugin("first"), addPlugin("second")];
+    await refresh({ ...caller, config: listInConfigFile([first.rootDir, second.rootDir]) });
+    const saved = await inspectPluginRegistry({ ...caller, config: {} });
+    expectFreshness(saved, "fresh", []);
+    expect(saved.current.plugins).toMatchObject([first, second]);
+
+    for (const listed of [[second], []]) {
+      for (const config of [listInConfigFile(listed.map(({ rootDir }) => rootDir)), {}]) {
+        const inspection = await inspectPluginRegistry({ ...caller, config });
+        expectFreshness(inspection, "stale", ["source-changed"]);
+        expect(inspection.current.plugins).toMatchObject([
+          ...listed,
+          { ...installed, origin: "global", enabled: true },
+        ]);
+      }
+    }
+  });
+
+  it("keeps the synthetic auth of the other plugins after a load path is removed", async () => {
+    const bundledDir = makeTempDir();
+    const { addPlugin, caller, listInConfigFile } = listedPluginsFixture(bundledDir);
+    addPlugin("bundled", path.join(bundledDir, "bundled"));
+    addPlugin("installed", path.join(caller.stateDir, "extensions", "installed"));
+    const [first, second] = [addPlugin("first"), addPlugin("second")];
+    await refresh({ ...caller, config: listInConfigFile([first.rootDir, second.rootDir]) });
+
+    for (const listed of [[second], []]) {
+      const config = listInConfigFile(listed.map(({ rootDir }) => rootDir));
+      const refs = [
+        ...listed.map(({ pluginId }) => `${pluginId}-auth`),
+        "bundled-auth",
+        "installed-auth",
+      ];
+      for (const params of [caller, { ...caller, config }]) {
+        const { snapshot: index, diagnostics } = loadPluginRegistrySnapshotWithMetadata(params);
+        expect(index.plugins).toContainEqual(
+          expect.objectContaining({ pluginId: "bundled", enabled: false }),
+        );
+        for (const provided of [{}, { index, registryDiagnostics: diagnostics }]) {
+          expect(resolveManifestSyntheticAuthProviderRefState({ ...params, ...provided })).toEqual({
+            refs,
+            complete: true,
+          });
+        }
+      }
+    }
+  });
+
+  type ListedPluginConfig = { listed: boolean; entries: Record<string, { enabled: boolean }> };
+  it.each<{ edit: string; saved: ListedPluginConfig; edited: ListedPluginConfig }>([
+    {
+      edit: "a plugin is switched off",
+      saved: { listed: false, entries: {} },
+      edited: { listed: false, entries: { installed: { enabled: false } } },
+    },
+    {
+      edit: "a plugin is switched off next to a load path",
+      saved: { listed: true, entries: {} },
+      edited: { listed: true, entries: { installed: { enabled: false } } },
+    },
+    {
+      edit: "a load path is removed with its plugin's settings",
+      saved: { listed: true, entries: { first: { enabled: true } } },
+      edited: { listed: false, entries: {} },
+    },
+  ])("waits for a saved index to offer synthetic auth after $edit", async ({ saved, edited }) => {
+    const { addPlugin, caller, listInConfigFile } = listedPluginsFixture();
+    addPlugin("installed", path.join(caller.stateDir, "extensions", "installed"));
+    const { rootDir } = addPlugin("first");
+    const write = ({ listed, entries }: ListedPluginConfig) =>
+      listInConfigFile(listed ? [rootDir] : [], entries);
+    await refresh({ ...caller, config: write(saved) });
+
+    const params = { ...caller, config: write(edited) };
+    const { snapshot: index, diagnostics } = loadPluginRegistrySnapshotWithMetadata(params);
+    for (const provided of [{}, { index, registryDiagnostics: diagnostics }]) {
+      expect(resolveManifestSyntheticAuthProviderRefState({ ...params, ...provided })).toEqual({
+        refs: [],
+        complete: false,
+      });
+    }
+  });
+
+  it("drops only the removed ones of several load paths in the same folder", async () => {
+    const { caller, listInConfigFile } = listedPluginsFixture();
+    const folder = makeTempDir();
+    fs.mkdirSync(path.join(folder, ".claude-plugin"));
+    writeJson(path.join(folder, ".claude-plugin", "plugin.json"), { name: "bundle" });
+    const files = ["first.ts", "second.ts"].map((name) => path.join(folder, name));
+    files.forEach((file) => fs.writeFileSync(file, "export default {};"));
+    const on = { enabled: true };
+    const entries = { bundle: on, first: on, second: on };
+    await refresh({ ...caller, config: listInConfigFile([folder, ...files], entries) });
+    const env = { ...caller.env, OPENCLAW_STATE_DIR: undefined };
+    const readEnabledIds = () =>
+      loadPluginRegistrySnapshotWithMetadata({ ...caller, env })
+        .snapshot.plugins.filter((plugin) => plugin.enabled)
+        .map((plugin) => plugin.pluginId);
+    expect(readEnabledIds()).toEqual(["bundle", "first", "second"]);
+
+    listInConfigFile(files, entries);
+    expect(readEnabledIds()).toEqual(["first", "second"]);
+    listInConfigFile(files.slice(1), entries);
+    expect(readEnabledIds()).toEqual(["second"]);
+  });
+
+  it.each([
+    ["is missing", undefined],
+    ["cannot be parsed", "{"],
+    ["is not an object", "[]"],
+    ["has a plugins section that is not an object", '{ "plugins": true }'],
+    ["has a load section that is not an object", '{ "plugins": { "load": ["/plugin"] } }'],
+    ["has load paths that are not a list", '{ "plugins": { "load": { "paths": "/plugin" } } }'],
+    ["has a load path that is not text", '{ "plugins": { "load": { "paths": [false] } } }'],
+    ["uses an unset variable", '{ "plugins": { "load": { "paths": ["${LOCAL}"] } } }'],
+  ])("keeps a listed plugin while the config file %s", async (_state, content) => {
+    const { addPlugin, caller, listInConfigFile } = listedPluginsFixture();
+    const plugin = addPlugin("first");
+    await refresh({ ...caller, config: listInConfigFile([plugin.rootDir]) });
+    const configPath = path.join(caller.stateDir, "openclaw.json");
+    fs.rmSync(configPath);
+    if (content) {
+      fs.writeFileSync(configPath, content);
+    }
+    const { snapshot, source } = loadPluginRegistrySnapshotWithMetadata({ ...caller, config: {} });
+    expect(source).toBe("persisted");
+    expect(snapshot.plugins).toMatchObject([{ ...plugin, enabled: true }]);
+  });
+
+  it.each<Record<string, { enabled: boolean }>>([{}, { first: { enabled: true } }])(
+    "keeps the saved on/off states for callers without a config (also switched on by id: %j)",
+    async (byId) => {
+      const { addPlugin, caller, listInConfigFile } = listedPluginsFixture();
+      const workspacePlugins = path.join(caller.workspaceDir, ".openclaw", "extensions");
+      const tool = addPlugin("tool", path.join(workspacePlugins, "tool"));
+      const [first, second] = [addPlugin("first"), addPlugin("second")];
+      const { plugins } = listInConfigFile([first.rootDir, second.rootDir], byId);
+      const entries = { ...byId, second: { enabled: false }, tool: { enabled: true } };
+      await refresh({ ...caller, config: { plugins: { ...plugins, entries } } });
+      const { snapshot: saved, source } = loadPluginRegistrySnapshotWithMetadata(caller);
+      expect(source).toBe("persisted");
+      expect(saved.plugins).toMatchObject([
+        { ...first, enabled: true },
+        { ...second, enabled: false },
+        { ...tool, enabled: true },
+      ]);
+
+      const unknown = addPlugin("unknown", path.join(caller.stateDir, "extensions", "unknown"));
+      const workspaceCopy = addPlugin("first", path.join(workspacePlugins, "first"));
+      listInConfigFile([second.rootDir], byId);
+      const { snapshot: current } = loadPluginRegistrySnapshotWithMetadata(caller);
+      expect(current.plugins).toMatchObject([
+        { ...second, enabled: false },
+        { ...workspaceCopy, origin: "workspace", enabled: "first" in byId },
+        { ...tool, enabled: true },
+        { ...unknown, origin: "global", enabled: false },
+      ]);
+      expect(current.policyHash).toBe(saved.policyHash);
+    },
+  );
+
+  it("applies the caller's own settings after a load path is removed", async () => {
+    const { addPlugin, caller, listInConfigFile } = listedPluginsFixture();
+    const installed = addPlugin("installed", path.join(caller.stateDir, "extensions", "installed"));
+    const [first, second] = [addPlugin("first"), addPlugin("second")];
+    const entries = { installed: { enabled: false }, second: { enabled: false } };
+    await refresh({
+      ...caller,
+      config: listInConfigFile([first.rootDir, second.rootDir], entries),
+    });
+
+    listInConfigFile([first.rootDir], entries);
+    const afterDisabledOne = loadPluginRegistrySnapshotWithMetadata(caller);
+    expect(afterDisabledOne.source).toBe("persisted");
+    expect(afterDisabledOne.discovery).toBeUndefined();
+    const readPlugins = (config: NonNullable<Parameters<typeof refresh>[0]["config"]>) =>
+      loadPluginRegistrySnapshotWithMetadata({ ...caller, config }).snapshot.plugins;
+    expect(readPlugins({})).toMatchObject([
+      { ...first, enabled: true },
+      { ...installed, enabled: true },
+    ]);
+    expect(readPlugins(listInConfigFile([], entries))).toMatchObject([
+      { ...installed, enabled: false },
+    ]);
+  });
 
   it("derives without persisted install records when persisted reads are disabled", async () => {
     const { pluginDir: _pluginDir, ...params } = candidateFixture();

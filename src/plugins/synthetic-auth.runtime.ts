@@ -1,6 +1,10 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { loadPluginRegistrySnapshotWithMetadata } from "./plugin-registry.js";
-import type { LoadPluginRegistryParams, PluginRegistrySnapshot } from "./plugin-registry.js";
+import type {
+  LoadPluginRegistryParams,
+  PluginRegistrySnapshot,
+  PluginRegistrySnapshotDiagnostic,
+} from "./plugin-registry.js";
 import { getPluginRegistryState } from "./runtime-state.js";
 import { getPluginRuntimeGenerationRegistry } from "./runtime/generation-state.js";
 
@@ -23,14 +27,23 @@ export function listManifestSyntheticAuthProviderRefs(index: PluginRegistrySnaps
   return uniqueProviderRefs(index.plugins.flatMap((plugin) => plugin.syntheticAuthRefs ?? []));
 }
 
+function isDerivedFromChangedSources(diagnostics: RegistryDiagnosticCodes): boolean {
+  return diagnostics.some(({ code }) => code === "persisted-registry-stale-source");
+}
+
 export function resolveManifestSyntheticAuthProviderRefState(
   params: SyntheticAuthProviderRefParams = {},
 ): { refs: string[]; complete: boolean } {
-  if (params.index && (params.registryDiagnostics?.length ?? 0) > 0) {
+  const { index, registryDiagnostics = [] } = params;
+  if (
+    index &&
+    registryDiagnostics.length > 0 &&
+    !isDerivedFromChangedSources(registryDiagnostics)
+  ) {
     return { refs: [], complete: false };
   }
   const result = loadPluginRegistrySnapshotWithMetadata(params);
-  if (result.source !== "persisted" && result.source !== "provided") {
+  if (result.source === "derived" && !isDerivedFromChangedSources(result.diagnostics)) {
     return { refs: [], complete: false };
   }
   return {
@@ -39,9 +52,11 @@ export function resolveManifestSyntheticAuthProviderRefState(
   };
 }
 
+type RegistryDiagnosticCodes = readonly Pick<PluginRegistrySnapshotDiagnostic, "code">[];
+
 type SyntheticAuthProviderRefParams = LoadPluginRegistryParams & {
   index?: PluginRegistrySnapshot;
-  registryDiagnostics?: readonly unknown[];
+  registryDiagnostics?: RegistryDiagnosticCodes;
 };
 
 export function resolveRuntimeSyntheticAuthProviderRefs(
