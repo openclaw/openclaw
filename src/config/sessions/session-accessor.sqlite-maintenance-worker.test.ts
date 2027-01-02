@@ -386,7 +386,6 @@ describe("automatic worker planning protections", () => {
     }
     seed(sibling, `unprotected-${protection}`, 1);
     const run = async () => {
-      // A previous case can still finalize on this shared database.
       const completed = observeSessionMaintenanceChanges(
         resolveOpenClawAgentSqlitePath({ agentId: "main" }),
         sibling,
