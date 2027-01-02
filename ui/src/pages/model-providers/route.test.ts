@@ -11,6 +11,7 @@ import {
   stubGatewayStoreTestGlobals,
 } from "../../app/gateway-store.test-support.ts";
 import { createAgentCapability } from "../../lib/agents/index.ts";
+import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { setAvatarGatewayOrigin } from "../../lib/identity-avatar-context.ts";
 import { peekModelCatalog } from "../../lib/model-catalog-store.ts";
 import { page, type ModelProvidersRouteData } from "./route.ts";
@@ -55,6 +56,7 @@ function createModelsRouter(selectedId: string | null = "main") {
   selection.set(selectedId);
   const context = Object.freeze({
     gateway: store.gateway,
+    runtimeConfig: createRuntimeConfigCapability(store.gateway),
     agents,
     agentSelection: chatSelection,
     settingsAgentSelection: selection,
@@ -67,6 +69,7 @@ function createModelsRouter(selectedId: string | null = "main") {
   });
   cleanups.push(() => {
     router.stop();
+    context.runtimeConfig.dispose();
     selection.dispose();
     chatSelection.dispose();
     agents.dispose();

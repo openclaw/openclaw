@@ -399,7 +399,7 @@ async function requestPluginToolApprovalDecision(
     let decision: unknown;
     if (hasImmediateDecision) {
       decision = requestResult?.decision;
-      if (decision === null) {
+      if (decision === null && requestResult.terminalReason !== "timeout") {
         notifyPluginApprovalResolution(approval, PluginApprovalResolutions.CANCELLED);
         return pluginApprovalFailure(
           params.baseParams,

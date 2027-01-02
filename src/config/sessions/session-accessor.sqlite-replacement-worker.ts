@@ -250,7 +250,7 @@ export async function withSessionEntryWorker<T>(
   let preparation: ReturnType<SessionEntryWorkerPreparation> | undefined;
   let outcome: Result<T, unknown>;
   const reservation = chatKeys
-    ? { ...options, admissionScope: { chatKeys, postgresWriter } }
+    ? { ...options, admissionScope: { chatKeys, postgresWriter, sqlite: true as const } }
     : options;
   try {
     if (operationMode === "write" && prepare) {

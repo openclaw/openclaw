@@ -418,12 +418,14 @@ export function SessionDiffPanel(props: SessionDiffProps) {
       });
     }
   }
-  const collapseAll = () =>
+  const collapseAll = () => {
+    setMotionInstant(true);
     setCollapsedFiles(() =>
       Object.fromEntries<true>(
         (value()?.views ?? []).map(({ file }) => [`file:${file.path}`, true]),
       ),
     );
+  };
   function toggleTree() {
     const next = !treeOpen();
     setTreeOpen(next);
@@ -469,6 +471,7 @@ export function SessionDiffPanel(props: SessionDiffProps) {
         collapseAll();
         return;
       case "expand-all":
+        setMotionInstant(true);
         setCollapsedFiles(() => Object.create(null));
         return;
       case "toggle-wrap": {

@@ -34,6 +34,8 @@ public struct OpenClawChatView: View {
     private let resolveComposerModel: (@MainActor () -> OpenClawChatViewModel?)?
     @Environment(\.openClawChatDesktopLayout) private var isDesktopLayout
     @State private var contentWidth: CGFloat = 0
+    @State private var projectSheet: ChatProjectSheet?
+    @State private var draftHeightBeforeSheet: CGFloat?
     @Environment(\.openClawChatUsesFloatingComposer) private var usesFloatingComposer
     @Environment(\.openClawChatFloatingHeader) private var floatingHeader
     @Environment(\.openClawChatComposerAccessory) private var composerAccessory
@@ -218,7 +220,7 @@ public struct OpenClawChatView: View {
         .modifier(ChatTranscriptRoom.Provider())
         #if os(iOS)
         .modifier(ChatMessageMenuPresenter(viewModel: self.viewModel) { message in
-            self.reactionPicker = ChatReactionPickerRequest(message: message, custom: true)
+            self.reactionPicker = ChatReactionPickerRequest(message: message)
         })
         .modifier(ChatBlockReaderPresenter(
             stage: self.artifactStage,
@@ -231,7 +233,7 @@ public struct OpenClawChatView: View {
         }
         #endif
         .sheet(item: self.$reactionPicker) {
-            ChatMessageReactionPicker(viewModel: self.viewModel, message: $0.message, showsCustom: $0.custom)
+            ChatMessageReactionPicker(viewModel: self.viewModel, message: $0.message)
         }
         .sheet(item: self.$fullMessageRequest) { request in
             ChatFullMessageReader(
@@ -456,6 +458,7 @@ extension OpenClawChatView {
                     column: column,
                     dismissedProgressCards: self.$dismissedProgressCards,
                     sheet: self.$activitySheet,
+                    projectSheet: self.$projectSheet,
                     composerIsReplaced: self.composerIsReplaced,
                     talkControl: self.talkControl,
                     onEdit: { self.composerFocusRequest += 1 })
@@ -1347,6 +1350,11 @@ extension OpenClawChatView {
             allowsYouTubePlayback: { [weak viewModel] in
                 await viewModel?.transport.loadEmbedScriptsPermission() ?? false
             },
+            imageScope: { [weak viewModel] in
+                guard let viewModel else { return nil }
+                return (viewModel.transport as? any OpenClawChatImageTransport)?
+                    .imageScope(sessionKey: viewModel.sessionKey)
+            },
             displayImage: { [weak viewModel] id, variant, receive in
                 guard let viewModel, let transport = viewModel.transport as? any OpenClawChatImageTransport,
                       OpenClawChatMediaKind.image.acceptsManagedArtifactID(id) || OpenClawChatInboundMedia
@@ -1900,9 +1908,13 @@ extension OpenClawChatView {
                 }
             } else if let identity = self.draftIdentity {
                 GeometryReader { geometry in
-                    let available = geometry.size.height
+                    let available = min(self.draftHeightBeforeSheet ?? geometry.size.height, geometry.size.height)
                     // Balance the focal point against the composer in the actual transcript viewport.
                     identity.position(x: geometry.size.width / 2, y: available * (available < 250 ? 0.5 : 0.4))
+                        .onChange(of: self.projectSheet != nil) { _, presented in
+                            self.draftHeightBeforeSheet = presented ? geometry.size.height : nil
+                        }
+                        .onDisappear { self.draftHeightBeforeSheet = nil }
                 }
             } else if !self.viewModel.isLoading, self.showsEmptyStateNotice, self.showsEmptyState {
                 ChatNoticeCard(

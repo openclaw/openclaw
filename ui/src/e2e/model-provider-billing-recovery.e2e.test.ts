@@ -9,6 +9,7 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { emptyUsage } from "./model-catalog-fixtures.test-support.ts";
+import { installProviderFromCatalog } from "./model-providers.test-support.ts";
 const suite = createControlUiE2eSuite({
   name: "First provider billing audit",
   startServerBeforeBrowser: true,
@@ -49,7 +50,7 @@ suite.define(() => {
           },
         });
         await page.goto(suite.server.baseUrl + "settings/model-providers");
-        await page.locator('[data-models-catalog-provider="xai"] button').click();
+        await installProviderFromCatalog(page, "xai");
         const form = page.getByRole("dialog", { name: "Add provider", exact: true });
         const input = form.getByRole("textbox", { name: "API key", exact: true });
         await input.fill(key);

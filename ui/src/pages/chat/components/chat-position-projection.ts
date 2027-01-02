@@ -1,4 +1,8 @@
-import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
+import type { ChatItem, MessageGroup } from "../../../lib/chat/chat-types.ts";
+import {
+  prepareChatMessageRender,
+  type ChatMessageRenderPreparation,
+} from "../../../lib/chat/message-display.ts";
 import { resolveMessageVisibleContent } from "../../../lib/chat/message-visibility.ts";
 import { resolveAssistantReplyPhase } from "../chat-assistant-reply.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
@@ -8,7 +12,6 @@ import {
   isInterSessionMessage,
   readInterSessionSummary,
 } from "../chat-turn-boundary.ts";
-import { prepareChatStreamRender } from "./chat-message-markdown-view.tsx";
 
 type ChatPositionMarker = {
   id: string;
@@ -24,8 +27,27 @@ export type ChatPositionIndex = Readonly<{
 }>;
 
 type RenderItem = SystemEventRenderItem;
+type ChatStreamPart = Extract<ChatItem, { kind: "stream" }>;
 
-export function isVisibleChatStream(part: Parameters<typeof prepareChatStreamRender>[0]): boolean {
+const streamPreparations = new WeakMap<ChatStreamPart, ChatMessageRenderPreparation>();
+
+export function prepareChatStreamRender(part: ChatStreamPart) {
+  let prepared = streamPreparations.get(part);
+  if (!prepared) {
+    prepared = prepareChatMessageRender({
+      role: "assistant",
+      content: [
+        ...(part.thinking ? [{ type: "thinking", thinking: part.thinking }] : []),
+        { type: "text", text: part.text },
+      ],
+      timestamp: part.startedAt,
+    });
+    streamPreparations.set(part, prepared);
+  }
+  return prepared;
+}
+
+export function isVisibleChatStream(part: ChatStreamPart): boolean {
   const prepared = prepareChatStreamRender(part);
   return (
     resolveMessageVisibleContent(prepared.message, prepared.normalizedMessage) === "non-text" ||

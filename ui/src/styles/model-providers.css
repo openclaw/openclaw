@@ -10,6 +10,110 @@
   flex-basis: 100%;
 }
 
+.content.content--model-providers-first-run {
+  overflow-y: scroll;
+}
+
+.model-provider-flow {
+  --openclaw-modal-width: 760px;
+  --openclaw-modal-max-height: min(800px, calc(100dvh - 48px));
+}
+
+.model-provider-flow--step .oc-dialog__close {
+  display: none;
+}
+
+.model-provider-flow__navigation {
+  padding: var(--space-2) var(--space-4) 0;
+}
+
+.model-provider-catalog__popular,
+.model-provider-catalog__remaining {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.model-provider-flow > .oc-modal-dialog {
+  height: var(--openclaw-modal-max-height);
+}
+
+.model-provider-flow > .oc-modal-dialog > .oc-modal-dialog__body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.model-provider-flow .oc-dialog {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: none;
+}
+
+.model-provider-flow .model-provider-login__wizard {
+  display: contents;
+}
+
+.model-provider-login__wizard > .oc-dialog {
+  flex: 0 1 auto;
+  margin-block: auto;
+}
+
+.model-provider-catalog__option .plugin-catalog-row__main {
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.model-provider-catalog__option .plugin-catalog-row__text {
+  flex: 1 1 80px;
+  gap: var(--space-1);
+}
+
+.model-provider-catalog .model-provider-catalog__option .plugin-card-title-row h3 {
+  overflow: visible;
+  white-space: normal;
+}
+
+@media (max-width: 640px) {
+  .model-provider-catalog__popular {
+    row-gap: var(--space-1);
+  }
+
+  .model-provider-catalog__remaining {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.model-provider-catalog__option .plugin-catalog-card__action {
+  max-width: 100%;
+  margin-inline-start: auto;
+}
+
+.model-provider-catalog__option .btn {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.model-provider-catalog__refresh {
+  position: absolute;
+  top: 12px;
+  right: 48px;
+}
+
+.model-provider-catalog h3 {
+  margin: var(--space-3) 0 var(--space-2);
+  font-size: var(--control-ui-text-sm);
+}
+
+.model-provider-catalog > .oc-dialog__body {
+  grid-auto-rows: max-content;
+  overflow-y: scroll;
+}
+
+.model-provider-catalog[hidden] {
+  display: none;
+}
+
 .model-providers__installed-agent .settings-row__desc {
   min-block-size: 2.6em;
 }
@@ -76,6 +180,8 @@
   gap: var(--space-1);
 }
 
+.model-pull-search__note,
+.model-providers__profile-account-actions,
 .model-providers__profiles-heading-actions,
 .model-providers__card-actions,
 .model-providers__form-actions,
@@ -142,11 +248,7 @@
 }
 
 .model-providers__profile-account-actions {
-  display: flex;
   grid-column: 1 / -1;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
   padding-block-end: var(--space-2);
 }
 
@@ -271,11 +373,7 @@
 }
 
 .model-pull-search__note {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   min-block-size: 2.25rem;
-  gap: var(--space-2);
   font-size: var(--control-ui-text-sm);
 }
 
@@ -472,65 +570,11 @@
   }
 }
 
-.model-provider-login--catalog .oc-dialog__body {
-  height: min(480px, 60dvh);
-  padding-block-start: 0;
-}
-
-.model-provider-login__search {
-  position: sticky;
-  z-index: 1;
-  top: 0;
-  padding-block: var(--space-3) var(--space-2);
-  background: var(--overlay-modal-surface);
-}
-
-.model-provider-login__search .input {
-  width: 100%;
-}
-
-.model-provider-login__providers {
-  margin: 0 calc(-1 * var(--space-2));
-}
-
-[data-models-login-provider] {
-  display: flex;
-  align-items: center;
-  min-height: 44px;
-  padding: 6px var(--space-2);
-  border: 0;
-  border-radius: var(--menu-item-radius);
-  background: transparent;
-  color: var(--text);
-  font-size: var(--control-ui-text-md);
-}
-
-[data-models-login-provider]:hover:not(:disabled) {
-  background: var(--bg-hover);
-}
-
-[data-models-login-provider]:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
-}
-
-[data-models-login-provider]:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-[data-models-login-provider] strong {
-  font-weight: 500;
-}
-
 .model-provider-login__option {
   gap: var(--space-3);
   width: 100%;
   text-align: start;
   white-space: normal;
-}
-
-.model-provider-login__option.btn {
   justify-content: flex-start;
   min-height: 52px;
   padding: var(--space-3);
@@ -576,10 +620,6 @@
 
 .model-provider-login__secondary {
   margin-inline-end: auto;
-}
-
-.model-providers__catalog-more {
-  justify-self: center;
 }
 
 .model-providers__agent-icon {
