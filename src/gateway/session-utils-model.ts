@@ -76,6 +76,7 @@ import {
   resolveGatewaySessionRuntimeSelectionLocked,
 } from "./session-utils-projection.js";
 import type { GatewaySessionsDefaults, SessionsPatchResult } from "./session-utils.types.js";
+import { selectSessionThinkingCatalogEntry } from "./sessions-patch-thinking.js";
 import { projectWorkerPlacementAgentRuntime } from "./worker-environments/placement-session-runtime.js";
 
 type ThinkingProviderPolicySource = NonNullable<
@@ -290,13 +291,22 @@ export function resolveGatewaySessionThinkingProjectionInternal(
             sessionKey: params.sessionKey,
             sessionEntry: params.entry,
           }));
-  const catalogEntry =
+  const runtimeSelection =
     logicalEntry && params.modelCatalogRouteVariants
       ? (params.rowContext?.selectModelCatalogRuntimeEntry ?? selectModelCatalogRuntimeEntry)({
           entry: logicalEntry,
           routeVariants: params.modelCatalogRouteVariants,
           runtimeId: thinkingRuntime,
-        }).entry
+        })
+      : undefined;
+  const catalogEntry =
+    logicalEntry && runtimeSelection
+      ? selectSessionThinkingCatalogEntry(
+          params.cfg,
+          logicalEntry,
+          thinkingRuntime,
+          runtimeSelection,
+        )
       : logicalEntry;
   const runtimeCatalog =
     catalogEntry && params.modelCatalogRouteVariants ? [catalogEntry] : params.modelCatalog;
@@ -326,7 +336,8 @@ export function resolveGatewaySessionThinkingProjectionInternal(
     : undefined;
   return {
     acpMeta,
-    catalogEntry,
+    // Context windows still use the same runtime route as applySessionContextWindowPatch.
+    catalogEntry: runtimeSelection?.entry ?? logicalEntry,
     capacityCatalogEntry: logicalEntry
       ? (params.rowContext?.selectModelCatalogRuntimeEntry ?? selectModelCatalogRuntimeEntry)({
           entry: logicalEntry,

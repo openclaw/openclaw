@@ -261,6 +261,7 @@ function* projectSessionPatchSteps(
     yield* loadPreparedModelCatalogForPatch();
     const agentRuntime = resolveThinkingRuntime(provider, model, entry);
     return resolveSessionPatchThinkingProfile({
+      cfg,
       provider,
       model,
       agentRuntime,
