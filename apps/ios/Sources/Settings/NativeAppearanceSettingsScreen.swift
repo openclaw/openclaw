@@ -154,28 +154,27 @@ struct NativeAppearanceSettingsScreen: View {
     private var accentSection: some View {
         let columns = self.typeSize >= .xxLarge ? 4 : 6
         let presets = AppearanceChoices.accentPresets
-        let cells = presets.count + 3
+        let firstRowCount = columns - 2
         return VStack(alignment: .leading, spacing: 0) {
             self.sectionHeader("Accent", failed: self.choices.failed.flatMap { $0.isTheme ? nil : $0 })
-            Grid(horizontalSpacing: 0, verticalSpacing: 3) {
-                ForEach(Array(stride(from: 0, to: cells, by: columns)), id: \.self) { start in
-                    GridRow {
-                        if start == 0 {
-                            self.accentButton("Default", hex: nil).gridCellColumns(2)
+            VStack(spacing: 3) {
+                HStack(spacing: 0) {
+                    self.accentButton("Default", hex: nil)
+                        .frame(width: columns == 6 ? 112 : 156)
+                    ForEach(presets.prefix(firstRowCount), id: \.hex) { preset in
+                        self.accentButton(preset.name, hex: preset.hex)
+                    }
+                }
+                ForEach(Array(stride(from: firstRowCount, to: presets.count, by: columns)), id: \.self) { start in
+                    HStack(spacing: 0) {
+                        ForEach(presets.dropFirst(start).prefix(columns), id: \.hex) { preset in
+                            self.accentButton(preset.name, hex: preset.hex)
                         }
-                        ForEach(max(2, start)..<min(start + columns, cells), id: \.self) { cell in
-                            if cell == cells - 1 {
-                                if let custom = self.choices.customAccent, self.choices.shown.accent != custom,
-                                   self.customColor == nil
-                                {
-                                    self.accentButton("Custom color", hex: custom)
-                                } else {
-                                    self.customPicker
-                                }
-                            } else {
-                                let preset = presets[cell - 2]
-                                self.accentButton(preset.name, hex: preset.hex)
+                        if start + columns >= presets.count {
+                            if let custom = self.choices.customAccent, self.choices.shown.accent != custom {
+                                self.accentButton("Custom", hex: custom)
                             }
+                            self.customPicker
                         }
                     }
                 }
@@ -194,14 +193,14 @@ struct NativeAppearanceSettingsScreen: View {
 
     private var customPicker: some View {
         let status = self.choices.customAccent.flatMap { self.choices.status(of: .accent($0)) }
+        let center = status == nil ? nil : Self.rgb(self.choices.customAccent)
         return ColorPicker("Custom color", selection: self.customColorBinding, supportsOpacity: false)
             .labelsHidden()
             .scaleEffect(1.25)
             .frame(width: 36, height: 36)
             .overlay {
                 Circle()
-                    .fill(self.customColor ?? Self.rgb(self.choices.customAccent)
-                        .map { Color(appearanceRGB: $0) }
+                    .fill(self.customColor ?? center.map { Color(appearanceRGB: $0) }
                         ?? Color(uiColor: .secondarySystemGroupedBackground))
                     .frame(width: 27, height: 27)
                     .overlay {

@@ -38,7 +38,7 @@ struct AppearanceThemePreview: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color(appearanceRGB: colors.accentFill))
-                    .disabled(selected?.appearance == nil || self.choices.access != .full)
+                    .disabled(selected?.isLoading != false || self.choices.access != .full)
                     .accessibilityIdentifier("Appearance.Preview.Apply")
                 }
             }
@@ -56,6 +56,11 @@ struct AppearanceThemePreview: View {
                     ProgressView().accessibilityLabel(Text("Loading preview"))
                 } else {
                     Text("Preview unavailable").font(OpenClawType.body)
+                    Text("You can still apply this theme to your profile.")
+                        .font(OpenClawType.subhead)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
