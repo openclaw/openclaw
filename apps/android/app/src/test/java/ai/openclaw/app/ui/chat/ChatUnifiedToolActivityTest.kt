@@ -1,6 +1,8 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatAgentActivity
+import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatDiffStat
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
@@ -30,6 +32,17 @@ class ChatUnifiedToolActivityTest {
     calls: List<ChatPendingToolCall>,
     runs: Int = 1,
   ): ChatTimeline = prepareChatHistory(messages, "agent:main:dashboard:tools", "agent:main:main").buildTimeline(runs, calls, null)
+
+  @Test fun staleToolActivityCannotSeedAnotherChatsBridge() {
+    val oldOwner = ChatComposerOwner("gateway", "main", "old-chat")
+    val newOwner = oldOwner.copy(sessionKey = "new-chat")
+    val stale = ChatController.ToolActivitySnapshot(oldOwner, listOf(first))
+    val bridge = LiveToolActivityBridge()
+
+    assertEquals(listOf(first), stale.forOwner(oldOwner))
+    assertTrue(bridge.update("root", stale.forOwner(newOwner)).isEmpty())
+    assertTrue(bridge.update("root", emptyList()).isEmpty())
+  }
 
   @Test fun dispatcherLiveRowsUnwrapWithoutRewritingPendingCallsOrKeys() {
     val args = Json.parseToJsonElement("""{"id":"web_search","args":{"query":"OpenClaw release notes October 2026"}}""").jsonObject
