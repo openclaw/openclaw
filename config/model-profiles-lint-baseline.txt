@@ -81,15 +81,7 @@ no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-5-2.yml	1
 no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-5-3.yml	1
 no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-5-4.yml	1
 no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-binary.yml	1
-no-self-blob-url extensions/azure-speech/model-profiles/speech.yml	2
-no-self-blob-url extensions/clawrouter/model-profiles/openai-speech.yml	2
-no-self-blob-url extensions/deepgram/model-profiles/realtime-transcription.yml	4
 no-self-blob-url extensions/deepinfra/model-profiles/speech.yml	4
-no-self-blob-url extensions/elevenlabs/model-profiles/realtime-transcription.yml	4
-no-self-blob-url extensions/elevenlabs/model-profiles/speech.yml	2
-no-self-blob-url extensions/fish-audio-speech/model-profiles/speech.yml	2
-no-self-blob-url extensions/gradium/model-profiles/speech.yml	6
-no-self-blob-url extensions/inworld/model-profiles/speech.yml	2
 no-self-blob-url extensions/microsoft/model-profiles/speech.yml	2
 no-self-blob-url extensions/openai/model-profiles/azure-realtime-conversation.yml	4
 no-self-blob-url extensions/openai/model-profiles/batch-transcription.yml	2
