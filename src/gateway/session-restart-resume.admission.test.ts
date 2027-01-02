@@ -396,8 +396,7 @@ it.each([
             }
           : { $sidebarParentKey: "agent:main:dashboard:creator", $reportsToParent: true as const }),
       });
-      const saved = rowRun === "earlier" || kind === "handed-over";
-      if (saved) {
+      if (rowRun === "earlier") {
         replaceSessionEntrySync(worker, {
           ...loadExactSessionEntry(worker)!.entry,
           resumeAfterRestart: { sourceRunId: runId, admittedSource: ownSource },
@@ -416,6 +415,20 @@ it.each([
           requesterOperatorSource: recordedRestartSource,
         }),
       );
+      if (kind === "handed-over") {
+        subagentRuns.set(
+          "waiting-follow-up",
+          createSubagentRunRecord({
+            runId: "waiting-follow-up",
+            createdAt: Date.now() + 1_000,
+            childSessionKey: worker.sessionKey,
+            childAgentId: "main",
+            childSessionIdentity: { sessionId: "independent" },
+            requesterSessionKey: "agent:main:dashboard:creator",
+            requesterAgentId: "main",
+          }),
+        );
+      }
       const { resume, resumedSources } = spyOnResumeSources("older-registry-resume");
       const warn = vi.fn();
       try {
@@ -430,7 +443,7 @@ it.each([
         expect(resumedSources).toEqual([recordedRestartSource]);
         expect(
           readSessionEventTargetPermissionCeiling(resume.mock.calls[0]![1].expectedTarget!),
-        ).toBe(saved ? "read-only" : undefined);
+        ).toBe(rowRun === "earlier" ? "read-only" : undefined);
 
         const [text, options] = resume.mock.calls[0]!;
         const ctx = buildSessionEventContext({
@@ -468,7 +481,7 @@ it.each([
           }),
         );
         const creatorRuns = [...subagentRuns.values()].filter(
-          (run) => run.childSessionKey === worker.sessionKey,
+          (run) => run.childSessionKey === worker.sessionKey && run.runId !== "waiting-follow-up",
         );
         expect(creatorRuns).toMatchObject([
           {
@@ -479,6 +492,7 @@ it.each([
       } finally {
         resume.mockRestore();
         subagentRuns.delete(rowRunId);
+        subagentRuns.delete("waiting-follow-up");
         subagentRuns.delete("resumed-run");
       }
     }),

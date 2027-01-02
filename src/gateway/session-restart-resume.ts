@@ -690,6 +690,9 @@ async function resumeRestartStore(
         stop?.throwIfAborted();
       };
       const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId;
+      const handedOverRunId = snapshotEntry.$reportsToParent
+        ? snapshotEntry.lifecycleRunId
+        : undefined;
       let authority: Awaited<ReturnType<typeof prepareSessionSystemTurnAuthority>> | undefined;
       let requesterSignal: AbortSignal | undefined;
       let skipReason = "session-missing";
@@ -781,8 +784,8 @@ async function resumeRestartStore(
             }
             const sameRun = selected.lifecycleRunId === snapshotEntry.lifecycleRunId;
             const retained =
-              skip === "subagent" || selected.createdIndependently
-                ? findRestartRetainedSubagentRun(sessionKey)
+              skip === "subagent" || selected.createdIndependently || handedOverRunId
+                ? findRestartRetainedSubagentRun(sessionKey, handedOverRunId)
                 : undefined;
             const resolved = resolveStartupRestartMarker(selected, sameRun, {
               parked,
@@ -851,7 +854,7 @@ async function resumeRestartStore(
           }
           summary.record(agentId, sessionKey, skipReason);
           if (skipReason === "scope-changed" || skipReason === "orphaned-run-interrupted") {
-            await settleRestartRetainedSubagentRun(sessionKey);
+            await settleRestartRetainedSubagentRun(sessionKey, handedOverRunId);
           }
           return undefined;
         }
@@ -1130,7 +1133,7 @@ async function resumeRestartStore(
             await acknowledge();
           }
           if (failed) {
-            await settleRestartRetainedSubagentRun(sessionKey);
+            await settleRestartRetainedSubagentRun(sessionKey, handedOverRunId);
           }
         }
       } catch (error) {
