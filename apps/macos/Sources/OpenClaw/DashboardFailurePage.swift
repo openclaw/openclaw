@@ -53,6 +53,10 @@ enum DashboardFailurePage {
             primaryButton: button)
     }
 
+    static func signInError(_ error: Error) -> String {
+        error is CancellationError ? String(localized: "Sign-in cancelled. Try again.") : error.localizedDescription
+    }
+
     /// Starts a new OpenClaw ID sign-in for this Mac's claw; the native handler reconnects after it.
     static var openClawIDSignInAgainButton: String {
         """
