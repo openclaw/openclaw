@@ -60,6 +60,22 @@ it("includes the browser compiler in the standalone core worker graph", () => {
   ).toEqual([output]);
 });
 
+it("includes the sync backup-engine relay in the standalone core worker graph", () => {
+  const entry = "infra/sqlite-readonly-sync-relay.worker";
+  const output = `dist/${entry}.js`;
+  const declarations = createStandaloneRuntimeProcessEntrypoints(import.meta.url, []);
+  expect(declarations.sqliteReadOnlySyncRelay.distWorkerPath).toBe(`${entry}.js`);
+  expect(runtimeProcessBuildEntries[entry]).toBe(
+    fileURLToPath(new URL(`../../src/${entry}.mjs`, import.meta.url)),
+  );
+  expect(
+    discoverStandaloneWorkers({
+      runtimeRoot: fixture({ [output]: "" }),
+      runtimeEntrypoints: { sqliteReadOnlySyncRelay: declarations.sqliteReadOnlySyncRelay },
+    }),
+  ).toEqual([output]);
+});
+
 it("embeds only declared targets, including names without worker suffixes", () => {
   const runtimeRoot = fixture({
     "dist/process/relay.js": "",
