@@ -194,6 +194,9 @@ Keep these flags unset in production. `openclaw security audit` reports each one
     - `hooks.gmail.allowUnsafeExternalContent=true`
     - `hooks.mappings[<index>].allowUnsafeExternalContent=true`
     - `tools.exec.applyPatch.workspaceOnly=false`
+    - `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true`
+    - `tools.web.fetch.ssrfPolicy.dangerouslyAllowPrivateNetwork=true`
+    - `cron.webhookSsrfPolicy.dangerouslyAllowPrivateNetwork=true`
     - `plugins.entries.acpx.config.permissionMode=approve-all`
 
   </Accordion>
@@ -216,6 +219,8 @@ Keep these flags unset in production. `openclaw security audit` reports each one
     - `channels.zalouser.dangerouslyAllowNameMatching` (plugin channel)
 
     Network exposure:
+    - `tools.web.fetch.ssrfPolicy.dangerouslyAllowPrivateNetwork`
+    - `cron.webhookSsrfPolicy.dangerouslyAllowPrivateNetwork`
     - `channels.telegram.network.dangerouslyAllowPrivateNetwork` (also per account)
 
     Sandbox Docker (defaults + per-agent):
