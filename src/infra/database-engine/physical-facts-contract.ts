@@ -2,6 +2,7 @@ import type { SqliteDatabaseFactKey } from "../sqlite-database-admission-record.
 import type { PostgresCatalogFact } from "./postgres-catalog.js";
 
 export type PostgresCapabilities = {
+  database?: string;
   serverMajor: number;
   serverEncoding: "UTF8";
   clientEncoding: "UTF8";

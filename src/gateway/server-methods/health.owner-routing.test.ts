@@ -13,6 +13,8 @@ import { withStateDirEnv } from "../../test-helpers/state-dir-env.js";
 import { beginAgentDeletionJournal } from "../../test-utils/agent-deletion-journal.js";
 import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import * as queueHealth from "../health/delivery-queue.js";
+import { expireHealthSummary } from "../health/summary-expiry.js";
 import type { HealthSummary, ReadinessChecker } from "../health/types.js";
 import type { GatewayHostLifecycle } from "../server-public.js";
 import * as processVitals from "../server/process-vitals.js";
@@ -71,6 +73,22 @@ function healthSnapshot(stateDir: string, overrides: Partial<HealthSummary> = {}
     ...overrides,
   };
 }
+
+it.each([false, true])(
+  "replaces expired queue health at response time (probe=%s)",
+  async (probe) => {
+    const snap = healthSnapshot("state", {
+      deliveryQueues: { failed: [{ queueName: "old", count: 1 }] },
+    });
+    expireHealthSummary(snap, 0);
+    const read = vi
+      .spyOn(queueHealth, "buildDeliveryQueueHealthSummary")
+      .mockResolvedValue(undefined);
+    const respond = await createHealthReader(snap)(probe);
+    expect(respond.mock.calls[0]?.[1].deliveryQueues).toBeUndefined();
+    expect(read).toHaveBeenCalledWith(undefined, undefined, true);
+  },
+);
 
 function createHealthReader(
   snapshot: HealthSummary,

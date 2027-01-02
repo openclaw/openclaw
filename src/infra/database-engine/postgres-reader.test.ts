@@ -22,15 +22,15 @@ describe("PostgreSQL report routing", () => {
     });
   });
 
-  it("treats a quiet standby as caught up only with a matching writer WAL position", () => {
+  it("cannot infer freshness from a WAL offset on a potentially different timeline", () => {
     const idle = { ...sample, lag_ms: null };
     expect(assessPostgresReader(writer, idle, 100)).toMatchObject({
       routing: "writer",
       lagMs: null,
     });
     expect(assessPostgresReader(writer, { ...idle, caught_up: 1 }, 100)).toMatchObject({
-      routing: "reader",
-      lagMs: 0,
+      routing: "writer",
+      lagMs: null,
     });
   });
 

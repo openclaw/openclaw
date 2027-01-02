@@ -4,7 +4,10 @@ import {
   shouldProbePostgresReader,
 } from "../../infra/database-engine/postgres-reader-status.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
+import {
+  executeExistingOpenClawStateRead,
+  hasActiveOpenClawStateDatabaseReadSnapshot,
+} from "../../state/openclaw-state-db-readonly.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { resolveChannelIngressStateEnv } from "./ingress-queue-client.js";
 import { channelIngressHealthCache } from "./ingress-queue-health-cache.js";
@@ -39,15 +42,21 @@ export async function countChannelIngressQueueHealth(
   context?: OpenClawStateWorkerContext,
   writerOnly = false,
 ): Promise<ChannelIngressQueueHealth> {
-  const reader = getDatabaseEngineInput("state")?.reader;
+  const config = getDatabaseEngineInput("state");
+  const reader = config?.reader;
+  const options = { env: resolveChannelIngressStateEnv(stateDir) };
+  const eligible =
+    reader &&
+    !writerOnly &&
+    !config.readOnly &&
+    !hasActiveOpenClawStateDatabaseReadSnapshot(options);
   const shared = context ? channelIngressHealthCache(context) : undefined;
   const cache = reader ? undefined : shared;
   const now = Date.now();
   const started = performance.now();
   const cached = shared?.replica;
   if (
-    reader &&
-    !writerOnly &&
+    eligible &&
     cached &&
     started < cached.expiresAt &&
     now < (cached.pressure.nextClaimExpiryAtMs ?? Infinity)
@@ -69,20 +78,15 @@ export async function countChannelIngressQueueHealth(
     return { failed, pressure };
   }
   try {
-    const reply = await executeExistingOpenClawStateRead(
-      { env: resolveChannelIngressStateEnv(stateDir) },
-      {
-        type: "channelIngress.health",
-        input: {
-          now,
-          failed: !failed,
-          pressure: !pressure,
-          ...(reader && !writerOnly && shouldProbePostgresReader(reader)
-            ? { useReader: true }
-            : {}),
-        },
+    const reply = await executeExistingOpenClawStateRead(options, {
+      type: "channelIngress.health",
+      input: {
+        now,
+        failed: !failed,
+        pressure: !pressure,
+        ...(eligible && shouldProbePostgresReader(reader) ? { useReader: true } : {}),
       },
-    );
+    });
     if (!reply) {
       return { failed: failed ?? [], pressure: pressure ?? [] };
     }
@@ -90,7 +94,12 @@ export async function countChannelIngressQueueHealth(
     if (reader && status) {
       observePostgresReader(reader, status);
       if (status.routing === "reader" && reply.result.failed && reply.result.pressure) {
-        const expiresAt = started + reader.maxLagMs - (status.lagMs ?? reader.maxLagMs);
+        const expiresAt =
+          started +
+          Math.min(
+            reader.maxLagMs - (status.lagMs ?? reader.maxLagMs),
+            (reply.result.pressure.nextClaimExpiryAtMs ?? Infinity) - now,
+          );
         const snapshot = {
           failed: reply.result.failed,
           pressure: reply.result.pressure,

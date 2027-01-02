@@ -6,8 +6,8 @@ import { getPostgresPhysicalFacts } from "./physical-facts.js";
 import {
   assessPostgresReader,
   postgresReaderFallback,
-  readerPositionQuery,
-  writerPositionSql,
+  readerPositionSql,
+  readerPlatformSql,
   type PostgresReaderStatus,
 } from "./postgres-reader.js";
 import type { DatabaseEngineInput } from "./types.js";
@@ -25,10 +25,12 @@ export function tryPostgresReport<T>(
     return { status: postgresReaderFallback("unreachable") };
   }
   const started = performance.now();
-  const position = writer.prepare(writerPositionSql(facts.namespace)).get();
-  if (!position || position.store_id !== facts.storeId || position.version !== facts.version) {
-    return { status: postgresReaderFallback("wrong-store") };
-  }
+  const identity = {
+    database: facts.capabilities.database,
+    store_id: facts.storeId,
+    version: facts.version,
+    ddl_hash: facts.schemaHash,
+  };
   let replica: PostgresSyncConnection | undefined;
   try {
     replica = new PostgresSyncConnection(
@@ -45,9 +47,9 @@ export function tryPostgresReport<T>(
     );
     const db = replica;
     return runPostgresReadSnapshotSync(db, () => {
-      const probe = readerPositionQuery(facts.namespace, position);
-      const sample = db.prepare(probe.text).get(...probe.values);
-      const status = assessPostgresReader(position, sample, reader.maxLagMs);
+      const aurora = db.prepare(readerPlatformSql).get()?.aurora === 1;
+      const sample = db.prepare(readerPositionSql(facts.namespace, aurora)).get();
+      const status = assessPostgresReader(identity, sample, reader.maxLagMs);
       if (status.routing !== "reader") {
         return { status };
       }

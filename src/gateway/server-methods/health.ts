@@ -38,6 +38,13 @@ const unpublishedHealth: HealthSummary = {
   sessions: { path: "", count: 0, recent: [] },
 };
 
+async function replaceExpiredQueueHealth(summary: HealthSummary): Promise<HealthSummary> {
+  const { buildDeliveryQueueHealthSummary } = await import("../health/delivery-queue.js");
+  const { deliveryQueues: _expired, ...unchanged } = summary;
+  const deliveryQueues = await buildDeliveryQueueHealthSummary(undefined, undefined, true);
+  return deliveryQueues ? { ...unchanged, deliveryQueues } : unchanged;
+}
+
 export const healthHandlers: GatewayRequestHandlers = {
   health: async ({ respond, context, params, client, signal }) => {
     const { getHealthCache, refreshHealthSnapshot, logHealth } = context;
@@ -67,7 +74,7 @@ export const healthHandlers: GatewayRequestHandlers = {
         const childRuntime = await prepareChildRuntimeViability();
         const sessionMaintenanceWarnings = await getSessionWarnings();
         if (isExpiredHealthSummary(snap)) {
-          snap = await refreshHealthSnapshot({ probe: false, includeSensitive });
+          snap = await replaceExpiredQueueHealth(snap);
         }
         respond(true, {
           ...snap,
@@ -78,11 +85,14 @@ export const healthHandlers: GatewayRequestHandlers = {
       return;
     }
     const sessionMaintenanceWarnings = await getSessionWarnings();
-    const snapshot =
+    let snapshot =
       getHealthCache() ??
       (getDatabaseEngineInput("state")?.reader
         ? await refreshHealthSnapshot({ probe: false, includeSensitive })
         : null);
+    if (snapshot && isExpiredHealthSummary(snapshot)) {
+      snapshot = await replaceExpiredQueueHealth(snapshot);
+    }
     const { eventLoop: _sampledEventLoop, ...sample } = snapshot ?? unpublishedHealth;
     const eventLoop = context.getEventLoopHealth?.();
     const hotReloadStatus = context.getConfigReloaderHotReloadStatus?.();

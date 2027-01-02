@@ -108,7 +108,7 @@ Allow two extra reader sessions per shared-state read pool, plus one for Doctor.
 
 Only those display counts can lag. Writes, read-after-write, permissions, leases, migrations, Doctor inspections, backups, restores and updates need authoritative writer data.
 
-`openclaw status` reports the last route; `openclaw doctor` probes reachability and lag. Slow, unavailable or mismatched readers and excessive or unknown lag send both counts to the writer. Idle standbys can prove catch-up using WAL positions. Aurora needs instance-specific replica lag. Verify managed endpoints before deployment.
+`openclaw status` reports the last route; `openclaw doctor` probes reachability and lag. Slow, unavailable or mismatched readers and excessive or unknown lag send both counts to the writer. On an idle primary, old or missing replay timestamps conservatively send reads to the writer. WAL offsets alone cannot prove shared replication history. Aurora needs instance-specific replica lag. Verify managed endpoints before deployment.
 
 In split mode, a read-only writer session is replaced without replaying writes. Losing [installation ownership](#gateway-ownership-in-postgresql) still stops the Gateway. Remove reader settings to disable routing or downgrade.
 

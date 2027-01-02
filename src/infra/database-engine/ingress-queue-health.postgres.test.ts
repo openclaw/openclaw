@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import { INGRESS_CLAIM_LEASE_MS } from "../../channels/message/ingress-claim-owner.js";
 import { countChannelIngressQueueHealth } from "../../channels/message/ingress-queue-health.js";
 import { createChannelIngressQueue } from "../../channels/message/ingress-queue.js";
+import { withOpenClawStateDatabaseReadSnapshot } from "../../state/openclaw-state-db-readonly.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { captureOpenClawStateReadWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { isPostgresSqlConnection } from "../sql-connection.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
 import { getDatabaseEngineSelection, withDatabaseEngineSelection } from "./context.js";
@@ -56,6 +58,21 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL channel ingress health", () =
     const replica = getEnvironmentData("openclaw.test.state.conformance.reader");
     if (typeof replica === "string") {
       await check(replica, "available");
+      const reader = { connection: replica, maxLagMs: 60_000, timeoutMs: 1_500 };
+      await withDatabaseEngineSelection(
+        { ...selection, postgres: { ...selection.postgres!, reader } },
+        async () => {
+          const context = captureOpenClawStateReadWorkerContext();
+          const read = () => countChannelIngressQueueHealth(state.root, context);
+          _.mockReturnValue(claimedAt + INGRESS_CLAIM_LEASE_MS - 1000);
+          const started = performance.now();
+          const report = await read();
+          expect.soft(report.expiresAt).toBeLessThanOrEqual(started + 1002);
+          const held = await withOpenClawStateDatabaseReadSnapshot(read);
+          expect(held.expiresAt).toBeUndefined();
+          expect(held.pressure).toEqual([]);
+        },
+      );
     }
   });
 });

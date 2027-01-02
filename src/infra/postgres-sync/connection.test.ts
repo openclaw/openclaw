@@ -336,7 +336,7 @@ it("waits past the deadline only while the bridge extends it for the current req
 });
 
 it("bounds a stalled reader without retiring the I/O service or publishing a writer outcome", () => {
-  const { db: initial, bridge, sent, waits } = transportFixture("timeout");
+  const { db: initial, bridge, sent, waits, elapse } = transportFixture("timeout");
   Object.assign(initial, { bridge: undefined });
   vi.spyOn(bridgePrestart, "createPostgresBridge").mockReturnValue(bridge);
   const anchor = harness.nativeDatabase();
@@ -345,11 +345,12 @@ it("bounds a stalled reader without retiring the I/O service or publishing a wri
       readOnly: true,
       readerTimeoutMs: 70,
     });
+    elapse(30);
     const before = readToken(anchor, "entry");
     expect(() => reader.exec("SELECT 1")).toThrow(/PostgreSQL/);
     expect(reader.isOpen).toBe(false);
     expect(sent.mock.calls.at(-1)?.[0]).not.toHaveProperty("busyServerGraceMs");
-    expect(waits.map(({ timeout }) => timeout)).toEqual([50, 20]);
+    expect(waits.map(({ timeout }) => timeout)).toEqual([40]);
     expect(Atomics.load(bridge.service, 1)).toBe(0);
     expect(readToken(anchor, "entry")).toBe(before);
   });

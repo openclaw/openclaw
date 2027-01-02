@@ -84,10 +84,10 @@ describe.skipIf(!connection)("Doctor physical PostgreSQL output", () => {
   it("reports the PostgreSQL reader separately from writer connectivity", async () => {
     const replica = getEnvironmentData("openclaw.test.state.conformance.reader");
     const config = diagnosticConfig(connection);
-    const checkReader = async (readConnection: string, reason: string) => {
+    const checkReader = async (readConnection: string, reason: string, readMaxLagMs?: number) => {
       const stores = await inspect(postgresRoot, {
         ...config,
-        database: { ...config.database, postgres: { connection, readConnection } },
+        database: { ...config.database, postgres: { connection, readConnection, readMaxLagMs } },
       });
       const state = stores.find(
         (store) => store.path === path.join(postgresRoot, diagnosticPaths.state),
@@ -104,7 +104,8 @@ describe.skipIf(!connection)("Doctor physical PostgreSQL output", () => {
     );
     await checkReader(connection!, "wrong-role");
     if (typeof replica === "string") {
-      await checkReader(replica, "available");
+      await checkReader(replica, "lagging", 1);
+      await checkReader(replica, "available", 60_000);
     }
   });
 

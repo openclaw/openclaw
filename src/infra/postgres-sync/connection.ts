@@ -76,6 +76,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   private readonly mainThread = threadId === 0;
   private readonly reuseKey?: string;
   private readonly admissionReadOnly: boolean;
+  private readonly readerDeadline?: number;
   private maintenance = false;
 
   constructor(
@@ -94,6 +95,9 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   ) {
     assertEngineStoreExecutionAllowed();
     this.admissionReadOnly = options?.readOnly === true;
+    if (options?.readerTimeoutMs !== undefined) {
+      this.readerDeadline = performance.now() + options.readerTimeoutMs;
+    }
     Object.defineProperty(this, Symbol.for("openclaw.postgres-sync-connection"), { value: true });
     this.advisoryLockKey = createHash("sha256").update(storeId).digest().readBigInt64BE();
     this.bridgeParameters = { url, schema, storeId, ...options };
@@ -224,12 +228,20 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       throw this.loseConnection();
     }
     const readerTimeoutMs = this.bridgeParameters.readerTimeoutMs;
-    const deadlineMs =
-      readerTimeoutMs ??
-      (this.maintenance
-        ? POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS
-        : (this.bridgeParameters.statementTimeoutMs ?? POSTGRES_STATEMENT_TIMEOUT_MS)) + 30_000;
-    const deadline = performance.now() + deadlineMs;
+    const started = performance.now();
+    const deadline =
+      this.readerDeadline ??
+      started +
+        (this.maintenance
+          ? POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS
+          : (this.bridgeParameters.statementTimeoutMs ?? POSTGRES_STATEMENT_TIMEOUT_MS)) +
+        30_000;
+    const deadlineMs = deadline - started;
+    if (deadlineMs <= 0) {
+      throw this.loseConnection(
+        Object.assign(new Error("PostgreSQL reader timed out"), { code: "ETIMEDOUT" }),
+      );
+    }
     const retainedIdle = bridge.inTransaction === false;
     const reconnectIfIdle =
       (this.idleCheckout !== undefined || retainedIdle) &&
