@@ -74,6 +74,13 @@ describe("provider transport stream contracts", () => {
     }
   });
 
+  it.each(["toString", "constructor", "valueOf", "hasOwnProperty", "__proto__"])(
+    "ignores inherited transport aliases for %s",
+    (api) => {
+      expect(resolveTransportAwareSimpleApi(api)).toBeUndefined();
+    },
+  );
+
   it("fails closed when a required Google transport is unavailable", () => {
     const model = buildModel("google-generative-ai", "gemini-3.1-pro-preview", "google");
 

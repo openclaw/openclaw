@@ -34,6 +34,7 @@ export type MutationTarget = SessionPatchTargetIdentity & {
 export type PreparedPatchTarget = SessionPatchArchiveTarget & {
   archivePreparation?: SessionPatchArchivePreparation;
   index: number;
+  rowAlreadyPublished?: true;
   targetAgentId: string;
   permissionChange?: ActiveSessionPermissionChange;
   accessProgramChange?: { previous: SessionEntry["cyberAccessProgram"] };
@@ -74,6 +75,7 @@ export type ExecuteSessionPatchMutationsParams = {
   operatorAuthority?: Promise<{ authority: AdmittedRunOperatorAuthority } | undefined>;
   followSharingRegistration?: SessionMutationAuthorization["followRegistration"];
   readSessionSharing?: SessionMutationAuthorization["readTargetSharing"];
+  onResponseBaseline?: (json: string | undefined) => void;
   onLabelCommitted?: () => void;
   onCreatedSessionCommitted?: SessionMutationAuthorization["recordCreatedSession"];
   patch: Omit<SessionsPatchParams, keyof SessionPatchTargetIdentity>;

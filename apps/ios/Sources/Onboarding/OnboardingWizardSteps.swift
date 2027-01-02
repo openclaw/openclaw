@@ -93,9 +93,17 @@ private enum OnboardingIntroPanelStyle {
     static let panelPadding: CGFloat = 16
     static let panelCornerRadius: CGFloat = 22
 
-    static let panelFill = OpenClawBrand.activationNeutralSurface
-    static let iconFill = OpenClawBrand.activationNeutralInsetSurface
-    static let stroke = OpenClawBrand.activationNeutralStroke
+    static var panelFill: Color {
+        OpenClawBrand.activationNeutralSurface
+    }
+
+    static var iconFill: Color {
+        OpenClawBrand.activationNeutralInsetSurface
+    }
+
+    static var stroke: Color {
+        OpenClawBrand.activationNeutralStroke
+    }
 }
 
 struct OnboardingIntroPanel<Content: View>: View {

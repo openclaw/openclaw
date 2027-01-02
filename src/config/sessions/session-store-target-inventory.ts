@@ -421,6 +421,7 @@ function qualifySessionStoreTargetInventory(
           (name) =>
             !excludedAgentIds.has(normalizeAgentId(name)) &&
             (selection === "recovery" || retired.has(normalizeAgentId(name))),
+          "include-leftovers",
         )) {
           logicalPaths.add(path.join(sessionsDir, "sessions.json"));
         }

@@ -117,8 +117,7 @@ it("retains callback ordering and names each migration once per plugin across re
         }
       }
       for (const [message] of warning.mock.calls) {
-        expect(message).toContain("Final compatibility day: 2026-12-31");
-        expect(message).toContain("first January 2027 stable release");
+        expect(message).toContain("removal is pending until published plugins have migrated");
       }
     } finally {
       warning.mockRestore();

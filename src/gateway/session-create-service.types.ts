@@ -32,6 +32,7 @@ import type {
   SessionMutationAuthorization,
 } from "./server-methods/shared-types.js";
 import type { SessionCreatePhase } from "./session-create-diagnostics.js";
+import type { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 import type { SessionWorkerPlacementContext } from "./session-worker-placement-context.js";
 
 type TrustedCatalogSessionTarget = {
@@ -114,6 +115,7 @@ export type CreateGatewaySessionResult =
     });
 
 export type CreateGatewaySessionParams = {
+  requestedTarget?: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>;
   creationOperation?: SessionCreationOperation;
   onPhase?: (phase: SessionCreatePhase) => void;
   cfg: OpenClawConfig;
@@ -177,6 +179,7 @@ export type CreateGatewaySessionParams = {
   };
   succeedsParent?: boolean;
   sidebarRoot?: boolean;
+  nestUnderParent?: true;
   emitCommandHooks?: boolean;
   resetMainWhenUnspecified?: boolean;
   commandSource: string;
@@ -198,9 +201,12 @@ export type CreateGatewaySessionParams = {
     surface?: SessionEntry["createdSurface"];
     createdIndependently?: true;
     actor?: SessionCreatedActor;
+    requesterSessionKey?: string;
     requesterProfileId?: string;
     gitContributorProfileId?: string;
     requesterSenderIsOwner?: boolean;
+    startedByAutomation?: true;
+    scopeLimit?: readonly string[];
     unclaimedLabel?: true;
     sandbox?: "required";
     openclawIdPrincipal?: import("./openclaw-id/tunnel-principal.js").OpenClawIdTunnelPrincipal;
@@ -228,6 +234,7 @@ export type CreateGatewaySessionParams = {
 export type GatewaySessionResetParams = {
   creationOperation?: SessionCreationOperation;
   key: string;
+  requestId?: string;
   agentId?: string;
   spawnedCwd?: string;
   sessionRoot?: string;

@@ -162,24 +162,57 @@ it.each([false, true])(
       expect(receipts).toContainEqual(
         expect.objectContaining({ id: "discord-legacy-state", outcome: "warning" }),
       );
+      expect(() => throwIfDoctorStateMigrationRefused(receipts)).not.toThrow();
+      expect(warnings).toContain("openclaw doctor --fix");
       if (retiredState) {
-        expect(() => throwIfDoctorStateMigrationRefused(receipts)).toThrow(
-          "Doctor stopped because a state migration refused",
+        await expectMissing(retiredPath);
+        await expectFile(
+          path.join(discordDir, "retired-before-july-2026", "thread-bindings.json"),
+          "{}",
         );
-        expect(warnings).toContain(
-          `Discord retired model preferences and thread bindings uses a retired pre-July 2026 format: ${retiredPath}. Install OpenClaw 2026.9.5. Run openclaw doctor --fix before upgrading to latest. Retired files were left untouched.`,
-        );
-        await expectFile(retiredPath, "{}");
-      } else {
-        expect(() => throwIfDoctorStateMigrationRefused(receipts)).not.toThrow();
-        expect(warnings).toContain("openclaw doctor --fix");
       }
       vi.restoreAllMocks();
-      if (!retiredState) {
-        expect((await migrate()).flatMap((receipt) => receipt.warnings)).toEqual([]);
-        await expectMissing(sourcePath);
-      }
+      expect((await migrate()).flatMap((receipt) => receipt.warnings)).toEqual([]);
+      await expectMissing(sourcePath);
     }),
+);
+
+it.each([
+  ["device-pair", "device-pair-notify.json"],
+  ["imessage", "imessage/reply-cache.jsonl"],
+])("keeps retired %s files aside at Gateway start and in Doctor", (pluginId, file) =>
+  withOpenClawTestState({ label: "retired-start" }, async ({ stateDir, env }) => {
+    const source = path.join(stateDir, file);
+    await fs.mkdir(path.dirname(source), { recursive: true });
+    await fs.writeFile(source, "{}");
+    const receipts = async (invocationPurpose: "startup" | "doctor") =>
+      (
+        await runPluginMigrations(pluginId, {
+          invocationPurpose,
+          config: {},
+          env,
+          stateDir,
+          oauthDir: path.join(stateDir, "credentials"),
+          context: createPluginDoctorStateMigrationContext({ pluginId, env, config: {} }),
+        })
+      ).map(({ id, result }) => migrationReceipt(id, result));
+
+    const directory = path.join(path.dirname(source), "retired-before-july-2026");
+    const startup = await receipts("startup");
+    expect(startup.flatMap((receipt) => receipt.changes)).toContainEqual(
+      expect.stringContaining(path.join(directory, path.basename(source))),
+    );
+    expect(() => throwIfDoctorStateMigrationRefused(startup)).not.toThrow();
+    await expectMissing(source);
+    await expectFile(path.join(directory, path.basename(source)), "{}");
+
+    await fs.writeFile(source, "second");
+    const doctor = await receipts("doctor");
+    expect(() => throwIfDoctorStateMigrationRefused(doctor)).not.toThrow();
+    await expectMissing(source);
+    await expectFile(path.join(directory, path.basename(source)), "{}");
+    await expectFile(path.join(directory, `${path.basename(source)}.2`), "second");
+  }),
 );
 
 it("keeps a shared source blocked when another cleanup owner does not opt in", () =>

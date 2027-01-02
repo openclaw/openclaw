@@ -15,6 +15,7 @@ import {
   captureChatOutboxAdmission,
   storageTargetForGateway,
 } from "../../lib/chat/outbox-store.ts";
+import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -656,8 +657,42 @@ describe("server-owned pending input display", () => {
     },
   );
 
+  it("reads history once when the stop also clears the displayed run", async () => {
+    const row = {
+      ...activeSession,
+      kind: "direct" as const,
+      updatedAt: 100,
+      hasActiveRun: false,
+      lastRunId: "active-run",
+      status: "killed" as const,
+      abortedLastRun: true,
+    };
+    const host = makeChatPageHost({
+      ...pendingScope,
+      chatRunId: row.lastRunId,
+      sessionsResult: sessionListResult(100, [row]),
+      requestHandlers: {
+        "chat.history": historyPage([], page, { sessionInfo: row }),
+      },
+    });
+    handlePageGatewayEvent(
+      host,
+      {
+        type: "event",
+        event: "sessions.changed",
+        payload: { ...row, sessionKey, reason: "abort" },
+      },
+      () => true,
+      { applied: true, row },
+    );
+    await vi.waitFor(() => expect(getChatPendingInputs(host)?.page).toEqual(page));
+    expect(host.chatRunId).toBeNull();
+    expect(requestCalls(host.request, "chat.history")).toHaveLength(1);
+  });
+
   it.each([
     "send",
+    "abort",
     "agent.run.started",
     "agent.input.queued",
     "agent.input.steering",

@@ -49,10 +49,11 @@ async function resolveTelegramCommandMenuModelContext(
   if (!params.sessionKey.trim()) {
     return fallback;
   }
+  const { sessionKey } = params;
   try {
     const storePath = resolveStorePath(params.cfg.session?.store, { agentId: params.agentId });
     const defaultModel = fastDefault ?? resolveDefaultModelForAgent(params);
-    const entry = await getSessionEntryAsync({ storePath, sessionKey: params.sessionKey });
+    const entry = await getSessionEntryAsync({ agentId: params.agentId, storePath, sessionKey });
     const thinkingLevel = normalizeOptionalString(entry?.thinkingLevel);
     const fastMode = entry?.fastMode;
     let context: TelegramCommandMenuModelContext;
@@ -61,8 +62,9 @@ async function resolveTelegramCommandMenuModelContext(
     } else {
       const override = await resolveStoredModelOverrideAsync({
         sessionEntry: entry,
-        loadSessionEntry: (sessionKey) => getSessionEntryAsync({ storePath, sessionKey }),
-        sessionKey: params.sessionKey,
+        loadSessionEntry: (key) =>
+          getSessionEntryAsync({ agentId: params.agentId, storePath, sessionKey: key }),
+        sessionKey,
         defaultProvider: defaultModel?.provider,
       });
       if (mode === "fast") {
@@ -105,7 +107,7 @@ async function resolveTelegramCommandMenuModelContext(
               provider: runtimeProvider,
               modelId: runtimeModel,
               agentId: params.agentId,
-              sessionKey: params.sessionKey,
+              sessionKey,
               sessionEntry: entry,
             }),
           }
@@ -152,7 +154,7 @@ export async function executeTelegramBuiltinCommand(
         await resolveTelegramCommandMenuModelContext({
           cfg: dispatch.runtimeCfg,
           agentId: dispatch.route.agentId,
-          sessionKey: dispatch.targetSessionKey,
+          sessionKey: dispatch.transcript.sessionKey,
         })
       ).provider ??
       resolveDefaultModelForAgent({
@@ -176,7 +178,7 @@ export async function executeTelegramBuiltinCommand(
   const menuContextParams = {
     cfg: dispatch.runtimeCfg,
     agentId: dispatch.route.agentId,
-    sessionKey: menuNeedsModelContext ? dispatch.targetSessionKey : "",
+    sessionKey: menuNeedsModelContext ? dispatch.transcript.sessionKey : "",
   };
   const menuModelContext = menuNeedsModelContext
     ? await resolveTelegramCommandMenuModelContext(
@@ -207,7 +209,7 @@ export async function executeTelegramBuiltinCommand(
     command: commandDefinition,
     args: commandArgs,
     cfg: dispatch.runtimeCfg,
-    session: { agentId: dispatch.route.agentId, sessionKey: dispatch.targetSessionKey },
+    session: { agentId: dispatch.route.agentId, sessionKey: dispatch.transcript.sessionKey },
     ...menuModelContext,
     catalog: menuModelCatalog,
   });

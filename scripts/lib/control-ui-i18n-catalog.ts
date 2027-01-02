@@ -58,7 +58,7 @@ import { registerDebugEnglish } from "../../ui/src/i18n/locales/en-debug.ts";
 import { registerDesktopEnglish } from "../../ui/src/i18n/locales/en-desktop.ts";
 import { registerDevicePairSecureAccessEnglish } from "../../ui/src/i18n/locales/en-device-pair-secure-access.ts";
 import { registerDevicesEnglish } from "../../ui/src/i18n/locales/en-devices.ts";
-import { registerFilePreviewEnglish } from "../../ui/src/i18n/locales/en-file-preview.ts";
+import { registerFilePreviewOptionalEnglish } from "../../ui/src/i18n/locales/en-file-preview-optional.ts";
 import { registerGitHubConnectionsEnglish } from "../../ui/src/i18n/locales/en-github-connections.ts";
 import { registerGitHubEnglish } from "../../ui/src/i18n/locales/en-github.ts";
 import { registerLabsEnglish } from "../../ui/src/i18n/locales/en-labs.ts";
@@ -75,6 +75,7 @@ import { registerMemoryWikiPanelEnglish } from "../../ui/src/i18n/locales/en-mem
 import { registerModelAccountsEnglish } from "../../ui/src/i18n/locales/en-model-accounts.ts";
 import { registerModelControlsEnglish } from "../../ui/src/i18n/locales/en-model-controls.ts";
 import { registerModelFavoritesEnglish } from "../../ui/src/i18n/locales/en-model-favorites.ts";
+import { registerModelPickerEnglish } from "../../ui/src/i18n/locales/en-model-picker.ts";
 import { registerModelProviderAuthEnglish } from "../../ui/src/i18n/locales/en-model-provider-auth.ts";
 import { registerModelRoutesEnglish } from "../../ui/src/i18n/locales/en-model-routes.ts";
 import { registerModelSetupEnglish } from "../../ui/src/i18n/locales/en-model-setup.ts";
@@ -97,6 +98,7 @@ import { registerProviderUsageEnglish } from "../../ui/src/i18n/locales/en-provi
 import { registerRolesEnglish } from "../../ui/src/i18n/locales/en-roles.ts";
 import { registerRouteSubtitlesEnglish } from "../../ui/src/i18n/locales/en-route-subtitles.ts";
 import { registerSecretsStoreEnglish } from "../../ui/src/i18n/locales/en-secrets-store.ts";
+import { registerSessionAutomationEnglish } from "../../ui/src/i18n/locales/en-session-automation.ts";
 import { registerSessionDeletionEnglish } from "../../ui/src/i18n/locales/en-session-deletion.ts";
 import { registerSessionMachineDetailsEnglish } from "../../ui/src/i18n/locales/en-session-machine-details.ts";
 import { registerSessionMachineEnglish } from "../../ui/src/i18n/locales/en-session-machine.ts";
@@ -210,6 +212,7 @@ const sourceFiles = [
   "en-device-pair-secure-access.ts",
   "en-memory-wiki-panel.ts",
   "en-file-preview.ts",
+  "en-file-preview-optional.ts",
   "en-processes.ts",
   "en-labs.ts",
   "en-login.ts",
@@ -227,6 +230,7 @@ const sourceFiles = [
   "en-native-runtime-recovery.ts",
   "en-permission-picker.ts",
   "en-model-favorites.ts",
+  "en-model-picker.ts",
   "en-model-provider-auth.ts",
   "en-model-routes.ts",
   "en-model-setup.ts",
@@ -240,6 +244,7 @@ const sourceFiles = [
   "en-session-not-found.ts",
   "en-session-organization-shared.ts",
   "en-session-organization.ts",
+  "en-session-automation.ts",
   "en-session-deletion.ts",
   "en-session-recovery.ts",
   "en-session-people.ts",
@@ -364,6 +369,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       });
     }
   }
+  Object.assign(sessionsView, registerSessionAutomationEnglish.catalog.sessionsView);
   const sessionDetails: TranslationMap = {};
   const optionalSessionDetails = registerChatSessionOptionalEnglish.catalog.chat.sessionDetails;
   for (const [key, value] of Object.entries(
@@ -397,7 +403,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
                 "contextDeferredEstimate",
               ]
             : name === "contextOffline"
-              ? ["contextUnavailable", "contextReserve"]
+              ? ["contextUnavailable", "contextUsageUnavailable", "contextReserve"]
               : name === "contextExactCount"
                 ? [
                     "contextFreeShort",
@@ -537,14 +543,24 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     }
   }
   const modelControls: TranslationMap = {};
+  const picker = registerModelPickerEnglish.catalog.chat.modelControls;
+  const pickerAfter: Record<string, (keyof typeof picker)[]> = {
+    searchModels: ["noMatchingModels", "runsOn", "cooldown", "cooldownStatus", "configureModels"],
+    contextWindowAria: ["contextActiveAndMax"],
+    chatOnly: ["audioInput", "chatOnlyHelp"],
+    runtimeUnavailable: ["modelsRefreshFailed"],
+    noModelsAvailable: ["claudeCliNotReady"],
+    restrictedModelsHelp: ["emptyModelsAction", "providerModels", "allModels"],
+  };
   for (const [key, value] of Object.entries(
     registerModelControlsEnglish.catalog.chat.modelControls,
   )) {
     modelControls[key] = value;
+    for (const name of pickerAfter[key] ?? []) {
+      modelControls[name] = picker[name];
+    }
     if (key === "defaultModel") {
       Object.assign(modelControls, registerModelRoutesEnglish.catalog.chat.modelControls);
-    }
-    if (key === "decisionUnavailable") {
       Object.assign(modelControls, registerSettingsEnglish.catalog.chat.modelControls);
     }
   }
@@ -803,7 +819,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerDevicesEnglish.catalog,
     registerDevicePairSecureAccessEnglish.catalog,
     registerMemoryWikiPanelEnglish.catalog,
-    registerFilePreviewEnglish.catalog,
+    registerFilePreviewOptionalEnglish.catalog,
     registerProcessesEnglish.catalog,
     registerPreferencesEnglish.catalog,
     registerLabsEnglish.catalog,

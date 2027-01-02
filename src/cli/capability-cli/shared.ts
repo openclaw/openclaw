@@ -1,3 +1,4 @@
+import { normalizeAgentIdSelectorStrict } from "@openclaw/normalization-core/agent-id";
 import type { Command } from "commander";
 import {
   resolveAgentOperationAgentId,
@@ -53,6 +54,13 @@ export function resolveCapabilityProviderAgentId(
   const requestedAgentId = rawAgentId?.trim();
   if (rawAgentId !== undefined && !requestedAgentId) {
     throwExpectedCliError("--agent must not be blank");
+  }
+  if (requestedAgentId) {
+    const id = normalizeAgentIdSelectorStrict(requestedAgentId);
+    if (!id.ok) {
+      throwExpectedCliError("Invalid --agent id. Use an id from the configured agent list.");
+    }
+    return resolveConfiguredAgentId(cfg, id.value);
   }
   const agentId = resolveAgentOperationAgentId(cfg, requestedAgentId, {
     surface,
