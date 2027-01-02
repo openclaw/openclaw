@@ -29,14 +29,13 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { readQueuedMessageById } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import {
-  deliveryStateWriter,
+  chatDeliveryOutcome,
   finishChatDeliveryAdmission,
   queuedChatRejectionState,
   resolveQueuedChatLeaf,
   settleDeliverySettings,
   waitForQueuedChatHistory,
 } from "./chat-send-queue-state.ts";
-import { surfaceChatDeliveryFailure, chatOfflineQueueStorageError } from "./chat-send-support.ts";
 import {
   getPendingChatPickerPatch,
   getPendingStoredChatPickerPatch,
@@ -67,21 +66,11 @@ export async function sendQueuedChatMessage(
   // The dispatch guard is boolean; carry its failed write back through the async delivery result.
   let preparationFailure: "storage-failed" | "pending" | undefined;
   const rejectionState = queuedChatRejectionState(queued);
+  const { refuse } = chatDeliveryOutcome(host, queued, retrySessionKey, options?.routingSessionKey);
   const failPreparation = (error: string) => {
-    const saved = deliveryStateWriter(host, id)(rejectionState, error);
-    if (!saved) {
+    if (refuse(rejectionState, error) === "storage-failed") {
       preparationFailure = "storage-failed";
     }
-    surfaceChatDeliveryFailure(
-      host,
-      retrySessionKey,
-      retryAgentId,
-      saved ? error : chatOfflineQueueStorageError(),
-      {
-        routingSessionKey: queued?.routingSessionKey,
-        presentationSessionKey: options?.routingSessionKey,
-      },
-    );
     return false;
   };
   const retryOwnerIsCurrent = () => {

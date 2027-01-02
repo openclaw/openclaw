@@ -59,7 +59,7 @@ import {
 } from "./chat-send-queue-runtime.ts";
 import {
   chatSendJoinsRun,
-  deliveryStateWriter,
+  chatDeliveryOutcome,
   finishChatDeliveryAdmission,
   queuedChatRejectionState,
   resolveQueuedChatLeaf,
@@ -72,13 +72,7 @@ import {
   requestStoredChatSend,
 } from "./chat-send-request.ts";
 import { beginChatSending } from "./chat-send-state.ts";
-import {
-  chatOfflineQueueStorageError,
-  chatQueueCleanupError,
-  reportChatQueueStorageFailure,
-  retireDeliveredQueuedUserTurn,
-  surfaceChatDeliveryFailure,
-} from "./chat-send-support.ts";
+import { chatQueueCleanupError, retireDeliveredQueuedUserTurn } from "./chat-send-support.ts";
 import { refreshChatSessionListForTarget } from "./chat-session.ts";
 import { attachmentBatchRejection } from "./components/chat-attachment-admission.ts";
 import { formatConnectError } from "./connect-error.ts";
@@ -123,7 +117,6 @@ export async function sendPreparedChatQueueItem(
       host,
       queued,
       queuedSessionKey,
-      queued.routingSessionKey,
       presentationSessionKey,
     );
     if (typeof prepared === "string") {
@@ -203,13 +196,12 @@ export async function sendPreparedChatQueueItem(
           })) ?? "storage-failed";
       }
       if (typeof prepared === "string") {
-        return reportChatQueueStorageFailure(
+        return chatDeliveryOutcome(
           host,
+          queued,
           queueSessionKey,
-          queued.agentId,
-          chatOfflineQueueStorageError(),
-          { routingSessionKey, presentationSessionKey },
-        );
+          presentationSessionKey,
+        ).storageFailed();
       }
       if (approvedCommand) {
         prepared = {
@@ -227,13 +219,12 @@ export async function sendPreparedChatQueueItem(
       if (!message && attachments.length === 0) {
         return chatOutboxOwner(host).remove(host, id)
           ? "sent"
-          : reportChatQueueStorageFailure(
+          : chatDeliveryOutcome(
               host,
+              queued,
               queueSessionKey,
-              prepared.agentId,
-              chatOfflineQueueStorageError(),
-              { routingSessionKey, presentationSessionKey },
-            );
+              presentationSessionKey,
+            ).storageFailed();
       }
       const sessionKey = prepared.sessionKey ?? host.sessionKey;
       const scope = { sessionKey, ...(prepared.agentId ? { agentId: prepared.agentId } : {}) };
@@ -242,26 +233,16 @@ export async function sendPreparedChatQueueItem(
       const isVisible = () => matchesSelection(host);
       const restoreComposer = () =>
         isVisible() && restoreRejectedChatDelivery(host, prepared, options);
-      const reportFailure = (error: string, display?: { inline?: boolean }) =>
-        surfaceChatDeliveryFailure(host, sessionKey, prepared.agentId, error, {
-          ...display,
-          routingSessionKey,
-          presentationSessionKey,
-        });
-      const setState = deliveryStateWriter(host, id);
-      const storageFailed = (error = chatOfflineQueueStorageError()) =>
-        reportChatQueueStorageFailure(host, sessionKey, prepared.agentId, error, {
-          routingSessionKey,
-          presentationSessionKey,
-        });
+      const { setState, report, storageFailed, refuse } = chatDeliveryOutcome(
+        host,
+        prepared,
+        sessionKey,
+        presentationSessionKey,
+      );
       if (options?.target) {
         const access = readChatCommandTargetAccess(host, options.target);
         if (!access.allowed) {
-          if (!setState(queuedChatRejectionState(queued), access.reason)) {
-            return storageFailed();
-          }
-          reportFailure(access.reason);
-          return "failed";
+          return refuse(queuedChatRejectionState(queued), access.reason);
         }
       }
       if (!host.connected || !host.client) {
@@ -289,11 +270,9 @@ export async function sendPreparedChatQueueItem(
       const attachmentError = attachmentBatchRejection(attachments, host.hello?.policy);
       if (attachmentError !== undefined) {
         if (!restoreComposer()) {
-          if (!setState(queuedChatRejectionState(queued), attachmentError)) {
-            return storageFailed();
-          }
+          return refuse(queuedChatRejectionState(queued), attachmentError);
         }
-        reportFailure(attachmentError);
+        report(attachmentError);
         return "failed";
       }
 
@@ -396,13 +375,9 @@ export async function sendPreparedChatQueueItem(
       };
       try {
         if (options?.canDispatch && !options.canDispatch()) {
-          if (!setState(queuedChatRejectionState(queued), INTERRUPTED_SETTINGS_WAIT_ERROR)) {
-            sendTiming?.cancel();
-            return storageFailed();
-          }
-          reportFailure(INTERRUPTED_SETTINGS_WAIT_ERROR);
-          finishTiming("error");
-          return "failed";
+          const result = refuse(queuedChatRejectionState(queued), INTERRUPTED_SETTINGS_WAIT_ERROR);
+          finishTiming(result === "failed" ? "error" : null);
+          return result;
         }
         const deliveryLeafEntryId =
           prepared.intent || prepared.admissionPending || namesQueuedConversation(prepared)
@@ -484,9 +459,7 @@ export async function sendPreparedChatQueueItem(
           if (!failureSaved) {
             return storageFailed();
           }
-          reportFailure(error, {
-            inline: !unsaved && !restoreCommand,
-          });
+          report(error, !unsaved && !restoreCommand);
           finishTiming(ack.status === "timeout" ? "timeout" : "error");
           return "failed";
         }
@@ -663,9 +636,7 @@ export async function sendPreparedChatQueueItem(
             );
           }
           const restored = restoreComposer();
-          reportFailure((isVisible() && host.chatError) || error, {
-            inline: !unsaved && !restored,
-          });
+          report((isVisible() && host.chatError) || error, !unsaved && !restored);
           finishTiming(classifyControlUiErrorOutcome(err));
           return "failed";
         }
