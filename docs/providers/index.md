@@ -55,6 +55,7 @@ Hosted providers with an OpenAI-compatible API share one setup flow: see
 - [Google AI Ultra plan](/providers/google-ai-ultra-plan)
 - [Gradium](/providers/gradium)
 - [Groq (LPU inference)](/providers/groq)
+- [HIPS (chat, image and speech models)](/providers/hips)
 - [Hugging Face (Inference)](/providers/huggingface)
 - [Kie AI](/providers/kie)
 - [Kilocode](/providers/kilocode)
