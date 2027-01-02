@@ -476,17 +476,18 @@ describe("sanitizeSystemRunParamsForForwarding", () => {
     expectRejectedForwardingResult(result, "APPROVAL_PLAN_REQUIRED");
   });
 
-  test.for(["timeout", "no-approval-route"] as const)(
-    "forwards %s fallback only during the approval owner's resolved grace",
-    async (reason, testContext) => {
+  test.for([
+    ["timeout", "full", "ask-fallback", "ask-fallback"],
+    ["timeout", "allowlist", "ask-fallback", "ask-fallback-allowlist"],
+    ["no-approval-route", "full", "ask-fallback-allowlist", "ask-fallback-allowlist"],
+  ] as const)(
+    "preserves the untimed reserve during %s grace with %s security and %s",
+    async ([reason, security, approvalSource, expectedSource], testContext) => {
       const clock = vi.spyOn(Date, "now").mockReturnValue(now);
       const approvalManager = createTestApprovalManager(testContext, {
         scheduler: createApprovalScheduler().scheduler,
       });
-      const record = approvalManager.create(
-        { ...makeTimedOutRecord().request, security: reason === "timeout" ? "allowlist" : "full" },
-        60_000,
-      );
+      const record = approvalManager.create({ ...makeTimedOutRecord().request, security }, 60_000);
       record.requestedByDeviceId = "dev-1";
       try {
         await approvalManager.register(record, 60_000);
@@ -501,26 +502,25 @@ describe("sanitizeSystemRunParamsForForwarding", () => {
             nodeId: "node-1",
             caps,
             rawParams: {
-              ...fallbackRunParams({ command: echoSafeArgv, runId: record.id }),
+              ...fallbackRunParams({ command: echoSafeArgv, runId: record.id, approvalSource }),
               timeoutMs: 0,
               companionInvokeReserveMs: 65_000,
-              ...(reason === "no-approval-route"
-                ? { approvalSource: "ask-fallback-allowlist" }
-                : {}),
             },
             client,
             execApprovalManager: approvalManager,
           });
 
-        expectRejectedForwardingResult(
-          await forward(["system", "system.run.pty.v1"]),
-          "NODE_ALLOWLIST_REQUIRED",
-        );
+        if (expectedSource === "ask-fallback-allowlist") {
+          expectRejectedForwardingResult(
+            await forward(["system", "system.run.pty.v1"]),
+            "NODE_ALLOWLIST_REQUIRED",
+          );
+        }
         expect(await forward()).toMatchObject({
           ok: true,
           params: {
             command: echoSafeArgv,
-            approvalSource: "ask-fallback-allowlist",
+            approvalSource: expectedSource,
             companionInvokeReserveMs: 65_000,
           },
         });

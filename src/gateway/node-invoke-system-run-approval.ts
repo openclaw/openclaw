@@ -499,7 +499,7 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
     next.approvalSource = restricted ? "ask-fallback-allowlist" : "ask-fallback";
     return {
       ok: true,
-      params: paramsForDispatch(restricted),
+      params: paramsForDispatch(true),
       approvalAuthority: { recordId: runId, decision: "allow-once" },
     };
   }
