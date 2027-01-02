@@ -11,6 +11,8 @@ import {
   sha256,
 } from "../../scripts/lib/macos-mlx-native/artifacts.mts";
 import * as platform from "../../scripts/lib/macos-mlx-native/platform.mts";
+import { Frames } from "../../scripts/lib/macos-mlx-native/process.mts";
+import { detail } from "../../scripts/lib/macos-mlx-native/run.mts";
 import { Scenario, verifyModelRevision } from "../../scripts/lib/macos-mlx-native/scenario.mts";
 import * as source from "../../scripts/lib/macos-mlx-native/source.mts";
 import { main, proofDirectory } from "../../scripts/test-macos-mlx-native.mts";
@@ -159,7 +161,64 @@ it("checks both model byte identities and rejects cache links outside owned stor
   fs.writeFileSync(external, config);
   fs.symlinkSync(external, file);
   expect(() => run.cache.verify(hub)).toThrow("escapes");
+  expect(() => run.cache.measure()).toThrow("escapes");
   expect(() => run.cache.inventory("external", hub)).toThrow("escapes");
+});
+
+it("keeps measuring when a cache file disappears after enumeration", () => {
+  const { cache, result } = nativeRun();
+  const file = path.join(cache.root, "partial");
+  fs.writeFileSync(file, "retired");
+  const resolve = fs.realpathSync;
+  vi.spyOn(fs, "realpathSync").mockImplementationOnce((entry) => {
+    fs.unlinkSync(file);
+    return resolve(entry);
+  });
+  cache.measure();
+  expect(fs.existsSync(file)).toBe(false);
+  expect(result.maxCacheBytes).toBe(0);
+  fs.writeFileSync(file, "complete");
+  cache.measure();
+  expect(result.maxCacheBytes).toBe(8);
+});
+
+it("tolerates a retired directory only during live measurement", () => {
+  const { cache, result } = nativeRun();
+  const dir = path.join(cache.root, "retiring");
+  fs.mkdirSync(dir);
+  const stat = fs.statSync;
+  vi.spyOn(fs, "statSync").mockImplementationOnce((entry) => {
+    const info = stat(entry);
+    fs.rmdirSync(dir);
+    return info;
+  });
+  cache.measure();
+  expect(fs.existsSync(dir)).toBe(false);
+  expect(result.maxCacheBytes).toBe(0);
+  fs.mkdirSync(dir);
+  const link = path.join(dir, "dangling");
+  fs.symlinkSync("missing", link);
+  expect(() => cache.measure()).toThrow(/ENOENT/u);
+  expect(() => cache.inventory("missing", dir)).toThrow(/ENOENT/u);
+  expect(cache.inventories).not.toHaveProperty("missing");
+});
+
+it("keeps malformed frame text out of the saved failure report", async () => {
+  const run = nativeRun();
+  const frame = Buffer.from("----PRIVATE_SAMPLE");
+  frame.writeUInt32BE(frame.length - 4);
+  try {
+    new Frames().feed(frame);
+  } catch (error) {
+    run.result.failure = { phase: "helper", detail: detail(error) };
+  }
+  await run.close();
+  const report = fs.readFileSync(path.join(run.proofDir, "native-proof.json"), "utf8");
+  expect(report).not.toContain("PRIVATE_SAMPLE");
+  expect(JSON.parse(report)).toMatchObject({
+    failure: { phase: "helper", detail: "helper frame is not an object" },
+    scratchRemoved: true,
+  });
 });
 
 it("retains the exact inventory and bytes until every cache consumer has retired", () => {

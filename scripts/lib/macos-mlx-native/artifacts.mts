@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { types } from "node:util";
 
 export type Facts = Record<string, unknown>;
 export function object(value: unknown, message = "Expected a JSON object"): Facts {
@@ -10,12 +11,15 @@ export function object(value: unknown, message = "Expected a JSON object"): Fact
 }
 
 export function parseObject(data: string | Buffer, message?: string) {
-  return object(
-    JSON.parse(
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(
       typeof data === "string" ? data : new TextDecoder("utf-8", { fatal: true }).decode(data),
-    ),
-    message,
-  );
+    );
+  } catch {
+    throw new Error(message ?? "invalid JSON object");
+  }
+  return object(parsed, message);
 }
 
 export function sha256(bytes: Buffer | string) {
@@ -72,16 +76,35 @@ function inside(root: string, file: string) {
   assert(target === root || target.startsWith(root + path.sep), "cache entry escapes owned root");
 }
 
-function* entries(root: string): Generator<string> {
-  for (const entry of fs
-    .readdirSync(root, { withFileTypes: true })
-    .toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
-    const file = path.join(root, entry.name);
-    yield file;
-    if (entry.isDirectory()) {
-      yield* entries(file);
+function walkCache(root: string, mode: "measure" | "inventory", visit: (file: string) => void) {
+  const walk = (dir: string) => {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    const ordered =
+      mode === "inventory"
+        ? entries.toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+        : entries;
+    for (const entry of ordered) {
+      const file = path.join(dir, entry.name);
+      try {
+        inside(root, file);
+        visit(file);
+        if (entry.isDirectory()) {
+          walk(file);
+        }
+      } catch (error) {
+        if (
+          mode !== "measure" ||
+          !types.isNativeError(error) ||
+          !("code" in error) ||
+          error.code !== "ENOENT" ||
+          fs.lstatSync(file, { throwIfNoEntry: false })
+        ) {
+          throw error;
+        }
+      }
     }
-  }
+  };
+  walk(root);
 }
 
 type Entry = {
@@ -129,14 +152,13 @@ export class ModelCache {
 
   measure() {
     let total = 0;
-    for (const file of entries(this.root)) {
-      inside(this.root, file);
+    walkCache(this.root, "measure", (file) => {
       const info = fs.statSync(file);
       if (info.isFile()) {
         total += info.size;
       }
       assert(total <= 2 * 1024 ** 3, "model cache exceeded 2 GiB");
-    }
+    });
     this.result.maxCacheBytes = Math.max(Number(this.result.maxCacheBytes ?? 0), total);
   }
 
@@ -167,14 +189,13 @@ export class ModelCache {
   inventory(name: string, hub: string): Inventory {
     this.assertPopulation(hub);
     const rows: Entry[] = [];
-    for (const file of entries(hub)) {
+    walkCache(hub, "inventory", (file) => {
       assert(rows.length < 512, "oversized cache inventory");
       const info = fs.lstatSync(file);
       assert(
         info.isDirectory() || info.isSymbolicLink() || info.isFile(),
         "unsupported cache inventory entry",
       );
-      inside(hub, file);
       const target = info.isSymbolicLink() ? fs.readlinkSync(file) : undefined;
       assert(target === undefined || !path.isAbsolute(target), "absolute cache symlink");
       const stat = fs.statSync(file);
@@ -190,7 +211,7 @@ export class ModelCache {
         entry.target = target;
       }
       rows.push(entry);
-    }
+    });
     assert(rows.length, "empty cache inventory");
     this.measure();
     const result = { population: path.basename(hub), entries: rows, sha256: inventoryDigest(rows) };

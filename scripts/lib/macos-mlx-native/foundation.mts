@@ -270,6 +270,7 @@ export class Foundation {
     const primary = await this.attempt(binary, "download");
     receipt.primary = primary;
     if (primary.ok) {
+      receipt.pass = true;
       return;
     }
     receipt.secondaryCredit = "post-failure diagnostic only; cannot change primary failure";

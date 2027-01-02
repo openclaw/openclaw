@@ -375,8 +375,10 @@ describe.skipIf(process.platform === "win32")("Foundation diagnostics", () => {
       primary: { ok: false },
       secondary: { ok: true },
     });
+    expect(run.result.foundationAdmission).not.toHaveProperty("pass");
     attempt.mockClear().mockResolvedValue({ ok: true });
     await probe.admit();
     expect(attempt.mock.calls).toEqual([["probe", "download"]]);
+    expect(run.result.foundationAdmission).toMatchObject({ pass: true, primary: { ok: true } });
   });
 });
