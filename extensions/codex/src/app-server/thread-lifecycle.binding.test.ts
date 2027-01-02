@@ -2735,56 +2735,70 @@ describe("Codex app-server thread lifecycle bindings", () => {
     expect(binding.modelProvider).toBe("lmstudio");
   });
 
-  it("keeps the retained primary subscribed across a transient report-only turn", async () => {
-    const { sessionFile, workspaceDir } = createPaths();
-    const params = createParams(sessionFile, workspaceDir);
+  it.each(["report-only", "no-bootstrap"] as const)(
+    "keeps the retained primary subscribed across a transient %s turn",
+    async (mode) => {
+      const { sessionFile, workspaceDir } = createPaths();
+      const params = createParams(sessionFile, workspaceDir);
 
-    let starts = 0;
-    const request = createLifecycleRequest(async (method: string, requestParams?: unknown) => {
-      if (method === "thread/start") {
-        starts += 1;
-        return threadStartResult(`thread-${starts}`);
-      }
-      if (method === "thread/resume") {
-        return threadStartResult((requestParams as { threadId: string }).threadId);
-      }
-      if (method === "thread/unsubscribe") {
-        return { status: "unsubscribed" };
-      }
-      throw new Error(`unexpected method: ${method}`);
-    });
-    const client = createUnobservedThreadClient("client-report-only", request) as never;
-    ensureCodexAppServerClientRuntime(client, { agentDir: workspaceDir });
+      let starts = 0;
+      const request = createLifecycleRequest(async (method: string, requestParams?: unknown) => {
+        if (method === "thread/start") {
+          starts += 1;
+          return threadStartResult(`thread-${starts}`);
+        }
+        if (method === "thread/resume") {
+          return threadStartResult((requestParams as { threadId: string }).threadId);
+        }
+        if (method === "thread/unsubscribe") {
+          return { status: "unsubscribed" };
+        }
+        throw new Error(`unexpected method: ${method}`);
+      });
+      const client = createUnobservedThreadClient("client-report-only", request) as never;
+      ensureCodexAppServerClientRuntime(client, { agentDir: workspaceDir });
 
-    const started = await startOrResumeThread({
-      client,
-      params,
-    });
-    await retainThread(client, started);
-    params.delegationCapability = "report_only";
-    const restrictedBinding = await startOrResumeThread({
-      client,
-      params,
-    });
-    const savedAfterRestriction = await readCodexAppServerBinding(sessionFile);
-    params.delegationCapability = "full";
-    const resumedBinding = await startOrResumeThread({
-      client,
-      params,
-    });
+      const started = await startOrResumeThread({
+        client,
+        params,
+      });
+      await retainThread(client, started);
+      const restrictedBinding = await startOrResumeThread({
+        client,
+        params:
+          mode === "report-only"
+            ? { ...params, delegationCapability: "report_only" }
+            : {
+                ...params,
+                bootstrapContextMode: "none",
+                toolsAllow: undefined,
+                pluginHarnessToolPolicyScope: undefined,
+              },
+        ...(mode === "no-bootstrap" && {
+          webSearchAllowed: false,
+          persistentWebSearchAllowed: false,
+        }),
+      });
+      const savedAfterRestriction = await readCodexAppServerBinding(sessionFile);
+      params.delegationCapability = "full";
+      const resumedBinding = await startOrResumeThread({
+        client,
+        params,
+      });
 
-    expect(restrictedBinding.threadId).toBe("thread-2");
-    expect(restrictedBinding).not.toHaveProperty("liveThreadConfigFingerprint");
-    expect(savedAfterRestriction?.threadId).toBe("thread-1");
-    expect(resumedBinding.threadId).toBe("thread-1");
-    expect(request.mock.calls.map(([method]) => method)).toEqual([
-      ...PREFLIGHT_METHODS,
-      "thread/start",
-      ...PREFLIGHT_METHODS,
-      "thread/start",
-      ...PREFLIGHT_METHODS,
-    ]);
-  });
+      expect(restrictedBinding.threadId).toBe("thread-2");
+      expect(restrictedBinding).not.toHaveProperty("liveThreadConfigFingerprint");
+      expect(savedAfterRestriction?.threadId).toBe("thread-1");
+      expect(resumedBinding.threadId).toBe("thread-1");
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        ...PREFLIGHT_METHODS,
+        "thread/start",
+        ...PREFLIGHT_METHODS,
+        "thread/start",
+        ...PREFLIGHT_METHODS,
+      ]);
+    },
+  );
 
   it("preserves the native-search binding when provider capability support is unknown", async () => {
     const { sessionFile } = createPaths();

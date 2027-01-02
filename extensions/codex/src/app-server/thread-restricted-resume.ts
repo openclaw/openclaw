@@ -12,6 +12,7 @@ export function isTransientCodexRestrictedTurn(
   hostSystemAgentActive: boolean,
 ): boolean {
   return (
+    params.bootstrapContextMode === "none" ||
     params.pluginHarnessToolPolicyScope === "turn" ||
     params.disableTools === true ||
     params.requireWorkspaceOnly === true ||
