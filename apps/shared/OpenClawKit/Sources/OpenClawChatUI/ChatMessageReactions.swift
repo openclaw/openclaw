@@ -327,6 +327,7 @@ struct ChatMessageReactionPicker: View {
     let viewModel: OpenClawChatViewModel
     let message: OpenClawChatMessage
     @Environment(\.dismiss) private var dismiss
+    @State private var invalid = false
     #if os(iOS)
     @State private var emojiMode = UITextInputMode.activeInputModes.first { $0.primaryLanguage == "emoji" }
     @State private var didChoose = false
@@ -334,7 +335,6 @@ struct ChatMessageReactionPicker: View {
     #else
     @State private var showsCustom = false
     @State private var emoji = ""
-    @State private var invalid = false
     @FocusState private var customFocused: Bool
     #endif
 
@@ -358,7 +358,7 @@ struct ChatMessageReactionPicker: View {
                             .accessibilityIdentifier("chat-reaction-grid")
                         } else {
                             PasteButton(payloadType: String.self) { values in
-                                if values.count == 1, let emoji = values.first { self.apply(emoji) }
+                                self.applyCustom(values.count == 1 ? values[0] : "")
                             }
                             .labelStyle(.iconOnly)
                         }
@@ -381,6 +381,7 @@ struct ChatMessageReactionPicker: View {
         #if os(iOS)
         self.iosChoices
             .navigationBarTitleDisplayMode(.inline)
+            .alert(String(localized: "Enter one emoji."), isPresented: self.$invalid) {}
         #else
         VStack(spacing: 20) {
             HStack(spacing: 6) {
@@ -506,9 +507,9 @@ struct ChatMessageReactionPicker: View {
                 .focused(self.$customFocused)
                 .accessibilityLabel(Text("Emoji"))
                 .accessibilityIdentifier("chat-reaction-emoji-input")
-                .onSubmit { self.applyCustom() }
+                .onSubmit { self.applyCustom(self.emoji) }
                 .onChange(of: self.emoji) { _, _ in self.invalid = false }
-                Button { self.applyCustom() } label: {
+                Button { self.applyCustom(self.emoji) } label: {
                     Text("React").font(OpenClawChatTypography.body)
                 }
                 .disabled(self.viewModel.isReactionPending(
@@ -522,16 +523,16 @@ struct ChatMessageReactionPicker: View {
         }
     }
 
-    private func applyCustom() {
-        let value = self.emoji.trimmingCharacters(in: .whitespacesAndNewlines)
+    #endif
+
+    private func applyCustom(_ input: String) {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard OpenClawChatReactionEmoji.isValid(value) else {
             self.invalid = true
             return
         }
         self.apply(value)
     }
-
-    #endif
 
     private func apply(_ emoji: String) {
         guard self.viewModel.canReact(to: self.message) else { return }
