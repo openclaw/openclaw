@@ -4,10 +4,13 @@ import { resolveModelPromptText } from "../agents/embedded-agent-runner/run/atte
 import { applyEmbeddedAttemptToolsAllow } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { readToolAllowlistIntersection } from "../agents/tool-policy.js";
 import { normalizeTranscriptJsonValue } from "../config/sessions/transcript-json-normalize.js";
+import type { OwnedWait } from "../sessions/session-controller.watchdog-state.js";
+import { createSessionControllerWatchdog } from "../sessions/session-controller.watchdog.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { PluginHookAgentContext } from "./hook-types.js";
 import { createHookRunner } from "./hooks.js";
 import { createMockPluginRegistry, TEST_PLUGIN_AGENT_CTX } from "./hooks.test-fixtures.js";
+import { PluginInstanceUnavailableError } from "./plugin-instance-error.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { KNOWLEDGE_INDEX_REGISTRATION_ID, ProjectMemoryBudget } from "./project-memory-budget.js";
 import { createTestPluginRegistry } from "./registry-runtime.test-helpers.js";
@@ -423,22 +426,82 @@ function createRunner(
   );
 }
 
+function capturePromptWaits() {
+  const close = vi.fn();
+  const beginWait = vi.fn((_wait: OwnedWait) => ({ close, updateDeadline() {} }));
+  return { watchdog: { beginWait }, close };
+}
+
 function dispatch(
   runner: ReturnType<typeof createHookRunner>,
   phase: PromptPhase,
   context: PluginHookAgentContext,
+  promptHookWait?: ReturnType<typeof capturePromptWaits>,
 ) {
   const event = { prompt: "synthetic prompt", messages: [] };
   return phase === "ordinary"
-    ? runner.runBeforePromptBuild(event, context)
+    ? runner.runBeforePromptBuild(event, context, undefined, promptHookWait)
     : runner.runAuthorizedPromptBuild(event, context, {
         toolAuthorityFingerprint: "synthetic-turn-authority",
         activeToolNames: ["memory_search"],
         assertHostActive: () => undefined,
+        promptHookWait,
       });
 }
 
 describe("prompt hook invocation", () => {
+  it.each(["late after synchronous setup", "removed during reload"] as const)(
+    "does not extend a reply for a handler that is %s",
+    async (outcome) => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      vi.setSystemTime(0);
+      const monotonic = vi.spyOn(performance, "now").mockImplementation(() => Date.now());
+      const watchdog = createSessionControllerWatchdog({
+        startedAtMs: 0,
+        readPhase: () => "active",
+        isCurrent: () => true,
+        requestStop: () => "blocked",
+        expireCleanup: () => "blocked",
+      });
+      const finish = createDeferredCore();
+      const registry = createMockPluginRegistry([
+        {
+          hookName: "before_prompt_build",
+          timeoutMs: 480_000,
+          handler: () => {
+            if (outcome === "removed during reload") {
+              registry.typedHooks.length = 0;
+              throw new PluginInstanceUnavailableError("test-plugin", finish.promise);
+            }
+            vi.setSystemTime(2_000);
+            return finish.promise.then(() => ({ prependContext: "Returned context" }));
+          },
+        },
+      ]);
+      try {
+        const pending = createHookRunner(registry).runBeforePromptBuild(phaseEvent, {}, undefined, {
+          watchdog,
+        });
+        if (outcome === "removed during reload") {
+          vi.setSystemTime(420_000);
+        } else {
+          await vi.advanceTimersByTimeAsync(479_000);
+        }
+        finish.resolve();
+        const result = await pending;
+        expect(watchdog.decide().reason).toBe("semantic_stall");
+        expect(result).toEqual(
+          outcome === "removed during reload" ? undefined : { prependContext: "Returned context" },
+        );
+      } finally {
+        finish.resolve();
+        watchdog.close();
+        monotonic.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each([
     { phase: "ordinary", outcome: "returned" },
     { phase: "ordinary", outcome: "threw" },
@@ -447,6 +510,7 @@ describe("prompt hook invocation", () => {
     "revokes a $phase $outcome handler before result merging or error handling",
     async ({ phase, outcome }) => {
       const context = Object.freeze({ agentId: "test-agent", sessionKey: "test-session" });
+      const wait = capturePromptWaits();
       let handlerContext: PluginHookAgentContext = {};
       let activeOnEntry: boolean | undefined;
       const activeAtMerge: Array<boolean | undefined> = [];
@@ -483,9 +547,11 @@ describe("prompt hook invocation", () => {
         ],
         logger,
       );
-      expect(await dispatch(runner, phase, context)).toEqual(
+      expect(await dispatch(runner, phase, context, wait)).toEqual(
         outcome === "returned" ? { prependContext: "timely context" } : undefined,
       );
+      expect(wait.watchdog.beginWait).toHaveBeenCalledOnce();
+      expect(wait.close).toHaveBeenCalledExactlyOnceWith(outcome === "returned");
       expect(activeOnEntry).toBe(true);
       expect(handlerContext).not.toBe(context);
       expect(context).toEqual({ agentId: "test-agent", sessionKey: "test-session" });
@@ -688,8 +754,48 @@ describe("before_prompt_build dispatch", () => {
     },
   );
 
+  it.each([
+    { elapsedMs: 0.25, timely: true },
+    { elapsedMs: 1, timely: false },
+  ])(
+    "keeps the winning cache-only index and credits only a timely return ($elapsedMs ms)",
+    async ({ elapsedMs, timely }) => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      let now = 0;
+      const monotonic = vi.spyOn(performance, "now").mockImplementation(() => now);
+      try {
+        const budget = new ProjectMemoryBudget();
+        await budget.run(async () => {
+          now = 1_000.875;
+        });
+        vi.setSystemTime(1_000);
+        const wait = capturePromptWaits();
+        const runner = promptRunner([
+          {
+            pluginId: "knowledge",
+            registrationId: KNOWLEDGE_INDEX_REGISTRATION_ID,
+            handler: () => {
+              now += elapsedMs;
+              vi.setSystemTime(1_001);
+              return { appendSystemContext: "Pinned index" };
+            },
+          },
+        ]);
+        const result = await runner.runBeforePromptBuild(phaseEvent, {}, budget, wait);
+        expect(result?.appendSystemContext).toBe("Pinned index");
+        expect(wait.watchdog.beginWait.mock.calls[0]?.[0].deadlineAtMs).toBe(1_001);
+        expect(wait.close).toHaveBeenCalledExactlyOnceWith(timely);
+      } finally {
+        monotonic.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("shares the remaining project recall budget across both Knowledge prompt phases", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "performance"] });
+    vi.setSystemTime(0);
+    const wait = capturePromptWaits();
     const error = vi.fn();
     const lateContext = createDeferred();
     const skipped = vi.fn();
@@ -734,7 +840,7 @@ describe("before_prompt_build dispatch", () => {
       );
       await vi.advanceTimersByTimeAsync(300);
       await recall;
-      const index = runner.runBeforePromptBuild(phaseEvent, {}, budget);
+      const index = runner.runBeforePromptBuild(phaseEvent, {}, budget, wait);
       await vi.advanceTimersByTimeAsync(400);
       await expect(index).resolves.toMatchObject({ appendSystemContext: "Pinned index" });
 
@@ -745,6 +851,7 @@ describe("before_prompt_build dispatch", () => {
         {
           ...authority,
           projectMemoryBudget: budget,
+          promptHookWait: wait,
         },
       );
       await vi.advanceTimersByTimeAsync(300);
@@ -753,9 +860,15 @@ describe("before_prompt_build dispatch", () => {
         "[hooks] before_prompt_build handler from knowledge failed: timed out after 300ms (operation=claim-search elapsedMs=300)",
       );
       expect(skipped).not.toHaveBeenCalled();
-      await expect(runner.runBeforePromptBuild(phaseEvent, {}, budget)).resolves.toMatchObject({
+      await expect(
+        runner.runBeforePromptBuild(phaseEvent, {}, budget, wait),
+      ).resolves.toMatchObject({
         appendSystemContext: "Pinned index",
       });
+      expect(wait.watchdog.beginWait.mock.calls.map(([w]) => w.deadlineAtMs)).toEqual([
+        1_000, 1_500, 16_500, 1_501,
+      ]);
+      expect(wait.close).toHaveBeenCalledTimes(4);
     } finally {
       lateContext.resolve();
       vi.useRealTimers();

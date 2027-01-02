@@ -521,6 +521,90 @@ describe("operation-owned watchdog through controller admission", () => {
     expectStalled(operation, cancel);
   });
 
+  it.each([false, true])(
+    "accounts for bounded runtime waits at observation, not close (observed: %s)",
+    (observed) => {
+      const watchdog = watchdogFixture({});
+      const current = vi.fn(() => true);
+      const wait = watchdog.beginWait({
+        kind: "runtime_owned",
+        releaseStartsSemanticWindow: true,
+        deadlineAtMs: 480_000,
+        isCurrent: current,
+      });
+      vi.setSystemTime(420_000);
+      if (observed) {
+        expect(watchdog.snapshot().semanticDeadlineAtMs).toBe(420_000 + abortMs);
+      }
+      current.mockClear();
+      vi.setSystemTime(421_000);
+      wait.close(true);
+      expect(current).not.toHaveBeenCalled();
+      expect(watchdog.snapshot().semanticDeadlineAtMs).toBe((observed ? 420_000 : 0) + abortMs);
+      watchdog.close();
+    },
+  );
+
+  it.each([
+    { deadlineAtMs: 480_000, releaseStartsSemanticWindow: false },
+    { deadlineAtMs: undefined, releaseStartsSemanticWindow: true },
+    { deadlineAtMs: Infinity, releaseStartsSemanticWindow: true },
+  ])(
+    "does not grant startup time without bounded deferred opt-in ($deadlineAtMs, $releaseStartsSemanticWindow)",
+    (options) => {
+      const watchdog = watchdogFixture({});
+      const wait = watchdog.beginWait({
+        kind: "deferred_maintenance",
+        isCurrent: () => true,
+        ...options,
+      });
+      vi.setSystemTime(420_000);
+      expect(watchdog.decide().reason).toBe("deferred_maintenance");
+      wait.close(true);
+      expect(watchdog.decide().reason).toBe("semantic_stall");
+      watchdog.close();
+    },
+  );
+
+  it.each(["timely", "abandoned", "cancelled", "replaced", "at deadline", "late"] as const)(
+    "accounts for a bounded deferred wait only on a timely owned completion (%s)",
+    (outcome) => {
+      const watchdog = watchdogFixture({});
+      const attempt = watchdog.attachAttempt({ assertCurrent() {} });
+      let current = true;
+      const wait = attempt.beginWait({
+        kind: "deferred_maintenance",
+        releaseStartsSemanticWindow: true,
+        deadlineAtMs: 480_000,
+        isCurrent: () => current,
+      });
+      vi.setSystemTime(420_000);
+      expect(watchdog.decide().reason).toBe("deferred_maintenance");
+      if (outcome === "cancelled") {
+        current = false;
+      } else if (outcome === "replaced") {
+        watchdog.attachAttempt({ assertCurrent() {} });
+      } else if (outcome === "at deadline" || outcome === "late") {
+        vi.setSystemTime(outcome === "late" ? 500_000 : 480_000);
+        expect(watchdog.decide().reason).toBe("semantic_stall");
+      }
+      wait.close(outcome !== "abandoned");
+      wait.close(true);
+      const deadlineAtMs = outcome === "timely" ? 420_000 + abortMs : abortMs;
+      expect(watchdog.snapshot()).toMatchObject({
+        waits: [],
+        semanticDeadlineAtMs: deadlineAtMs,
+        semanticProgressAtMs: 0,
+        lastProgressReason: undefined,
+      });
+      expect(watchdog.decide(deadlineAtMs)).toMatchObject({
+        action: "stop",
+        reason: "semantic_stall",
+      });
+      watchdog.close();
+    },
+  );
+
   it("has no warn state: a quiet run is observed until it is stopped", async () => {
     const onRecovery = vi.fn();
     const requestStop = vi.fn(() => "settled" as const);

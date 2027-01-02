@@ -225,6 +225,7 @@ export async function runEmbeddedAttemptPromptPhase(
       permissionNotice: prepared.systemPrompt.permissionNotice,
       pinnedSystemPrompt: sessionRuntime.pinnedSystemPrompt,
       runAbortSignal: input.runAbortController.signal,
+      watchdogAttempt: preparedStreamRuntime.stream.queueHandle.diagnosticOwner?.watchdogAttempt,
       getPluginToolRoutes: () => promptToolPolicy.current.getPluginToolRoutes(),
       workspaceMemoryPath: prepared.bootstrap.workspaceMemoryPath,
       projectMemoryBudget: prepared.systemPrompt.projectMemoryBudget,

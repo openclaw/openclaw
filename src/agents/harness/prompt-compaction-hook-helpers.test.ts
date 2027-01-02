@@ -4,7 +4,12 @@ import {
   loadSessionEntryReadOnly,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import * as updateStatusState from "../../infra/update-status-state.js";
+import {
+  createDiagnosticEmbeddedRunOwner,
+  closeDiagnosticEmbeddedRunOwner,
+} from "../../logging/diagnostic-run-activity.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -14,11 +19,20 @@ import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { enqueuePluginNextTurnInjection } from "../../plugins/host-hook-state.js";
 import { clearActivePluginRegistry, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createPluginRecord } from "../../plugins/status.test-helpers.js";
+import { createReplyOperation } from "../../sessions/session-controller.operation.js";
+import { createSessionControllerWatchdog } from "../../sessions/session-controller.watchdog.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as bashProcessDurable from "../bash-process-durable.js";
+import {
+  clearTestEmbeddedRun,
+  createEmbeddedRunHandle,
+  registerTestEmbeddedRun,
+} from "../embedded-agent-runner/runs.test-support.js";
 import { forgetPromptBuildDrainCacheForRun } from "../plugin-turn-context.js";
 import { withAgentPromptProjects } from "../prompt-projects.js";
+import { withGatewayToolCallerIdentity } from "../tools/gateway-caller-context.js";
 import { awaitAgentHarnessAgentEndHook } from "./lifecycle-hook-helpers.js";
 import { resolveAgentHarnessBeforePromptBuildResult as buildBase } from "./prompt-compaction-hook-helpers.js";
 
@@ -51,6 +65,176 @@ afterEach(async () => {
 });
 
 describe("resolveAgentHarnessBeforePromptBuildResult", () => {
+  it("stops deferring a stall when a native handle cancels during prompt assembly", async () => {
+    const ctx = {
+      agentId: "main",
+      sessionKey: "agent:main:prompt",
+      sessionId: "native-prompt",
+      runId: "prompt-run",
+    };
+    const operation = createReplyOperation({ ...ctx, resetTriggered: false });
+    const watchdogAttempt = operation.watchdog.attachAttempt({ assertCurrent() {} });
+    const diagnosticOwner = createDiagnosticEmbeddedRunOwner({ ...ctx, watchdogAttempt });
+    const controller = new AbortController();
+    const handle = {
+      ...createEmbeddedRunHandle({ runId: ctx.runId, abort: () => controller.abort() }),
+      diagnosticOwner,
+      isAborted: () => controller.signal.aborted,
+    };
+    const entered = createDeferredCore();
+    const finish = createDeferredCore();
+    installHooks(
+      promptHook(async () => {
+        entered.resolve();
+        await finish.promise;
+        return {};
+      }),
+    );
+    registerTestEmbeddedRun(
+      ctx.sessionId,
+      handle,
+      ctx.sessionKey,
+      undefined,
+      ctx.agentId,
+      operation,
+    );
+    const pending = withGatewayToolCallerIdentity(
+      {
+        ...ctx,
+        operationalRunInstance: { runId: ctx.runId, instanceId: "native-instance" },
+        watchdogAttempt,
+      },
+      () => buildPrompt({ ctx }),
+    );
+    try {
+      await entered.promise;
+      expect(operation.watchdog.snapshot().waits).toHaveLength(1);
+      handle.abort();
+      expect(operation.abortSignal.aborted).toBe(false);
+      expect(operation.watchdog.snapshot().waits).toEqual([]);
+    } finally {
+      finish.resolve();
+      await pending;
+      clearTestEmbeddedRun(ctx.sessionId, handle, ctx.sessionKey);
+      closeDiagnosticEmbeddedRunOwner(diagnosticOwner);
+      operation.complete();
+    }
+  });
+
+  it("protects the admitted caller's prompt waits and retains its pinned instructions on retry", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "performance"] });
+    vi.setSystemTime(0);
+    const watchdog = createSessionControllerWatchdog({
+      startedAtMs: 0,
+      isCurrent: () => true,
+      readPhase: () => "active",
+      requestStop: () => "blocked",
+      expireCleanup: () => "blocked",
+    });
+    watchdog.progress("semantic", "tool:completed");
+    const stallAt = watchdog.snapshot().semanticDeadlineAtMs;
+    const first = createDeferredCore();
+    const entered = createDeferredCore();
+    const second = createDeferredCore();
+    const authorized = createDeferredCore();
+    const index = vi.fn(() => ({ appendSystemContext: "Pinned index" }));
+    const ctx = { agentId: "main", sessionKey: "agent:main:prompt", runId: "prompt-run" };
+    const caller = {
+      ...ctx,
+      operationalRunInstance: { runId: ctx.runId, instanceId: "prompt-instance" },
+      watchdogAttempt: watchdog.attachAttempt({ assertCurrent() {} }),
+    };
+    const build = (runId: string) =>
+      withGatewayToolCallerIdentity(caller, () =>
+        buildPrompt({ ctx: { ...ctx, runId }, toolAuthority: toolAuthority() }),
+      );
+    const observeWaits = vi.fn(() => watchdog.snapshot().waits);
+    const probe = async () => {
+      await Promise.resolve();
+      observeWaits();
+    };
+    installHooks(
+      { hookName: "agent_turn_prepare", timeoutMs: 30, handler: probe },
+      promptHook(
+        async () => {
+          entered.resolve();
+          await first.promise;
+          return { prependContext: "initial" };
+        },
+        { timeoutMs: stallAt + 20 },
+      ),
+      promptHook(index, { pluginId: "knowledge", registrationId: "standing-memory-index" }),
+      promptHook(
+        async () => {
+          authorized.resolve();
+          await second.promise;
+          return { appendContext: "late" };
+        },
+        { pluginId: "knowledge", registrationId: "claim-search", requiresToolAuthority: true },
+      ),
+    );
+    registerAgentRunContext(ctx.runId, ctx);
+    const pending = build(ctx.runId);
+    try {
+      await entered.promise;
+      expect(observeWaits).toHaveReturnedWith([]);
+      expect(watchdog.decide(stallAt)).toMatchObject({
+        action: "observe",
+        reason: "deferred_maintenance",
+        deadlineAtMs: stallAt + 20,
+      });
+      caller.watchdogAttempt.setExecutionDeadline(stallAt + 1);
+      expect(watchdog.decide(stallAt + 1).reason).toBe("execution_deadline");
+      caller.watchdogAttempt.setExecutionDeadline(undefined);
+      await vi.advanceTimersByTimeAsync(stallAt);
+      first.resolve();
+      await authorized.promise;
+      expect(watchdog.snapshot().waits).toEqual([
+        { kind: "deferred_maintenance", deadlineAtMs: stallAt + 1_000 },
+      ]);
+      expect(watchdog.decide(stallAt + 1_000)).toMatchObject({
+        reason: "progress",
+        deadlineAtMs: 2 * stallAt,
+      });
+      expect(watchdog.snapshot()).toMatchObject({
+        semanticProgressAtMs: 0,
+        lastProgressReason: "tool:completed",
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      const initial = await pending;
+      expect(initial.prompt).toBe("initial\n\nhello");
+      expect(initial.developerInstructions).toContain("Pinned index");
+      expect(watchdog.snapshot().waits).toEqual([]);
+      expect(watchdog.decide(2 * stallAt)).toMatchObject({
+        reason: "semantic_stall",
+        deadlineAtMs: 2 * stallAt,
+      });
+
+      second.resolve();
+      index.mockImplementationOnce(() => {
+        vi.advanceTimersByTime(2);
+        return { appendSystemContext: "Pinned index" };
+      });
+      await expect(build(ctx.runId)).resolves.toEqual(initial);
+      expect(index).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ hookInvocation: expect.objectContaining({ cacheOnly: true }) }),
+      );
+
+      observeWaits.mockClear();
+      installHooks(promptHook(probe));
+      await build("another-run");
+      expect(observeWaits).toHaveReturnedWith([]);
+    } finally {
+      first.resolve();
+      second.resolve();
+      await pending;
+      clearAgentRunContext(ctx.runId);
+      watchdog.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("delivers queued injections without prompt hooks and reuses them within the run", async () => {
     await withOpenClawTestState({ label: "harness-injection" }, async (state) => {
       const storePath = state.path("sessions.json");

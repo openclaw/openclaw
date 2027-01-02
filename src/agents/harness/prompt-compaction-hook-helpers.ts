@@ -7,6 +7,7 @@ import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.j
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { joinPresentTextSegments } from "../../shared/text/join-segments.js";
 import type { BootstrapContextRunKind } from "../bootstrap-mode.js";
+import { getCurrentControllerEmbeddedRun } from "../embedded-agent-runner/run-state.js";
 import type { CurrentInboundPromptContext } from "../embedded-agent-runner/run/params.js";
 import { buildCurrentInboundPrompt } from "../embedded-agent-runner/run/runtime-context-prompt.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
@@ -14,6 +15,7 @@ import { wrapPluginSystemContextSection } from "../hook-system-context-boundary.
 import { resolvePluginTurnContext } from "../plugin-turn-context.js";
 import { pendingUpdateExecHint } from "../runtime-facts-prompt.js";
 import type { AgentMessage } from "../runtime/index.js";
+import { getGatewayToolCallerIdentity } from "../tools/gateway-caller-context.js";
 import { buildAgentHookContext, type AgentHarnessHookContext } from "./hook-context.js";
 import { settlePromptToolNarrowing } from "./prompt-tool-narrowing.js";
 
@@ -38,7 +40,35 @@ type AgentHarnessDeveloperInstructionBuilder = {
   build: (params: { toolsAllow?: string[]; hasToolRestrictions: boolean }) => string | undefined;
 };
 
+function resolvePromptHookWait(ctx: AgentHarnessHookContext, signal?: AbortSignal) {
+  const caller = getGatewayToolCallerIdentity();
+  if (
+    !caller?.watchdogAttempt ||
+    !ctx.runId ||
+    caller.operationalRunInstance?.runId !== ctx.runId ||
+    caller.sessionKey !== ctx.sessionKey ||
+    caller.agentId !== ctx.agentId
+  ) {
+    return undefined;
+  }
+  const registration = getCurrentControllerEmbeddedRun(ctx.runId, ctx.sessionId);
+  if (registration && registration.watchdogAttempt !== caller.watchdogAttempt) {
+    return undefined;
+  }
+  const handle = registration?.handle;
+  const operationSignal = registration?.operation.abortSignal;
+  return {
+    watchdog: caller.watchdogAttempt,
+    signal:
+      signal && operationSignal
+        ? AbortSignal.any([signal, operationSignal])
+        : (signal ?? operationSignal),
+    isCurrent: () => !handle?.isAborted?.() && !handle?.isStopped?.(),
+  };
+}
+
 export async function resolveAgentHarnessBeforePromptBuildResult(params: {
+  signal?: AbortSignal;
   prompt: string;
   currentInboundContext?: CurrentInboundPromptContext;
   currentUserMessage?: string | Pick<PersistedUserTurnMessage, "content" | "idempotencyKey">;
@@ -68,6 +98,9 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
   const projectMemoryBudget = projectMemoryBudgetForRun(
     hookCtx.runId ? getAgentRunContext(hookCtx.runId) : undefined,
   );
+  const promptHookWait = hasPromptBuildHooks
+    ? resolvePromptHookWait(hookCtx, params.signal)
+    : undefined;
   const currentUserMessage = params.currentUserMessage;
   const currentUserMessageText =
     typeof currentUserMessage === "string"
@@ -104,7 +137,7 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
   const promptBuildResult =
     hookRunner && hasPromptBuildHooks
       ? await hookRunner
-          .runBeforePromptBuild(promptEvent, hookCtx, projectMemoryBudget)
+          .runBeforePromptBuild(promptEvent, hookCtx, projectMemoryBudget, promptHookWait)
           .catch(warnHookFailure("before_prompt_build"))
       : undefined;
   settlePromptToolNarrowing(promptBuildResult?.toolsAllow);
@@ -125,6 +158,7 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
               activeToolNames: toolAuthority.activeToolNames(),
               assertHostActive: toolAuthority.assertActive,
               projectMemoryBudget,
+              promptHookWait,
             },
           )
           .catch(warnHookFailure("authorized before_prompt_build"))

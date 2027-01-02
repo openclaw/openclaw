@@ -49,7 +49,7 @@ import type {
   VoidHookContextProjection,
   VoidHookRunOptions,
 } from "./hook-runner-types.js";
-import { withHookTimeout } from "./hook-timeout.js";
+import { type PromptHookWaitOwner, withHookTimeout } from "./hook-timeout.js";
 import { projectHookTurnTaint } from "./hook-turn-taint.js";
 import { PLUGIN_HOOK_METADATA } from "./hook-types.js";
 import type {
@@ -342,7 +342,7 @@ export function createHookRunner(
     hook: PluginHookRegistration,
     promise: Promise<T>,
     defaultTimeoutMs?: number,
-    timeoutOptions?: { unref?: boolean },
+    timeoutOptions?: Parameters<typeof withHookTimeout>[2],
   ): Promise<T> => {
     const timeoutMs =
       clampPositiveTimerTimeoutMs(hook.timeoutMs) ?? clampPositiveTimerTimeoutMs(defaultTimeoutMs);
@@ -577,6 +577,10 @@ export function createHookRunner(
               : ctx;
           let outcome: HookResult<K> | typeof HOOK_REPLACED | undefined;
           try {
+            const timeoutOptions = policy.promptHookWait && {
+              startedAt: { monotonicMs: performance.now(), wallMs: Date.now() },
+              promptHookWait: policy.promptHookWait,
+            };
             const invoke = (cacheOnly = false) =>
               selection.invoke(current, () =>
                 (current.handler as (event: unknown, ctx: unknown) => Promise<HookResult<K>>)(
@@ -588,15 +592,20 @@ export function createHookRunner(
               ? await budget.run(async (remainingMs, startedAt) => {
                   memoryStartedAt = startedAt;
                   if (!remainingMs) {
-                    return await withHookTimeout(invoke(true), 1);
+                    return await withHookTimeout(invoke(true), 1, timeoutOptions);
                   }
                   const timeoutMs = Math.min(
                     remainingMs,
                     clampPositiveTimerTimeoutMs(current.timeoutMs) ?? remainingMs,
                   );
-                  return await withHookTimeout(invoke(), timeoutMs);
+                  return await withHookTimeout(invoke(), timeoutMs, timeoutOptions);
                 })
-              : await awaitHook(current, invoke(), modifyingHookTimeoutMsByHook[hookName]);
+              : await awaitHook(
+                  current,
+                  invoke(),
+                  modifyingHookTimeoutMsByHook[hookName],
+                  timeoutOptions,
+                );
           } finally {
             invocation?.abort(new Error("prompt hook invocation is no longer active"));
           }
@@ -759,11 +768,13 @@ export function createHookRunner(
     event: PluginHookBeforePromptBuildEvent,
     ctx: PluginHookAgentContext,
     projectMemoryBudget = new ProjectMemoryBudget(),
+    promptHookWait?: PromptHookWaitOwner,
   ): Promise<PluginHookBeforePromptBuildResult | undefined> {
     return runModifyingHook("before_prompt_build", event, ctx, {
       mergeResults: (acc, next, hook) => mergeBeforePromptBuild(acc, next, hook.pluginId, ctx),
       includeRegistration: isInitialPromptBuildHook,
       projectMemoryBudget,
+      promptHookWait,
     });
   }
 
@@ -776,6 +787,7 @@ export function createHookRunner(
       pluginToolRoutes?: ReadonlyMap<string, PluginHookToolRoute>;
       assertHostActive: () => void;
       projectMemoryBudget?: ProjectMemoryBudget;
+      promptHookWait?: PromptHookWaitOwner;
     },
   ): Promise<PluginHookBeforePromptBuildResult | undefined> {
     const sourceFingerprint = params.toolAuthorityFingerprint.trim();
@@ -837,6 +849,7 @@ export function createHookRunner(
           includeRegistration: (registration) => Boolean(registration.requiresToolAuthority),
           assertHandlerBoundaryActive: assertActive,
           projectMemoryBudget: params.projectMemoryBudget ?? new ProjectMemoryBudget(),
+          promptHookWait: params.promptHookWait,
         },
       );
       if (!result) {

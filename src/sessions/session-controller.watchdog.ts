@@ -148,13 +148,10 @@ export function createSessionControllerWatchdog(params: {
     waits.add(wait);
     return {
       close(completed = false) {
-        if (
-          waits.delete(wait) &&
-          completed &&
-          wait.kind === "retry" &&
-          wait.isCurrent() &&
-          !recovery
-        ) {
+        if (!waits.delete(wait) || !completed) {
+          return;
+        }
+        if (wait.kind === "retry" && wait.isCurrent() && !recovery) {
           const resumedAt = Math.min(
             now(),
             wait.deadlineAtMs!,
@@ -164,6 +161,18 @@ export function createSessionControllerWatchdog(params: {
             requestRecoveryAt ?? 0,
             resumedAt + SESSION_WATCHDOG_WARNING_MS,
           );
+        } else if (
+          wait.kind === "deferred_maintenance" &&
+          wait.releaseStartsSemanticWindow &&
+          wait.deadlineAtMs !== undefined &&
+          Number.isFinite(wait.deadlineAtMs) &&
+          wait.isCurrent() &&
+          !recovery
+        ) {
+          const at = now();
+          if (at < wait.deadlineAtMs) {
+            requestRecoveryAt = Math.max(requestRecoveryAt ?? 0, at + abortMs);
+          }
         }
       },
       updateDeadline(deadlineAtMs) {

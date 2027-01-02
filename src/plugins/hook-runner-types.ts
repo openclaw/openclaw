@@ -1,3 +1,4 @@
+import type { PromptHookWaitOwner } from "./hook-timeout.js";
 import type {
   PluginHookBeforeAgentFinalizeResult,
   PluginHookName,
@@ -27,6 +28,7 @@ export type ModifyingHookPolicy<K extends PluginHookName> = {
   includeRegistration?: (registration: PluginHookRegistration<K>) => boolean;
   assertHandlerBoundaryActive?: () => void;
   projectMemoryBudget?: ProjectMemoryBudget;
+  promptHookWait?: PromptHookWaitOwner;
   onHandlerResult?: (params: {
     hook: PluginHookRegistration<K>;
     result: HookResult<K> | undefined;

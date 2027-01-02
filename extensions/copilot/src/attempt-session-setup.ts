@@ -96,6 +96,7 @@ export async function createCopilotSessionSetup(params: {
     }
     const callableToolNames = () => promptPolicyResult?.callableToolNames ?? [];
     promptBuild = await resolveAgentHarnessBeforePromptBuildResult({
+      signal,
       prompt: input.prompt,
       developerInstructions: {
         build: ({ toolsAllow }) => {

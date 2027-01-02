@@ -149,10 +149,16 @@ answers. It is model context, not tool authority.
 
 | Parameter                     | Use                                                                                                                              |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `signal`                      | Optional `AbortSignal` for the current attempt. Pass it on each prompt build and rebuild.                                        |
 | `currentUserMessage`          | The admitted message. A string plus a separate `currentUserMessageId` also works.                                                |
 | `messages`                    | History, as an array or an async loader. The loader runs only when a `before_prompt_build` hook needs history.                   |
 | `execContext`                 | `toolNames` (a function that returns the callable tool names), `execOverrides`, and `bashElevated`. Adds per-turn exec guidance. |
 | `developerInstructions.build` | Callback that receives `toolsAllow` and `hasToolRestrictions`. Apply or reject per-turn tool restrictions here.                  |
+
+If the native client can disconnect before your harness registers the backend,
+pass the signal from the attempt's `AbortController` and call `abort()` on disconnect.
+This releases the reply watchdog's wait immediately. It does not cancel the hook.
+Without `signal`, the watchdog may keep waiting until the hook finishes or times out.
 
 An omitted `toolsAllow` or a `*` entry is unrestricted. An empty list, or one without
 `*`, is restrictive. Agents API does not enforce hook tool lists.
