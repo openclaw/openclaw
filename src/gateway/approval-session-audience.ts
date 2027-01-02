@@ -66,7 +66,7 @@ async function resolveApprovalSessionAudience(
       ? buildLatestSubagentSessionListReadIndex([sessionKey]).getLatestSubagentRun(sessionKey)
       : getLatestLiveSubagentRunByChildSessionKey(sessionKey);
     const registryParents = (
-      subagentLineage?.controllerSessionKey === sessionKey
+      canonicalize(subagentLineage?.controllerSessionKey, sessionKey) === sessionKey
         ? []
         : [subagentLineage?.controllerSessionKey, subagentLineage?.requesterSessionKey]
     )

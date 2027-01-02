@@ -656,11 +656,16 @@ export function prepareQuestionRequester(
     return undefined;
   }
   const source = getRpcSourceForGateway(run.runId, context.resolveGatewayContext)?.adapter;
-  const asker = worker?.target;
+  const { agentId, sessionKey } = observation.record;
+  const asker =
+    agentId && sessionKey
+      ? getSessionRowProjection(context)?.sharingTargetState({ key: sessionKey, agentId })
+      : undefined;
+  const handover = asker?.status === "ready" ? asker.target.entry : undefined;
   const route =
     (source?.operationalRunInstance?.instanceId === run.instanceId && source.questionRequester) ||
-    (asker?.entry.$reportsToParent && asker.entry.$sidebarParentKey
-      ? { agentId: asker.agentId, sessionKey: asker.entry.$sidebarParentKey }
+    (agentId && handover?.$reportsToParent && handover.$sidebarParentKey
+      ? { agentId, sessionKey: handover.$sidebarParentKey }
       : undefined);
   if (!route) {
     return undefined;

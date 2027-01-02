@@ -240,6 +240,10 @@ it.each([
       );
     const peers = [
       [peer(f.owner, "both"), route.handedOver ? route.sessionKey : "agent:main:global"],
+      [
+        peer(adminRequestClient, "admin"),
+        route.handedOver ? route.sessionKey : "agent:main:global",
+      ],
       [peer(broadQuestionClient(f.owner), "answer-but-no-chat-send"), null],
       [peer(requesterMember, "chat-send-but-no-worker-answer"), null],
       [peer(f.owner, "old-client", false), undefined],

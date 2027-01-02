@@ -5,7 +5,7 @@ import type { GatewaySessionRow } from "../api/types.ts";
 import {
   createContext,
   createGatewayHarness,
-  createSessions,
+  createSessionsHarness,
 } from "../test-helpers/app-sidebar.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
@@ -36,7 +36,6 @@ async function menuFor(source: GatewaySessionRow, others: GatewaySessionRow[]) {
   const menu = await mountMenu({
     context: createContext(gateway.gateway, sessions.sessions),
     session: {
-      key: source.key,
       sidebarParentKey: source.sidebarParentKey,
       target: { key: source.key, agentId: "main" },
     },
