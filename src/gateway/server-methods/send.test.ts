@@ -1050,26 +1050,49 @@ describe("gateway send conversation ownership", () => {
   });
 
   it("preserves source transcript mirror order before message.action responses", async () => {
-    const firstMirrorDeferred = createDeferred<SessionTranscriptAppendResult>();
+    const controller = new AbortController();
+    const store = await import("../../media/store.remote.runtime.js");
+    using download = vi.spyOn(store, "saveRemoteMediaForStore").mockImplementationOnce(
+      ({ abortSignal }) =>
+        new Promise<never>((_, reject) => {
+          abortSignal?.addEventListener(
+            "abort",
+            () => {
+              const reason: unknown = abortSignal.reason;
+              reject(reason instanceof Error ? reason : new Error("Download aborted"));
+            },
+            { once: true },
+          );
+        }),
+    );
     registerMessageActionPlugin();
     mocks.dispatchChannelMessageAction.mockResolvedValue(
       jsonResult({ ok: true, messageId: "tg-ordered" }),
     );
+    let displayed: unknown;
     mocks.appendAssistantMessageToSessionTranscript
-      .mockReturnValueOnce(firstMirrorDeferred.promise)
+      .mockImplementationOnce(async () => {
+        const append = appendTranscriptCall(0);
+        const blocks = await append?.prepareDisplayContent();
+        append?.assertCurrent?.();
+        displayed = blocks;
+        return transcriptResult("message-first");
+      })
       .mockResolvedValueOnce(transcriptResult("message-second"));
 
+    const request = createTelegramSourceSendRequest(
+      "chat-123",
+      "first visible reply",
+      "idem-ordered-source-message-action-1",
+    );
     const first = startRequest(
-      createTelegramSourceSendRequest(
-        "chat-123",
-        "first visible reply",
-        "idem-ordered-source-message-action-1",
-      ),
+      { ...request, params: { ...request.params, mediaUrl: "https://example.test/chart.png" } },
       {
+        signal: controller.signal,
         client: agentRuntimeClient("agent:main:telegram:direct:chat-123"),
       },
     );
-    await waitForCalls(mocks.appendAssistantMessageToSessionTranscript);
+    await waitForCalls(download);
     const second = startRequest(
       createTelegramSourceSendRequest(
         "chat-123",
@@ -1082,14 +1105,23 @@ describe("gateway send conversation ownership", () => {
       },
     );
 
+    await waitForCalls(mocks.dispatchChannelMessageAction, 2);
     expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledTimes(1);
     expect(first.respond).not.toHaveBeenCalled();
     expect(second.respond).not.toHaveBeenCalled();
     expect(appendTranscriptCall(0)).toMatchObject({ text: "first visible reply" });
 
-    firstMirrorDeferred.resolve(transcriptResult("message-first"));
+    controller.abort();
+    expect(download.mock.calls[0]?.[0].abortSignal).toBe(controller.signal);
     await first.promise;
     await second.promise;
+    expect(displayed).toEqual([
+      { type: "text", text: "first visible reply" },
+      {
+        type: "text",
+        text: "Attachment sent to the channel. Preview unavailable in chat history.",
+      },
+    ]);
 
     expect(firstRespondCall(first.respond)[0]).toBe(true);
     expect(firstRespondCall(second.respond)[0]).toBe(true);
