@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -395,6 +395,65 @@ function provenanceScenario(defaults: ProvenanceCase, block?: ProvenanceBlock) {
 }
 
 describe("release Telegram QA workflow", () => {
+  it.each([
+    [WORKFLOW_PATH, "run_telegram", "Download raw candidate archive"],
+    [
+      ".github/workflows/qa-live-transports-convex.yml",
+      "run_live_telegram",
+      "Validate required QA credential env",
+    ],
+  ])("installs TDLib in the trusted skill before %s runs Telegram QA", (file, name, boundary) => {
+    const steps = job(name, file).steps ?? [];
+    const index = steps.findIndex((entry) => entry.name === "Prepare pinned TDLib before leasing");
+    expect(index).toBeGreaterThan(0);
+    expect(steps[index]).toMatchObject({
+      "working-directory": ".agents/skills/telegram-e2e-userbot/runtime",
+      run: "npm ci --include=optional --ignore-scripts --no-audit --no-fund",
+    });
+    const selectedDriver = ".agents/skills/telegram-e2e-userbot/scripts/user-driver.mjs";
+    expect(steps[index]?.if).toBe(
+      file === WORKFLOW_PATH ? undefined : `hashFiles('${selectedDriver}') != ''`,
+    );
+    expect(steps[index]?.env).toBeUndefined();
+    expect(steps.findIndex((entry) => entry.name === boundary)).toBeGreaterThan(index);
+  });
+
+  it("runs a frozen candidate CLI against the trusted skill for both driver generations", () => {
+    const lane = step("run_telegram", "Run Telegram live lane");
+    const skill = ".agents/skills/telegram-e2e-userbot";
+    expect(lane.env?.TELEGRAM_E2E_SKILL_DIR).toBe("${{ github.workspace }}/" + skill);
+    expect(lane.env?.CANDIDATE_ROOT).toBe("${{ steps.create_sut.outputs.candidate_root }}");
+    const run = requireRun("run_telegram", "Run Telegram live lane");
+    const launch = run.match(/^run_candidate_telegram_qa\(\) \(\n[\s\S]*?^\)$/mu)?.[0];
+    expect(launch).toBeTruthy();
+    expect(run.match(/^\s+run_candidate_telegram_qa \\$/gmu)).toHaveLength(2);
+    const root = tempDirs.make("openclaw-telegram-candidate-");
+    mkdirSync(join(root, "dist"));
+    writeFileSync(
+      join(root, "dist", "index.js"),
+      `
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const dir = path.join(process.env.TELEGRAM_E2E_SKILL_DIR, "scripts");
+      for (const file of ["telegram-test-credential.mjs", "telegram-test-api-proxy.mjs",
+          "user-driver.py", "user-driver.mjs"]) {
+        if (!fs.statSync(path.join(dir, file)).isFile()) throw new Error(file);
+      }
+      console.log(process.argv.slice(2).join(" "));
+    `,
+    );
+    const result = spawnSync("bash", ["-ceu", launch + "\nrun_candidate_telegram_qa --help"], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        CANDIDATE_ROOT: root,
+        TELEGRAM_E2E_SKILL_DIR: join(process.cwd(), skill),
+      },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe("qa telegram --help");
+  });
+
   it("keeps the workflow wiring explicit and secret-scoped", () => {
     const release = workflow(RELEASE_CHECKS_PATH);
     const caller = release.jobs?.qa_live_telegram_release_checks;
@@ -706,6 +765,57 @@ describe("release Telegram QA workflow", () => {
       'for path in \\\n            "$temp_root/workspace" \\\n            "${OPENCLAW_HOME:?}"',
     );
   });
+
+  it.runIf(process.platform === "linux").each(["absent", "existing", "symlink"] as const)(
+    "restores only existing SUT log ownership: %s",
+    (kind) => {
+      const launcher = sutScript("LAUNCHER");
+      const start = launcher.indexOf('workspace="${temp_root}/workspace"');
+      const end = launcher.indexOf("for path in \\\n", start);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).toBeGreaterThan(start);
+      const root = tempDirs.make("openclaw-telegram-log-owner-");
+      const workspace = join(root, "workspace");
+      const logs = join(workspace, "logs");
+      mkdirSync(workspace);
+      writeFileSync(join(workspace, "fixture"), "scenario fixture");
+      if (kind === "existing") {
+        mkdirSync(logs);
+        writeFileSync(join(logs, "run.log"), "existing log");
+      } else if (kind === "symlink") {
+        symlinkSync(tempDirs.make("openclaw-telegram-log-target-"), logs);
+      }
+      const result = spawnSync(
+        "/bin/bash",
+        ["--norc", "-ceu", `chown() { printf '%s\\0' "$@"; }\n${launcher.slice(start, end)}`],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH,
+            temp_root: root,
+            RUNNER_UID: "1001",
+            SUT_UID: "2001",
+            SUT_GID: "2002",
+          },
+        },
+      );
+      const owners = result.stdout.split("\0").filter(Boolean);
+      expect(owners.slice(0, 3)).toEqual(["-R", "1001:2002", workspace]);
+      expect(result.stderr).toBe("");
+      if (kind === "symlink") {
+        expect(result.status).not.toBe(0);
+        expect(owners).toHaveLength(3);
+        return;
+      }
+      expect(result.status, result.stderr).toBe(0);
+      expect(owners.slice(3)).toEqual(kind === "existing" ? ["-R", "2001:2002", logs] : []);
+      expect(readFileSync(join(workspace, "fixture"), "utf8")).toBe("scenario fixture");
+      expect(existsSync(logs)).toBe(kind === "existing");
+      if (kind === "existing") {
+        expect(readFileSync(join(logs, "run.log"), "utf8")).toBe("existing log");
+      }
+    },
+  );
 
   it("lets the SUT create suite locks without exposing the runner-owned config", () => {
     const createSut = sutScript();

@@ -22,6 +22,7 @@ import {
   applyEmbeddedToolEntryCap,
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { promptToolsAllowRestrictsTools } from "../tool-policy-scope.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import {
   TOOL_CALL_RAW_TOOL_NAME,
@@ -159,6 +160,7 @@ function filterTools<T extends NamedTool>(
 }
 
 export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: {
+  deferredEditors?: ReadonlySet<string>;
   diagnosticIdentity?: CatalogDiagnosticIdentity;
   tools: readonly T[];
   catalogRef?: ToolSearchCatalogRef;
@@ -188,10 +190,17 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
       : undefined;
   return {
     apply: (input: { toolsAllow?: string[]; forceToolNames?: readonly string[] } = {}) => {
-      const toolsAllow = mergeForcedEmbeddedAttemptToolsAllow(input.toolsAllow, {
+      const requested = mergeForcedEmbeddedAttemptToolsAllow(input.toolsAllow, {
         forceToolNames: input.forceToolNames,
       });
-      const allowedTools = filterTools(baselineTools, toolsAllow);
+      const hidden =
+        params.deferredEditors?.size && !promptToolsAllowRestrictsTools(requested)
+          ? params.deferredEditors
+          : undefined;
+      const toolsAllow = hidden ? undefined : requested;
+      const allowedTools = hidden
+        ? baselineTools.filter((tool) => !hidden.has(tool.name) || getPluginToolMeta(tool))
+        : filterTools(baselineTools, toolsAllow);
       if (!catalog) {
         finalizeAgentToolAvailability(allowedTools.filter(isAgentTool));
         warnLargeCatalog(allowedTools, params.diagnosticIdentity);
@@ -204,7 +213,11 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
         };
       }
       const allowedEntries = applyEmbeddedToolEntryCap(
-        catalog.entries,
+        hidden
+          ? catalog.entries.filter(
+              (entry) => !hidden.has(entry.name) || getPluginToolMeta(entry.tool),
+            )
+          : catalog.entries,
         toolsAllow,
         (entry) => entry.tool,
         (entry, tool) => ({ ...entry, tool }),

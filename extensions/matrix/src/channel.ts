@@ -61,9 +61,14 @@ import {
 } from "./matrix/accounts.js";
 import { prepareMatrixConversationRouteOwnersAsync } from "./matrix/conversation-route-owner.js";
 import { normalizeMatrixUserId, resolveMatrixDirectTarget } from "./matrix/monitor/allowlist.js";
-import { buildMatrixRoomScopeTree, resolveMatrixRoomScopePath } from "./matrix/monitor/rooms.js";
+import {
+  buildMatrixRoomScopeTree,
+  resolveMatrixRoomConfig,
+  resolveMatrixRoomScopePath,
+} from "./matrix/monitor/rooms.js";
 import type { MatrixProbe } from "./matrix/probe.js";
 import {
+  isMatrixRoomId,
   normalizeMatrixMessagingTarget,
   normalizeMatrixResolvableTarget,
   resolveMatrixDirectUserId,
@@ -131,6 +136,29 @@ function resolveMatrixGroupScope(params: ChannelGroupContext, useMonitorToolPoli
     tree,
     path: resolveMatrixRoomScopePath({ tree, roomId, aliases }),
   };
+}
+
+function resolveMatrixGroupSystemPrompt(
+  params: ChannelGroupContext & { chatType: string },
+): string | undefined {
+  const roomId = normalizeMatrixResolvableTarget(params.groupId ?? "");
+  if (params.chatType === "direct" || !roomId) {
+    return undefined;
+  }
+  const accountId = params.accountId ?? resolveDefaultMatrixAccountId(params.cfg);
+  const rooms = resolveMatrixRoomToolPolicyProjection({
+    cfg: params.cfg,
+    accountId,
+    config: resolveMatrixAccountConfig({ cfg: params.cfg, accountId }),
+  });
+  const { config, matchSource } = resolveMatrixRoomConfig({ rooms, roomId, aliases: [] });
+  const isKnownRoom = normalizeMatrixResolvableTarget(params.groupChannel ?? "") === roomId;
+  const hasUnresolvedRoom = Object.keys(rooms ?? {}).some(
+    (key) => key !== "*" && !isMatrixRoomId(normalizeMatrixResolvableTarget(key)),
+  );
+  return matchSource === "direct" || (isKnownRoom && !hasUnresolvedRoom)
+    ? config?.systemPrompt
+    : undefined;
 }
 
 function resolveMatrixDirectoryAccount(cfg: CoreConfig, accountId?: string | null) {
@@ -412,6 +440,7 @@ export const matrixPlugin: ChannelPlugin<ResolvedMatrixAccount, MatrixProbe> =
           const policy = resolveScopeToolsPolicy(scope);
           return { ...policy, deny: policy?.deny ?? [] };
         },
+        resolveSystemPrompt: resolveMatrixGroupSystemPrompt,
       },
       conversationBindings: {
         supportsCurrentConversationBinding: true,

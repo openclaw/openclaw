@@ -21,6 +21,7 @@ import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../se
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-transcript-admission.js";
 import { sameModelRoute } from "../../shared/model-key.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import {
   buildFallbackNotice,
   resolveFallbackNoticeAudience,
@@ -53,7 +54,7 @@ import {
 } from "./agent-runner-utils.js";
 import { deliverBlockReply, hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
 import { beginReplyOperationFinalizationWork } from "./reply-run-finalization-lease.js";
-import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
+import { isChatExecCompletion, resolveReplyRunTrigger } from "./reply-turn-kind.js";
 import {
   bindSourceReplyDeliveryRuntime,
   createSourceReplyDeliveryRuntime,
@@ -143,7 +144,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       cfg: runtimeConfig,
     });
   const explicitCli =
-    trigger === "user" &&
+    (trigger === "user" || isChatExecCompletion(effectiveRun)) &&
     isExplicitCliSelection({
       modelOverrideSource: effectiveRun.modelOverrideSource,
       runtimeOverrideSource: params.liveModelSwitchRuntimeEntry
@@ -181,6 +182,11 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         ...buildRunEntrySelection(selection, turn.followupRun.run),
         sessionEntry: turn.getActiveSessionEntry(),
         pinnedHarnessId,
+        onCliSlotSuspension: eventExecution?.execCompletion
+          ? (suspension) => {
+              params.state.cliSlotSuspension = suspension;
+            }
+          : undefined,
       },
       thinking: {
         ...buildRunEntryThinking(queuedRun, speedEntry?.thinkingLevel),
@@ -311,6 +317,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         const onBlockReply = turn.opts?.onBlockReply;
         if (
           onBlockReply &&
+          !isInternalMessageChannel(turn.opts?.providerNoticeDeliveryChannel) &&
           route.stage === "fallback" &&
           !route.selectionChanged &&
           runOptions.previousAttempts?.length &&

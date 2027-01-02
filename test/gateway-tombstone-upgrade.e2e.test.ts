@@ -111,7 +111,7 @@ it("refuses a tombstoned root without its requester and completes a fresh Gatewa
           ),
           signal,
         );
-      await waitForIdleHistory("The original requester's sign-in was not saved");
+      await waitForIdleHistory("the permissions it ran with were not saved");
       expect(
         await client.request(
           "chat.send",

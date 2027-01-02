@@ -592,8 +592,8 @@ it.each([
           controllerSessionKey: requesterKey,
           controllerAgentId: "main",
         });
-        expect(context).toContain('run_json="nested"');
-        expect(context).toContain("requester_continuation=pending");
+        expect(context?.results).toContain('run_json="nested"');
+        expect(context?.results).toContain("requester_continuation=pending");
         expect(startedTurns).toEqual([]);
         return;
       }

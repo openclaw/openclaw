@@ -108,6 +108,34 @@ describe("noteSecurityWarnings gateway exposure", () => {
     });
   });
 
+  it.skipIf(process.platform === "win32")(
+    "names the setting, file and command for secret files",
+    async () => {
+      await withTestDir({ prefix: "openclaw-doctor-secret-file-" }, async (dir) => {
+        const file = path.join(dir, "login");
+        const config: OpenClawConfig = {
+          gateway: { auth: { token: { source: "file", provider: "login", id: "value" } } },
+          secrets: { providers: { login: { source: "file", path: file, mode: "singleValue" } } },
+        };
+        const check = async () =>
+          (await collectSecurityWarnings(config)).find(
+            (finding) => finding.checkId === "doctor.secret_file",
+          );
+        await fs.writeFile(file, "synthetic", { mode: 0o600 });
+        expect(await check()).toBeUndefined();
+
+        await fs.chmod(file, 0o644);
+        expect((await check())?.detail).toMatch(/^gateway\.auth\.token: .*chmod 600 .*login/u);
+
+        await fs.chmod(file, 0o666);
+        const refused = await check();
+        expect(refused?.detail).toMatch(/^gateway\.auth\.token: .*chmod go-w .*login/u);
+        expect(refused?.remediation).toContain("openclaw secrets reload");
+        expect(refused?.remediation).toContain("openclaw gateway start");
+      });
+    },
+  );
+
   it("does not let pending legacy exec approvals abort Doctor security checks", async () => {
     await withTestDir({ prefix: "openclaw-doctor-security-legacy-" }, async (home) => {
       const stateDir = path.join(home, ".openclaw");

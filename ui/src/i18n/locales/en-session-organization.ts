@@ -1,7 +1,9 @@
 import type { TranslationMap } from "../lib/types.ts";
+import { registerSessionAutomationEnglish } from "./en-session-automation.ts";
 import { registerSessionOrganizationSharedEnglish } from "./en-session-organization-shared.ts";
 import { en } from "./en.ts";
 
+const automation = registerSessionAutomationEnglish.catalog.sessionsView;
 const sharedSessions = registerSessionOrganizationSharedEnglish.catalog.sessionsView;
 const sharedWorktrees = registerSessionOrganizationSharedEnglish.catalog.worktrees;
 
@@ -21,6 +23,13 @@ const enSessionOrganization = {
       "cleanup-failed": "cleanup failed",
     },
     draftCleanupFailed: en.sessionsView.draftCleanupFailed,
+    automationsStillOn: automation.automationsStillOn,
+    automationsPause: automation.automationsPause,
+    automationsAdminOnly: automation.automationsAdminOnly,
+    automationsUnchecked: automation.automationsUnchecked,
+    automationsTryAgain: automation.automationsTryAgain,
+    automationsPaused: automation.automationsPaused,
+    archiveAutomationSkipped: automation.archiveAutomationSkipped,
     title: sharedSessions.title,
     subtitle: sharedSessions.subtitle,
     store: "Store: {path}",
@@ -65,9 +74,8 @@ const enSessionOrganization = {
     transcriptSearchIndexing: "Results may be incomplete. Search again shortly.",
     transcriptSearchArchivedExcluded: sharedSessions.transcriptSearchArchivedExcluded,
     transcriptSearchEmpty: "No messages match your search.",
-    transcriptSearchEmptyRecent:
-      "No matching messages in recent history. Add a distinctive word to search older messages.",
     transcriptSearchMatches: "Message matches: {count}",
+    transcriptSearchOtherForks: "Also in other forks: {count}",
     transcriptSearchTruncated: "More matches may exist. Refine your search.",
     user: en.sessionsView.user,
     assistant: en.sessionsView.assistant,
@@ -115,7 +123,6 @@ const enSessionOrganization = {
     showChildSessions: en.sessionsView.showChildSessions,
     hideChildSessions: en.sessionsView.hideChildSessions,
     childSessions: en.sessionsView.childSessions,
-    showMoreChildren: en.sessionsView.showMoreChildren,
     pinned: "Pinned",
     unread: en.sessionsView.unread,
     incognito: en.sessionsView.incognito,
@@ -175,6 +182,7 @@ const enSessionOrganization = {
     archiveSessionNestedOther:
       "“{session}” has {count} directly nested sessions. If you archive only this session, those nested sessions move to the top level.",
     archiveThisSession: "Archive only this session",
+    archiveTreeEffects: "If you archive all: {effects}",
     archiveSessionNestedOffline:
       'Archive only "{session}"? Its directly nested sessions move to the top level. Reconnect to archive the complete subtree.',
     archiveAllSessions: "Archive all ({count})",
@@ -195,6 +203,36 @@ const enSessionOrganization = {
     automationPauseMore: "+{count} more",
     archiveAnyway: "Archive anyway",
     deleteAnyway: "Delete anyway",
+    deleteAutomationUnverified:
+      "Chat deleted, but some of its automations may still run. Turn them off in Automations.",
+    deleteAutomationUnavailable:
+      "Could not check all linked automations. Review them in Automations, then try again.",
+    deleteAutomationChanged:
+      "The linked automations changed. Review them again before deleting the chat.",
+    archiveAdminOnly: automation.archiveAdminOnly,
+    restoredReview: automation.restoredReview,
+    restoredReviewAction: automation.restoredReviewAction,
+    restoredBatch: automation.restoredBatch,
+    resumeTitle: automation.resumeTitle,
+    resumeMessage: automation.resumeMessage,
+    resumeAction: automation.resumeAction,
+    resumeCancel: automation.resumeCancel,
+    resumeNone: automation.resumeNone,
+    resumeChanged: automation.resumeChanged,
+    resumeResults: automation.resumeResults,
+    resumeSucceeded: automation.resumeSucceeded,
+    resumeEnabled: automation.resumeEnabled,
+    resumePaused: automation.resumePaused,
+    resumeSkipped: automation.resumeSkipped,
+    resumeUnknown: automation.resumeUnknown,
+    resumeRetry: automation.resumeRetry,
+    automationArchiveIncomplete: "Some linked automations couldn’t be listed.",
+    automationArchiveEffects:
+      "Temporary automations created here stop now. Recover them in Automations before they expire. Other linked automations pause.",
+    automationArchiveRetention:
+      "Temporary automations created here stop now. You have {period} to recover them in Automations before permanent deletion. Other linked automations pause.",
+    automationEnds: "Stops now · Temporary",
+    automationPauses: "Pauses",
     archiveTreeRootRequired:
       "Archive the parent session and its nested sessions, not an individual subagent session.",
     archiveRunningSessions:
@@ -277,12 +315,16 @@ const enSessionOrganization = {
     loadMore: "Load more",
     filtersActive: "Filters, {count} active",
     person: "Person",
+    device: "Device",
+    allDevices: "All devices",
+    gatewayDevice: "Gateway",
+    noDevice: "No device",
     allGroups: "All groups",
     allPeople: "Everyone",
     sort: "Sort",
     subagentCountOne: "1 subagent",
     subagentCountOther: "{count} subagents",
-    viaChannel: "via {channel}",
+    viaChannel: sharedSessions.viaChannel,
     viaAutomation: "via automation",
     alsoShow: "Also show",
     globalSession: "Global session",
@@ -395,9 +437,8 @@ const enSessionOrganization = {
       renameRejected: "Couldn’t rename {name}.",
       removeRejected: "Couldn’t remove {name}.",
       deleteCheckoutRejected: "Couldn’t delete the checkout for {name}.",
-      writeUnconfirmed: "Couldn’t confirm changes to {name}.",
-      checkProject: "Reload this page and check the project before trying again.",
-      checkCheckout: "Check the project and its checkout on the Gateway before trying again.",
+      checkoutUnchecked: "{name} was removed, but its folder may still be there.",
+      checkoutUncheckedPath: "Check {path} on the Gateway.",
       refreshFailed: "Change saved, but the project list didn’t refresh.",
       reloadList: "Reload this page to see the current project list.",
       dialogFailed: "Couldn’t open the project dialog.",

@@ -17,6 +17,7 @@ import {
   resolveLegacyProfileWorkspaceMigrationPaths,
   resolvePendingLegacyProfileWorkspaceMigrationPaths,
 } from "./state-migrations.state-dir.js";
+import { legacyStateMigrationPreludeLayout } from "./state-migrations.step-layout.js";
 import type {
   LegacyStateMigrationEndpoint,
   LegacyStateMigrationInvocationPurpose,
@@ -28,23 +29,12 @@ export function buildUnresolvedBlockedPreludeSteps(
   mode: LegacyStateMigrationMode,
   invocationPurpose: LegacyStateMigrationInvocationPurpose,
 ): LegacyStateMigrationStep[] {
-  const ids = [
-    ...(mode === "doctor" && invocationPurpose === "doctor"
-      ? [
-          "session-entry-state-preparation",
-          "media-persistence",
-          "session-entry-state",
-          "cold-navigation",
-        ]
-      : []),
-    ...(invocationPurpose === "doctor" ? ["transcript-directives"] : []),
-    ...(mode === "doctor" && invocationPurpose === "doctor"
-      ? ["worker-placement-execution-mode"]
-      : []),
-    ...(mode === "doctor"
-      ? ["profile-workspace", "plugin-migration-preparation", "orphan-session-keys"]
-      : []),
-  ];
+  const ids = legacyStateMigrationPreludeLayout.flatMap(([id, scope]) =>
+    (scope === "doctor-run" || mode === "doctor") &&
+    (scope === "doctor-mode" || invocationPurpose === "doctor")
+      ? [id]
+      : [],
+  );
   return ids.map((id) => ({
     id,
     phase: "shared",

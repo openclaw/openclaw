@@ -1,10 +1,16 @@
-import { threadId } from "node:worker_threads";
+import {
+  getEnvironmentData,
+  isMainThread,
+  setEnvironmentData,
+  threadId,
+} from "node:worker_threads";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-maintenance-context.js";
 
 export type DatabaseProcessRole = "gateway" | "cli-oneshot";
 
+const CLI_WORKER_ORIGIN = "openclaw.database.cliWorkerOrigin";
 const processRole = resolveGlobalSingleton(
   Symbol.for("openclaw.databaseProcessRole"),
   (): { role?: DatabaseProcessRole } => ({}),
@@ -15,10 +21,26 @@ export function installDatabaseProcessRole(role: DatabaseProcessRole): void {
     throw new Error(`Database process role is already ${processRole.role}; cannot become ${role}`);
   }
   processRole.role ??= role;
+  if (isMainThread && role === "cli-oneshot") {
+    setEnvironmentData(CLI_WORKER_ORIGIN, true);
+  }
+}
+
+export function isOneShotCliWorker(): boolean {
+  return !isMainThread && getEnvironmentData(CLI_WORKER_ORIGIN) === true;
 }
 
 export function getDatabaseProcessRole(): DatabaseProcessRole | undefined {
   return processRole.role;
+}
+
+/** Whether synchronous database work here would hold up the Gateway's other chats. */
+export function isGatewayMainThread(): boolean {
+  return (
+    threadId === 0 &&
+    processRole.role === "gateway" &&
+    !getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance
+  );
 }
 
 let admissionDepth = 0;

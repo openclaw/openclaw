@@ -10,6 +10,7 @@ import {
   NODE_SYSTEM_RUN_COMMANDS,
   NODE_SYSTEM_RUN_PTY_CAPABILITY,
   NODE_TERMINAL_UPLOAD_COMMAND,
+  NODE_UPDATE_COMMAND,
 } from "../infra/node-commands.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../shared/node-desktop-stream.js";
 import type { listRegisteredNodeHostCapsAndCommands } from "./plugin-node-host.js";
@@ -41,6 +42,7 @@ export function buildNodeHostManifest(params: {
   installedAppsSharingEnabled: boolean;
   desktopStreamingEnabled: boolean;
   ephemeral: boolean;
+  selfUpdate: boolean;
   pathEnv: string;
 }) {
   const { pluginManifest, commandAllowlist } = params;
@@ -67,6 +69,7 @@ export function buildNodeHostManifest(params: {
   const commands = [
     ...new Set([
       ...builtins.flatMap(([, ids]) => ids),
+      ...(params.selfUpdate ? [NODE_UPDATE_COMMAND] : []),
       ...pluginManifest.commands.filter(
         (command) =>
           !params.ephemeral || (command !== "screen.snapshot" && command !== "computer.act"),

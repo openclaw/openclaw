@@ -787,6 +787,52 @@ describe("beforeDeliver in reply dispatcher", () => {
     },
   );
 
+  const rejected = () =>
+    new PlatformMessageNotDispatchedError("rejected", { cause: undefined, retryable: false });
+  it.each([
+    {
+      name: "rejected block",
+      kind: "block",
+      error: rejected,
+      outcome: "failed-before-deliver",
+      pending: false,
+    },
+    {
+      name: "partly sent block",
+      kind: "block",
+      error: () => createChannelPartialDeliveryError(rejected(), { visibleReplySent: true }),
+      outcome: "failed-deliver",
+      pending: true,
+    },
+    {
+      name: "unclear block",
+      kind: "block",
+      error: () => new Error("send outcome unknown"),
+      outcome: "failed-deliver",
+      pending: true,
+    },
+    {
+      name: "rejected final",
+      kind: "final",
+      error: rejected,
+      outcome: "failed-deliver",
+      pending: false,
+    },
+  ] as const)("records $outcome for a $name", async ({ kind, error, outcome, pending }) => {
+    const payload = { text: "Answer" };
+    const dispatcher = createReplyDispatcher({
+      deliver: async () => {
+        throw error();
+      },
+    });
+    const capture = captureReplyDispatchDeliveryOutcome(payload);
+    dispatcher[kind === "block" ? "sendBlockReply" : "sendFinalReply"](payload);
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+    await expect(capture.promise).resolves.toBe(outcome);
+    expect(capture.hasPendingDelivery()).toBe(pending);
+  });
+
   it.each(
     (["raw", "prepared"] as const).flatMap((operation) => [
       { operation, replaced: false },

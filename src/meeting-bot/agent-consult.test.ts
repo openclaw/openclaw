@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { CommandLane } from "../process/lanes.js";
 import type { RealtimeVoiceBridgeSession } from "../talk/session-runtime.js";
 
 const consultRealtimeVoiceAgent = vi.hoisted(() => vi.fn(async () => ({ text: "done" })));
@@ -80,6 +81,7 @@ it.each([
       spawnedBy: `agent:${expected}:main`,
       contextMode,
       runner: "agent-turn",
+      lane: CommandLane.Talk,
     }),
   );
   expect(submitToolResult).toHaveBeenCalledTimes(1);

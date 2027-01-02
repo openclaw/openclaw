@@ -17,6 +17,11 @@ import {
   getSubagentRunByRunId,
   resetSubagentRegistryForTests,
 } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
+import {
+  onTrustedInternalDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+} from "../infra/diagnostic-events.js";
+import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
 import {
   findSessionControllerEntry,
@@ -90,10 +95,10 @@ function deliveredLeafAnswers(input: string[], leaves: SpawnReceipt[]): string[]
   const pendingRows = input.flatMap((message) => {
     const snapshot = message
       .split("\n")
-      .find((line) => line.startsWith('"') && line.includes("## Child results awaiting delivery"));
+      .find((line) => line.startsWith('"') && line.includes("## Child Results Awaiting Delivery"));
     const data: unknown = snapshot ? JSON.parse(snapshot) : message;
     const section =
-      typeof data === "string" ? data.split("## Child results awaiting delivery\n")[1] : undefined;
+      typeof data === "string" ? data.split("## Child Results Awaiting Delivery\n")[1] : undefined;
     return section?.split("\n\n", 1)[0]?.split("\n") ?? [];
   });
   return LEAF_ANSWERS.flatMap((answer, index) => {
@@ -327,6 +332,18 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
         });
       const wait = (runId: string) =>
         gateway.client.request<{ status: string }>("agent.wait", { runId, timeoutMs: 30_000 });
+      const completed = new Map<string, DiagnosticTraceContext>();
+      const harnesses = new Map<string, DiagnosticTraceContext>();
+      const unsubscribe = onTrustedInternalDiagnosticEvent(
+        (event) => {
+          if (event.type === "run.completed" && event.runId && event.trace) {
+            completed.set(event.runId, event.trace);
+          } else if (event.type === "harness.run.started" && event.runId && event.trace) {
+            harnesses.set(event.runId, event.trace);
+          }
+        },
+        { include: ["run.completed", "harness.run.started"] },
+      );
       try {
         await within(gateway.server.startupSettled);
         await wait((await send(ROOT)).runId);
@@ -437,6 +454,24 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
             ...new Set(answers),
           ]);
         }
+        if (revocation === "none") {
+          await waitForDiagnosticEventsDrained();
+          const harness = expectDefined(harnesses.get(settleRun.runId), "queued wake harness");
+          const run = expectDefined(completed.get(settleRun.runId), "queued wake run");
+          const queuedChildren = leaves.filter(
+            (_, index) => expectedAnswers[index]?.runId === settleRun.runId,
+          );
+          expect(queuedChildren.map((child) => completed.get(child.runId))).toContainEqual(
+            expect.objectContaining({
+              traceId: harness.traceId,
+              spanId: expectDefined(harness.parentSpanId, "wake harness parent"),
+            }),
+          );
+          expect(run).toMatchObject({
+            traceId: harness.traceId,
+            parentSpanId: expectDefined(harness.spanId, "wake harness span"),
+          });
+        }
         const history = await gateway.client.request<{ messages: Array<{ customType?: string }> }>(
           "chat.history",
           { sessionKey: runner.childSessionKey },
@@ -453,6 +488,7 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
           failedReplies: revocation === "model error" ? 1 : 0,
         });
       } finally {
+        unsubscribe();
         model.allowEffect();
         model.allowFollowupReply();
         model.releaseLeaf();

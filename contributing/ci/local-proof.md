@@ -71,11 +71,10 @@ declarations, and follow imported dependencies. Every existing lint target and
 rule still runs, including source CommonJS test preloads. The CLI `--tsconfig`
 option controls import resolution; it does not replace these discovery projects.
 
-Current CI core-test rows combine their paired stripes into one queue of fresh
-compiler processes, with the same two-child limit. Each independent graph runs
-in incremental project mode: solution-build mode can miss an added root whose
-timestamp predates restored build information. Frozen targets keep their
-original stripe invocations. Per-graph elapsed times appear in the job log.
+Each core type job runs up to two compiler processes. See [type-check jobs by target](runners.md#type-check-jobs-by-target)
+for the full and paired layouts. Each graph uses incremental project mode because
+solution-build mode can miss an added root whose timestamp predates restored
+build information. The job log shows elapsed time per graph.
 
 CI type jobs start without restored compiler state. Updating older build information
 can require declaration-signature computation and dependency invalidation that a
@@ -83,8 +82,7 @@ fresh check avoids. A same-checkout six-graph comparison with one-hour-old state
 took 295.27 seconds versus 157.81 seconds cold; both runs checked every graph.
 CI therefore does not publish or restore `.artifacts/tsgo-cache`, including in the
 changed-graph queue. Local commands retain incremental state for repeated checks
-in the same checkout. Compiler selection, graph membership, concurrency, and
-frozen-target commands remain unchanged.
+in the same checkout.
 
 Oxlint keeps `eslint/no-redeclare` enabled for JavaScript. For `.ts`, `.tsx`,
 `.mts`, and `.cts`, `tsgo` owns declaration validity, including intentional
@@ -288,23 +286,270 @@ using that route.
 
 ## Workflow lint tools
 
-`pnpm check:workflows` requires actionlint built from the revision pinned in
-`scripts/check-workflows.mts` and `.pre-commit-config.yaml`. Released and unknown
-builds intentionally use the pinned fallback on every platform. Install Go to
-let the wrapper acquire that revision, or use the pinned pre-commit hook.
+Run `pnpm check:workflows` from the repository root. It checks the workflow
+files with upstream actionlint and zizmor, then checks the CI Git owner script,
+composite action inputs and conflict markers.
 
-The zizmor check also requires pre-commit, the Python `pre_commit` module, or
-Python 3.10+ with venv support so the wrapper can install its pinned pre-commit
-runtime. A matching installed actionlint does not remove this requirement.
+The command uses actionlint built from the revision in `.pre-commit-config.yaml`.
+If the installed version differs, it reuses a verified local build or tries
+`go install` for that revision, then the pinned Go hook. The checker builds once
+in a private temporary directory. It saves the verified executable for offline use
+when the cache permits and removes the temporary directory after the run. If the cache
+fills up, the temporary build still works. If Go cannot install the revision, the
+checker tries the pinned hook without a second download attempt.
+On Unix, new Go and Cargo builds use private
+permissions even with a shared umask. A mismatched cached build stops the run.
+An inaccessible or shared Go cache leaves the pinned hook available, even after a successful build.
+Go can append `+dirty` when it builds inside that cache. The checker accepts
+this suffix only for a completed hook with the pinned Git revision and no
+changes to tracked files. This check leaves the restored Git index untouched.
 
-For offline use, have a pre-commit runtime and its zizmor hook cached, plus
-either a matching installed actionlint or the pinned actionlint hook cached.
-With pre-commit installed, prime both hook environments while online:
+If a hook needs to be set up, the checker looks for prek 0.6.2 on PATH. On
+Windows this includes a global npm installation of `@j178/prek`. Both the
+plain Cargo version and the official release build with its Git revision
+are accepted. The checker verifies the two repository pins before launching a
+scanner. With the checked-in settings, the tools receive regular `.yml` and `.yaml`
+files in `.github/workflows` in filename order. An installed or Go-built
+actionlint also follows links to regular files and rejects directories,
+broken links and other non-file inputs with a workflow suffix. The stock
+hooks skip non-regular entries.
 
-```bash
-pre-commit run actionlint --all-files
-pre-commit run zizmor --all-files
-```
+On Windows, the checker enables [long paths](https://gitforwindows.org/faq.html)
+for Git in the hook process. This lets Git check out actionlint's nested
+fixtures in a deep cache without changing your Git configuration.
+
+The checker batches long paths to fit the Windows command line. It checks later batches after lint findings. For zizmor,
+each serial hook group needs at least one usable file, even when the checker
+splits a group across several commands. When a completed hook is available, its executable
+path counts toward the group size even if zizmor runs from PATH. Otherwise the
+checker counts the hook name. It prints every skipped-file warning and reports one
+empty-input error for a group only if none of its commands audited a file. Each group fits within 30,720 UTF-16
+code units on Windows. On Linux and macOS, the checker subtracts the environment
+and 2 KiB of headroom from `getconf ARG_MAX`, then limits groups to 4–128 KiB.
+It also looks for `getconf` in `/usr/bin` and `/bin` when the tool path is
+restricted. If the query fails, Linux uses the process stack limit on glibc or
+the 128 KiB limit on musl. macOS queries `kern.argmax` with `sysctl`. If the
+checker cannot determine the limit, restore `getconf` and retry.
+
+For standard hooks the checker also looks for a completed native scanner in
+the configured pre-commit store, then in OpenClaw's private store. A verified
+scanner can run without its original runner, Python or Go. The checker inspects
+the indexed checkout even when Git supplies a different working tree or index.
+It prefers the environments from the v2026.12.26 workflow (`python3.14` for
+zizmor and `system` for actionlint), then tries other completed versions in
+descending natural order. On platforms with a pinned zizmor wheel, the
+checker verifies the cached executable's digest before probing its version.
+On macOS, Node and the Python that populated the store can run under different
+architectures. Both pinned macOS binaries are eligible if they launch and pass
+the version check. Running an Intel binary on Apple silicon requires
+[Rosetta](https://support.apple.com/en-us/102527). Windows x64 can also use a
+pinned x86 executable from a 32-bit Python installation. New downloads always
+use the wheel selected for the current runtime.
+
+To skip one scanner, use `SKIP=actionlint pnpm check:workflows` or
+`SKIP=zizmor pnpm check:workflows`. The repository checks still run.
+The standard actionlint hook runs with `SKIP`, `PREK_SKIP` and `PREK_BINARY`
+cleared after selection. If it needs a runner, the checker tries an installed
+prek 0.6.2 first.
+On platforms with a prek npm package and a cached actionlint hook, it checks
+whether pnpm can run that version offline. If pnpm cannot launch or validate
+the hook, it tries an installed `pre-commit` or `python3 -m pre_commit` before
+asking pnpm to download prek. The checker asks the downloaded package for
+its version first. If pnpm cannot fetch it, the checker tries the temporary
+pre-commit environment. A version mismatch stops the check. After verification
+the checker runs the package offline and propagates any hook failure.
+Stock hooks split long file lists into batches.
+An installed runner can still need Git or Go downloads on its first run.
+
+The checker verifies both upstream pins before either scanner runs. It checks
+the configuration after each scan and fails if the file has changed. Changing a
+hook, repeating its ID, using a scanner name as an alias or setting global
+options sends the affected checks to a hook runner. A new remote revision
+also goes through the runner until its manifest has been checked for aliases.
+
+For custom hooks the runner reads `.pre-commit-config.yaml` from the checkout.
+The checker compares its bytes with the original before each runner invocation
+and after each scan. If they differ, inspect the changes and rerun the check.
+It resolves aliases, stages, language versions and dependencies in configuration
+order. This includes local and third-party hooks selected by the same name.
+The checker passes the candidate workflow paths and the original `SKIP` value.
+It stops if the runner fails or if a hook adds, removes or edits a workflow.
+That includes untracked files and the targets of links. If the checker can
+read a file’s metadata but lacks permission to read its contents, it compares
+identity, size and timestamps so the runner can apply its path filters. If
+permissions prevent checking the target’s metadata, the check fails.
+
+For customized hooks the checker tries `pre-commit`, an installed
+`python3 -m pre_commit` module, then prek 0.6.2. If none is installed and
+`python3` has `venv` support, the checker installs pre-commit in a private
+temporary environment. It uses [4.6.2](https://pypi.org/project/pre-commit/4.6.2/)
+on Python 3.10 and [4.7.0](https://pypi.org/project/pre-commit/4.7.0/) on
+Python 3.11 or newer. This can require a package download.
+The checker removes the environment on success or failure. A hook failure
+stops the check. The standard configuration needs no Python installation.
+
+To work offline, run the check once with your intended config and runner
+while online. Keep that runner's store at the same path. The checker leaves
+`PRE_COMMIT_HOME` and `PREK_HOME` as you set them. If you leave them unset,
+the runner chooses its default. Use a store only you can write to. Custom
+hooks use the same store and trust settings as a direct invocation of the
+runner. The runner may load manifests for other
+repositories in the same file, including skipped hooks. A store containing
+only the scanner executable can still require a download.
+
+Keep the checkout and its configuration in place. Both `pre-commit gc` and
+`prek cache gc` use the saved configuration path to identify hooks still in use.
+If you move the checkout or change hooks, run the check again before going offline.
+
+Under prek, you can skip a scanner by ID or alias, including a root selector
+such as `.:actionlint`. The checker asks [prek list](https://github.com/j178/prek/blob/v0.6.2/crates/prek/src/cli/list.rs#L40-L58)
+which hooks match at the pre-commit stage. It keeps unrelated skips in `SKIP` and sets
+`PREK_QUIET=0` for that query so it can read the result even in quiet mode.
+The query reads manifests and resolves aliases and stages without running
+the hooks. An empty selection fails the check. If you skip only the scanner's
+alias, other hooks that match the scanner's ID still run.
+Aliases go through the runner's own selectors. In particular, prek treats
+`lint:ci` as a hook in a project and pre-commit reads it as a literal name.
+If you use Python-specific expressions such as `(?a)`, install pre-commit.
+
+For the standard actionlint hook the checker uses the configured `PREK_HOME`
+or the platform default when the store and its cached actionlint binary are protected against writes by
+other users. This includes the staging area, hook sources, managed Go
+toolchain and module cache used for rebuilds. A cached Go hook matching the repository,
+revision and dependencies must point back to its own installation, either
+directly or through a protected store alias. To reuse prek offline, restore both
+the pinned checkout in `repos/` and the compiled hook in `hooks/` at their original
+paths. The installation record needs the Go language version and the
+`extra` map [written by prek](https://github.com/j178/prek/blob/8b60ba11d50f6c73a33886d70a78876893a6b925/crates/prek/src/hook.rs#L906-L919).
+The checker looks for a completed hook in the configured store, the platform
+default and the private OpenClaw caches, in that order. It asks the selected
+prek runner to validate the checkout without fetching. If validation rejects a
+store, the checker skips it for the rest of that scan. If the npm runner or hook
+is missing, the checker prefers an installed pre-commit runner over a download.
+If you uninstall Go, the checker can still use the hook offline when
+other users cannot recreate the toolchain directory.
+Both prek and completed Go hooks put the hook's bin directory first on PATH,
+then the managed toolchain if present. The checker verifies the default
+ShellCheck and Pyflakes commands before using those directories.
+
+A moved cache with stale paths falls back to a private store. On Unix the checker
+uses a private file creation mask for prek and for pre-commit when populating
+a checker-managed store. Pre-commit keeps the caller's mask for an existing
+installation in its own store. If prek cannot write its log, locks or config
+tracking file, the checker tries a private workflow cache. If no prek store
+passes the permission checks, a compatible installed pre-commit can still
+run the hook. It groups zizmor inputs itself when the workflow list fits
+on one command line. A failed verification or
+lint error stops the check. The checker keeps each hook config at a stable
+path so `prek cache gc` can preserve the hook for offline checks. If it cannot
+restore a missing config in place, it can write the config to a separate
+private cache and keep using the verified checkout and compiled hook.
+A different file at the same path fails verification and stays untouched.
+Workflow names go to prek over standard input so spaces and characters such
+as `&` reach the hook intact. If the path to `pnpm.cmd` itself contains
+`&` or `%`, install `@j178/prek@0.6.2` globally with npm. The checker
+can then use the package's Node entry point directly. A lint failure stops
+the command.
+
+For the standard scanners, the checker waits up to 250 ms for the pre-commit
+cache index lock. Use `OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS` to set a value
+from 0.001 to 2147483.647 seconds. This does not limit scanner execution.
+Cached checkouts must match the pinned revision. A missing or incomplete
+installation can use a private store. On Windows the checker keeps a staged
+stock config on the checkout drive and uses a shorter temporary path when needed.
+
+For ordinary zizmor hooks the command uses version 1.31.1 from PATH or a
+completed hook environment. On macOS Intel and Apple silicon, Linux x64/ARM64/ARMv7 with a
+matching glibc or musl 1.2+ ABI, and Windows x86/x64, it can also download the pinned
+upstream wheel and install its verified executable under
+`$XDG_CACHE_HOME/openclaw/check-workflows` (default
+`~/.cache/openclaw/check-workflows`). If the cache cannot run executables, the checker
+stages the verified bytes in a private executable directory for that run, including
+on the first installation. The command checks the wheel at installation and the executable against
+its pinned SHA-256 on every use. Run the command once online to populate it.
+The downloader honors `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`.
+If the wheel request fails, the checker tries the same pinned hook with the
+runner selection described above. An installed pre-commit can use its configured
+pip mirror. An invalid timeout, a failed integrity check or a scanner finding
+stops the check without trying another runner.
+For a slow connection, set `npm_config_fetch_timeout` in milliseconds, for
+example `npm_config_fetch_timeout=300000 pnpm check:workflows`. The wheel
+request defaults to 120000 ms when the variable is unset. It accepts
+whole numbers from 1 to 2147483647. Other package managers and commands
+can also read this npm setting.
+
+When no matching zizmor wheel or prek npm package is available for a tool,
+the checker tries a verified Cargo build from the cache, then an installed
+`pre-commit` or `python3 -m pre_commit` to run the pinned hook. This lets an
+existing Python installation use a compatible wheel even if Node targets a
+different architecture. If no runner is installed, the checker tries to
+build the missing tool with Cargo using the exact published crate version
+and its lockfile. If Cargo is missing or the install exits unsuccessfully,
+the checker tries the temporary pre-commit environment described above.
+A broken Cargo launcher, failed staging, interruption, failed verification
+or failed scan stops the check. Go and Cargo run a fresh build from its
+private directory before removing it. If the cache refuses to launch
+a copy, the verified build is still usable.
+
+For an offline checkout, supply a matching actionlint executable, a previous
+build or a primed Go hook. For zizmor, supply a matching executable, a completed
+hook, a previous build or a pinned upstream wheel in the cache directory. The command
+also recognizes completed pre-commit environments under `PRE_COMMIT_HOME`.
+A hook with `additional_dependencies` needs a cache entry for the same list
+in the same order.
+On POSIX, the checker can run hooks directly from a read-only cache owned by
+you or the administrator. The index, checkout, Git metadata and hook must be
+protected from group and other writes. If one environment is unreadable, the
+checker tries the next eligible installation. The first completed installation's
+path still determines how files are grouped, even if a later one supplies the
+executable.
+
+On Linux and macOS, the checker verifies owner and write permissions through
+the filesystem root. A sticky parent can protect an owned directory. On macOS
+the checker also inspects access control lists. It accepts read-only grants and
+deny entries, including the default ban on deleting the home directory. If a
+temporary Go build cannot run from its staging directory, the checker tries
+the pinned hook. A different tool version or a lint failure still fails the check.
+
+On Windows the checker verifies the local owner and access controls before
+using Git or running a cached program. Only the current account, SYSTEM or
+Administrators may own or write the cache. Python creates private hook folders
+with an OWNER RIGHTS entry. That entry applies only to the verified owner.
+The checker walks parent directories to the volume root to confirm that
+other accounts cannot replace the path.
+It accepts TrustedInstaller on those parents. Git receives permission to
+inspect only the verified checkout for that invocation.
+
+Windows can report that a cached executable exists while denying launch.
+The checker probes the verified zizmor binary with `--version` before linting.
+If the OS denies launch, the checker can stage a private copy of the pinned
+bytes. A wrong version or a failed scan stops the command.
+
+If a pre-commit store is group-writable, the checker won't run actionlint
+directly from it. When Go can't build the pin and a matching installation exists,
+pre-commit 3 or later can still use its own store, even with a cold prek
+installation. [The pinned actionlint hook](https://raw.githubusercontent.com/rhysd/actionlint/011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7/.pre-commit-hooks.yaml)
+requires version 3.0.0 or later. Stock zizmor has no such minimum. The runner
+receives a config containing only the selected pinned scanner, so unrelated
+hook updates don't require a download. Use a store you trust, just as when
+running pre-commit yourself.
+
+On a platform with a pinned wheel the checker can verify zizmor against the published digest
+without running Git in that checkout. It runs a private copy in the temporary
+directory or, if that volume cannot run executables, in your private tool cache.
+If neither location works, the checker can still use a verified executable in a
+read-only tool cache. Once lint starts, a failure removes the copy and returns
+the error without running lint again.
+
+If the wheel download fails, the stock hook may reuse a pre-commit environment
+only after the checker verifies its zizmor executable. A completed installation
+marker alone is insufficient. If verification fails, the runner can install the
+pinned hook in a private store. For offline use, prime a verified copy first.
+
+Keep a copied cache at its original absolute path because its index records
+full checkout paths. A busy index gets a brief wait. An unreadable index
+produces a warning and the checker tries the next source. The standard checks
+can run without Python, pip or pre-commit.
 
 ## Surface ratchets
 
@@ -332,6 +577,15 @@ the worker inventory reuses its fresh current analysis for comparison counts.
 Changed snapshots retain both full analyses and historical-cache validation.
 Frozen targets without the aggregate command retain their original commands.
 
+For per-file count ratchets, `--prune` lowers existing allowances and removes
+entries that reach zero. CI and local checks reject unused allowances and
+growth beyond the effective allowance. Where the checker counts the base
+commit, that count can cover inherited excess in both the source and a
+proposed baseline. Review any increase in a saved allowance even when CI
+passes. Pruning never absorbs inherited excess. If the base commit predates
+the baseline, pruning initializes it only when the working tree also lacks
+the file.
+
 `pnpm check:session-identity-ratchet` rejects growth in identity comparisons and
 pins outside the session-store owner. Direct `null`/`undefined` presence checks
 do not compare identities and are excluded; adjacent comparisons between IDs
@@ -346,14 +600,16 @@ behavior as model compat in the owning plugin instead. Its per-file allowlist
 may only shrink; after removing branches, run the checker with `--prune`.
 
 On pull requests to `main`, pushes to `main`, and scheduled runs on `main`,
-CI reports new and existing findings as warnings in the job summary. This
-applies to the per-file limits for assertions, session identity, provider
-branches, UI calls, docs and timeouts, as well as mock factories, SQLite
-inventory growth, config entry counts, environment names and updater size.
-Local checks, including staged checks and pruning, keep their usual enforcement.
-The pre-commit check warns about an existing config count mismatch when both
-the config hash and the budget file match `HEAD`. Local `pnpm config:docs:check`
-and release verification still reject that mismatch.
+each selected check also reports differences from the saved per-file limits
+in the CI job summary.
+Violations of the per-file limits still fail the job. CI also rejects growth
+in main-thread SQLite calls or any SQLite dialect group, new mock factory
+violations, expanded mock baselines and unused mock allowances.
+Environment name counts and config entry counts must match their saved budgets
+exactly, including when counts drop. The pre-commit config check enforces
+the same rule even when the hash and budget files match `HEAD`.
+The updater size check fails whenever production lines exceed the saved
+budget, even if the base already exceeds it.
 Missing inputs, invalid budgets, config hash drift, SQL portability errors
 and scanner failures still fail the job.
 
@@ -429,7 +685,19 @@ the reported source, tooling and dependency inputs before comparing separate run
 
 ### Config baseline count ratchet
 
-`pnpm config:docs:check` rejects undocumented config-surface growth and corrupt or stale count snapshots. When a reviewed product change intentionally adds schema paths, run `pnpm config:docs:gen`, inspect the core/channel/plugin count deltas and generated SHA-256 files, and commit the conscious baseline bump with the schema, help, labels, migration, and tests. Do not hand-edit the counts file to bypass the ratchet.
+Run `pnpm config:docs:gen` to refresh the schema hashes and lower the core,
+channel and plugin budgets where entries disappeared. If a count grows, the
+command keeps its existing ceiling, reports the increase and exits with an
+error. Review the added paths before raising a budget.
+
+For an approved increase to 5,647 plugin entries, for example, run
+`pnpm config:docs:gen --accept-growth=plugin:5647`. Repeat the flag for each
+approved increase in the same command. Each count must match the measured
+total. Explain the increase in the PR and commit the generated counts and
+hashes with the schema, help, labels, migration and tests.
+
+Run `pnpm config:docs:check` to verify the result. If the counts file is missing
+or invalid, restore it from version control before regenerating.
 
 Config authors must also tier new leaves for Settings. Add `advanced: false` or
 `advanced: true` at the leaf, or place the key beneath an ancestor whose tier
@@ -547,7 +815,7 @@ without downloading pnpm again. These archives do not replace the frozen-lockfil
 dependency install.
 
 With `install-bun: "true"`, `setup-node-env` can also reuse the original pinned
-Bun 1.4.4 ZIPs from `/opt/crabbox/toolchain-archives` on Linux glibc x64.
+Bun 1.5.0 ZIPs from `/opt/crabbox/toolchain-archives` on Linux glibc x64.
 It authenticates a private copy before extracting a fresh job-private `bun`
 and `bunx`, then publishes their directory after the Node PATH entry.
 The baseline archive is the default; the optimized x64 archive requires AVX
@@ -769,7 +1037,7 @@ Crabbox path before treating a direct Blacksmith run as maintainer proof.
 
 For admission/queue handling, follow the canonical proof policy above.
 For explicitly selected AWS capacity, use the
-[direct-provider commands](https://github.com/openclaw/agent-skills/blob/main/skills/crabbox/references/providers-and-desktop.md#direct-aws).
+[AWS provider commands](https://github.com/openclaw/crabbox/blob/main/docs/providers/aws.md#commands).
 
 Under AWS pressure, avoid `class=beast` unless the task really needs 48xlarge-class CPU. A `beast` request starts at 192 vCPUs and is the easiest way to trip regional EC2 Spot or On-Demand Standard quota. The repo-owned `.crabbox.yaml` keeps `class: standard` for explicit AWS proof; on-demand market and `capacity.hints: true` retain AWS capacity diagnostics. Use `fast` for heavier broad checks, `large` only after standard/fast are not enough, and `beast` only for exceptional CPU-bound lanes such as full-suite or all-plugin Docker matrices, explicit release/blocker validation, or high-core performance profiling. Do not use `beast` for `pnpm check:changed`, focused tests, docs-only work, ordinary lint/typecheck, small E2E repros, or Blacksmith outage triage. Use `--market on-demand` for capacity diagnosis so Spot market churn is not mixed into the signal.
 

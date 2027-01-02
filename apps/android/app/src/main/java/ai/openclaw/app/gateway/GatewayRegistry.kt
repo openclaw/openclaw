@@ -125,6 +125,7 @@ class GatewayRegistryStore(
       require(normalized == null || _entries.value.any { it.stableId == normalized }) {
         "Active gateway must exist in the registry"
       }
+      if (_activeStableId.value != normalized) prefs.selectGatewayAccent(normalized)
       _activeStableId.value = normalized
       persist()
     }
@@ -155,6 +156,8 @@ class GatewayRegistryStore(
     synchronized(mutationLock) {
       if (!mutationsAllowed) return@synchronized
       val existing = _entries.value.firstOrNull { it.stableId == stableId } ?: return
+      val accentOwner = prefs.gatewayAccentOwner()
+      if (_activeStableId.value == stableId && accentOwner != null && accentOwner != stableId) prefs.clearGatewayAccent()
       // Background reconnection is earned by a completed connection, not by selection: a target
       // that only failed setup must not keep reconnecting after the user moves to another gateway.
       if (stableId !in _connectedStableIds.value) {
@@ -173,6 +176,7 @@ class GatewayRegistryStore(
       if (!prefs.putStringSynchronously(STORAGE_KEY, encodedRegistry(nextEntries, nextActiveStableId, nextConnectedStableIds))) return@synchronized false
 
       // Publish only after the durable commit.
+      if (prefs.gatewayAccentOwner() == normalized) prefs.clearGatewayAccent()
       _entries.value = nextEntries
       _activeStableId.value = nextActiveStableId
       _connectedStableIds.value = nextConnectedStableIds

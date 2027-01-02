@@ -15,7 +15,7 @@ A source connects in one of two ways: a paired node host on the source machine, 
 
 - Both machines need OpenClaw with the Session Share plugin, which is disabled by default.
 - Run the source node host as the same OS user and with the same `OPENCLAW_STATE_DIR`, configuration, and `OPENCLAW_CONFIG_PATH` (if custom) as the source Gateway. The node reads the configured `session.store`.
-- The receiver needs a reachable, authenticated Gateway endpoint and permission to approve device pairing.
+- The receiver needs a reachable, authenticated Gateway and permission to approve device pairing.
 
 ## Choose sessions on the source
 
@@ -51,7 +51,7 @@ Restart the source node host after changing plugin configuration; the source Gat
 
 The sidebar's **Owned by me** and **Involving me** filters can query a supporting source. They only narrow what the source already publishes. **Involving me** also includes recorded mentions.
 
-The receiver matches you to the source through your verified numeric GitHub account ID, which the source must link to exactly one profile. When a link is missing, or the source is older or not approved for filtering, the receiver still lists the shared rows and shows partial-filter guidance. Update and approve the source, or choose **All owners**.
+The receiver matches you to the source through your verified numeric GitHub account ID, which the source must link to exactly one profile. When a link is missing, or the source does not support filtering, the receiver still lists the shared rows and shows partial-filter guidance. Update and approve the source, or choose **All owners**.
 
 Node sources need both optional catalog commands, approved on the receiver. Complete the steps in [Open original on a paired node](#open-original-on-a-paired-node) (only the filters can skip step 2):
 
@@ -102,11 +102,11 @@ On the receiver, configure a source under `gateways`:
 
 - Credentials must use SecretRefs and stay on the receiver Gateway.
 - Create a dedicated, named, non-primary device identity in advance and approve its token with exactly the `operator.session-share.read` scope through the source's device pairing. Broader operator tokens are rejected. Do not reuse a human operator's device identity: the device store keeps one token per role.
-- `deviceIdentityKey` selects that identity from the receiver's credential store. A missing identity fails closed; this feature never creates one.
+- `deviceIdentityKey` selects that identity from the receiver's credential store. A missing identity fails; this feature never creates one.
 - A Cloudflare service token admits the connection at the edge only. The device token is still required.
 - After changing the source URL, `deviceIdentityKey`, or credential references, restart the service.
 
-Turning off `publicationReadEnabled` denies new reads; a read already in progress may finish. Gateway sources appear in the same read-only catalog as nodes. The console refreshes a selected transcript every five seconds while its pane is visible.
+Turning off `publicationReadEnabled` denies new reads; a read already in progress may finish. Gateway sources appear in the same read-only catalog as nodes. An open transcript refreshes every five seconds.
 
 ## Enable the receiver and pair the source
 
@@ -147,7 +147,7 @@ The catalog refreshes every 30 seconds and needs the source node connected. Limi
 | Limit                        | Value                                                                                                                         |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | Sessions per source          | 10,000 and 16 MiB of listing data. Over the limit, the refresh fails; reduce the shared groups on the source.                 |
-| Sources held at once         | 32 nodes, with four refreshes at a time. Extra nodes show a loading state first.                                              |
+| Sources held at once         | 32 nodes. Extra nodes show a loading state first.                                                                             |
 | Refresh time                 | 30 seconds per call, five minutes in total. Failures back off from 30 seconds to five minutes; select **Retry** to retry now. |
 | Raw transcript read per page | 8 MiB. A larger single entry returns an error; inspect it on the source Gateway.                                              |
 
@@ -246,17 +246,17 @@ Links follow the source's current routing; they are not permanent session addres
 
 ### Relationship filtering
 
-For integrators, the catalog commands accept these extra inputs:
+The catalog commands accept these extra inputs:
 
-- List and read accept `profileRelation`: `owned` or `involving`, with a numeric `github-account` target.
+- List and read accept `profileRelation`: `owned` or `involving`, with a target such as `{ type: "github-account", id: "123" }`.
 - Node list also accepts `includeOriginalPath` (default `false`). Gateway list does not.
 - Gateway sources advertise the catalog methods in `features.methods`. The `session-share.list` and `session-share.read` methods still work without filters.
 
 ## Security boundary
 
-- The receiver trusts the paired device for the identity claims in its publication. Attribution is display metadata and never grants access.
-- With the two-command allowlist, the node exposes no shell execution, filesystem browsing, terminal uploads, plugin tools, MCP servers, skills, worker hosting, or computer use. The optional catalog pair is also read-only. Every transcript read rechecks whether the session is still shared.
-- The receiver does not need the source Gateway's HTTP endpoint or credentials for node sharing.
+- The receiver trusts the paired device for the identity claims in its publication. Attribution never grants access.
+- With the two-command allowlist, the node exposes no shell execution, filesystem browsing, terminal uploads, plugin tools, MCP servers, skills, worker hosting, or computer use. The optional catalog pair is also read-only.
+- For node sharing, the receiver does not need the source Gateway's HTTP endpoint or credentials.
 - An approved reader can query any numeric GitHub account ID, which can disclose whether the account resolves and its owner, participant, or mention membership in sessions already published to that reader.
 - Shared text is **not** secret-masked, and catalog metadata may include workspace paths or branch names. Review sessions for credentials before publishing, and treat received transcripts as untrusted text.
 

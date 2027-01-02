@@ -8,6 +8,14 @@ extension OpenClawChatSessionEntry {
     }
 }
 
+private struct PanelCatalog: Decodable, Sendable {
+    struct Plugin: Decodable, Sendable {
+        let uiCapabilities: [String]?
+    }
+
+    let plugins: [Plugin]
+}
+
 struct ChatInfoPage: View {
     let visit: ChatInfoVisit
     let writesDisabled: Bool
@@ -15,7 +23,11 @@ struct ChatInfoPage: View {
     @Environment(ChatInfoCatalog.self) private var catalog
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.colorScheme) private var colorScheme
+    @State private var panelVisit: PanelLookup?
     @State private var scrolled = false
+    @State private var avatarScroll = ChatInfoAvatarScroll()
+    @State private var visibleHeight: CGFloat = 0
+    @State private var sessionTitleBottom: CGFloat = 66
     @State private var renaming = false
     @State private var newName = ""
     @State private var confirmsReset = false
@@ -23,6 +35,8 @@ struct ChatInfoPage: View {
     @State private var showsChanges = false
     @State private var transcriptShareItem: TranscriptShareItem?
     @State private var transcriptExportTask: Task<Void, Never>?
+
+    private static let contentSpace = "chat-info-content"
 
     private struct TranscriptShareItem: Identifiable {
         let id = UUID()
@@ -52,8 +66,44 @@ struct ChatInfoPage: View {
         return SessionPresentation.title(session, includesRoutingFallback: false) ?? self.visit.agentName
     }
 
+    private struct PanelLookup: Equatable {
+        let visitID: UUID
+        let gatewayID: String
+        let authority: UInt64
+    }
+
+    private var panelLookup: PanelLookup? {
+        guard self.isCurrent, self.session?.offersDashboardShortcut != true,
+              self.appModel.isOperatorGatewayConnected, let gatewayID = self.visit.catalogGatewayID else { return nil }
+        return PanelLookup(
+            visitID: self.visit.id, gatewayID: gatewayID, authority: self.appModel.operatorAuthorityGeneration)
+    }
+
+    private var titleHandoff: CGFloat {
+        self.visit.isProfile ? ChatInfoAvatarMotion.titleHandoff : self.sessionTitleBottom + 6
+    }
+
+    private var collapseRoom: ChatInfoCollapseRoom {
+        ChatInfoCollapseRoom(visibleHeight: self.visibleHeight, handoff: self.titleHandoff)
+    }
+
     var body: some View {
         self.page
+            .task(id: self.panelLookup) {
+                guard let lookup = self.panelLookup, self.panelVisit != lookup else { return }
+                let gateway = self.appModel.operatorSession
+                guard let route = await gateway.currentRoute(ifGatewayID: lookup.gatewayID),
+                      await gateway.supportsServerCapability(.controlUIDashboardPanels, ifCurrentRoute: route) == true,
+                      await gateway.supportsServerMethod("plugins.controlUi.list", ifCurrentRoute: route) == true,
+                      let data = try? await gateway.request(
+                          method: "plugins.controlUi.list", paramsJSON: "{}", ifCurrentRoute: route),
+                      let catalog = try? await GatewayPayloadDecoding.decode(PanelCatalog.self, from: data),
+                      await gateway.currentRoute() == route, !Task.isCancelled,
+                      self.panelLookup == lookup else { return }
+                if catalog.plugins.contains(where: { $0.uiCapabilities?.contains("panel") ?? true }) {
+                    self.panelVisit = lookup
+                }
+            }
             .onChange(of: self.visit.model.contextUsage, initial: true) { _, usage in
                 if self.isCurrent, let usage { self.catalog.usage = usage }
             }
@@ -88,12 +138,26 @@ struct ChatInfoPage: View {
     }
 
     private var page: some View {
-        ScrollView(.vertical) { self.sections }
+        ScrollView(.vertical) { self.sections.modifier(self.collapseRoom) }
             // Both headers carry the title in the page; the bar shows it once the header scrolls away.
                 .onScrollGeometryChange(for: Bool.self) {
-                    $0.contentOffset.y + $0.contentInsets.top > (self.visit.isProfile ? 102 : 72)
+                    $0.contentOffset.y + $0.contentInsets.top > self.titleHandoff
                 } action: { _, collapsed in self.scrolled = collapsed }
+                .onScrollGeometryChange(for: CGFloat.self) {
+                    min($0.contentOffset.y + $0.contentInsets.top, max(self.titleHandoff, ChatInfoAvatarMotion.size))
+                } action: { _, offset in self.avatarScroll.offset = offset }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                    self.visibleHeight = $0
+                }
                 .scrollEdgeEffectStyle(.soft, for: .top)
+                .overlay {
+                    if self.visit.isProfile {
+                        ChatInfoAvatarCollapse(
+                            image: self.visit.avatar,
+                            badge: self.visit.badge,
+                            scroll: self.avatarScroll)
+                    }
+                }
                 .background((self.colorScheme == .dark ? OpenClawBrand.canvas : OpenClawBrand.surfaceMuted)
                     .ignoresSafeArea())
                 .navigationTitle(self.scrolled ? self.title : "")
@@ -128,23 +192,8 @@ struct ChatInfoPage: View {
                 self.header
                 self.actions
             }
-            if self.isCurrent, let session = self.session, session.offersDashboardShortcut {
-                Button {
-                    self.openDashboard(.init(
-                        sessionKey: session.key, agentID: session.agentId ?? self.visit.catalogTarget.agentID))
-                } label: {
-                    ChatInfoIconRow(symbol: "rectangle.grid.2x2", tint: OpenClawBrand.textSecondary) {
-                        HStack {
-                            Text("Dashboard").font(OpenClawType.body)
-                            Spacer()
-                            Image(systemName: "chevron.forward").font(OpenClawType.caption2SemiBold)
-                                .foregroundStyle(OpenClawBrand.textSecondary).accessibilityHidden(true)
-                        }
-                    }.contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .chatSectionSurface(OpenClawBrand.surfaceRaised)
-                .accessibilityIdentifier("chat-info-dashboard")
+            if self.isCurrent, self.session?.offersDashboardShortcut == true {
+                self.dashboardShortcut
             }
             let machine = self.visit.isProfile ? nil : ChatInfoMachine(
                 session: self.session,
@@ -217,24 +266,50 @@ struct ChatInfoPage: View {
                         })
                 }
             }
+            if let panelVisit, panelVisit == self.panelLookup {
+                self.dashboardShortcut
+            }
         }
-        .padding(.horizontal, 16).padding(.top, self.visit.isProfile ? -52 : 6).padding(.bottom, 24)
+        .padding(.horizontal, 16).padding(.bottom, 24)
+        .padding(.top, self.visit.isProfile ? -ChatInfoAvatarMotion.size / 2 : 6)
+        .coordinateSpace(.named(Self.contentSpace))
+    }
+
+    private var dashboardShortcut: some View {
+        Button {
+            self.openDashboard(.init(
+                sessionKey: self.session?.key ?? self.visit.catalogTarget.sessionKey,
+                agentID: self.session?.agentId ?? self.visit.catalogTarget.agentID))
+        } label: {
+            ChatInfoIconRow(symbol: "rectangle.grid.2x2", tint: OpenClawBrand.textSecondary) {
+                HStack {
+                    Text("Dashboard").font(OpenClawType.body)
+                    Spacer()
+                    Image(systemName: "chevron.forward").font(OpenClawType.caption2SemiBold)
+                        .foregroundStyle(OpenClawBrand.textSecondary).accessibilityHidden(true)
+                }
+            }.contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .chatSectionSurface(OpenClawBrand.surfaceRaised)
+        .accessibilityIdentifier("chat-info-dashboard")
     }
 
     @ViewBuilder private var header: some View {
         if self.visit.isProfile {
             VStack(spacing: 14) {
-                ChatInfoAvatar(image: self.visit.avatar, badge: self.visit.badge, size: 104)
-                Text(verbatim: self.title).font(OpenClawType.title2)
-                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader).accessibilityIdentifier("chat-info-agent-title")
+                Color.clear.frame(height: ChatInfoAvatarMotion.size).accessibilityHidden(true)
+                ChatInfoPageTitle(title: self.title, scroll: self.avatarScroll, handoff: self.titleHandoff)
+                    .accessibilityIdentifier("chat-info-agent-title")
             }.frame(maxWidth: .infinity)
         } else {
             VStack(spacing: 6) {
                 ChatInfoAgentRow(visit: self.visit).padding(.bottom, 4)
-                Text(verbatim: self.title).font(OpenClawType.title2)
-                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader).accessibilityIdentifier("chat-info-session-title")
+                ChatInfoPageTitle(title: self.title, scroll: self.avatarScroll, handoff: self.titleHandoff)
+                    .accessibilityIdentifier("chat-info-session-title")
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.contentSpace)).maxY } action: {
+                        self.sessionTitleBottom = $0
+                    }
                 if let created = self.visit.session?.createdAt {
                     let date = Date(timeIntervalSince1970: created / 1000)
                         .formatted(.dateTime.month(.abbreviated).day())

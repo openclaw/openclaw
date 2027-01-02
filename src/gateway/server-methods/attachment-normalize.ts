@@ -1,3 +1,5 @@
+import { estimateBase64DecodedBytes } from "@openclaw/media-core/base64";
+import { MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
 import { asNonNegativeFiniteNumber as normalizeAttachmentNumber } from "@openclaw/normalization-core/number-coercion";
 import type { Static } from "typebox";
 import type { SchemaContract } from "../../../packages/gateway-protocol/src/schema-contract.js";
@@ -7,6 +9,8 @@ import type { MediaFact } from "../../media/media-facts.js";
 
 export type ChatAttachment = SchemaContract<Omit<Static<typeof ChatAttachmentSchema>, "origin">> & {
   origin?: MediaFact["origin"];
+  imageUploadId?: string;
+  sha256?: string;
 };
 
 export type RpcAttachmentInput = Partial<Record<keyof ChatAttachment | "source", unknown>>;
@@ -27,6 +31,27 @@ export function normalizeAttachmentBase64(content: string): string {
   const base64 = content.trim();
   const header = /^data:[^;,]*(?:;[^,]*)?;base64,/i.exec(base64);
   return header ? base64.slice(header[0].length) : base64;
+}
+
+export function isAudioInputCandidate(attachment: ChatAttachment): boolean {
+  return (
+    attachment.type === "native-audio" ||
+    (attachment.origin !== undefined && attachment.videoUploadId === undefined)
+  );
+}
+
+export function initialAudioInspection(attachments: readonly ChatAttachment[], maxBytes: number) {
+  const candidates = attachments.filter(isAudioInputCandidate);
+  const recordings = candidates.filter((item) => item.type === "native-audio");
+  let total = 0;
+  for (const { content } of candidates) {
+    const size = typeof content === "string" ? estimateBase64DecodedBytes(content) : 0;
+    total += size;
+    if (size > maxBytes || (recordings.length > 0 && total > MAX_AUDIO_BYTES)) {
+      return candidates;
+    }
+  }
+  return recordings;
 }
 
 export function hasIncompleteRecording(normalizedAttachments: readonly ChatAttachment[]): boolean {
@@ -52,6 +77,12 @@ function normalizeAttachmentContent(content: unknown): string | undefined {
   return undefined;
 }
 
+export function hasChatPhotoReference(
+  item: RpcAttachmentInput | undefined,
+): item is RpcAttachmentInput & { imageUploadId: string } {
+  return typeof item?.imageUploadId === "string";
+}
+
 export function normalizeRpcAttachmentsToChatAttachments(
   attachments: RpcAttachmentInput[] | undefined,
 ): ChatAttachment[] {
@@ -74,8 +105,17 @@ export function normalizeRpcAttachmentsToChatAttachments(
         const height = normalizeAttachmentNumber(a?.height);
 
         return {
+          ...(hasChatPhotoReference(a)
+            ? {
+                imageUploadId: a.imageUploadId,
+                sha256: typeof a.sha256 === "string" ? a.sha256 : undefined,
+              }
+            : {}),
           ...(typeof a?.videoUploadId === "string" ? { videoUploadId: a.videoUploadId } : {}),
           type: typeof a?.type === "string" ? a.type : undefined,
+          ...(a?.type === "native-audio" && typeof a.recordingRevision === "string"
+            ? { recordingRevision: a.recordingRevision }
+            : {}),
           mimeType: typeof a?.mimeType === "string" ? a.mimeType : sourceMimeType,
           fileName: typeof a?.fileName === "string" ? a.fileName : undefined,
           content: normalizeAttachmentContent(a?.content) ?? sourceContent,
@@ -88,7 +128,10 @@ export function normalizeRpcAttachmentsToChatAttachments(
       })
       .filter(
         (a) =>
-          a.type === "native-audio" || a.content !== undefined || a.videoUploadId !== undefined,
+          a.type === "native-audio" ||
+          a.content !== undefined ||
+          a.videoUploadId !== undefined ||
+          a.imageUploadId !== undefined,
       ) ?? []
   );
 }

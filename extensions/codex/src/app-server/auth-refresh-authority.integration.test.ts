@@ -29,11 +29,12 @@ import { expect, it, vi, type Mock } from "vitest";
 import { fingerprintTokenAuthProfileCacheKey } from "./auth-cache-key.js";
 import {
   ensureCodexAppServerClientRuntime,
+  readCodexAppServerAuthHandoff,
   recordCodexAppServerAuthHandoff,
 } from "./client-runtime.js";
 import { CodexAppServerClient } from "./client.js";
 import type { RpcRequest, RpcResponse } from "./protocol.js";
-import { createClientHarness } from "./test-support.js";
+import { createClientHarness, createCodexTestOAuthProfile } from "./test-support.js";
 import { closeCodexAppServerTransportAndWait } from "./transport.js";
 
 const PROFILE_ID = "openai:work";
@@ -295,6 +296,34 @@ it("keeps a retained client fenced after a rejected account rotation", () =>
       /initial-access|other-account-access/,
     );
   }, createStdioAuthRefreshHarness));
+
+it.each(["original", "other"])(
+  "keeps the recording user bound through a %s user refresh",
+  async (user) => {
+    await withAuthRefreshHarness(async ({ harness, refreshOAuth }) => {
+      const prior = {
+        accessFingerprint: fingerprintTokenAuthProfileCacheKey(INITIAL_ACCESS),
+        chatgptAccountId: ACCOUNT_ID,
+        chatgptUserId: "original",
+      };
+      recordCodexAppServerAuthHandoff(harness.client, prior);
+      const next = createCodexTestOAuthProfile(ACCOUNT_ID, user);
+      refreshOAuth.mockResolvedValueOnce(next);
+      const response = await refreshResponse(harness, "refresh-recording");
+      expect(refreshOAuth).toHaveBeenCalledTimes(1);
+      if (user === "original") {
+        expect(response.error).toBeUndefined();
+        expect(readCodexAppServerAuthHandoff(harness.client)).toEqual({
+          ...prior,
+          accessFingerprint: fingerprintTokenAuthProfileCacheKey(next.access),
+        });
+      } else {
+        expect(response.error).toBeDefined();
+        expect(readCodexAppServerAuthHandoff(harness.client)).toEqual(prior);
+      }
+    });
+  },
+);
 
 it("returns and persists a retained stdio refresh after its first-turn scope closes", async () => {
   const firstTurn = new AsyncWorkScope();

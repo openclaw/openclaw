@@ -25,7 +25,6 @@ const chatPresentationModules = new Set([
   "ui/src/pages/chat/components/chat-composer-dom.ts",
   "ui/src/components/markdown-blocks-owner.ts",
   "ui/src/components/markdown.ts",
-  "ui/src/components/markdown-live.ts",
   "ui/src/components/solid/markdown-html.tsx",
   "ui/src/pages/chat/components/chat-message-images-solid.tsx",
   "src/shared/assistant-display-content.ts",
@@ -38,7 +37,6 @@ const chatPresentationModules = new Set([
   "src/agents/tool-display-name.ts",
   "ui/src/i18n/locales/en-chat-details.ts",
   "ui/src/i18n/locales/en-file-preview.ts",
-  "ui/src/pages/chat/components/chat-environment-content.tsx",
 ]);
 
 const bootEntryRoutes = new Map(
@@ -87,6 +85,8 @@ export function controlUiStableChunkName(id: string): string | undefined {
   }
 
   switch (controlUiBootManifestKey(id)) {
+    case "ui/src/plugins/control-ui-actions.ts":
+      return "plugin-actions-runtime";
     case "node_modules/katex/src/symbols.ts":
       return "markdown-math-symbols";
     case "ui/src/components/markdown-math.runtime.ts":
@@ -108,12 +108,15 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/solid/modal-dialog.tsx":
     case "ui/src/components/solid/modal-dialog.css":
     case "ui/src/components/solid/modal-scroll-lock.css":
-      return "route-controls-runtime";
+      return "modal-dialog-runtime";
     case "ui/src/app/control-ui-environment-presentation.runtime.ts":
       return "control-ui-environment-presentation";
     case "ui/src/pages/chat/chat-view-notices-content.tsx":
     case "ui/src/pages/chat/chatgpt-usage-limit.tsx":
       return "chat-notices-runtime";
+    case "ui/src/lib/chat/source-previews.ts":
+    case "ui/src/pages/chat/components/chat-source-previews.tsx":
+      return "chat-source-previews-runtime";
     case "ui/src/pages/chat/components/chat-transcript-search-content.tsx":
       return "chat-search-runtime";
     case "ui/src/pages/chat/composer-library-session.ts":
@@ -157,24 +160,21 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "template-draft-runtime";
     case "src/shared/dedupe-by-key.ts":
       return "control-ui-boot-shared";
-    case "ui/src/lib/text-diff.ts":
     case "ui/src/pages/chat/components/chat-message-media.ts":
     case "ui/src/pages/chat/components/chat-message-deferred.tsx":
     case "ui/src/pages/chat/components/widget-preview-layout.ts":
     case "ui/src/lib/chat/youtube-video.ts":
     case "ui/src/lib/gateway-client-kind.ts":
-    case "src/shared/weak-owner-map.ts":
     case "src/shared/agent-run-status.ts":
     case "ui/src/app/assistant-media.ts":
-    case "ui/src/lib/image-download.ts":
     case "ui/src/lib/download.ts":
     case "src/shared/html-escape.ts":
     case "src/utils/message-channel-constants.ts":
     case "src/utils/string-readers.ts":
-    // Shared path helpers must stay neutral or settings pull in the chat bundle.
+    // Shared text helpers must stay neutral or settings pull in the chat bundle.
     case "ui/src/components/file-kind.ts":
     case "ui/src/lib/shortest-suffix-labels.ts":
-    case "ui/src/lib/reactive/application-native.ts":
+    case "ui/src/lib/text-direction.ts":
     case "ui/src/lib/chat/follow-up-mode.ts":
     case "ui/src/lib/sessions/session-archive-reason.ts":
     case "ui/src/lib/sessions/session-message-subscriptions.runtime.ts":
@@ -186,12 +186,10 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/session-menu-data.ts":
     case "ui/src/components/session-placement-action.ts":
     case "src/config/required-worker-profile.ts":
-    case "ui/src/app/native-editor-locality.runtime.ts":
     case "ui/src/app/native-gateways.runtime.ts":
     case "ui/src/pages/plugins/icon-loader.ts":
     case "ui/src/components/desktop/desktop-source.ts":
     case "ui/src/components/solid/panel-loading-skeleton.tsx":
-    case "ui/src/components/solid/sanitized-html.tsx":
     case "ui/src/components/solid/checkbox.tsx":
     case "ui/src/lib/session-progress-cards.ts":
     case "ui/src/pages/templates/creator-publication.ts":
@@ -251,14 +249,26 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/sessions/session-placement-recovery.ts":
     case "ui/src/components/cloud-profile-icon-data.ts":
     case "ui/src/components/solid/cloud-profile-icon.tsx":
+    case "ui/src/lib/platform-label.ts":
+    case "ui/src/lib/config/mcp-servers.ts":
+    case "ui/src/pages/chat/composer-capability-catalog.ts":
       return "route-controls-runtime";
     case "ui/src/components/solid/hub-page-header.tsx":
     case "ui/src/components/solid/settings-workspace.tsx":
     case "ui/src/components/solid/settings-select.tsx":
     case "ui/src/lib/timezone-suggestions.ts":
       return "route-chrome";
+    case "ui/src/lib/config-setting-id.ts":
+    case "src/config/patch-replace-paths.ts":
+    case "src/infra/plain-object.ts":
+    case "src/infra/prototype-keys.ts":
+    case "ui/src/lib/config/config-mutation-runner.ts":
+    case "ui/src/lib/plugins/index.ts":
+    case "ui/src/lib/reactive/callback-owner.ts":
+    case "ui/src/lib/reactive/document-root-attributes.ts":
+    case "ui/src/i18n/locales/en-chat-welcome.ts":
+    case "ui/src/i18n/locales/en-session-people.ts":
     case "ui/src/lib/phone-layout.ts":
-    case "ui/src/lib/reactive/pending-focus.ts":
     case "ui/src/components/solid/menu-trigger.tsx":
     case "ui/src/components/menu-shortcut-activation.ts":
     case "ui/src/components/solid/refresh-button.tsx":
@@ -309,6 +319,8 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "chat-context-breakdown";
     case "node_modules/@solidjs/signals/dist/prod/deferred.js":
       return undefined;
+    case "ui/src/pages/chat/components/side-chat-switcher.tsx":
+      return "side-chat-switcher";
     case "ui/src/pages/chat/components/chat-outputs.tsx":
       return "chat-outputs";
     case "ui/src/pages/chat/components/chat-attachment-file.tsx":
@@ -340,6 +352,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/chat/chat-export.runtime.ts":
     case "ui/src/pages/chat/export.ts":
       return "chat-export-runtime";
+    case "ui/src/i18n/locales/en-session-recovery.ts":
     case "ui/src/lib/sessions/session-mutation-operations.runtime.ts":
     case "ui/src/lib/sessions/create.ts":
     case "ui/src/lib/sessions/session-patch-row-facts.ts":
@@ -373,10 +386,21 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/app/app-root-focus.ts":
     case "ui/src/app/app-root-focus-view.tsx":
       return "focus-dashboard-runtime";
+    case "ui/src/i18n/locales/en-connection-recovery.ts":
     case "ui/src/components/solid/gateway-url-confirmation.tsx":
       return "gateway-confirmation-runtime";
     case "ui/src/pages/chat/route-entry.ts":
       return "chat-route-entry";
+    case "ui/src/components/markdown-live.ts":
+    case "ui/src/components/markdown-streaming.ts":
+    case "ui/src/components/markdown-tokens.ts":
+      return "markdown-streaming-runtime";
+    case "ui/src/pages/chat/chat-gateway.ts":
+    case "ui/src/pages/chat/chat-live-events.runtime.ts":
+    case "ui/src/pages/chat/tool-stream.ts":
+    case "ui/src/pages/chat/tool-stream-preamble.ts":
+    case "ui/src/pages/chat/tool-stream-status.ts":
+      return "chat-live-runtime";
     case "ui/src/i18n/locales/en-command-palette.ts":
       return "command-discovery-english";
     case "ui/src/i18n/locales/en-model-accounts.ts":
@@ -400,6 +424,12 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/skills/discovery-view.tsx":
     case "ui/src/pages/skills/skill-page-boundary.tsx":
       return "skills-page";
+    case "ui/src/lib/cron/human-owner.ts":
+    case "ui/src/lib/cron/job-definition.ts":
+    case "ui/src/lib/cron/jobs.ts":
+    case "ui/src/lib/cron/list-params.ts":
+    case "ui/src/lib/cron/state.ts":
+      return "cron-jobs";
     case "src/config/cron-limits.ts":
     case "src/cron/store/delivery-codec.ts":
     case "src/cron/stagger.ts":
@@ -432,6 +462,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/cron/view.tsx":
     case "src/cron/run-link.ts":
       return "cron-page";
+    case "packages/plugin-package-contract/src/capabilities.ts":
     case "packages/gateway-protocol/src/clawhub-trust-error-details.ts":
     case "packages/gateway-protocol/src/capability-consent-error-details.ts":
     case "packages/gateway-protocol/src/install-policy-warning-error-details.ts":
@@ -478,6 +509,9 @@ export function controlUiStableChunkName(id: string): string | undefined {
   if (moduleIdIncludesPackage(id, "katex")) {
     return MARKDOWN_MATH_CHUNK;
   }
+  if (moduleIdIncludesPackage(id, "remend")) {
+    return "markdown-streaming-runtime";
+  }
   if (moduleIdIncludesPackage(id, "zod")) {
     return "config-runtime";
   }
@@ -522,35 +556,28 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
         ? []
         : [
             ...(["shared", "new", "chat"] as const).map((route, index) => {
-              const modules = new Set(controlUiBootModules[route]);
+              // Normalized manifest keys collapse different versions of entities. Follow the
+              // actual importers so the lazy HTML parser does not seed the chat boot chunk.
+              const modules = new Set(
+                controlUiBootModules[route].filter(
+                  (id) => !id.startsWith("node_modules/entities/"),
+                ),
+              );
               if (route === "chat") {
-                modules.add("ui/src/pages/chat/chat-live-events.runtime.ts");
                 modules.add("ui/src/pages/chat/chat-send-delivery.runtime.ts");
                 modules.add("ui/src/pages/chat/chat-send-queue-runtime.ts");
                 modules.add("ui/src/pages/chat/chat-model-recovery.runtime.ts");
               }
               if (route === "shared") {
-                modules.add("ui/src/plugins/control-ui-actions.ts");
                 modules.add("node_modules/@solidjs/signals/dist/prod/deferred.js");
-                modules.add("ui/src/lib/reactive/callback-owner.ts");
                 modules.add("ui/src/lib/reactive/visible-poll.ts");
-                modules.add("ui/src/lib/platform-label.ts");
-                modules.add("ui/src/lib/config/config-mutation-runner.ts");
-                modules.add("ui/src/lib/plugins/index.ts");
                 modules.add("ui/src/lib/scroll-behavior.ts");
                 modules.add("ui/src/lib/clipboard.ts");
                 modules.add("ui/src/components/copy-button-state.ts");
                 modules.add("ui/src/components/solid/copy-button.tsx");
-                modules.add("ui/src/i18n/locales/en-chat-welcome.ts");
-                modules.add("ui/src/i18n/locales/en-session-people.ts");
                 modules.add("ui/src/i18n/locales/en-session-organization-shared.ts");
-                modules.add("ui/src/pages/chat/chat-outbox-retry.ts");
+                modules.add("ui/src/pages/chat/components/chat-composer-content.tsx");
                 modules.add("ui/src/lib/chat/chat-selection-quote.ts");
-                modules.add("ui/src/pages/chat/composer-capability-catalog.ts");
-                modules.add("ui/src/lib/config/mcp-servers.ts");
-                modules.add("src/config/patch-replace-paths.ts");
-                modules.add("src/infra/plain-object.ts");
-                modules.add("src/infra/prototype-keys.ts");
               }
               return {
                 name: `control-ui-boot-${route}`,
@@ -572,6 +599,8 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 styles.add("ui/src/styles/sidebar-markdown.css");
                 styles.add("ui/src/styles/mcp-app-extensions.css");
                 styles.add("ui/src/styles/session-panel-rail.css");
+                styles.add("ui/src/styles/chat/emoji-menu.css");
+                styles.add("ui/src/styles/chat/mention-menu.css");
               }
               if (route === "new") {
                 styles.delete("ui/src/styles/select-picker.css");

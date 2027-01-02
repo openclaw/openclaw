@@ -39,6 +39,11 @@ async function importUpdateFixtureModules() {
   ({ getUpdateAvailable, getUpdateSchedule } = await import("./update-status-state.js"));
 }
 
+vi.mock("../version.js", async (original) => ({
+  ...(await original<typeof import("../version.js")>()),
+  VERSION: "2026.1.16",
+}));
+
 vi.mock("./openclaw-root.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./openclaw-root.js")>()),
   resolveOpenClawPackageRoot: vi.fn(async () => "/opt/openclaw"),

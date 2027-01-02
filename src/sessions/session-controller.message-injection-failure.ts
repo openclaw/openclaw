@@ -17,6 +17,7 @@ import {
   MessageInjectionWithdrawnError,
 } from "../auto-reply/reply/message-injection-authority.js";
 import { SessionPendingInputCustodyError } from "../config/sessions/session-pending-input-custody-error.js";
+import { isDiskFull } from "../config/sessions/storage-wait.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { promptInputMedia } from "../media/prompt-image-input.js";
 import type {
@@ -40,7 +41,12 @@ export function resolveReplyBackendQueueMessageMismatch(
     | "runId"
   >,
   options?: ReplyMessageInjectionOptions,
-  authority?: { toolAuthorityFingerprint?: string; directTurn?: boolean },
+  authority?: {
+    toolAuthorityFingerprint?: string;
+    directTurn?: boolean;
+    offeringReminders?: boolean;
+    fromChatWindow?: true;
+  },
 ): ReplyBackendQueueMessageMismatch | "guarded_injection_unsupported" | undefined {
   if (options?.currentInboundContext?.consumeForSubmission && !backend.messageInjectionV2) {
     return "guarded_injection_unsupported";
@@ -48,7 +54,12 @@ export function resolveReplyBackendQueueMessageMismatch(
   if (options?.isInboundUserMessage === true) {
     const runContext = backend.runId ? getAgentRunContext(backend.runId) : undefined;
     if (
-      runContext?.replyOwnedByPeerSession === true ||
+      (runContext?.replyOwnedByPeerSession === true &&
+        !(
+          runContext.peerRunJoinable &&
+          options.mayJoinPeerRun &&
+          backend.supportsUserReplyPromotion
+        )) ||
       (runContext?.isControlUiVisible === false && runContext.projectSessionMessages === false)
     ) {
       return "input_visibility_mismatch";
@@ -92,6 +103,13 @@ export function resolveReplyBackendQueueMessageMismatch(
   ) {
     return "task_suggestion_delivery_mode_mismatch";
   }
+  if (
+    authority?.offeringReminders === true &&
+    options?.isInboundUserMessage === true &&
+    authority.fromChatWindow !== true
+  ) {
+    return "typed_input_mismatch";
+  }
   return undefined;
 }
 
@@ -110,7 +128,11 @@ export function resolveReplyMessageInjectionFailure(
       candidate instanceof MessageInjectionAcceptedUnconfirmedError,
   );
   if (unconfirmed) {
-    return { status: "indeterminate", errorMessage: unconfirmed.message };
+    return {
+      status: "indeterminate",
+      errorMessage: unconfirmed.message,
+      diskFull: isDiskFull(error) || undefined,
+    };
   }
   if (
     accepted &&
@@ -123,6 +145,7 @@ export function resolveReplyMessageInjectionFailure(
     return {
       status: "indeterminate",
       errorMessage: toErrorObject(completionError, "Message injection completion failed").message,
+      diskFull: isDiskFull(error) || undefined,
     };
   }
   try {

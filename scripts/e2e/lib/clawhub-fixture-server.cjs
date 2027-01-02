@@ -54,7 +54,7 @@ async function assertPrepublishRequests(
     `GET ${packagePath}`,
     `GET ${versionPath}/artifact`,
     ...(securityMode === "required" ? [`GET ${versionPath}/security`] : []),
-    `GET ${versionPath}/artifact/download`,
+    `GET ${versionPath}/artifact/download?installSource=openclaw-cli`,
     `GET ${packagePath}/detail`,
   ];
   const count = attempts === "complete" ? requests.length / expected.length : Number(attempts);

@@ -86,9 +86,9 @@ import {
   resolveGatewayStartupPluginPlanFromRegistry,
 } from "./channel-plugin-ids.js";
 
-function withManifestLoadPaths(
-  plugin: Pick<PluginManifestRecord, "id"> & Partial<PluginManifestRecord>,
-): PluginManifestRecord {
+type ManifestInput = Pick<PluginManifestRecord, "id"> & Partial<PluginManifestRecord>;
+
+function withManifestLoadPaths(plugin: ManifestInput): PluginManifestRecord {
   return createPluginManifestRecordFixture({
     rootDir: `/tmp/plugins/${plugin.id}`,
     source: `/tmp/plugins/${plugin.id}/index.ts`,
@@ -97,8 +97,8 @@ function withManifestLoadPaths(
   });
 }
 
-function createManifestRegistryFixture(): PluginManifestRegistry {
-  const plugins = [
+function createManifestRegistryFixture(extra?: ManifestInput): PluginManifestRegistry {
+  const plugins: ManifestInput[] = [
     { id: "demo-channel", channels: ["demo-channel"] },
     { id: "demo-other-channel", channels: ["demo-other-channel"] },
     {
@@ -260,24 +260,19 @@ function createManifestRegistryFixture(): PluginManifestRegistry {
       activation: { onStartup: false },
       contracts: { storageProviders: ["archive-objects"] },
     },
-  ] satisfies Array<Pick<PluginManifestRecord, "id"> & Partial<PluginManifestRecord>>;
-
-  return {
-    plugins: plugins.map(withManifestLoadPaths),
-    diagnostics: [],
-  };
+  ];
+  if (extra) {
+    plugins.push(extra);
+  }
+  return { plugins: plugins.map(withManifestLoadPaths), diagnostics: [] };
 }
 
 function createManifestRegistryFixtureWithWorkspaceDemoChannel(): PluginManifestRegistry {
-  const fixture = createManifestRegistryFixture();
-  fixture.plugins.push(
-    withManifestLoadPaths({
-      id: "workspace-demo-channel-plugin",
-      channels: ["demo-channel"],
-      origin: "workspace",
-    }),
-  );
-  return fixture;
+  return createManifestRegistryFixture({
+    id: "workspace-demo-channel-plugin",
+    channels: ["demo-channel"],
+    origin: "workspace",
+  });
 }
 
 function filterManifestRegistryForInstalledIndex(params: {
@@ -293,17 +288,18 @@ function filterManifestRegistryForInstalledIndex(params: {
   };
 }
 
-function useManifestRegistryFixture(
-  registry: PluginManifestRegistry = createManifestRegistryFixture(),
-) {
-  const index = createInstalledPluginIndexFixture(registry);
-  loadPluginManifestRegistryCore.mockReset().mockReturnValue(registry);
+function useManifestRegistryFixture(override?: PluginManifestRegistry) {
+  let registry = override;
+  let index: ReturnType<typeof createInstalledPluginIndexFixture> | undefined;
+  const getRegistry = () => (registry ??= createManifestRegistryFixture());
+  const getIndex = () => (index ??= createInstalledPluginIndexFixture(getRegistry()));
+  loadPluginManifestRegistryCore.mockReset().mockImplementation(getRegistry);
   loadPluginManifestRegistryForPluginRegistry
     .mockReset()
     .mockImplementation(() => loadPluginManifestRegistryCore());
-  loadPluginRegistrySnapshot.mockReset().mockReturnValue(index);
-  resolveConfigWidePluginManifestRegistry.mockReset().mockReturnValue(registry);
-  return { registry, index };
+  loadPluginRegistrySnapshot.mockReset().mockImplementation(getIndex);
+  resolveConfigWidePluginManifestRegistry.mockReset().mockImplementation(getRegistry);
+  return getIndex;
 }
 
 function expectStartupPluginIds(params: {
@@ -311,6 +307,7 @@ function expectStartupPluginIds(params: {
   activationSourceConfig?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   workerProviderIds?: readonly string[];
+  preparedAuthProviderIds?: ReadonlySet<string>;
   expected: readonly string[];
 }) {
   const { expected, ...options } = params;
@@ -777,21 +774,18 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
   });
 
   it("starts a renamed external channel after its bundled owner is removed", () => {
-    const registry = createManifestRegistryFixture();
-    registry.plugins.push(
-      withManifestLoadPaths({
-        id: "openclaw-qqbot",
-        channels: ["qqbot"],
-        channelConfigs: {
-          qqbot: {
-            schema: { type: "object" },
-            preferOver: ["qqbot"],
-          },
+    const registry = createManifestRegistryFixture({
+      id: "openclaw-qqbot",
+      channels: ["qqbot"],
+      channelConfigs: {
+        qqbot: {
+          schema: { type: "object" },
+          preferOver: ["qqbot"],
         },
-        origin: "global",
-        enabledByDefault: undefined,
-      }),
-    );
+      },
+      origin: "global",
+      enabledByDefault: undefined,
+    });
     const index = createInstalledPluginIndexFixture(registry);
     const sourceConfig = {
       channels: { qqbot: { appId: "app", clientSecret: "secret" } },
@@ -1006,7 +1000,7 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
     });
   });
 
-  it("loads enabled plugin tool owners before turns can enter the Gateway", () => {
+  it("loads available tool owners at Gateway startup and skips unavailable manifest-gated tool owners", () => {
     useManifestRegistryFixture({
       diagnostics: [],
       plugins: [
@@ -1020,12 +1014,99 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
           origin: "global",
           contracts: { tools: ["external_tool"] },
         }),
+        withManifestLoadPaths({
+          id: "gated-tool-owner",
+          enabledByDefault: true,
+          contracts: { tools: ["gated_tool"] },
+          toolMetadata: {
+            gated_tool: {
+              configSignals: [
+                {
+                  rootPath: "models.providers.gated",
+                  required: ["baseUrl"],
+                },
+              ],
+            },
+          },
+        }),
+        withManifestLoadPaths({
+          id: "auth-tool-owner",
+          enabledByDefault: true,
+          contracts: { tools: ["auth_tool"] },
+          toolMetadata: {
+            auth_tool: {
+              authSignals: [{ provider: "auth-provider" }],
+            },
+          },
+        }),
+        withManifestLoadPaths({
+          id: "auth-provider-plugin",
+          enabledByDefault: true,
+          setup: {
+            providers: [{ id: "auth-provider", envVars: ["AUTH_PROVIDER_API_KEY"] }],
+          },
+        }),
+        withManifestLoadPaths({
+          id: "middleware-owner",
+          enabledByDefault: true,
+          contracts: { agentToolResultMiddleware: ["openclaw"] },
+        }),
       ],
     });
 
     expectStartupPluginIds({
       config: pluginsWithoutChannels({ slots: { memory: "none" } }),
-      expected: ["bundled-tool-owner"],
+      preparedAuthProviderIds: new Set(),
+      expected: ["bundled-tool-owner", "middleware-owner"],
+    });
+    expectStartupPluginIds({
+      config: pluginsWithoutChannels({ slots: { memory: "none" } }),
+      preparedAuthProviderIds: new Set(["auth-provider"]),
+      expected: ["bundled-tool-owner", "auth-tool-owner", "middleware-owner"],
+    });
+    expectStartupPluginIds({
+      config: pluginsWithoutChannels({ slots: { memory: "none" } }),
+      env: { AUTH_PROVIDER_API_KEY: "synthetic-env-key" },
+      preparedAuthProviderIds: new Set(),
+      expected: ["bundled-tool-owner", "auth-tool-owner", "middleware-owner"],
+    });
+    expectStartupPluginIds({
+      config: {
+        ...pluginsWithoutChannels({ slots: { memory: "none" } }),
+        models: {
+          providers: {
+            "auth-provider": {
+              baseUrl: "http://localhost:8080/openai/v1",
+              api: "openai-completions",
+              auth: "none",
+              models: [],
+            },
+          },
+        },
+      },
+      preparedAuthProviderIds: new Set(),
+      expected: ["bundled-tool-owner", "auth-tool-owner", "middleware-owner"],
+    });
+    expectStartupPluginIds({
+      config: pluginsWithoutChannels({ slots: { memory: "none" } }),
+      expected: ["bundled-tool-owner", "auth-tool-owner", "middleware-owner"],
+    });
+    expectStartupPluginIds({
+      config: {
+        ...pluginsWithoutChannels({ slots: { memory: "none" } }),
+        auth: {
+          profiles: {
+            "auth-provider:default": { provider: "auth-provider", mode: "oauth" },
+          },
+        },
+        models: {
+          providers: {
+            gated: { baseUrl: "http://127.0.0.1:8080/v1", models: [] },
+          },
+        },
+      },
+      preparedAuthProviderIds: new Set(),
+      expected: ["bundled-tool-owner", "gated-tool-owner", "auth-tool-owner", "middleware-owner"],
     });
     expectStartupPluginIds({
       config: pluginsWithoutChannels({
@@ -1254,17 +1335,11 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
   );
 
   it("does not use unsafe installed-index model support patterns for startup scopes", () => {
-    const registry = {
-      plugins: [
-        ...createManifestRegistryFixture().plugins,
-        withManifestLoadPaths({
-          id: "unsafe-model-support",
-          enabledByDefault: true,
-          modelSupport: { modelPatterns: ["^(a+)+$"] },
-        }),
-      ],
-      diagnostics: [],
-    };
+    const registry = createManifestRegistryFixture({
+      id: "unsafe-model-support",
+      enabledByDefault: true,
+      modelSupport: { modelPatterns: ["^(a+)+$"] },
+    });
     const index = createInstalledPluginIndexFixture(registry);
 
     expect(
@@ -1330,7 +1405,7 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
   });
 
   it("replans activation from the supplied inventory", () => {
-    const { index } = useManifestRegistryFixture({
+    const getIndex = useManifestRegistryFixture({
       plugins: [
         withManifestLoadPaths({
           id: "startup-owner",
@@ -1348,7 +1423,7 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
       config: startupConfig,
       env: {},
       workspaceDir: "/workspace/startup",
-      index,
+      index: getIndex(),
     });
     loadPluginManifestRegistryForInstalledIndex.mockClear();
     loadPluginRegistrySnapshot.mockClear();

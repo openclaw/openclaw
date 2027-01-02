@@ -29,6 +29,16 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
+it("accepts a retired Voice Call log without changing it", async () => {
+  const log = path.join(root, "voice-calls", "calls.jsonl");
+  await fs.mkdir(path.dirname(log), { recursive: true });
+  await fs.writeFile(log, "{}\n");
+  const before = listDirectoryTreeStrictSync(root);
+  expect(await checkRelease()).toMatchObject({ ok: true });
+  expect(listDirectoryTreeStrictSync(root)).toEqual(before);
+  expect(await fs.readFile(log, "utf8")).toBe("{}\n");
+});
+
 it.each([
   ["DELETE", false],
   ["WAL", false],
@@ -124,7 +134,7 @@ it.each(["state", "agent"] as const)(
     const file = path.join(dir, kind === "state" ? "openclaw.sqlite" : "openclaw-agent.sqlite");
     const db = openNodeSqliteDatabase(file);
     db.exec(
-      `PRAGMA user_version=${(kind === "state" ? OPENCLAW_STATE_SCHEMA_VERSION : OPENCLAW_AGENT_SCHEMA_VERSION) + 1}`,
+      `PRAGMA user_version=${kind === "state" ? OPENCLAW_STATE_SCHEMA_VERSION + 2 : OPENCLAW_AGENT_SCHEMA_VERSION + 1}`,
     );
     db.close();
     const before = await fs.readFile(file);
@@ -132,7 +142,7 @@ it.each(["state", "agent"] as const)(
       ok: false,
       reason: expect.stringContaining(
         kind === "state"
-          ? `uses newer schema version ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`
+          ? `uses newer schema version ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`
           : "agent-schema-newer",
       ),
     });

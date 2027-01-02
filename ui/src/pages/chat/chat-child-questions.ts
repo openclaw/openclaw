@@ -49,6 +49,7 @@ export function projectChildSessionQuestions(
   parentKey: string | undefined,
   roster: readonly GatewaySessionRow[] | undefined,
   questions: readonly QuestionPrompt[],
+  sessions?: readonly GatewaySessionRow[],
 ): ChildSessionQuestions {
   const prompts: QuestionPrompt[] = [];
   const sources = new Map<string, string>();
@@ -63,9 +64,9 @@ export function projectChildSessionQuestions(
     ) {
       continue;
     }
-    const worker = roster?.find((row) =>
-      uiConversationMatches(host, row.key, prompt.sessionKey, prompt.agentId, row.agentId),
-    );
+    const isAsker = (row: GatewaySessionRow) =>
+      uiConversationMatches(host, row.key, prompt.sessionKey, prompt.agentId, row.agentId);
+    const worker = roster?.find(isAsker);
     const requestedHere =
       prompt.requesterSessionKey !== undefined
         ? areUiSessionKeysEquivalent(prompt.requesterSessionKey, parentKey)
@@ -74,7 +75,10 @@ export function projectChildSessionQuestions(
           areUiSessionKeysEquivalent(resolveUiSessionNavigationParentKey(worker), parentKey);
     if (requestedHere && !worker?.archived) {
       prompts.push(prompt);
-      sources.set(prompt.id, resolveSessionDisplayName(prompt.sessionKey, worker));
+      sources.set(
+        prompt.id,
+        resolveSessionDisplayName(prompt.sessionKey, worker ?? sessions?.find(isAsker)),
+      );
     }
   }
   return { prompts, sources };

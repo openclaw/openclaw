@@ -74,7 +74,7 @@ async function writeFiles(root: string, files: Record<string, string>) {
 }
 
 function postbuild(rootDir: string, options: Parameters<typeof runRuntimePostBuild>[0] = {}) {
-  runRuntimePostBuild({ rootDir, timings: false, ...options });
+  return runRuntimePostBuild({ rootDir, timings: false, ...options });
 }
 
 function buildFixture(files: Record<string, string> = {}) {
@@ -180,7 +180,7 @@ describe("runtime postbuild static assets", () => {
       env: { OPENCLAW_RUNTIME_POSTBUILD_STATIC_ASSETS: "0" },
       timings: false,
     };
-    runRuntimePostBuild(params);
+    await runRuntimePostBuild(params);
     for (const fileName of companions) {
       await expectPathMissing(path.join(rootDir, "dist", fileName));
     }
@@ -191,7 +191,7 @@ describe("runtime postbuild static assets", () => {
         .map((fileName) => `new URL("./${fileName}", import.meta.url);`)
         .join("\n"),
     });
-    runRuntimePostBuild(params);
+    await runRuntimePostBuild(params);
     const files = fsSync.readdirSync(path.join(rootDir, "dist")).map((name) => `dist/${name}`);
     expect(
       collectPackageDistImportErrors({
@@ -212,7 +212,7 @@ describe("runtime postbuild static assets", () => {
       "src/hooks/bundled/session-memory/HOOK.md": "---\nname: session-memory\n---\n",
       "dist/bundled/session-memory/handler.js": "export default () => {};\n",
     });
-    f.build({ env: { OPENCLAW_RUNTIME_POSTBUILD_STATIC_ASSETS: "0" } });
+    await f.build({ env: { OPENCLAW_RUNTIME_POSTBUILD_STATIC_ASSETS: "0" } });
     expect(f.read("dist/bundled/session-memory/HOOK.md")).toContain("name: session-memory");
     expect(f.read("dist/bundled/session-memory/handler.js")).toBe("export default () => {};\n");
   });
@@ -306,7 +306,7 @@ describe("runtime postbuild static assets", () => {
       } else {
         f.write(`extensions/diffs/${source}`, contents);
       }
-      f.build({ warn });
+      await f.build({ warn });
       for (const outputRoot of ["dist", "dist-runtime"]) {
         const asset = `${outputRoot}/extensions/diffs/${output}`;
         if (missing) {
@@ -332,7 +332,7 @@ describe("runtime postbuild static assets", () => {
       await writeExportHtmlBuildFixture(rootDir);
       writeUpdateCompatibilityBuildFixture(rootDir);
       await writeText(rootDir, "dist/cli/update-cli/node-runner.js", nodeRunnerFixture);
-      runRuntimePostBuild({
+      await runRuntimePostBuild({
         ...(selection === "rootDir"
           ? { rootDir, cwd: rejected[0], repoRoot: rejected[1] }
           : { cwd: rootDir }),
@@ -376,9 +376,9 @@ describe("runtime postbuild static assets", () => {
     await fs.writeFile(distFile, "keep\n");
     await fs.symlink(targetDir, path.join(rootDir, "dist-runtime"), "dir");
 
-    expect(() =>
+    await expect(
       runRuntimePostBuild({ cwd: rootDir, repoRoot: rootDir, rootDir, timings: false }),
-    ).toThrow(/symbolic link/u);
+    ).rejects.toThrow(/symbolic link/u);
 
     await expect(fs.readdir(path.join(rootDir, "dist"))).resolves.toEqual(["keep.js"]);
     await expect(fs.readFile(distFile, "utf8")).resolves.toBe("keep\n");
@@ -394,7 +394,7 @@ describe("runtime postbuild static assets", () => {
       }),
       [`dist/extensions/diffs/${output}`]: "console.log('viewer');\n",
     });
-    f.build();
+    await f.build();
     expect(f.read(`dist-runtime/extensions/diffs/${output}`)).toBe("console.log('viewer');\n");
   });
 
@@ -404,7 +404,7 @@ describe("runtime postbuild static assets", () => {
     const f = buildFixture({
       "extensions/diffs/package.json": assetPackage(`./${output}`, output),
     });
-    f.build({ env: { OPENCLAW_RUNTIME_POSTBUILD_STATIC_ASSETS: "0" }, warn });
+    await f.build({ env: { OPENCLAW_RUNTIME_POSTBUILD_STATIC_ASSETS: "0" }, warn });
     expect(warn).not.toHaveBeenCalled();
     await expectPathMissing(f.file(`dist/extensions/diffs/${output}`));
   });
@@ -651,7 +651,7 @@ describe("runtime postbuild static assets", () => {
   it("keeps every recorded previous-release lazy import loadable after replacement", async () => {
     const rootDir = createTempDir("openclaw-runtime-postbuild-update-compat-");
     writeUpdateCompatibilityBuildFixture(rootDir);
-    postbuild(rootDir, { env: { OPENCLAW_RUNTIME_POSTBUILD_STATIC_ASSETS: "0" } });
+    await postbuild(rootDir, { env: { OPENCLAW_RUNTIME_POSTBUILD_STATIC_ASSETS: "0" } });
 
     for (const release of previousReleaseInventory.releases) {
       for (const chunk of release.chunks) {

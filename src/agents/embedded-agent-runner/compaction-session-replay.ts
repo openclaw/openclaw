@@ -1,6 +1,6 @@
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { isRealConversationMessage } from "../compaction-real-conversation.js";
+import { createRealConversationClassifier } from "../compaction-real-conversation.js";
 import { sanitizeToolUseResultPairingForModel } from "../session-transcript-repair.js";
 import type { AgentSession } from "../sessions/agent-session.js";
 import { estimateTokens } from "../sessions/compaction/compaction.js";
@@ -63,9 +63,7 @@ export async function prepareCompactionSessionReplay({
   if (limited.length > 0) {
     session.agent.state.messages = limited;
   }
-  const hasRealConversation = session.messages.some((message, index, allMessages) =>
-    isRealConversationMessage(message, allMessages, index),
-  );
+  const hasRealConversation = session.messages.some(createRealConversationClassifier());
   const beforeHookMetrics = buildBeforeCompactionHookMetrics({
     originalMessages,
     currentMessages: session.messages,

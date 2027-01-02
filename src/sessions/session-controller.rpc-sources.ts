@@ -16,7 +16,12 @@ import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-e
 import { getGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { monotonicNow, remainingMonotonicMs } from "../shared/monotonic-time.js";
 import { getSessionControllerSourceIdentity } from "./session-controller.identity.js";
-import { markSessionControllerInputRetiring } from "./session-controller.mailbox-source.js";
+import {
+  cancelHeldAgentInputs,
+  holdSessionControllerSourceWithdrawal,
+  markSessionControllerInputRetiring,
+  saveQueuedAgentStop,
+} from "./session-controller.mailbox-source.js";
 import {
   isSessionControllerSourceQueued,
   retireSessionControllerInput,
@@ -28,7 +33,6 @@ import {
   getSessionControllerEntryForOperation,
   hasReplyOperationExecutionStarted,
   isCurrentSessionControllerOperation,
-  sessionControllers,
   type SessionControllerEntry,
 } from "./session-controller.state.js";
 import {
@@ -36,6 +40,7 @@ import {
   captureSessionControllerStop,
 } from "./session-controller.stop.js";
 import {
+  protocolInputs,
   rpcSourceRemovalByRef,
   rpcSourcesByOwner,
   rpcSourcesByRunId,
@@ -124,6 +129,37 @@ export function hasRpcSourceForController(runId: string, ref: RpcSourceRef): boo
   );
 }
 
+function reservedRpcInput(
+  runId: string,
+  matchesGateway?: (owner: object) => boolean,
+  limit = Infinity,
+): SessionControllerInput | "unresolved" | undefined {
+  const inputs = protocolInputs.get(runId);
+  if (!inputs) {
+    return undefined;
+  }
+  if (inputs.size > limit) {
+    return "unresolved";
+  }
+  let match: SessionControllerInput | undefined;
+  for (const input of inputs) {
+    if (
+      input.protocolRunId !== runId ||
+      (matchesGateway && !matchesGateway(input)) ||
+      input.phase === "consumed" ||
+      input.retirementRequested ||
+      input.custody.cancellationRetired
+    ) {
+      continue;
+    }
+    if (match) {
+      return "unresolved";
+    }
+    match = input;
+  }
+  return match;
+}
+
 export function getReservedRpcSourceInput(
   runId: string,
   gateway?: { resolveGatewayContext: GatewayContextResolver | undefined },
@@ -133,26 +169,27 @@ export function getReservedRpcSourceInput(
   ) {
     return undefined;
   }
-  const matchesGateway = gateway && captureGatewayScopeMatcher(gateway.resolveGatewayContext);
-  let match: SessionControllerInput | undefined;
-  for (const entry of sessionControllers.values()) {
-    for (const input of entry.mailbox?.entries ?? []) {
-      if (
-        input.protocolRunId !== runId ||
-        (matchesGateway && !matchesGateway(input)) ||
-        input.phase === "consumed" ||
-        input.retirementRequested ||
-        input.custody.cancellationRetired
-      ) {
-        continue;
-      }
-      if (match && match !== input) {
-        return undefined;
-      }
-      match = input;
-    }
+  const input = reservedRpcInput(
+    runId,
+    gateway && captureGatewayScopeMatcher(gateway.resolveGatewayContext),
+  );
+  return input === "unresolved" ? undefined : input;
+}
+
+export function selectRpcSourceForExactStop(
+  runId: string,
+  resolveGatewayContext: GatewayContextResolver | undefined,
+  limit: number,
+): RpcSourceRef | "reserved" | "unresolved" | undefined {
+  if ((rpcSourcesByRunId.get(runId)?.size ?? 0) > limit) {
+    return "unresolved";
   }
-  return match;
+  const source = getRpcSourceForGateway(runId, resolveGatewayContext);
+  if (source) {
+    return source;
+  }
+  const input = reservedRpcInput(runId, captureGatewayScopeMatcher(resolveGatewayContext), limit);
+  return input === "unresolved" ? input : input && "reserved";
 }
 
 export function hasRpcSource(runId: string): boolean {
@@ -297,6 +334,41 @@ export function isRpcSourceWaitingForTurn(ref: RpcSourceRef): boolean {
   );
 }
 
+export async function saveQueuedAgentStops<T>(
+  inputs: Iterable<SessionControllerInput>,
+  cancel: (failures: unknown[]) => T,
+  assertCurrent?: () => void,
+  onSaved?: (runId: string) => void,
+): Promise<Awaited<T>> {
+  const failures: unknown[] = [];
+  const held: SessionControllerInput[] = [];
+  const holds: ReturnType<typeof holdSessionControllerSourceWithdrawal>[] = [];
+  for (const input of inputs) {
+    const runId = input.protocolRunId;
+    const entry = runId && getRpcSourceForSignal(runId, input.abortSignal);
+    if (
+      !entry ||
+      entry.adapter.kind !== "agent" ||
+      !entry.adapter.stopQueuedInput ||
+      !isRpcSourceWaitingForTurn(entry)
+    ) {
+      continue;
+    }
+    try {
+      holds.push(holdSessionControllerSourceWithdrawal(input));
+      held.push(input);
+      await saveQueuedAgentStop(entry.adapter.stopQueuedInput, () => {
+        assertCurrent?.();
+        return isRpcSourceRegistered(entry) && isRpcSourceWaitingForTurn(entry);
+      });
+      onSaved?.(runId);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  return await cancelHeldAgentInputs(holds, held, () => cancel(failures));
+}
+
 export function isRpcSourceExecuting(ref: RpcSourceRef | undefined): boolean {
   const claim = ref?.input.claim;
   const operation = claim?.operation;
@@ -433,6 +505,7 @@ export function initializeRpcSourceTiming(
     timeoutMs: number;
     now?: number;
     expiresAtMs?: number;
+    fixedDeadline?: boolean;
     onQueueTimeout?: () => void;
   },
 ): void {
@@ -475,7 +548,7 @@ export function initializeRpcSourceTiming(
     return;
   }
   const unregisterDeadline = registerAgentRunDeadlineRenewer(runId, () => {
-    if (!canStartRpcSource(ref) || timing.startedAtMs === undefined) {
+    if (params.fixedDeadline || !canStartRpcSource(ref) || timing.startedAtMs === undefined) {
       return false;
     }
     const renewedAt = Date.now();

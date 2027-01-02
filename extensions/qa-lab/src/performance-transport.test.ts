@@ -7,6 +7,7 @@ import { afterEach, expect, it } from "vitest";
 import { runQaGatewayCliCommand } from "./gateway-child-command.js";
 import { QaGatewayChildLifecycle } from "./gateway-child-lifecycle.js";
 import { resolveQaNodeExecPath } from "./node-exec.js";
+import type { QaSourceTransport } from "./performance-source-transport.js";
 import { createQaPerformanceTransport } from "./performance-transport.js";
 
 const nodeExecPath = await resolveQaNodeExecPath();
@@ -22,6 +23,20 @@ async function directory() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "qa-native-transport-test-"));
   cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
   return root;
+}
+
+function localTransport(
+  cwd: string,
+  options?: Partial<Pick<QaSourceTransport, "prefix" | "binary" | "env">>,
+): QaSourceTransport {
+  return {
+    prefix: options?.prefix ?? ["/usr/bin/env"],
+    binary: options?.binary ?? nodeExecPath,
+    cwd,
+    env: options?.env ?? { HOME: cwd, PATH: "/usr/bin:/bin" },
+    gatewayProxy: ["unused"],
+    cleanupProxy: ["unused"],
+  };
 }
 
 it.runIf(process.platform !== "win32").each([
@@ -47,14 +62,7 @@ it.runIf(process.platform !== "win32").each([
     outputDir,
     imports: [],
     onProcessSpawn: () => {},
-    transport: {
-      prefix: ["/usr/bin/env"],
-      binary: nodeExecPath,
-      cwd: root,
-      env: { HOME: root, PATH: "/usr/bin:/bin" },
-      gatewayProxy: ["unused"],
-      cleanupProxy: ["unused"],
-    },
+    transport: localTransport(root),
   });
   cleanups.push(() => transport!.stop());
   const args = ["--eval", testCase.code];
@@ -103,14 +111,7 @@ it(
       outputDir,
       imports: [observer, profiler],
       onProcessSpawn: (pid) => pids.push(pid),
-      transport: {
-        prefix: ["/usr/bin/env"],
-        binary: nodeExecPath,
-        cwd: candidateHome,
-        env: { HOME: candidateHome, PATH: "/usr/bin:/bin" },
-        gatewayProxy: ["unused"],
-        cleanupProxy: ["unused"],
-      },
+      transport: localTransport(candidateHome),
     });
     expect(transport).toBeDefined();
     let stopped = false;
@@ -193,14 +194,7 @@ it("rejects credential-bearing transport environments before launch", async () =
       outputDir: root,
       imports: [],
       onProcessSpawn: () => {},
-      transport: {
-        prefix: ["/usr/bin/env"],
-        binary: nodeExecPath,
-        cwd: root,
-        env: { HOME: root, GH_TOKEN: "secret" },
-        gatewayProxy: ["unused"],
-        cleanupProxy: ["unused"],
-      },
+      transport: localTransport(root, { env: { HOME: root, GH_TOKEN: "secret" } }),
     }),
   ).rejects.toThrow("secretless minimal environment");
 });
@@ -218,14 +212,7 @@ it(
       outputDir: path.join(root, "output"),
       imports: [],
       onProcessSpawn: () => {},
-      transport: {
-        prefix: ["/usr/bin/env"],
-        binary: nodeExecPath,
-        cwd: root,
-        env: { HOME: root, PATH: "/usr/bin:/bin" },
-        gatewayProxy: ["unused"],
-        cleanupProxy: ["unused"],
-      },
+      transport: localTransport(root),
     });
     cleanups.push(() => transport!.stop());
     transport!.stage(tempRoot);
@@ -261,14 +248,7 @@ it(
       outputDir: path.join(root, "output"),
       imports: [],
       onProcessSpawn: () => {},
-      transport: {
-        prefix: ["/usr/bin/env"],
-        binary: nodeExecPath,
-        cwd: root,
-        env: { HOME: candidate, PATH: "/usr/bin:/bin" },
-        gatewayProxy: ["unused"],
-        cleanupProxy: ["unused"],
-      },
+      transport: localTransport(root, { env: { HOME: candidate, PATH: "/usr/bin:/bin" } }),
     });
     cleanups.push(() => transport!.stop());
     const lifetime = new QaGatewayChildLifecycle();
@@ -331,14 +311,7 @@ it("keeps the compile cache candidate-local and exports final artifacts without 
     outputDir,
     imports: [],
     onProcessSpawn: () => {},
-    transport: {
-      prefix: ["/usr/bin/env"],
-      binary: nodeExecPath,
-      cwd: root,
-      env: { HOME: root, PATH: "/usr/bin:/bin" },
-      gatewayProxy: ["unused"],
-      cleanupProxy: ["unused"],
-    },
+    transport: localTransport(root),
   });
   let stopped = false;
   cleanups.push(() => (stopped ? Promise.resolve() : transport!.stop()));
@@ -393,14 +366,7 @@ if (${JSON.stringify(malformed)} && request.op === "snapshot" && !request.profil
       outputDir,
       imports: [],
       onProcessSpawn: () => {},
-      transport: {
-        prefix: [nodeExecPath, recorder],
-        binary: nodeExecPath,
-        cwd: root,
-        env: { HOME: root, PATH: "/usr/bin:/bin" },
-        gatewayProxy: ["unused"],
-        cleanupProxy: ["unused"],
-      },
+      transport: localTransport(root, { prefix: [nodeExecPath, recorder] }),
     });
     cleanups.push(() => transport!.stop());
     const artifact = path.join(outputDir, "diagnostic.bin");
@@ -430,5 +396,51 @@ if (${JSON.stringify(malformed)} && request.op === "snapshot" && !request.profil
       .map((line) => JSON.parse(line));
     expect(recorded.filter((request) => request.op === "snapshot")).toHaveLength(1);
     expect(recorded.filter((request) => request.op === "read")).toHaveLength(0);
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "restarts a partial snapshot once when a backup rotates",
+  async () => {
+    const root = await directory();
+    const tempRoot = path.join(root, "runtime");
+    await fs.mkdir(tempRoot);
+    const binary = path.join(root, "candidate-node");
+    await fs.writeFile(binary, `#!/bin/sh\nexec "${nodeExecPath}" --require ./rotate.cjs "$@"\n`, {
+      mode: 0o700,
+    });
+    await fs.writeFile(
+      path.join(root, "rotate.cjs"),
+      `
+const fs = require('node:fs');
+const list = fs.readdirSync;
+fs.readdirSync = (dir, ...args) => {
+  if (dir.endsWith('/runtime')) {
+    fs.appendFileSync('attempts', 'x');
+    if (fs.existsSync('repeat')) fs.writeFileSync(dir + '/z.bak', 'rotated');
+    const listing = list(dir, ...args);
+    if (fs.existsSync(dir + '/z.bak')) fs.unlinkSync(dir + '/z.bak');
+    return listing;
+  }
+  return list(dir, ...args);
+};`,
+    );
+    const transport = await createQaPerformanceTransport({
+      outputDir: path.join(root, "output"),
+      imports: [],
+      onProcessSpawn: () => {},
+      transport: localTransport(root, { binary }),
+    });
+    cleanups.push(() => transport!.stop());
+    transport!.stage(tempRoot);
+    const remote = transport!.project(tempRoot);
+    await fs.writeFile(path.join(remote, "a.txt"), "kept");
+    await fs.writeFile(path.join(remote, "z.bak"), "rotated");
+    transport!.sync();
+    expect(await fs.readFile(path.join(root, "attempts"), "utf8")).toBe("xx");
+    expect(await fs.readFile(path.join(tempRoot, "a.txt"), "utf8")).toBe("kept");
+    await fs.writeFile(path.join(root, "repeat"), "");
+    expect(() => transport!.sync()).toThrow(/ENOENT/);
+    expect(await fs.readFile(path.join(root, "attempts"), "utf8")).toBe("xxxx");
   },
 );

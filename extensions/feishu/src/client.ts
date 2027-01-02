@@ -14,6 +14,7 @@ import {
 } from "openclaw/plugin-sdk/fetch-runtime";
 import { resolveConfiguredHttpTimeoutMs } from "./client-timeout.js";
 import { captureFeishuSendContext } from "./send-context.js";
+import { createSdkTokenCache } from "./tenant-token.js";
 import type { FeishuConfig, FeishuDomain, ResolvedFeishuAccount } from "./types.js";
 
 const require = createRequire(import.meta.url);
@@ -22,6 +23,21 @@ const pluginVersion = readPluginPackageVersion({ require });
 const FEISHU_USER_AGENT = `openclaw-feishu-builtin/${pluginVersion}/${process.platform}`;
 const FEISHU_SDK_ORIGIN = "https://open.feishu.cn";
 
+const ignoreSdkLog = () => undefined;
+const sdkHttpLogger = {
+  error(args: unknown) {
+    const failure: unknown = Array.isArray(args) ? args[0] : args;
+    const response = isRecord(failure) && isRecord(failure.response) ? failure.response : undefined;
+    if (typeof response?.status === "number") {
+      console.log(`Feishu SDK request failed (HTTP ${response.status})`);
+    }
+  },
+  warn: ignoreSdkLog,
+  info: ignoreSdkLog,
+  debug: ignoreSdkLog,
+  trace: ignoreSdkLog,
+};
+
 const FEISHU_WS_CONFIG = {
   pingTimeout: 3,
 } as const;
@@ -29,11 +45,6 @@ const FEISHU_WS_CONFIG = {
 export function getFeishuUserAgent(): string {
   return FEISHU_USER_AGENT;
 }
-
-Lark.defaultHttpInstance.interceptors.request.use((req) => {
-  req.headers["User-Agent"] = getFeishuUserAgent();
-  return req;
-});
 
 function readHeader(headers: unknown, name: string): string | undefined {
   if (!isRecord(headers)) {
@@ -190,6 +201,7 @@ const clientCache = new Map<
   string,
   {
     client: Lark.Client;
+    tokens: ReturnType<typeof createSdkTokenCache>;
     config: { appId: string; appSecret: string; domain?: FeishuDomain; httpTimeoutMs: number };
   }
 >();
@@ -228,7 +240,18 @@ function createFeishuHttpInstance(
     opts?: Lark.HttpRequestOptions<D>,
     authority?: FeishuRequestAuthority,
   ): Promise<FeishuProxyAwareHttpRequestOptions<D>> {
-    const next: FeishuProxyAwareHttpRequestOptions<D> = { timeout: defaultTimeoutMs, ...opts };
+    const headers = { ...opts?.headers };
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() === "user-agent") {
+        delete headers[key];
+      }
+    }
+    headers["User-Agent"] = getFeishuUserAgent();
+    const next: FeishuProxyAwareHttpRequestOptions<D> = {
+      timeout: defaultTimeoutMs,
+      ...opts,
+      headers,
+    };
     if (typeof next.url === "string") {
       next.url = resolveRequestUrl(next.url);
     }
@@ -330,7 +353,12 @@ function createFeishuHttpInstance(
     try {
       return await request(authority);
     } catch (error) {
-      assertReadAuthority?.();
+      try {
+        assertReadAuthority?.();
+      } catch (readError) {
+        console.log("Feishu read authority closed");
+        throw readError;
+      }
       if (fenceFailure) {
         throw fenceFailure;
       }
@@ -403,17 +431,19 @@ export function createFeishuClient(creds: FeishuClientCredentials): Lark.Client 
   }
 
   const cached = clientCache.get(accountId);
-  if (
+  const sameCredentials =
     cached &&
     cached.config.appId === appId &&
     cached.config.appSecret === appSecret &&
-    cached.config.domain === domain &&
-    cached.config.httpTimeoutMs === defaultHttpTimeoutMs
-  ) {
+    cached.config.domain === domain;
+  if (sameCredentials && cached.config.httpTimeoutMs === defaultHttpTimeoutMs) {
     return cached.client;
   }
 
+  const tokenCache = sameCredentials ? cached.tokens : createSdkTokenCache(appId);
   const client = new Lark.Client({
+    logger: sdkHttpLogger,
+    cache: tokenCache.cache,
     appId,
     appSecret,
     appType: Lark.AppType.SelfBuild,
@@ -421,8 +451,10 @@ export function createFeishuClient(creds: FeishuClientCredentials): Lark.Client 
     httpInstance: createFeishuHttpInstance(defaultHttpTimeoutMs, domain),
   });
 
+  tokenCache.bind(client);
   clientCache.set(accountId, {
     client,
+    tokens: tokenCache,
     config: { appId, appSecret, domain, httpTimeoutMs: defaultHttpTimeoutMs },
   });
 

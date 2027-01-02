@@ -10,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { isCommandCancellation, runCancelableCommand } from "../../../lib/cancelable-command.mts";
 import { toErrorObject } from "../../../lib/error-format.mts";
 import { runManagedCommand } from "../../../lib/managed-child-process.mts";
+import { writtenSchemas } from "./written-schemas.mjs";
 
 const baseline = "2026.11.5";
 const [candidateArg, artifactsArg] = process.argv.slice(2);
@@ -286,7 +287,10 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     const after = await inspectStores("after");
     for (const role of ["state", "agent"]) {
       assert.equal(after[role].storeId, before[role].storeId);
-      assert.equal(after[role].version, targetManifest.openclaw.schemaVersions[role]);
+      assert.equal(
+        after[role].version,
+        writtenSchemas(targetManifest.openclaw.schemaVersions)[role],
+      );
     }
     await withGateway("after", targetBuild, assertPublishedData);
     console.log(

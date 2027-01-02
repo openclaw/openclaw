@@ -461,7 +461,7 @@ export function createVideoGenerateTool(
             });
             const duplicateGuardResult = await createVideoGenerateDuplicateGuardResult(
               options?.agentSessionKey,
-              { prompt, requestKey, agentId: options?.requesterAgentId },
+              { prompt, requestKey, agentId: options?.requesterAgentId, modelOverride: model },
             );
             if (duplicateGuardResult) {
               return { kind: "result" as const, result: duplicateGuardResult };
@@ -522,6 +522,7 @@ export function createVideoGenerateTool(
                     progressSummary: "Saving generated video",
                     provider: result.provider,
                     model: result.model,
+                    usedFallback: result.attempts.length > 0,
                   });
                   const remoteAttachment = (url: string, video: GeneratedVideoAsset) =>
                     ({

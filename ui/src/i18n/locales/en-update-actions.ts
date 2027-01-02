@@ -187,6 +187,8 @@ const enUpdateActions = {
     runStatusReadError: en.updates.runStatusReadError,
     skippedGuidance: en.updates.skippedGuidance,
     outcomeUnknown: en.updates.outcomeUnknown,
+    nowRunning: "OpenClaw is now running {version}.",
+    notApplied: "The update didn’t go through. OpenClaw is still running {version}. Try again.",
     triage: {
       hostHint: en.updates.triage.hostHint,
       failedTitle: "Diagnose failed update",

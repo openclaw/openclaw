@@ -148,16 +148,17 @@ suite.define(() => {
         await page.keyboard.press("ArrowUp");
       } else {
         const target = rows.filter({ hasText: QUEUED[1] });
-        const dataTransfer = await page.evaluateHandle(() => new DataTransfer());
-        try {
-          await handle.dispatchEvent("dragstart", { dataTransfer });
-          await target.dispatchEvent("dragover", { dataTransfer });
-          expect(await target.getAttribute("class")).toContain("chat-queue__item--drop-target");
-          await target.dispatchEvent("drop", { dataTransfer });
-        } finally {
-          await handle.dispatchEvent("dragend", { dataTransfer });
-          await dataTransfer.dispose();
+        const box = await target.boundingBox();
+        if (!box) {
+          throw new Error("Queued drop target is not visible");
         }
+        await handle.hover();
+        await page.mouse.down();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 });
+        await expect
+          .poll(() => target.getAttribute("class"))
+          .toContain("chat-queue__item--drop-target");
+        await page.mouse.up();
       }
 
       await expect.poll(queueText).toEqual([QUEUED[2], QUEUED[1]]);

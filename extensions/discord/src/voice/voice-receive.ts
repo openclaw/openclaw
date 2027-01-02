@@ -1,5 +1,6 @@
 import { PassThrough } from "node:stream";
 import type { OpenClawConfig, DiscordAccountConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -130,10 +131,12 @@ export class DiscordVoiceReceive {
     try {
       let realtimeIngress: Promise<DiscordVoiceIngressContext | null> | undefined;
       if ((realtime || entry.pendingRealtime) && !capture) {
-        realtimeIngress = this.resolveDiscordVoiceIngressContext(entry, userId);
+        const allowed = createDeferred<boolean>();
+        realtimeIngress = this.resolveDiscordVoiceIngressContext(entry, userId, allowed.resolve);
+        realtimeIngress.then((context) => allowed.resolve(context !== null), allowed.reject);
         const admitted = await waitForVoiceCaptureAdmission({
           capture: reservation,
-          conversationAuthorized: realtimeIngress.then((context) => context !== null),
+          conversationAuthorized: allowed.promise,
           isRecordingCurrent: () => entry.transcripts?.isCurrent() === true,
         });
         if (!admitted) {
@@ -468,12 +471,14 @@ export class DiscordVoiceReceive {
   async resolveDiscordVoiceIngressContext(
     entry: VoiceSessionEntry,
     userId: string,
+    onVoiceAllowed?: (allowed: boolean) => void,
   ): Promise<DiscordVoiceIngressContext | null> {
     return await resolveDiscordVoiceIngressContextWithParticipants({
       ...this.params,
       cfg: this.params.readConfig(),
       entry,
       userId,
+      onVoiceAllowed,
     });
   }
 
@@ -496,13 +501,15 @@ export class DiscordVoiceReceive {
         "AbortError",
       );
     }
+    const { route } = currentContext.session;
     logger.info(
-      `discord voice: agent turn start guild=${entry.guildId} channel=${entry.channelId} voiceSession=${entry.voiceSessionKey} supervisorSession=${entry.route.sessionKey} agent=${entry.route.agentId} user=${userId} owner=${context.senderIsOwner} model=${this.params.discordConfig.voice?.model ?? "route-default"} chars=${message.length}`,
+      `discord voice: agent turn start guild=${entry.guildId} channel=${entry.channelId} voiceSession=${entry.voiceSessionKey} supervisorSession=${route.sessionKey} agent=${route.agentId} user=${userId} owner=${context.senderIsOwner} model=${this.params.discordConfig.voice?.model ?? "route-default"} chars=${message.length}`,
     );
     const text = await runDiscordVoiceAgentTurn({
       ...this.params,
       ...params,
       context: currentContext,
+      voiceSelection: params.selectVoice?.(currentContext.session),
     });
     if (text === null) {
       logVoiceVerbose(
@@ -511,7 +518,7 @@ export class DiscordVoiceReceive {
       return "";
     }
     logger.info(
-      `discord voice: agent turn answer (${text.length} chars) guild=${entry.guildId} channel=${entry.channelId} voiceSession=${entry.voiceSessionKey} supervisorSession=${entry.route.sessionKey} agent=${entry.route.agentId}`,
+      `discord voice: agent turn answer (${text.length} chars) guild=${entry.guildId} channel=${entry.channelId} voiceSession=${entry.voiceSessionKey} supervisorSession=${route.sessionKey} agent=${route.agentId}`,
     );
     return text;
   }
