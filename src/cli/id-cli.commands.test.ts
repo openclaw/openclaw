@@ -336,7 +336,7 @@ describe("registered id commands", () => {
       { status: { state: "on" }, link: { linked: false }, setupProblem: 42 },
     ],
   ])("rejects a malformed openclawId.status reply: %s", async (_name, reply) => {
-    vi.mocked(callGatewayFromCli).mockResolvedValueOnce(reply);
+    vi.mocked(callGatewayFromCli).mockResolvedValueOnce(reply as Record<string, unknown>);
     await expect(run("status", false)).rejects.toMatchObject({
       name: "ExpectedCliError",
       message:
@@ -379,7 +379,7 @@ describe("registered id commands", () => {
   ])("rejects a malformed openclawId.people reply: %s", async (_name, reply) => {
     vi.mocked(callGatewayFromCli)
       .mockResolvedValueOnce({ status: { state: "on" }, link: { linked: true } })
-      .mockResolvedValueOnce(reply);
+      .mockResolvedValueOnce(reply as Record<string, unknown>);
     await expect(run("status", false)).rejects.toMatchObject({
       name: "ExpectedCliError",
       message:
