@@ -1,7 +1,12 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { describe, expect, it } from "vitest";
+import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
+import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { PreparedModelRuntimeRecoveryError } from "../../agents/prepared-model-runtime-admission-errors.js";
 import { InboundDedupePendingError } from "../../auto-reply/reply/inbound-dedupe-error.js";
+import { SessionSharingAuthorityUnknownError } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
+import { errorShapeFromError } from "../../gateway/error-shape.js";
+import { SessionMutationFactsUnavailableError } from "../../gateway/session-sharing-preparation.js";
 import {
   createIngressRetryPolicy,
   DEFAULT_INGRESS_RETRY_DEAD_LETTER_MIN_AGE_MS,
@@ -31,6 +36,18 @@ function disposition(
 }
 
 describe("ingress retry policy", () => {
+  it("keeps the replay window for a session that needs a Gateway restart", () => {
+    const restart = new SessionMutationFactsUnavailableError({
+      cause: new SessionSharingAuthorityUnknownError(),
+    });
+    const overGateway = new GatewayClientRequestError(
+      structuredClone(errorShapeFromError(ErrorCodes.UNAVAILABLE, restart)),
+    );
+    for (const err of [wrapError(restart), wrapError(overGateway)]) {
+      expect(disposition(err, 0)).toMatchObject({ kind: "release", attempt: 1 });
+    }
+  });
+
   it("delays pending custody without spending attempts or clearing recovery failures", () => {
     const queue = {};
     const policy = createIngressRetryPolicy(queue);

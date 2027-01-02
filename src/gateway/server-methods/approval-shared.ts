@@ -16,6 +16,7 @@ import type {
 import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { prepareApprovalChannelCustody } from "../approval-channel-custody.js";
+import { errorShapeFromError, isSessionRestartRequiredError } from "../error-shape.js";
 import type { ExecApprovalManager, ExecApprovalRecord } from "../exec-approval-manager.js";
 import { withParticipantSessionGrant } from "../exec-approval-participation-detail.js";
 import {
@@ -129,7 +130,12 @@ export function respondApprovalStorageUnavailable(params: {
   params.respond(
     false,
     undefined,
-    errorShape(ErrorCodes.UNAVAILABLE, `approval ${params.operation} unavailable`),
+    isSessionRestartRequiredError(params.error)
+      ? errorShapeFromError(ErrorCodes.UNAVAILABLE, params.error, {
+          message:
+            "This session is unavailable until the Gateway restarts. Restart the Gateway, then try again.",
+        })
+      : errorShape(ErrorCodes.UNAVAILABLE, `approval ${params.operation} unavailable`),
   );
 }
 

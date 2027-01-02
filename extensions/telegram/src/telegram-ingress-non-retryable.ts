@@ -22,8 +22,28 @@ export class TelegramCallbackProcessingError extends Error {
   }
 }
 
+export class TelegramCallbackRestartRequiredError extends Error {
+  constructor(cause: unknown) {
+    super("Button tap refused until the Gateway restarts", { cause });
+    this.name = "TelegramCallbackRestartRequiredError";
+  }
+}
+
+const collectTelegramFailureCandidates = (err: unknown) =>
+  collectErrorGraphCandidates(err, (current) => [current.cause, current.error]);
+
+export function isTelegramSessionRestartRequiredError(err: unknown): boolean {
+  return collectTelegramFailureCandidates(err).some(
+    (candidate) =>
+      readErrorName(candidate) === "SessionSharingAuthorityUnknownError" ||
+      (isRecord(candidate) &&
+        isRecord(candidate.details) &&
+        candidate.details.code === "SESSION_RESTART_REQUIRED"),
+  );
+}
+
 export function resolveTelegramIngressNonRetryableFailure(err: unknown) {
-  const candidates = collectErrorGraphCandidates(err, (current) => [current.cause, current.error]);
+  const candidates = collectTelegramFailureCandidates(err);
   const callbackFailure = candidates.some(
     (candidate) => candidate instanceof TelegramCallbackProcessingError,
   );
@@ -56,6 +76,9 @@ export function resolveTelegramIngressNonRetryableFailure(err: unknown) {
       ) {
         return { reason: "callback-query-expired" as const, message };
       }
+    }
+    if (candidate instanceof TelegramCallbackRestartRequiredError) {
+      return { reason: "session-restart-required" as const, message };
     }
     if (candidate instanceof TelegramIngressPayloadError) {
       return { reason: "invalid-event" as const, message };

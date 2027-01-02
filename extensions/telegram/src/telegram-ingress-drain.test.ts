@@ -8,6 +8,7 @@ import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helper
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -24,6 +25,7 @@ import { commitTelegramMessageDispatchReplay } from "./message-dispatch-dedupe.j
 import { setTelegramRuntime } from "./runtime.js";
 import { clearTelegramRuntimeForTest } from "./runtime.test-support.js";
 import { createTelegramIngressMonitor } from "./telegram-ingress-drain.js";
+import { TelegramCallbackRestartRequiredError } from "./telegram-ingress-non-retryable.js";
 import {
   TelegramIngressPayloadError,
   type TelegramSpooledUpdatePayload,
@@ -425,6 +427,42 @@ describe("createTelegramIngressMonitor", () => {
         expect.any(Object),
       );
       await restartedMonitor.stop();
+    });
+  });
+
+  it("keeps a message that needs a Gateway restart in the replay window while approval taps go on", async () => {
+    await withTempState(async ({ queue, monitor: makeMonitor, enqueue }) => {
+      const message = await enqueue(5);
+      const taps = [6, 7].map((updateId) => {
+        const tap = callbackPayload(updateId);
+        tap.update.callback_query.data = "tga1:e:o:req-1";
+        return tap;
+      });
+      for (const tap of taps) {
+        await queue.enqueue(String(tap.updateId).padStart(16, "0"), tap, {
+          laneKey: telegramSpooledUpdateLaneKey(tap.update),
+        });
+      }
+      const restart = Object.assign(new Error("Session access facts are unavailable"), {
+        details: { code: "SESSION_RESTART_REQUIRED" },
+      });
+      const dispatch = vi.fn<MonitorOptions["dispatch"]>(async (update) => ({
+        kind: "failed-retryable",
+        error:
+          isRecord(update) && update.callback_query
+            ? new TelegramCallbackRestartRequiredError(restart)
+            : restart,
+      }));
+      const monitor = makeMonitor({ dispatch });
+
+      monitor.start();
+      await monitor.waitForIdle();
+      await monitor.stop();
+
+      await expectPending(queue, [{ id: message.eventId }]);
+      expect(await queue.listFailed?.({ limit: "all" })).toMatchObject(
+        taps.map(() => ({ reason: "session-restart-required" })),
+      );
     });
   });
 

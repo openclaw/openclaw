@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   sessionRowChangeSource,
   type SessionRowChange,
@@ -51,6 +53,8 @@ const unknownSharingAuthorities = resolveGlobalSet<string>(
   "close-and-restart",
 );
 
+export const SESSION_RESTART_REQUIRED_CODE = "SESSION_RESTART_REQUIRED";
+
 export class SessionSharingAuthorityUnknownError extends Error {
   constructor() {
     super("Session sharing authority is unknown until the Gateway restarts");
@@ -97,9 +101,17 @@ export function markSessionSharingAuthorityUnknown(
 ): void {
   const identity =
     typeof database === "string" ? database : findOpenClawAgentDatabaseIdentity(database)?.identity;
-  if (typeof identity === "string") {
-    unknownSharingAuthorities.add(`file:${identity}\0${sessionKey}`);
+  if (typeof identity !== "string") {
+    return;
   }
+  const key = `file:${identity}\0${sessionKey}`;
+  if (unknownSharingAuthorities.has(key)) {
+    return;
+  }
+  unknownSharingAuthorities.add(key);
+  createSubsystemLogger("session-sqlite").warn(
+    `Session ${redactIdentifier(sessionKey)} needs a Gateway restart: a write's outcome is unknown, so its access cannot be confirmed until then.`,
+  );
 }
 
 export function stageSessionSharingPublication(

@@ -22,6 +22,7 @@ import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { recordDeliveredCommandExchange } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { prepareSkillCommandsForAgents } from "openclaw/plugin-sdk/skill-commands-runtime";
+import { runAuthorizedTelegramRequest } from "./account-throttler.js";
 import { withTelegramApiErrorLogging } from "./api-logging.js";
 import {
   hasTelegramApprovalCallbackPrefix,
@@ -53,10 +54,13 @@ import type {
   TelegramInboundPipeline,
 } from "./bot-handlers.types.js";
 import {
+  createTelegramSpooledReplayDeferredParticipant,
+  getTelegramSpooledReplayDeferredParticipant,
   isTelegramSpooledReplayUpdate,
   recordTelegramMessageProcessingResult,
 } from "./bot-processing-outcome.js";
 import {
+  getCachedTelegramForumFlag,
   resolveTelegramForumFlag,
   usesTelegramDmTopics,
   resolveTelegramMessageThreadSpec,
@@ -98,7 +102,14 @@ import {
   parseTelegramQuestionCallbackData,
 } from "./question-callback-data.js";
 import { buildInlineKeyboard } from "./send.js";
+import {
+  isTelegramSessionRestartRequiredError,
+  TelegramCallbackRestartRequiredError,
+} from "./telegram-ingress-non-retryable.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
+
+const RESTART_REQUIRED_TEXT =
+  "OpenClaw can't process this tap until its Gateway restarts. Restart the Gateway, then tap the button again. If this was an approval and it has expired, ask for a new one.";
 
 export function createTelegramCallbackRouter({
   params: { accountId, bot, runtime, shouldSkipUpdate, nativeCommandCallbackDispatcher },
@@ -231,6 +242,33 @@ export function createTelegramCallbackRouter({
     if (skipUpdate) {
       return;
     }
+
+    let sendRestartNotice: (() => Promise<unknown>) | undefined;
+    const settleAfterRestartNotice = (cause: unknown): boolean => {
+      if (
+        !isTelegramSessionRestartRequiredError(cause) ||
+        getTelegramSpooledReplayDeferredParticipant()
+      ) {
+        return false;
+      }
+      const participant = sendRestartNotice
+        ? createTelegramSpooledReplayDeferredParticipant(`restart-notice:${callback.id}`)
+        : null;
+      if (!sendRestartNotice || !participant) {
+        logVerbose("telegram: restart notice not sent (sender or forum topic unconfirmed)");
+        return false;
+      }
+      void runAuthorizedTelegramRequest(
+        () => participant.abortSignal.throwIfAborted(),
+        sendRestartNotice,
+      )
+        .then(
+          () => new TelegramCallbackRestartRequiredError(cause),
+          (sendError: unknown) => sendError,
+        )
+        .then((error) => participant.settle({ kind: "failed-retryable", error }));
+      return true;
+    };
 
     try {
       const callbackMessage =
@@ -380,6 +418,18 @@ export function createTelegramCallbackRouter({
       });
       if (!senderIngress) {
         return;
+      }
+      const mayHaveTopics =
+        callbackMessage.chat.type === "supergroup"
+          ? getCachedTelegramForumFlag(chatId)
+          : callbackMessage.chat.type === "private";
+      const topicUnresolved =
+        mayHaveTopics === undefined ||
+        (mayHaveTopics &&
+          callbackMessage.message_thread_id === undefined &&
+          callbackMessage.date === 0);
+      if (!topicUnresolved) {
+        sendRestartNotice = () => actions.replyToCallbackChat(RESTART_REQUIRED_TEXT);
       }
       if (unavailableTypedCallback) {
         await terminalizeUnavailableCallback();
@@ -800,11 +850,17 @@ export function createTelegramCallbackRouter({
           return;
         }
         runtime.error?.(danger(`callback handler failed: ${String(err)}`));
+        if (settleAfterRestartNotice(err.cause)) {
+          return;
+        }
         throw err.cause;
       }
       runtime.error?.(danger(`callback handler failed: ${String(err)}`));
-      if (isTelegramSpooledReplayUpdate(ctx.update)) {
-        recordTelegramMessageProcessingResult({ kind: "failed-retryable", error: err });
+      if (!settleAfterRestartNotice(err) && isTelegramSpooledReplayUpdate(ctx.update)) {
+        recordTelegramMessageProcessingResult({
+          kind: "failed-retryable",
+          error: err,
+        });
       }
     }
   };
