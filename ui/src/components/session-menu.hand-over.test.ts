@@ -36,7 +36,6 @@ async function menuFor(source: GatewaySessionRow, others: GatewaySessionRow[]) {
   const menu = await mountMenu({
     context: createContext(gateway.gateway, sessions.sessions),
     session: {
-      sidebarParentKey: source.sidebarParentKey,
       target: { key: source.key, agentId: "main" },
     },
     onAction,

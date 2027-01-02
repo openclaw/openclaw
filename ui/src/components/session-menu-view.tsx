@@ -242,7 +242,16 @@ export function useSessionMenuEntries(
             labelClass: "session-menu__text",
             disabled: actions.actionDisabled("hand-over"),
           }))
-        : [noMatches("chats-empty", t("sessionsView.noChatsMatch"))]),
+        : [
+            {
+              id: "chats-empty",
+              label: t("sessionsView.noChatsMatch"),
+              class: "session-menu__item",
+              labelClass: "session-menu__text",
+              disabled: true,
+              focusableWhenDisabled: true,
+            },
+          ]),
     ];
   }
   function groupOptions(): MenuEntry[] {
