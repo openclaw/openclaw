@@ -162,9 +162,25 @@ describe("openclaw id unlink", () => {
     ["unlink_preview", null],
     ["unlink_preview", {}],
     ["unlink_preview", { claw_id: "c".repeat(32) }],
+    ["unlink_preview", { ...preview, claw_id: undefined }],
+    ["unlink_preview", { ...preview, people: Number.NaN }],
+    ["unlink_preview", { accountUnlinkUrl: 42 }],
+    ["unlink_preview", { accountUnlinkUrl: "" }],
     ["unlink", null],
     ["unlink", {}],
     ["unlink", { unlinked: true }],
+    ["unlink", { ok: true, unlinked: false, hostname: preview.hostname, discovery: "pending" }],
+    ["unlink", { ok: true, unlinked: true, hostname: preview.hostname, discovery: "unknown" }],
+    [
+      "unlink",
+      {
+        ok: true,
+        unlinked: true,
+        hostname: preview.hostname,
+        discovery: "pending",
+        followUpError: 42,
+      },
+    ],
   ];
   it.each(badUnlinkReplies)(
     "rejects malformed %s reply %j before writing text or JSON",
@@ -182,11 +198,18 @@ describe("openclaw id unlink", () => {
       const jsonWrite = (data: unknown, text: string) => {
         output += `${JSON.stringify(data)}\n${text}\n`;
       };
+      const expectedActions =
+        action === "unlink_preview" ? ["unlink_preview"] : ["unlink_preview", "unlink"];
       await expect(runUnlink({ yes: true }, write)).rejects.toThrow("Invalid openclawId.authority");
+      expect(actions).toEqual(expectedActions);
+      expect(output).not.toContain("Unlinked ");
+      expect(output).not.toContain("Sign in to OpenClaw ID");
       output = "";
+      actions = [];
       await expect(runUnlink({ yes: true, json: true }, jsonWrite)).rejects.toThrow(
         "Invalid openclawId.authority",
       );
+      expect(actions).toEqual(expectedActions);
       expect(output).toBe("");
     },
   );
