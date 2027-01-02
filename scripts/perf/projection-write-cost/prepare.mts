@@ -59,17 +59,23 @@ function prepare() {
     const target = join(archives, name + ".tgz");
     writeFileSync(target, archive);
     dependencies[name] = "file:" + target;
-    if (index % 20 === 0) console.log("package", index);
+    if (index % 20 === 0) {
+      console.log("package", index);
+    }
   }
   const payload = Buffer.alloc(bytes);
   for (let index = 0; index < sourceFiles; index++) {
     const dir = join(source, "src", String(Math.floor(index / 1000)));
-    if (index % 1000 === 0) mkdirSync(dir, { recursive: true });
+    if (index % 1000 === 0) {
+      mkdirSync(dir, { recursive: true });
+    }
     writeFileSync(
       join(dir, String(index)),
       payload.fill(padded(index, 5) + " synthetic source payload\n"),
     );
-    if (index % 10000 === 0) console.log("source", index);
+    if (index % 10000 === 0) {
+      console.log("source", index);
+    }
   }
   const version = join(source, "version.cjs");
   writeFileSync(version, 'module.exports = "base";\n');

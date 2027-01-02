@@ -75,7 +75,9 @@ function summarize(rows) {
   const summary = {};
   for (const kind of arms) {
     const samples = rows.filter((row) => row.kind === kind && !row.label.startsWith("aa"));
-    if (!samples.length) continue;
+    if (!samples.length) {
+      continue;
+    }
     const stats = {};
     for (const stage of ["total", ...stages]) {
       const entries = samples.map((row) => (stage === "total" ? row.total : row.stages[stage]));
@@ -183,7 +185,9 @@ function campaign() {
             join(dest, ".pnpm-store"),
           ]
         : [selected];
-    for (const candidate of allowed) absent(candidate);
+    for (const candidate of allowed) {
+      absent(candidate);
+    }
     const consumer = { ...env };
     const command = [...install];
     let evidence = null;
@@ -204,8 +208,9 @@ function campaign() {
     const rows = {};
     function record(stage, cmd, cwd = dest, variables = env) {
       rows[stage] = measure(root, label, stage, cmd, cwd, variables);
-      if (inspect && ["clone", "checkout", "install", "build"].includes(stage))
+      if (inspect && ["clone", "checkout", "install", "build"].includes(stage)) {
         extents[stage] = extent(dest);
+      }
     }
     record("clone", [...clone, "copy", template, dest], root);
     record("fetch", [
@@ -265,7 +270,9 @@ function campaign() {
     run("btrfs", "subvolume", "delete", ownedDirectory(dest));
     sync();
     run("btrfs", "subvolume", "sync", mount);
-    if (existsSync(parent)) rmSync(ownedDirectory(parent), { recursive: true });
+    if (existsSync(parent)) {
+      rmSync(ownedDirectory(parent), { recursive: true });
+    }
     console.log(JSON.stringify({ label, kind, total }));
   }
 }
