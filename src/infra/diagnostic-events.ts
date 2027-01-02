@@ -79,7 +79,11 @@ import {
   runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
-import { diagnosticTraceHandoff, isLocalDiagnosticSpan } from "./diagnostic-trace-origin.js";
+import {
+  diagnosticTraceHandoff,
+  isLocalDiagnosticSpan,
+  withDiagnosticParent,
+} from "./diagnostic-trace-origin.js";
 import {
   getActivePropagatedDiagnosticTraceContext,
   hasDiagnosticTracePropagationConsumer,
@@ -894,7 +898,10 @@ export function runWithPreparedMessageTrace<T>(
     owner?.onGroupEnd && owner.trace === getActiveDiagnosticTraceContext() ? owner : undefined;
   const trace =
     group && parent && group.trace === parent && !getActivePropagatedDiagnosticTraceContext()
-      ? createDiagnosticTraceContext({ ...parent, spanId: undefined })
+      ? withDiagnosticParent(
+          createDiagnosticTraceContext({ ...parent, spanId: undefined }),
+          diagnosticTraceHandoff(parent)?.parent,
+        )
       : createDiagnosticTraceContextFromActiveScope();
   return runWithDiagnosticTraceContext(trace, () =>
     runWithQueuedMessageTrace(run, signals, group?.onGroupEnd),

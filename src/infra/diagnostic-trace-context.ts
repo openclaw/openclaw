@@ -3,8 +3,9 @@ import { asOptionalRecord, expectDefined } from "@openclaw/normalization-core";
 import { AsyncContext } from "../shared/async-context.js";
 import { runWithAsyncStore } from "../shared/async-store.js";
 import {
-  bindDiagnosticParent,
+  diagnosticTraceHandoff,
   isLocalDiagnosticSpan,
+  withDiagnosticParent,
   withSpanOrigin,
 } from "./diagnostic-trace-origin.js";
 
@@ -200,8 +201,7 @@ export function createChildDiagnosticTraceContext(
     parentKind,
     traceFlags: input.traceFlags ?? parent.traceFlags,
   });
-  bindDiagnosticParent(child, parent);
-  return child;
+  return withDiagnosticParent(child, diagnosticTraceHandoff(parent)?.span);
 }
 
 export function createDiagnosticTraceContextFromActiveScope(

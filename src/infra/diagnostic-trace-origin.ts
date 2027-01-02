@@ -29,18 +29,21 @@ export function withSpanOrigin<const T extends DiagnosticTraceContext>(
   return context;
 }
 
-export function bindDiagnosticParent(
+export function withDiagnosticParent(
   child: DiagnosticTraceContext,
-  parent: DiagnosticTraceContext,
+  parent: ExportedSpan | undefined,
 ) {
-  const exported = localSpans.get(parent)?.span;
-  if (!exported || child.parentKind !== "local" || child.parentSpanId !== parent.spanId) {
-    return;
-  }
   const origin = localSpans.get(child);
-  if (origin) {
-    origin.parent = exported;
+  if (
+    origin &&
+    parent &&
+    child.parentKind === "local" &&
+    child.traceId === parent.traceId &&
+    child.parentSpanId === parent.spanId
+  ) {
+    origin.parent = parent;
   }
+  return child;
 }
 
 export function diagnosticTraceHandoff(context: DiagnosticTraceContext) {
