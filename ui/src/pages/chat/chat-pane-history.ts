@@ -686,6 +686,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         this.chatState.attachmentReads,
         () => this.showIncompleteEditorRestore(),
         recovery.complete,
+        () => this.canAddRewindToDraft(state),
       );
       return Boolean(result);
     } finally {

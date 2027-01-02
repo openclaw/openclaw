@@ -220,6 +220,7 @@ export async function rewindChatHistory(
   attachmentReads: Pick<ChatAttachmentReadLifecycle, "abortReads" | "readSignal">,
   onIncompleteRestore?: () => void,
   onRewound?: (kept?: SessionsRewindResult) => void,
+  composerIsFree: () => boolean = () => true,
 ): Promise<{ editorText?: string } | null> {
   if (!state.client || !state.connected) {
     return null;
@@ -263,7 +264,8 @@ export async function rewindChatHistory(
       state.canRestoreComposer?.() === false ||
       !connectionIsCurrent() ||
       !ownsComposer() ||
-      readComposer() !== composerSignature
+      readComposer() !== composerSignature ||
+      (viewMatches() && !composerIsFree())
     ) {
       if (editorText || result.editorAttachments?.length || result.editorAttachmentsIncomplete) {
         onRewound?.(result);

@@ -60,6 +60,7 @@ async function openChatWithHeldRewind(
   options: {
     maxPayload?: number;
     goal?: SessionGoal;
+    beforeRewind?: () => Promise<void>;
     methodResponses?: Record<string, unknown>;
   } = {},
 ) {
@@ -113,6 +114,7 @@ async function openChatWithHeldRewind(
       .getByRole("button", { name: "Rewind", exact: true })
       .click();
   };
+  await options.beforeRewind?.();
   await gateway.deferNext("sessions.rewind");
   await rewind(message);
   await gateway.waitForRequest("sessions.rewind");
@@ -453,6 +455,63 @@ suite.define(() => {
       await expect.poll(() => chat.composer.inputValue()).toBe("N");
       await chat.offer.click();
       await expect.poll(() => chat.composer.inputValue()).toBe(`N\n\n${earlierText}`);
+    });
+  });
+
+  it("keeps a goal edit that was open before the rewind", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const objective = "Verify the sample deployment";
+      const chat = await openChatWithHeldRewind(page, {
+        goal: createSessionGoalFixture("rewind-goal", objective, { status: "paused" }),
+        beforeRewind: async () => {
+          const editor = page.locator(
+            'openclaw-chat-pane[aria-hidden="false"] .agent-chat__composer-combobox textarea',
+          );
+          await page.getByRole("button", { name: "Edit goal", exact: true }).click();
+          await expect.poll(() => editor.inputValue()).toBe(objective);
+          await editor.fill(`${objective} twice`);
+        },
+      });
+      await chat.finish();
+      await page.waitForTimeout(300);
+      expect(await chat.composer.inputValue()).toBe(`${objective} twice`);
+      expect(await chat.images.count()).toBe(0);
+      expect(await chat.offer.count()).toBe(0);
+      await page.getByRole("button", { name: "Cancel goal entry", exact: true }).click();
+      await chat.offer.click();
+      await expect.poll(() => chat.composer.inputValue()).toBe(earlierText);
+      await expect.poll(() => chat.images.count()).toBe(2);
+    });
+  });
+
+  it("keeps dictation that was running before the rewind", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      await installTalkBrowserFixtures(page, "dictation");
+      const stop = page.getByRole("button", { name: "Stop and keep text", exact: true });
+      const chat = await openChatWithHeldRewind(page, {
+        methodResponses: dictationResponses,
+        beforeRewind: async () => {
+          await page.getByRole("button", { name: "Dictation", exact: true }).click();
+          await stop.waitFor();
+        },
+      });
+      await chat.finish();
+      await page.waitForTimeout(300);
+      expect(await chat.images.count()).toBe(0);
+      expect(await chat.offer.count()).toBe(0);
+      await stop.click();
+      for (const event of [
+        { type: "transcript", text: "spoken", final: true },
+        { type: "close", reason: "completed" },
+      ]) {
+        await chat.gateway.emitGatewayEvent("talk.event", {
+          transcriptionSessionId: "rewind-dictation",
+          ...event,
+        });
+      }
+      await expect.poll(() => chat.composer.inputValue()).toBe("spoken");
+      await chat.offer.click();
+      await expect.poll(() => chat.composer.inputValue()).toBe(`spoken\n\n${earlierText}`);
     });
   });
 
