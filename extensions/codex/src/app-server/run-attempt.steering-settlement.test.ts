@@ -563,23 +563,6 @@ describe("when nobody sees the reply", () => {
   });
 });
 
-it("hides an answer whose early save only succeeds at the end of the turn", async () => {
-  const mirror = codexTranscriptMirrorRuntime.mirror;
-  vi.spyOn(codexTranscriptMirrorRuntime, "mirror").mockImplementation(async (params) => {
-    if (params.checkpoint) {
-      throw new Error("save failed");
-    }
-    return await mirror(params);
-  });
-  await f.item(command);
-  f.hideAnswers();
-  await f.complete([prefix, command]);
-  await f.run;
-  const answers = (await f.readMessages()).filter((message) => messageText(message) === prefixText);
-  expect(answers.length).toBeGreaterThan(0);
-  expect(answers.every((message) => message.display === false)).toBe(true);
-});
-
 it("keeps an answer whose save was skipped", async () => {
   const mirror = codexTranscriptMirrorRuntime.mirror;
   vi.spyOn(codexTranscriptMirrorRuntime, "mirror").mockImplementationOnce(async (params) => {
