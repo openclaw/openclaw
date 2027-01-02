@@ -183,10 +183,16 @@ export function resolveSandboxSkillRuntimeInputs(params: {
     if (
       !params.sandbox.skillsSelectionBound &&
       snapshot &&
-      (snapshot.librarySelections?.length || (snapshot.discoverySkills && skillUsagePaths?.length))
+      (snapshot.librarySelections?.length ||
+        (snapshot.discoverySkills && skillUsagePaths?.length) ||
+        snapshot.resolvedSkills?.some((skill) => !skill.baseDir) ||
+        snapshot.discoverySkills?.some((skill) => !skill.baseDir))
     ) {
       const usageBySkillName = indexFirstByKey(skillUsagePaths ?? [], (usage) => usage.skillName);
       const mapSkill = (skill: NonNullable<SkillSnapshot["resolvedSkills"]>[number]) => {
+        if (!skill.baseDir) {
+          return skill;
+        }
         const materialized = usageBySkillName.get(skill.name);
         if (!materialized) {
           throw new Error(`Selected skill ${skill.name} was not delivered to the sandbox.`);
@@ -198,10 +204,15 @@ export function resolveSandboxSkillRuntimeInputs(params: {
         });
       };
       const resolvedSkills = snapshot.resolvedSkills
-        ?.filter((skill) => snapshot.librarySelections?.length || usageBySkillName.has(skill.name))
+        ?.filter(
+          (skill) =>
+            snapshot.librarySelections?.length ||
+            !skill.baseDir ||
+            usageBySkillName.has(skill.name),
+        )
         .map(mapSkill);
       const discoverySkills = snapshot.discoverySkills
-        ?.filter((skill) => usageBySkillName.has(skill.name))
+        ?.filter((skill) => !skill.baseDir || usageBySkillName.has(skill.name))
         .map(mapSkill);
       if (!resolvedSkills) {
         throw new Error("Selected skill snapshot must be hydrated before sandbox delivery.");

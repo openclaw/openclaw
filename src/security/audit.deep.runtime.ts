@@ -117,12 +117,14 @@ function appendCodeSafetySummaryFindings(
 }
 
 async function getSkillCodeSafetySummary(params: {
-  dirPath: string;
+  dirPath?: string;
   skillFilePath: string;
 }): Promise<SkillScanSummary> {
   const skillScanner = await loadSkillScannerModule();
   const [summary, skillContent] = await Promise.all([
-    skillScanner.scanDirectoryWithSummary(params.dirPath),
+    params.dirPath
+      ? skillScanner.scanDirectoryWithSummary(params.dirPath)
+      : { scannedFiles: 0, critical: 0, warn: 0, info: 0, truncated: false, findings: [] },
     readRegularFile({
       filePath: params.skillFilePath,
       maxBytes: MAX_SKILL_AUDIT_FILE_BYTES,
@@ -315,8 +317,8 @@ export async function collectInstalledSkillsCodeSafetyFindings(params: {
       continue;
     }
 
-    const skillDir = path.resolve(entry.skill.baseDir);
-    if (isPathInside(pluginExtensionsDir, skillDir)) {
+    const skillDir = path.resolve(entry.skill.baseDir || entry.skill.filePath);
+    if (entry.skill.baseDir && isPathInside(pluginExtensionsDir, skillDir)) {
       continue;
     }
     if (scannedSkillDirs.has(skillDir)) {
@@ -326,7 +328,7 @@ export async function collectInstalledSkillsCodeSafetyFindings(params: {
 
     const skillName = entry.skill.name;
     const summary = await getSkillCodeSafetySummary({
-      dirPath: skillDir,
+      dirPath: entry.skill.baseDir ? skillDir : undefined,
       skillFilePath: entry.skill.filePath,
     }).catch((err: unknown) => {
       findings.push({

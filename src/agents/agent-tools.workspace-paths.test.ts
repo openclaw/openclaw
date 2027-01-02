@@ -11,6 +11,7 @@ import { createCanonicalFixtureSkill } from "../skills/test-support/test-helpers
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { wrapToolWorkspaceRootGuardWithOptions } from "./agent-tools.read.js";
 import { createApplyPatchTool } from "./apply-patch.js";
+import { resolveSandboxSkillRuntimeInputs } from "./embedded-agent-runner/sandbox-skills.js";
 import {
   expectReadWriteEditTools,
   expectReadWriteTools,
@@ -224,6 +225,63 @@ it("allows workspaceOnly reads for resolved skill roots without allowing other f
   );
   expect(await fs.readFile(skillFile, "utf8")).toContain("original skill");
 });
+
+it.each(["host", "sandbox"])(
+  "reads selected flat instructions without admitting their shared siblings (%s)",
+  async (placement) => {
+    const baseDir = path.join(rootDir, "plugin", "agents");
+    const resolvedSkills = ["review", "plan"].map((name) =>
+      Object.assign(
+        createCanonicalFixtureSkill({
+          name,
+          description: name,
+          filePath: path.join(baseDir, `${name}.md`),
+          baseDir: "",
+          source: "plugin",
+        }),
+        { readContent: `Selected ${name} instruction.\n` },
+      ),
+    );
+    for (const skill of resolvedSkills) {
+      await putFile(skill.filePath, `Selected ${skill.name} instruction.\n`);
+    }
+    const sibling = path.join(baseDir, "notes.md");
+    await putFile(sibling, "Unselected sibling.\n");
+    const snapshot = { prompt: "", skills: [], resolvedSkills, discoverySkills: resolvedSkills };
+    const selected =
+      placement === "sandbox"
+        ? resolveSandboxSkillRuntimeInputs({
+            sandbox: {
+              enabled: true,
+              backendId: "docker",
+              containerWorkdir: "/workspace",
+              workspaceAccess: "none",
+              skillUsagePaths: [],
+            },
+            skillsAnchorWorkspace: workspaceDir,
+            skillsSnapshot: snapshot,
+          }).skillsSnapshot
+        : snapshot;
+    expect(selected?.resolvedSkills?.map((skill) => skill.name)).toEqual(["review", "plan"]);
+    prepareSkillReadIndex(selected!);
+    const { readTool, writeTool } = workspaceTools(workspaceDir, { skillsSnapshot: selected });
+    for (const skill of resolvedSkills) {
+      for (const file of [
+        skill.filePath,
+        pathToFileURL(skill.filePath).href,
+        `workspace-skill://workspace/${skill.name}/SKILL.md`,
+      ]) {
+        expect(await readText(readTool, skill.name, file)).toContain(
+          `Selected ${skill.name} instruction.`,
+        );
+      }
+      await expect(write(writeTool, skill.filePath, "denied")).rejects.toThrow(
+        /Path escapes sandbox root|outside-workspace/i,
+      );
+    }
+    await rejectRead(readTool, sibling);
+  },
+);
 
 it("rejects symlink escapes inside resolved skill roots", async () => {
   if (process.platform === "win32") {

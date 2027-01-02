@@ -8,6 +8,7 @@ import { shouldRejectHardlinkedPluginFiles } from "../../plugins/hardlink-policy
 import type { SkillEntry } from "../types.js";
 import {
   loadSingleSkillDirectory,
+  isDirectorySkillInstruction,
   type LoadedLocalSkill,
   type LocalSkillLoadDiagnostic,
 } from "./local-loader.js";
@@ -46,6 +47,7 @@ type DeferredRecord = LoadedSkillRecord & { entry?: SourceEntry };
 type NameFilter = (name: string) => boolean;
 type DeferredSkill = {
   dir: string;
+  fileName?: string;
   sourceOrder?: number;
   read: (accept: NameFilter) => DeferredRecord | null;
 };
@@ -56,11 +58,17 @@ type SkillSourceRead = {
   confirmedLinks?: ReadonlyMap<string, number>;
 };
 
-function deferSkill(dir: string, load: DeferredSkill["read"], sourceOrder?: number): DeferredSkill {
+function deferSkill(
+  dir: string,
+  load: DeferredSkill["read"],
+  sourceOrder?: number,
+  fileName?: string,
+): DeferredSkill {
   let record: DeferredRecord | null | undefined;
   let name: string | undefined;
   return {
     dir,
+    fileName,
     sourceOrder,
     read(accept) {
       if (record !== undefined) {
@@ -124,7 +132,7 @@ function loadContainedSkillRecord(
   if (!loaded) {
     return null;
   }
-  const sourceInstall = readSkillSourceInstall(params.skillDir);
+  const sourceInstall = loaded.skill.baseDir ? readSkillSourceInstall(params.skillDir) : undefined;
   const record: LoadedSkillRecord = {
     skill: sourceInstall?.name
       ? { ...loaded.skill, name: sourceInstall.name, displayName: sourceInstall.name }
@@ -132,7 +140,7 @@ function loadContainedSkillRecord(
     frontmatter: loaded.frontmatter,
     sourceInstall,
   };
-  if (!params.canonicalSkillDir) {
+  if (!record.skill.baseDir || !params.canonicalSkillDir) {
     return record;
   }
   const originalBaseDir = path.resolve(record.skill.baseDir);
@@ -169,6 +177,7 @@ export function loadSkillRootRecords(
     rejectHardlinks?: boolean;
     mode?: "audit";
     terminal?: true;
+    markdownFiles?: boolean;
     acceptDirectChild?: Parameters<typeof discoverSkillCandidates>[0]["acceptDirectChild"];
     onDiagnostic?: (diagnostic: LocalSkillLoadDiagnostic) => void;
   },
@@ -213,11 +222,16 @@ export function loadSkillRootRecords(
     unlimitedDirectSkills,
     allowedSymlinkTargetRealPaths,
     terminal: params.terminal,
+    markdownFiles: params.markdownFiles,
     acceptDirectChild: params.acceptDirectChild,
     onDiagnostic: params.onDiagnostic,
   });
   const maxSkillsLoadedPerSource = Math.max(0, limits.maxSkillsLoadedPerSource);
   const loadedSkills: LoadedSkillRecord[] = [];
+  const isFlat = (candidate: CandidateSkillDir) =>
+    params.markdownFiles === true &&
+    candidate.fileName !== undefined &&
+    !isDirectorySkillInstruction(candidate.fileName);
   const loadCandidate = (candidate: CandidateSkillDir, accept?: NameFilter) => {
     const record = loadContainedSkillRecord({
       skillDir: candidate.skillDir,
@@ -236,10 +250,19 @@ export function loadSkillRootRecords(
     });
     if (record) {
       if (
+        isFlat(candidate) &&
+        (discovered.rootIsSkill || configuredRootLoaded) &&
+        loadedSkills.some(({ skill }) => Boolean(skill.baseDir) && skill.name === record.skill.name)
+      ) {
+        return null;
+      }
+      if (
         candidate.fileName &&
+        !isFlat(candidate) &&
         loadedSkills.some(
           ({ skill }) =>
-            skill.name === record.skill.name || isPathInside(candidate.skillDir, skill.baseDir),
+            skill.name === record.skill.name ||
+            (Boolean(skill.baseDir) && isPathInside(candidate.skillDir, skill.baseDir)),
         )
       ) {
         return null;
@@ -248,21 +271,29 @@ export function loadSkillRootRecords(
     }
     return record;
   };
+  let configuredRootLoaded = false;
   if (discovered.configuredRootCandidate) {
     const rootRecord = loadCandidate(discovered.configuredRootCandidate);
     if (rootRecord) {
-      return [rootRecord];
+      if (!params.markdownFiles) {
+        return [rootRecord];
+      }
+      loadedSkills.push(rootRecord);
+      configuredRootLoaded = true;
     }
   }
 
   const additionalSkills: LoadedSkillRecord[] = [];
   for (const candidate of discovered.candidates) {
+    if (configuredRootLoaded && !isFlat(candidate)) {
+      continue;
+    }
     const directSkill =
       unlimitedDirectSkills && path.dirname(candidate.skillDir) === discoveryRoot.path;
     if (
       params.mode !== "audit" &&
       !directSkill &&
-      !discovered.rootIsSkill &&
+      (!discovered.rootIsSkill || isFlat(candidate)) &&
       loadedSkills.length >= maxSkillsLoadedPerSource
     ) {
       if (!remaining) {
@@ -271,7 +302,14 @@ export function loadSkillRootRecords(
         }
         break;
       }
-      remaining.push(deferSkill(candidate.skillDir, (accept) => loadCandidate(candidate, accept)));
+      remaining.push(
+        deferSkill(
+          candidate.skillDir,
+          (accept) => loadCandidate(candidate, accept),
+          undefined,
+          candidate.fileName,
+        ),
+      );
       continue;
     }
     const record = loadCandidate(candidate);
@@ -365,29 +403,38 @@ function loadPublishedPluginSkills(
 
 type RankedPluginFile = {
   dir: string;
+  filePath: string;
   sourceOrder: number;
   published: boolean;
   discoveryIndex: number;
   linkName?: string;
 } & ({ entry: SourceEntry } | Pick<DeferredSkill, "read">);
 
-function selectPluginEntries(
+export function selectPluginEntries(
   files: RankedPluginFile[],
   confirmedLinks?: ReadonlyMap<string, number>,
 ): SourceEntry[] {
   const unresolved = new Set<string>();
   const knownNames = new Map<string, string>();
   for (const file of files) {
-    if (file.published || confirmedLinks?.get(file.dir) === file.sourceOrder) {
+    if (
+      file.published ||
+      (path.basename(file.filePath) === "SKILL.md" &&
+        confirmedLinks?.get(file.dir) === file.sourceOrder)
+    ) {
       file.linkName = path.basename(file.dir);
+    } else if (!isDirectorySkillInstruction(file.filePath)) {
+      file.linkName = path.basename(file.filePath, path.extname(file.filePath));
     }
     if ("entry" in file) {
       unresolved.add(file.entry.skill.name);
-      knownNames.set(file.dir, file.entry.skill.name);
+      knownNames.set(file.filePath, file.entry.skill.name);
     }
   }
   const strongestFirst = files.toSorted(
     (a, b) =>
+      Number(isDirectorySkillInstruction(b.filePath)) -
+        Number(isDirectorySkillInstruction(a.filePath)) ||
       b.sourceOrder - a.sourceOrder ||
       comparePluginSkillDirNames(b.linkName ?? "", a.linkName ?? "") ||
       (a.linkName === undefined ? b.discoveryIndex - a.discoveryIndex : 0) ||
@@ -401,23 +448,32 @@ function selectPluginEntries(
       entries.push(file.entry);
       continue;
     }
-    const known = knownNames.get(file.dir);
+    const known = knownNames.get(file.filePath);
     if (!unresolved.size || (known !== undefined && !unresolved.has(known))) {
       continue;
     }
     const record = file.read((name) => {
-      knownNames.set(file.dir, name);
+      knownNames.set(file.filePath, name);
       return unresolved.has(name);
     });
     if (record) {
-      knownNames.set(file.dir, record.skill.name);
+      knownNames.set(file.filePath, record.skill.name);
       if (unresolved.delete(record.skill.name)) {
         const entry = (record.entry ??= createSkillEntry(record));
         entries.push({ ...entry, sourceOrder: file.sourceOrder });
       }
     }
   }
-  return entries.toReversed();
+  const selected = new Set<string>();
+  return entries
+    .filter(({ skill }) => {
+      if (!skill.baseDir && selected.has(skill.name)) {
+        return false;
+      }
+      selected.add(skill.name);
+      return true;
+    })
+    .toReversed();
 }
 
 export function loadWorkspaceSkillSourceEntries(
@@ -458,8 +514,9 @@ export function loadWorkspaceSkillSourceEntries(
     }
   }
   const addPluginRead = (result: SkillSourceRead, directOrder?: number) => {
-    const position = (dir: string, sourceOrder: number) => ({
+    const position = (dir: string, sourceOrder: number, fileName = "SKILL.md") => ({
       dir,
+      filePath: path.join(dir, fileName),
       sourceOrder,
       published: directOrder === undefined,
       discoveryIndex: pluginFiles.length,
@@ -468,13 +525,17 @@ export function loadWorkspaceSkillSourceEntries(
       const sourceOrder = directOrder ?? entry.sourceOrder ?? -1;
       entry.sourceOrder = sourceOrder;
       pluginFiles.push({
-        ...position(publishedTarget ?? entry.skill.baseDir, sourceOrder),
+        ...position(
+          publishedTarget ?? (entry.skill.baseDir || path.dirname(entry.skill.filePath)),
+          sourceOrder,
+          path.basename(entry.skill.filePath),
+        ),
         entry,
       });
     }
     for (const candidate of result.remaining ?? []) {
       pluginFiles.push({
-        ...position(candidate.dir, directOrder ?? candidate.sourceOrder ?? -1),
+        ...position(candidate.dir, directOrder ?? candidate.sourceOrder ?? -1, candidate.fileName),
         read: candidate.read,
       });
     }
@@ -548,7 +609,13 @@ export function loadWorkspaceSkillSourceEntries(
     grouped.set(
       "extra",
       extras?.length
-        ? extras.concat(plugins).toSorted((a, b) => (a.sourceOrder ?? -1) - (b.sourceOrder ?? -1))
+        ? extras
+            .concat(plugins)
+            .toSorted(
+              (a, b) =>
+                Number(Boolean(a.skill.baseDir)) - Number(Boolean(b.skill.baseDir)) ||
+                (a.sourceOrder ?? -1) - (b.sourceOrder ?? -1),
+            )
         : plugins,
     );
   }

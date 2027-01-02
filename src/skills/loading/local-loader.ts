@@ -1,17 +1,32 @@
 import fs from "node:fs";
 import path from "node:path";
-import { parseFrontmatterBlockResult } from "../../../packages/markdown-core/src/frontmatter.js";
+import {
+  extractFrontmatterBlock,
+  parseFrontmatterBlockResult,
+} from "../../../packages/markdown-core/src/frontmatter.js";
 import {
   isRootFileMissingFailure,
   openRootFileSync,
   readFileDescriptorBoundedSync,
 } from "../../infra/boundary-file-read.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
+import { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } from "../lifecycle/clawhub-store.js";
 import type { ParsedSkillFrontmatter } from "../types.js";
 import { parseSkillFrontmatter } from "./frontmatter.js";
 import type { Skill } from "./skill-contract.js";
 import { materializeSkill } from "./skill-materializer.js";
 import { tryRealpath } from "./symlink-targets.js";
+
+export type LocalSkillLoadDiagnostic = {
+  kind: "read" | "invalid";
+  path: string;
+  message: string;
+};
+
+export function isDirectorySkillInstruction(filePath: string): boolean {
+  const name = path.win32.basename(filePath).toLowerCase();
+  return CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((marker) => marker.toLowerCase() === name);
+}
 
 export type LoadedLocalSkill = {
   skill: Skill;
@@ -65,12 +80,6 @@ function rememberPluginSkillName(
   pruneMapToMaxSize(pluginSkillNames, 4096);
   return name;
 }
-
-export type LocalSkillLoadDiagnostic = {
-  kind: "read" | "invalid";
-  path: string;
-  message: string;
-};
 
 function openSkillFile(filePath: string, rootRealPath: string, rejectHardlinks?: boolean) {
   return openRootFileSync({
@@ -136,7 +145,9 @@ function readSkillFileSync(params: {
   const fallbackName =
     params.fallbackName ?? (query ? path.basename(path.dirname(params.filePath)).trim() : "");
   if (query?.stat?.isFile()) {
-    const known = pluginSkillNames.get(path.join(params.rootRealPath, "SKILL.md"));
+    const known = pluginSkillNames.get(
+      path.join(params.rootRealPath, path.basename(params.filePath)),
+    );
     if (
       known?.version === fileVersion(query.stat) &&
       !query.accept(known.declaredName || fallbackName)
@@ -222,10 +233,15 @@ export function loadSingleSkillDirectory(params: {
     return null;
   }
   const readFilePath = path.join(params.readDir ?? params.skillDir, params.fileName ?? "SKILL.md");
+  const instructionsOnly =
+    params.fileName !== undefined && !isDirectorySkillInstruction(params.fileName);
+  const fallbackName = instructionsOnly
+    ? path.basename(skillFilePath, path.extname(skillFilePath)).trim()
+    : path.basename(params.skillDir).trim();
   const file = readSkillFileSync({
     rootRealPath: params.rootRealPath,
     filePath: readFilePath,
-    fallbackName: path.basename(params.skillDir).trim(),
+    fallbackName,
     maxBytes: params.maxBytes,
     pluginSkill: params.source === "openclaw-extra",
     nameQuery: params.nameQuery,
@@ -236,10 +252,8 @@ export function loadSingleSkillDirectory(params: {
     return null;
   }
   const { raw } = file;
-
-  const fallbackName = path.basename(params.skillDir).trim();
   const filePath = path.resolve(skillFilePath);
-  const baseDir = path.resolve(params.skillDir);
+  const baseDir = instructionsOnly ? "" : path.resolve(params.skillDir);
   let loaded = localSkillContentCache.get(raw);
   if (loaded && !loaded.frontmatter.name?.trim() && loaded.skill.name !== fallbackName) {
     loaded = undefined;
@@ -255,6 +269,9 @@ export function loadSingleSkillDirectory(params: {
     }
     const name = frontmatter.name?.trim() || fallbackName;
     const description = frontmatter.description?.trim();
+    if (instructionsOnly && !extractFrontmatterBlock(raw)) {
+      return null;
+    }
     if (!name || !description) {
       params.onDiagnostic?.({
         kind: "invalid",
@@ -297,8 +314,14 @@ export function loadSingleSkillDirectory(params: {
       ...loaded.skill,
       filePath,
       baseDir,
+      ...(instructionsOnly ? { readContent: raw } : {}),
       source: params.source,
-      sourceInfo: { ...loaded.skill.sourceInfo, path: filePath, baseDir, source: params.source },
+      sourceInfo: {
+        ...loaded.skill.sourceInfo,
+        path: filePath,
+        baseDir: baseDir || undefined,
+        source: params.source,
+      },
     },
     frontmatter: { ...loaded.frontmatter },
     content: raw,

@@ -5,18 +5,28 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SkillResourceDelivery } from "../../../packages/gateway-protocol/src/schema/skill-resources.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as temporaryRoot from "../../infra/tmp-openclaw-dir.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import { loggingState } from "../../logging/state.js";
+import {
+  resolveSkillCommandInvocation,
+  skillCommandsToExplicitSelections,
+} from "../discovery/chat-command-invocation.js";
+import { buildWorkspaceSkillCommandSpecs } from "../discovery/command-specs.js";
 import { prepareSkillBundle } from "../library/bundle.js";
 import { escapeSkillXml, formatSkillsCompactForPrompt } from "../loading/skill-contract.js";
 import { loadSkillRootRecords } from "../loading/skill-root-loader.js";
-import { loadWorkspaceSkills } from "../loading/workspace-skill-loader.js";
+import { loadWorkspaceSkills, prepareWorkspaceSkills } from "../loading/workspace-skill-loader.js";
 import { buildSkillSnapshot } from "../loading/workspace-skill-prompt.js";
+import { readWorkspaceSkillSources } from "../loading/workspace-skill-source-reader.js";
+import { bumpSkillsSnapshotVersion } from "./refresh-state.js";
+import { closeSkillsWatchers } from "./refresh.js";
 import {
   materializeSkillResources,
   prepareSkillResourceDelivery as prepareDelivery,
+  resolveExplicitSkillResource,
 } from "./resources.js";
 
 const releases: (() => void | Promise<void>)[] = [];
@@ -110,7 +120,6 @@ async function expectFile(base: string, name: string, content: string, mode?: nu
     expect((await fs.stat(file)).mode & 0o777).toBe(mode);
   }
 }
-
 it("keeps an oversized skill catalog usable with whole instructions and a delivery note", async () => {
   let lastSupport = "";
   for (const name of ["alpha", "beta"]) {
@@ -144,18 +153,22 @@ it("reserves delivery slots for prompted and explicit skills before additional d
   for (let index = 0; index < 257; index++) {
     await writeSkill(`guide-${String(index).padStart(3, "0")}`);
   }
-  const hidden = await writeSkill(
+  await writeSkill(
     "zz-explicit",
     "---\ndescription: Explicit procedure\ndisable-model-invocation: true\n---\n# Explicit\n",
   );
   const config = {
     skills: { limits: { maxSkillsInPrompt: 1, maxSkillsLoadedPerSource: 300 } },
   };
-  const snapshot = await buildSkillSnapshot(workspace, {
-    entries: loadWorkspaceSkills(workspace, { workspaceOnly: true, config }),
-    config,
+  const entries = loadWorkspaceSkills(workspace, { workspaceOnly: true, config });
+  const snapshot = await buildSkillSnapshot(workspace, { entries, config });
+  const invocation = resolveSkillCommandInvocation({
+    commandBodyNormalized: "/zz_explicit",
+    skillCommands: buildWorkspaceSkillCommandSpecs(workspace, { entries, config }),
   });
-  const delivery = await prepare(snapshot, [selected("zz-explicit", hidden)]);
+  assert(invocation);
+  const selections = skillCommandsToExplicitSelections([invocation.command]);
+  const delivery = await prepare(snapshot, selections);
   expect(delivery?.skills).toHaveLength(256);
   expect(delivery?.skills.find((skill) => skill.name === "guide-000")).toMatchObject({
     modelVisible: true,
@@ -165,7 +178,7 @@ it("reserves delivery slots for prompted and explicit skills before additional d
   });
   expect(delivery?.skills.some((skill) => skill.name === "guide-256")).toBe(false);
   await fs.rm(path.join(workspace, "skills", "guide-001"), { recursive: true });
-  const refreshed = await prepare(snapshot, [selected("zz-explicit", hidden)]);
+  const refreshed = await prepare(snapshot, selections);
   expect(refreshed?.skills).toHaveLength(256);
   expect(refreshed?.skills.some((skill) => skill.name === "guide-255")).toBe(true);
 });
@@ -421,6 +434,193 @@ it.runIf(process.platform !== "win32")(
     );
   },
 );
+
+it("delivers admitted instructions without a folder and bounds optional metadata", async () => {
+  const directory = path.join(workspace, "agents");
+  await fs.mkdir(directory);
+  const description = `${"x".repeat(1023)}🦞${"x".repeat(403)}`;
+  const flatMarkdown = markdown
+    .replace("Workspace procedure", description)
+    .replace("# Guide", `# ${"h".repeat(255)}🦞`);
+  const config = {
+    skills: {
+      load: { watch: false },
+      limits: { maxSkillsInPrompt: 0 },
+    },
+  };
+  const names = process.platform === "win32" ? ["healthy"] : ["aux", "healthy"];
+  for (const name of names) {
+    await fs.writeFile(path.join(directory, `${name}.md`), flatMarkdown);
+  }
+  await fs.writeFile(path.join(directory, "unselected.txt"), "Unselected companion.");
+  const snapshot = await buildSkillSnapshot(workspace, {
+    entries: loadSkillRootRecords({
+      dir: directory,
+      source: "openclaw-extra",
+      markdownFiles: true,
+      config,
+    }),
+    config,
+    watch: false,
+  });
+  releases.push(() => closeSkillsWatchers(true));
+  expect(snapshot.resolvedSkills).toEqual([]);
+  const manualFile = path.join(directory, "manual-guide.md");
+  await fs.writeFile(manualFile, markdown);
+  expect(
+    await resolveExplicitSkillResource({ name: "manual_guide", path: manualFile }),
+  ).toMatchObject({
+    name: "manual-guide",
+    filePath: manualFile,
+    baseDir: "",
+    readContent: markdown,
+  });
+  await fs.rm(directory, { recursive: true });
+  const initial = (await prepare(snapshot))!;
+  expect(initial.skills.map((skill) => skill.name)).toEqual(names);
+  for (const skill of initial.skills) {
+    expect(skill.sourcePath).toBeUndefined();
+    expect(skill.description).toBe("x".repeat(1023));
+    expect(skill.displayName).toBe("h".repeat(255));
+    const bundle = prepareSkillBundle(skill.files);
+    expect(bundle.files.map((file) => file.path)).toEqual(["SKILL.md"]);
+    expect(bundle.files[0]?.bytes).toEqual(Buffer.from(flatMarkdown));
+  }
+  const worker = await materialize(initial);
+  for (const skill of worker.snapshot.resolvedSkills) {
+    expect(await fs.readdir(skill.baseDir)).toEqual(["SKILL.md"]);
+    expect(await read(skill.filePath)).toBe(flatMarkdown);
+  }
+});
+
+it.each(["flat", "directory"])(
+  "preserves automatic and explicit worker limits for %s skills",
+  async (layout) => {
+    releases.push(() => closeSkillsWatchers(true));
+    const directory = path.join(workspace, "agents");
+    const oversizedName = "n".repeat(129);
+    const inputs = [
+      { file: "healthy", name: "healthy", content: markdown },
+      {
+        file: "oversized-name",
+        name: oversizedName,
+        content: markdown.replace("description:", `name: ${oversizedName}\ndescription:`),
+      },
+      { file: "oversized-file", name: "oversized-file", content: markdown + "x".repeat(1048576) },
+    ];
+    const selections = [];
+    for (const input of inputs) {
+      const file = path.join(
+        directory,
+        layout === "flat" ? `${input.file}.md` : path.join(input.file, "SKILL.md"),
+      );
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, input.content);
+      selections.push({ name: input.name, path: file });
+    }
+    for (const maxSkillsInPrompt of [undefined, 0]) {
+      const config = {
+        skills: { limits: { maxSkillsInPrompt, maxSkillFileBytes: 2 * 1024 * 1024 } },
+      };
+      const entries = loadSkillRootRecords({
+        dir: directory,
+        source: "openclaw-extra",
+        markdownFiles: layout === "flat",
+        config,
+      });
+      for (const selection of selections.slice(1)) {
+        const snapshot = await buildSkillSnapshot(workspace, {
+          entries: entries.filter(
+            ({ skill }) => skill.name === "healthy" || skill.name === selection.name,
+          ),
+          config,
+          watch: false,
+        });
+        expect(snapshot.discoverySkills).toHaveLength(2);
+        expect(snapshot.resolvedSkills).toHaveLength(maxSkillsInPrompt === 0 ? 0 : 2);
+        const nameLimit = selection.name === oversizedName;
+        if (layout === "flat") {
+          expect((await prepare(snapshot))?.skills.map((skill) => skill.name)).toEqual(["healthy"]);
+        } else {
+          await expect(prepare(snapshot)).rejects.toThrow(
+            nameLimit ? /worker resource contract/ : /too-large/,
+          );
+        }
+        await expect(prepare(snapshot, [selection])).rejects.toThrow(
+          nameLimit
+            ? layout === "flat"
+              ? /Required skill name is unsupported by the worker/
+              : /worker resource contract/
+            : layout === "flat"
+              ? /Skill bundle exceeds file/
+              : /too-large/,
+        );
+      }
+    }
+  },
+);
+
+it("retains remote configured directories over Gateway flat agents without changing higher tiers", async () => {
+  const remote = await fs.realpath(temps.make("remote-skill-source-"));
+  const plugin = await fs.realpath(temps.make("gateway-skill-plugin-"));
+  await fs.mkdir(path.join(plugin, ".claude-plugin"));
+  await fs.writeFile(
+    path.join(plugin, ".claude-plugin", "plugin.json"),
+    JSON.stringify({ name: "remote-collision" }),
+  );
+  await fs.mkdir(path.join(plugin, "agents"));
+  await fs.writeFile(
+    path.join(plugin, "agents", "reviewer.md"),
+    "---\nname: reviewer\ndescription: Gateway flat\n---\nGateway instructions.\n",
+  );
+  const directory = path.join(remote, "configured", "reviewer");
+  await fs.mkdir(directory, { recursive: true });
+  await fs.writeFile(
+    path.join(directory, "SKILL.md"),
+    "---\nname: reviewer\ndescription: Remote directory\n---\nRemote instructions.\n",
+  );
+  const mapPath = (file: string) => path.join(remote, path.relative(workspace, file));
+  const unexpected = async () => {
+    throw new Error("Unexpected document access");
+  };
+  releases.push(
+    registerAgentWorkspaceAccess(workspace, {
+      bridge: { readFile: unexpected, writeFile: unexpected, stat: unexpected },
+      loadSkills: (request) =>
+        readWorkspaceSkillSources({
+          ...request,
+          sourcePlan: {
+            ...request.sourcePlan,
+            workspaceDir: remote,
+            managedSkillsDir: mapPath(request.sourcePlan.managedSkillsDir),
+            roots: request.sourcePlan.roots.map((root) => ({ ...root, dir: mapPath(root.dir) })),
+          },
+        }),
+    }),
+  );
+  releases.push(() => closeSkillsWatchers(true));
+  const config = {
+    plugins: {
+      allow: ["remote-collision"],
+      load: { paths: [plugin] },
+      entries: { "remote-collision": { enabled: true } },
+    },
+    skills: { load: { extraDirs: [path.join(workspace, "configured")], watch: false } },
+  };
+  const selectedPath = async () =>
+    (await prepareWorkspaceSkills(workspace, { config, watch: false })).find(
+      ({ skill }) => skill.name === "reviewer",
+    )?.skill.filePath;
+  expect(await selectedPath()).toBe(path.join(directory, "SKILL.md"));
+  const higher = path.join(remote, "skills", "reviewer");
+  await fs.mkdir(higher, { recursive: true });
+  await fs.writeFile(
+    path.join(higher, "SKILL.md"),
+    "---\nname: reviewer\ndescription: Workspace override\n---\nOverride instructions.\n",
+  );
+  bumpSkillsSnapshotVersion({ workspaceDir: workspace, reason: "watch" });
+  expect(await selectedPath()).toBe(path.join(higher, "SKILL.md"));
+});
 
 it("names an unavailable explicit skill and root", async () => {
   await writeSkill("visible");

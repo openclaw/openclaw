@@ -94,6 +94,7 @@ function resolveInputPlan(
 
 async function prepareResourceRootIdentity(skill: Skill): Promise<Skill["resourceRootIdentity"]> {
   if (
+    !skill.baseDir ||
     skill.disableModelInvocation ||
     resolveSkillFileHost(skill) === "workspace" ||
     !path.isAbsolute(skill.filePath)
@@ -344,6 +345,9 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
       ]);
       const physicalRoots = [...watchDirectories].map((directory) => tryRealpath(directory));
       for (const { skill } of [...sources.entries, ...sources.executionEntries]) {
+        if (!skill.baseDir) {
+          continue;
+        }
         const target = tryRealpath(skill.baseDir);
         if (
           target &&
@@ -354,7 +358,7 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
       }
       const syncedRoots = new Set(
         [...sources.entries, ...sources.executionEntries]
-          .filter(({ skill }) => !skill.filePath.startsWith("node://"))
+          .filter(({ skill }) => skill.baseDir && !skill.filePath.startsWith("node://"))
           .map((entry) => entry.syncSourceDir ?? entry.skill.baseDir),
       );
       const syncedDigests: Array<[string, string]> = [];

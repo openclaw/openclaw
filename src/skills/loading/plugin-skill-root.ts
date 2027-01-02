@@ -1,6 +1,7 @@
 export type PluginSkillRoot = {
   dir: string;
   rejectHardlinks: boolean;
+  markdownFiles?: boolean;
 };
 
 export type ResolvedPluginSkillRoot = PluginSkillRoot & {

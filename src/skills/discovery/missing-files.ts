@@ -80,6 +80,9 @@ export function findMissingSkillFiles(
   mode: "lint" | "status" = "lint",
 ): MissingSkillFile[] {
   const catalog = skills.flatMap((skill) => {
+    if (skill.readContent !== undefined) {
+      return [];
+    }
     const dir =
       mode === "status" ? safeRealpathSync(skill.baseDir) : fs.realpathSync(skill.baseDir);
     return dir ? [{ skill, dir }] : [];

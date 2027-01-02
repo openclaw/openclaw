@@ -59,7 +59,7 @@ export function prepareInstalledSkillCatalog(params: {
       };
       let reader: CodeModeSkillReader | undefined;
       let readSearchContent: InstalledSkill["readSearchContent"];
-      if (sandbox?.enabled) {
+      if (skill.baseDir && sandbox?.enabled) {
         const readInstructions = async (maxBytes: number | undefined, signal?: AbortSignal) => {
           params.assertCurrent?.();
           if (!sandbox.fsBridge) {
@@ -81,6 +81,7 @@ export function prepareInstalledSkillCatalog(params: {
           );
         readSearchContent = readInstructions;
       } else if (
+        skill.baseDir &&
         workspace?.loadSkills &&
         (fileHost === "workspace" ||
           (fileHost !== "gateway" &&
@@ -103,6 +104,7 @@ export function prepareInstalledSkillCatalog(params: {
       const resourceRoot =
         !sandbox?.enabled &&
         !reader &&
+        Boolean(skill.baseDir) &&
         fileHost !== "workspace" &&
         (fileHost === "gateway" || !workspace?.loadSkills) &&
         path.isAbsolute(skill.filePath)
@@ -123,7 +125,7 @@ export function prepareInstalledSkillCatalog(params: {
         locationNote: skill.locationNote,
         source: {
           filePath: skill.filePath,
-          readContent: sandbox?.enabled ? deliveredContent : skill.readContent,
+          readContent: sandbox?.enabled && skill.baseDir ? deliveredContent : skill.readContent,
         },
         reader,
         resourceRoot,

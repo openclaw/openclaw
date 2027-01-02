@@ -835,6 +835,7 @@ export async function evaluateSkillInstallPolicyRuntime(params: {
   source?: InstallPolicySource;
   skillName: string;
   sourceDir: string;
+  sourcePathKind?: "file" | "directory";
 }): Promise<InstallSecurityScanResult | undefined> {
   const source =
     params.source ?? resolvePolicySource({ requestKind: "skill-install", origin: params.origin });
@@ -851,7 +852,7 @@ export async function evaluateSkillInstallPolicyRuntime(params: {
     installLabel: `Skill "${params.skillName}" installation`,
     source,
     sourcePath: params.sourceDir,
-    sourcePathKind: "directory",
+    sourcePathKind: params.sourcePathKind ?? "directory",
     targetName: params.skillName,
     targetType: "skill",
     requestKind: "skill-install",

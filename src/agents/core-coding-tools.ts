@@ -387,10 +387,13 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       bindAgentToolReplaySafety(
         wrapReadToolWithSkillContent(
           sandboxRoot ? wrapped : wrapWorkspaceSkillRead(wrapped, skills, options),
-          skills?.map((skill) => ({
-            filePath: resolveSkillReadPath(skill),
-            readContent: skill.readContent,
-          })),
+          skills?.flatMap((skill) => {
+            const filePath = resolveSkillReadPath(skill);
+            const content = { filePath, baseDir: skill.baseDir, readContent: skill.readContent };
+            return !skill.baseDir && filePath !== skill.filePath
+              ? [content, { ...content, filePath: skill.filePath }]
+              : [content];
+          }),
           {
             modelContextWindowTokens: options.modelContextWindowTokens,
             imageSanitization: options.imageSanitization,

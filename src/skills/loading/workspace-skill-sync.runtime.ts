@@ -677,7 +677,7 @@ export async function syncWorkspaceSkills(params: {
       const pin = skillsSnapshot?.librarySelections?.find(
         (selection) => selection.name === entry.skill.name,
       );
-      if (entry.skill.filePath.startsWith("node://")) {
+      if (!entry.skill.baseDir || entry.skill.filePath.startsWith("node://")) {
         plans.push({ entry, identity, pin });
         continue;
       }

@@ -2,6 +2,7 @@ import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Value } from "typebox/value";
 import {
   SKILL_LIBRARY_MAX_BUNDLE_BYTES,
@@ -87,13 +88,16 @@ export async function resolveExplicitSkillResource(
   const skill = loadSingleSkillDirectory({
     skillDir,
     rootRealPath,
-    fileName: CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.find(
-      (name) => name === path.basename(selection.path),
-    ),
+    fileName: path.basename(selection.path),
     source: "openclaw-resources",
     maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
   })?.skill;
-  return skill ? { ...skill, name: readSkillSourceInstall(skillDir)?.name ?? skill.name } : null;
+  return skill
+    ? {
+        ...skill,
+        name: (skill.baseDir ? readSkillSourceInstall(skillDir)?.name : undefined) ?? skill.name,
+      }
+    : null;
 }
 
 function allowsShippedSkillHardlinks(skill: Skill, rootRealPath: string): boolean {
@@ -117,6 +121,12 @@ export async function readSkillResourceFiles(
     assertFileAccess?: (requestedPath: string, canonicalPath: string) => void;
   },
 ): Promise<SkillLibraryFile[] | null> {
+  if (!skill.baseDir) {
+    if (typeof skill.readContent !== "string") {
+      throw new Error("Skill instructions are unavailable");
+    }
+    return [{ path: "SKILL.md", content: skill.readContent }];
+  }
   try {
     return await readSkillBundleTree(skill.baseDir, shouldSyncSkillPath, {
       symlinks: "follow-within-root",
@@ -289,6 +299,16 @@ export async function prepareSkillResourceDelivery(
   }
   const deliveredCandidates = [...required, ...discovery];
   const deliverySlots = Math.max(SKILL_RESOURCE_MAX_SKILLS, required.length);
+  const metadata = SkillResourceDeliverySchema.properties.skills.items.properties;
+  const bound = (value: string, field: "displayName" | "description") => {
+    const schema = metadata[field];
+    return truncateUtf16Safe(
+      value,
+      "maxLength" in schema && typeof schema.maxLength === "number"
+        ? schema.maxLength
+        : value.length,
+    );
+  };
   let manifests: Awaited<ReturnType<typeof readSkillLibrarySelectionManifests>>;
   for (const [index, skill] of deliveredCandidates.entries()) {
     if (skills.length === deliverySlots) {
@@ -298,6 +318,21 @@ export async function prepareSkillResourceDelivery(
     const explicitlySelected = explicitSelections.some((selection) =>
       matchesExplicitSelection(skill, selection),
     );
+    const mustDeliver = explicitlySelected || Boolean(pin);
+    if (!skill.baseDir && !Value.Check(metadata.name, skill.name)) {
+      if (mustDeliver) {
+        throw contextualizeSkillResourceError(
+          skill,
+          new Error(
+            "Required skill name is unsupported by the worker. Rename the skill or select another skill.",
+          ),
+        );
+      }
+      log.warn("Skipping automatic skill with an unsupported worker name.", {
+        file: skill.filePath,
+      });
+      continue;
+    }
     let files: SkillLibraryFile[] | null;
     try {
       if (pin) {
@@ -315,6 +350,8 @@ export async function prepareSkillResourceDelivery(
           manifest.files_json,
           pin.revision,
         );
+      } else if (!skill.baseDir) {
+        files = await readSkillResourceFiles(skill, { allowMissingRoot: false });
       } else {
         files = await getSourceReader(skill).readSkillFiles(skill, {
           allowMissingRoot: !explicitlySelected,
@@ -331,6 +368,18 @@ export async function prepareSkillResourceDelivery(
           new Error("Explicit skill root is unavailable"),
         );
       }
+      continue;
+    }
+    if (
+      !skill.baseDir &&
+      !mustDeliver &&
+      files.some(
+        (file) =>
+          Buffer.byteLength(file.content, file.encoding === "base64" ? "base64" : "utf8") >
+          SKILL_LIBRARY_MAX_FILE_BYTES,
+      )
+    ) {
+      log.warn("Skipping oversized automatic skill.", { file: skill.filePath });
       continue;
     }
     if (!files.some((file) => file.path === "SKILL.md")) {
@@ -393,13 +442,19 @@ export async function prepareSkillResourceDelivery(
         : skill.filePath;
     skills.push({
       name: skill.name,
-      sourcePath,
+      ...(skill.baseDir ? { sourcePath } : {}),
       modelVisible:
         (snapshot.resolvedSkills?.some((selected) => selected.filePath === skill.filePath) ??
           false) ||
         explicitlySelected,
-      ...(skill.displayName ? { displayName: skill.displayName } : {}),
-      description: skill.description,
+      ...(skill.displayName
+        ? {
+            displayName: skill.baseDir
+              ? skill.displayName
+              : bound(skill.displayName, "displayName"),
+          }
+        : {}),
+      description: skill.baseDir ? skill.description : bound(skill.description, "description"),
       revision: bundle.revision,
       files: bundle.files.map(({ path: filePath, bytes, executable }) => {
         const text = isUtf8(bytes) && !bytes.includes(0) ? bytes.toString("utf8") : undefined;
