@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import {
   buildAcpDatabaseSessionKey,
@@ -10,6 +11,7 @@ import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { readLegacyAcpMigrationContext } from "../config/sessions/session-accessor.sqlite-acp-provenance.js";
+import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { listConfiguredSessionStoreAgentIds } from "../config/sessions/targets.js";
 import type { SessionScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -235,7 +237,17 @@ async function migrateLegacyAcpSessionMetadataPass(
   }> = [];
 
   for (const target of targets) {
-    const sourcePath = safeStatSync(target.storePath)?.isFile()
+    const hasStore = safeStatSync(target.storePath)?.isFile();
+    if (!hasStore && !declaredAgentIds.has(normalizeAgentId(target.agentId))) {
+      const database = resolveSqliteTargetFromSessionStorePath(target.storePath, {
+        agentId: target.agentId,
+        env,
+      });
+      if (!fs.lstatSync(database.path, { throwIfNoEntry: false })) {
+        continue;
+      }
+    }
+    const sourcePath = hasStore
       ? target.storePath
       : resolveDeferredPluginSessionStoreSource({ target, env });
     if (!sourcePath) {
