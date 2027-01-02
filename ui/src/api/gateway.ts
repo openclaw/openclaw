@@ -300,21 +300,11 @@ export class GatewayBrowserClient {
         this.#gatewayRetryPending = false;
         this.#opts.onConnecting?.();
         this.#pairingFailure = null;
-        if (!this.#client.inPlannedRestartWindow) {
-          this.#reachabilityProbe?.abort();
-          this.#reachabilityProbe = null;
-        }
-        const socketHandlers = {
-          ...handlers,
-          open: () => {
-            this.#reachabilityProbe?.abort();
-            this.#reachabilityProbe = null;
-            handlers.open();
-          },
-        };
+        this.#reachabilityProbe?.abort();
+        this.#reachabilityProbe = null;
         const webchat = (this.#opts.mode ?? "webchat") === "webchat";
         if (!this.#controlUiHandshake || !webchat || isNativeMobileHost()) {
-          return createBrowserGatewaySocket(this.#opts.url, socketHandlers, timeoutMs);
+          return createBrowserGatewaySocket(this.#opts.url, handlers, timeoutMs);
         }
         const parts = new SessionReplyParts(() => {
           this.#lastInboundActivityAt = watchTime();
@@ -342,11 +332,7 @@ export class GatewayBrowserClient {
             handlers.message(frame);
           }
         };
-        return createBrowserGatewaySocket(
-          this.#opts.url,
-          { ...socketHandlers, message },
-          timeoutMs,
-        );
+        return createBrowserGatewaySocket(this.#opts.url, { ...handlers, message }, timeoutMs);
       },
       createRequestId: generateUUID,
       createRequestError: (error) => new GatewayRequestError(error),
@@ -455,26 +441,22 @@ export class GatewayBrowserClient {
             !context.reason &&
             !info.error
           ) {
-            if (!this.#reachabilityProbe) {
-              const probe = startGatewayProbe(this.gatewayUrl, 1_000);
-              this.#reachabilityProbe = probe;
-              void probe.result
-                .then((result) => {
-                  if (this.#reachabilityProbe === probe) {
-                    this.#reachabilityProbe = null;
-                    if (result === "access-denied") {
-                      reportBrowserAccessDenied();
-                    }
-                    this.#opts.onClose?.(result === "live" ? { ...info, busy: true } : info);
+            const probe = startGatewayProbe(this.gatewayUrl, 1_000);
+            this.#reachabilityProbe = probe;
+            void probe.result
+              .then((result) => {
+                if (this.#reachabilityProbe === probe) {
+                  this.#reachabilityProbe = null;
+                  if (result === "access-denied") {
+                    reportBrowserAccessDenied();
                   }
-                })
-                .catch((callbackError: unknown) =>
-                  console.error("[gateway] close handler error:", callbackError),
-                );
-            }
+                  this.#opts.onClose?.(result === "live" ? { ...info, busy: true } : info);
+                }
+              })
+              .catch((callbackError: unknown) =>
+                console.error("[gateway] close handler error:", callbackError),
+              );
           } else {
-            this.#reachabilityProbe?.abort();
-            this.#reachabilityProbe = null;
             this.#opts.onClose?.(info);
           }
         }
@@ -484,8 +466,6 @@ export class GatewayBrowserClient {
         this.#opts.onReconnectScheduled?.(delayMs);
       },
       onSocketFactoryError: (error) => {
-        this.#reachabilityProbe?.abort();
-        this.#reachabilityProbe = null;
         this.#retirePendingOwner();
         this.#retireConnectDispatch();
         if (this.#deviceTokenRetry === "pending") {
@@ -747,8 +727,6 @@ export class GatewayBrowserClient {
   }
 
   #handleConnectHello(hello: GatewayHelloOk, plan: ConnectPlan) {
-    this.#reachabilityProbe?.abort();
-    this.#reachabilityProbe = null;
     const catalog = this.#helloFeatureCatalog;
     const features = hello.features;
     if (catalog && !catalog.disabled) {

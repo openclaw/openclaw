@@ -3,11 +3,11 @@ import { DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS } from "@openclaw/gateway-client/b
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { bindBrowserHttpFailures } from "../app/browser-http.ts";
-import { startConnect, useHandshakeHarness } from "./gateway-handshake.test-support.ts";
+import { useSocketHarness } from "./gateway-handshake.test-support.ts";
 import { getLatestWebSocket, wsInstances } from "./gateway-socket.test-support.ts";
 
 const gatewayUrl = "ws://127.0.0.1:18789";
-const createClient = useHandshakeHarness();
+const createClient = useSocketHarness();
 const fetchProbe = vi.fn<() => Promise<Response>>();
 const onClose = vi.fn();
 const reports = vi.fn();
@@ -104,57 +104,3 @@ it("reports an opening timeout before retrying even when the HTTP probe cannot f
   expect(wsInstances).toHaveLength(2);
   expect(onClose).toHaveBeenCalledOnce();
 });
-
-it.each(["failed-dial", "opened", "factory-error"] as const)(
-  "carries a reachability probe across failed fast restart retries and retires it on %s",
-  async (mode) => {
-    const pending = createDeferred<Response>();
-    fetchProbe.mockReturnValue(pending.promise);
-    const client = createClient({ url: gatewayUrl, token: "test-token", onClose });
-    const { ws, connectFrame } = await startConnect(client);
-    ws.emitMessage({
-      type: "res",
-      id: connectFrame.id,
-      ok: true,
-      payload: { type: "hello-ok", protocol: 3 },
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    ws.emitMessage({
-      type: "event",
-      event: "shutdown",
-      payload: { reason: "restart", restartExpectedMs: 1_500 },
-    });
-    ws.emitClose(1012, "service restart");
-    onClose.mockClear();
-
-    await vi.advanceTimersByTimeAsync(50);
-    wsInstances.at(-1)!.emitClose(1006);
-    if (mode === "factory-error") {
-      vi.stubGlobal("WebSocket", function FailingWebSocket() {
-        throw new Error("blocked socket");
-      });
-    }
-    await vi.advanceTimersByTimeAsync(200);
-    expect(fetchProbe).toHaveBeenCalledOnce();
-    if (mode === "opened") {
-      expect(wsInstances).toHaveLength(3);
-      wsInstances.at(-1)!.emitOpen();
-    } else if (mode === "failed-dial") {
-      expect(wsInstances).toHaveLength(3);
-    } else {
-      expect(onClose).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ willRetry: false }),
-      );
-      onClose.mockClear();
-    }
-    pending.resolve(Response.json({ ok: true, status: "live" }));
-    await vi.advanceTimersByTimeAsync(0);
-    if (mode === "failed-dial") {
-      expect(onClose).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ code: 1006, willRetry: true, busy: true }),
-      );
-    } else {
-      expect(onClose).not.toHaveBeenCalled();
-    }
-  },
-);
