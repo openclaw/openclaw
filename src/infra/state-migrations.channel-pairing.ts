@@ -136,7 +136,7 @@ function parseAllowFromFilename(
   defaultAccountIds: Readonly<Record<string, string>>,
   accountIds: Readonly<Record<string, readonly string[]>>,
 ):
-  | { target: { channel: PairingChannel; accountId: string }; reason?: never }
+  | { target: { channel: PairingChannel; accountId: string; inferred?: boolean }; reason?: never }
   | { target: null; reason: "ambiguous" | "unresolved" | "removed" }
   | null {
   if (!filename.endsWith(ALLOW_FROM_SUFFIX)) {
@@ -184,12 +184,16 @@ function parseAllowFromFilename(
   if (hasAccountCollision || targets.length > 1) {
     return { target: null, reason: "ambiguous" };
   }
-  return targets[0]
-    ? { target: targets[0] }
-    : {
-        target: null,
-        reason: hasRemovedAccount && !hasEncodedAccountMatch ? "removed" : "unresolved",
-      };
+  if (targets[0]) {
+    return { target: targets[0] };
+  }
+  if (!hasRemovedAccount || hasEncodedAccountMatch) {
+    return { target: null, reason: "unresolved" };
+  }
+  const [channel, otherChannel] = knownChannelIds.filter((id) => stem.startsWith(`${id}-`));
+  return channel && !otherChannel && stem === `${channel}-${DEFAULT_ACCOUNT_ID}`
+    ? { target: { channel, accountId: DEFAULT_ACCOUNT_ID, inferred: true } }
+    : { target: null, reason: "removed" };
 }
 
 function normalizeLegacyPairingRequest(value: unknown): PairingRequest | null {
@@ -358,9 +362,10 @@ export function migrateLegacyChannelPairingState(params: {
     }
     const entries = readLegacyAllowFrom(filePath, allowTarget.target.channel);
     if (!Array.isArray(entries)) {
-      (entries instanceof Utf8InputError ? recoverableWarnings : warnings).push(
-        `Legacy channel allowFrom file unreadable; left in place at ${filePath}`,
-      );
+      (entries instanceof Utf8InputError || allowTarget.target.inferred
+        ? recoverableWarnings
+        : warnings
+      ).push(`Legacy channel allowFrom file unreadable; left in place at ${filePath}`);
       continue;
     }
     const accountId = resolveAllowFromAccountId(allowTarget.target.accountId);

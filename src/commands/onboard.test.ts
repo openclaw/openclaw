@@ -580,6 +580,29 @@ describe("setupWizardCommand", () => {
     expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
   });
 
+  it("keeps the blank workspace fallback for unattended setup without reset", async () => {
+    const runtime = await runSetup({ workspace: "   ", nonInteractive: true, acceptRisk: true });
+
+    expect(mocks.runNonInteractiveSetup).toHaveBeenCalledOnce();
+    expect(runtime.exit).not.toHaveBeenCalled();
+  });
+
+  it.each(["", "   "])("rejects an empty workspace before reset (%j)", async (workspace) => {
+    const runtime = await runSetup({
+      workspace,
+      reset: true,
+      resetScope: "config",
+      nonInteractive: true,
+      acceptRisk: true,
+      json: true,
+    });
+
+    expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining("Invalid --workspace"));
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining('"phase": "options"'));
+    expect(mocks.handleReset).not.toHaveBeenCalled();
+  });
+
   it.each([
     { authChoice: "", nonInteractive: true },
     { authChoice: "   ", nonInteractive: true },
@@ -855,6 +878,7 @@ describe("setupWizardCommand", () => {
     ["--team --gateway-bind-display", { team: true, gatewayBindDisplay: "lan" as const }],
     ["--skip-ui", { skipUi: true }],
     ["--suppress-gateway-token-output", { suppressGatewayTokenOutput: true }],
+    ["a free --auth-choice", { authChoice: "openrouter-free" }],
   ])("keeps %s on guided onboarding", async (_label, opts) => {
     const runtime = await runSetup(opts);
 
@@ -862,15 +886,27 @@ describe("setupWizardCommand", () => {
     expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
   });
 
-  it.each([["--custom-text-input", { customImageInput: false }]])(
-    "keeps the classic interactive wizard for %s",
-    async (_label, opts) => {
-      await runSetup(opts);
+  it.each([{ classic: true }, { mode: "local" as const }, { skipChannels: true }])(
+    "does not start free in classic setup with %j",
+    async (opts) => {
+      const runtime = await runSetup({ authChoice: "openrouter-free", ...opts });
 
-      expect(mocks.runInteractiveSetup).toHaveBeenCalledOnce();
+      expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining("uses guided setup"));
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+      expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
       expect(mocks.runGuidedOnboarding).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["--custom-text-input", { customImageInput: false }],
+    ["another --auth-choice", { authChoice: "openrouter-oauth" }],
+  ])("keeps the classic interactive wizard for %s", async (_label, opts) => {
+    await runSetup(opts);
+
+    expect(mocks.runInteractiveSetup).toHaveBeenCalledOnce();
+    expect(mocks.runGuidedOnboarding).not.toHaveBeenCalled();
+  });
 
   it.each([
     {

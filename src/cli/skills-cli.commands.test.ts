@@ -19,6 +19,7 @@ import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-schema-versions
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { formatCliFailureLines, formatCliJsonFailure } from "./failure-output.js";
 import { registerSkillsCli } from "./skills-cli.js";
 import { createCliTtyMock } from "./test-runtime-capture.js";
 
@@ -171,6 +172,22 @@ const systemAgentConfig = {
 } as const;
 
 describe("skills cli commands", () => {
+  it("shows how to retry an empty lint path in terminal and JSON output", async () => {
+    const message =
+      "Project directory must not be empty. Pass a directory or omit it to check the agent workspace.";
+    const argv = ["node", "openclaw", "skills", "lint", ""];
+    const error = await run(["lint", ""]).catch((err: unknown) => err);
+    expect(
+      formatCliFailureLines({ title: "The CLI command failed.", error, argv, env: {} }),
+    ).toEqual([message]);
+
+    const jsonError = await run(["lint", "", "--json"]).catch((err: unknown) => err);
+    expect(formatCliJsonFailure(jsonError, { argv: [...argv, "--json"], env: {} })).toEqual({
+      ok: false,
+      error: { type: "cli_error", message },
+    });
+  });
+
   it("lints the selected agent’s skills across non-Git source directories", async () => {
     await withTestDir({ prefix: "skills-lint-" }, async (workspace) => {
       const extra = path.join(workspace, "installed");
@@ -200,7 +217,9 @@ describe("skills cli commands", () => {
       await fs.mkdir(path.dirname(installed), { recursive: true });
       await fs.symlink(skillDir, installed, "junction");
       await fs.writeFile(path.join(path.dirname(installed), "installed.md"), "");
+      await fs.writeFile(path.join(skillDir, "guide"), "");
       await fs.writeFile(path.join(skillDir, "guide#v2.md"), "");
+      await fs.writeFile(path.join(skillDir, "guide.md"), "# Guide\n\n## Setup\n");
       await fs.mkdir(path.join(skillDir, "directory.md"));
       await fs.mkdir(path.join(peer, "scripts"), { recursive: true });
       await fs.mkdir(path.join(workspace, "src"));
@@ -226,6 +245,10 @@ describe("skills cli commands", () => {
           "![icon][assets]",
           "",
           "[assets]: directory.md/",
+          "",
+          "See [setup](./guide.md#setup), `./guide.md#setup`, and `{baseDir}/guide.md#setup`.",
+          "Also see `./missing.md#setup`.",
+          "Read `{baseDir}/guide#v3.md` and `./guide.md#v2.md`.",
         ].join("\r\n"),
       );
       await expectFailure(["lint", "--agent", "reader", "--json"]);
@@ -242,6 +265,9 @@ describe("skills cli commands", () => {
           { skill: "sample", file, line: 13, target: "gone/" },
           { skill: "sample", file, line: 13, target: "SKILL.md/" },
           { skill: "sample", file, line: 16, target: "directory.md/" },
+          { skill: "sample", file, line: 19, target: "./missing.md#setup" },
+          { skill: "sample", file, line: 20, target: "{baseDir}/guide#v3.md" },
+          { skill: "sample", file, line: 20, target: "./guide.md#v2.md" },
         ],
       });
     });
@@ -371,6 +397,19 @@ describe("skills cli commands", () => {
     );
     expectUnused(mocks.install, mocks.sourceInstall);
   });
+  it.each([
+    ["@owner/calendar", "--version", ""],
+    ["@owner/calendar", "--version", "   "],
+    ["@owner/calendar", "--tag", ""],
+    ["@owner/calendar", "--tag", "   "],
+  ])("rejects a blank %s %s before verifying a skill", async (slug, flag, value) => {
+    const expected =
+      flag === "--version" ? "--version must not be blank" : "--tag must not be blank";
+    await expectFailure(["verify", slug, flag, value]);
+    expect(stdout.join("\n")).toContain(expected);
+    expectUnused(mocks.target, mocks.verify);
+  });
+
   it.each([
     ["git:owner/tools", "git"],
     [".", "path"],
@@ -702,7 +741,7 @@ describe("skills cli commands", () => {
       await fs.mkdir(path.dirname(databasePath), { recursive: true });
       {
         using database = new DatabaseSync(databasePath);
-        database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+        database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`);
       }
       const before = await fs.readFile(databasePath);
       const { readBestEffortConfig } =

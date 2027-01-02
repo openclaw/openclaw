@@ -17,17 +17,19 @@ If your config still has an `agents.list` array, run `openclaw doctor --fix` bef
 
 ```json5
 {
+  gateway: { mode: "local" },
   agents: { defaults: { workspace: "~/.openclaw/workspace" } },
   channels: { whatsapp: { allowFrom: ["+15555550123"] } },
 }
 ```
 
-Save this to `~/.openclaw/openclaw.json`. You can then message the bot from that number.
+Save this to `~/.openclaw/openclaw.json`.
 
 ### Recommended starter
 
 ```json5
 {
+  gateway: { mode: "local" },
   agents: {
     defaults: {
       workspace: "~/.openclaw/workspace",
@@ -696,7 +698,7 @@ Channels match senders by ID. `dangerouslyAllowNameMatching: true` also matches 
 
 ## Tips
 
-- With `dmPolicy: "open"`, `allowFrom` must include `"*"`.
+- `dmPolicy: "open"` admits everyone when `allowFrom` includes `"*"`. Otherwise that list decides who can DM. See [DM policies](/channels/pairing#dm-policies), including the QQBot exception.
 - Each channel uses its own ID format. Check the [channel page](/channels).
 - For help, see [Providers](/providers) and [Troubleshooting](/gateway/troubleshooting).
 

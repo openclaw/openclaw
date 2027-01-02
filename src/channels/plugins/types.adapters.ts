@@ -22,6 +22,7 @@ import type { RuntimeEnv } from "../../runtime.js";
 import type { ResolverContext, SecretDefaults } from "../../secrets/runtime-shared.js";
 import type { SecretTargetRegistryEntry } from "../../secrets/target-registry-types.js";
 import type { SecurityAuditFinding } from "../../security/audit.types.js";
+import type { ChatType } from "../chat-type.js";
 import type {
   ChannelApprovalNativeAdapter,
   ChannelApprovalNativeAdapterAsync,
@@ -148,6 +149,9 @@ export type ChannelSecretsAdapter = {
 export type ChannelGroupAdapter = {
   resolveRequireMention?: (params: ChannelGroupContext) => boolean | undefined;
   resolveToolPolicy?: (params: ChannelGroupContext) => GroupToolPolicyConfig | undefined;
+  resolveSystemPrompt?: (
+    params: ChannelGroupContext & { chatType: ChatType; recorded: boolean },
+  ) => string | undefined;
 };
 export type ChannelStatusAdapter<ResolvedAccount, Probe = unknown, Audit = unknown> = {
   defaultRuntime?: ChannelAccountSnapshot;
@@ -360,6 +364,7 @@ export type ChannelCommandAdapter = {
   nativeCommandsAutoEnabled?: boolean;
   nativeSkillsAutoEnabled?: boolean;
   preferSenderE164ForCommands?: boolean;
+  resolveOwnerSenderIds?: (identity: string) => string[];
   resolveOwnerComparisonKey?: (identity: string) => string | undefined;
   resolveNativeCommandName?: (params: {
     commandKey: string;

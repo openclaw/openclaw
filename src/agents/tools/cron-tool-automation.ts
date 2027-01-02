@@ -177,6 +177,11 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
               "record_result is only available inside the currently running automation",
             );
           }
+          if (params.stop === true && params.outcome === "no_change") {
+            throw new ToolInputError(
+              "Set outcome to done and add a summary that tells the user why this automation is stopping.",
+            );
+          }
           const result = recordResult(
             {
               outcome: params.outcome,
@@ -184,6 +189,9 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
             },
             params.checks,
           );
+          if (params.stop === true && automationRun) {
+            automationRun.nextCheckMs = Infinity;
+          }
           return jsonResult({ ok: true, ...result });
         }
         case "next_check": {
@@ -191,6 +199,11 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
           const runId = opts?.runId?.trim();
           if (!jobId || !runId || !activeRun || !assertCurrentRun) {
             throw new Error("cron next_check is only available to the currently running job");
+          }
+          if (automationRun?.nextCheckMs === Infinity) {
+            throw new ToolInputError(
+              "This automation turns off after this run, so it has no next check.",
+            );
           }
           const rawDuration = readToolStringParam(params, "in");
           if (rawDuration === undefined) {

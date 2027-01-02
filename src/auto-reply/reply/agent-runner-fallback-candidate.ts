@@ -54,7 +54,7 @@ import {
 } from "./agent-runner-utils.js";
 import { deliverBlockReply, hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
 import { beginReplyOperationFinalizationWork } from "./reply-run-finalization-lease.js";
-import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
+import { isChatExecCompletion, resolveReplyRunTrigger } from "./reply-turn-kind.js";
 import {
   bindSourceReplyDeliveryRuntime,
   createSourceReplyDeliveryRuntime,
@@ -144,7 +144,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       cfg: runtimeConfig,
     });
   const explicitCli =
-    trigger === "user" &&
+    (trigger === "user" || isChatExecCompletion(effectiveRun)) &&
     isExplicitCliSelection({
       modelOverrideSource: effectiveRun.modelOverrideSource,
       runtimeOverrideSource: params.liveModelSwitchRuntimeEntry
@@ -182,6 +182,11 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         ...buildRunEntrySelection(selection, turn.followupRun.run),
         sessionEntry: turn.getActiveSessionEntry(),
         pinnedHarnessId,
+        onCliSlotSuspension: eventExecution?.execCompletion
+          ? (suspension) => {
+              params.state.cliSlotSuspension = suspension;
+            }
+          : undefined,
       },
       thinking: {
         ...buildRunEntryThinking(queuedRun, speedEntry?.thinkingLevel),

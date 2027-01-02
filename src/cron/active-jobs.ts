@@ -49,7 +49,6 @@ export function bindCronSelfRemovalCommitGuard(
       !marker ||
       !owner ||
       owner.context.operationalRunInstance.instanceId !== instance.instanceId ||
-      owner.context.operationalRunInstance.runId !== instance.runId ||
       getCurrentCronActiveJobMarker(jobId) !== marker ||
       admittedJobRuns.get(marker) !== owner
     ) {
@@ -82,6 +81,19 @@ export function bindCronSelfRemovalCommitGuard(
   return selfRemovalGuard;
 }
 
+export function bindCronReportRemovalCommitGuard(
+  jobId: string,
+  reportingRunId: string | undefined,
+  commitGuard: () => void,
+): void {
+  const { admittedJobRuns, selfRemovalOwners } = getCronActiveJobState();
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  const run = marker && admittedJobRuns.get(marker)?.context.operationalRunInstance;
+  if (run && run.runId === reportingRunId) {
+    selfRemovalOwners.set(commitGuard, () => marker);
+  }
+}
+
 export type WatcherMatch = {
   completion: "blocked" | "current" | "transfer";
   retryReplacement: boolean;
@@ -100,6 +112,7 @@ export type CronActiveJobMarker = {
     | { kind: "bound"; cancel: (reason: string) => void }
     | { kind: "requested"; reason: string };
   scheduleMutated?: true;
+  oneShotMoved?: true;
   deferredNoticeIds?: Set<string>;
   unreadNoticeThroughMs?: number;
   exposedNoticeThroughMs?: number;
@@ -248,6 +261,13 @@ export function noteActiveCronJobScheduleMutation(
         ? undefined
         : onceIntervalChangeId;
     marker.scheduleMutated = true;
+  }
+}
+
+export function noteActiveCronJobOneShotMove(jobId: string): void {
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  if (marker) {
+    marker.oneShotMoved = true;
   }
 }
 

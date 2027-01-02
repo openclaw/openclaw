@@ -9,7 +9,24 @@ import {
   tryBeginGatewayRootWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
-import { createInboundDebouncer, type InboundDebounceCreateParams } from "./inbound-debounce.js";
+import {
+  createInboundDebouncer,
+  type InboundDebounceCreateParams,
+  resolveInboundDebounceMs,
+} from "./inbound-debounce.js";
+
+it.each([
+  ["constructor", 100, 500],
+  ["__proto__", 100, 500],
+  ["toString", 100, 500],
+  ["discord", 100, 100],
+  ["discord", 0, 0],
+])("resolves %s using only own channel entries (discord=%i)", (channel, discord, expected) => {
+  const cfg = { messages: { inbound: { debounceMs: 500, byChannel: { discord } } } };
+  const result = resolveInboundDebounceMs({ cfg, channel });
+  expect(result).toBe(expected);
+  expect(typeof result).toBe("number");
+});
 
 describe("createInboundDebouncer", () => {
   type TestInboundDebounceFlush = ReturnType<InboundDebounceCreateParams<unknown>["onFlush"]>;
@@ -373,6 +390,29 @@ describe("createInboundDebouncer", () => {
     ).toThrow("filter failed");
     await tick(50, calls, [["1", "2"]]);
     await debouncer.drain();
+  });
+
+  it("cancels nothing when the filter throws on a later batch", async () => {
+    const onCancel = vi.fn();
+    const { debouncer, started, entered, release } = createBlockedDebouncer({
+      shouldDebounce: () => false,
+      serializeImmediate: true,
+      onCancel,
+    });
+    const work = ["1", "2", "3"].map((id) => debouncer.enqueue({ key: "a", id }));
+    await entered.promise;
+    expect(() =>
+      debouncer.cancelKeyWhere("a", (item) => {
+        if (item.id === "3") {
+          throw new Error("filter failed");
+        }
+        return true;
+      }),
+    ).toThrow("filter failed");
+    expect(onCancel).not.toHaveBeenCalled();
+    release.resolve();
+    await Promise.all([...work, debouncer.drain()]);
+    expect(started).toEqual(["1", "2", "3"]);
   });
 
   it("keeps rejected immediate items queued", async () => {

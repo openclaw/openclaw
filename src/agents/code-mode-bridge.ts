@@ -36,6 +36,7 @@ import { formatSkillInstructions } from "./skill-instruction-result.js";
 import { isCollectorSpawnTool } from "./subagents/swarm/swarm-collector-capability.js";
 import { resolveSwarmConfig } from "./subagents/swarm/swarm-config.js";
 import { getToolContractFailure } from "./tool-contract-error.js";
+import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import { isTrustedToolInputError } from "./tool-input-error.js";
 import { formatToolExecutionGatedMessage, isToolExecutionAllowed } from "./tool-policy-shared.js";
 import { omitDescribedOutputSchema } from "./tool-search-catalog.js";
@@ -399,6 +400,7 @@ export async function runBridgeRequest(params: {
           binding.id === "openclaw:core:agents_wait" &&
           params.completionRequired &&
           isRecord(input) &&
+          input.awaitResults === undefined &&
           input.timeoutSeconds === undefined
         ) {
           input = { ...input, awaitResults: true };
@@ -463,6 +465,11 @@ export async function runBridgeRequest(params: {
         break;
       }
       case "skillsList": {
+        const allow = params.ctx.toolExecutionAllow;
+        if (allow && !isToolExecutionAllowed(allow, "skills_search")) {
+          value = { gated: true, message: formatToolExecutionGatedMessage("skills_search", allow) };
+          break;
+        }
         const skillsSearch = params.ctx.catalogRef?.current?.entries.find(
           (entry) => entry.source === "openclaw" && entry.name === "skills_search",
         );
@@ -471,14 +478,6 @@ export async function runBridgeRequest(params: {
           !catalogProjection.bindings.some((entry) => entry.id === skillsSearch.id)
         ) {
           throw new ToolInputError("skills_search is not available in this run.");
-        }
-        if (
-          params.ctx.toolExecutionAllow &&
-          !isToolExecutionAllowed(params.ctx.toolExecutionAllow, "skills_search")
-        ) {
-          throw new ToolInputError(
-            formatToolExecutionGatedMessage("skills_search", params.ctx.toolExecutionAllow),
-          );
         }
         if (!isAgentToolExecutionAvailable(skillsSearch.tool)) {
           throw new ToolInputError("skills.list needs skills_search, which this run can't call.");
@@ -503,6 +502,16 @@ export async function runBridgeRequest(params: {
           (entry) => entry.source === "openclaw" && entry.name === toolName,
         );
         if (!binding) {
+          if (
+            params.ctx.toolExecutionAllow &&
+            !isToolExecutionAllowed(params.ctx.toolExecutionAllow, toolName)
+          ) {
+            value = {
+              gated: true,
+              message: formatToolExecutionGatedMessage(toolName, params.ctx.toolExecutionAllow),
+            };
+            break;
+          }
           throw new ToolInputError(`${toolName} is not available in this run.`);
         }
         const called = await params.runtime.callExactId(
@@ -513,6 +522,20 @@ export async function runBridgeRequest(params: {
           callOptions(),
         );
         const result = called.result;
+        const refusal = readToolExecutionRefusal(result);
+        if (refusal?.kind === "gated") {
+          value = {
+            ...(isRecord(result) && isRecord(result.details) ? result.details : {}),
+            message: refusal.reason,
+          };
+          break;
+        }
+        if (params.request.method === "skillsRead" && refusal?.kind === "blocked") {
+          const reason = truncateUtf16Safe(redactToolPayloadText(refusal.reason), 1_024).trim();
+          throw new Error(
+            `Installed skill request blocked: ${reason || "The skill read was denied by tool policy."}`,
+          );
+        }
         if (!isRecord(result) || result.isError || !isRecord(result.details)) {
           const details = isRecord(result) && isRecord(result.details) ? result.details : undefined;
           const detail = details?.error ?? details?.message;

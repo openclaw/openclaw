@@ -8,6 +8,8 @@ import {
   type WorkerOptions,
 } from "node:worker_threads";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import { captureTimeoutEnvironmentData } from "../../packages/normalization-core/src/timeout-defaults.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createAttachmentBrokerHost } from "../process/spawn-broker/host.js";
 import { attachBrokerNativeResource } from "../process/spawn-broker/resource-client.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -115,6 +117,24 @@ const lifetime = resolveGlobalSingleton(
 
 export async function closeDefaultRetainedNativeWorkerSource(): Promise<void> {
   await lifetime.defaultSource?.close();
+}
+
+export async function checkExistingDefaultBrokerResource(
+  moduleUrl: URL,
+  input: unknown,
+): Promise<void> {
+  const broker = lifetime.defaultBroker;
+  await broker.closing;
+  if (broker !== lifetime.defaultBroker || broker.host?.nativeResourceAdmissionClosed) {
+    throw new Error("Native resource broker changed during cleanup.");
+  }
+  if (broker.host) {
+    // Admit the check to this live broker. A fresh process cannot attest to its custody.
+    const source = captureRetainedNativeWorkerSource({ runtimeGeneration: undefined });
+    const check = await source.captureIndependentResource(moduleUrl, input);
+    await check.close();
+    source.scheduleIdleBrokerRetirement();
+  }
 }
 
 function forgetNativeSource(source: NativeSource): void {
@@ -364,12 +384,15 @@ export function captureRetainedNativeWorkerSource(options?: {
         return;
       }
       broker.idleTimer = runInDetachedAsyncContext(() =>
-        setTimeout(function retireNativeBrokerAfterIdle() {
-          broker.idleTimer = undefined;
-          void retireNativeResourceBroker(source).catch((error: unknown) =>
-            process.emitWarning(`Native resource broker retirement failed: ${String(error)}`),
-          );
-        }, NATIVE_BROKER_IDLE_MS).unref(),
+        setTimeout(
+          function retireNativeBrokerAfterIdle() {
+            broker.idleTimer = undefined;
+            void retireNativeResourceBroker(source).catch((error: unknown) =>
+              process.emitWarning(`Native resource broker retirement failed: ${String(error)}`),
+            );
+          },
+          resolveTimeoutMs("infra.native-broker-idle", NATIVE_BROKER_IDLE_MS),
+        ).unref(),
       );
     },
     close() {
@@ -414,7 +437,9 @@ export function captureRetainedNativeWorkerSource(options?: {
       }
     },
     async captureIndependentResource(moduleUrl, input) {
-      await source.broker.closing;
+      if (source.broker.closing) {
+        await source.broker.closing;
+      }
       if (source.closing) {
         throw new Error("Native worker source is closing");
       }
@@ -600,6 +625,7 @@ function startNativeWorker(
         environmentData: [
           ...captureSqliteWorkerEnvironmentData(databaseAdmissions),
           captureWorkerMemoryBudgetEnvironmentData(),
+          captureTimeoutEnvironmentData(),
         ],
         options: {
           ...captured,

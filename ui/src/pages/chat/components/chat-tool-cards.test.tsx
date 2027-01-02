@@ -9,6 +9,7 @@ import {
   WIDGET_PROMPT_EVENT,
   type WidgetPromptEventDetail,
 } from "../../../components/mcp-app-pane-events.ts";
+import { Icon } from "../../../components/solid/icon.tsx";
 import { t } from "../../../i18n/index.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import type { DiffLine } from "../../../lib/chat/tool-call-diff.ts";
@@ -51,6 +52,12 @@ function mountTool(
 ) {
   return mountCard({ id: name, name, ...card }, options, container);
 }
+
+it("shows the claw icon on the OpenClaw tool row", async () => {
+  const row = await mountTool("openclaw", { live: true });
+  const claw = mountComponent(Icon, { name: "claw" });
+  expect(query(row, ".chat-tool-msg-summary__icon svg")).toEqual(claw.container.firstElementChild);
+});
 
 it.each(["image", "music", "video"])("labels an implicit %s generation call", async (kind) => {
   const container = await mountTool(

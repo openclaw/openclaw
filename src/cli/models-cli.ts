@@ -5,12 +5,14 @@ import type { ModelsAuthSetApiKeyResult } from "../../packages/gateway-protocol/
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { ModelsAccountsOptions } from "../commands/models/accounts.js";
+import type { ModelsAuthOrderUpdateResult } from "../commands/models/auth-order.js";
 import { inheritOptionFromParent } from "./command-options.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp } from "./help-format.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
 import { isModelsStatusJsonOutput } from "./models-output-mode.js";
 import { setCommandJsonMode } from "./program/json-mode.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
 type ModelsCliRuntime = typeof import("./models-cli.runtime.js");
 type ModelsAuthCommands = typeof import("../commands/models/auth.js");
@@ -42,7 +44,12 @@ async function withModelsRuntime(
 export function runAuthModelCommand<T extends object>(
   command: Command,
   options: (agent: string | undefined) => T,
-  load: () => Promise<(opts: T, runtime: ModelsCliRuntime["defaultRuntime"]) => Promise<void>>,
+  load: () => Promise<
+    (
+      opts: T,
+      runtime: ModelsCliRuntime["defaultRuntime"],
+    ) => Promise<ModelsAuthOrderUpdateResult | void>
+  >,
 ): Promise<void> {
   return withModelsRuntime(async ({ defaultRuntime, resolveModelAgentOption }) => {
     const agent = resolveModelAgentOption(command);
@@ -122,7 +129,9 @@ export function runAuthModelCommand<T extends object>(
       profileId?: string;
     }>();
     const requestedProfileId = profileId?.trim() || undefined;
-    const result = await runWithLocalStateOwner<ModelsAuthSetApiKeyResult | void>({
+    const result = await runWithLocalStateOwner<
+      ModelsAuthSetApiKeyResult | ModelsAuthOrderUpdateResult | void
+    >({
       method: pasteApiKey
         ? "models.authSetApiKey"
         : listProfiles || orderGet
@@ -178,9 +187,13 @@ export function runAuthModelCommand<T extends object>(
             : undefined,
       runLocal: async () => {
         const run = await load();
-        await run(opts, defaultRuntime);
+        return run(opts, defaultRuntime);
       },
     });
+    if (result && "order" in result) {
+      defaultRuntime.writeJson(result);
+      return;
+    }
     if (result) {
       if (result.warning) {
         defaultRuntime.error(sanitizeTerminalText(result.warning));
@@ -387,15 +400,17 @@ export function registerModelsCli(program: Command) {
       .command(name)
       .description(description)
       .argument("<model>", "Model id or alias")
-      .action(async (model: string, _opts: unknown, command: Command) => {
+      .option("--json", "Output JSON", false)
+      .action(async (model: string, opts: { json?: boolean }, command: Command) => {
         await withGlobalModelsRuntime(command, name, async ({ defaultRuntime }) => {
           const { modelsSetCommand } = await import("../commands/models/set.js");
-          await modelsSetCommand(model, defaultRuntime, field);
+          await modelsSetCommand(model, defaultRuntime, field, { json: hasJsonOutput(opts) });
         });
       });
   }
 
   const aliases = models.command("aliases").description("Manage model aliases");
+  applyParentDefaultHelpAction(aliases.helpCommand(true));
 
   aliases
     .command("list")
@@ -462,6 +477,12 @@ export function registerModelsCli(program: Command) {
   for (const params of fallbackGroups) {
     const { name, modelType, noun, article } = params;
     const group = models.command(name).description(`Manage ${modelType} fallback list`);
+    applyParentDefaultHelpAction(group.helpCommand(true));
+    group.hook("preAction", async (_thisCommand, actionCommand) => {
+      if (actionCommand === group) {
+        await withGlobalModelsRuntime(actionCommand, name, async () => {});
+      }
+    });
 
     group
       .command("list")
@@ -484,14 +505,17 @@ export function registerModelsCli(program: Command) {
         .command(action)
         .description(`${action === "add" ? "Add" : "Remove"} ${article} ${noun} model`)
         .argument("<model>", "Model id or alias")
-        .action(async (model: string, _opts: unknown, command: Command) => {
+        .option("--json", "Output JSON", false)
+        .action(async (model: string, opts: { json?: boolean }, command: Command) => {
           await withGlobalModelsRuntime(
             command,
             `${name} ${action}`,
             async ({ defaultRuntime }) => {
               const { changeFallbacksCommand } =
                 await import("../commands/models/fallbacks-shared.js");
-              await changeFallbacksCommand({ ...params, action }, model, defaultRuntime);
+              await changeFallbacksCommand({ ...params, action }, model, defaultRuntime, {
+                json: hasJsonOutput(opts),
+              });
             },
           );
         });
@@ -500,10 +524,11 @@ export function registerModelsCli(program: Command) {
     group
       .command("clear")
       .description(`Clear all ${noun} models`)
-      .action(async (_opts: unknown, command: Command) => {
+      .option("--json", "Output JSON", false)
+      .action(async (opts: { json?: boolean }, command: Command) => {
         await withGlobalModelsRuntime(command, `${name} clear`, async ({ defaultRuntime }) => {
           const { clearFallbacksCommand } = await import("../commands/models/fallbacks-shared.js");
-          await clearFallbacksCommand(params, defaultRuntime);
+          await clearFallbacksCommand(params, defaultRuntime, { json: hasJsonOutput(opts) });
         });
       });
   }
@@ -667,7 +692,12 @@ export function registerModelsCli(program: Command) {
       )
       .option("--agent <id>", mutationAgentHelp)
       .requiredOption("--provider <name>", `Provider id (e.g. ${exampleProvider})`)
-      .option("--profile-id <id>", "Auth profile id (default: <provider>:manual)");
+      .option("--profile-id <id>", "Auth profile id (default: <provider>:manual)", (value) => {
+        if (!value.trim()) {
+          throwExpectedCliError("--profile-id must not be blank");
+        }
+        return value;
+      });
     if (name === "paste-token") {
       paste.option(
         "--expires-in <duration>",
@@ -697,6 +727,7 @@ export function registerModelsCli(program: Command) {
     );
 
   const order = auth.command("order").description("Manage per-agent auth profile order overrides");
+  applyParentDefaultHelpAction(order.helpCommand(true));
 
   order
     .command("get")
@@ -717,11 +748,12 @@ export function registerModelsCli(program: Command) {
     .description("Set per-agent auth profile order override")
     .requiredOption("--provider <name>", "Provider id (e.g. anthropic)")
     .option("--agent <id>", mutationAgentHelp)
+    .option("--json", "Output JSON", false)
     .argument("<profileIds...>", "Auth profile ids (e.g. anthropic:default)")
     .action((profileIds: string[], opts: ModelsAuthOrderOptions, command) =>
       runAuthModelCommand(
         command,
-        (agent) => ({ ...opts, agent, order: profileIds }),
+        (agent) => ({ ...opts, agent, order: profileIds, json: hasJsonOutput(opts) }),
         async () => (await import("../commands/models/auth-order.js")).modelsAuthOrderUpdateCommand,
       ),
     );
@@ -731,10 +763,11 @@ export function registerModelsCli(program: Command) {
     .description("Clear per-agent auth profile order override")
     .requiredOption("--provider <name>", "Provider id (e.g. anthropic)")
     .option("--agent <id>", mutationAgentHelp)
+    .option("--json", "Output JSON", false)
     .action((opts: ModelsAuthOrderOptions, command) =>
       runAuthModelCommand(
         command,
-        (agent) => ({ ...opts, agent, order: null }),
+        (agent) => ({ ...opts, agent, order: null, json: hasJsonOutput(opts) }),
         async () => (await import("../commands/models/auth-order.js")).modelsAuthOrderUpdateCommand,
       ),
     );

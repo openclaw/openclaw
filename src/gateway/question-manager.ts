@@ -64,6 +64,7 @@ type QuestionManagerRequest = {
   isRequesterActive?: () => boolean;
   requesterLifetime?: { signal?: AbortSignal; release: () => void };
   requesterRun?: OperationalRunInstanceRef;
+  keepInRunSession?: boolean;
   registerHumanInputWait?: (isPending: () => boolean) => ((resolved: boolean) => void) | undefined;
 };
 
@@ -81,6 +82,7 @@ type QuestionEntry = {
   isRequesterActive?: () => boolean;
   requesterLifetime?: QuestionManagerRequest["requesterLifetime"];
   requesterRun?: OperationalRunInstanceRef;
+  keepInRunSession?: boolean;
   admissionContinuation: GatewayRootWorkAdmissionContinuationScope | null;
   releaseHumanInputWait?: (resolved: boolean) => void;
   releaseRequesterWatch?: () => void;
@@ -93,6 +95,7 @@ export type QuestionObservation = {
   readonly record: QuestionRecord;
   readonly ordinary: boolean;
   readonly requesterRun?: OperationalRunInstanceRef;
+  readonly keepInRunSession?: boolean;
   readonly sessionAccess?: QuestionSessionAccess;
   readonly authorizeClient?: QuestionClientAuthorization;
   isCurrent: () => boolean;
@@ -201,6 +204,7 @@ export class QuestionManager {
       isRequesterActive: params.isRequesterActive,
       requesterLifetime: params.requesterLifetime,
       requesterRun: params.requesterRun,
+      keepInRunSession: params.keepInRunSession,
       admissionContinuation: retainGatewayRootWorkAdmissionContinuationScope(),
     };
     this.entries.set(record.id, entry);
@@ -261,6 +265,7 @@ export class QuestionManager {
       },
       ordinary: entry.ordinary,
       requesterRun: entry.requesterRun,
+      keepInRunSession: entry.keepInRunSession,
       sessionAccess: entry.sessionAccess,
       authorizeClient: entry.authorizeClient,
       isCurrent: () => this.entries.get(entry.record.id) === entry,

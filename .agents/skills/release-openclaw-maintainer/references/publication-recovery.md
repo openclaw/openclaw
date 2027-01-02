@@ -151,7 +151,7 @@ evidence before activation; neither waits for ClawHub downloads. Do not manually
 un-draft a release to bypass a failed gate. The direct publisher's explicit
 `finalize_release_before_docker=true` option changes that ordering, not the validation requirements.
 
-Repair a stale beta floor through the dist-tag owner and inspect the failed
+Inspect the failed
 parent's exact children before rejecting stale gates or canceling them. Resume
 through the selected route with the same qualified bytes and inputs; direct
 publication uses the successful original core run, while prepared publication
@@ -164,11 +164,9 @@ attempts and required approvals. Do not substitute a manual child approval for
 the parent's authorization. See `$release-openclaw-ci` Publish children for
 stale-child cleanup.
 
-The parent waits up to 50 minutes for its own `sync_beta_to_stable` run
-(`RELEASE_NPM_DIST_TAG_SYNC_TIMEOUT_SECONDS`). If it is still running at the
-deadline, the parent reports its URL and stops before verification judges the
-beta floor. Inspect that existing run before resuming; do not dispatch another
-sync merely because the parent's wait expired.
+Stable publication does not dispatch or wait for beta promotion. If an older
+parent dispatched a sync, inspect the run before manual promotion to avoid
+concurrent changes. Do not republish packages to repair a selector.
 
 Publication recovery keeps the original candidate and tag. For pre-publication
 tag changes, follow the [release policy](../../../../contributing/reference/RELEASING.md#version-naming).
@@ -332,9 +330,10 @@ ClawHub attempts separately, without holding core recovery.
 The release plan checks the public version publication-state endpoint: pending
 and failed versions are excluded from republishing, while only absent versions become
 candidates. Reconcile pending attempts with their original publication owner;
-failed attempts appear in the workflow summary with a recovery command when
-eligible, or an operator-action notice otherwise. Edit the pinned-checkout and reason placeholders
-before running recovery with a human publisher token. Recovery eligibility is
+failed attempts appear in the workflow summary with the checked recovery route
+when eligible, or an operator-action notice otherwise. Generate commands from the
+original receipts immediately before use. If the beta tag has advanced, reconcile
+that package instead of restoring the older tag. Recovery eligibility is
 advisory and is revalidated by ClawHub. A version 404 alone does not prove absence;
 older servers fall back to that probe until the publication endpoint is deployed.
 
@@ -489,10 +488,10 @@ retrying. Docker channel promotion remains a separate approval-gated
 `docker-channel-promote.yml` dispatch from `openclaw/openclaw` main with an
 existing extended-stable image tag; its channel is derived from that version.
 
-Immediately after publishing or promoting to `latest`, dispatch that same
-release-ledger workflow to repair the beta floor: raise missing or older beta
-selectors to each package's own latest, preserve newer betas, and verify the
-selected core/plugin roster. The scheduled repair is only a backstop. Use the
+After publishing or promoting to `latest`, handle beta promotion manually as a
+non-blocking follow-up until dist-tag automation supports trusted publishing.
+Raise missing or older beta selectors to each package's own latest, preserve
+newer betas, and verify the selected core/plugin roster. Use the
 documented owner recovery for packages the ledger does not cover; do not lower
 a newer beta merely to make the selectors equal.
 

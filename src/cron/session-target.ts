@@ -34,22 +34,6 @@ export function isDetachedCronSessionTarget(sessionTarget?: string | null): bool
   return sessionTarget === "isolated" || sessionTarget === "current";
 }
 
-export function isCronOperatorSourceParent(
-  job: {
-    sessionTarget?: string | null;
-    sourceConversation?: { sessionKey: string };
-  },
-  sessionKey: string,
-): boolean {
-  if (job.sessionTarget === `session:${sessionKey}`) {
-    return true;
-  }
-  return (
-    isDetachedCronSessionTarget(job.sessionTarget) &&
-    job.sourceConversation?.sessionKey === sessionKey
-  );
-}
-
 export function resolveCronCurrentSessionTarget(params: {
   sessionTarget?: string | null;
   sessionKey?: string | null;

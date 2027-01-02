@@ -223,6 +223,11 @@ describe("browser manage output", () => {
     expect(output).toContain("id: RAW_TARGET_1");
   });
 
+  it.each(["", "  "])("rejects blank close target %j", async (target) => {
+    await expect(run(["close", target])).rejects.toThrow("Tab reference cannot be blank");
+    expect(gateway).not.toHaveBeenCalled();
+  });
+
   it.each([
     { action: "select", index: "1.9", json: false },
     { action: "close", index: "abc", json: false },

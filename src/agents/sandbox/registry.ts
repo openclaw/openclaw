@@ -85,13 +85,21 @@ function writeRegistry(
 }
 
 export async function readRegistry(
-  options: { path?: string; env?: NodeJS.ProcessEnv; workspaceDir?: string } = {},
+  options: {
+    path?: string;
+    env?: NodeJS.ProcessEnv;
+    workspaceDir?: string;
+    scopeKey?: string;
+  } = {},
 ): Promise<SandboxRegistry> {
   const context = captureOpenClawStateReadWorkerContext(options);
   const install = captureSandboxRegistryFacts(context);
   const reply = await executeExistingOpenClawStateRead(
     options,
-    { type: "sandboxRegistry.list", input: { workspaceDir: options.workspaceDir } },
+    {
+      type: "sandboxRegistry.list",
+      input: { workspaceDir: options.workspaceDir, scopeKey: options.scopeKey },
+    },
     { context },
   );
   if (!reply) {
@@ -184,11 +192,16 @@ const REGISTRY_LOCK_RETRY_MS = 100;
 export async function withSandboxRegistryEntryLock<T>(
   entry: SandboxRegistryEntry,
   operation: () => Promise<T>,
-  context = captureOpenClawStateWorkerContext(),
+  options: { context?: OpenClawStateWorkerContext; onBusy?: () => T } = {},
 ): Promise<T> {
+  const { context = captureOpenClawStateWorkerContext(), onBusy } = options;
   const { containerName } = entry;
   const identity = { ...context.admission.identity };
   const key = JSON.stringify([identity.canonicalPath, containerName]);
+  if (onBusy && registryLockTails.has(key)) {
+    context.admission.assertCurrent();
+    return onBusy();
+  }
   const timeout = Object.assign(
     new Error(`Timed out waiting for the sandbox registry lock for "${containerName}"`),
     { code: FILE_LOCK_TIMEOUT_ERROR_CODE },
@@ -225,6 +238,9 @@ export async function withSandboxRegistryEntryLock<T>(
               acquired = await run("sandboxRegistry.acquireLock");
               if (acquired) {
                 break;
+              }
+              if (onBusy) {
+                return onBusy();
               }
               if (retry < REGISTRY_LOCK_RETRIES) {
                 await sleep(REGISTRY_LOCK_RETRY_MS);
@@ -387,7 +403,7 @@ export async function removeSandboxRegistryRuntime(
         }
         await remove(current);
       },
-      context,
+      { context },
     );
   });
 }

@@ -14,9 +14,13 @@ export function resolveInboundDebounceMs(params: {
   overrideMs?: number;
 }): number {
   const inbound = params.cfg.messages?.inbound;
+  const channelDebounceMs =
+    inbound?.byChannel && Object.hasOwn(inbound.byChannel, params.channel)
+      ? inbound.byChannel[params.channel]
+      : undefined;
   return (
     resolveOptionalIntegerOption(params.overrideMs, { min: 0 }) ??
-    inbound?.byChannel?.[params.channel] ??
+    channelDebounceMs ??
     inbound?.debounceMs ??
     0
   );
@@ -268,27 +272,29 @@ export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>
     if (!pending?.size && !keyChains.has(key)) {
       return false;
     }
-    const takeCanceled = (items: T[]) => {
+    const partition = (items: T[], buffer?: DebounceBuffer<T>) => {
       const canceled: T[] = [];
       const kept: T[] = [];
       for (const item of items) {
         (shouldCancel(item) ? canceled : kept).push(item);
       }
-      items.splice(0, items.length, ...kept);
-      return canceled;
+      return { buffer, items, canceled, kept };
     };
-    for (const buffer of pending ?? []) {
-      const canceledItems = takeCanceled(buffer.items);
-      if (buffer.items.length > 0) {
-        cancelItems(canceledItems);
+    const batches = [
+      ...Array.from(pending ?? [], (buffer) => partition(buffer.items, buffer)),
+      ...Array.from(pendingImmediate.get(key) ?? [], (items) => partition(items)),
+    ];
+    for (const { items, kept } of batches) {
+      items.splice(0, items.length, ...kept);
+    }
+    for (const { buffer, items, canceled } of batches) {
+      if (!buffer || items.length > 0) {
+        cancelItems(canceled);
         continue;
       }
       detachBuffer(key, buffer);
-      cancelItems(canceledItems);
+      cancelItems(canceled);
       buffer.releaseReady();
-    }
-    for (const items of pendingImmediate.get(key) ?? []) {
-      cancelItems(takeCanceled(items));
     }
     return true;
   };

@@ -10,6 +10,7 @@ import {
   isBillingErrorMessage,
   isRateLimitErrorMessage,
 } from "../failover/classify.js";
+import { readProviderMessageVerdict } from "../failover/provider-message-verdict.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
 import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
 import { serviceFailures } from "../failover/service-failures.generated.js";
@@ -19,6 +20,7 @@ export function buildAssistantFailoverSignal(
   msg: AssistantHistoryMessage,
   opts?: { provider?: string; nowMs?: number },
 ): FailoverSignal {
+  const messageVerdict = readProviderMessageVerdict(msg);
   const textRetryAfterMs = resolveRetryAfterMs(msg.errorMessage, opts?.nowMs, msg.errorBody);
   const retryAfterMs =
     msg.retryAfterMs === null
@@ -27,6 +29,7 @@ export function buildAssistantFailoverSignal(
         ? textRetryAfterMs
         : Math.max(msg.retryAfterMs, textRetryAfterMs ?? 0);
   return {
+    ...(messageVerdict ? { messageVerdict } : {}),
     status: extractErrorHttpStatus(msg.errorMessage?.trim() ?? "")?.code,
     ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
     code: msg.errorCode,
@@ -87,6 +90,7 @@ export function resolveAssistantFailoverFacts(
   const retryAfterMs = signal.retryAfterMs;
   return {
     reason,
+    retryAfterMs,
     status: signal.status,
     rateLimitResetAt:
       reason === "rate_limit" && retryAfterMs !== undefined && retryAfterMs > 0
