@@ -33,10 +33,16 @@ import { withTempDir } from "../test-utils/temp-dir.js";
 import { expectText } from "../test-utils/text-assertions.js";
 
 const callGatewayMock = vi.hoisted(() => vi.fn());
+const selectedCliProfileMock = vi.hoisted(() => vi.fn<() => string | undefined>());
 
 // mock-isolation: exercise pairing diagnostics without opening Gateway connections.
 vi.mock("../gateway/call.js", () => ({
   callGateway: (...args: unknown[]) => callGatewayMock(...args),
+}));
+
+vi.mock("../cli/profile.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/profile.js")>()),
+  getSelectedCliProfile: selectedCliProfileMock,
 }));
 
 const legacyDeviceAuthContents = JSON.stringify({
@@ -132,6 +138,7 @@ describe("collectDevicePairingHealthFindings", () => {
 
   beforeEach(() => {
     callGatewayMock.mockReset();
+    selectedCliProfileMock.mockReset();
   });
 
   it("warns about pending scope upgrades from local pairing state when the gateway is down", async () => {
@@ -208,40 +215,46 @@ describe("collectDevicePairingHealthFindings", () => {
   );
 
   it.each([
-    { file: "devices/paired.json", env: {}, command: "openclaw doctor --fix" },
+    { profile: undefined, command: "openclaw doctor --fix" },
+    { profile: "work", command: "openclaw --profile work doctor --fix" },
+    { profile: "default", command: "openclaw --profile default doctor --fix" },
+    { profile: "dev", command: "openclaw doctor --fix" },
+    { profile: "dev", selected: "dev", command: "openclaw --profile dev doctor --fix" },
     {
-      file: "devices/paired.json",
-      env: { OPENCLAW_PROFILE: "work" },
-      command: "openclaw --profile work doctor --fix",
+      profile: undefined,
+      container: "gateway",
+      command:
+        "openclaw doctor --fix in a one-off container with the same image and mounts (https://docs.openclaw.ai/install/docker#upgrading-container-images)",
     },
     {
-      file: "devices/paired.json",
-      env: { OPENCLAW_PROFILE: "default" },
-      command: "openclaw --profile default doctor --fix",
+      profile: "work",
+      container: "gateway",
+      command:
+        "openclaw --profile work doctor --fix in a one-off container with the same image and mounts (https://docs.openclaw.ai/install/docker#upgrading-container-images)",
     },
-    {
-      file: "devices/paired.json",
-      env: { OPENCLAW_CONTAINER_HINT: "gateway" },
-      command: "openclaw --container gateway doctor --fix",
+  ])(
+    "repairs legacy pairing and device-auth files with the checked setup (%o)",
+    async ({ profile, selected, container, command }) => {
+      await withState(async (state) => {
+        await state.writeText("devices/paired.json", legacyDeviceAuthContents);
+        await state.writeText("identity/device-auth.json", legacyDeviceAuthContents);
+        selectedCliProfileMock.mockReturnValue(selected);
+        await withEnvAsync(
+          { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container },
+          async () => {
+            const findings = (await collect("local")).filter((finding) =>
+              finding.requirement?.endsWith("-legacy-file"),
+            );
+            expect(findings).toHaveLength(2);
+            for (const finding of findings) {
+              expect.soft(finding.message).toContain(`Stop the Gateway and run ${command}`);
+              expect.soft(finding.fixHint).toContain(`Stop the Gateway and run ${command} to `);
+            }
+          },
+        );
+      });
     },
-    {
-      file: "identity/device-auth.json",
-      env: { OPENCLAW_PROFILE: "default" },
-      command: "openclaw --profile default doctor --fix",
-    },
-  ])("repairs unimported $file with `$command`", async ({ file, env, command }) => {
-    await withState(async (state) => {
-      await state.writeText(file, legacyDeviceAuthContents);
-      await withEnvAsync(
-        { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined, ...env },
-        async () => {
-          const [finding] = await collect("local");
-          expect(finding?.message).toContain(`Stop the Gateway and run ${command}`);
-          expect(finding?.fixHint).toContain(`Stop the Gateway and run ${command} to `);
-        },
-      );
-    });
-  });
+  );
 
   it("retains imported device-auth JSON without reimporting a removed token", async () => {
     await withState(async (state) => {

@@ -3,6 +3,7 @@ import path from "node:path";
 import { normalizeUniqueSingleOrTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatNonDevRecoveryCommand, formatRecoveryCommand } from "../cli/command-format.js";
+import { getSelectedCliProfile } from "../cli/profile.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import {
   normalizePathForComparison,
@@ -429,6 +430,14 @@ async function collectLocalDeviceAuthFindings(
   return findings;
 }
 
+function formatOfflineRepairCommand(env: NodeJS.ProcessEnv = process.env): string {
+  const format = getSelectedCliProfile() ? formatRecoveryCommand : formatNonDevRecoveryCommand;
+  const command = format("openclaw doctor --fix", { OPENCLAW_PROFILE: env.OPENCLAW_PROFILE });
+  return env.OPENCLAW_CONTAINER_HINT?.trim()
+    ? `${command} in a one-off container with the same image and mounts (https://docs.openclaw.ai/install/docker#upgrading-container-images)`
+    : command;
+}
+
 async function collectLegacyPairingStoreFindings(
   cfg: OpenClawConfig,
   fixCommand: string,
@@ -454,7 +463,7 @@ export async function collectDevicePairingHealthFindings(params: {
   healthOk?: boolean;
   env?: NodeJS.ProcessEnv;
 }): Promise<HealthFinding[]> {
-  const fixCommand = formatRecoveryCommand("openclaw doctor --fix", params.env);
+  const fixCommand = formatOfflineRepairCommand(params.env);
   const legacyStoreFindings = await collectLegacyPairingStoreFindings(params.cfg, fixCommand);
   const { detectLegacyDeviceAuth } = await import("../infra/state-migrations.device-auth.js");
   const deviceAuth = detectLegacyDeviceAuth({ stateDir: resolveStateDir(params.env) });
