@@ -21,11 +21,19 @@ export function getInternalToolRepeatArguments(tool: object): ToolRepeatArgument
   ];
 }
 
-/** Runtime adapters reconstruct tool objects; keep this slot off data-only projections. */
-export function copyInternalToolRepeatArguments(source: object, target: object): void {
-  const project = getInternalToolRepeatArguments(source);
-  if (project) {
-    Object.assign(target, { [internalToolRepeatArguments]: project });
+export const internalRunsAfterOtherCalls = Symbol("runsAfterOtherCalls");
+
+export function runsAfterOtherCalls(tool: object): boolean {
+  return Reflect.get(tool, internalRunsAfterOtherCalls) === true;
+}
+
+/** Runtime adapters reconstruct tool objects; keep these slots off data-only projections. */
+export function copyInternalToolSlots(source: object, target: object): void {
+  for (const slot of [internalToolRepeatArguments, internalRunsAfterOtherCalls]) {
+    const value: unknown = Reflect.get(source, slot);
+    if (value !== undefined) {
+      Object.assign(target, { [slot]: value });
+    }
   }
 }
 
@@ -47,6 +55,8 @@ export function hasEffectiveBeforeToolCall(hook: BeforeToolCall | undefined): bo
 
 type InternalToolRepeatPolicy = {
   enabled: boolean;
+  recoveryAttempts?: number;
+  recoveryBudget?: NonNullable<AgentLoopConfig["toolRepeatRecovery"]>["budget"];
   onVerdict?: NonNullable<AgentLoopConfig["onToolRepeat"]>;
 };
 const toolRepeatPolicyByAgent = new WeakMap<object, InternalToolRepeatPolicy>();
@@ -314,4 +324,16 @@ export function acknowledgeInternalToolResult(value: object): void {
   }
   toolResultAcknowledgementByValue.delete(value);
   acknowledge();
+}
+
+const beforeNextModelByOwner = new WeakMap<object, () => boolean>();
+export function setInternalBeforeNextModel(owner: object, hook: (() => boolean) | undefined): void {
+  if (hook) {
+    beforeNextModelByOwner.set(owner, hook);
+  } else {
+    beforeNextModelByOwner.delete(owner);
+  }
+}
+export function getInternalBeforeNextModel(owner: object): (() => boolean) | undefined {
+  return beforeNextModelByOwner.get(owner);
 }

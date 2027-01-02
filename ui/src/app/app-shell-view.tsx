@@ -35,7 +35,7 @@ import { ShellDocks } from "./app-shell-docks.tsx";
 import { ShellLazyOverlays, type ShellElementAttributes } from "./app-shell-lazy-view.tsx";
 import { readShellView, type ShellView, type ShellViewHost } from "./app-shell-view-state.ts";
 import { loadDragPreview, previewDrag } from "./drag-preview.ts";
-import { isNativeMacWebChromeHost } from "./native-web-chrome.ts";
+import { isNativeMacWebChromeHost, nativeEmbedHost } from "./native-web-chrome.ts";
 import {
   beginNativeWindowDrag,
   beginNativeWindowDragFromTopInset,
@@ -265,6 +265,7 @@ export function ApplicationShell(props: {
             "shell--nav-drawer-open": view().navDrawerOpen,
             "shell--onboarding": view().onboarding,
             "shell--embed": view().nativeEmbed,
+            "shell--host-titled": nativeEmbedHost()?.platform === "android",
             "shell--embed-settings": view().embedSettings,
             "shell--settings": view().settingsTakeover,
             "shell--home-control":

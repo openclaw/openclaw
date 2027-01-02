@@ -70,23 +70,20 @@ export async function reconcileSessionAutomations(params: {
       guards.set(sessionKey, guard);
       return guard;
     };
-    const { paused, retired, skipped, failures } = await disableCronJobsBoundToSessions({
+    const { failures, ...counts } = await disableCronJobsBoundToSessions({
       cron: params.context.cron,
       cfg: params.cfg,
       action: params.action,
       sessions: params.sessions,
       prepareGuard,
     });
-    const counts = { paused, ...(retired ? { retired } : {}) };
     if (failures) {
       sessionLog.warn(
         `Session ${params.action}: failed to update ${failures.enabled + failures.disabled + failures.unknown} automation(s)`,
       );
-      return { status: "failed", reason: "update", ...counts, skipped, failures };
+      return { status: "failed", reason: "update", ...counts, skipped: 0, failures };
     }
-    return skipped
-      ? { status: "skipped", reason: "changed", ...counts, skipped }
-      : { status: "completed", ...counts };
+    return { status: "completed", ...counts };
   } catch {
     sessionLog.warn(`Session ${params.action}: failed to prepare automation cleanup`);
     return { status: "failed", reason: "list" };

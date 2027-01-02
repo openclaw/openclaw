@@ -28,7 +28,7 @@ function normalizeDisplayPath(pathname: string, env: NodeJS.ProcessEnv = process
 /**
  * @deprecated Display provider/profile identifiers instead. Public database-path displays are retired;
  * there is no public async path replacement. Bundled callers use AuthStorage.resolvePathForDisplayAsync.
- * Supported through 2026-12-31; removal ships in the first January 2027 stable release.
+ * Removal is pending until published plugins have migrated.
  */
 export function resolveAuthStorePathForDisplay(agentDir?: string): string {
   warnPluginSdkDeprecation({

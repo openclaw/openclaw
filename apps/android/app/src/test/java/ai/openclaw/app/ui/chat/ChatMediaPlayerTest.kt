@@ -26,21 +26,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -75,6 +76,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowAudioTrack
+import org.robolectric.shadows.ShadowToast
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -139,7 +141,6 @@ class ChatMediaPlayerTest {
                 role = "assistant",
                 live = false,
                 content = listOf(video, audio),
-                timestampMs = null,
                 onReplyMessage = {},
                 sessionActionsEnabled = false,
                 onRewindMessage = {},
@@ -167,7 +168,7 @@ class ChatMediaPlayerTest {
         }
       }
       composeRule.onNodeWithContentDescription("Play video").performClick()
-      composeRule.onNodeWithText("Preparing playback…").assertIsDisplayed()
+      composeRule.onNodeWithContentDescription("Preparing playback…").assertIsDisplayed()
       assertTrue("Media3 must be preparing the first card, not awaiting its artifact", requestEnqueued.await(5, TimeUnit.SECONDS))
 
       composeRule.onNodeWithContentDescription("Play audio").assertIsEnabled().performClick()
@@ -184,14 +185,15 @@ class ChatMediaPlayerTest {
           )
         }
       }
-      composeRule.onNodeWithText("Preparing playback…").assertDoesNotExist()
+      composeRule.onNodeWithContentDescription("Preparing playback…").assertDoesNotExist()
       composeRule.onNodeWithContentDescription("Play video").assertIsDisplayed().assertIsEnabled()
 
       composeRule.runOnIdle { blocked.value = true }
-      composeRule.onNodeWithContentDescription("Play video").assertIsNotEnabled()
+      composeRule.onNodeWithContentDescription("Play video").performClick()
+      composeRule.runOnIdle { assertEquals("Paused for voice playback", ShadowToast.getTextOfLatestToast()) }
       composeRule.runOnIdle { blocked.value = false }
       composeRule.onNodeWithContentDescription("Play video").assertIsEnabled().performClick()
-      composeRule.onNodeWithText("Preparing playback…").assertIsDisplayed()
+      composeRule.onNodeWithContentDescription("Preparing playback…").assertIsDisplayed()
       composeRule.runOnIdle {
         assertEquals(
           listOf(
@@ -295,7 +297,7 @@ class ChatMediaPlayerTest {
           playedBytes.get() > 0
       }
       composeRule.onNodeWithContentDescription("Pause audio").assertIsDisplayed()
-      composeRule.onNodeWithText("Media unavailable").assertDoesNotExist()
+      composeRule.onNodeWithText("Audio unavailable").assertDoesNotExist()
       assertEquals(1, requests.size)
       assertEquals(audioPath, requests.single().path)
       assertEquals("audio/*", requests.single().getHeader("Accept"))
@@ -363,7 +365,7 @@ class ChatMediaPlayerTest {
 
     val loadMedia: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia? = { id, _, _ ->
       loads += id
-      GatewayLoadedMedia.Buffered(bytes = wav, mimeType = "audio/wav")
+      if (id == "broken") null else GatewayLoadedMedia.Buffered(bytes = wav, mimeType = "audio/wav")
     }
     try {
       blockingSession = composeRule.runOnIdle { MediaSession.Builder(context, probePlayer).build() }
@@ -380,6 +382,13 @@ class ChatMediaPlayerTest {
                 )
               }
             }
+            ChatMediaPlayerCard(
+              content = ChatMessageContent(type = "video", artifactId = "broken", fileName = "Broken.mp4"),
+              kind = GatewayMediaKind.Video,
+              playbackBlocked = false,
+              loadMedia = loadMedia,
+              resolverReady = false,
+            )
             if (secondVisible.value) {
               Box(Modifier.testTag("second-player")) {
                 ChatMediaPlayerCard(
@@ -395,7 +404,8 @@ class ChatMediaPlayerTest {
       }
       composeRule.onNode(control("first-player", "Play audio")).performClick()
       composeRule.waitUntil(10_000) {
-        composeRule.onAllNodesWithText("Audio playback is unavailable").fetchSemanticsNodes().isNotEmpty()
+        composeRule.waitForIdle()
+        ShadowToast.getTextOfLatestToast() == "Couldn’t start playback. Try again."
       }
       assertSessionOccupied()
       composeRule.runOnIdle {
@@ -413,16 +423,27 @@ class ChatMediaPlayerTest {
       waitForPlayback("first-player")
       assertSessionOccupied()
 
+      val firstPosition = composeRule.onNode(control("first-player", "Audio position"))
+      firstPosition.performSemanticsAction(SemanticsActions.SetProgress) { it(500f) }
+      composeRule.onNodeWithContentDescription("Play video").performClick()
+      composeRule.onNodeWithText("Video unavailable").assertIsDisplayed()
+      composeRule.onNode(control("first-player", "Pause audio")).assertIsDisplayed()
+      composeRule.onNodeWithText("Retry").performClick()
+      composeRule.onNode(control("first-player", "Pause audio")).assertIsDisplayed()
+
       composeRule.onNode(control("second-player", "Play audio")).performClick()
       waitForPlayback("second-player")
       composeRule.onNode(control("first-player", "Play audio")).assertIsDisplayed()
+      val resumeAt = firstPosition.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo]
+      assertEquals(0f..1_000f, resumeAt.range)
+      assertTrue("Another player must not send this one back to the start", resumeAt.current >= 500f)
       assertSessionOccupied()
       composeRule.runOnIdle { firstVisible.value = false }
       composeRule.onNode(control("second-player", "Pause audio")).assertIsDisplayed()
       assertSessionOccupied()
       composeRule.runOnIdle { secondVisible.value = false }
       assertSessionAvailable()
-      composeRule.runOnIdle { assertEquals(listOf("first", "second"), loads) }
+      composeRule.runOnIdle { assertEquals(listOf("first", "broken", "broken", "second"), loads) }
     } finally {
       try {
         composeRule.runOnUiThread {
@@ -508,7 +529,6 @@ class ChatMediaPlayerTest {
         role = "assistant",
         live = false,
         content = listOf(audio, video),
-        timestampMs = null,
         onReplyMessage = {},
         sessionActionsEnabled = false,
         onRewindMessage = {},
