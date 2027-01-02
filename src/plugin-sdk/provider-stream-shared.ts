@@ -1,4 +1,5 @@
 import { restorePausedSearchReplay } from "@openclaw/ai/internal/anthropic";
+import { markModelPayloadObserver } from "@openclaw/ai/internal/model-request-body";
 import {
   normalizeOpenAIReasoningEffort,
   resolveOpenAIModelReasoningEfforts,
@@ -300,6 +301,28 @@ export function createPayloadPatchStreamWrapper(
   };
 }
 
+function streamWithAnthropicEffortPreservingPatch(
+  underlying: StreamFn,
+  model: Parameters<StreamFn>[0],
+  context: Parameters<StreamFn>[1],
+  options: Parameters<StreamFn>[2],
+  patch: (payload: Record<string, unknown>) => void,
+): ReturnType<StreamFn> {
+  return streamWithPayloadPatch(
+    (...args) => {
+      const onPayload = args[2]?.onPayload;
+      if (onPayload) {
+        markModelPayloadObserver(onPayload, options?.onPayload, () => true);
+      }
+      return underlying(...args);
+    },
+    model,
+    context,
+    options,
+    patch,
+  );
+}
+
 type HostedSearchPredicate = NonNullable<
   NonNullable<Parameters<typeof createPayloadPatchStreamWrapper>[2]>["shouldPatch"]
 >;
@@ -323,17 +346,23 @@ export function createAnthropicHostedWebSearchWrapper(
     if (!supportsModelTools(model) || !shouldPatch({ model, context, options })) {
       return underlying(model, context, options);
     }
-    return streamWithPayloadPatch(underlying, model, context, options, (payload) => {
-      options?.openclawCodeModeAllowedHostedToolTypes?.add(hostedType);
-      const tools: unknown[] = Array.isArray(payload.tools) ? payload.tools : [];
-      const search = tools
-        .map(asOptionalObjectRecord)
-        .find((tool) => tool?.name === "web_search" && tool.type === hostedType);
-      payload.tools = [
-        ...tools.filter((tool) => asOptionalObjectRecord(tool)?.name !== "web_search"),
-        search ?? { type: hostedType, name: "web_search" },
-      ];
-    });
+    return streamWithAnthropicEffortPreservingPatch(
+      underlying,
+      model,
+      context,
+      options,
+      (payload) => {
+        options?.openclawCodeModeAllowedHostedToolTypes?.add(hostedType);
+        const tools: unknown[] = Array.isArray(payload.tools) ? payload.tools : [];
+        const search = tools
+          .map(asOptionalObjectRecord)
+          .find((tool) => tool?.name === "web_search" && tool.type === hostedType);
+        payload.tools = [
+          ...tools.filter((tool) => asOptionalObjectRecord(tool)?.name !== "web_search"),
+          search ?? { type: hostedType, name: "web_search" },
+        ];
+      },
+    );
   };
 }
 
@@ -463,7 +492,7 @@ export function createAnthropicThinkingPrefillPayloadWrapper(
     if (wrapperOptions?.shouldPatch && !wrapperOptions.shouldPatch({ model, context, options })) {
       return underlying(model, context, options);
     }
-    return streamWithPayloadPolicy(
+    return streamWithAnthropicEffortPreservingPatch(
       underlying,
       model,
       context,
@@ -477,8 +506,6 @@ export function createAnthropicThinkingPrefillPayloadWrapper(
           onStripped?.(stripped);
         }
       },
-      undefined,
-      { preservesCanonicalMessagesEffort: true },
     );
   };
 }

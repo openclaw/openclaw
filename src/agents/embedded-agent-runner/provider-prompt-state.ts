@@ -580,7 +580,9 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
     markModelPayloadObserver(
       observedOptions.onPayload!,
       originalOnPayload,
-      () => !params.transformPayload,
+      params.finalizePayload && !params.transformPayload
+        ? undefined
+        : () => !params.transformPayload,
     );
     const bodyState = modelRequestBodyState(observedOptions);
     bodyState.hasFinalPolicy = Boolean(params.transformPayload);

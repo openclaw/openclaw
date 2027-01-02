@@ -2,13 +2,16 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { SimpleStreamOptions } from "@openclaw/llm-core";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import type { Api } from "openclaw/plugin-sdk/llm";
+import type { Api, AssistantMessage, Model } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createAiTransportHost, runWithAiTransportHost } from "../../../../packages/ai/src/host.js";
 import { createAnthropicMessagesTransportStreamFn } from "../../../../packages/ai/src/transports/anthropic-transport-stream.js";
 import { recordModelResponseRequestBodyContinuity } from "../../../../packages/ai/src/transports/model-request-body.js";
-import { captureApiRejection } from "../../../../packages/ai/src/utils/provider-failure.js";
+import {
+  captureApiRejection,
+  readRejectedMessagesEffort,
+} from "../../../../packages/ai/src/utils/provider-failure.js";
 import type { ThinkLevel } from "../../../auto-reply/thinking.shared.js";
 import { resetDiagnosticEventsForTest } from "../../../infra/diagnostic-events.js";
 import { createDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
@@ -21,8 +24,19 @@ import {
   pickFallbackThinkingLevel,
   resolveThinkingRetry,
 } from "../../embedded-agent-helpers/thinking.js";
+import { FailoverError } from "../../failover-error.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
+import {
+  beginThinkingAttempt,
+  clearProviderPromptState,
+  getProviderPromptState,
+  readSessionForkContext,
+  wrapStreamFnWithProviderPromptState,
+} from "../provider-prompt-state.js";
+import { handleEmbeddedAssistantFailure } from "./assistant-failure.js";
+import { makeAssistantFailureInput } from "./assistant-failure.test-support.js";
+import { withPreparedEmbeddedAttemptTransport } from "./attempt-stream-settle.test-support.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "./attempt.model-diagnostic-events.js";
 
 function wrap(
@@ -280,6 +294,167 @@ describe("model stream transport context", () => {
     }
     expect([...retry.attempted]).toEqual(attempted);
   });
+
+  it.each(["hosted search", "prepared fork"] as const)(
+    "keeps the actual foreground runner to one POST for %s",
+    async (mode) => {
+      const fork = mode === "prepared fork";
+      const reasoning = fork ? "low" : "minimal";
+      const model = makeProviderModelFixture<"anthropic-messages">({
+        id: "claude-sonnet-5-5",
+        provider: "anthropic",
+        api: "anthropic-messages",
+        baseUrl: "https://api.anthropic.com",
+        reasoning: true,
+        params: { claudeCapabilities: { disabledThinking: true } },
+      });
+      const { wrapAnthropicProviderStream } = await loadBundledPluginFacade<{
+        wrapAnthropicProviderStream: (params: ProviderWrapStreamFnContext) => StreamFn;
+      }>({ pluginId: "anthropic", artifactBasename: "api.ts" });
+      const stream = wrapAnthropicProviderStream({
+        config: {},
+        provider: model.provider,
+        modelId: model.id,
+        sourceApi: model.api,
+        nativeWebSearchAllowedByToolPolicy: !fork,
+        streamFn: createAnthropicMessagesTransportStreamFn(),
+      });
+      const sends: Request[] = [];
+      const host = createAiTransportHost({
+        buildModelFetch: () => async (input, init) => {
+          const sent = new Request(input, init);
+          sends.push(sent);
+          const response = Response.json(
+            {
+              type: "error",
+              error: {
+                type: "invalid_request_error",
+                param: "reasoning.effort",
+                message: "Invalid value. Supported values are: low.",
+              },
+            },
+            { status: 400 },
+          );
+          recordModelResponseRequestBodyContinuity(response, sent.url, true);
+          return response;
+        },
+      });
+      const runId = fork ? "messages-effort-prepared-fork" : "messages-effort-hosted-search";
+      const parentRunId = runId + "-parent";
+      const context = {
+        messages: [{ role: "user" as const, content: "Prepared parent turn", timestamp: 1 }],
+      };
+      const exercise = async (
+        activeModel: Model,
+        send: (effort: SimpleStreamOptions["reasoning"]) => Promise<AssistantMessage>,
+      ) => {
+        const attempted = new Set<ThinkLevel>([reasoning]);
+        beginThinkingAttempt(runId, attempted, reasoning);
+        const result = await send(reasoning);
+        expect(result.stopReason).toBe("error");
+        const [first] = sends;
+        assert(first);
+        expect(first.method).toBe("POST");
+        const wire = await first.json();
+        expect(wire).toMatchObject({
+          thinking: { type: "adaptive" },
+          output_config: { effort: fork ? "high" : "low" },
+          ...(fork ? {} : { tools: [{ type: "web_search_20250305", name: "web_search" }] }),
+        });
+        const failure = makeAssistantFailureInput(result, { fallbackConfigured: false });
+        failure.runInput.runParams.runId = runId;
+        failure.runtime.thinkLevel = reasoning;
+        failure.runtime.attemptedThinking = attempted;
+        failure.normalizedAttempt.attemptAssistant = result;
+        failure.normalizedAttempt.currentAttemptAssistant = result;
+        failure.runtime.effectiveModel = activeModel;
+        failure.runtime.canRetryThinkingLevel = (level) => level === "minimal" || level === "low";
+        const decision = await handleEmbeddedAssistantFailure(failure).catch((error: unknown) => {
+          if (error instanceof FailoverError && error.status === 400) {
+            return undefined;
+          }
+          throw error;
+        });
+        if (decision?.action === "retry") {
+          assert(decision.thinkLevel === "low" || decision.thinkLevel === "minimal");
+          beginThinkingAttempt(runId, attempted, decision.thinkLevel);
+          await send(decision.thinkLevel);
+        }
+        expect(sends).toHaveLength(1);
+        expect(decision?.action).not.toBe("retry");
+        expect(readRejectedMessagesEffort(captureApiRejection(result.errorMessage, result))).toBe(
+          fork ? undefined : "low",
+        );
+      };
+      try {
+        let prepared: ReturnType<typeof readSessionForkContext>["preparedRequest"];
+        if (fork) {
+          const parent = wrapStreamFnWithProviderPromptState({
+            streamFn: stream,
+            state: getProviderPromptState(parentRunId),
+            effectiveContextTokenBudget: 32_768,
+          });
+          await runWithAiTransportHost(host, async () =>
+            (await parent(model, context, { apiKey: "fixture-key", reasoning: "high" })).result(),
+          );
+          expect(sends).toHaveLength(1);
+          sends.length = 0;
+          prepared = readSessionForkContext({
+            runId: parentRunId,
+            modelId: model.id,
+            model,
+          }).preparedRequest;
+          assert(prepared);
+        }
+        await withPreparedEmbeddedAttemptTransport(
+          {
+            label: runId,
+            model,
+            runtimeHandle: {
+              provider: model.provider,
+              plugin: {
+                id: model.provider,
+                label: "Anthropic fixture",
+                auth: [],
+                createStreamFn: () => createAnthropicMessagesTransportStreamFn(),
+                wrapStreamFn: (ctx) =>
+                  wrapAnthropicProviderStream({
+                    ...ctx,
+                    nativeWebSearchAllowedByToolPolicy: !fork,
+                  }),
+              },
+            },
+            ...(prepared && {
+              attemptOverrides: {
+                toolExecutionAllow: [],
+                sessionForkRequest: {
+                  ownOutputLimit: false,
+                  preparedRequestApi: prepared.model.api,
+                  preparedRequest: prepared.body,
+                },
+              },
+            }),
+            providerPromptState: {
+              state: getProviderPromptState(runId),
+              effectiveContextTokenBudget: 32_768,
+            },
+          },
+          async ({ model: activeModel, session }) => {
+            const preparedStream = session.agent.streamFn;
+            assert(preparedStream);
+            await exercise(activeModel, (effort) =>
+              runWithAiTransportHost(host, async () =>
+                (await preparedStream(activeModel, context, { reasoning: effort })).result(),
+              ),
+            );
+          },
+        );
+      } finally {
+        clearProviderPromptState(runId);
+        clearProviderPromptState(parentRunId);
+      }
+    },
+  );
 
   it.each([undefined, 0, 2])(
     "marks an explicit retry budget of %s for the transport",
