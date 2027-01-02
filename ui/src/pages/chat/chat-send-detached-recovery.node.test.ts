@@ -93,9 +93,7 @@ it.each(["legacy audio", "unchanged", "newer input", "navigation", "account"])(
     await vi.advanceTimersByTimeAsync(1);
     expect(settled).toHaveBeenCalledOnce();
     await sending;
-    expect(ws.lastClose).toEqual(
-      legacy ? null : { code: 4000, reason: "gateway first reply timeout" },
-    );
+    expect(ws.lastClose).toBeNull();
     expect(host.chatSubmitGuards?.size).toBe(0);
     expect(host.chatMessage).toBe(newer ? "New draft" : message);
     expect(host.chatAttachments[0]?.id).toBe(newer ? replacement.id : attachment.id);

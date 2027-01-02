@@ -48,10 +48,15 @@ revoked pairing). **Retry** does not fix a sign-in failure or a required refresh
 | Return to the tab, or wake from sleep of more than 3 seconds | Checked at once                                       |
 | Request with no reply or acceptance                          | Usually 60 seconds, unless a reply is progressing     |
 
-A reply in one chat does not extend the wait for another request. When assistant
-text arrives for a send with a finite timeout, Chat keeps waiting for the
-acknowledgment within that original timeout. Without a client timeout, the
-60-second check still applies. The idle-tab setting does not change it.
+A reply in one chat does not extend the wait for another request. If the
+connection is still receiving data when that wait ends, only the unanswered
+request times out. Other replies and history downloads keep going. By default,
+a send on a completely silent connection can trigger a reconnect in about
+33 seconds. A longer opening-history timeout still applies.
+
+When assistant text arrives for a send with a finite timeout, Chat keeps waiting
+for the acknowledgment within that original timeout. Without a client timeout,
+the 60-second check still applies. The idle-tab setting does not change it.
 
 A missing reply to a presence or viewer update does not disconnect an otherwise
 responsive tab. If a session status check times out, a later successful ping

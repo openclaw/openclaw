@@ -62,11 +62,20 @@ it.each(["chat.send", "chat.abort", "sessions.messages.subscribe", "session.visi
       .catch((error: unknown) => error);
     await advance(1_000);
     await expect(report).resolves.toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: true });
-    void client.request(method, {}).catch(() => undefined);
+    const settled = vi.fn();
+    void client.request(method, {}).catch(settled);
     await advance(59_999);
-    expect(ws.lastClose).toBeNull();
+    expect(settled).not.toHaveBeenCalled();
     await advance(1);
-    expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
+    expect(settled).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        code: "CLIENT_TIMEOUT",
+        requestSent: true,
+        method,
+        timeoutMs: 60_000,
+      }),
+    );
+    expect(ws.lastClose).toBeNull();
   },
 );
 
