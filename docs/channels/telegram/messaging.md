@@ -314,6 +314,19 @@ openclaw message send --channel telegram --target -1001234567890:topic:42 --mess
 
 ### Bot-created forum topics
 
+To move the current conversation into a new forum topic, the owner can request
+`message(action="topic-create", continueSession=true)`. Thread bindings must be
+enabled. The new topic continues the same session, including its entire existing
+context; future authorized topic participants can use that context. This is not
+summary-only sharing. The original surface also remains attached to the session.
+
+Omit `continueSession` to create a separate conversation. Sending a summary to a
+topic does not attach it to the source session. Explicit continuations do not expire
+from inactivity; use `/session unbind` in the topic to detach one.
+
+If creation succeeds but continuation fails, the result includes the existing
+topic ID and a failed continuation status. Do not repeat topic creation.
+
 `requireMentionInBotThreads` applies only in forum topics the receiving bot created. `false` lets unmentioned messages start turns there; `true` requires a mention, even for replies to the bot. Without it, the ordinary mention rules apply. Set it on a group, a topic, or under `channels.telegram.accounts.<accountId>.groups`; a topic setting wins.
 
 OpenClaw learns who created a topic when it sees the creation. Topics created earlier keep the ordinary mention rules, and so do topics beyond the 2,048 most recently used. See [Mention behavior](/channels/telegram/access-control#access-control-and-activation).
