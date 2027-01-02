@@ -12,6 +12,7 @@ import {
   resolveBuiltInModelProfile,
 } from "./model-profiles/built-in.js";
 import { buildAgentRuntimePlan } from "./runtime-plan/build.js";
+import { buildAgentSystemPrompt } from "./system-prompt.js";
 
 let policy: ProviderModelProfilePolicy;
 beforeAll(async () => {
@@ -34,18 +35,47 @@ const handle = {
 };
 
 describe("profile generation defaults", () => {
-  it("gives later GPT generations the OpenAI defaults without the GPT-5 prompt", () => {
-    const profile = resolveBuiltInModelProfile(
-      { ...context, canonicalModelId: "gpt-6.2-sol" },
-      undefined,
-      policy,
-    );
-    expect(profile.resolved.profileId).toBe("openclaw/openai");
-    expect(profile.resolved.common?.behavior?.chat?.prompt?.instructions).toBeUndefined();
-    expect(profile.resolved.common?.behavior?.chat?.defaults).toEqual({
-      tools: { parallelCalls: true },
-      generation: { verbosity: "low" },
-    });
+  it.each([
+    ["gpt-6-astra", "openai-gpt-6-astra", "openai"],
+    ["gpt-6.2-astra", "openai-gpt-6-astra", "openai"],
+    ["gpt-6.3-astra", "openai-gpt-6-astra", "openai"],
+    ["gpt-6-sol", "openai-gpt-6-sol", "openai"],
+    ["gpt-6.1-sol", "openai-gpt-6-sol", "openai"],
+    ["gpt-6.2-sol", "openai-gpt-6-sol", "openai"],
+    ["gpt-5.6-sol", "openai-gpt-5-6-sol", "openai-gpt-5"],
+  ])("selects the %s family with its previous prompt and defaults", (modelId, leaf, parent) => {
+    const route = { ...context, canonicalModelId: modelId };
+    const profile = resolveBuiltInModelProfile(route, undefined, policy);
+    const previous = resolveBuiltInModelProfile(route, { defaults: `openclaw/${parent}` }, policy);
+    expect(profile.resolved.profileId).toBe(`openclaw/${leaf}`);
+    expect(previous.resolved.profileId).toBe(`openclaw/${parent}`);
+    expect(previous.resolved.selection.source).toBe("defaults-explicit");
+    expect(profile.resolved.common).toEqual(previous.resolved.common);
+    expect(profile.toolSearch).toEqual(previous.toolSearch);
+    expect(profile.codeMode).toEqual(previous.codeMode);
+    for (const personality of ["friendly", "off"] as const) {
+      const config = { plugins: { entries: { openai: { config: { personality } } } } };
+      const render = (prepared: typeof profile) =>
+        buildAgentSystemPrompt({
+          workspaceDir: "/workspace/flagship-profile-fixture",
+          promptContribution: resolveModelProfilePrompt(
+            prepareModelProfilePrompt(prepared.resolved),
+            config,
+            "openai",
+          ),
+        });
+      expect(render(profile)).toBe(render(previous));
+    }
+    const extraParams = (modelProfile: typeof profile) =>
+      resolveExtraParams({
+        cfg: undefined,
+        provider: "openai",
+        modelId,
+        modelProfile,
+        profilePolicy: policy,
+      });
+    expect(extraParams(profile)).toEqual(extraParams(previous));
+    expect(extraParams(profile)).toEqual({ parallel_tool_calls: true, text_verbosity: "low" });
   });
 
   it("selects one leaf while inheriting the shared GPT prompt and unrelated classes", () => {

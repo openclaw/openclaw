@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { IMAGE_OMISSION_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/image-omission.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
@@ -320,6 +321,95 @@ it("retains model context navigation snapshots across interleaved sessions on on
     } finally {
       sql.restore();
     }
+  }));
+
+it("stops reading omitted images at four times the byte limit", () =>
+  withOpenClawTestState({ label: "omitted-image-read" }, async (state) => {
+    const scope = await seedScope(state, "omitted-image-read");
+    const photos = Array.from({ length: 12 }, (_, index) => ({
+      type: "message",
+      id: `photo-${index}`,
+      parentId: index === 0 ? null : `photo-${index - 1}`,
+      message: {
+        role: "user",
+        content: [{ type: "image", data: "A".repeat(2000), mimeType: "image/png" }],
+        timestamp: index + 1,
+      },
+    }));
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: "omitted-image-read", version: 3 },
+      ...photos,
+      {
+        type: "custom",
+        id: "marker",
+        parentId: "photo-11",
+        customType: IMAGE_OMISSION_CUSTOM_TYPE,
+        data: { omissions: photos.map(({ id }) => ({ id, savedBytes: 2000 })) },
+      },
+    ]);
+    const context = readSessionTranscriptModelContext(scope, undefined, {
+      maxBytes: 4096,
+      maxEvents: 30,
+    });
+    const read = context.events.filter((event) => (event as { type?: string }).type === "message");
+    expect(read.length).toBeGreaterThan(1);
+    expect(read.length * 2000).toBeLessThanOrEqual(4096 * 4);
+  }));
+
+it("counts the notice for a tool result whose images were already omitted", () =>
+  withOpenClawTestState({ label: "omitted-image-notice" }, async (state) => {
+    const scope = await seedScope(state, "omitted-image-notice");
+    const assistant = makeAgentAssistantMessage({
+      content: [{ type: "toolCall", id: "call", name: "screenshot", arguments: {} }],
+      timestamp: 2,
+    });
+    const events: Record<string, unknown>[] = [
+      { type: "session", id: "omitted-image-notice", version: 3 },
+      {
+        type: "message",
+        id: "user",
+        parentId: null,
+        message: { role: "user", content: "x".repeat(1000), timestamp: 1 },
+      },
+      { type: "message", id: "assistant", parentId: "user", message: assistant },
+      {
+        type: "message",
+        id: "result",
+        parentId: "assistant",
+        message: {
+          role: "toolResult",
+          toolCallId: "call",
+          toolName: "screenshot",
+          content: [
+            { type: "text", text: "y".repeat(3000) },
+            { type: "image", data: "A".repeat(4500), mimeType: "image/png" },
+          ],
+          isError: false,
+          timestamp: 3,
+        },
+      },
+      {
+        type: "custom",
+        id: "marker",
+        parentId: "result",
+        customType: IMAGE_OMISSION_CUSTOM_TYPE,
+        data: { omissions: [{ id: "result", savedBytes: 4500 }] },
+      },
+    ];
+    await replaceTranscriptEvents(scope, events);
+    const size = (event: unknown) => Buffer.byteLength(JSON.stringify(event));
+    const maxBytes = size(events[1]) + size(events[2]) + 100;
+    const context = readSessionTranscriptModelContext(scope, undefined, {
+      maxBytes,
+      maxEvents: 30,
+      toolResultOverflow: "omit",
+    });
+    const messages = context.events.filter(
+      (event) => (event as { type?: string }).type === "message",
+    );
+    expect(messages.reduce<number>((sum, event) => sum + size(event), 0)).toBeLessThanOrEqual(
+      maxBytes,
+    );
   }));
 
 it("reuses fixed prepared SQL across varying model-context batch sizes and tool-result omissions", () =>

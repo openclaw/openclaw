@@ -58,12 +58,63 @@ final class ChatToolReviewTests: XCTestCase {
         XCTAssertEqual(reviewed.map(\.exitCode), [1, 2])
     }
 
+    private func history(_ statuses: [String?]) throws -> [OpenClawChatMessage] {
+        try statuses.enumerated().flatMap { index, status in
+            let review = status.map {
+                #","approvalReviews":[{"id":"r\#(index)","label":"Guardian","status":"\#($0)"}]"#
+            } ?? ""
+            let json = #"""
+            [{"role":"assistant","content":[{"type":"toolCall","id":"c\#(index)","name":"exec",
+              "arguments":{"command":"git show \#(index)"}}]},
+             {"role":"toolResult","toolCallId":"c\#(index)","toolName":"exec","content":[],
+              "details":{"exitCode":0\#(review)}}]
+            """#
+            return try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(json.utf8))
+        }
+    }
+
+    private func callsPerRow(_ messages: [OpenClawChatMessage]) -> [[String]] {
+        ChatTranscriptRow.coalescingActivityRuns(
+            ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(in: messages))).map { row in
+            let messages: [OpenClawChatMessage] = switch row {
+            case let .completedWork(work): work.messages
+            case let .message(message): [message]
+            default: []
+            }
+            return messages.flatMap { ChatToolActivity.items(message: $0) }.map(\.id)
+        }
+    }
+
+    func testAllowedCallsGroupWithTheCallsAroundThem() throws {
+        XCTAssertEqual(
+            try self.callsPerRow(self.history(["approved", nil, "approved", "approved"])),
+            [["c0", "c1", "c2", "c3"]])
+    }
+
+    func testRefusedCallsKeepTheirOwnRowBetweenGroups() throws {
+        for status in ["denied", "timed_out", "aborted"] {
+            XCTAssertEqual(
+                try self.callsPerRow(self.history(["approved", "approved", status, "approved", nil])),
+                [["c0", "c1"], ["c2"], ["c3", "c4"]],
+                status)
+        }
+    }
+
+    func testGroupOfHiddenCallsStillHasAHeadline() throws {
+        var messages = try ChatTranscriptRow.mergeToolResults(in: self.history([nil, nil]))
+        for index in messages.indices {
+            messages[index].activity = []
+        }
+        XCTAssertTrue(messages.flatMap { ChatToolActivity.items(message: $0) }.allSatisfy { !$0.isVisible })
+        XCTAssertEqual(ChatCompletedWorkSummary.activityHeadline(messages), "Ran 2 commands")
+    }
+
     func testReviewedCommandKeepsItsPlaceBeforeLaterNarration() throws {
         let json = #"""
         {"role":"assistant","content":[
           {"type":"toolCall","id":"a","name":"exec","arguments":{"command":"git status"}},
           {"type":"toolResult","id":"a","name":"exec","text":"clean",
-           "details":{"approvalReviews":[{"id":"r","label":"Guardian","status":"approved"}]}},
+           "details":{"approvalReviews":[{"id":"r","label":"Guardian","status":"denied"}]}},
           {"type":"text","text":"The tree is clean."}]}
         """#
         let message = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data(json.utf8))
@@ -72,6 +123,21 @@ final class ChatToolReviewTests: XCTestCase {
         XCTAssertEqual(parts.count, 2)
         XCTAssertEqual(parts.map(\.standsAlone), [true, false])
         XCTAssertEqual(parts.last?.content.first?.text, "The tree is clean.")
+    }
+
+    func testLiveTitleClaimsTheCommandRunsOnlyAfterItsReview() throws {
+        func title(_ status: String) throws -> String {
+            let review = try XCTUnwrap(ChatToolReview(AnyCodable([
+                "id": AnyCodable("r"), "label": AnyCodable("Guardian"), "status": AnyCodable(status),
+            ])))
+            var call = OpenClawChatPendingToolCall(
+                toolCallId: "a", name: "exec", args: AnyCodable(["command": AnyCodable("git status")]),
+                startedAt: nil)
+            call.approvalReviews = [review]
+            return ChatToolActivityItem(live: call).stepTitle()
+        }
+        XCTAssertEqual(try title("in_progress"), "Reviewing git status")
+        XCTAssertEqual(try title("approved"), "Running git status")
     }
 
     func testReviewEventsReplaceTheirOwnLiveState() throws {

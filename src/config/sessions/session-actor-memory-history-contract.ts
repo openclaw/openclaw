@@ -3,12 +3,13 @@ import type {
   SessionTranscriptProjectionSelectionResults,
 } from "../../gateway/session-transcript-read.types.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
+import type { VisibleMessageDeltaReadOptions } from "./session-accessor.sqlite-contract.js";
 import type {
   SessionTranscriptRawDeltaLimits,
   SessionTranscriptRawDeltaResult,
-  SessionTranscriptVisibleMessageDeltaLimits,
   SessionTranscriptVisibleMessageDeltaResult,
 } from "./session-accessor.types.js";
+import type { MemoryHistoryBatch } from "./session-actor-memory-history-batch.js";
 import type {
   SessionActorMemoryHistoryFactsReads,
   SessionActorMemoryAnchorReads,
@@ -31,7 +32,9 @@ type Target = { sessionId?: string; admission?: UserTurnTranscriptAdmissionRecei
 type ProjectionReads = {
   [Key in keyof SessionTranscriptProjectionSelectionResults as `session.history.${Key}`]: {
     input: Target & Omit<Extract<SessionTranscriptProjectionSelection, { kind: Key }>, "kind">;
-    output: SessionTranscriptProjectionSelectionResults[Key];
+    output: Key extends "by-ids"
+      ? MemoryHistoryBatch
+      : SessionTranscriptProjectionSelectionResults[Key];
   };
 };
 
@@ -59,7 +62,7 @@ export type SessionActorMemoryHistoryReads = ProjectionReads &
       output: SessionTranscriptRawDeltaResult;
     };
     "session.history.visible-delta": {
-      input: Target & { limits: SessionTranscriptVisibleMessageDeltaLimits };
+      input: Target & { limits: VisibleMessageDeltaReadOptions };
       output: SessionTranscriptVisibleMessageDeltaResult;
     };
   };

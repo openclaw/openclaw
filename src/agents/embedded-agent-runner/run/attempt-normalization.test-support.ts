@@ -53,7 +53,6 @@ export function makeNormalizationInput(
     bootstrapPromptWarningSignaturesSeen: [],
     usageAccumulator: createUsageAccumulator(),
     lastRunPromptUsage: undefined,
-    idleTimeoutBreakerState: { consecutiveIdleTimeoutsBeforeOutput: 0 },
     contextRecoveryState: createEmbeddedRunContextRecoveryState(),
     replayState: createEmbeddedRunReplayState(),
     lastRetryFailoverReason: null,

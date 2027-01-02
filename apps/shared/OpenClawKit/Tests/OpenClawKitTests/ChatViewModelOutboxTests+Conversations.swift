@@ -116,6 +116,139 @@ extension ChatViewModelOutboxTests {
         #expect(await transport.state.sentIdempotencyKeys.sorted() == texts.sorted())
     }
 
+    @Test(arguments: [
+        ("/btw What does this mean?", nil, "/btw\n> **Molty:** Set $home to $5.\n\nWhat does this mean?"),
+        ("/side : Why?", nil, "/btw\n> **Molty:** Set $home to $5.\n\nWhy?"),
+        ("/btw Why?", "original", "/btw Why?"),
+        ("/btw :", "original", "/btw :"),
+        ("/btw /status", "original", "/btw /status"),
+        ("/status", "original", "/status"),
+    ]) @MainActor
+    func `a side question takes the selected message along`(
+        typed: String,
+        original: String?,
+        sent: String) async throws
+    {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let model = await makeOutboxViewModel(
+            transport: OutboxTestTransport(healthy: false), outbox: store, transcriptCache: store)
+        defer { model.detachTransport() }
+        model.setReplyTarget(
+            messageID: UUID(), text: "Set $home to $5.", senderLabel: "Molty", sourceMessageID: original)
+        model.input = typed
+        await model.send()?.value
+        let isQuestion = sent.contains("?")
+        let commands = await store.loadCommands()
+        #expect(commands.map(\.text) == [sent])
+        #expect(commands.map(\.replyToId) == [isQuestion ? original : nil])
+        #expect((model.replyTarget == nil) == isQuestion)
+    }
+
+    @Test(arguments: ["/ new ideas", "/new@other hello", "/newer hello"]) @MainActor
+    func `text that only looks like slash new stays in the open chat`(typed: String) async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let model = await makeOutboxViewModel(
+            transport: OutboxTestTransport(healthy: false), outbox: store, transcriptCache: store)
+        defer { model.detachTransport() }
+        var openedNewChats = 0
+        model.openNewChat = { openedNewChats += 1 }
+        model.input = typed
+        await model.send()?.value
+        #expect(openedNewChats == 0)
+        #expect(await store.loadCommands().map(\.text) == [typed])
+    }
+
+    @Test @MainActor func `slash new keeps its message and reply until a new chat can open`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        var isVoiceNotePending = true
+        let model = OpenClawChatViewModel(
+            sessionKey: "main",
+            transport: OutboxTestTransport(healthy: false),
+            activeAgentId: "main",
+            sessionRoutingContract: "per-sender|main|main",
+            attachmentOwnerIsActive: { isVoiceNotePending },
+            transcriptCache: store,
+            outbox: store)
+        defer { model.detachTransport() }
+        var openedNewChats = 0
+        var closedKeyboards = 0
+        model.openNewChat = { openedNewChats += 1 }
+        model.setReplyTarget(messageID: UUID(), text: "Lake level: 18 meters.", senderLabel: "Molty")
+        let reply = model.replyTarget
+        let typed = "/new What does this mean?"
+        model.input = typed
+        try await #require(model.send(queueMode: nil, onLocalAcceptance: { closedKeyboards += 1 })).value
+        #expect(model.input == typed)
+        #expect(reply != nil && model.replyTarget == reply)
+        #expect(openedNewChats == 0)
+        #expect(closedKeyboards == 0)
+        #expect(await store.loadCommands().isEmpty)
+
+        isVoiceNotePending = false
+        try await #require(model.send(queueMode: nil, onLocalAcceptance: { closedKeyboards += 1 })).value
+        #expect(model.input.isEmpty)
+        #expect(model.replyTarget == nil)
+        #expect(openedNewChats == 1)
+        #expect(closedKeyboards == 1)
+    }
+
+    @Test(arguments: [("/new", false), ("/new", true), ("/new:", true)], [false, true]) @MainActor
+    func `slash new with a message sends it in a new chat`(
+        typed: (command: String, isReply: Bool),
+        isReplaced: Bool) async throws
+    {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        var model = await makeOutboxViewModel(
+            transport: OutboxTestTransport(healthy: false), outbox: store, transcriptCache: store)
+        defer { model.detachTransport() }
+        let openChat = model.sessionKey
+        var openedNewChats = 0
+        model.openNewChat = { openedNewChats += 1 }
+        if typed.isReply {
+            model.setReplyTarget(messageID: UUID(), text: "Lake level: 18 meters.", senderLabel: "Molty")
+        }
+
+        model.input = "\(typed.command) What does this mean?"
+        await model.send()?.value
+        #expect(openedNewChats == 1)
+        #expect(model.input.isEmpty)
+        #expect(model.replyTarget == nil)
+        #expect(await store.loadCommands().isEmpty)
+
+        if isReplaced {
+            let replacement = await makeOutboxViewModel(
+                transport: OutboxTestTransport(healthy: false), outbox: store, transcriptCache: store)
+            _ = model.handOffComposerDraft(to: replacement)
+            model.detachTransport()
+            model = replacement
+        }
+        try #require(model.startNewChatDraft(focusComposer: true))
+        await model.composerDraftSync.send?.value
+        let queued = await store.loadCommands()
+        #expect(model.sessionKey != openChat)
+        #expect(queued.map(\.sessionKey) == [model.sessionKey])
+        #expect(queued.map(\.text) == [
+            (typed.isReply ? "> **Molty:** Lake level: 18 meters.\n\n" : "") + "What does this mean?",
+        ])
+        #expect(model.input.isEmpty)
+    }
+
     @Test @MainActor func `a chat started offline keeps its settings through a relaunch`() async throws {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
@@ -208,6 +341,75 @@ extension ChatViewModelOutboxTests {
         }
         #expect(await store.loadCommands().isEmpty)
         #expect(await transport.state.startedMessages.isEmpty)
+    }
+
+    @Test(arguments: [("other", false), ("other", true), ("main", false)])
+    @MainActor
+    func `a stuck message is asked about once per connection`(chat: String, startsChat: Bool) async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "stuck", text: "stuck", createdAt: Date().timeIntervalSince1970 - 60, sessionKey: chat,
+            newChatSettings: startsChat ? .init(model: "openai/other") : nil)))
+        let stuck = try #require(await store.claimNextCommand())
+        try #require(await store.markCommandFailedIfPresent(
+            id: stuck.id, attemptVersion: stuck.attemptVersion, retryCount: 0,
+            lastError: OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError) == .updated)
+        let transport = OutboxTestTransport(healthy: true)
+        let model = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { model.detachTransport() }
+        func waitForOutbox() async {
+            while let task = model.outboxReconciliationTask ?? model.outboxFlushTask {
+                await task.value
+            }
+        }
+        func timesAsked(after change: () async -> Void) async -> Int {
+            let before = await transport.state.requestedInputIDs.count { $0 == stuck.id }
+            await change()
+            await waitForOutbox()
+            return await transport.state.requestedInputIDs.count { $0 == stuck.id } - before
+        }
+        func flush() async -> Int {
+            await timesAsked { model.flushOutboxIfNeeded() }
+        }
+        model.load()
+        try await waitForOutboxState { model.healthOK && model.hasRestoredOutboxMessages }
+        await transport.state.waitForState { $0.requestedInputIDs.contains(stuck.id) }
+        await waitForOutbox()
+        // An older Gateway sends the page without saying whether it has the message.
+        #expect(await flush() == 1)
+        await transport.state.update { $0.failsRequestedInput = true }
+        #expect(await flush() == 1)
+        #expect(await flush() == 1)
+
+        await transport.state.update {
+            $0.failsRequestedInput = false
+            $0.answersRequestedInput = true
+            $0.pendingInputID = stuck.id
+        }
+        #expect(await flush() == 1)
+        #expect(await flush() == 1)
+        await transport.state.update { $0.pendingInputID = nil }
+        #expect(await flush() == 1)
+        #expect(await flush() == 0)
+        func open(_ key: String) async -> Int {
+            await timesAsked {
+                model.switchSession(to: key)
+                await model.bootstrapTask?.value
+                model.flushOutboxIfNeeded()
+            }
+        }
+        #expect(await open("third") == 0)
+        #expect(await open(chat) >= 1)
+        #expect(await flush() == 0)
+        #expect(await open("third") == 0)
+
+        let asked = await transport.state.requestedInputIDs.count { $0 == stuck.id }
+        model.handleTransportEvent(.seqGap)
+        await transport.state.waitForState { $0.requestedInputIDs.count { $0 == stuck.id } > asked }
     }
 
     @Test @MainActor func `refused settings of a new chat hold only that chat`() async throws {

@@ -88,10 +88,12 @@ struct RootSidebarCardMotionDriver: View {
     let presentation: RootSidebarPresentation
     let sidebarWidth: CGFloat
     let isDrawerLayout: Bool
+    let slidesPage: Bool
     let reduceMotion: Bool
 
     var body: some View {
         let hasVerticalToolbar = self.verticalToolbarEdge != nil
+        let pageOffset = self.slidesPage && !self.reduceMotion ? self.sidebarWidth : 0
         RootSidebarCardMotionUpdater(
             motion: self.motion,
             presentation: self.presentation,
@@ -105,7 +107,16 @@ struct RootSidebarCardMotionDriver: View {
                 animates: !self.reduceMotion,
                 slidesLeft: (self.layoutDirection == .rightToLeft) != (self.verticalToolbarEdge == .leading),
                 hasVerticalToolbar: hasVerticalToolbar,
-                sidebarInset: self.isDrawerLayout ? 0 : self.sidebarWidth))
+                sidebarInset: self.isDrawerLayout ? 0 : self.sidebarWidth,
+                slidesPage: self.slidesPage && !self.presentation.resizesPage,
+                pageSlidesLeft: self.layoutDirection == .rightToLeft))
+            .onChange(of: pageOffset, initial: true) { _, width in
+                self.presentation.chatPane.sidebarWidth = width
+                if width > 0 { self.presentation.chatPane.isInset = self.presentation.isPresented }
+            }
+            .onChange(of: self.isDrawerLayout, initial: true) { _, isDrawer in
+                self.presentation.updateLayout(isDrawerLayout: isDrawer)
+            }
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -125,6 +136,7 @@ private struct RootSidebarCardMotionUpdater: UIViewRepresentable {
     }
 
     func updateUIView(_: UIView, context: Context) {
+        self.presentation.chatPane.onFloatingPanel = { [weak motion] in motion?.cutPageSlide() }
         self.motion.update(
             presentation: self.presentation,
             isPresented: self.isPresented,
@@ -141,6 +153,9 @@ final class RootSidebarCardContainerView: UIView {
     var slidingFrame: (() -> CGRect?)?
     /// Whether a view stays in place on screen while the card slides.
     var staysInPlace: ((UIView) -> Bool)?
+    /// The chat's own bars while it slides. They are drawn across the whole card, past the bounds of a page that
+    /// has just narrowed.
+    var slidingBars: (() -> [UIView])?
     weak var content: UIView?
 
     override func layoutSubviews() {
@@ -154,7 +169,12 @@ final class RootSidebarCardContainerView: UIView {
             // UIKit looks for views where the slide ends, so a touch on the card could reach a control that is
             // drawn elsewhere. The card takes that touch without passing it on.
             if let hit, self.staysInPlace?(hit) == true { return hit }
-            return slidingFrame.contains(point) ? self : nil
+            guard slidingFrame.contains(point) else { return nil }
+            // SwiftUI finds the control itself once its bar has the touch.
+            return self.slidingBars?().first { bar in
+                let frame = bar.convert(bar.bounds, to: self)
+                return point.y >= frame.minY && point.y < frame.maxY
+            } ?? self
         }
         guard let hit, hit !== self else { return nil }
         // While the sidebar slides open, the page still covers part of it and keeps those touches.
@@ -183,6 +203,9 @@ final class RootSidebarCardMotion {
         var hasVerticalToolbar: Bool
         /// Width at the leading edge that a persistent sidebar takes from the card while it is open.
         var sidebarInset: CGFloat = 0
+        /// The page beside a persistent sidebar slides after it takes its new width.
+        var slidesPage = false
+        var pageSlidesLeft = false
     }
 
     struct Spring: Equatable {
@@ -194,6 +217,14 @@ final class RootSidebarCardMotion {
 
     private struct BarSlide {
         var positions: [(view: UIView, x: CGFloat)]
+        var distance: CGFloat
+        var spring: Spring
+    }
+
+    private struct PageSlide {
+        var bars: [(view: UIView, x: CGFloat)]
+        var column: (left: CGFloat, right: CGFloat)?
+        /// How far the page's leading edge moves.
         var distance: CGFloat
         var spring: Spring
     }
@@ -217,6 +248,7 @@ final class RootSidebarCardMotion {
     /// A sliding card this close to its resting place takes touches as if it were there.
     private static let touchTolerance: CGFloat = 8
     private static let slideKey = "RootSidebarCardMotion.slide"
+    private static let pageKey = "RootSidebarCardMotion.page"
     private static let cornersKey = "RootSidebarCardMotion.corners"
 
     /// The covered card has to keep touching the vertical bar's screen edge, or iOS swaps its vertical bar
@@ -247,6 +279,13 @@ final class RootSidebarCardMotion {
             initialVelocity: min(initialVelocity, dampingRatio * frequency * speedLimit))
     }
 
+    /// The SwiftUI animation that keeps pace with `spring(presenting:distance:releaseVelocity:)`.
+    nonisolated static func animation(presenting: Bool) -> Animation {
+        .spring(
+            response: presenting ? self.response : self.closingResponse,
+            dampingFraction: presenting ? self.openingDampingRatio : 1)
+    }
+
     var onMove: (() -> Void)?
     var bars: (() -> [UIView])?
     var translation: CGFloat {
@@ -270,6 +309,12 @@ final class RootSidebarCardMotion {
     private var slideGeneration = 0
     private var barSlide: BarSlide?
     private var pinnedViews: [UIView] = []
+    private var pageSlide: PageSlide?
+    private var slidingViews: [UIView] = []
+    /// What stays in place while the page slides, and keeps its touches.
+    private var stillViews: [UIView] = []
+    private var chatBars: [UIView] = []
+    private var unclippedViews: [UIView] = []
     private var slideInterval = ChatScrollSignpost.sidebarDrawerInterval()
 
     func install(content: UIView) {
@@ -281,7 +326,10 @@ final class RootSidebarCardMotion {
 
     func update(presentation: RootSidebarPresentation, isPresented: Bool, layout: Layout, animated: Bool) {
         self.presentation = presentation
-        let layoutChanged = layout != self.layout
+        var previous = self.layout
+        // One toggle can slide the page after another resized it. That is not a new layout.
+        if isPresented != self.isPresented, self.slidingViews.isEmpty { previous?.slidesPage = layout.slidesPage }
+        let layoutChanged = layout != previous
         guard layoutChanged || isPresented != self.isPresented else { return }
         self.layout = layout
         if layoutChanged {
@@ -290,10 +338,21 @@ final class RootSidebarCardMotion {
             self.isPresented = isPresented
         } else if animated, layout.animates, layout.openOffset > 0 {
             self.slide(to: isPresented, releaseVelocity: 0)
+        } else if animated, layout.animates, layout.slidesPage,
+                  presentation.isSettledPresented != isPresented || !self.slidingViews.isEmpty
+        {
+            self.slidePage(to: isPresented)
         } else {
             // SwiftUI's own animation ends the transition of a card that stays in place.
-            self.snap(to: isPresented, settles: layout.openOffset > 0)
+            self.snap(to: isPresented, settles: layout.openOffset > 0 || layout.slidesPage)
         }
+    }
+
+    /// Lands the page at once, so that a panel opens next to the composer it belongs to.
+    func cutPageSlide() {
+        guard self.pageSlide != nil || !self.slidingViews.isEmpty else { return }
+        self.presentation?.chatPane.isSlideCut = true
+        self.snap(to: self.isPresented, settles: true)
     }
 
     func track(dragOffset: CGFloat) {
@@ -397,8 +456,141 @@ final class RootSidebarCardMotion {
         self.slideInterval.begin()
     }
 
+    /// The page takes its new width in one layout pass, then its picture slides from where it was. The slides are
+    /// additive, so one that turns back carries on from its position and speed.
+    private func slidePage(to isPresented: Bool) {
+        self.isPresented = isPresented
+        self.slideGeneration += 1
+        let width = self.layout?.sidebarInset ?? 0
+        let distance = (isPresented ? width : -width) * (self.layout?.pageSlidesLeft == true ? -1 : 1)
+        self.pageSlide = PageSlide(
+            bars: self.barPositions(),
+            column: self.containerView.content.flatMap { self.columnEdges(Self.anchors(in: $0)) },
+            distance: distance,
+            spring: Self.spring(presenting: isPresented, distance: distance, releaseVelocity: 0))
+        self.containerView.setNeedsLayout()
+        self.slideInterval.begin()
+    }
+
+    private func startPageSlide() {
+        guard let slide = self.pageSlide, let page = self.containerView.content else { return }
+        self.pageSlide = nil
+        page.setNeedsLayout()
+        page.layoutIfNeeded()
+        self.layoutBars()
+        let generation = self.slideGeneration
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            MainActor.assumeIsolated { self?.slideDidLand(generation) }
+        }
+        self.slideFromBefore(page, by: -slide.distance, slide.spring)
+        var pinned: [UIView] = []
+        for (view, x) in slide.bars where view.isDescendant(of: page) {
+            // What the page's own slide leaves over of the way back to where the view was.
+            let offset = x - view.convert(CGPoint.zero, to: self.cardView).x + slide.distance
+            guard abs(offset) > 1, !pinned.contains(where: { view.isDescendant(of: $0) }) else { continue }
+            pinned.append(view)
+            self.slideFromBefore(view, by: offset, slide.spring)
+        }
+        self.stillViews = pinned
+        self.chatBars = []
+        self.slideChat(in: page, slide)
+        CATransaction.commit()
+    }
+
+    private func slideFromBefore(_ view: UIView, by offset: CGFloat, _ spring: Spring) {
+        self.slidingViews.append(view)
+        self.animate(
+            view,
+            "transform.translation.x",
+            offset,
+            0,
+            spring,
+            isAdditive: true,
+            key: "\(Self.pageKey).\(self.slideGeneration)")
+    }
+
+    /// The page's slide carries the chat along. Its bars stay where they are, and each edge of the messages'
+    /// column starts from where it was.
+    private func slideChat(in page: UIView, _ slide: PageSlide) {
+        let anchors = Self.anchors(in: page)
+        let list = Self.views(UICollectionView.self, in: page).first
+        func slideAnchored(_ view: UIView, by offset: CGFloat) {
+            self.slideFromBefore(view, by: offset, slide.spring)
+            self.unclipAncestors(of: view)
+        }
+        func floatingView(_ anchor: UIView) -> UIView {
+            let ancestors = sequence(first: anchor, next: \.superview).prefix { $0 !== page }
+            return ancestors.reversed().first { list?.isDescendant(of: $0) != true } ?? anchor
+        }
+        for anchor in anchors where anchor.part == .centered {
+            slideAnchored(floatingView(anchor), by: slide.distance / 2)
+        }
+        for anchor in anchors where anchor.part == .bar {
+            let bar = floatingView(anchor)
+            guard !self.chatBars.contains(bar) else { continue }
+            slideAnchored(bar, by: slide.distance)
+            self.chatBars.append(bar)
+        }
+        guard let list, let before = slide.column, let after = self.columnEdges(anchors) else { return }
+        let left = before.left - after.left
+        let right = before.right - after.right
+        let isRightToLeft = self.layout?.pageSlidesLeft == true
+        self.slideFromBefore(list, by: (isRightToLeft ? right : left) + slide.distance, slide.spring)
+        let widthChange = isRightToLeft ? left - right : right - left
+        for anchor in anchors where anchor.part == .ownMessage || anchor.part == .centeredRow {
+            let row = sequence(first: anchor as UIView, next: \.superview).first { $0 is UICollectionViewCell }
+            if let row { slideAnchored(row, by: anchor.part == .centeredRow ? widthChange / 2 : widthChange) }
+        }
+    }
+
+    private func columnEdges(_ anchors: [OpenClawChatPaneAnchor]) -> (left: CGFloat, right: CGFloat)? {
+        guard let column = anchors.first(where: { $0.part == .column }) else { return nil }
+        let frame = column.convert(column.bounds, to: self.cardView)
+        return (frame.minX, frame.maxX)
+    }
+
+    private static func anchors(in page: UIView) -> [OpenClawChatPaneAnchor] {
+        self.views(OpenClawChatPaneAnchor.self, in: page)
+    }
+
+    private static func views<Match: UIView>(_: Match.Type, in root: UIView) -> [Match] {
+        var matches: [Match] = []
+        var pending = [root]
+        while let view = pending.popLast() {
+            if let match = view as? Match { matches.append(match) }
+            pending += view.subviews
+        }
+        return matches
+    }
+
+    /// An anchored view can start outside a page that has just narrowed.
+    private func unclipAncestors(of view: UIView) {
+        for ancestor in sequence(first: view, next: \.superview).dropFirst().prefix(while: { $0 !== self.clipView })
+            where ancestor.clipsToBounds
+        {
+            ancestor.clipsToBounds = false
+            self.unclippedViews.append(ancestor)
+        }
+    }
+
+    private func endPageSlide() {
+        self.pageSlide = nil
+        for view in self.slidingViews {
+            for key in view.layer.animationKeys() ?? [] where key.hasPrefix(Self.pageKey) {
+                view.layer.removeAnimation(forKey: key)
+            }
+        }
+        self.slidingViews = []
+        self.stillViews = []
+        self.chatBars = []
+        self.unclippedViews.forEach { $0.clipsToBounds = true }
+        self.unclippedViews = []
+    }
+
     private func slideDidLand(_ generation: Int) {
         guard generation == self.slideGeneration else { return }
+        self.endPageSlide()
         self.slideInterval.end()
         self.settle()
         self.endPresentationTracking()
@@ -418,6 +610,7 @@ final class RootSidebarCardMotion {
 
     private func endSlide() {
         self.slideGeneration += 1
+        self.endPageSlide()
         self.slideInterval.end()
         for view in [self.cardView, self.scrimView, self.shadeView, self.shadowView, self.strokeView] {
             view.layer.removeAnimation(forKey: Self.slideKey)
@@ -474,7 +667,8 @@ final class RootSidebarCardMotion {
         _ from: CGFloat,
         _ to: CGFloat,
         _ spring: Spring,
-        isAdditive: Bool = false)
+        isAdditive: Bool = false,
+        key: String = RootSidebarCardMotion.slideKey)
     {
         let animation = CASpringAnimation(keyPath: keyPath)
         animation.isAdditive = isAdditive
@@ -485,7 +679,7 @@ final class RootSidebarCardMotion {
         animation.fromValue = from
         animation.toValue = to
         animation.duration = animation.settlingDuration
-        view.layer.add(animation, forKey: Self.slideKey)
+        view.layer.add(animation, forKey: key)
     }
 
     private func growCorners(from current: CGFloat) {
@@ -549,9 +743,23 @@ final class RootSidebarCardMotion {
     }
 
     private func slidingFrame() -> CGRect? {
+        if let page = self.slidingViews.first { return self.slidingPageFrame(page) }
         guard self.cardView.layer.animation(forKey: Self.slideKey) != nil else { return nil }
         let distance = self.mirrored(self.visibleOffset()) - self.translation
         return abs(distance) > Self.touchTolerance ? self.cardView.frame.offsetBy(dx: distance, dy: 0) : nil
+    }
+
+    /// What the page covers of its container while it slides beside a persistent sidebar.
+    private func slidingPageFrame(_ page: UIView) -> CGRect? {
+        let shift = page.layer.presentation()?.affineTransform().tx ?? 0
+        guard abs(shift) > Self.touchTolerance else { return nil }
+        let bounds = self.containerView.bounds
+        let insets = self.containerView.safeAreaInsets
+        let sidebar = self.isPresented ? self.layout?.sidebarInset ?? 0 : 0
+        if self.layout?.pageSlidesLeft == true {
+            return bounds.divided(atDistance: insets.right + sidebar - shift, from: .maxXEdge).remainder
+        }
+        return bounds.divided(atDistance: insets.left + sidebar + shift, from: .minXEdge).remainder
     }
 
     private func restingOffset(_ isPresented: Bool) -> CGFloat {
@@ -619,6 +827,7 @@ final class RootSidebarCardMotion {
                 cornerRadius: Self.cornerRadius).cgPath
         }
         self.pinBars()
+        self.startPageSlide()
     }
 
     private func makeContainer() -> RootSidebarCardContainerView {
@@ -661,8 +870,10 @@ final class RootSidebarCardMotion {
             return self.layout?.sidebarInset ?? 0
         }
         container.slidingFrame = { [weak self] in self?.slidingFrame() }
+        container.slidingBars = { [weak self] in self?.chatBars ?? [] }
         container.staysInPlace = { [weak self] view in
-            self?.pinnedViews.contains { view.isDescendant(of: $0) } == true
+            guard let self else { return false }
+            return (self.pinnedViews + self.stillViews + self.chatBars).contains { view.isDescendant(of: $0) }
         }
         let traits: [UITrait] = [UITraitUserInterfaceStyle.self, UITraitDisplayScale.self]
         container.registerForTraitChanges(traits) { [weak self] (_: RootSidebarCardContainerView, _) in

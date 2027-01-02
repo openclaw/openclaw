@@ -429,7 +429,11 @@ export async function forkParentEntryInWorker(
         const { cliBackendSupportsSessionFork } = await import("../../agents/cli-backends.js");
         owner.assertCurrent();
         cliForkProviders = Object.keys(
-          forkCliSessionBindings(prepared.parentEntry, cliBackendSupportsSessionFork) ?? {},
+          forkCliSessionBindings(
+            prepared.parentEntry,
+            cliBackendSupportsSessionFork,
+            prepared.parentEntry.sessionId,
+          ) ?? {},
         );
         shared = await prepareSharedCommit(owner, {
           sessionKey: normalizeStoreSessionKey(planned.parentTarget.canonicalKey),

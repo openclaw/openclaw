@@ -15,7 +15,9 @@ import {
 } from "../../cli/error-format.js";
 import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
 import { isTerminalInteractive } from "../../cli/terminal-interactivity.js";
-import type { OpenClawConfig } from "../../config/config.js";
+import { assertConfigWriteAllowedInCurrentMode } from "../../config/config-write-guard.js";
+import { readConfigFileSnapshotForWrite, type OpenClawConfig } from "../../config/config.js";
+import { assertBaseHashMatches } from "../../config/mutate.snapshot.js";
 import { callGateway } from "../../gateway/call.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { DEFAULT_ACCOUNT_ID, normalizeOptionalAccountId } from "../../routing/session-key.js";
@@ -60,6 +62,7 @@ export async function channelsRemoveCommand(
   if (!writeSnapshot) {
     return;
   }
+  assertConfigWriteAllowedInCurrentMode({ configPath: writeSnapshot.snapshot.path });
   return withCommandPluginMetadata(
     {
       config: writeSnapshot.snapshot.sourceConfig,
@@ -215,6 +218,9 @@ export async function channelsRemoveCommand(
         action: deleteConfig ? "delete" : "disable",
         runtime,
         beforeRemoval: async () => {
+          const latest = await readConfigFileSnapshotForWrite();
+          signal?.throwIfAborted();
+          assertBaseHashMatches(latest.snapshot, writeSnapshot.snapshot.hash);
           const shouldStopRuntime = Boolean(
             plugin.gateway?.startAccount || plugin.gateway?.logoutAccount,
           );
