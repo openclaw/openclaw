@@ -756,7 +756,9 @@ test.each([false, true])(
     harness.setGatewayUp();
     await harness.drain();
     const draft = edited ? "Before choosing an agent, edited on B" : "Before choosing an agent";
-    if (edited) harness.setMessage(draft);
+    if (edited) {
+      harness.setMessage(draft);
+    }
     const first = harness.send(false);
     assert.equal(harness.callsFor("quickchat_send")[0].args.displayedRecipient, undefined);
     harness.rejectSend(replacement);
