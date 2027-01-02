@@ -115,7 +115,7 @@ internal fun VoiceNoteRecorderError(state: VoiceNoteRecorderState) {
   Text(text = message, style = ClawTheme.type.caption, color = ClawTheme.colors.danger)
 }
 
-internal fun ChatMessageContent.isAudioAttachment(): Boolean = type == "audio" || mimeType?.startsWith("audio/") == true
+internal fun ChatMessageContent.isAudioAttachment(): Boolean = type == "audio" || (type != "file" && mimeType?.startsWith("audio/") == true)
 
 @Composable
 internal fun ChatRoundButton(

@@ -145,6 +145,7 @@ sealed interface GatewayLoadedMedia {
     val client: OkHttpClient,
     val mimeType: String?,
     val retryPreparingPlayback: Boolean,
+    val fallbackHeaders: List<Map<String, String>> = emptyList(),
   ) : GatewayLoadedMedia
 }
 
@@ -871,6 +872,14 @@ class GatewaySession(
     return synchronized(lifecycleLock) { image.takeIf { currentConnection === conn && conn.isReady() } }
   }
 
+  internal fun openInboundFile(
+    expectedEndpointStableId: String?,
+    basePath: String?,
+    sessionKey: String,
+    agentId: String?,
+    source: String,
+  ): GatewayLoadedMedia.Streaming? = readyConnection(expectedEndpointStableId)?.resolveInboundDownload(basePath, sessionKey, agentId, source)
+
   suspend fun loadMediaArtifact(
     expectedEndpointStableId: String?,
     sessionKey: String,
@@ -1159,6 +1168,14 @@ class GatewaySession(
     val tlsConfig: GatewayTlsConfig? = buildGatewayTlsConfig(if (ingressAuthorization == null) target.tls else target.tls?.copy(requireSystemTrust = true))
     private val client: OkHttpClient = buildClient()
     private val imageLoader by lazy { GatewayImageLoader(client) }
+    private val downloadClient by lazy {
+      client
+        .newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
+    }
     private var controlUiReadCredentials: List<String> = emptyList()
     private val listener = Listener()
     private var socket: WebSocket? = null
@@ -1350,15 +1367,33 @@ class GatewaySession(
       return GatewayLoadedMedia.Streaming(
         url = request.url,
         headers = request.headers + ("Accept" to kind.acceptHeader),
-        client =
-          client
-            .newBuilder()
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-            .build(),
+        client = downloadClient,
         mimeType = mimeType,
         retryPreparingPlayback = false,
+      )
+    }
+
+    fun resolveInboundDownload(
+      basePath: String?,
+      sessionKey: String,
+      agentId: String?,
+      source: String,
+    ): GatewayLoadedMedia.Streaming? {
+      val requests = inboundRequests(basePath, sessionKey, agentId, source, GatewayMediaKind.File)
+      val request = requests.firstOrNull() ?: return null
+      return GatewayLoadedMedia.Streaming(
+        url = request.url.toString(),
+        headers = request.headers.toMap(),
+        client =
+          downloadClient
+            .newBuilder()
+            .addInterceptor { chain ->
+              if (state.get() == ConnectionState.CLOSED) throw IOException("Gateway connection closed")
+              chain.proceed(chain.request())
+            }.build(),
+        mimeType = null,
+        retryPreparingPlayback = false,
+        fallbackHeaders = requests.drop(1).map { it.headers.toMap() },
       )
     }
 
@@ -1368,18 +1403,26 @@ class GatewaySession(
       agentId: String?,
       source: String,
       withEnqueue: (() -> Unit) -> Unit,
-    ): GatewayLoadedImage? =
-      imageLoader.loadInboundImage(
+    ): GatewayLoadedImage? = imageLoader.loadInboundImage(inboundRequests(basePath, sessionKey, agentId, source, GatewayMediaKind.Image), withEnqueue)
+
+    private fun inboundRequests(
+      basePath: String?,
+      sessionKey: String,
+      agentId: String?,
+      source: String,
+      kind: GatewayMediaKind,
+    ): List<Request> =
+      inboundMediaRequests(
         gatewayUrl = "${if (tlsConfig != null) "https" else "http"}://${formatGatewayAuthority(target.endpoint.host, target.endpoint.port)}",
         basePath = basePath ?: target.endpoint.contextPath,
         source = source,
         sessionKey = sessionKey,
         agentId = agentId,
+        acceptHeader = kind.acceptHeader,
         headers = mediaTransportHeaders(),
         credentials = controlUiReadCredentials,
         dedicatedHeaderAvailable = GatewayHttpAuthorization.capability in advertisedCapabilities,
         preserveProxyAuthorization = hasBasicProxyAuthorization,
-        withEnqueue = withEnqueue,
       )
 
     fun bufferedMedia(

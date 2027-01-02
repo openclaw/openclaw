@@ -30,9 +30,9 @@ class ChatScreenTest {
     val text = ChatMessageContent(text = "Between images")
     assertTrue(image.isDetachedChatAttachment())
     assertTrue(file.isDetachedChatAttachment())
-    for (part in listOf(image, file)) {
-      assertFalse(part.copy(mimeType = "audio/mpeg").isDetachedChatAttachment())
-      assertFalse(part.copy(mimeType = "video/mp4").isDetachedChatAttachment())
+    for (mimeType in listOf("audio/mpeg", "video/mp4")) {
+      assertFalse(image.copy(mimeType = mimeType).isDetachedChatAttachment())
+      assertTrue(file.copy(mimeType = mimeType).isDetachedChatAttachment())
     }
     assertEquals(listOf(listOf(image, file), listOf(text), listOf(image)), chatMessageContentGroups(listOf(image, file, text, image)))
   }

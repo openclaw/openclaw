@@ -1906,7 +1906,7 @@ class MainViewModel internal constructor(
 
       is ChatExportSource.Inline -> {
         val bytes = Base64.decode(source.base64, Base64.DEFAULT)
-        copyBytesTo(bytes, descriptor.mimeType, openSink, GatewayMediaKind.Image.maximumBufferedBytes, onProgress)
+        copyBytesTo(bytes, descriptor.mimeType, openSink, GatewayMediaKind.MAXIMUM_DOWNLOAD_BYTES, onProgress)
       }
 
       is ChatExportSource.SessionFile -> {

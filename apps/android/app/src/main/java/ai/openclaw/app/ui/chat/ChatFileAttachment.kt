@@ -209,13 +209,13 @@ private fun ChatDownloadSheet(
   detail: String,
   onDismiss: () -> Unit,
 ) {
-  val online = export.online()
+  val canSave = attachment.source is ChatExportSource.Inline || export.online()
   ClawSheet(
     title = nativeString("Download file"),
     onDismissRequest = onDismiss,
     footer = {
       ClawTextButton(nativeString("Cancel"), onDismiss)
-      if (online) {
+      if (canSave) {
         ClawPrimaryButton(nativeString("Save"), {
           export.save(listOf(attachment))
           onDismiss()
@@ -226,7 +226,7 @@ private fun ChatDownloadSheet(
     Box(Modifier.padding(8.dp).background(ClawTheme.colors.surfacePressed, RoundedCornerShape(ClawTheme.radii.card))) {
       ClawRow(attachment.fileName, detail = detail, icon = ImageVector.vectorResource(R.drawable.ic_symbol_description))
     }
-    if (online) {
+    if (canSave) {
       ClawRow(nativeString("Downloads"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_folder))
     } else {
       ClawStatusStrip(nativeString("Waiting for connection"), actionLabel = nativeString("Retry"), onAction = export.reconnect)

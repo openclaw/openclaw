@@ -25,7 +25,10 @@ class ChatAttachmentExportTest {
     val inboundImage = ChatMessageContent(type = "image", url = "media://inbound/6c0f7b27-8f3d-4a75-9a62-0f4b6cdd8f10")
     val inlineImage = ChatMessageContent(type = "image", mimeType = "image/jpeg", base64 = "AAAA")
 
-    val descriptors = listOf(video, audio, file, managedImage, inboundImage, inlineImage).map { checkNotNull(it.toAttachmentDescriptor()) }
+    val inboundFile = ChatMessageContent(type = "file", mimeType = "audio/mp4", fileName = "interview.m4a", url = "media://inbound/interview.m4a")
+    val justSentFile = ChatMessageContent(type = "file", mimeType = "application/pdf", base64 = "BBBB")
+
+    val descriptors = listOf(video, audio, file, managedImage, inboundImage, inlineImage, inboundFile, justSentFile).map { checkNotNull(it.toAttachmentDescriptor()) }
 
     assertEquals(ChatExportSource.Artifact("artifact_managed_media_1", GatewayMediaKind.Video), descriptors[0].source)
     assertEquals("clip.mp4", descriptors[0].fileName)
@@ -38,7 +41,26 @@ class ChatAttachmentExportTest {
     assertEquals(ChatExportSource.Image("media://inbound/6c0f7b27-8f3d-4a75-9a62-0f4b6cdd8f10"), descriptors[4].source)
     assertEquals(ChatExportSource.Inline("AAAA"), descriptors[5].source)
     assertEquals("image.jpg", descriptors[5].fileName)
-    assertEquals(6, descriptors.map { it.key }.toSet().size)
+    assertEquals(ChatExportSource.Artifact("media://inbound/interview.m4a", GatewayMediaKind.File), descriptors[6].source)
+    assertEquals(ChatExportSource.Inline("BBBB"), descriptors[7].source)
+    assertEquals("attachment.pdf", descriptors[7].fileName)
+    assertEquals(8, descriptors.map { it.key }.toSet().size)
+  }
+
+  @Test
+  fun identicalSentFilesStaySeparateUnderTheirOwnNames() {
+    val files = listOf("draft.csv", "final.csv", "draft.csv").map { ChatMessageContent(type = "file", mimeType = "text/csv", fileName = it, base64 = "AAAA") }
+
+    assertEquals(listOf("draft.csv", "final.csv"), files.toAttachmentDescriptors().map { it.fileName })
+  }
+
+  @Test
+  fun differentSentFilesWithTheSameNameAndStringHashStaySeparate() {
+    val contents = listOf("aXRlbSxjb3VudAowdmc5bGg0LDQK", "aXRlbSxjb3VudAowdnBsbHFnLDQK")
+    assertEquals(contents[0].hashCode(), contents[1].hashCode())
+    val files = contents.map { ChatMessageContent(type = "file", mimeType = "text/csv", fileName = "inventory.csv", base64 = it) }
+
+    assertEquals(contents.map(ChatExportSource::Inline), files.toAttachmentDescriptors().map { it.source })
   }
 
   @Test

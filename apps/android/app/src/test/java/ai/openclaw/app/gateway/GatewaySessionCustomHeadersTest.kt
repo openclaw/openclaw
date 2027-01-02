@@ -503,9 +503,14 @@ class GatewaySessionCustomHeadersTest {
                   check(releaseRetiringRequest.await(TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS))
                   return MockResponse().setResponseCode(401)
                 }
-                if (request.getHeader("Authorization") != "Bearer issued-device-token") return MockResponse().setResponseCode(401)
+                val accepted = if (request.requestUrl?.queryParameter("source") == "media://inbound/export.csv") "shared-token" else "issued-device-token"
+                if (request.getHeader("Authorization") != "Bearer $accepted") return MockResponse().setResponseCode(401)
                 return when (request.requestUrl?.queryParameter("source")) {
                   "media://inbound/large.jpg" -> MockResponse().setHeader("Content-Type", "image/jpeg").setChunkedBody(Buffer().write(ByteArray(12 * 1024 * 1024 + 1)), 65_536)
+                  "media://inbound/export.csv" -> MockResponse().setHeader("Content-Type", "text/csv; charset=utf-8").setChunkedBody(Buffer().write(ByteArray(12 * 1024 * 1024 + 1)), 65_536)
+                  "media://inbound/expired.csv" -> MockResponse().setResponseCode(404)
+                  "media://inbound/refused.csv" -> MockResponse().setResponseCode(403)
+                  "media://inbound/broken.csv" -> MockResponse().setHeader("Content-Type", "text/csv").setBody("a,b,c").setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
                   "media://inbound/redirect.jpg" -> MockResponse().setResponseCode(302).setHeader("Location", trap.url("/must-not-load"))
                   else -> MockResponse().setHeader("Content-Type", "image/jpeg").setBody(Buffer().write(imageBytes))
                 }
@@ -555,12 +560,34 @@ class GatewaySessionCustomHeadersTest {
         assertEquals("/ui/__openclaw__/assistant-media", requests.last().requestUrl?.encodedPath)
         assertNull(session.loadInboundImage(endpoint.stableId, null, "main", null, "media://inbound/large.jpg"))
         assertNull(session.loadInboundImage(endpoint.stableId, null, "main", null, "media://inbound/redirect.jpg"))
+        assertNull("A picture must not load a document", session.loadInboundImage(endpoint.stableId, null, "main", null, "media://inbound/export.csv"))
+
+        requests.clear()
+        val file = checkNotNull(session.openInboundFile(endpoint.stableId, null, "main", null, "media://inbound/export.csv"))
+        val written = java.io.ByteArrayOutputStream()
+        val download = file.copyTo({ written }, GatewayMediaKind.MAXIMUM_DOWNLOAD_BYTES) { _, _ -> }
+        assertEquals("text/csv", download.mimeType)
+        assertEquals("Documents are not held to the picture size limit", 12 * 1024 * 1024 + 1, written.size())
+        assertEquals("A refused credential must be followed by the next one", listOf("Bearer issued-device-token", "Bearer shared-token"), requests.map { it.getHeader("Authorization") })
+        assertEquals("*/*", requests.last().getHeader("Accept"))
+
+        suspend fun failure(name: String): Throwable? {
+          val media = checkNotNull(session.openInboundFile(endpoint.stableId, null, "main", null, "media://inbound/$name"))
+          return runCatching { media.copyTo({ java.io.ByteArrayOutputStream() }, GatewayMediaKind.MAXIMUM_DOWNLOAD_BYTES) { _, _ -> } }.exceptionOrNull()
+        }
+        for ((name, code) in mapOf("redirect.jpg" to 302, "expired.csv" to 404, "refused.csv" to 401)) {
+          assertEquals(code, (failure(name) as GatewayMediaHttpFailure).statusCode)
+        }
+        assertTrue("A broken transfer is a network failure, not a missing file", failure("broken.csv").let { it is java.io.IOException && it !is GatewayMediaHttpFailure })
+        assertNull(session.openInboundFile(endpoint.stableId, null, "main", null, "media://inbound/.."))
+        assertNull(session.openInboundFile("wrong-endpoint", null, "main", null, "media://inbound/export.csv"))
         assertEquals(0, trap.requestCount)
         val before = requests.size
         assertNull(session.loadInboundImage(endpoint.stableId, null, "main", null, "media://inbound/.."))
         assertNull(session.loadInboundImage("wrong-endpoint", null, "main", null, source))
         assertEquals(before, requests.size)
 
+        val retiredFile = checkNotNull(session.openInboundFile(endpoint.stableId, null, "main", null, source))
         val pendingImage =
           async(Dispatchers.IO) {
             runCatching { session.loadInboundImage(endpoint.stableId, null, "main", null, "media://inbound/retired.jpg") }.getOrNull()
@@ -569,6 +596,7 @@ class GatewaySessionCustomHeadersTest {
         session.disconnect()
         releaseRetiringRequest.countDown()
         assertNull(withTimeout(TEST_TIMEOUT_MS) { pendingImage.await() })
+        assertTrue(runCatching { retiredFile.copyTo({ java.io.ByteArrayOutputStream() }, 1_024L) { _, _ -> } }.isFailure)
         assertEquals("A retired connection must not try the next read credential", before + 1, requests.size)
       } finally {
         releaseRetiringRequest.countDown()
