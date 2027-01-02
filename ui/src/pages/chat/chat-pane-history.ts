@@ -1,10 +1,12 @@
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { SessionsRewindResult } from "../../api/types.ts";
 import {
   COMMAND_PALETTE_TARGET_EVENT,
   type CommandPaletteTargetDetail,
 } from "../../components/command-palette-contract.ts";
 import { t } from "../../i18n/index.ts";
+import { focusComposerInput } from "../../lib/composer-input.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { scheduleLayout } from "../../lib/layout-frame.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
@@ -53,6 +55,7 @@ import type { QuietRunProbe } from "./chat-quiet-run.runtime.ts";
 import { TranscriptHistoryInput } from "./chat-scroll-input.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
+import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 import {
   captureChatSessionScrollPosition,
@@ -60,10 +63,13 @@ import {
   transcriptEndDistance,
 } from "./components/chat-transcript-scroll-events.ts";
 import { persistChatComposerState } from "./composer-draft-storage.ts";
+import { appendPastedTextToDraft } from "./pasted-text-card.ts";
 import { saveChatSessionScrollPosition } from "./scroll.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
 const COMPACT_FILL_RELEASE_MS = 2_000;
+// Most rewinds finish sooner, so a notice would only flash.
+const REWIND_PROGRESS_DELAY_MS = 500;
 const TRANSCRIPT_RETRY_DELAY_MS = 10_000;
 const TRANSCRIPT_RETRY_MAX_DELAY_MS = 300_000;
 
@@ -75,11 +81,16 @@ type OlderRead = {
   released: boolean;
 };
 
+type KeptDraftRewind = { result: SessionsRewindResult; isCurrent: () => boolean };
+
 export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
   private quietRun?: QuietRunProbe;
   #activeOlder?: OlderRead;
   #transcriptRetry?: AbortController;
   #transcriptRetryDelayMs = TRANSCRIPT_RETRY_DELAY_MS;
+  #keptDraftRewind?: KeptDraftRewind;
+  #keptDraftOffer?: { rewind: KeptDraftRewind; controller: AbortController; signal: AbortSignal };
+  #pendingRewinds = 0;
   #historyViewportFillAttempted = false;
   #olderReadByReader = false;
   readonly #historyInput = new TranscriptHistoryInput();
@@ -665,10 +676,124 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     if (!state) {
       return false;
     }
-    const result = await rewindChatHistory(state, entryId, this.chatState.attachmentReads, () =>
-      this.showIncompleteEditorRestore(),
+    const { client, sessionKey } = state;
+    const { agentId } = scopedAgentParamsForSession(state, sessionKey);
+    const settled = new AbortController();
+    const progressSignal = AbortSignal.any([
+      this.headerSessionDraftAbortController.signal,
+      settled.signal,
+    ]);
+    const progress = setTimeout(
+      () =>
+        showToast({
+          message: t("chat.rewindInProgress"),
+          dedupeKey: this.#rewindToastKey,
+          severity: "progress",
+          durationMs: null,
+          dismissible: false,
+          signal: progressSignal,
+        }),
+      REWIND_PROGRESS_DELAY_MS,
     );
-    return Boolean(result);
+    this.#pendingRewinds += 1;
+    const settle = () => {
+      if (!settled.signal.aborted) {
+        clearTimeout(progress);
+        settled.abort();
+        this.#pendingRewinds -= 1;
+      }
+    };
+    try {
+      const result = await rewindChatHistory(
+        state,
+        entryId,
+        this.chatState.attachmentReads,
+        () => this.showIncompleteEditorRestore(),
+        (kept) => {
+          settle();
+          this.#keptDraftRewind = {
+            result: kept,
+            isCurrent: () =>
+              this.state === state &&
+              state.client === client &&
+              visibleSessionMatches(state, sessionKey, agentId),
+          };
+          this.offerKeptDraftRewind();
+        },
+      );
+      if (result) {
+        this.#keptDraftRewind = undefined;
+      }
+      return Boolean(result);
+    } finally {
+      settle();
+      this.offerKeptDraftRewind();
+    }
+  }
+
+  // Split chats can each have a rewind notice, so one must not replace another's.
+  get #rewindToastKey(): string {
+    return `chat-rewind:${this.presentationId}`;
+  }
+
+  // Leaving the chat hides the offer without losing it. A newer rewind decides whether it returns.
+  protected offerKeptDraftRewind(): void {
+    const rewind = this.#keptDraftRewind;
+    const offered = rewind?.isCurrent() && this.presented && this.#pendingRewinds === 0;
+    const shown = this.#keptDraftOffer;
+    if (offered && shown && shown.rewind === rewind && !shown.signal.aborted) {
+      return;
+    }
+    shown?.controller.abort();
+    this.#keptDraftOffer = undefined;
+    if (!rewind || !offered) {
+      return;
+    }
+    const controller = new AbortController();
+    const signal = AbortSignal.any([
+      this.headerSessionDraftAbortController.signal,
+      controller.signal,
+    ]);
+    this.#keptDraftOffer = { rewind, controller, signal };
+    showToast({
+      message: t("chat.rewindDraftKept"),
+      dedupeKey: this.#rewindToastKey,
+      severity: "info",
+      actionLabel: t("chat.rewindAddToDraft"),
+      durationMs: null,
+      signal,
+      onAction: () => this.addRewindToDraft(rewind),
+      onDismiss: (reason) => {
+        if (reason === "dismiss" && !signal.aborted && this.#keptDraftRewind === rewind) {
+          this.#keptDraftRewind = undefined;
+        }
+      },
+    });
+  }
+
+  private addRewindToDraft(rewind: KeptDraftRewind): void {
+    const state = this.state;
+    if (!state || this.#keptDraftRewind !== rewind || !rewind.isCurrent()) {
+      return;
+    }
+    this.#keptDraftRewind = undefined;
+    const { draft, attachments, editorAttachmentsIncomplete } = restoreChatEditorDraft(
+      rewind.result,
+    );
+    this.chatState
+      .attachmentInputProps(state)
+      .onAttachmentsChange([...state.chatAttachments, ...attachments]);
+    if (draft) {
+      state.handleChatDraftChange(
+        appendPastedTextToDraft(state.chatMessage, draft),
+        state.chatMentions,
+      );
+    }
+    state.composerDraftChanged?.();
+    if (editorAttachmentsIncomplete) {
+      this.showIncompleteEditorRestore();
+    }
+    focusComposerInput(getChatComposerState(this.presentationId).composerTextarea);
   }
 
   protected async forkFromMessage(entryId: string): Promise<void> {

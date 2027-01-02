@@ -6,7 +6,10 @@ import {
   MAX_VIDEO_BYTES,
   mediaKindFromMime,
 } from "@openclaw/media-core/constants";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { SessionsRewindResult } from "../../api/types.ts";
+import { t } from "../../i18n/index.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
@@ -215,6 +218,7 @@ export async function rewindChatHistory(
   entryId: string,
   attachmentReads: Pick<ChatAttachmentReadLifecycle, "abortReads" | "readSignal">,
   onIncompleteRestore?: () => void,
+  onDraftKept?: (result: SessionsRewindResult) => void,
 ): Promise<{ editorText?: string } | null> {
   if (!state.client || !state.connected) {
     return null;
@@ -255,6 +259,9 @@ export async function rewindChatHistory(
       await Promise.all([history, refreshChatBranches(state)]);
     };
     if (!connectionIsCurrent() || !ownsComposer() || readComposer() !== composerSignature) {
+      if (editorText || result.editorAttachments?.length || result.editorAttachmentsIncomplete) {
+        onDraftKept?.(result);
+      }
       await reload();
       return null;
     }
@@ -286,7 +293,13 @@ export async function rewindChatHistory(
     return result;
   } catch (error) {
     if (viewIsCurrent()) {
-      setChatError(state, formatUiError(error));
+      setChatError(
+        state,
+        error instanceof GatewayRequestError &&
+          asOptionalRecord(error.details)?.reason === "off-active-path"
+          ? t("chat.rewindMessageMoved")
+          : formatUiError(error),
+      );
       scheduleChatScroll(state);
     }
     return null;

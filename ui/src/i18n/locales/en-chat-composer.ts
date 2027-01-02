@@ -323,6 +323,11 @@ const catalog = {
     outboxRecoveryFull: "Some messages are still saved but aren’t shown.",
     outboxRecoveryAttachmentMissing:
       "An attachment could not be loaded. Review the message and reattach the file before sending.",
+    rewindInProgress: "Rewinding…",
+    rewindDraftKept: "The rewound message wasn’t added to your draft.",
+    rewindAddToDraft: "Add to draft",
+    rewindMessageMoved:
+      "This message isn’t in the current version of the conversation. Open Versions to find it.",
     attachments: {
       allowImage: "Allow image",
       attachedFile: "Attached file",
