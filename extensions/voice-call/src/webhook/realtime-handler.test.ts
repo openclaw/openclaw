@@ -1530,10 +1530,11 @@ describe("RealtimeCallHandler path routing", () => {
     async (mode) => {
       const submitToolResult = vi.fn();
       const { handler, start } = makeCallHarness(
-        { submitToolResult },
+        { submitToolResult, supportsToolResultContinuation: true },
         {
           config: {
             consultPolicy: "auto",
+            fastContext: { ...createRealtimeConfig().fastContext, enabled: false },
             consultSessions: {
               "*": { inbound: "agent:main:private", outbound: "agent:main:private" },
             },
@@ -1558,6 +1559,7 @@ describe("RealtimeCallHandler path routing", () => {
           ? cancellationResult
           : { error: "I can't check that on this call. We can keep talking." },
       );
+      expect(submitToolResult).toHaveBeenCalledOnce();
       expect(JSON.stringify(submitToolResult.mock.calls)).not.toContain("agent:main:private");
       expect(ws.readyState).toBe(WebSocket.OPEN);
       ws.terminate();

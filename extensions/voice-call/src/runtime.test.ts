@@ -602,7 +602,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
       });
       return handler({ question: "Status?" }, "call-1", {});
     };
-    await ask("inbound", "+15550001234");
+    await ask("inbound", "+1 (555) 000-1234");
     expect(mocks.managerGetCall.mock.results.at(-1)?.value.sessionKey).toBe("agent:main:original");
     await ask("outbound", "+15550001234", {
       sessionCreation: { sandbox: "required" },

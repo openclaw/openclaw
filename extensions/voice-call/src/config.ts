@@ -489,6 +489,13 @@ export function callbacksAdmitted(config: VoiceCallConfig): boolean {
   );
 }
 
+function canonicalConsultPhone(phone?: string): string | undefined {
+  if (!phone || !/^\+?[\d ().-]+$/.test(phone.trim())) {
+    return undefined;
+  }
+  return E164Schema.safeParse("+" + normalizePhoneNumber(phone)).data;
+}
+
 export function resolveConsultRoute(
   config: VoiceCallRealtimeConfig,
   call: {
@@ -507,8 +514,9 @@ export function resolveConsultRoute(
       pinnedKey: call.direction === "inbound" ? config.inboundConsultSessionKey : undefined,
     };
   }
-  const phone = call.direction === "inbound" ? call.from : call.to;
-  const destination = routes[phone]?.[call.direction] ?? routes["*"]?.[call.direction];
+  const phone = canonicalConsultPhone(call.direction === "inbound" ? call.from : call.to);
+  const destination =
+    (phone ? routes[phone]?.[call.direction] : undefined) ?? routes["*"]?.[call.direction];
   switch (destination) {
     case "none":
     case undefined:
@@ -568,12 +576,13 @@ export function resolveVoiceCallSessionKey(params: {
   if (params.config.sessionScope === "per-call") {
     return `${prefix}:call:${params.callId}`.toLowerCase();
   }
-  const normalizedPhone = normalizePhoneNumber(params.phone);
   if (params.mappedConsult) {
-    return normalizedPhone && E164Schema.safeParse(params.phone).success
-      ? `${prefix}:phone:${normalizedPhone}`
+    const phone = canonicalConsultPhone(params.phone);
+    return phone
+      ? `${prefix}:phone:${phone.slice(1)}`
       : `${prefix}:call:${params.callId}`.toLowerCase();
   }
+  const normalizedPhone = normalizePhoneNumber(params.phone);
   return (
     normalizedPhone ? `${prefix}:${normalizedPhone}` : `${prefix}:${params.callId}`
   ).toLowerCase();

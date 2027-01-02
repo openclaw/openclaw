@@ -442,6 +442,37 @@ describe("RealtimeCallHandler lifecycle", () => {
     }
   });
 
+  it.each(["refused", "cancelled"] as const)(
+    "keeps a mapped native %s consult terminal",
+    async (mode) => {
+      const { handler, callbacks } = await openBridge(
+        vi.fn(),
+        {},
+        { consultSessions: { "*": { inbound: "agent:main:desk", outbound: "agent:main:desk" } } },
+        true,
+      );
+      try {
+        handler.registerToolHandler("openclaw_agent_consult", async () => {
+          if (mode === "cancelled") {
+            throw AbortSignal.abort().reason;
+          }
+          throw new Error("agent:main:desk archived");
+        });
+        const consult = expectDefined(callbacks.runAgentConsult, "native delegation");
+        const result = consult({ prompt: "Check notes" });
+        if (mode === "cancelled") {
+          await expect(result).rejects.toMatchObject({ name: "AbortError" });
+        } else {
+          await expect(result).resolves.toEqual({
+            text: "I can't check that on this call. We can keep talking.",
+          });
+        }
+      } finally {
+        await handler.close();
+      }
+    },
+  );
+
   it("keeps a no-consult call connected but refuses native delegation", async () => {
     const { handler, callbacks } = await openBridge(
       vi.fn(),

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import setup from "../setup-api.js";
 import { migrateVoiceCallLegacyConfigInput } from "./config-migration.js";
 import {
+  resolveConsultRoute,
   resolveTwilioAuthToken,
   resolveVoiceCallEffectiveConfig,
   resolveVoiceCallNumberRouteKeyForCall,
@@ -39,6 +40,36 @@ it("validates remote consult routes at both configuration boundaries", () => {
     } else {
       rejectsConfig(value);
     }
+  }
+});
+
+it("uses the same validated phone identity for mapped lookup and history", () => {
+  const config = normalizeVoiceCallConfig({
+    realtime: {
+      consultSessions: {
+        "*": { inbound: "per-phone", outbound: "per-call" },
+        "+15550100123": { outbound: "none" },
+      },
+    },
+  });
+  const key = (phone: string) =>
+    resolveVoiceCallSessionKey({
+      config: { agentId: "main", sessionScope: "per-phone" },
+      phone,
+      callId: "leg",
+      mappedConsult: true,
+    });
+  for (const phone of ["+15550100123", "1 555 010 0123", "+1 (555) 010-0123"]) {
+    expect(
+      resolveConsultRoute(config.realtime, { direction: "outbound", from: "", to: phone }),
+    ).toEqual({ disabled: true });
+    expect(key(phone)).toBe("agent:main:voice:consult:phone:15550100123");
+  }
+  for (const phone of ["", "unknown", "sip:15550100123", "ext-15550100123", "+012345"]) {
+    expect(
+      resolveConsultRoute(config.realtime, { direction: "outbound", from: "", to: phone }),
+    ).toEqual({ scope: "per-call" });
+    expect(key(phone)).toBe("agent:main:voice:consult:call:leg");
   }
 });
 

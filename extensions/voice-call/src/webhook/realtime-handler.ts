@@ -1067,7 +1067,19 @@ export class RealtimeCallHandler {
                 if (sessionClosed || !this.isActiveBridgeOwner(callId, owner)) {
                   throw new Error("Realtime call delegation owner is no longer active");
                 }
+                if (
+                  mappedConsult &&
+                  result &&
+                  typeof result === "object" &&
+                  "status" in result &&
+                  result.status === "cancelled"
+                ) {
+                  throw new DOMException("Consult cancelled", "AbortError");
+                }
                 if (hasResultError(result)) {
+                  if (mappedConsult) {
+                    return { text: MAPPED_CONSULT_UNAVAILABLE };
+                  }
                   throw new Error("Agent consultation failed");
                 }
                 const text = readSpeakableRealtimeVoiceToolResult(result, {
@@ -1724,6 +1736,7 @@ export class RealtimeCallHandler {
     const submitWorkingResponse = async (): Promise<void> => {
       if (
         !delegation &&
+        !mappedConsult &&
         handler &&
         name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME &&
         bridge.bridge.supportsToolResultContinuation &&
