@@ -440,6 +440,52 @@ describe("diagnostic memory", () => {
     }
   });
 
+  it("waits for live Linux pressure reads without blocking or retiring on stale results", async () => {
+    mockProcessPlatform("linux");
+    const membership = Promise.withResolvers<string>();
+    const files = new Map([
+      ["/proc/self/mountinfo", "30 1 0:27 / /sys/fs/cgroup rw - cgroup2 cgroup rw"],
+      ["/sys/fs/cgroup/service/memory.max", "1000000"],
+      ["/sys/fs/cgroup/service/memory.high", "max"],
+      ["/sys/fs/cgroup/service/memory.current", "950000"],
+      ["/sys/fs/cgroup/service/memory.stat", "inactive_file 900000"],
+    ]);
+    const sync = vi.spyOn(fsSync, "readFileSync");
+    const read = vi
+      .spyOn(fs, "readFile")
+      .mockImplementation(async (file) =>
+        file === "/proc/self/cgroup" ? membership.promise : (files.get(String(file)) ?? ""),
+      );
+    vi.spyOn(process, "memoryUsage").mockReturnValue(memoryUsage({}));
+    const retire = vi.fn();
+    const pressure = channel("openclaw.memory.critical");
+    pressure.subscribe(retire);
+    let active = true;
+    const { checkPressure } = createDiagnosticMemorySampler(() => false);
+    try {
+      const first = checkPressure(() => active);
+      expect(read).toHaveBeenCalledWith("/proc/self/cgroup", "utf8");
+      expect(retire).not.toHaveBeenCalled();
+      membership.resolve("0::/service");
+      await first;
+      expect(retire).not.toHaveBeenCalled();
+      files.set("/sys/fs/cgroup/service/memory.stat", "inactive_file 0");
+      await checkPressure(() => active);
+      expect(retire.mock.calls.map(([critical]) => critical)).toEqual([true]);
+      files.set("/sys/fs/cgroup/service/memory.max", "2000000");
+      await checkPressure(() => active);
+      expect(retire).toHaveBeenCalledOnce();
+      files.set("/sys/fs/cgroup/service/memory.max", "1000000");
+      const last = checkPressure(() => active);
+      active = false;
+      await last;
+      expect(retire).toHaveBeenCalledOnce();
+      expect(sync.mock.calls.some(([file]) => /^\/(proc|sys)\//u.test(String(file)))).toBe(false);
+    } finally {
+      pressure.unsubscribe(retire);
+    }
+  });
+
   it("keeps reclaimable cgroup file cache out of process pressure and retirement", () => {
     mockProcessPlatform("linux");
     const bun = Object.getOwnPropertyDescriptor(process.versions, "bun");
