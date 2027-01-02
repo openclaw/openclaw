@@ -544,6 +544,7 @@ async function openAccountRecovery(page: ModelProvidersPageTestElement) {
   });
   recover.click();
   await page.updateComplete;
+  await waitForSolid(() => expect(page.querySelector(".model-provider-login")).not.toBeNull());
 }
 
 async function useReplacementAccount(page: ModelProvidersPageTestElement) {

@@ -15,7 +15,7 @@ import {
   readDiscordMessage,
   readRetryAfter,
 } from "./rest-errors.js";
-import { appendQuery, createRouteKey } from "./rest-routes.js";
+import { appendQuery, createRouteKey, isInteractionCallback } from "./rest-routes.js";
 import { RestScheduler, type RequestPriority, type RequestQuery } from "./rest-scheduler.js";
 import { isDiscordRateLimitBody } from "./schemas.js";
 
@@ -182,7 +182,7 @@ export class RequestClient {
     return await this.scheduler.enqueue({
       method,
       path,
-      priority: getRequestPriority(method, path),
+      priority: getRequestPriority(routeKey),
       query: params.query,
       data: { data: params.data, assertCurrent, effect },
       ...(this.waitSignal ? { signal: this.waitSignal } : {}),
@@ -266,11 +266,9 @@ function normalizeRequestClientOptions(
   };
 }
 
-function getRequestPriority(method: string, path: string): RequestPriority {
-  const normalizedMethod = method.toUpperCase();
-  const normalizedPath = path.toLowerCase();
-  if (/^\/interactions\/\d+\/[^/]+\/callback$/.test(normalizedPath)) {
+function getRequestPriority(routeKey: string): RequestPriority {
+  if (isInteractionCallback(routeKey)) {
     return "critical";
   }
-  return normalizedMethod === "GET" ? "background" : "standard";
+  return routeKey.startsWith("GET ") ? "background" : "standard";
 }

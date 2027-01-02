@@ -233,7 +233,9 @@ describe("Models provider login", () => {
     await openPicker(page);
     const row = await expandProvider(page, "example");
     click(row, "[data-models-sign-in-again]");
-    await page.updateComplete;
+    await waitForSolid(() =>
+      expect(page.querySelector("[data-models-login-choice] button")).not.toBeNull(),
+    );
     const picker = page.querySelector(".model-provider-login")!;
     expect(
       [...picker.querySelectorAll(".model-provider-login__methods strong")].map(
@@ -247,9 +249,10 @@ describe("Models provider login", () => {
     click(row, "[data-models-connect-provider]");
     await page.updateComplete;
     click(page, "[data-models-login-api-key]");
-    await page.updateComplete;
-    expect(page.querySelector("[data-models-key-dialog]")?.textContent).toContain(
-      "Replace the API key for Studio · Shared with all agents",
+    await waitForSolid(() =>
+      expect(page.querySelector("[data-models-key-dialog]")?.textContent).toContain(
+        "Replace the API key for Studio · Shared with all agents",
+      ),
     );
     page.view.props.onAddProviderKeyChange("synthetic-replacement");
     await page.updateComplete;
@@ -298,9 +301,9 @@ describe("Models provider login", () => {
     });
     const page = appendPage(context);
     await openPicker(page);
-    const card = page.querySelector('[data-models-catalog-provider="ollama"]');
+    const card = page.querySelector('[data-models-catalog-provider="account:ollama"]');
     expect(card?.querySelector("h3")?.textContent).toBe("Ollama Cloud");
-    expect(card?.querySelector("p")?.textContent).toBe("API key");
+    expect(card?.querySelector(".model-provider-login__copy > span")?.textContent).toBe("API key");
   });
 
   it("labels a setup key as an API key in the catalog", async () => {
@@ -318,8 +321,8 @@ describe("Models provider login", () => {
     });
     const page = appendPage(context);
     await openPicker(page);
-    const card = page.querySelector('[data-models-catalog-provider="example"]');
-    expect(card?.querySelector("p")?.textContent).toBe("API key");
+    const card = page.querySelector('[data-models-catalog-provider="account:example"]');
+    expect(card?.querySelector(".model-provider-login__copy > span")?.textContent).toBe("API key");
   });
 
   it("connects either member of a combined provider card through its own auth owner", async () => {
@@ -354,12 +357,11 @@ describe("Models provider login", () => {
       );
     try {
       await openPicker(page);
-      const card = page.querySelector('[data-models-catalog-provider="google"]');
+      const card = page.querySelector('[data-models-catalog-provider="account:google"]');
       expect(card?.querySelector("h3")?.textContent).toBe("Google");
-      expect(card?.querySelector(".installed-plugins-card__summary")?.textContent).toBe(
-        "Sign in with browser · API key",
-      );
-      expect(page.querySelector('[data-models-catalog-provider="gemini"]')).toBeNull();
+      expect(card?.textContent).toContain("Sign in with Google (AI Ultra)");
+      expect(card?.textContent).toContain("API key");
+      expect(page.querySelector('[data-models-catalog-provider="account:gemini"]')).toBeNull();
 
       await selectProvider(page, "google");
       await waitForSolid(() =>
@@ -400,7 +402,7 @@ describe("Models provider login", () => {
     const page = appendPage(context);
     try {
       await openPicker(page);
-      expect(page.querySelector('[data-models-catalog-provider="opencode-go"]')).toBeNull();
+      expect(page.querySelector('[data-models-catalog-provider="account:opencode-go"]')).toBeNull();
       const search = page.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
       search.value = "OpenCode Go";
       search.dispatchEvent(new Event("input", { bubbles: true }));
@@ -409,7 +411,7 @@ describe("Models provider login", () => {
           [...page.querySelectorAll("[data-models-catalog-provider]")].map((card) =>
             card.getAttribute("data-models-catalog-provider"),
           ),
-        ).toEqual(["opencode"]),
+        ).toEqual(["account:opencode"]),
       );
       await selectProvider(page, "opencode");
       const keys = () => [

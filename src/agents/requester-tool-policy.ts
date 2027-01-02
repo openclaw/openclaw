@@ -1,13 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { isChannelAccountExplicitlyDisabled } from "../channels/account-config-enabled.js";
 import { normalizeChatType } from "../channels/chat-type.js";
 import { resolveLegacyConversationToolPolicy } from "../channels/inbound-event/legacy-tool-policy.js";
 import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
-import {
-  getToolPolicyChannelPlugin,
-  scheduledAccountStatus,
-} from "../channels/tool-policy-account.js";
+import { isChannelAccountRetired } from "../channels/tool-policy-account.js";
 import { resolveSessionLimitSource } from "../config/sessions/session-entry-provenance.js";
 import type { SessionConversationScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -476,9 +472,7 @@ function readRoom(params: RequesterToolPolicyParams) {
     accountId &&
     channel &&
     params.config &&
-    (isChannelAccountExplicitlyDisabled({ cfg: params.config, channel, accountId }) ||
-      scheduledAccountStatus(getToolPolicyChannelPlugin(channel), params.config, accountId) ===
-        "account not listed");
+    isChannelAccountRetired(params.config, channel, accountId);
   const threadId = roomOrigin?.threadId;
   const threadIsRoom =
     threadId != null && String(threadId).toLowerCase() === scope?.id.toLowerCase();

@@ -4,10 +4,11 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { WEBSOCKET_NON_RETRYABLE_CLOSE_ERROR_CODE } from "@openclaw/ai/diagnostics";
 import { APIError } from "openai/core/error";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectProviderError } from "../../../../packages/ai/src/utils/provider-error.js";
 import { createTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import {
   clearAgentRunContext,
   getAgentRunContext,
@@ -51,6 +52,18 @@ import { buildEmbeddedRunPayloads } from "./payloads.js";
 import { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 import { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES } from "./superseded-runtime-recovery.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
+
+const compactionMocks = vi.hoisted(() => ({
+  compactEmbeddedRunForRecovery:
+    vi.fn<typeof import("./compaction-runtime.js").compactEmbeddedRunForRecovery>(),
+}));
+vi.mock("./compaction-runtime.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./compaction-runtime.js")>();
+  compactionMocks.compactEmbeddedRunForRecovery.mockImplementation(
+    actual.compactEmbeddedRunForRecovery,
+  );
+  return { ...actual, ...compactionMocks };
+});
 
 vi.mock("../../../infra/backoff.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../infra/backoff.js")>()),
@@ -698,6 +711,34 @@ describe("recoverEmbeddedRunAttempt", () => {
     expect(recovery).toEqual({ action: "proceed" });
     expect(markOwnedTranscriptRetry).not.toHaveBeenCalled();
     expect(continueFromCurrentTranscript).not.toHaveBeenCalled();
+  });
+
+  it("hands the failed login of a summary to the reply", async () => {
+    vi.mocked(compactionMocks.compactEmbeddedRunForRecovery, {
+      partial: true,
+    }).mockResolvedValueOnce({
+      result: {
+        ok: false,
+        compacted: false,
+        reason: "401 Incorrect API key provided",
+        failure: { reason: "auth", provider: "summary-login", rawError: "401 Incorrect API key" },
+      },
+      previousSessionId: undefined,
+    });
+    const { recovery } = await recoverAfterTransportDrop({
+      errorMessage: "400 Your input exceeds the context window of this model",
+      compactionEnabled: true,
+      diagnostics: [],
+      assertRecoveryActive: () => {},
+    });
+    assert(recovery.action === "complete");
+    const payload = recovery.result.payloads?.[0];
+    assert.isDefined(payload);
+    expect(payload.text).toContain("summary-login");
+    expect(getReplyPayloadMetadata(payload)?.providerFailure).toEqual({
+      reason: "auth",
+      rawError: "401 Incorrect API key",
+    });
   });
 
   it.each([false, true])(

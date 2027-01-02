@@ -19,6 +19,7 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
+import * as sqliteEntry from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
 import * as sessionWorker from "../../config/sessions/session-transcript-worker-resources.js";
 import { enqueueCommandInLane, getQueueSize } from "../../process/command-queue.js";
@@ -389,6 +390,27 @@ it("Stop with pauseQueued releases the messages again when the pause cannot be s
   fixture.active.input.abortSignal.addEventListener("abort", fixture.revoke, { once: true });
   await fixture.stop().catch(() => undefined);
   await vi.waitFor(() => expect(fixture.queued.input.paused).toBeUndefined());
+  expect(readPausedAt()).toBeUndefined();
+});
+
+it("Stop with pauseQueued succeeds without the pause when the disk is full", async () => {
+  const fixture = await setup({ pauseQueued: true });
+  const save = vi
+    .spyOn(sqliteEntry, "patchSessionEntryCore")
+    .mockRejectedValue(
+      Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }),
+    );
+  try {
+    await fixture.stop();
+    expect(save).toHaveBeenCalledOnce();
+  } finally {
+    save.mockRestore();
+  }
+  const [ok, payload] = fixture.respond.mock.calls[0] ?? [];
+  expect(ok).toBe(true);
+  expect(payload).toMatchObject({ ok: true, queuePaused: false });
+  expect(aborted(fixture.active)).toBe(true);
+  expect(fixture.queued.input.paused).toBeUndefined();
   expect(readPausedAt()).toBeUndefined();
 });
 

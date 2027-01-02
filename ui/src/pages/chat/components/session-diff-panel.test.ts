@@ -877,4 +877,78 @@ describe("manual code folding", () => {
     await waitForSolid(() => expect(toggles()[0]!.getAttribute("aria-expanded")).toBe("false"));
     expect(bravoRowBefore?.isConnected).toBe(true);
   });
+
+  it("defers syntax analysis for offscreen expanded files until they intersect", async () => {
+    setNativeGatewayTestState(null);
+    stubResizeObserver();
+    const observed: Array<{ target: Element; deliver: IntersectionObserverCallback }> = [];
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        private readonly callback: IntersectionObserverCallback;
+        constructor(callback: IntersectionObserverCallback) {
+          this.callback = callback;
+        }
+        observe(target: Element) {
+          observed.push({ target, deliver: this.callback });
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const analyze = vi.spyOn(diffSyntax, "analyzeDiffSyntax");
+    const foldablePatch =
+      "@@ -1,3 +1,3 @@\n function greet() {\n-  return 1;\n+  return 2;\n }\n@@ -6,3 +6,3 @@\n function bye() {\n-  return 3;\n+  return 4;\n }";
+    const data = namedFileResult(["a.ts", "b.ts", "c.ts", "d.ts"]);
+    data.files[3] = { ...data.files[3]!, patch: foldablePatch };
+    const { panel, update } = mountPanel();
+    update({
+      mobile: true,
+      loader: async () => data,
+      loadFileText: async () =>
+        "function greet() {\n  return 2;\n}\nconst a = 1;\nconst b = 2;\nfunction bye() {\n  return 4;\n}\n",
+    });
+    await settlePanel(panel);
+    await waitForSolid(() => expect(analyze).toHaveBeenCalledTimes(2));
+    expect(analyze.mock.calls.map(([, filePath]) => filePath)).toEqual(["a.ts", "b.ts"]);
+    expect(panel.querySelectorAll(".session-diff__file")[2]!.textContent).toContain(
+      "snapshot line",
+    );
+    expect(observed).toHaveLength(2);
+
+    observed[0]!.deliver(
+      [{ target: observed[0]!.target, isIntersecting: true } as IntersectionObserverEntry],
+      {} as IntersectionObserver,
+    );
+    await waitForSolid(() => expect(analyze).toHaveBeenCalledTimes(3));
+    expect(analyze.mock.calls[2]?.[1]).toBe("c.ts");
+
+    panel.querySelectorAll<HTMLButtonElement>(".session-diff__file-menu")[3]!.click();
+    await waitForSolid(() =>
+      expect(panel.querySelector('button[data-value="collapse-functions"]')).not.toBeNull(),
+    );
+    panel.querySelector<HTMLButtonElement>('button[data-value="collapse-functions"]')!.click();
+    await waitForSolid(() =>
+      expect(
+        panel
+          .querySelectorAll(".session-diff__file")[3]!
+          .querySelectorAll(".session-diff__code-placeholder"),
+      ).toHaveLength(2),
+    );
+    expect(analyze).toHaveBeenCalledTimes(4);
+    panel
+      .querySelectorAll(".session-diff__file")[3]!
+      .querySelector<HTMLButtonElement>(".session-diff__gap-count")!
+      .click();
+    await waitForSolid(() =>
+      expect(panel.querySelectorAll(".session-diff__file")[3]!.textContent).toContain(
+        "const a = 1;",
+      ),
+    );
+    expect(
+      panel
+        .querySelectorAll(".session-diff__file")[3]!
+        .querySelectorAll(".session-diff__code-placeholder"),
+    ).toHaveLength(2);
+  });
 });
