@@ -586,6 +586,7 @@ struct IOSMediaArtifactLoaderTests {
         let image = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { context in
             context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
         }
+        let iconRequests = OSAllocatedUnfairLock(initialState: [String]())
         let ingress = try GatewayIngressAuthorization(
             origin: CloudflareAccessOrigin(url),
             principal: nil,
@@ -595,7 +596,15 @@ struct IOSMediaArtifactLoaderTests {
             isCurrent: { true },
             dashboardCookie: { _ in nil },
             checkResponse: { _ in },
-            load: { request, _ in try Self.response(for: request, mimeType: "image/png", data: image) })
+            load: { request, _ in
+                if let url = request.url, url.path.contains("project-icon") {
+                    iconRequests.withLock { $0.append(url.path) }
+                    guard url.query == "raster=1" else {
+                        return try Self.response(for: request, mimeType: "image/svg+xml", data: Data("<svg/>".utf8))
+                    }
+                }
+                return try Self.response(for: request, mimeType: "image/png", data: image)
+            })
         let gateway = GatewayNodeSession()
         let owner = SourceOwner("original")
         let loader = IOSSourceResourceLoader(gateway: gateway, connectionProvider: { owner.connection() })
@@ -651,12 +660,19 @@ struct IOSMediaArtifactLoaderTests {
         let initial = try await connect("original")
         #expect(await loaded(initial) == 17)
         #expect(await loaded(initial) == 17)
+        let icon = try #require(await loader.loadProjectIcon(id: "atlas", ifCurrentRoute: initial))
+        #expect(await loader.loadProjectIcon(id: "atlas", ifCurrentRoute: initial) === icon)
         owner.route = nil
+        #expect(await loader.loadProjectIcon(id: "atlas", ifCurrentRoute: initial) == nil)
         #expect(await loaded(initial) == 0)
         await gateway.disconnect()
         let replacement = try await connect("replacement")
         #expect(await loaded(initial) == 0)
         #expect(await loaded(replacement) == 17)
+        #expect(await loader.loadProjectIcon(id: "atlas", ifCurrentRoute: initial) == nil)
+        let fresh = try #require(await loader.loadProjectIcon(id: "atlas", ifCurrentRoute: replacement))
+        #expect(fresh !== icon)
+        #expect(iconRequests.withLock { $0 } == Array(repeating: "/__openclaw__/project-icon/atlas", count: 2))
         await gateway.disconnect()
     }
 
