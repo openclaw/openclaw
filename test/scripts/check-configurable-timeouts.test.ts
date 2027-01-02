@@ -1094,11 +1094,14 @@ it("does not let a configurable cap pay for a fixed deadline", async () => {
   const file = "src/process/job.ts";
   const cap = "Math.min(configuredMs, 30_000)";
   const hard = "30_000";
-  const job = (...durations: string[]) =>
+  const job = (...durations: (string | [string, string])[]) =>
     [
       'import { runCommandWithTimeout as run } from "openclaw/plugin-sdk/process-runtime";',
       "export function submit(configuredMs = 5_000) {",
-      ...durations.map((ms) => `run(argv, {timeoutMs: ${ms}});`),
+      ...durations.map((duration) => {
+        const [args, ms] = typeof duration === "string" ? ["argv", duration] : duration;
+        return `run(${args}, {timeoutMs: ${ms}});`;
+      }),
       "}",
     ].join("\n");
   write(file, job(cap, hard));
@@ -1117,6 +1120,10 @@ it("does not let a configurable cap pay for a fixed deadline", async () => {
   expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([
     file + ":3 fixed timeoutMs: 30000",
   ]);
+  write(file, "\n" + job(hard, hard));
+  expect
+    .soft(await findNewFixedTimeouts(root, ["--base", "HEAD"]))
+    .toEqual([file + ":4 fixed timeoutMs: 30000"]);
   write(file, job(hard, cap));
   git("add", ".");
   git("commit", "-m", "move the capped wait to the second call");
@@ -1124,6 +1131,20 @@ it("does not let a configurable cap pay for a fixed deadline", async () => {
   expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([
     file + ":4 fixed timeoutMs: 30000",
   ]);
+  write(file, "\n" + job(hard, cap));
+  git("add", ".");
+  git("commit", "-m", "shift both callers down");
+  write(file, job(hard, hard));
+  expect
+    .soft(await findNewFixedTimeouts(root, ["--base", "HEAD"]))
+    .toEqual([file + ":4 fixed timeoutMs: 30000"]);
+  write(file, job(["other", cap], hard));
+  git("add", ".");
+  git("commit", "-m", "cap a different command");
+  write(file, job(hard, ["other", hard]));
+  expect
+    .soft(await findNewFixedTimeouts(root, ["--base", "HEAD"]))
+    .toEqual([file + ":4 fixed timeoutMs: 30000"]);
 });
 
 it("does not flag simplifying a minimum of fixed numeric durations", async () => {

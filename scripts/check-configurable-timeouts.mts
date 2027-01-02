@@ -26,6 +26,7 @@ type TimeoutHit = {
   label: string;
   amount?: string;
   capped?: boolean;
+  caller?: string;
   api?: string;
   consumers?: { api: string; advisory: boolean }[];
   line: number;
@@ -5544,7 +5545,14 @@ function fixedTimeouts(
           continue;
         }
       }
+      let caller: ts.Node = amount.parent;
+      while (caller.parent && !ts.isCallExpression(caller) && !ts.isStatement(caller)) {
+        caller = caller.parent;
+      }
+      const start = caller.getStart(source);
+      const text = caller.getText(source);
       hits.push({
+        caller: text.slice(0, amount.getStart(source) - start) + text.slice(amount.end - start),
         label: label + ": " + fixed,
         amount: fixed,
         capped,
@@ -6290,10 +6298,11 @@ export async function findNewFixedTimeouts(
     const unchanged = new Set<TimeoutHit>();
     if (existing.some((hit) => hit.capped)) {
       const site = (hit: TimeoutHit) =>
-        JSON.stringify([hit.line, hit.label, hit.api, hit.consumers, Boolean(hit.advisory)]);
-      const fixed = new Set(existing.filter((hit) => !hit.capped).map(site));
+        JSON.stringify([hit.caller, hit.label, hit.api, hit.consumers, Boolean(hit.advisory)]);
+      const priorBySite = Map.groupBy(existing.toReversed(), site);
       for (const hit of hits) {
-        if (!hit.capped && fixed.has(site(hit))) {
+        const priorHit = priorBySite.get(site(hit))?.pop();
+        if (priorHit && !priorHit.capped && !hit.capped) {
           unchanged.add(hit);
         }
       }
