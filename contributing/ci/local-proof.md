@@ -372,8 +372,9 @@ different hook can still supply a value. It leaves plain scalars such as
 treats a blank `stages:` as unset and pre-commit rejects it.
 Pre-commit resolves hook definitions before applying `SKIP`. It can fetch
 a missing checkout even for a skipped hook. When you explicitly skip a
-scanner by ID, the checker uses `prek validate-config --full` if that stage
-exists. This fetches missing manifests and validates the effective hook without
+scanner by ID, the checker uses `prek validate-config --full` when it can
+confirm a matching hook at the commit stage. If a remote manifest could
+supply the only matching alias or stage, the runner resolves it first. This fetches missing manifests and validates the effective hook without
 running it. Running prek directly in this case would report
 [no matching hooks](https://github.com/j178/prek/blob/8b60ba11d50f6c73a33886d70a78876893a6b925/crates/prek/src/cli/run/run.rs#L158-L215).
 Aliases go through the runner's own selectors. In particular, prek treats

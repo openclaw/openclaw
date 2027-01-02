@@ -366,9 +366,16 @@ function workflowPlan(
       defaultStringType: Scalar.QUOTE_DOUBLE,
       lineWidth: 0,
     }),
-    hasCommitStage: matches.some((entry) =>
-      entry.hooks.some((hook) => selects(hook) && runsAtCommit(hook)),
-    ),
+    hasCommitStage:
+      pinned.some((entry) => entry.hooks.some(runsAtCommit)) ||
+      matches.some((entry) =>
+        entry.hooks.some(
+          (hook) =>
+            selects(hook) &&
+            (entry.repo === "local" || Boolean(hook.stages?.length)) &&
+            runsAtCommit(hook),
+        ),
+      ),
     caches: reuseScannerCache ? caches : [],
   };
 }

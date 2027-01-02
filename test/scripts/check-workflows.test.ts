@@ -949,14 +949,14 @@ describe("check-workflows", () => {
     expect(existsSync(path.join(temp, "post"))).toBe(false);
   });
 
-  it.skipIf(process.platform === "win32")(
-    "keeps an unresolved manifest out of the confirmed prek skip stage",
-    () => {
+  it.skipIf(process.platform === "win32").each(["", ", alias: actionlint"])(
+    "keeps an unresolved manifest out of the confirmed prek skip stage (%s)",
+    (alias) => {
       const { temp, config, configPath } = workflowFixture();
       writeFileSync(
         configPath,
         config.replace("- id: actionlint", "- id: actionlint\n        stages: [pre-push]") +
-          "\n  - repo: https://example.com/other\n    rev: v1\n    hooks: [{id: other}]\n",
+          `\n  - repo: https://example.com/other\n    rev: v1\n    hooks: [{id: other${alias}}]\n`,
       );
       writeCommand(temp, "node", ["echo post >> post"]);
       writeCommand(temp, "prek", [

@@ -765,7 +765,13 @@ export function runCargoTool(
           !result.error ||
           !("code" in result.error) ||
           result.error.code !== "ENOENT" ||
-          findExecutableOnPath("cargo", process.env.PATH, process.platform, process.env, stage)
+          findExecutableOnPath(
+            "cargo",
+            process.env.PATH ?? (process.platform === "win32" ? undefined : "/usr/bin:/bin"),
+            process.platform,
+            process.env,
+            stage,
+          )
         ) {
           throw new Error(
             `Could not build ${expected} (${result.error?.message ?? result.signal ?? result.status}).`,
