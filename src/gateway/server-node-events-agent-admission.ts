@@ -17,6 +17,7 @@ export async function admitNodeAgentRequest(params: {
   isConnectionCurrent?: NodeEventHandlerOptions["isConnectionCurrent"];
   pending?: Promise<unknown>[];
   idempotencyKey?: string;
+  onAdmitted: () => void;
   discardMedia: () => Promise<void>;
 }): Promise<NodeEventHandleResult> {
   const admission = createDeferredCore<boolean>();
@@ -35,6 +36,7 @@ export async function admitNodeAgentRequest(params: {
       }
       params.ctx.dedupe.set(requestKey, { ts: Date.now(), ok: true });
     }
+    params.onAdmitted();
     const agentWork = agentCommandFromGatewayIngress(params.input, defaultRuntime, params.ctx.deps);
     admission.resolve(true);
     await agentWork;

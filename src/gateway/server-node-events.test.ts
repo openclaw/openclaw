@@ -813,10 +813,15 @@ describe("agent request events", () => {
   it("starts one turn when a node repeats a request it got no answer for", async () => {
     const { request } = nodeFixture("node-repeat");
     const accepted = { ok: true, event: "agent.request", handled: true, reason: "accepted" };
+    const route = buildSessionLookup("agent:main:main", { lastChannel: "telegram", lastTo: "123" });
+    lookupSession.mockReturnValueOnce(route).mockReturnValueOnce(route);
+    const share = { idempotencyKey: "share-1", deliver: true, receipt: true };
 
-    expect(await request({ idempotencyKey: "share-1" })).toEqual(accepted);
-    expect(await request({ idempotencyKey: "share-1" })).toEqual(accepted);
+    expect(await request(share)).toEqual(accepted);
+    expect(await request(share)).toEqual(accepted);
+    await waitForFast(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
     expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(sendBatch).toHaveBeenCalledTimes(1);
 
     await request({ idempotencyKey: "share-2" });
     await request({ key: "link-access" });
@@ -827,12 +832,13 @@ describe("agent request events", () => {
   it("keeps a request available for a retry when its connection was replaced", async () => {
     const { request } = nodeFixture("node-replaced");
     let checks = 0;
-    const replaced = { isConnectionCurrent: () => ++checks <= 4 };
+    const replaced = { isConnectionCurrent: () => ++checks < 6 };
 
     expect(await request({ idempotencyKey: "share-1" }, replaced)).toMatchObject({
       handled: false,
       reason: "pairing_changed",
     });
+    expect(checks).toBe(6);
     expect(dispatch).not.toHaveBeenCalled();
     expect(await request({ idempotencyKey: "share-1" })).toMatchObject({ handled: true });
     expect(dispatch).toHaveBeenCalledTimes(1);
