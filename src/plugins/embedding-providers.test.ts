@@ -1,7 +1,7 @@
 import { beforeEach, expect, it } from "vitest";
-import { collectRegisteredEmbeddingProviderIds } from "./channel-plugin-ids.js";
 import { CORE_EMBEDDING_PROVIDERS } from "./core-embedding-providers.js";
 import {
+  collectRegisteredEmbeddingProviderIds,
   getRegisteredEmbeddingProvider,
   listRegisteredEmbeddingProviders,
   registerEmbeddingProvider,

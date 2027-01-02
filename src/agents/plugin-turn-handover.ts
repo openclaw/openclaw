@@ -72,7 +72,7 @@ export function captureTurnHandoverRequest(
     }
     log.info(
       requested
-        ? `plugin ${plugins} reload requested; turn will continue on the new generation at its next step boundary`
+        ? `plugin ${plugins} reload requested; waiting for the next safe step to hand over the turn`
         : `plugin ${plugins} reload requested; turn has no step that can hand over, so the reload waits for it`,
     );
   };

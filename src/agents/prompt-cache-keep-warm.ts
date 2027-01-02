@@ -1825,13 +1825,12 @@ export async function startEarlySummary(
 ): Promise<number | undefined> {
   const cfg = getRuntimeConfig();
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
-  if (isIdleSummaryDisabled(cfg) || !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
+  if (isIdleSummaryDisabled(cfg)) {
     return undefined;
   }
-  const unclaimed = turn || compacting ? undefined : state.summaries.get(key);
-  if (unclaimed?.notesUnclaimed) {
-    delete unclaimed.notesUnclaimed;
-    await racePromiseWithAbortSignal(unclaimed.done, signal);
+  if (!turn && !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
+    state.nearHistoryGuard.delete(key);
+    return undefined;
   }
   for (const [paused, until] of state.earlyPausedUntil) {
     if (until <= Date.now()) {
@@ -1841,6 +1840,12 @@ export async function startEarlySummary(
   const session = await readCandidateSession({ ...candidate, dueAtMs: 0 }, signal);
   if (!session) {
     return undefined;
+  }
+  const unclaimed = turn || compacting ? undefined : state.summaries.get(key);
+  if (unclaimed?.notesUnclaimed) {
+    delete unclaimed.notesUnclaimed;
+    await racePromiseWithAbortSignal(unclaimed.done, signal);
+    return startEarlySummary(candidate, signal);
   }
   let nearHistoryGuard =
     !compacting && (turn ? state.nearHistoryGuard.has(key) : state.nearHistoryGuard.delete(key));
@@ -1950,7 +1955,7 @@ export async function takeCompactionSummary(params: {
   const cfg = getRuntimeConfig();
   const candidate = { ...params.candidate, dueAtMs: 0 };
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
-  if (isIdleSummaryDisabled(cfg) || !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
+  if (isIdleSummaryDisabled(cfg)) {
     return undefined;
   }
   let promptTokens = 0;

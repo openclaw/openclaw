@@ -16,12 +16,16 @@ const enCron = {
       "This automation is missing its configuration revision. Refresh and try again.",
     changedOnGateway:
       "This automation changed on the Gateway. Check the latest settings shown here, then try again.",
+    toggleConflict:
+      "Your change wasn’t applied because this automation changed on the Gateway. Open it to check the latest settings, then try again.",
     changedOnGatewayLoadFailed:
       "This automation changed, but the latest version couldn’t load. Your edits are still here. Try again.",
     saveConflict:
-      "The owner or an administrator changed this automation while you were editing. Your text is still here. Saving again replaces their change.",
+      "The owner or an administrator changed this automation while you were editing. Your edits are still here. Saving again keeps the other changes, except where they clash with yours.",
+    saveRefusedNewOwner:
+      "{name} took over this automation while you were editing, so your changes weren’t saved. Your text is still here.",
     saveConflictOwner:
-      "{name} took over this automation while you were editing. Your text is still here. Saving again can undo changes {name} made.",
+      "{name} took over this automation while you were editing. Your edits are still here. Saving again keeps the other changes, except where they clash with yours.",
     runQueued: "Run queued. Run ID: {runId}",
     adminRequired: "Only this automation’s owner or an administrator can change it.",
     adminRequiredCreate: "Only an administrator can create automations here.",
@@ -34,6 +38,9 @@ const enCron = {
       recreate: "This automation can’t be taken over. Create it again from your own chat.",
       access:
         "Waiting: {name} no longer has access to this Gateway. The automation continues by itself when they have access again.",
+      channel:
+        "Waiting: the person who created this automation can’t message this bot. It continues by itself when they can again.",
+      channelRun: "Did not run: the person who created this automation couldn’t message this bot.",
       role: "Waiting: {name}’s role no longer allows this automation. It continues by itself when their role allows it again.",
       stopped:
         "Stopped: {name} can no longer run this automation. When they have access again, turn it off and on.",

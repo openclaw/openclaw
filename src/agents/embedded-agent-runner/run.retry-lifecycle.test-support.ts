@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { createAgentLifecycleTerminalBackstop } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
+import { reportAgentHarnessUnconsumedUserInput } from "../harness/user-input-continuation.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { makeCompactionSuccess, makeOverflowError } from "./run.overflow-compaction.fixture.js";
 import {
@@ -49,6 +50,59 @@ describe("direct embedded retry lifecycle", () => {
   afterEach(async () => {
     await session?.cleanup();
   });
+
+  it.each([false, true])(
+    "continues accepted late user input unless stopped (%s)",
+    async (stopped) => {
+      const controller = new AbortController();
+      const answer = makeRetryAssistant(false, "");
+      const input = JSON.stringify({ status: "answered", answers: { color: ["Blue"] } });
+      const mediaUrl = "https://example.test/generated.png";
+      mockedBuildEmbeddedRunPayloads.mockImplementation(({ assistantTexts }) =>
+        assistantTexts.map((text) => ({ text })),
+      );
+      mockedRunEmbeddedAttempt.mockImplementationOnce(async () => {
+        reportAgentHarnessUnconsumedUserInput([input]);
+        if (stopped) {
+          controller.abort();
+        }
+        return session.makeAttemptResult({
+          assistantTexts: ["Which color should I use?"],
+          lastAssistant: answer,
+          currentAttemptAssistant: answer,
+          toolMediaUrls: [mediaUrl],
+        });
+      });
+      mockedRunEmbeddedAttempt.mockImplementationOnce(async (attempt) => {
+        expect(attempt.prompt).toContain(input);
+        expect(attempt.suppressNextUserMessagePersistence).toBe(true);
+        expect(attempt.runId).toBe(session.runParams.runId);
+        return session.makeAttemptResult({
+          assistantTexts: ["I will use Blue."],
+          lastAssistant: answer,
+          currentAttemptAssistant: answer,
+        });
+      });
+      const result = run({
+        ...session.runParams,
+        provider: "mock",
+        model: "model",
+        abortSignal: controller.signal,
+      });
+      if (stopped) {
+        await expect(result).rejects.toMatchObject({ name: "AbortError" });
+      } else {
+        const completed = await result;
+        expect(completed.payloads?.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([
+          mediaUrl,
+        ]);
+        expect(completed.payloads?.map((payload) => payload.text).join("\n")).toBe(
+          "I will use Blue.",
+        );
+      }
+      expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(stopped ? 1 : 2);
+    },
+  );
 
   it("preserves the active turn through a deferred item conflict after a rate limit", async () => {
     const limited = makeRetryAssistant(true, "429 rate limit exceeded. Please try again in 221ms.");
@@ -492,6 +546,52 @@ describe("direct embedded retry lifecycle", () => {
       }
     },
   );
+
+  it.each([
+    ["a retry window", 32, { providerRetryMaxRetries: 40, providerRetryMaxWindowMs: 30 * 60_000 }],
+    ["default settings", 40, {}],
+  ])("keeps silent requests out of the run limit with %s", async (_name, silences, limits) => {
+    mockedClassifyAssistantFailoverReason.mockReturnValue("timeout");
+    mockedClassifyFailoverReason.mockReturnValue("timeout");
+    mockedBuildEmbeddedRunPayloads.mockImplementation(({ assistantTexts }) =>
+      assistantTexts.map((text) => ({ text })),
+    );
+    const { sleepWithAbort } = await import("../../infra/backoff.js");
+    const mockedSleep = vi.mocked(sleepWithAbort);
+    const sleep = mockedSleep.getMockImplementation()!;
+    let elapsedMs = 0;
+    const monotonic = vi.spyOn(performance, "now").mockImplementation(() => elapsedMs);
+    mockedSleep.mockImplementation(async (ms) => {
+      elapsedMs += ms;
+    });
+    let attempts = 0;
+    mockedRunEmbeddedAttempt.mockImplementation(async () => {
+      attempts += 1;
+      const failed = attempts <= silences;
+      const assistant = makeRetryAssistant(failed, "Request timed out.");
+      return session.makeAttemptResult({
+        ...limits,
+        assistantTexts: failed ? [] : ["Recovered reply"],
+        lastAssistant: assistant,
+        currentAttemptAssistant: assistant,
+      });
+    });
+
+    try {
+      const result = await run({
+        ...session.runParams,
+        provider: "mock",
+        model: "model",
+        timeoutMs: 24 * 60 * 60_000,
+      });
+
+      expect(attempts).toBe(silences + 1);
+      expect(result.payloads).toEqual([expect.objectContaining({ text: "Recovered reply" })]);
+    } finally {
+      monotonic.mockRestore();
+      mockedSleep.mockImplementation(sleep);
+    }
+  });
 
   it.each([true, false])(
     "bounds consecutive rate limits, not productive turns (progress=%s)",

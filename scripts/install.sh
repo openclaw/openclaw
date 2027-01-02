@@ -493,7 +493,7 @@ ui_error() {
     if [[ -n "$GUM" ]]; then
         "$GUM" log --level error "$msg"
     else
-        echo -e "${ERROR}✗${NC} ${msg}"
+        printf '%b✗%b %s\n' "${ERROR}" "${NC}" "${msg}"
     fi
 }
 
@@ -3576,6 +3576,7 @@ resolve_package_install_spec() {
 }
 
 install_openclaw() {
+    installer_warn_blank_npm_version "$OPENCLAW_VERSION"
     local package_name="openclaw"
     if [[ -z "${OPENCLAW_VERSION}" ]]; then
         OPENCLAW_VERSION="latest"

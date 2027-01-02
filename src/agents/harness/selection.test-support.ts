@@ -101,4 +101,5 @@ export const privateHarnessParamCases = [
   { field: "onContextAccountingEvent", value: () => undefined },
   { field: "onCompactionRequestBudget", value: () => undefined },
   { field: "prepareContinuationRetryCount", value: () => undefined },
+  { field: "exchangedKeyHash", value: "host-only-fingerprint" },
 ] as const;

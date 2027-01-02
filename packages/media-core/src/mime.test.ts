@@ -8,6 +8,7 @@ import {
   imageMimeFromFormat,
   isAudioFileName,
   isGifMedia,
+  isGifSignature,
   isNativeAudioFileHint,
   kindFromMime,
   mimeTypeFromFilePath,
@@ -218,6 +219,16 @@ describe("mime detection", () => {
     expect(await detectMime({ buffer, filePath: "spoof.txt", headerMime: "text/plain" })).toBe(
       expected,
     );
+  });
+
+  it.each([
+    ["GIF87a", Buffer.from("GIF87a", "latin1"), true],
+    ["GIF89a", Buffer.from("GIF89a", "latin1"), true],
+    ["high-bit first byte", Buffer.from("c74946383961", "hex"), false],
+    ["high-bit last byte", Buffer.from("474946383961", "hex").fill(0xe1, 5), false],
+    ["short header", Buffer.from("GIF89", "latin1"), false],
+  ])("matches the GIF signature byte for byte: %s", (_label, buffer, expected) => {
+    expect(isGifSignature(buffer)).toBe(expected);
   });
 
   it("does not inspect ZIP metadata beyond the 1 MiB sniffing limit", async () => {

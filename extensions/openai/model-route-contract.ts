@@ -14,6 +14,10 @@ export const OPENAI_GPT_62_CYBER_MODEL_ID = "gpt-6.2-cyber";
 export const OPENAI_GPT_6_MODEL_IDS = manifest.modelCatalog.providers.openai.models
   .map(({ id }) => id)
   .filter((id) => /^gpt-6(?:\.\d+)?-/.test(id));
+export const OPENAI_GPT_6_ASTRA_MODEL_IDS = OPENAI_GPT_6_MODEL_IDS.filter((id) =>
+  id.endsWith("-astra"),
+);
+export const OPENAI_GPT_6_ASTRA_PROFILE_CLASS = "openclaw:openai-gpt-6-astra";
 export const OPENAI_GPT_56_MODEL_ID = "gpt-5.6";
 export const OPENAI_GPT_56_SOL_MODEL_ID = "gpt-5.6-sol";
 export const OPENAI_GPT_56_TERRA_MODEL_ID = "gpt-5.6-terra";

@@ -81,7 +81,8 @@ extension OpenClawChatViewModel {
     }
 
     func observeActivityChildChange(_ change: OpenClawChatSessionsChangedEvent) {
-        guard let key = change.sessionKey ?? change.session?.key, key != self.activityParentKey else { return }
+        guard let key = change.sessionKey ?? change.session?.key, key != self.activityParentKey,
+              change.session?.isSideChat != true else { return }
         let row = self.activityChildren.rows[key]
         let parent = change.parentSessionKey ?? change.spawnedBy ??
             change.session?.parentSessionKey ?? change.session?.spawnedBy

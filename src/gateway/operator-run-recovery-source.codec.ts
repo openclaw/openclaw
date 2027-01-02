@@ -145,14 +145,23 @@ const queuedAgentRequest = z.strictObject({
   timeout: z.number().int().nonnegative().optional(),
   lane: boundedString.optional(),
   deliver: z.literal(false).optional(),
+  toolsAllow: z.array(boundedString).optional(),
 });
 
 // Mode of a restricted session that sent the run's request; a resumed run keeps it.
 const permissionCeiling = z.enum(["read-only", "guarded", "workspace", "full"]).optional();
+const ownerRelay = z
+  .strictObject({
+    agentId: boundedString,
+    sessionKey: boundedString,
+    runtimePolicySessionKey: boundedString.optional(),
+  })
+  .optional();
 const queuedSourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("gateway"),
     snapshot: operatorRunRecoverySnapshotSchema,
+    ownerRelay,
     permissionCeiling,
     agentRequest: queuedAgentRequest.optional(),
   }),
@@ -163,6 +172,7 @@ const queuedSourceSchema = z.discriminatedUnion("kind", [
   }),
   z.strictObject({
     kind: z.literal("local-owner"),
+    ownerRelay,
     snapshot: z.strictObject({
       profileId: z.literal(GATEWAY_OWNER_PROFILE_ID),
       scopes: handshakeRecoverySnapshotSchema.shape.scopes,
@@ -183,6 +193,7 @@ const queuedSourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("unavailable"),
     reason: recoveryUnavailableReasonSchema.optional(),
+    ownerRelay,
     permissionCeiling,
   }),
 ]);

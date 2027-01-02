@@ -70,7 +70,6 @@ export function transferClaims(
 
 export function readChatOutboxRecovery(state: ChatComposerScope): {
   entries: ChatOutboxRecoveryEntry[];
-  blocked: boolean;
 } {
   const storage = getSafeSessionStorage();
   if (!storage) {
@@ -130,6 +129,5 @@ export function readChatOutboxRecovery(state: ChatComposerScope): {
           owner: { gatewayOwner: target.gatewayOwner, recoveryScope: target.recoveryScope },
         }),
       ),
-    blocked: store.recoveryBlocked === true || legacy?.recoveryBlocked === true,
   };
 }

@@ -4,6 +4,7 @@ import {
   readNonBlankString,
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   PluginApprovalPresentationScope,
   StreamApprovalProposal,
@@ -64,6 +65,11 @@ export type ExecApprovalRequest = {
 
 export function canDecideApproval(approval: ExecApprovalRequest, canGrantApprovals: boolean) {
   return approval.canDecide ?? canGrantApprovals;
+}
+
+export function compactApprovalCommand(command: string): string {
+  const singleLine = command.replace(/\s+/g, " ").trim();
+  return singleLine.length > 64 ? `${truncateUtf16Safe(singleLine, 61)}…` : singleLine;
 }
 
 export type ExecApprovalPromptState = {

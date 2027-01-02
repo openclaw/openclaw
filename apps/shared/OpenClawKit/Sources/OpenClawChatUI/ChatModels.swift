@@ -194,7 +194,7 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     }
 
     #if os(iOS)
-    var confirmedAlbumPreviewID: String?
+    var photoPreviewID: String?
 
     var localImageData: Data? {
         if case let .localImage(bytes) = self.payload { return bytes }
@@ -216,6 +216,7 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
               let bytes = Data(base64Encoded: text)
         else { return }
         self.payload = .localImage(bytes)
+        self.photoPreviewID = UUID().uuidString
     }
     #endif
 
@@ -224,6 +225,9 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
             self = photo
         } else if self.payload == nil {
             self.payload = photo.payload
+            #if os(iOS)
+            self.photoPreviewID = photo.photoPreviewID
+            #endif
         }
     }
 
@@ -233,7 +237,8 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
         fileName: String,
         data: Data,
         durationSeconds: Double?,
-        encoded: String? = nil) -> Self
+        encoded: String? = nil,
+        attachmentID: UUID = UUID()) -> Self
     {
         var block = Self(
             type: type,
@@ -243,6 +248,7 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
             durationSeconds: durationSeconds)
         #if os(iOS)
         if !data.isEmpty {
+            if block.mediaKind == .image { block.photoPreviewID = attachmentID.uuidString }
             block.payload = block.mediaKind == .image ? .localImage(data) : .localFile(data)
             return block
         }
@@ -819,7 +825,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     }
 
     // Transient projection fields; deliberately absent from CodingKeys.
-    var presentationHasLiveReview = false
+    var presentationHasLiveRefusedReview = false
     var presentationBlockIndex: Int?
     var presentationOwnsFooter = true
     var isTransientNarration = false
@@ -1567,7 +1573,11 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
 
     public let sessionKey: String
     public let sessionId: String?
-    public internal(set) var messages: [AnyCodable]?
+    public internal(set) var messages: [AnyCodable]? {
+        didSet { self.decodedMessages = nil }
+    }
+
+    private(set) var decodedMessages: [OpenClawChatMessage]?
     private(set) var stateRevision: StateRevision?
     public let thinkingLevel: String?
     public let sessionInfo: OpenClawChatSessionInfo?
@@ -1626,6 +1636,11 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         }
         self.sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
         self.messages = try values.decodeIfPresent([AnyCodable].self, forKey: .messages)
+        if self.kind != "delta", self.kind != "reset", let messages = self.messages,
+           !messages.isEmpty, !messages.contains(where: { $0.intValue != nil })
+        {
+            self.decodedMessages = try? values.decode([OpenClawChatMessage].self, forKey: .messages)
+        }
         self.stateRevision = try values.decodeIfPresent(StateRevision.self, forKey: .stateRevision)
         self.thinkingLevel = try values.decodeIfPresent(String.self, forKey: .thinkingLevel)
         self.sessionRow = try? values.decodeIfPresent(OpenClawChatSessionEntry.self, forKey: .sessionInfo)

@@ -20,7 +20,6 @@ import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
 import { isConfiguredPluginPathDiagnosticCode } from "../plugins/discovery-availability.js";
 import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
-import { assertPluginStateRetention } from "../plugins/doctor-migration-resources.js";
 import { getPersistedInstalledPluginIndexCacheEntry } from "../plugins/installed-plugin-index-record-state.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
@@ -124,10 +123,6 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
         metadataRows.find((row) => row.state_key === "plugins.installedIndex"),
       );
       return withArtifactPreservingStateReads(async () => {
-        if (root) {
-          const stateDir = resolveStateDir(env);
-          await assertPluginStateRetention({ candidateRoot: root, config, env, stateDir });
-        }
         const report = buildPluginRegistrySnapshotReport({
           config,
           env,

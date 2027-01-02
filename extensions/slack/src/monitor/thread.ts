@@ -93,6 +93,10 @@ function resolveSlackAttachmentFallbackText(
   return result.length > 0 ? result.join("\n") : undefined;
 }
 
+export function resolveSlackForwardedAttachmentText(attachments?: SlackAttachment[]) {
+  return resolveSlackAttachmentFallbackText(attachments?.filter((item) => item.is_share === true));
+}
+
 function resolveSlackMessageText(
   message: {
     text?: string;
@@ -117,9 +121,7 @@ function resolveSlackMessageText(
     { preserveMessageTextWhitespace: true },
   );
   const forwardedText = primaryText
-    ? resolveSlackAttachmentFallbackText(
-        message.attachments?.filter((attachment) => attachment.is_share === true),
-      )
+    ? resolveSlackForwardedAttachmentText(message.attachments)
     : undefined;
   return resolveSharedSlackMessageText(
     {
@@ -229,6 +231,7 @@ export async function resolveSlackThreadHistory(params: {
   oldest?: string;
   excludedMessageIds?: ReadonlySet<string>;
   onOmission?: (reason: string) => void;
+  onMessageSeen?: (messageId: string) => void;
   assertCurrent?: () => void;
 }): Promise<SlackThreadStarter[]> {
   const maxMessages = params.limit ?? 20;
@@ -257,6 +260,9 @@ export async function resolveSlackThreadHistory(params: {
       params.assertCurrent?.();
 
       for (const msg of response.messages ?? []) {
+        if (msg.ts) {
+          params.onMessageSeen?.(msg.ts);
+        }
         const timestamp = resolveSlackTimestampMs(msg.ts);
         const text = resolveSlackMessageText(msg, readNonBlankString);
         if (!text && !msg.files?.length) {
