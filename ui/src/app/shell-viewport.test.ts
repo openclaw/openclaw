@@ -340,6 +340,7 @@ describe("shell visual viewport", () => {
       expect(isMobileNavLayout()).toBe(true);
       vi.stubGlobal("innerHeight", 500);
       resize({ height: rebound });
+      expect(isMobileNavLayout()).toBe(false);
       vi.stubGlobal("innerHeight", 540);
       resize({ height: 540 });
       expect(isMobileNavLayout()).toBe(false);
@@ -418,6 +419,7 @@ describe("shell visual viewport", () => {
     expect(isMobileNavLayout()).toBe(true);
     vi.stubGlobal("innerHeight", 500);
     resize({ height: 500 });
+    expect(isMobileNavLayout()).toBe(false);
     vi.stubGlobal("innerHeight", 540);
     resize({ height: 540 });
     expect(isMobileNavLayout()).toBe(false);
