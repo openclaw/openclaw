@@ -7,11 +7,12 @@ struct ControlUIAppearanceTests {
     @Test func `decodes the theme selection and typeface preferences`() throws {
         let theme = Data(#"""
         {"current":{"id":"user/ocean","mode":"system","scope":"profile","overrides":{}},
-         "theme":{"id":"user/ocean"},"definition":{"name":"Ocean"}}
+         "theme":{"id":"user/ocean","name":"Ocean"},"definition":{"name":"Ocean"}}
         """#.utf8)
         let preferences = Data(#"{"status":"ok","entries":{"ui.fontUi":"geist","ui.fontChat":"lora"}}"#.utf8)
         let selection = try #require(ControlUIAppearanceSelection.decode(theme: theme, preferences: preferences))
         #expect(selection.themeID == "user/ocean")
+        #expect(selection.themeName == "Ocean")
         #expect(selection.fontUI == "geist")
         #expect(selection.fontChat == "lora")
         let definition = try #require(selection.definition)
@@ -61,5 +62,18 @@ struct ControlUIAppearanceTests {
     ])
     func `only theme and typeface preferences refresh the appearance`(key: String, affects: Bool) {
         #expect(ControlUIAppearanceSelection.affects(preferenceKey: key) == affects)
+    }
+
+    @MainActor @Test func `tapping the theme in use saves nothing`() {
+        let choices = AppearanceChoices()
+        let theme = AppearanceChoices.Change.theme(choices.selection.themeID)
+        choices.save(theme, to: NodeAppModel(audioAdmissionInitiallyAllowed: false))
+        #expect(choices.status(of: theme) == .selected)
+    }
+
+    @MainActor @Test func `another Gateway drops a choice still being saved`() {
+        ControlUIAppearance.shared.preview = ControlUIAppearanceSelection(themeID: "phosphor")
+        ControlUIAppearance.shared.prepare(for: "another-gateway")
+        #expect(ControlUIAppearance.shared.preview == nil)
     }
 }

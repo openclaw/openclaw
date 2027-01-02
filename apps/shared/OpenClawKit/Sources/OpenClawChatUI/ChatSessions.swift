@@ -907,6 +907,10 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
         self.archived == true
     }
 
+    var isSideChat: Bool {
+        self.createdSurface == "side-chat"
+    }
+
     public func isSnoozed(at now: Date = .now) -> Bool {
         guard let snoozedUntil, snoozedUntil.isFinite else { return false }
         return snoozedUntil / 1000 > now.timeIntervalSince1970
