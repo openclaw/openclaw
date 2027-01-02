@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Client } from "pg";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createHotSqliteRollbackJournal } from "../../test/helpers/sqlite-hot-journal.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -10,6 +11,7 @@ import * as imageInspection from "../infra/database-engine/physical-store-inspec
 import * as physical from "../infra/database-engine/physical-store.js";
 import * as durability from "../infra/directory-durability.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
+import { observePostgresAgentClaimRelease } from "../infra/update-postgres-agent-claim-release.js";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import { PostgresRecoveryDatabaseMismatchError } from "../snapshot/database-backup-errors.js";
 import * as backup from "../snapshot/database-backup.js";
@@ -30,6 +32,41 @@ import {
 } from "./postgres-recovery.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
+
+it.each(["duplicate lease ID", "65 owned claims"] as const)(
+  "rejects %s before binding any PostgreSQL agent claim",
+  async (reason) => {
+    const owner = {
+      ownerId: randomUUID(),
+      pid: 101,
+      startTime: 1,
+      stateDir: "/state",
+      port: 19483,
+    };
+    const observer = observePostgresAgentClaimRelease(owner);
+    const first = randomUUID();
+    const count = reason === "duplicate lease ID" ? 2 : 65;
+    for (let index = 0; index < count; index++) {
+      observer.read(
+        JSON.stringify({
+          lease_id: reason === "duplicate lease ID" ? first : randomUUID(),
+          agent_id: `agent-${index}`,
+          path: `/state/agents/agent-${index}/agent/openclaw-agent.sqlite`,
+          owner_pid: owner.pid,
+          owner_start_time: owner.startTime,
+          opened_at: 1,
+          provenance: "process-v1:" + "a".repeat(64),
+        }),
+      );
+    }
+    const client = new Client();
+    const query = vi.spyOn(client, "query").mockImplementation(() => {
+      throw new Error("Unexpected database access");
+    });
+    await expect(observer.bind(client, "state", count)).resolves.toBeUndefined();
+    expect(query).not.toHaveBeenCalled();
+  },
+);
 
 function fingerprint(file: string): string {
   return createHash("sha256").update(fs.readFileSync(file)).digest("hex");

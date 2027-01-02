@@ -28,6 +28,19 @@ if (agents) {
       const execution = captureOpenClawAgentDatabaseExecution(opts);
       prepared.defer(() => execution.release());
       await prepareOpenClawAgentDatabaseExecution(opts, lock.assertCurrent);
+      if (agentId === "main" && process.argv.includes("second-writer")) {
+        const { runOpenClawAgentWorkerWrite } =
+          await import("../state/openclaw-agent-write-admission.js");
+        const { createSessionWorkerExecutionSource } =
+          await import("../config/sessions/session-worker-execution-source.js");
+        await runOpenClawAgentWorkerWrite(
+          { ...opts, admissionScope: { chatKeys: ["second-session"], postgresWriter: 1 } },
+          () =>
+            execution.prepare(
+              createSessionWorkerExecutionSource(lock.assertCurrent, "Gateway owner lost"),
+            ),
+        );
+      }
     });
   }
 }

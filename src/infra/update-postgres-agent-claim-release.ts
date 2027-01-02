@@ -151,14 +151,14 @@ export function observePostgresAgentClaimRelease(owner: CaptureGatewayOwner) {
       if (
         !row ||
         row.owner_start_time !== owner.startTime ||
-        claims.has(row.agent_id) ||
+        claims.has(row.lease_id) ||
         claims.size >= MAX_GATEWAY_RELEASE_CLAIMS ||
         row.opened_at > Date.now()
       ) {
         valid = false;
         return;
       }
-      claims.set(row.agent_id, { row, digest: sha256Hex(raw) });
+      claims.set(row.lease_id, { row, digest: sha256Hex(raw) });
     },
     async bind(client: Client, namespace: string, total?: number) {
       if (!valid || !claims.size || total !== rows + claims.size) {

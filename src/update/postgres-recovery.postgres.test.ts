@@ -2,7 +2,7 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
 import "../infra/database-engine/backup-worker.test-support.js";
 import { fork } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
@@ -1049,7 +1049,11 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       );
       const child = fork(
         new URL("./postgres-recovery-owner.process.test-support.ts", import.meta.url),
-        agents ? ["open-agents"] : [],
+        scenario.startsWith("agent claims")
+          ? ["open-agents", "second-writer"]
+          : agents
+            ? ["open-agents"]
+            : [],
         {
           env: f.env,
           execArgv: ["--import", "./scripts/tsx.mjs"],
@@ -1091,12 +1095,19 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
         }
         const agentTable = quote(f.namespace) + ".agent_database_leases";
         if (agents) {
-          expect(
-            (await f.client.query("SELECT provenance,opened_at FROM " + agentTable)).rows,
-          ).toEqual([
-            expect.objectContaining({ provenance: expect.stringMatching(/^process-v1:/) }),
-            expect.objectContaining({ provenance: expect.stringMatching(/^process-v1:/) }),
-          ]);
+          const { rows } = await f.client.query(
+            "SELECT agent_id,lease_id,provenance,opened_at FROM " +
+              agentTable +
+              " ORDER BY agent_id,lease_id",
+          );
+          expect(rows.map((row) => row.agent_id)).toEqual(
+            scenario.startsWith("agent claims") ? ["main", "main", "second"] : ["main", "second"],
+          );
+          expect(new Set(rows.map((row) => row.lease_id)).size).toBe(rows.length);
+          for (const row of rows) {
+            expect(row.provenance).toMatch(/^process-v1:/);
+            expect(Number(row.opened_at)).toBeGreaterThan(0);
+          }
           await f.client.query(
             "INSERT INTO " +
               agentTable +
@@ -1104,7 +1115,8 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
           );
           if (scenario === "agent claims NULL") {
             await f.client.query(
-              "UPDATE " + agentTable + " SET provenance=NULL WHERE agent_id='main'",
+              "UPDATE " + agentTable + " SET provenance=NULL WHERE lease_id=$1",
+              [rows[1].lease_id],
             );
           }
           if (scenario === "agent claims pid reuse") {
@@ -1386,6 +1398,45 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
           throw new Error("Expected PostgreSQL anchor");
         }
         const capturedOid = await oid(anchor.namespace);
+        const capturedAgents = quote(anchor.namespace) + ".agent_database_leases";
+        if (agents) {
+          using db = openNodeSqliteDatabase(path.join(dir, "receipts.sqlite"), { readOnly: true });
+          const receipt = db
+            .prepare("SELECT owner_release FROM prepared_postgres_recovery WHERE run_id=?")
+            .get(f.runId);
+          const proof = JSON.parse(String(receipt?.owner_release));
+          if (
+            ["agent claims NULL", "agent claims pid reuse", "agent claims unregistered"].includes(
+              scenario,
+            )
+          ) {
+            expect(proof.agentRelease).toBeUndefined();
+          } else {
+            const { rows } = await f.client.query<{ lease_id: string; path: string; raw: string }>(
+              "SELECT lease_id,path,row_to_json(t)::text AS raw FROM " +
+                capturedAgents +
+                " t WHERE owner_pid=$1 ORDER BY lease_id",
+              [child.pid],
+            );
+            const expected = rows.map((row) => {
+              const agent = readBackupEngine(row.path);
+              if (agent.engine !== "postgres") {
+                throw new Error("Expected PostgreSQL agent anchor");
+              }
+              const stat = fs.lstatSync(row.path, { bigint: true });
+              return {
+                leaseId: row.lease_id,
+                digest: createHash("sha256").update(row.raw).digest("hex"),
+                fileIdentity: `${stat.dev}:${stat.ino}`,
+                storeId: agent.storeId,
+                namespace: agent.namespace,
+              };
+            });
+            expect(expected).toHaveLength(scenario.startsWith("agent claims") ? 3 : 2);
+            expect(proof.agentRelease?.claims).toHaveLength(expected.length);
+            expect(proof.agentRelease.claims).toEqual(expect.arrayContaining(expected));
+          }
+        }
         if (scenario === "agent claims tampered binding") {
           using db = openNodeSqliteDatabase(path.join(dir, "receipts.sqlite"));
           const row = db
@@ -1398,22 +1449,6 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
               .prepare("UPDATE prepared_postgres_recovery SET owner_release=? WHERE run_id=?")
               .run(JSON.stringify(proof), f.runId).changes,
           ).toBe(1);
-        }
-
-        const capturedAgents = quote(anchor.namespace) + ".agent_database_leases";
-        if (agents) {
-          using db = openNodeSqliteDatabase(path.join(dir, "receipts.sqlite"), { readOnly: true });
-          const row = db
-            .prepare("SELECT owner_release FROM prepared_postgres_recovery WHERE run_id=?")
-            .get(f.runId);
-          const proof = JSON.parse(String(row?.owner_release));
-          expect(proof.agentRelease?.claims.length).toBe(
-            ["agent claims NULL", "agent claims pid reuse", "agent claims unregistered"].includes(
-              scenario,
-            )
-              ? undefined
-              : 2,
-          );
         }
 
         if (scenario === "still live") {
@@ -1461,7 +1496,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
               agentTable +
               " SELECT * FROM " +
               capturedAgents +
-              " WHERE agent_id='main'",
+              " WHERE agent_id='main' ORDER BY lease_id LIMIT 1",
           );
           if (scenario === "agent claims replaced") {
             await f.client.query(
