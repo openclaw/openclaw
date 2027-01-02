@@ -79,8 +79,7 @@ export function settleQueuedChatSendFailure(
   const setState = deliveryStateWriter(host, storageMode, id);
   const reason =
     err instanceof GatewayRequestError ? asOptionalRecord(err.details)?.reason : undefined;
-  const refusedFirstMessage =
-    err instanceof GatewayRequestError && !queued.expectedLeafEntryId && !queued.sessionId;
+  const refusedFirstMessage = err instanceof GatewayRequestError && !queued.expectedLeafEntryId;
   const rejectionState =
     reason === "chat-request-conflict"
       ? "held"
