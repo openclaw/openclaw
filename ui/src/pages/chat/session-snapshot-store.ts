@@ -31,6 +31,7 @@ import {
   accessSidebarSnapshot,
   sidebarRecordBytes,
   SIDEBAR_SNAPSHOT_PROJECTION_VERSION,
+  SNAPSHOT_MAX_AGE_MS,
   type SidebarRecord,
 } from "./session-sidebar-snapshot.ts";
 import {
@@ -224,11 +225,12 @@ async function writeSnapshotRecords(
     const oldestFirst = [...next.values()].toSorted((left, right) => left.savedAt - right.savedAt);
     let totalWeight = oldestFirst.reduce((sum, metadata) => sum + metadata.weight, 0);
     const evicted: string[] = [];
-    while (oldestFirst.length > MAX_CACHED_CHAT_SESSIONS || totalWeight > MAX_CACHED_CHAT_WEIGHT) {
-      const oldest = oldestFirst.shift();
-      if (!oldest) {
-        break;
-      }
+    const expiredBefore = Date.now() - SNAPSHOT_MAX_AGE_MS;
+    while (
+      oldestFirst[0] &&
+      (totalWeight > MAX_CACHED_CHAT_WEIGHT || oldestFirst[0].savedAt < expiredBefore)
+    ) {
+      const oldest = oldestFirst.shift()!;
       totalWeight -= oldest.weight;
       snapshotStore.delete(oldest.sessionKey);
       metadataStore.delete(oldest.sessionKey);

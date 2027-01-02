@@ -22,7 +22,7 @@ export type SidebarRecord = json.SnapshotValue<typeof sidebarRecordsSchema>[numb
 export const SIDEBAR_SNAPSHOT_PROJECTION_VERSION = 7;
 export const sidebarRecordBytes = (record: SidebarRecord) =>
   new TextEncoder().encode(JSON.stringify(record)).byteLength;
-const SIDEBAR_SNAPSHOT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+export const SNAPSHOT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 export async function accessSidebarSnapshot<Model>(
   key: string,
@@ -50,7 +50,7 @@ export async function accessSidebarSnapshot<Model>(
     const pendingWrite =
       incoming &&
       previous?.projectionVersion === incoming.projectionVersion &&
-      Date.now() - previous.savedAt <= SIDEBAR_SNAPSHOT_MAX_AGE_MS &&
+      Date.now() - previous.savedAt <= SNAPSHOT_MAX_AGE_MS &&
       JSON.stringify(previous.model) === JSON.stringify(incoming.model)
         ? undefined
         : incoming;
@@ -73,11 +73,7 @@ export async function accessSidebarSnapshot<Model>(
         continue;
       }
       bytes += sidebarRecordBytes(record);
-      if (
-        count++ >= 8 ||
-        bytes > 512 * 1024 ||
-        Date.now() - record.savedAt > SIDEBAR_SNAPSHOT_MAX_AGE_MS
-      ) {
+      if (count++ >= 8 || bytes > 512 * 1024 || Date.now() - record.savedAt > SNAPSHOT_MAX_AGE_MS) {
         store.delete(record.sessionKey);
       } else if (record.sessionKey === key) {
         result = admitted ?? null;

@@ -125,11 +125,11 @@ saved.
 - Anyone with access to the browser profile can read its cached data. Clearing
   site data removes it, including drafts and sign-in state.
 
-| Cached item       | Limit                                                                     |
-| ----------------- | ------------------------------------------------------------------------- |
-| Session list      | 30-day expiry                                                             |
-| Transcript        | 80 most recent rows per conversation; older history loads as you scroll   |
-| Inline thumbnails | 32 thumbnails, 8 MiB total, 256 KiB each; no animated or full-size images |
+| Cached item       | Limit                                                                                                                                                                                                                        |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Session list      | 30-day expiry                                                                                                                                                                                                                |
+| Transcript        | 80 most recent rows per conversation, about 24 million characters in total (oldest copies go first); a copy not opened or updated for 30 days goes the next time the browser saves a chat; older history loads as you scroll |
+| Inline thumbnails | 32 thumbnails, 8 MiB total, 256 KiB each; no animated or full-size images                                                                                                                                                    |
 
 ## Queued session changes
 
