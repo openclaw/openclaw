@@ -147,8 +147,11 @@ export async function buildRuntimeFactsContext(
   });
   const { lists, results } = subagentContext ?? {};
   if (lists || results || canSpawn) {
+    const noLists = canSpawn
+      ? "none"
+      : "Not checked this turn; an earlier list may be out of date.";
     facts.push(
-      { kind: "conversation-data", text: lists ?? `${SUBAGENT_SNAPSHOT_HEADINGS[0]}\nnone` },
+      { kind: "conversation-data", text: lists ?? `${SUBAGENT_SNAPSHOT_HEADINGS[0]}\n${noLists}` },
       { kind: "conversation-data", text: results ?? `${PENDING_RESULTS_HEADING}\nnone` },
     );
   }

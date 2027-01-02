@@ -275,15 +275,14 @@ it("resends a waiting result once after notes stored by 2026.12", async () => {
   expect(omitCarriedSnapshots([...stored, carry(sent)])(current)).toEqual([]);
 });
 
-it("clears the carried list when a turn without spawning only has a waiting result", async () => {
+it("marks the carried list unchecked when a turn without spawning has a waiting result", async () => {
   seed({ runId: "helper", execution: { status: "running", startedAt: Date.now() } });
   const spawning = await turnFacts("sessions_spawn");
   expect(spawning[0]?.text).toContain("run=helper");
-  await resetSubagentRegistryForTests({ persist: false });
   seedResult({ runId: "waiting" });
   const sent = omitCarriedSnapshots([carry(spawning)])(await turnFacts());
   expect(sent.map((fragment) => fragment.text)).toEqual([
-    "## Active Subagents\nnone",
+    "## Active Subagents\nNot checked this turn; an earlier list may be out of date.",
     expect.stringContaining('run_json="waiting"'),
   ]);
 });
