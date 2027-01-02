@@ -492,12 +492,12 @@ export function renderSessionLeadingState(props: {
   );
   const runningLabel = createMemo(() => {
     const label = waitLabel();
+    const hidden = session().subagentSummary;
     return !ownRunActive() && label
       ? t(label)
       : subagentsWorking() && (!ownRunActive() || ownRunQueued())
         ? t(
-            session().subagentSummary?.runningChildCount ===
-              (session().subagentSummary?.runningSideChatCount ?? 0)
+            hidden && hidden.runningChildCount === hidden.runningSideChatCount
               ? "sessionsView.sideChatWorking"
               : "sessionsView.subagentsWorking",
           )

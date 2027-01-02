@@ -58,21 +58,20 @@ function summarizeChildren(
         ])
       : child.attention;
     childAttention.push(attention);
-    unreadChildCount +=
-      Number(
-        onlySubagents && !child.isSideChat ? isAcknowledgeableHiddenRun(child) : child.unread,
-      ) + (descendants?.unreadChildCount ?? 0);
+    const unread =
+      onlySubagents && !child.isSideChat ? isAcknowledgeableHiddenRun(child) : child.unread;
+    unreadChildCount += Number(unread) + (descendants?.unreadChildCount ?? 0);
     const visuallyActive = child.isRunVisuallyActive ?? child.hasActiveRun;
-    runningChildCount +=
-      Number(childShowsParentWorking(child)) + (descendants?.runningChildCount ?? 0);
-    runningSideChatCount += Number(child.isSideChat && childShowsParentWorking(child));
+    const running = Number(childShowsParentWorking(child));
+    runningChildCount += running + (descendants?.runningChildCount ?? 0);
+    runningSideChatCount += child.isSideChat ? running : 0;
     queuedChildCount +=
       Number(visuallyActive && child.status === "queued") + (descendants?.queuedChildCount ?? 0);
     workspaceConflictCount += onlySubagents
       ? (child.ownWorkspaceConflictCount ?? 0) + (descendants?.workspaceConflictCount ?? 0)
       : (child.workspaceConflictCount ?? 0);
     if (onlySubagents) {
-      if (child.isSideChat ? child.unread : isAcknowledgeableHiddenRun(child)) {
+      if (unread) {
         unreadHiddenRuns.push(child);
       }
       unreadHiddenRuns.push(...(descendants?.unreadHiddenRuns ?? []));
