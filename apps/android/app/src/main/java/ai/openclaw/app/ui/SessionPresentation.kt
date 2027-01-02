@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.isSessionRunActive
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,11 +88,12 @@ internal fun SessionSignalMark(
   spinnerSize: Dp = 20.dp,
   spinnerStroke: Dp = 2.5.dp,
   dotSize: Dp = 9.dp,
+  decisionTint: Color = ClawTheme.colors.warning,
 ) {
   when (signal) {
     SessionSignal.Decision -> {
       val question = request?.first?.kind == SidebarAttentionKind.Question
-      SignalIcon(if (question) R.drawable.ic_symbol_help_outline else R.drawable.ic_symbol_approval, iconSize, ClawTheme.colors.warning)
+      SignalIcon(if (question) R.drawable.ic_symbol_help_outline else R.drawable.ic_symbol_approval, iconSize, decisionTint)
     }
 
     SessionSignal.Failed -> {
@@ -165,6 +168,8 @@ internal fun ChatSessionEntry.declaresAttention(nowMs: Long): Boolean = agentSta
 
 internal val ChatSessionEntry.activityAtMs: Long? get() = lastActivityAt ?: updatedAtMs
 
+private fun clockPattern(use24Hour: Boolean) = if (use24Hour) "H:mm" else "h:mm"
+
 internal fun sessionTimeLabel(
   atMs: Long,
   nowMs: Long,
@@ -178,7 +183,7 @@ internal fun sessionTimeLabel(
   val pattern =
     when {
       days <= 0L -> {
-        if (use24Hour) "H:mm" else "h:mm"
+        clockPattern(use24Hour)
       }
 
       days == 1L -> {
@@ -200,4 +205,16 @@ internal fun sessionTimeLabel(
       }
     }
   return DateTimeFormatter.ofPattern(pattern, locale).format(at)
+}
+
+@Composable
+internal fun rememberSessionRequests(viewModel: MainViewModel): SessionRequests {
+  val questions by viewModel.chatQuestions.collectAsState()
+  val approvals by viewModel.execApprovalInbox.collectAsState()
+  val defaultAgentId by viewModel.gatewayDefaultAgentId.collectAsState()
+  val ownerAgentId by viewModel.chatSessionOwnerAgentId.collectAsState()
+  val gatewayId by viewModel.activeGatewayStableId.collectAsState()
+  return remember(questions, approvals, defaultAgentId, ownerAgentId, gatewayId) {
+    SessionRequests(sidebarAttentionRequests(questions, approvals.approvals, defaultAgentId), ownerAgentId ?: defaultAgentId, gatewayId)
+  }
 }

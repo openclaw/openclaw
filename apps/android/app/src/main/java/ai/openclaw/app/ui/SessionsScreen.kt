@@ -1,6 +1,5 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.PersonalSessionPinAccess
 import ai.openclaw.app.R
@@ -8,6 +7,7 @@ import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.SIDEBAR_SESSION_ROSTER_LIMIT
 import ai.openclaw.app.chat.SessionSnooze
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.operatorScopesAllowWrite
 import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawLoadingState
 import ai.openclaw.app.ui.design.ClawPageTitle
@@ -18,10 +18,12 @@ import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTheme
 import android.text.format.DateFormat
+import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,7 +39,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.Search
@@ -89,10 +91,13 @@ internal fun SessionsScreen(
   showSidebarButton: Boolean,
   onOpenSidebar: () -> Unit,
   sessionActions: SessionActions,
-  onOpenChat: () -> Unit,
+  boardOpen: Boolean,
+  onBoardOpenChange: (Boolean) -> Unit,
+  onOpenSession: (ChatSessionEntry) -> Unit,
   onNewChat: () -> Unit,
   onOpenSearch: () -> Unit,
   onOpenAutomations: () -> Unit,
+  onOpenGateway: () -> Unit,
 ) {
   val sessions by viewModel.chatSessions.collectAsState()
   val chatSessionKey by viewModel.chatSessionKey.collectAsState()
@@ -100,6 +105,7 @@ internal fun SessionsScreen(
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
   val isConnected = connection.isConnected
   val sessionCreating by viewModel.chatSessionCreating.collectAsState()
+  val rosterRead by viewModel.sessionRosterRead.collectAsState()
   val coroutineScope = rememberCoroutineScope()
   var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
   var expandedSessionKeys by
@@ -166,6 +172,8 @@ internal fun SessionsScreen(
     } else {
       listOf(SessionTreeSection(title = null, entries = visibleSessions.map { SessionTreeEntry(it, depth = 0, hasChildren = false) }))
     }
+  val operatorScopes by viewModel.operatorScopes.collectAsState()
+  val canWake = filter == SessionFilter.Snoozed && isConnected && operatorScopesAllowWrite(operatorScopes)
   val use24Hour = DateFormat.is24HourFormat(LocalContext.current)
   val listState = rememberSaveable(filter, activeGatewayStableId, saver = LazyListState.Saver) { LazyListState() }
 
@@ -194,7 +202,13 @@ internal fun SessionsScreen(
     }
   }
 
-  Box(Modifier.fillMaxSize().background(ClawTheme.colors.canvas).windowInsetsPadding(WindowInsets.safeDrawing)) {
+  BoxWithConstraints(Modifier.fillMaxSize().background(ClawTheme.colors.canvas).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    val boardFits = maxWidth >= sessionBoardMinWidth
+    if (boardOpen && boardFits) {
+      BackHandler { onBoardOpenChange(false) }
+      SessionBoard(visibleSessions, requests, needsDecision, onBack = { onBoardOpenChange(false) }, onOpenSession = onOpenSession)
+      return@BoxWithConstraints
+    }
     LazyColumn(
       modifier =
         Modifier
@@ -205,21 +219,26 @@ internal fun SessionsScreen(
       state = listState,
       contentPadding = PaddingValues(top = sessionListTop, bottom = sessionListBottom),
     ) {
-      if (!isConnected) item(key = "connection") { SessionsConnectionStrip(connection, viewModel::refreshGatewayConnection) }
+      if (!isConnected) item(key = "connection") { GatewayConnectionStrip(connection, viewModel::refreshGatewayConnection, onOpenGateway) }
       if (visibleSessions.isEmpty()) {
         item(key = "empty") {
           Box(Modifier.fillParentMaxHeight(0.7f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             when {
-              browser.loading -> {
+              browser.loading || (isConnected && filter != SessionFilter.Archived && rosterRead == null) -> {
                 ClawLoadingState(title = nativeString("Loading sessions"))
               }
 
-              browser.unavailable || (!isConnected && sessions.isEmpty()) -> {
+              browser.unavailable || (sessions.isEmpty() && (!isConnected || rosterRead == false)) -> {
                 ClawEmptyState(
                   title = nativeString("Couldn’t load sessions"),
                   icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
                   status = ClawStatus.Danger,
-                  action = { ClawSecondaryButton(text = nativeString("Try again"), onClick = viewModel::refreshCurrentChatSessionWindow) },
+                  action =
+                    if (gatewayDeniesAccess(connection)) {
+                      null
+                    } else {
+                      { ClawSecondaryButton(text = nativeString("Try again"), onClick = viewModel::refreshCurrentChatSessionWindow) }
+                    },
                 )
               }
 
@@ -247,9 +266,10 @@ internal fun SessionsScreen(
             ClawSectionLabel(nativeString("Recent"), Modifier.padding(start = 20.dp, top = 14.dp, end = 20.dp, bottom = 4.dp))
           }
         }
-        items(section.entries, key = { it.session.key }) { treeEntry ->
+        itemsIndexed(section.entries, key = { _, entry -> entry.session.key }) { index, treeEntry ->
           val session = treeEntry.session
           SessionRow(
+            endsFamily = (section.entries.getOrNull(index + 1)?.depth ?: 0) == 0,
             entry = treeEntry,
             request = requests.of(session),
             needsDecision = needsDecision(session),
@@ -266,11 +286,9 @@ internal fun SessionsScreen(
                 collapsedDecisionKeys = collapsedDecisionKeys - session.key
               }
             },
-            onClick = {
-              viewModel.switchChatSession(session.key, session.ownerAgentId)
-              onOpenChat()
-            },
+            onClick = { onOpenSession(session) },
             onOpenActions = { sessionActions.openMenu(session) },
+            onWake = { sessionActions.wake(session) }.takeIf { canWake },
           )
         }
       }
@@ -289,6 +307,11 @@ internal fun SessionsScreen(
         onDismiss = { filterMenuExpanded = false },
         onFilterChange = onFilterChange,
         onOpenAutomations = onOpenAutomations,
+        onOpenBoard =
+          {
+            onFilterChange(SessionFilter.Recent)
+            onBoardOpenChange(true)
+          }.takeIf { boardFits },
       )
     }
     SessionsBottomBar(
@@ -346,25 +369,6 @@ internal fun SessionsScreen(
           viewModel.deleteChatSessionGroup(group, expectedGatewayStableId = target.gatewayStableId)
         }
       },
-    )
-  }
-}
-
-@Composable
-private fun SessionsConnectionStrip(
-  connection: GatewayConnectionDisplay,
-  onRetry: () -> Unit,
-) {
-  val modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-  if (connection.statusText.contains("connecting", ignoreCase = true)) {
-    ClawStatusStrip(nativeString("Reconnecting"), modifier)
-  } else {
-    ClawStatusStrip(
-      text = nativeString("Offline"),
-      modifier = modifier,
-      icon = ImageVector.vectorResource(R.drawable.ic_symbol_cloud_off),
-      actionLabel = nativeString("Retry"),
-      onAction = onRetry,
     )
   }
 }
@@ -440,6 +444,7 @@ private fun SessionFilterMenu(
   onDismiss: () -> Unit,
   onFilterChange: (SessionFilter) -> Unit,
   onOpenAutomations: () -> Unit,
+  onOpenBoard: (() -> Unit)?,
 ) {
   AppDropdownMenu(
     expanded = expanded,
@@ -457,6 +462,12 @@ private fun SessionFilterMenu(
     SessionFilterRow(nativeString("Automations"), selected = false, icon = R.drawable.ic_symbol_arrow_forward) {
       onDismiss()
       onOpenAutomations()
+    }
+    onOpenBoard?.let { openBoard ->
+      SessionFilterRow(nativeString("Session board"), selected = false, icon = R.drawable.ic_symbol_arrow_forward) {
+        onDismiss()
+        openBoard()
+      }
     }
   }
 }
@@ -522,9 +533,8 @@ private fun SessionDeleteDialog(
 ) {
   AppAlertDialog(
     onDismissRequest = onDismiss,
-    containerColor = ClawTheme.colors.surfaceRaised,
-    title = { Text(title, style = ClawTheme.type.section, color = ClawTheme.colors.text) },
-    text = { Text(text, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted) },
+    title = { Text(title) },
+    text = { Text(text) },
     confirmButton = {
       TextButton(onClick = onConfirm) {
         Text(nativeString("Delete"), color = ClawTheme.colors.danger)
@@ -548,8 +558,7 @@ private fun SessionTextDialog(
   var value by rememberSaveable(stateKey) { mutableStateOf(initialValue) }
   AppAlertDialog(
     onDismissRequest = onDismiss,
-    containerColor = ClawTheme.colors.surfaceRaised,
-    title = { Text(title, style = ClawTheme.type.section, color = ClawTheme.colors.text) },
+    title = { Text(title) },
     text = {
       OutlinedTextField(
         value = value,

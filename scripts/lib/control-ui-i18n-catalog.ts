@@ -407,7 +407,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
                 "contextDeferredEstimate",
               ]
             : name === "contextOffline"
-              ? ["contextUnavailable", "contextReserve"]
+              ? ["contextUnavailable", "contextUsageUnavailable", "contextReserve"]
               : name === "contextExactCount"
                 ? [
                     "contextFreeShort",

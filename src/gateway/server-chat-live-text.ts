@@ -39,7 +39,10 @@ export function projectChatStatusEvent(
   event: Pick<AgentEventPayload, "seq" | "data">,
   identity: { runId: string; sessionKey: string; agentId?: string; spawnedBy?: string | null },
 ): ChatStatusEvent | undefined {
-  if (event.data.phase === "retrying" && event.data.reason === "offline") {
+  if (
+    event.data.phase === "retrying" &&
+    (event.data.reason === "offline" || event.data.reason === "silent")
+  ) {
     return undefined;
   }
   const payload = {

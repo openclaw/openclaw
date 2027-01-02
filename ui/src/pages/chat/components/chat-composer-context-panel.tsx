@@ -210,6 +210,12 @@ export function ChatComposerContextPanel(
       const values = total ?? context;
       const bound = (value: string) => (total?.().partial ? "≥ " : "") + value;
       const tokens = (key: "input" | "output") => bound(formatStat(values()[key]));
+      const inputLabel = () =>
+        t(
+          total
+            ? "chat.composer.contextUsage.inputShort"
+            : "chat.composer.contextUsage.runInputExcludingCache",
+        );
       const cost = () => {
         if (total?.().unpriced) {
           return t("chat.composer.contextUsage.unpriced");
@@ -229,7 +235,7 @@ export function ChatComposerContextPanel(
             title={
               columns().includes("input")
                 ? undefined
-                : `${t("chat.composer.contextUsage.inputShort")} ${tokens("input")} · ${t("chat.composer.contextUsage.outputShort")} ${tokens("output")}`
+                : `${inputLabel()} ${tokens("input")} · ${t("chat.composer.contextUsage.outputShort")} ${tokens("output")}`
             }
           >
             {t(

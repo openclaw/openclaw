@@ -41,21 +41,30 @@ export type ContextReportProps = {
 type ContextReportSnapshot = ReturnType<ReturnType<typeof sessionContextReportsForGateway>["get"]>;
 
 export function ChatContextReport(
-  props: ContextReportProps & {
+  props: Omit<ContextReportProps, "used"> & {
+    used?: number;
     children: (read: () => ContextReportSnapshot, refresh: () => Promise<void>) => Element;
   },
 ) {
   const binding = createMemo(
-    () => ({
-      gateway: props.gateway,
-      sessionKey: props.session.key,
-      agentId: props.agentId,
-      sessionId: props.session.sessionId,
-      model: props.session.activeModel || props.session.model,
-      provider:
-        (props.session.activeModel && props.session.activeModelProvider) ||
-        props.session.modelProvider,
-    }),
+    () => {
+      const { key, sessionId, model, modelProvider, activeModel, activeModelProvider } =
+        props.session;
+      const hasAlternateRoute =
+        activeModel &&
+        activeModelProvider &&
+        (activeModel !== model || activeModelProvider !== modelProvider);
+      return {
+        gateway: props.gateway,
+        sessionKey: key,
+        agentId: props.agentId,
+        sessionId,
+        model: activeModel && !activeModelProvider ? activeModel : model,
+        provider: modelProvider,
+        activeModel: hasAlternateRoute ? activeModel : undefined,
+        activeProvider: hasAlternateRoute ? activeModelProvider : undefined,
+      };
+    },
     {
       equals: (a, b) =>
         a.gateway === b.gateway &&
@@ -63,7 +72,9 @@ export function ChatContextReport(
         a.agentId === b.agentId &&
         a.sessionId === b.sessionId &&
         a.model === b.model &&
-        a.provider === b.provider,
+        a.provider === b.provider &&
+        a.activeModel === b.activeModel &&
+        a.activeProvider === b.activeProvider,
     },
   );
   return (

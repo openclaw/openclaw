@@ -20,6 +20,7 @@ const catalog = {
         cacheExpired: "expired",
         cacheWarmHint: "Prompt cache time left. Replies sent after it runs out cost more.",
         inputShort: "In",
+        runInputExcludingCache: "In (excluding reported cache)",
         outputShort: "Out",
         costShort: "Cost",
         cacheShort: "Cache",

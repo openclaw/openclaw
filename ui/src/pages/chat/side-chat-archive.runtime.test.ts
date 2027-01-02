@@ -1,4 +1,4 @@
-// @vitest-environment node
+// @vitest-environment jsdom
 import { expect, it, vi } from "vitest";
 import { holdArchive } from "../../components/session-archive-hold.ts";
 import type { PaneSessionChangeOptions, SplitPanePage } from "./chat-pane-shared.ts";

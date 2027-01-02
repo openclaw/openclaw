@@ -66,6 +66,7 @@ export type ChatEvent = {
   deltaText?: string;
   replace?: boolean;
   errorMessage?: string;
+  stopReason?: string;
   localModelMayStillBeFinishing?: boolean;
 };
 

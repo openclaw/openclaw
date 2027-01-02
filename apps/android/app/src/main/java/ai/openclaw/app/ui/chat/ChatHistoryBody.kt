@@ -2,13 +2,16 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.GatewayExecApprovalRecord
 import ai.openclaw.app.R
+import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
+import ai.openclaw.app.chat.ChatDisplayOptions
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatHistoryPart
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatMessageReply
 import ai.openclaw.app.chat.ChatOutboxAttachment
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatPeer
@@ -16,25 +19,24 @@ import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatReactionSummary
+import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSubagent
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.ChatWorkspaceConflict
 import ai.openclaw.app.chat.MessageSpeechState
+import ai.openclaw.app.chat.isUnsavedLocalChat
 import ai.openclaw.app.chat.pendingConnectorSignIns
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
 import ai.openclaw.app.gateway.GatewayMediaKind
-import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.i18n.nativeText
-import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.ui.TabletopPaneBounds
-import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawSpinner
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.EaseOut
@@ -62,17 +64,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -89,6 +93,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -100,7 +105,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.LayoutDirection
@@ -142,6 +146,7 @@ internal fun ChatMessageList(
   prepareFullMessageRead: (ChatMessage) -> ChatController.FullMessageRead?,
   session: ChatSessionEntry?,
   messages: List<ChatMessage>,
+  display: ChatDisplayOptions,
   sideAnswers: Map<String, String>,
   messageReactions: Map<String, List<ChatReactionSummary>>,
   reactionViewerId: String?,
@@ -149,6 +154,8 @@ internal fun ChatMessageList(
   origins: ChatOriginNavigation,
   subagents: List<ChatSubagent>,
   onOpenSubagent: (ChatSubagent?) -> Unit,
+  findQuery: String?,
+  onFindClose: () -> Unit,
   onReact: ((String, String, Boolean) -> Unit)?,
   historyLoading: Boolean,
   historyAccess: ChatHistoryAccess,
@@ -159,6 +166,8 @@ internal fun ChatMessageList(
   localSendAdmission: String?,
   activeRunCount: Int,
   waitingForApproval: Boolean,
+  replyPhase: ChatReplyPhase,
+  messageDelivery: (ChatMessage) -> ChatMessageDelivery?,
   activeRunId: String?,
   activeRunThinking: Boolean,
   pendingToolCalls: List<ChatPendingToolCall>,
@@ -173,14 +182,18 @@ internal fun ChatMessageList(
   showRecovery: Boolean,
   outboxItems: List<ChatOutboxItem>,
   recoveryOutboxItems: List<ChatOutboxItem>,
-  onRetryOutbox: (String) -> Unit,
+  onRetryOutbox: (id: String, text: String?) -> Unit,
   onDeleteOutbox: (String) -> Unit,
+  onOpenDelivery: (ChatOutboxItem) -> Unit,
   onResolveQuestion: (ChatQuestionPrompt, Map<String, List<String>>) -> Unit,
   onQuestionDraftChanged: (ChatQuestionPrompt, (ChatQuestionDraft) -> ChatQuestionDraft) -> Unit,
   onSkipQuestion: (ChatQuestionPrompt) -> Unit,
   onOpenDesktop: (ChatQuestionPrompt) -> Unit,
-  onStarterPrompt: (String) -> Unit,
-  onReplyMessage: (String) -> Unit,
+  modifier: Modifier = Modifier,
+  newChat: @Composable (Modifier) -> Unit = {},
+  onReplyMessage: (ChatReplyTarget) -> Unit,
+  onReplyInNewChat: ((ChatReplyTarget) -> Unit)? = null,
+  originalRequest: ChatOriginalRequest? = null,
   onQuoteText: (String) -> Unit,
   sessionActionsEnabled: Boolean,
   onRewindMessage: (String) -> Unit,
@@ -194,14 +207,16 @@ internal fun ChatMessageList(
   loadImageArtifact: suspend (String) -> GatewayLoadedImage?,
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   loadOutboxImagePreview: suspend (ChatOutboxAttachment) -> ByteArray?,
-  modifier: Modifier = Modifier,
   tabletopPanes: TabletopPaneBounds?,
   features: List<DisplayFeature>,
   conversationStatus: @Composable () -> Unit,
   nodePermissionRetryEnabled: Boolean = false,
   onRetryNodePermission: (String) -> Unit = {},
-  browser: @Composable (Dp) -> Unit,
   detailsExpanded: Boolean,
+  browserTabs: Map<String, ChatBrowserTab>,
+  onOpenBrowserTab: (ChatBrowserTab) -> Unit,
+  turnAutomations: Map<String, List<String>>,
+  automationReceipts: @Composable (List<String>) -> Unit,
   header: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
   composer: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
 ) {
@@ -219,7 +234,7 @@ internal fun ChatMessageList(
   var openActivity by rememberSaveable(fullMessageOwner, selectionGeneration) { mutableStateOf<String?>(null) }
   val connectorSignIns = remember(messages) { pendingConnectorSignIns(messages) }
   val timeline =
-    remember(history, connectorSignIns, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, approvals, streamingAssistantText, outboxItems, recoveryOutboxItems) {
+    remember(history, connectorSignIns, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, approvals, streamingAssistantText, outboxItems, recoveryOutboxItems, display) {
       history
         .buildTimeline(
           pendingRunCount = activeRunCount,
@@ -232,8 +247,11 @@ internal fun ChatMessageList(
           approvals = approvals,
           activeRunId = activeRunId,
           subagentRunning = subagentRunning && !gatewayOffline && healthOk,
+          display = display,
         )
     }
+  val findMatches = remember(timeline.items, messages, findQuery) { findQuery?.takeIf(String::isNotBlank)?.let { findInChat(timeline.items, messages, it) } }
+  var reveal by remember(fullMessageOwner, selectionGeneration) { mutableStateOf<String?>(null) }
   val readerScroll =
     rememberChatReaderScrollController(
       sessionKey = readerKey,
@@ -247,7 +265,7 @@ internal fun ChatMessageList(
       onLoadOlderHistory = { if (!gatewayOffline) onLoadHistoryPage(ChatHistoryPart.Older) },
     )
 
-  val onJumpToLatest = readerScroll.jumpToLatest.takeIf { readerScroll.showJumpToLatest }
+  val onJumpToLatest = readerScroll.jumpToLatest.takeIf { readerScroll.showJumpToLatest && findMatches == null }
   val density = LocalDensity.current
   val listState = readerScroll.listState
   val touchTarget = ClawTheme.spacing.touchTarget
@@ -258,7 +276,6 @@ internal fun ChatMessageList(
     val row = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == chatTimelineItemKey(item) }
     return ChatReturnPoint(sessionKey, fullMessageOwner.agentId, item.sourceEntryId, row?.offset ?: 0)
   }
-  val headerTextHeight = minimumChatLineHeight(chatProjectStyle()) + minimumChatLineHeight(chatTitleStyle())
   val readerLineHeight = minimumChatLineHeight(ClawTheme.type.body)
   val jumpFadeStart = 80.dp
   val jumpFadeEnd = 47.dp
@@ -274,10 +291,6 @@ internal fun ChatMessageList(
       }
     }
   val floatJump = onJumpToLatest != null && !detailsExpanded && canFloatJump
-  val minimumHeaderHeight =
-    with(density) {
-      maxOf(ClawTheme.spacing.touchTarget.roundToPx(), headerTextHeight).toDp()
-    }
   val minimumReaderHeight =
     with(density) {
       maxOf(ClawTheme.spacing.touchTarget.roundToPx(), readerLineHeight).toDp()
@@ -288,7 +301,7 @@ internal fun ChatMessageList(
     tabletopPanes = tabletopPanes,
     features = features,
     minimumInputHeight = minimumChatInputHeight(),
-    minimumHeaderHeight = minimumHeaderHeight,
+    minimumHeaderHeight = chatHeaderHeight,
     minimumReaderHeight = minimumReaderHeight,
     touchTarget = touchTarget,
     modifier = modifier,
@@ -296,6 +309,24 @@ internal fun ChatMessageList(
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
     transcript = { dockGap, headerInset ->
+      SideEffect { anchors.readingTop = { with(density) { headerInset().toPx() } } }
+      val context = LocalContext.current
+      val scope = rememberCoroutineScope()
+      var original by remember(fullMessageOwner) { mutableStateOf<String?>(null) }
+      val openOriginal: (String) -> Unit = { entryId ->
+        val index = timeline.items.indexOfFirst { it.holds(entryId) }
+        if (index < 0) {
+          Toast.makeText(context, nativeString("Original message unavailable"), Toast.LENGTH_SHORT).show()
+        } else {
+          original = entryId
+          readerScroll.navigation.launch(scope) { readerScroll.listState.animateScrollToItem(index + if (historyPaging.hasNewer) 1 else 0) }
+        }
+      }
+      val outboxReference = @Composable { item: ChatOutboxItem ->
+        item.delivery.replyToId?.let { ChatReplyReference(ChatMessageReply(it).withOriginal(messages, peers), agentName, openOriginal) }
+        Unit
+      }
+      LaunchedEffect(originalRequest) { originalRequest?.let { openOriginal(it.entryId) } }
       val readers = remember(fullMessageOwner, readerScroll.navigation) { ChatReaders(onQuoteText, readerScroll.navigation::pause) }
       CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation, LocalChatReaders provides readers) {
         readers.Sheet()
@@ -305,44 +336,70 @@ internal fun ChatMessageList(
           selectionGeneration = selectionGeneration,
           catalogRevision = gatewayCatalogRevision,
           prepareRead = prepareFullMessageRead,
+          quotes = { message ->
+            ChatPassageQuotes(
+              here = { onReplyMessage(ChatReplyTarget(agentName, it, message.entryId, excerpt = true)) },
+              newChat = onReplyInNewChat?.let { open -> { open(ChatReplyTarget(agentName, it, excerpt = true)) } },
+            )
+          },
         ) { openFullMessage, loadedMessage ->
-          // Only replies already behind the newest one at opening fold, so nothing collapses while it is being read.
-          val foldBefore = remember(fullMessageOwner, messages.any { it.role == "assistant" }) { messages.lastOrNull { it.role == "assistant" }?.timestampMs }
+          // Decided once at opening, so nothing collapses while it is being read, not even the first reply of a new chat.
+          val newestAtOpening = remember(fullMessageOwner, messages.isNotEmpty()) { messages.lastOrNull { it.role == "assistant" }?.timestampMs }
           val messageBubble: @Composable (ChatTimelineItem.Message) -> Unit = { item ->
             val longReply = item.message.role == "assistant" && isLongChatReply(item.message.content)
-            ChatBubble(
-              messageId = item.message.id,
-              entryId = item.message.entryId,
-              role = item.message.role,
-              live = false,
-              content = item.message.content.filter { it.toolActivity == null },
-              agentName = agentName,
-              details = chatMessageDetails(item.message),
-              interrupted = item.message.interrupted,
-              reactions = messageReactions[item.message.entryId].orEmpty(),
-              reactionViewerId = reactionViewerId,
-              onReact = onReact,
-              onReplyMessage = onReplyMessage,
-              sessionActionsEnabled = sessionActionsEnabled,
-              onRewindMessage = onRewindMessage,
-              onForkMessage = onForkMessage,
-              speechState = speechState,
-              onToggleListen = onToggleListen,
-              inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
-              embedScriptsAllowed = embedScriptsAllowed,
-              inlineWidgetResolverReady = healthOk,
-              resolveInlineWidgetResource = resolveInlineWidgetResource,
-              loadImageArtifact = loadImageArtifact,
-              loadMediaArtifact = loadMediaArtifact,
-              inboundMediaBasePath = inboundMediaBasePath,
-              peer = peers[item.message.id],
-              onReadFull = { openFullMessage(item.message) }.takeIf { item.message.canReadFullMessage || longReply },
-              fullContent = if (item.message.canReadFullMessage) loadedMessage(item.message) else item.message.content,
-              truncated = item.message.canReadFullMessage,
-              folded = (item.message.canReadFullMessage || longReply) && (item.message.timestampMs ?: Long.MAX_VALUE) < (foldBefore ?: Long.MIN_VALUE),
-            )
+            val bubble: @Composable () -> Unit = {
+              ChatBubble(
+                messageId = item.message.id,
+                entryId = item.message.entryId,
+                role = item.message.role,
+                live = false,
+                content = item.message.content.filter { it.toolActivity == null },
+                agentName = agentName,
+                onReplyInNewChat = onReplyInNewChat,
+                repliesTo = item.message.replyTo?.withOriginal(messages, peers),
+                onOpenOriginal = openOriginal,
+                found = original != null && item.message.entryId == original,
+                onFoundShown = { original = null },
+                details = chatMessageDetails(item.message),
+                interrupted = item.message.interrupted,
+                delivery = messageDelivery(item.message),
+                reactions = messageReactions[item.message.entryId].orEmpty(),
+                reactionViewerId = reactionViewerId,
+                onReact = onReact,
+                onReplyMessage = onReplyMessage,
+                sessionActionsEnabled = sessionActionsEnabled,
+                onRewindMessage = onRewindMessage,
+                onForkMessage = onForkMessage,
+                speechState = speechState,
+                onToggleListen = onToggleListen,
+                inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
+                embedScriptsAllowed = embedScriptsAllowed,
+                inlineWidgetResolverReady = healthOk,
+                resolveInlineWidgetResource = resolveInlineWidgetResource,
+                loadImageArtifact = loadImageArtifact,
+                loadMediaArtifact = loadMediaArtifact,
+                inboundMediaBasePath = inboundMediaBasePath,
+                peer = peers[item.message.id],
+                onReadFull = { openFullMessage(item.message) }.takeIf { item.message.canReadFullMessage || longReply },
+                fullContent = if (item.message.canReadFullMessage) loadedMessage(item.message) else item.message.content,
+                truncated = item.message.canReadFullMessage,
+                pluginResults = remember(messages, item.message) { chatPluginResults(messages, item.message) },
+                folded = isFoldedReply(item.message, longReply, newestAtOpening),
+              )
+            }
+            val browserTab = browserTabs[item.message.id]
+            val automations = turnAutomations[item.message.id]
+            if (browserTab == null && automations == null) {
+              bubble()
+            } else {
+              Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                bubble()
+                automations?.let { automationReceipts(it) }
+                browserTab?.let { tab -> ChatBrowserRow(tab, onOpen = { onOpenBrowserTab(tab) }) }
+              }
+            }
           }
-          ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize()) {
+          Box(Modifier.fillMaxSize()) {
             LazyColumn(
               modifier =
                 Modifier
@@ -366,7 +423,8 @@ internal fun ChatMessageList(
                     }
                   }.nestedScroll(readerScroll.nestedScrollConnection)
                   .then(endPull.modifier)
-                  .onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
+                  .onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced)
+                  .then(if (findMatches == null) Modifier else Modifier.clearAndSetSemantics {}),
               state = readerScroll.listState,
               reverseLayout = true,
               verticalArrangement = Arrangement.Top,
@@ -430,7 +488,7 @@ internal fun ChatMessageList(
                             ChatBubbleContainer(
                               user = false,
                               speaker = label,
-                              messageActions = { modifier, body -> ChatMessageActionHost(answer, onReplyMessage, modifier, content = body) },
+                              messageActions = { modifier, body -> ChatMessageActionHost(answer, onReplyMessage, modifier, author = agentName, content = body) },
                             ) {
                               Text(label, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
                               ChatMarkdown(text = answer, textColor = ClawTheme.colors.text)
@@ -441,15 +499,21 @@ internal fun ChatMessageList(
                     }
 
                     is ChatTimelineItem.IncomingMessages -> {
-                      key(fullMessageOwner, selectionGeneration) { ChatIncomingMessages(item, origins, { returnPoint(item) }, messageBubble) }
+                      key(fullMessageOwner, selectionGeneration) {
+                        ChatIncomingMessages(item, origins, { returnPoint(item) }, found = original?.let(item::holds) == true, messageBubble, reveal) { reveal = null }
+                      }
                     }
 
                     is ChatTimelineItem.OutboxCommand -> {
-                      ChatOutboxBubble(
+                      ChatFailedMessage(
                         item = item.item,
                         loadImagePreview = loadOutboxImagePreview,
-                        onRetry = { onRetryOutbox(item.item.id) },
-                        onDelete = { onDeleteOutbox(item.item.id) },
+                        reference =
+                          item.item.delivery.replyToId
+                            ?.let { { outboxReference(item.item) } },
+                        onRetry = { text -> onRetryOutbox(item.item.id, text) },
+                        onDiscard = { onDeleteOutbox(item.item.id) },
+                        onOpenDelivery = { onOpenDelivery(item.item) },
                       )
                     }
 
@@ -457,8 +521,9 @@ internal fun ChatMessageList(
                       ChatOutboxBubble(
                         item = item.item,
                         loadImagePreview = loadOutboxImagePreview,
+                        reference = { outboxReference(item.item) },
                         retryEnabled = false,
-                        onRetry = { onRetryOutbox(item.item.id) },
+                        onRetry = { onRetryOutbox(item.item.id, null) },
                         onDelete = { onDeleteOutbox(item.item.id) },
                       )
                     }
@@ -552,7 +617,11 @@ internal fun ChatMessageList(
                     }
 
                     ChatTimelineItem.Thinking -> {
-                      if (!waitingForApproval) ChatWorkingLine(activeRunThinking)
+                      if (replyPhase == ChatReplyPhase.Stopping) {
+                        ChatStoppingLabel()
+                      } else if (replyPhase == ChatReplyPhase.Working && !waitingForApproval) {
+                        ChatWorkingLine(activeRunThinking)
+                      }
                     }
                   }
                 }
@@ -567,7 +636,7 @@ internal fun ChatMessageList(
             }
 
             AnimatedVisibility(
-              visible = floatJump,
+              visible = floatJump && findMatches == null,
               modifier = Modifier.align(Alignment.BottomCenter),
               enter = fadeIn(tween(180, easing = EaseOut)) + slideInVertically(tween(180, easing = EaseOut)) { with(density) { 12.dp.roundToPx() } },
               exit = ExitTransition.None,
@@ -578,12 +647,36 @@ internal fun ChatMessageList(
               )
             }
             ChatEndPullIndicator(endPull, Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp - dockGap))
-            if (timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
-              val empty = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline)
+            if (findMatches != null) {
+              ChatFindResults(
+                matches = findMatches,
+                paging = historyPaging,
+                online = !gatewayOffline,
+                peers = peers,
+                origins = origins,
+                onLoadOlder = { onLoadHistoryPage(ChatHistoryPart.Older) },
+                onOpen = { match ->
+                  onFindClose()
+                  if (match.insideWork) {
+                    openActivity = match.message.entryId ?: match.message.id
+                  } else {
+                    val index = timeline.items.indexOfFirst { chatTimelineItemKey(it) == match.rowKey }
+                    if (index >= 0) {
+                      reveal = match.message.id.takeIf { timeline.items[index] is ChatTimelineItem.IncomingMessages }
+                      readerScroll.navigation.launch(scope) { listState.scrollToItem(index + if (historyPaging.hasNewer) 1 else 0) }
+                    }
+                  }
+                },
+                contentPadding = remember(headerInset) { TranscriptPadding(headerInset) },
+              )
+            }
+
+            if (findMatches == null && timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
+              val empty = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline, startedHere = isUnsavedLocalChat(sessionKey, session))
               if (empty != EmptyChatState.GatewayOffline || showRecovery) {
                 EmptyChatBody(
                   state = empty,
-                  onStarterPrompt = onStarterPrompt,
+                  newChat = newChat,
                   onRefresh = onRefresh,
                   modifier = if (empty == EmptyChatState.Loading) Modifier.align(Alignment.TopCenter).padding(TranscriptPadding(headerInset)) else Modifier.align(Alignment.Center),
                 )
@@ -723,8 +816,11 @@ internal fun emptyChatState(
   historyAccess: ChatHistoryAccess,
   healthOk: Boolean,
   gatewayOffline: Boolean,
+  // Nothing to load: the conversation begins with the first message, online or not.
+  startedHere: Boolean = false,
 ): EmptyChatState =
   when {
+    startedHere -> EmptyChatState.Ready
     healthOk && historyAccess == ChatHistoryAccess.Loaded -> EmptyChatState.Ready
     gatewayOffline -> EmptyChatState.GatewayOffline
     historyLoading -> EmptyChatState.Loading
@@ -735,7 +831,7 @@ internal fun emptyChatState(
 @Composable
 private fun EmptyChatBody(
   state: EmptyChatState,
-  onStarterPrompt: (String) -> Unit,
+  newChat: @Composable (Modifier) -> Unit,
   onRefresh: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -755,7 +851,8 @@ private fun EmptyChatBody(
       }
 
       EmptyChatState.Ready -> {
-        nativeString("Ready when you are") to nativeString("Start with a prompt, or use voice.")
+        newChat(modifier)
+        return
       }
 
       EmptyChatState.GatewayOffline -> {
@@ -784,81 +881,5 @@ private fun EmptyChatBody(
         textAlign = TextAlign.Center,
       )
     }
-    if (state == EmptyChatState.Ready) {
-      StarterPromptList(onStarterPrompt = onStarterPrompt)
-    }
   }
 }
-
-@Composable
-private fun StarterPromptList(onStarterPrompt: (String) -> Unit) {
-  ClawPanel(contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
-    Column {
-      starterPrompts.forEachIndexed { index, prompt ->
-        val message = prompt.message.resolveNativeTextResource()
-        StarterPromptRow(prompt = prompt, onClick = { onStarterPrompt(message) })
-        if (index != starterPrompts.lastIndex) {
-          HorizontalDivider(color = ClawTheme.colors.border, thickness = 1.dp)
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun StarterPromptRow(
-  prompt: StarterPrompt,
-  onClick: () -> Unit,
-) {
-  Surface(onClick = onClick, color = Color.Transparent, contentColor = ClawTheme.colors.text) {
-    Row(
-      modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 10.dp, vertical = 6.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      Box(
-        modifier =
-          Modifier
-            .size(30.dp)
-            .background(ClawTheme.colors.surfacePressed, RoundedCornerShape(ClawTheme.radii.row)),
-        contentAlignment = Alignment.Center,
-      ) {
-        Text(text = prompt.mark, style = ClawTheme.type.label, color = ClawTheme.colors.text)
-      }
-      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-        Text(text = prompt.title.resolveNativeTextResource(), style = ClawTheme.type.body, color = ClawTheme.colors.text, maxLines = 1)
-        Text(text = prompt.subtitle.resolveNativeTextResource(), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-      }
-    }
-  }
-}
-
-internal data class StarterPrompt(
-  val mark: String,
-  val title: NativeText,
-  val subtitle: NativeText,
-  val message: NativeText,
-)
-
-/** Default prompts shown only for an empty, connected session. */
-internal val starterPrompts =
-  listOf(
-    StarterPrompt(
-      mark = "1",
-      title = nativeText("Catch me up"),
-      subtitle = nativeText("Summarize recent threads and next steps."),
-      message = nativeText("Catch me up on my recent OpenClaw threads and suggest next steps."),
-    ),
-    StarterPrompt(
-      mark = "2",
-      title = nativeText("Plan the work"),
-      subtitle = nativeText("Turn a goal into an actionable checklist."),
-      message = nativeText("Help me turn this goal into a practical checklist: "),
-    ),
-    StarterPrompt(
-      mark = "3",
-      title = nativeText("Use this phone"),
-      subtitle = nativeText("Ask OpenClaw to use Android capabilities."),
-      message = nativeText("What can you help me do from this phone right now?"),
-    ),
-  )
