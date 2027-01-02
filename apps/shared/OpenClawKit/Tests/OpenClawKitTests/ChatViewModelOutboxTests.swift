@@ -855,6 +855,7 @@ actor ScriptedOutbox: OpenClawChatCommandOutbox {
     private var loadDelayNanoseconds: UInt64 = 0
     private var enqueueRelease: DeleteGate?
     private var claimRelease: DeleteGate?
+    private var claimDelay: Duration?
     private var recoveryAvailable = true
     private var terminalWriteResult: OpenClawChatOutboxUpdateResult = .updated
     private var terminalWriteGate: OutboxTestGate?
@@ -932,6 +933,10 @@ actor ScriptedOutbox: OpenClawChatCommandOutbox {
         self.claimRelease = release
     }
 
+    func setClaimDelay(_ delay: Duration) {
+        self.claimDelay = delay
+    }
+
     func holdNextLoad() {
         self.captured = DeleteGate()
         self.snapshotRelease = DeleteGate()
@@ -1006,6 +1011,7 @@ actor ScriptedOutbox: OpenClawChatCommandOutbox {
 
     func claimNextCommand(in scopes: Set<OpenClawChatOutboxScope>?) async -> OpenClawChatOutboxCommand? {
         await self.claimRelease?.wait()
+        if let claimDelay { try? await Task.sleep(for: claimDelay) }
         return self.isSuperseding ? nil : await self.base.claimNextCommand(in: scopes)
     }
 

@@ -329,7 +329,9 @@ extension ChatViewModelOutboxTests {
         let transport = OutboxTestTransport(healthy: true)
         transport.releaseModelPatch()
         await transport.state.update { $0.staleHistoryRows = [] }
-        let model = await makeOutboxViewModel(transport: transport, outbox: store)
+        let outbox = ScriptedOutbox(base: store)
+        await outbox.setClaimDelay(.milliseconds(20))
+        let model = await makeOutboxViewModel(transport: transport, outbox: outbox)
         defer { model.detachTransport() }
         model.applyTransportHealth(true)
         await transport.state.waitForState {
