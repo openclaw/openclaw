@@ -1,13 +1,9 @@
 import path from "node:path";
 import { coerceErrorMessage as formatPackageReadFailure } from "@openclaw/normalization-core/error-coercion";
 import { note, noteCommandBlock } from "../../packages/terminal-core/src/note.js";
-import { formatRecoveryCommand } from "../cli/command-format.js";
-import { normalizeProfileName } from "../cli/profile-utils.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import { getSelectedCliProfile } from "../cli/profile.js";
-import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
-import { normalizePathForComparison, resolveStateDir } from "../config/paths.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
-import { loadParsedDotEnvFiles, readDotEnvFileCore } from "../infra/dotenv-global-core.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import {
   resolveDefaultPluginExtensionsDir,
@@ -120,66 +116,15 @@ export async function listPluginOpenClawHostLinkIssues(
   };
 }
 
-function resolveReplayProfileStateDir(profile: string, env: NodeJS.ProcessEnv): string {
-  const replayEnv: NodeJS.ProcessEnv = { ...env, OPENCLAW_PROFILE: profile };
-  delete replayEnv.OPENCLAW_STATE_DIR;
-  delete replayEnv.OPENCLAW_CONFIG_PATH;
-  const stateEnvPath = path.join(resolveStateDir(replayEnv), ".env");
-  const parsed = readDotEnvFileCore({ filePath: stateEnvPath });
-  loadParsedDotEnvFiles(parsed ? [parsed] : [], replayEnv);
-  return resolveStateDir(replayEnv);
-}
-
-function resolveHostLinkRepairCommand(env: NodeJS.ProcessEnv, inspectedStateDir?: string): string {
+function resolveHostLinkRepairCommand(env: NodeJS.ProcessEnv): string {
   const selected = getSelectedCliProfile();
-  if (selected) {
-    return formatRecoveryCommand("openclaw doctor --fix", {
-      ...env,
-      OPENCLAW_PROFILE: selected,
-    });
+  if (!selected) {
+    return formatCliCommand("openclaw doctor --fix", env);
   }
-  const command = formatRecoveryCommand("openclaw doctor --fix", {
+  return formatRecoveryCommand("openclaw doctor --fix", {
     ...env,
-    OPENCLAW_PROFILE: undefined,
+    OPENCLAW_PROFILE: selected,
   });
-  const inheritedProfile = normalizeProfileName(env.OPENCLAW_PROFILE);
-  if (!inheritedProfile || command !== "openclaw doctor --fix") {
-    return command;
-  }
-  const inspected = inspectedStateDir ?? resolveStateDir(env);
-  const preserveStateDir =
-    normalizePathForComparison(inspected) !==
-    normalizePathForComparison(resolveReplayProfileStateDir(inheritedProfile, env))
-      ? inspected
-      : undefined;
-  if (process.platform === "win32") {
-    if (!preserveStateDir) {
-      return [
-        "PowerShell:",
-        `  & { $previous=$env:OPENCLAW_PROFILE; try { $env:OPENCLAW_PROFILE=${quotePowerShellArg(inheritedProfile)}; ${command} } finally { $env:OPENCLAW_PROFILE=$previous } }`,
-        "Command Prompt:",
-        `  cmd /c "set OPENCLAW_PROFILE=${inheritedProfile}&& ${command}"`,
-      ].join("\n");
-    }
-    const powershell = `  & { $previous=$env:OPENCLAW_PROFILE; $previousStateDir=$env:OPENCLAW_STATE_DIR; try { $env:OPENCLAW_PROFILE=${quotePowerShellArg(inheritedProfile)}; $env:OPENCLAW_STATE_DIR=${quotePowerShellArg(preserveStateDir)}; ${command} } finally { $env:OPENCLAW_PROFILE=$previous; $env:OPENCLAW_STATE_DIR=$previousStateDir } }`;
-    if (/[\r\n%!"&|<>^()]/u.test(preserveStateDir)) {
-      return [
-        "PowerShell:",
-        powershell,
-        'Command Prompt: unavailable for paths containing % ! " & | < > ^ ( ) or line breaks; use PowerShell.',
-      ].join("\n");
-    }
-    return [
-      "PowerShell:",
-      powershell,
-      "Command Prompt:",
-      `  cmd /c "set OPENCLAW_PROFILE=${inheritedProfile}&& set "OPENCLAW_STATE_DIR=${preserveStateDir}"&& ${command}"`,
-    ].join("\n");
-  }
-  if (preserveStateDir) {
-    return `env OPENCLAW_PROFILE=${quoteCliArg(inheritedProfile)} OPENCLAW_STATE_DIR=${quoteCliArg(preserveStateDir)} ${command}`;
-  }
-  return `env OPENCLAW_PROFILE=${quoteCliArg(inheritedProfile)} ${command}`;
 }
 
 export async function maybeRepairPluginOpenClawHostLinks(
@@ -201,7 +146,7 @@ export async function maybeRepairPluginOpenClawHostLinks(
           ].join("\n"),
           "Plugin registry",
         );
-        noteCommandBlock(resolveHostLinkRepairCommand(params.env ?? process.env, params.stateDir));
+        noteCommandBlock(resolveHostLinkRepairCommand(params.env ?? process.env));
       }
     };
     reportLinks(audit.peerLinkIssues, "Managed npm OpenClaw host peer links", "managed npm");
