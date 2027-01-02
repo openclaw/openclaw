@@ -492,6 +492,17 @@ describe("memory plugin e2e", () => {
     expect(capability?.providerRuntime).toMatchObject({ open: expect.any(Function) });
     expect(capability?.runtime).toBeUndefined();
     expect(capability?.recallToolNames).toBeUndefined();
+    expect(capability?.toolNamesForAgent?.({ config: {}, agentId: "main" }).toSorted()).toEqual([
+      "memory_forget",
+      "memory_recall",
+      "memory_store",
+    ]);
+    expect(
+      capability?.toolNamesForAgent?.({
+        config: { agents: { entries: { main: { memory: { search: { enabled: false } } } } } },
+        agentId: "main",
+      }),
+    ).toEqual([]);
     await expect(
       listActiveMemoryPublicArtifacts({
         cfg: {

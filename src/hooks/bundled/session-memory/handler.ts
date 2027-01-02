@@ -17,6 +17,7 @@ import {
 import { prepareConversationCapabilityProfile } from "../../../agents/conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../../agents/conversation-tool-policy-pipeline.js";
 import { resolveUserTimezone } from "../../../agents/date-time.js";
+import { prepareCoreToolPolicy } from "../../../agents/prepared-tool-surface.js";
 import { resolveAgentTimeoutMs } from "../../../agents/timeout.js";
 import { resolveStateDir } from "../../../config/paths.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
@@ -25,6 +26,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isVitestRuntimeEnv } from "../../../infra/env.js";
 import { publishSessionMemoryNote } from "../../../infra/fs-safe-filesystem-worker.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
+import { manifestToolPolicyNames } from "../../../plugins/manifest-tool-operations.js";
 import { getMemoryCapabilityRegistration } from "../../../plugins/memory-state.js";
 import { getPluginRegistryForContext } from "../../../plugins/runtime.js";
 import { getPluginRuntimeLoadContext } from "../../../plugins/runtime/load-context.js";
@@ -350,26 +352,53 @@ const saveSessionToMemory: HookHandler = async (event) => {
   const agentId = requireSessionMemoryAgentId(event);
   const cfg = context.cfg as OpenClawConfig | undefined;
   const registry = getPluginRegistryForContext();
-  const memory = getMemoryCapabilityRegistration();
-  const memoryTools = (registry?.tools ?? [])
-    .filter((tool) => memory && tool.pluginId === memory.pluginId)
-    .flatMap((tool) => tool.names);
-  const permitted = projectConversationToolNames({
-    capabilityProfile: await prepareConversationCapabilityProfile({
-      config: cfg,
-      agentId,
-      sessionKey: event.sessionKey,
-      modelProvider: sessionEntry?.modelProvider,
-      modelId: sessionEntry?.model,
-      pluginMetadataSnapshot: getPluginRuntimeLoadContext(registry ?? undefined)?.metadataSnapshot,
-    }),
-    toolNames: ["write", "edit", "apply_patch", ...memoryTools],
-    toolMeta: ({ name }) =>
-      memory && memoryTools.includes(name) ? { pluginId: memory.pluginId } : undefined,
-    warn: () => {},
+  const pluginMetadataSnapshot = getPluginRuntimeLoadContext(
+    registry ?? undefined,
+  )?.metadataSnapshot;
+  const policyContext = {
+    config: cfg,
+    agentId,
+    modelProvider: sessionEntry?.modelProvider,
+    modelId: sessionEntry?.model,
+  };
+  const capabilityProfile = await prepareConversationCapabilityProfile({
+    ...policyContext,
+    sessionKey: event.sessionKey,
+    pluginMetadataSnapshot,
   });
-  if (permitted.length === 0) {
-    return undefined;
+  const permitted = (toolNames: readonly string[], pluginId?: string) =>
+    projectConversationToolNames({
+      capabilityProfile,
+      toolNames,
+      toolMeta: () => (pluginId ? { pluginId } : undefined),
+      warn: () => {},
+    }).length > 0;
+  const core = prepareCoreToolPolicy(policyContext);
+  if (
+    !permitted(
+      core.readOnly ? [] : ["write", "edit", ...(core.applyPatchEnabled ? ["apply_patch"] : [])],
+    )
+  ) {
+    const memory = getMemoryCapabilityRegistration();
+    const registered = (registry?.tools ?? [])
+      .filter((tool) => memory && tool.pluginId === memory.pluginId)
+      .flatMap((tool) => tool.names);
+    const available = new Set(
+      memory?.capability.toolNamesForAgent
+        ? memory.capability.toolNamesForAgent({
+            config: cfg ?? {},
+            agentId,
+            agentSessionKey: event.sessionKey,
+          })
+        : registered,
+    );
+    const manifest = memory && pluginMetadataSnapshot?.byPluginId.get(memory.pluginId);
+    const names = registered
+      .filter((name) => available.has(name))
+      .flatMap((name) => (manifest ? manifestToolPolicyNames(manifest, name) : [name]));
+    if (!permitted(names, memory?.pluginId)) {
+      return undefined;
+    }
   }
   const captureComplete = createDeferredCore();
   const captureAndSave = async () => {

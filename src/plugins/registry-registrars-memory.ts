@@ -52,6 +52,7 @@ export function createMemoryRegistrars(state: PluginRegistryState) {
       !memorySlotSelected &&
       (capability.runtime !== undefined ||
         capability.providerRuntime !== undefined ||
+        capability.toolNamesForAgent !== undefined ||
         capability.recallToolNames !== undefined ||
         capability.deterministicRecallToolName !== undefined ||
         capability.supportsPrivateTranscriptRecall !== undefined);
@@ -65,6 +66,7 @@ export function createMemoryRegistrars(state: PluginRegistryState) {
       runtime: _droppedRuntime,
       providerRuntime: _droppedProviderRuntime,
       workspacePromptBuilder: _droppedWorkspacePrompt,
+      toolNamesForAgent: _droppedToolNamesForAgent,
       recallToolNames: _droppedRecallToolNames,
       deterministicRecallToolName: _droppedRecallToolName,
       supportsPrivateTranscriptRecall: _droppedPrivateRecall,

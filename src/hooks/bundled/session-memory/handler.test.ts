@@ -3,9 +3,11 @@ import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { runEmbeddedAgent } from "../../../agents/embedded-agent.js";
+import { isMemorySearchEnabled } from "../../../agents/memory-search.js";
 import type { OpenClawConfig } from "../../../config/config.js";
 import { replaceTranscriptEvents } from "../../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
+import type { MemoryPluginCapability } from "../../../plugins/registry-contribution-types.js";
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import { setPluginRuntimeLoadContext } from "../../../plugins/runtime/load-context.js";
@@ -128,9 +130,55 @@ describe("session-memory hook", () => {
       saved: true,
     },
     { tools: { byProvider: { "test-provider": { allow: ["web_fetch"] } } }, saved: false },
+    { tools: { allow: ["apply_patch"], exec: { applyPatch: { enabled: false } } }, saved: false },
+    {
+      tools: { allow: ["apply_patch"], exec: { applyPatch: { allowModels: ["other-model"] } } },
+      saved: false,
+    },
+    {
+      tools: {
+        allow: ["apply_patch"],
+        exec: { applyPatch: { enabled: true, allowModels: ["test-provider/test-model"] } },
+      },
+      saved: true,
+    },
+    {
+      tools: { allow: ["intent"] },
+      memoryTools: ["intent", "memory_get"],
+      memoryFacts: ["memory_get"],
+      saved: false,
+    },
+    {
+      tools: { allow: ["memory_get"] },
+      memoryFacts: ["memory_get"],
+      memoryEnabled: false,
+      saved: false,
+    },
+    {
+      tools: { allow: ["knowledge_revision"] },
+      pluginId: "knowledge",
+      memoryTools: ["knowledge_history"],
+      memoryFacts: ["knowledge_history"],
+      memoryOperations: ["revision"],
+      saved: true,
+    },
+    {
+      tools: { allow: ["knowledge_revision"], deny: ["knowledge_revision"] },
+      pluginId: "knowledge",
+      memoryTools: ["knowledge_history"],
+      memoryFacts: ["knowledge_history"],
+      memoryOperations: ["revision"],
+      saved: false,
+    },
+    { tools: { allow: ["write"] }, memoryFacts: ["memory_get"], factsThrow: true, saved: true },
   ] satisfies Array<{
     tools: NonNullable<OpenClawConfig["tools"]>;
     memoryTools?: string[];
+    memoryFacts?: string[];
+    memoryOperations?: string[];
+    memoryEnabled?: boolean;
+    pluginId?: string;
+    factsThrow?: boolean;
     saved: boolean;
   }>)(
     "applies persistence policy $tools (saved: $saved) to manual and automatic resets",
@@ -141,10 +189,24 @@ describe("session-memory hook", () => {
         "memory_get",
       ];
       const registry = createEmptyPluginRegistry();
+      const pluginId = ("pluginId" in testCase && testCase.pluginId) || "test-memory";
+      const facts = "memoryFacts" in testCase ? testCase.memoryFacts : undefined;
+      const operations = "memoryOperations" in testCase ? testCase.memoryOperations : undefined;
+      const enabled = "memoryEnabled" in testCase ? testCase.memoryEnabled : undefined;
+      const capability: MemoryPluginCapability = facts
+        ? {
+            toolNamesForAgent: ({ config, agentId }) => {
+              if ("factsThrow" in testCase && testCase.factsThrow) {
+                throw new Error("Memory backend unavailable");
+              }
+              return isMemorySearchEnabled(config, agentId) ? facts : [];
+            },
+          }
+        : {};
       if (names.length > 0) {
-        registry.memoryCapabilities.push({ pluginId: "test-memory", capability: {} });
+        registry.memoryCapabilities.push({ pluginId, capability });
         registry.tools.push({
-          pluginId: "test-memory",
+          pluginId,
           names,
           factory: () => [],
           source: "test-memory",
@@ -158,17 +220,31 @@ describe("session-memory hook", () => {
       ] as const) {
         const workspaceDir = createCaseWorkspace();
         const cfg: OpenClawConfig = {
-          agents: { entries: { reader: { workspace: workspaceDir, tools } } },
+          agents: {
+            entries: {
+              reader: {
+                workspace: workspaceDir,
+                tools,
+                ...(enabled === undefined ? {} : { memory: { search: { enabled } } }),
+              },
+            },
+          },
           session: { store: path.join(workspaceDir, "sessions.json") },
         };
         const metadataSnapshot = createPluginMetadataSnapshotFixture({
           plugins: [
             {
-              id: "test-memory",
+              id: pluginId,
               rootDir: path.join(workspaceDir, "plugin"),
               contracts: { tools: names },
               toolMetadata: Object.fromEntries(
-                names.map((name) => [name, { profiles: ["coding" as const] }] as const),
+                names.map(
+                  (name) =>
+                    [
+                      name,
+                      { profiles: ["coding" as const], policyOperations: operations },
+                    ] as const,
+                ),
               ),
             },
           ],

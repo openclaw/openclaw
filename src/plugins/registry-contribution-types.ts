@@ -279,6 +279,11 @@ export type MemoryPluginPublicArtifactsProvider = {
 };
 
 export type MemoryPluginCapability = {
+  toolNamesForAgent?: (params: {
+    config: OpenClawConfig;
+    agentId: string;
+    agentSessionKey?: string;
+  }) => readonly string[];
   promptBuilder?: MemoryPromptSectionBuilder;
   workspacePromptBuilder?: MemoryPromptSectionBuilder;
   flushPlanResolver?: MemoryFlushPlanResolver;

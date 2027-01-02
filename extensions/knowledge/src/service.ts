@@ -127,6 +127,10 @@ export function createKnowledgeService(
   if (typeof api.registerMemoryCapability === "function") {
     api.registerMemoryCapability({
       providerRuntime: createKnowledgeMemoryRuntime(stores),
+      toolNamesForAgent: () =>
+        Object.values(contract.operations).flatMap((operation) =>
+          "tool" in operation && operation.tool ? [operation.tool.name] : [],
+        ),
       recallToolNames: ["knowledge_grep", "knowledge_lookup", "knowledge_record"],
       promptBuilder: (params) =>
         buildKnowledgeMemoryPrompt({

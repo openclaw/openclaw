@@ -105,6 +105,12 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
     "knowledge_record",
   ]);
   expect(capability!.recallToolNames.every((name: any) => names.includes(name))).toBeTruthy();
+  expect(capability!.toolNamesForAgent({ config: {}, agentId: "main" })).toContain(
+    "knowledge_history",
+  );
+  expect(capability!.toolNamesForAgent({ config: {}, agentId: "main" })).not.toContain(
+    "knowledge_revision",
+  );
   await expect(
     capability!.providerRuntime.open({ cfg: {}, agentId: "main", context: {} }),
   ).rejects.toThrow(/authority/);
