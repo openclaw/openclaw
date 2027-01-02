@@ -63,6 +63,19 @@ function wrapModel(model: Model, streamFn?: StreamFn, sourceApi?: Model["api"]) 
 it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, string?]>([
   ["default router session affinity", { cacheRetention: "long" }, {}, "synthetic-session"],
   ["explicit Kimi key", { promptCacheKey: "cache-key" }, { id: kimiId }, "cache-key"],
+  [
+    "custom router",
+    {},
+    { id: "accounts/fireworks/routers/custom", reasoning: true },
+    "synthetic-session",
+  ],
+  [
+    "stream usage opt-out",
+    {},
+    { compat: { supportsUsageInStreaming: false } },
+    "synthetic-session",
+  ],
+  ["non-streaming request", {}, { params: { streaming: false } }, "synthetic-session"],
   ["disabled cache affinity", { cacheRetention: "none" }, {}],
   ["no synthetic affinity without a session", { sessionId: undefined }, {}],
   ["explicit capability opt-out", {}, { compat: { supportsPromptCacheKey: false } }],
@@ -103,6 +116,15 @@ it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, stri
     expect(payload).toHaveProperty("prompt_cache_key", affinity);
   }
   expect(payload).not.toHaveProperty("prompt_cache_retention");
+  if (
+    overrides.baseUrl === proxy ||
+    overrides.compat?.supportsUsageInStreaming === false ||
+    overrides.params?.streaming === false
+  ) {
+    expect(payload).not.toHaveProperty("stream_options");
+  } else {
+    expect(payload).toHaveProperty("stream_options.include_usage", true);
+  }
 });
 
 it.each<[string, string[], number, boolean, number, boolean?, Model["api"]?]>([

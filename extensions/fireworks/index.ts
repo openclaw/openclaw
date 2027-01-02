@@ -109,6 +109,7 @@ export default defineSingleProviderPluginEntry({
         return model;
       }
       const normalized = applyModelCompatPatch(model, {
+        supportsUsageInStreaming: model.compat?.supportsUsageInStreaming ?? true,
         supportsPromptCacheKey: model.compat?.supportsPromptCacheKey ?? true,
         supportsLongCacheRetention: model.compat?.supportsLongCacheRetention ?? false,
       });
