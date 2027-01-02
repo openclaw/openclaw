@@ -70,6 +70,7 @@ const CollectorCompletionSchema = Type.Object(
     ]),
     result: Type.String(),
     resultTruncated: Type.Optional(Type.Literal(true)),
+    modelFallback: Type.Optional(Type.Literal(true)),
     structured: Type.Optional(Type.Unknown()),
     error: Type.Optional(Type.String()),
     schemaError: Type.Optional(Type.String()),
@@ -206,6 +207,10 @@ function completionResult(
     status: completion.status,
     result: resolveSubagentCompletionResultText(entry) ?? "",
     ...(completion.structured !== undefined ? { structured: completion.structured } : {}),
+    ...(entry.completion?.terminalReply?.modelFallback &&
+    (resolveSubagentCompletionResultText(entry)?.trim() || completion.structured !== undefined)
+      ? { modelFallback: true as const }
+      : {}),
     ...(entry.execution.outcome?.status === "error"
       ? { error: entry.execution.outcome.error }
       : {}),

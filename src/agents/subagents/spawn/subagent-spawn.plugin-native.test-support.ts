@@ -279,7 +279,9 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
           runId: params.runId,
           text: "host child complete",
         });
-        return visibleResult("host child complete");
+        const result = visibleResult("host child complete");
+        result.meta.terminalReply!.modelFallback = true;
+        return result;
       });
       let adopted = false;
       const adopt = vi.fn(async () => {
@@ -441,6 +443,7 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
               ids: [acceptedRunId],
               awaitResults: true,
             });
+            expect(result.completed[0]).not.toHaveProperty("modelFallback");
             expect(result.completed[0]?.selection).toEqual({
               requested: {},
               resolved: { model: "custom/test-model", fastMode: false },

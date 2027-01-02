@@ -402,6 +402,7 @@ type AgentsWaitResult = {
     status: "done" | "failed" | "killed" | "timeout";
     result: string;
     resultTruncated?: true;
+    modelFallback?: true;
     structured?: unknown;
     error?: string;
     schemaError?: string;
@@ -422,6 +423,7 @@ type AgentsWaitResult = {
 - A completed item can carry partial `structured` data and still have `status: "failed"`. Prefer a nonblank `error`, then `schemaError`, then a nonblank `result`.
 - `reason: "yielded_without_result"`: the collector ended without a result.
 - `resultTruncated: true`: do not parse the result as complete structured data.
+- `modelFallback: true` means OpenClaw fell back and another configured model, or the same model through another provider, answered.
 
 Collector mode supports native OpenClaw sub-agents only, not ACP runtime, thread binding, visible sessions,
 or persistent session mode.

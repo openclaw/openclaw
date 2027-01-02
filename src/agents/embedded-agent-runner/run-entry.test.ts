@@ -218,6 +218,7 @@ describe("runEmbeddedAgentEntry", () => {
     expect(channel.result.terminal.metadata.terminalReply).toEqual({
       disposition: "visible",
       text: "NO_REPLY",
+      modelFallback: true,
       modelRouteChange:
         "Model route changed: primary-provider/primary-model → fallback-provider/producer-model.",
     });
