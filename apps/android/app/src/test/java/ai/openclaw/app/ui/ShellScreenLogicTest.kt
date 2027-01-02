@@ -11,6 +11,7 @@ import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.gatewayConnectionDisplay
 import ai.openclaw.app.normalizeOperatorScopes
 import ai.openclaw.app.ui.design.ClawStatus
+import android.app.UiModeManager
 import androidx.compose.runtime.saveable.SaverScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -53,6 +54,13 @@ class ShellScreenLogicTest {
     assertTrue(AppearanceThemeMode.System.isDark(systemDark = true))
     assertTrue(AppearanceThemeMode.Dark.isDark(systemDark = false))
     assertFalse(AppearanceThemeMode.Light.isDark(systemDark = true))
+  }
+
+  @Test
+  fun applicationNightModeMapsEachAppearanceThemeMode() {
+    assertEquals(UiModeManager.MODE_NIGHT_AUTO, applicationNightModeFor(AppearanceThemeMode.System))
+    assertEquals(UiModeManager.MODE_NIGHT_YES, applicationNightModeFor(AppearanceThemeMode.Dark))
+    assertEquals(UiModeManager.MODE_NIGHT_NO, applicationNightModeFor(AppearanceThemeMode.Light))
   }
 
   @Test
