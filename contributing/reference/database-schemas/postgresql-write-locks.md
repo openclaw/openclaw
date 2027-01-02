@@ -27,7 +27,9 @@ not a recommendation that every such operation must stay exclusive.
   **Exclusive** takes the exclusive store lock for an absent or empty key set or
   for maintenance. Locks last until transaction end. Savepoints reuse the outer
   locks; they cannot expand a keyed reservation. Fresh read-only snapshots take
-  no writer lock.
+  no writer lock. A cold open checks a current, sealed store in a read-only
+  snapshot. Bootstrap, migration, seal repair and writable plugin admission
+  callbacks still take the exclusive lock.
 - **S** is the session key. **T** is `turn-id:<sessionId>`. **L** is
   `label:<label>` when the initial entry supplies a label. Folded aliases share
   the same lowercased lock key. **Turn** includes
@@ -80,7 +82,7 @@ A single-statement hint does not skip PostgreSQL transaction admission.
 | Reaction set, goal mutation, ACP metadata and provider review                                                                                          | Store                                                                                     | Exclusive | These handlers pass no SQL keys. A session-local input alone does not establish a narrower contract.                                                     |
 | Conversation registration, authority and delivery transitions; voice session mutations                                                                 | Store                                                                                     | Exclusive | Coordinate conversation identities, delivery claims and source or voice-session facts. Authority uses a write transaction even when only checking facts. |
 | Agent board mutations, template script saves, auth profile changes, plugin data and agent-domain writes                                                | Store or inherited                                                                        | Exclusive | Agent resources and plugin callbacks do not declare a complete chat key set.                                                                             |
-| [First open, migration](../../../src/infra/database-engine/open.ts), search setup/rebuild, repair, port and restore                                    | `resource:preparation` for worker preparation, enclosing reservation or offline ownership | Exclusive | Schema and recovery facts affect every writer. Preparation is a queue key, not a SQL key.                                                                |
+| [Bootstrap, migration, seal repair](../../../src/infra/database-engine/open.ts), search setup/rebuild, repair, port and restore                        | `resource:preparation` for worker preparation, enclosing reservation or offline ownership | Exclusive | Schema and recovery facts affect every writer. Preparation is a queue key, not a SQL key.                                                                |
 
 ## Other stores
 

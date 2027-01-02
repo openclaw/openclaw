@@ -1766,7 +1766,7 @@ extension OpenClawChatViewModel {
             {
                 let history = try await routeLease.requestHistory(
                     sessionKey: command.deliverySessionKey, agentID: command.agentID, inputRunIDs: [command.id])
-                let rows = await Self.decodeMessages(history.messages ?? [])
+                let rows = await Self.decodeMessages(from: history)
                 let key = Self.outboxUserIdempotencyKey(command.id)
                 let cancelled = history.cancelledInputs.filter { $0.key == command.id }
                 if !cancelled.isEmpty || rows.contains(where: { $0.idempotencyKey == key }) {
