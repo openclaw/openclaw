@@ -84,8 +84,8 @@ function writeCommand(binDir: string, name: string, lines: string[]) {
   writeFileSync(path.join(binDir, name), ["#!/bin/sh", ...lines, ""].join("\n"), { mode: 0o755 });
 }
 
-function installNodeCompanion(prefix: string, dependencies: string[]) {
-  const root = path.join(prefix, "node_env-system");
+function installNodeCompanion(prefix: string, dependencies: string[], version = "system") {
+  const root = path.join(prefix, "node_env-" + version);
   const bin = path.join(root, "bin");
   const modules = path.join(root, "lib/node_modules");
   const cli = path.join(modules, "companion");
@@ -1942,6 +1942,8 @@ describe("check-workflows", () => {
       let localHook: Record<string, unknown> | undefined;
       let defaultStages: string[] | undefined;
       let pythonDefault: string | undefined;
+      let nodeDefault: string | undefined;
+      let runnerHome = temp;
       const run = (
         deps = dependencies,
         version = language,
@@ -1970,9 +1972,11 @@ describe("check-workflows", () => {
               ? [...settings.repos, { repo: "local", hooks: [localHook] }]
               : settings.repos,
             default_stages: defaultStages,
-            default_language_version: pythonDefault
-              ? { ...rootVersion, python: pythonDefault }
-              : rootVersion,
+            default_language_version: {
+              ...rootVersion,
+              ...(pythonDefault && { python: pythonDefault }),
+              node: nodeDefault,
+            },
           }),
         );
         writeFileSync(selector, "");
@@ -1980,7 +1984,7 @@ describe("check-workflows", () => {
           cwd: temp,
           encoding: "utf8",
           env: {
-            HOME: temp,
+            HOME: runnerHome,
             PRE_COMMIT_HOME: home,
             WARM_HOME: realpathSync(home),
             XDG_CACHE_HOME: cache,
@@ -2051,7 +2055,30 @@ describe("check-workflows", () => {
           chmodSync(script, 0o700);
           const nodeHook = { language: "node", language_version: "system" };
           const node = installNodeCompanion(installation, extraDeps);
+          const inactive = installNodeCompanion(installation, extraDeps, "22.14.0");
+          rmSync(inactive.script);
           expect(overrides(nodeHook)).toBe(warmed);
+          const pinned = { language: "node", language_version: "22.14.0" };
+          expect(overrides(pinned)).toMatch(/^private /u);
+          nodeDefault = "system";
+          expect(overrides({ language: "node" })).toBe(warmed);
+          expect(overrides(pinned)).toMatch(/^private /u);
+          nodeDefault = undefined;
+          const prior = readFileSync(definition);
+          writeFileSync(
+            definition,
+            stringify([
+              { id: "lint-other", alias: tool, ...nodeHook, additional_dependencies: extraDeps },
+            ]),
+          );
+          expect(overrides({})).toBe(warmed);
+          expect(overrides(pinned)).toMatch(/^private /u);
+          writeFileSync(definition, prior);
+          rmSync(inactive.command);
+          writeFileSync(path.join(inactive.root, ".install_state_v1"), "{");
+          expect(overrides(nodeHook)).toBe(warmed);
+          expect(overrides(pinned)).toMatch(/^private /u);
+          rmSync(inactive.root, { recursive: true });
           chmodSync(node.script, 0o770);
           expect(overrides(nodeHook)).toMatch(/^private /u);
           chmodSync(node.script, 0o700);
@@ -2139,7 +2166,20 @@ describe("check-workflows", () => {
           const version = { language_version: "python3.14" };
           expect(select(version)).toBe(retained);
           const node = installNodeCompanion(prefix, []);
+          expect(select(version)).toBe(retained);
+          const fallback = installNodeCompanion(prefix, [], "default");
+          rmSync(fallback.script);
           expect(select({ language: "node", language_version: "system" })).toBe(retained);
+          expect(select({ language: "node" })).toMatch(/^private /u);
+          writeCommand(caller, "npm", ["exit 1"]);
+          expect(select({ language: "node" })).toMatch(/^private /u);
+          runnerHome = path.join(temp, "runner-home");
+          mkdirSync(runnerHome, { mode: 0o700 });
+          expect(select({ language: "node", language_version: "default" })).toBe(retained);
+          rmSync(path.join(caller, "npm"));
+          expect(select({ language: "node" })).toMatch(/^private /u);
+          runnerHome = temp;
+          rmSync(fallback.root, { recursive: true });
           rmSync(node.root, { recursive: true });
           chmodSync(env, 0o770);
           expect(select(version)).toMatch(/^private /u);

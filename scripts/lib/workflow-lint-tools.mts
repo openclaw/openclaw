@@ -1136,12 +1136,41 @@ function protectedVenvLink(checkout: string, file: string) {
   return false;
 }
 
+function defaultNodeVersion() {
+  // pre-commit's node.get_default_version excludes shims and home installs.
+  // Keep the full version scan when PATH lookup could differ from its runner.
+  if (process.platform === "win32") {
+    return "default";
+  }
+  const home = userHome();
+  const path = process.env.PATH;
+  if (
+    !home ||
+    !isAbsolute(home) ||
+    !path ||
+    process.env.PATHEXT !== undefined ||
+    path.split(delimiter).some((dir) => !isAbsolute(dir))
+  ) {
+    return undefined;
+  }
+  const system = ["node", "npm"].every((command) => {
+    const file = findExecutableOnPath(command, path, process.platform, process.env, process.cwd());
+    return (
+      file &&
+      !/[/\\]shims[/\\]/u.test(file) &&
+      (dirname(home) === home || !resolve(file).startsWith(resolve(home) + sep))
+    );
+  });
+  return system ? "system" : "default";
+}
+
 function hookEnvironment(
   { tool, languageVersion }: HookCache,
   language = tool === "actionlint" ? "golang" : "python",
 ) {
-  const prefix = language === "golang" ? "golangenv-" : "py_env-";
-  const selected = language === "python" || languageVersion !== "default";
+  const prefix =
+    language === "golang" ? "golangenv-" : language === "node" ? "node_env-" : "py_env-";
+  const selected = language !== "golang" || languageVersion !== "default";
   const name =
     languageVersion && selected && !/[\\/]/u.test(languageVersion)
       ? prefix + languageVersion
@@ -1157,7 +1186,7 @@ function protectedCacheTree(dir: string, environment?: ReturnType<typeof hookEnv
     if (
       environment &&
       stat?.isSymbolicLink() &&
-      (protectedVenvLink(dir, file) || (environment === "all" && protectedNodeBinLink(dir, file)))
+      (protectedVenvLink(dir, file) || protectedNodeBinLink(dir, file))
     ) {
       continue;
     }
@@ -2137,6 +2166,12 @@ function configuredPreCommitHome(
           python = defaultPython() ?? null;
         }
         version = python ?? undefined;
+      } else if (
+        requirement === "environment" &&
+        language === "node" &&
+        (!version || version === "default")
+      ) {
+        version = defaultNodeVersion();
       }
       const hook: HookCache = { ...request, dependencies, languageVersion: version };
       const row =
@@ -2159,7 +2194,7 @@ function configuredPreCommitHome(
       const environment =
         requirement === "script"
           ? undefined
-          : language === "python" || language === "golang"
+          : language === "python" || language === "golang" || language === "node"
             ? hookEnvironment(hook, language)
             : "all";
       const tree = JSON.stringify([row.checkout, environment]);
