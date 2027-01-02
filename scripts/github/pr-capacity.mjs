@@ -4,10 +4,12 @@ import {
   cheapProtection,
   freshTarget,
   labelsOf,
+  ownershipProtection,
   reader,
   snapshotOf,
   time,
   trustedBarnacle,
+  verifiedComment,
 } from "./barnacle-state.mjs";
 import { addLabelsWithinCap } from "./labeler-labels.mjs";
 
@@ -434,6 +436,259 @@ export function currentCapacityEvent(context, result) {
     ? result.episode === "initial"
     : context.payload.action === "reopened" &&
         Math.floor(time(event.updated_at) / 1000) === Math.floor(result.openingAt / 1000);
+}
+
+const capacityReason =
+  /^(?:closing|withdrawing)(?: this(?: PR| pull request)?)?(?: for now)? (?:to free(?: up)? (?:a|an open)[ -]PR slot|to stay under the (?:20[ -])?(?:open[ -])?PR limit|(?:due to|because of) (?:the )?(?:20[ -])?(?:open[ -])?PR limit)\.?$/i;
+
+const contraryIntent =
+  /\b(?:superseded|replaced by|replacement PR|withdrawn|declined|abandoned|do not (?:pursue|revive|reopen))\b/i;
+
+function declined(item) {
+  return labelsOf(item).some((label) =>
+    /^(?:r:|dirty$|invalid$|duplicate$|wontfix$|not planned$|declined$|superseded$)/.test(label),
+  );
+}
+
+function otherProposal(timeline, pr) {
+  return timeline.some((entry) => {
+    if (entry.event !== "cross-referenced") {
+      return false;
+    }
+    const source = entry.source?.issue;
+    if (!source) {
+      return true;
+    }
+    if (!source.pull_request || source.node_id === pr.node_id) {
+      return false;
+    }
+    const earlier = (value) => time(value) > 0 && time(value) < time(pr.created_at);
+    return (
+      source.state !== "closed" ||
+      source.pull_request.merged_at !== null ||
+      !earlier(source.closed_at) ||
+      !earlier(entry.created_at) ||
+      !earlier(entry.updated_at)
+    );
+  });
+}
+
+function explicitWithdrawal(snapshot, event, since) {
+  const { pr, timeline, comments } = snapshot;
+  const [before, closed] = timeline.filter((entry) => entry.event !== "cross-referenced").slice(-2);
+  const reason = comments.at(-1);
+  const at = time(pr.closed_at);
+  return (
+    pr.node_id === event.node_id &&
+    pr.user.id === event.user.id &&
+    pr.head.sha === event.head.sha &&
+    pr.closed_at === event.closed_at &&
+    pr.merged === false &&
+    pr.locked === false &&
+    !cheapProtection(pr, "withdrawal") &&
+    !snapshot.ownershipProtection &&
+    !declined(pr) &&
+    !contraryIntent.test(pr.title) &&
+    !contraryIntent.test(pr.body) &&
+    closed?.event === "closed" &&
+    closed.actor?.id === pr.user.id &&
+    time(closed.created_at) >= at &&
+    time(closed.created_at) <= at + 1000 &&
+    before?.event === "commented" &&
+    Number.isSafeInteger(before.id) &&
+    before.id === reason?.id &&
+    reason.user?.id === pr.user.id &&
+    reason.created_at === reason.updated_at &&
+    time(reason.created_at) > since &&
+    at >= time(reason.created_at) &&
+    at - time(reason.created_at) <= 60_000 &&
+    capacityReason.test(reason.body.trim()) &&
+    !timeline.some((entry) => entry.event === "reopened") &&
+    !otherProposal(timeline, pr) &&
+    !snapshot.edits.some((edit) => !edit.commentId && time(edit.editedAt) >= since) &&
+    !comments.some(
+      (comment) =>
+        comment !== reason &&
+        comment.user?.type !== "Bot" &&
+        (comment.user?.id !== pr.user.id ||
+          time(comment.updated_at) >= since ||
+          contraryIntent.test(comment.body)),
+    ) &&
+    !snapshot.reviews.some(
+      (review) =>
+        review.state === "CHANGES_REQUESTED" ||
+        (review.author?.__typename === "User" && review.state !== "APPROVED"),
+    ) &&
+    !snapshot.reviewComments.some((comment) => comment.user?.type !== "Bot")
+  );
+}
+
+function complete(connection) {
+  return (
+    connection?.pageInfo?.hasNextPage === false &&
+    Array.isArray(connection.nodes) &&
+    connection.totalCount === connection.nodes.length &&
+    connection.nodes.every((node) => node?.id)
+  );
+}
+
+async function uncoveredIssues(io, pr, repository) {
+  const result = await io.graphql(
+    `query($owner:String!,$repo:String!,$number:Int!) {
+      rateLimit { cost remaining resetAt }
+      repository(owner:$owner,name:$repo) {
+        pullRequest(number:$number) {
+          id state headRefOid updatedAt
+          closingIssuesReferences(first:10) {
+            totalCount pageInfo { hasNextPage }
+            nodes {
+              id number state locked updatedAt duplicateOf { id } repository { nameWithOwner }
+              closedByPullRequestsReferences(first:100,includeClosedPrs:true) {
+                totalCount pageInfo { hasNextPage }
+                nodes { id state }
+              }
+            }
+          }
+        }
+      }
+    }`,
+    { number: pr.number },
+  );
+  const current = result.repository?.pullRequest;
+  const links = current?.closingIssuesReferences;
+  if (
+    current?.id !== pr.node_id ||
+    current.state !== "CLOSED" ||
+    current.headRefOid !== pr.head.sha ||
+    !time(pr.updated_at) ||
+    time(current.updatedAt) !== time(pr.updated_at) ||
+    !complete(links)
+  ) {
+    throw new Error("Incomplete or changed withdrawal links");
+  }
+  return links.nodes.filter((issue) => {
+    const refs = issue.closedByPullRequestsReferences;
+    return (
+      issue.repository?.nameWithOwner === repository &&
+      issue.state === "OPEN" &&
+      issue.locked === false &&
+      issue.duplicateOf === null &&
+      Number.isSafeInteger(issue.number) &&
+      issue.number > 0 &&
+      complete(refs) &&
+      refs.nodes.some((ref) => ref.id === pr.node_id) &&
+      refs.nodes.every((ref) => ref.state === "CLOSED")
+    );
+  });
+}
+
+export async function reportCapacityWithdrawal({
+  github,
+  checksGithub,
+  context,
+  core,
+  expectedAppId,
+}) {
+  const event = context.payload.pull_request;
+  const repository = `${context.repo.owner}/${context.repo.repo}`;
+  if (
+    context.eventName !== "pull_request_target" ||
+    repository !== "openclaw/openclaw" ||
+    !event?.node_id ||
+    !event.head?.sha ||
+    !Number.isSafeInteger(event.user?.id) ||
+    event.user.type !== "User" ||
+    context.payload.sender?.id !== event.user.id ||
+    event.merged !== false ||
+    cheapProtection(event, "withdrawal") ||
+    !labelsOf(event).includes(READY_FOR_MAINTAINER)
+  ) {
+    return;
+  }
+  const io = reader(checksGithub, checksGithub, context, 4500);
+  const { verifiedReadyHead } = await import("./stale-lifecycle.mjs");
+  const review = () =>
+    core.info(`Withdrawal #${event.number}: check intent, final head and linked work manually.`);
+  let issues;
+  let pr;
+  try {
+    const snapshot = await snapshotOf(checksGithub, checksGithub, io, event.number);
+    pr = snapshot.pr;
+    const handoff = verifiedReadyHead(snapshot, time(pr.closed_at));
+    if (handoff.state !== "ready" || !explicitWithdrawal(snapshot, event, handoff.since)) {
+      review();
+      return;
+    }
+    issues = await uncoveredIssues(io, pr, repository);
+  } catch {
+    review();
+    return;
+  }
+  const unconfirmed = [];
+  for (const { id, number } of issues) {
+    const target = { issue_number: number };
+    const marker = `<!-- barnacle-withdrawal:v1 pr=${pr.number} issue=${number} -->`;
+    try {
+      const comments = await io.pages(github.rest.issues.listComments, target);
+      if (comments.some((comment) => trustedBarnacle(comment) && comment.body.includes(marker))) {
+        continue;
+      }
+      const timeline = await io.pages(github.rest.issues.listEventsForTimeline, target);
+      const { data: issue } = await io.call(github.rest.issues.get, target);
+      if (
+        otherProposal(timeline, pr) ||
+        issue.node_id !== id ||
+        !time(issue.updated_at) ||
+        !Array.isArray(issue.labels) ||
+        issue.pull_request ||
+        issue.locked !== false ||
+        cheapProtection(issue) ||
+        declined(issue) ||
+        (await ownershipProtection(io, issue)) ||
+        !(await uncoveredIssues(io, pr, repository)).some(
+          (link) =>
+            link.id === id &&
+            link.number === number &&
+            time(link.updatedAt) === time(issue.updated_at),
+        )
+      ) {
+        review();
+        continue;
+      }
+    } catch {
+      review();
+      continue;
+    }
+    const body = `To free a PR slot, the author closed [PR #${pr.number}](https://github.com/${repository}/pull/${pr.number}) without merging it.\n\n${marker}\n`;
+    let failure = "create";
+    try {
+      const { data: posted } = await io.call(github.rest.issues.createComment, { ...target, body });
+      failure = "readback";
+      const { data: stored } = await io.call(github.rest.issues.getComment, {
+        comment_id: posted.id,
+      });
+      if (verifiedComment(stored, body, expectedAppId)) {
+        continue;
+      }
+      failure = "receipt mismatch";
+    } catch (error) {
+      if (Number.isInteger(error.status)) {
+        failure += ` HTTP ${error.status}`;
+      }
+    }
+    const receipts = await io.pages(github.rest.issues.listComments, target).catch((error) => {
+      failure += Number.isInteger(error.status)
+        ? `; receipt lookup HTTP ${error.status}`
+        : "; receipt lookup failed";
+      return [];
+    });
+    if (!receipts.some((comment) => verifiedComment(comment, body, expectedAppId))) {
+      unconfirmed.push(`#${number} (${failure})`);
+    }
+  }
+  if (unconfirmed.length) {
+    throw new Error(`Unconfirmed withdrawal notices: ${unconfirmed.join(", ")}`);
+  }
 }
 
 export async function syncContributorCapacityLabel({

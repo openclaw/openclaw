@@ -28,7 +28,7 @@ export function labelsOf(item: unknown): string[];
 export function hasMaintainerMetadata(item: unknown): boolean;
 export function cheapProtection(
   item: unknown,
-  policy?: "response" | "stale" | "capacity",
+  policy?: "response" | "stale" | "capacity" | "withdrawal",
 ): string | null;
 export function admissionKey(item: unknown): string;
 export function freshTarget(

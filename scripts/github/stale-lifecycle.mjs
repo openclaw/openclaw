@@ -1150,9 +1150,13 @@ function executedCiProof(snapshot, statusesOnly = false) {
 }
 
 export function verifiedReadyHandoff(snapshot, now = Date.now()) {
+  return snapshot.pr.state === "open" ? verifiedReadyHead(snapshot, now) : { state: "not-ready" };
+}
+
+export function verifiedReadyHead(snapshot, now) {
   const { pr } = snapshot;
   const labels = labelsOf(pr);
-  if (pr.state !== "open" || pr.merged || pr.draft || !labels.includes(READY_FOR_MAINTAINER)) {
+  if (pr.merged || pr.draft || !labels.includes(READY_FOR_MAINTAINER)) {
     return { state: "not-ready" };
   }
   if (snapshot.unstable || snapshot.historyProtection || snapshot.activityProtection) {
@@ -1176,6 +1180,16 @@ export function verifiedReadyHandoff(snapshot, now = Date.now()) {
   }
   if (!marker || marker.head !== pr.head.sha || marker.verdict !== "pass") {
     return { state: "unknown", reason: "no authenticated current-head pass" };
+  }
+  if (pr.state === "closed") {
+    const beforeClose = (at) => at > 0 && at < now;
+    if (
+      !beforeClose(marker.publishedAt) ||
+      snapshot.statuses.some((status) => !beforeClose(time(status.created_at))) ||
+      snapshot.runs.some((run) => !beforeClose(time(run.completed_at)))
+    ) {
+      return { state: "unknown", reason: "handoff not verified before closure" };
+    }
   }
   const ci = snapshot.ci ?? ciHandoff(snapshot);
   if (ci.task) {

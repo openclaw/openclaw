@@ -1,4 +1,8 @@
 export const closeMessage: string;
+export function verifiedReadyHead(
+  snapshot: Record<string, unknown>,
+  now: number,
+): ReturnType<typeof verifiedReadyHandoff>;
 export function verifiedReadyHandoff(
   snapshot: Record<string, unknown>,
   now?: number,

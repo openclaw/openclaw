@@ -88,13 +88,17 @@ export function hasMaintainerMetadata(item) {
   return ASSOCIATIONS.has(item.author_association) || labelsOf(item).includes("maintainer");
 }
 export function cheapProtection(pr, policy = "response") {
-  if (pr.state !== "open" || pr.merged || pr.locked) {
+  if (pr.state !== (policy === "withdrawal" ? "closed" : "open") || pr.merged || pr.locked) {
     return "closed-or-merged";
   }
   const stale = policy === "stale";
   if (
     labelsOf(pr).some((label) => {
-      if (policy === "capacity" && pr.head && label === READY_FOR_MAINTAINER) {
+      if (
+        (policy === "capacity" || policy === "withdrawal") &&
+        pr.head &&
+        label === READY_FOR_MAINTAINER
+      ) {
         return false;
       }
       if (

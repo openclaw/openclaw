@@ -139,7 +139,7 @@ function harness(count, ready = 0, candidate = count, action = "opened") {
             user: { id: username === "reviewer" ? 999 : author.id },
           }),
         listCommitStatusesForRef: async ({ ref }) =>
-          data([...rows.values()].find((row) => row.pr.head.sha === ref)?.statuses ?? []),
+          data([...rows.values()].find((row) => row.pr.head?.sha === ref)?.statuses ?? []),
       },
       pulls: {
         get: async (params) => data(pick(params).pr),
@@ -207,14 +207,14 @@ function harness(count, ready = 0, candidate = count, action = "opened") {
       },
       checks: {
         listForRef: async ({ ref }) => {
-          const runs = [...rows.values()].find((row) => row.pr.head.sha === ref)?.runs ?? [];
+          const runs = [...rows.values()].find((row) => row.pr.head?.sha === ref)?.runs ?? [];
           return data({ check_runs: runs, total_count: runs.length });
         },
       },
       actions: {
         listWorkflowRunsForRepo: async ({ head_sha }) => {
           const runs =
-            [...rows.values()].find((row) => row.pr.head.sha === head_sha)?.workflows ?? [];
+            [...rows.values()].find((row) => row.pr.head?.sha === head_sha)?.workflows ?? [];
           return data({ workflow_runs: runs, total_count: runs.length });
         },
       },
@@ -331,6 +331,278 @@ function select(h, number, action = "opened") {
     sender: { ...author },
   };
 }
+
+function withdrawal(reason = "Closing this PR to free a PR slot.") {
+  const h = harness(3, 3);
+  const row = h.rows.get(3);
+  const closed = "2027-01-01T00:00:00Z";
+  const created = "2026-12-31T23:59:59Z";
+  Object.assign(row.pr, {
+    state: "closed",
+    closed_by: author,
+    closed_at: closed,
+    updated_at: closed,
+  });
+  row.comments.push({
+    id: 451,
+    user: author,
+    body: reason,
+    created_at: created,
+    updated_at: created,
+  });
+  row.timeline.push(
+    { id: 451, event: "commented", actor: author, created_at: created },
+    { id: 452, event: "closed", actor: author, created_at: closed },
+  );
+  select(h, 3, "closed");
+  for (const number of [1, 2]) {
+    const issue = h.rows.get(number);
+    issue.pr = {
+      number,
+      node_id: `issue-${number}`,
+      state: "open",
+      locked: false,
+      labels: [],
+      user: author,
+      updated_at: created,
+    };
+    issue.comments = [];
+    issue.timeline = [];
+    issue.links = [{ id: row.pr.node_id, state: "CLOSED" }];
+  }
+  const graphql = h.github.graphql;
+  const connection = (nodes) => ({
+    nodes,
+    totalCount: nodes.length,
+    pageInfo: { hasNextPage: false },
+  });
+  h.github.graphql = async (query, variables) => {
+    if (!query.includes("closingIssuesReferences")) {
+      return graphql(query, variables);
+    }
+    assert.equal(variables.number, 3);
+    assert.match(query, /closedByPullRequestsReferences\(.*includeClosedPrs:\s*true/);
+    const issues = [1, 2].map((number) => {
+      const { pr, links } = h.rows.get(number);
+      return {
+        id: pr.node_id,
+        number,
+        state: pr.state.toUpperCase(),
+        locked: pr.locked,
+        duplicateOf: null,
+        updatedAt: pr.updated_at,
+        repository: { nameWithOwner: "openclaw/openclaw" },
+        closedByPullRequestsReferences: connection(links),
+      };
+    });
+    const links = connection(issues);
+    h.onLinks?.(links);
+    return {
+      rateLimit: { cost: 1 },
+      repository: {
+        pullRequest: {
+          id: row.pr.node_id,
+          state: row.pr.state.toUpperCase(),
+          headRefOid: row.pr.head.sha,
+          updatedAt: row.pr.updated_at,
+          closingIssuesReferences: links,
+        },
+      },
+    };
+  };
+  return h;
+}
+
+describe("capacity withdrawals", () => {
+  for (const reason of [
+    "Closing to stay under the 20-PR limit.",
+    "Withdrawing due to the open PR limit.",
+  ]) {
+    it(reason, async () => {
+      const h = withdrawal(reason);
+      await h.run();
+      assert.equal(h.writes.length, 2, h.messages.join("; "));
+    });
+  }
+  for (const reason of [
+    "Closing.",
+    "Not closing to free a PR slot.",
+    "Closing to free a PR slot and because this was declined.",
+    "Closing to free a PR slot. Please do not pursue this.",
+    "> Closing to free a PR slot.",
+  ]) {
+    it(`defers ambiguous intent: ${reason}`, async () => {
+      const h = withdrawal(reason);
+      await h.run();
+      assert.deepEqual(h.writes, []);
+      assert.match(h.messages.join(";"), /manually/);
+    });
+  }
+  for (const [name, change] of Object.entries({
+    "other closer": (row) => (row.timeline.at(-1).actor = bot),
+    "earlier closure": (row) => (row.timeline.at(-1).created_at = row.comments.at(-1).created_at),
+    "unrelated later closure": (row) => (row.timeline.at(-1).created_at = now),
+    "another commenter": (row) => (row.comments.at(-1).user = bot),
+    "earlier comment": (row) =>
+      Object.assign(row.comments.at(-1), { created_at: at(5), updated_at: at(5) }),
+    "edited reason": (row) => (row.comments.at(-1).updated_at = now),
+    "declined work": (row) => row.pr.labels.push({ name: "r: duplicate" }),
+    "author follow-up after review": (row) =>
+      row.comments.unshift({
+        id: 450,
+        user: author,
+        created_at: row.pr.closed_at,
+        updated_at: row.pr.closed_at,
+        body: "Please leave this alone.",
+      }),
+    "human rejection": (row) =>
+      row.comments.unshift({ id: 450, user: { id: 999, type: "User" }, body: "Declined." }),
+    "maintainer hold": (row) => row.pr.labels.push({ name: "hold" }),
+    "requested changes": (row) => (row.reviewDecision = "CHANGES_REQUESTED"),
+    "historical pass": (row) =>
+      (row.comments[0].body = row.comments[0].body.replaceAll(row.pr.head.sha, "e".repeat(40))),
+    "late CI gate": (row) => (row.statuses[0].created_at = now),
+    "undated gate": (row) => (row.statuses[0].created_at = null),
+    "late check": (row) => (row.runs[0].completed_at = now),
+    "late review publication": (row) => (row.comments[0].updated_at = now),
+    "workflow rerun": (_, h) => (h.runAttempt = 2),
+    "outgoing replacement": (row) => (row.pr.body = "Fixes #1. Superseded by #920."),
+    "missing history": (row) => (row.readError = true),
+    reopened: (row) => (row.pr.state = "open"),
+    reclosed: (row) =>
+      row.timeline.unshift({ event: "reopened", actor: author, created_at: at(4) }),
+    merged: (row) => (row.pr.merged = true),
+    "replacement referencing the original": (row) =>
+      row.timeline.unshift({
+        event: "cross-referenced",
+        source: { issue: { pull_request: {} } },
+      }),
+    "incomplete links": (_, h) => (h.onLinks = (links) => (links.pageInfo.hasNextPage = true)),
+    "wrong event actor": (_, h) => (h.context.payload.sender = bot),
+  })) {
+    it(`does not notify on ${name}`, async () => {
+      const h = withdrawal();
+      change(h.rows.get(3), h);
+      await h.run();
+      assert.deepEqual(h.writes, []);
+    });
+  }
+  for (const [name, change] of Object.entries({
+    "open successor": (issue) => issue.links.push({ id: "other", state: "OPEN" }),
+    "merged successor": (issue) => issue.links.push({ id: "other", state: "MERGED" }),
+    "unconfirmed original": (issue) => (issue.links = []),
+    "closed issue": (issue) => (issue.pr.state = "closed"),
+    "locked issue": (issue) => (issue.pr.locked = true),
+    "held issue": (issue) => issue.pr.labels.push({ name: "bad-barnacle" }),
+    "native duplicate": (_, h) =>
+      (h.onLinks = (links) => (links.nodes[0].duplicateOf = { id: "canonical" })),
+    "another PR referencing the issue": (issue) =>
+      issue.timeline.push({
+        event: "cross-referenced",
+        source: { issue: { node_id: "other", pull_request: {} } },
+      }),
+    "another repository": (_, h) =>
+      (h.onLinks = (links) => (links.nodes[0].repository.nameWithOwner = "other/project")),
+    "partial successor history": (_, h) =>
+      (h.onLinks = (links) => links.nodes[0].closedByPullRequestsReferences.totalCount++),
+  })) {
+    it(`skips only the issue with ${name}`, async () => {
+      const h = withdrawal();
+      change(h.rows.get(1), h);
+      await h.run();
+      assert.deepEqual(h.writes, [{ kind: "comment", number: 2 }]);
+    });
+  }
+  it("rechecks the original between issues", async () => {
+    const h = withdrawal();
+    h.onComment = () => (h.rows.get(3).pr.state = "open");
+    await h.run();
+    assert.deepEqual(h.writes, [{ kind: "comment", number: 1 }]);
+  });
+  for (const [name, merged, updated] of [
+    ["merged work", at(1), at(1)],
+    ["a recent reference", null, at(5)],
+    ["missing timing", null, null],
+  ]) {
+    it("distinguishes a prior unmerged attempt from " + name, async () => {
+      const h = withdrawal();
+      for (const n of [1, 2]) {
+        h.rows.get(n).timeline.push({
+          event: "cross-referenced",
+          created_at: at(1),
+          updated_at: n === 1 ? at(1) : updated,
+          source: {
+            issue: {
+              node_id: "prior",
+              state: "closed",
+              closed_at: at(2),
+              pull_request: { merged_at: n === 1 ? null : merged },
+            },
+          },
+        });
+      }
+      await h.run();
+      assert.deepEqual(h.writes, [{ kind: "comment", number: 1 }]);
+    });
+  }
+  for (const failure of ["lost response", "unavailable readback", "rejected write", "wrong App"]) {
+    it("continues to the next issue: " + failure, async () => {
+      const h = withdrawal();
+      const api = h.github.rest.issues;
+      const create = api.createComment;
+      const get = api.getComment;
+      const attempts = [];
+      api.createComment = async (params) => {
+        attempts.push(params.issue_number);
+        if (params.issue_number === 1 && failure === "rejected write") {
+          throw Object.assign(new Error(failure), { status: 403 });
+        }
+        const response = await create(params);
+        if (params.issue_number === 1 && failure === "wrong App") {
+          h.rows.get(1).comments[0].performed_via_github_app.id = 99;
+        }
+        if (params.issue_number === 1 && failure === "lost response") {
+          h.rows
+            .get(3)
+            .timeline.push({ event: "cross-referenced", source: { issue: h.rows.get(1).pr } });
+          throw new Error(failure);
+        }
+        return response;
+      };
+      api.getComment = (params) => {
+        if (attempts.length === 1 && failure === "unavailable readback") {
+          throw new Error(failure);
+        }
+        return get(params);
+      };
+      if (failure === "rejected write") {
+        await assert.rejects(h.run(), /unconfirmed.*#1.*create.*403/i);
+      } else if (failure === "wrong App") {
+        await assert.rejects(h.run(), /unconfirmed.*#1.*receipt mismatch/i);
+      } else {
+        await h.run();
+      }
+      assert.deepEqual(attempts, [1, 2]);
+      assert.equal(h.rows.get(1).comments.length, failure === "rejected write" ? 0 : 1);
+      assert.equal(h.rows.get(2).comments.length, 1);
+    });
+  }
+  it("preserves the original link once per issue across retries", async () => {
+    const h = withdrawal();
+    await h.run();
+    await h.run();
+    assert.deepEqual(h.writes, [
+      { kind: "comment", number: 1 },
+      { kind: "comment", number: 2 },
+    ]);
+    for (const n of [1, 2]) {
+      assert.equal(
+        h.rows.get(n).comments[0].body,
+        `To free a PR slot, the author closed [PR #3](https://github.com/openclaw/openclaw/pull/3) without merging it.\n\n<!-- barnacle-withdrawal:v1 pr=3 issue=${n} -->\n`,
+      );
+    }
+  });
+});
 
 describe("protected contributor capacity", () => {
   for (const [open, ready, active, available] of [
@@ -1046,6 +1318,24 @@ describe("protected contributor capacity", () => {
       process.env.GITHUB_WORKSPACE = process.cwd();
       try {
         await execute(h.github, h.context, h.core, createRequire(import.meta.url), () => checks);
+        if (workflow === "auto-response") {
+          const close = withdrawal();
+          close.rows.get(3).timeline.at(-1).created_at = "2027-01-01T00:00:01Z";
+          const { issues } = close.github.rest;
+          const app = { rest: { issues } };
+          close.github.rest.issues = { ...issues, createComment: denied, getComment: denied };
+          await execute(
+            app,
+            close.context,
+            close.core,
+            createRequire(import.meta.url),
+            () => close.github,
+          );
+          assert.deepEqual(close.writes, [
+            { kind: "comment", number: 1 },
+            { kind: "comment", number: 2 },
+          ]);
+        }
       } finally {
         if (attempt === undefined) {
           delete process.env.GITHUB_RUN_ATTEMPT;

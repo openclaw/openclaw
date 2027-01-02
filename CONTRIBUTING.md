@@ -65,6 +65,8 @@ A protected handoff must match the latest commit, carry ClawSweeper’s authenti
 
 Barnacle checks current capacity before acting on a new submission or reopening. It does not close existing work just because protection is lost or an old event is replayed. Incomplete evidence is left for reconciliation rather than guessed allowance or closure. The quota label is advisory, not closure authority. Notices show counts and next steps: keep finished fixes open and ask a maintainer about an unverified handoff instead of closing useful work to free a slot.
 
+If you do withdraw a PR solely for capacity, a standalone closing comment such as `Closing to free a PR slot.` tells Barnacle why. For a verified final revision, Barnacle can leave a link on open issues the PR would have closed. It skips uncertain cases and issues with a replacement. It does not reopen work or assign it to anyone.
+
 For coordinated change sets that genuinely need more than 20 PRs, join the **#clawtributors** channel in Discord and talk to maintainers first.
 
 ## Source dependencies
