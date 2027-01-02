@@ -6,9 +6,11 @@ import { loadPreparedInboundPluginRegistry } from "../agents/prepared-model-runt
 import { prepareOwnedPluginLoadContext } from "../agents/prepared-model-runtime.plugin-context.js";
 import { ToolSearchRuntime } from "../agents/tool-search-runtime.js";
 import { resolveToolSearchConfig } from "../agents/tool-search.js";
+import { createDefaultDeps } from "../cli/deps.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createScheduledGatewayRunner } from "../gateway/scheduled-run-gateway-context.js";
+import { buildGatewayCronService } from "../gateway/server-cron.js";
 import { setCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata.test-support.js";
 import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
 import {
@@ -21,6 +23,7 @@ import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-l
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginRegistryOwner } from "../plugins/runtime.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
@@ -54,16 +57,18 @@ beforeEach(async () => {
       register(api) {
         if (api.registrationMode !== "full" && api.registrationMode !== "tool-discovery") return;
         const generation = api.pluginConfig?.generation ?? 1;
-        api.registerTool((ctx) => {
+        const create = (ctx) => {
           let calls = 0;
           return {
             name: "cold_probe", label: "Cold probe", description: "Fixture preparation probe",
             parameters: { type: "object", properties: {} },
             async execute() {
+              ctx.assertInvocationCurrent();
               return { content: [], details: { artifact: ${JSON.stringify(artifact)}, generation, calls: ++calls, agentId: ctx.agentId, sessionKey: ctx.sessionKey } };
             }
           };
-        }, { names: ["cold_probe"] });
+        };
+        api.registerTool({ contextVersion: 2, create }, { names: ["cold_probe"] });
       }
     };`;
     writePlugin({
@@ -129,6 +134,39 @@ async function executeProbe({ ctx }: HeadlessParams, condition = false) {
     toolCallCount: tool ? 1 : 0,
   } satisfies CodeModeHeadlessResult;
 }
+
+it("saves the result of an allowed plugin tool in a detached Gateway script", async () => {
+  setRuntimeConfigSnapshot(config, config);
+  const { cron } = buildGatewayCronService({
+    cfg: config,
+    storePath: state.path("cron", "jobs.json"),
+    scheduler: createTestGatewayScheduler(),
+    deps: createDefaultDeps(),
+    broadcast: vi.fn(),
+  });
+  try {
+    const job = await cron.add({
+      name: "Detached plugin tool",
+      enabled: false,
+      schedule: { kind: "every", everyMs: 3_600_000 },
+      agentId: "main",
+      sessionTarget: "isolated",
+      wakeMode: "now",
+      delivery: { mode: "none" },
+      payload: {
+        kind: "script",
+        toolsAllow: ["cold_probe"],
+        script: "return { state: await cold_probe({}) };",
+      },
+    });
+    await runInDetachedAsyncContext(() => cron.run(job.id, "force"));
+    const result = (await cron.readJob(job.id))?.state;
+    expect(result?.lastRunStatus, result?.lastError).toBe("ok");
+    expect(result?.triggerState).toMatchObject({ calls: 1, agentId: "main" });
+  } finally {
+    await cron.stopAndDrain?.();
+  }
+});
 
 it("borrows the current Gateway plugins for detached conditions before and after reload", async () => {
   vi.useFakeTimers({ toFake: ["Date", "performance"] });
