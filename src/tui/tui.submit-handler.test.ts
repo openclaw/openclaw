@@ -174,6 +174,68 @@ describe("createEditorSubmitHandler", () => {
     },
   );
 
+  it.each([
+    ["!?? Really?", false],
+    ["!!!", false],
+    ["!!", false],
+    ["![diagram](image.png)", false],
+    ["![diagram][ref]", false],
+    ["!! false", true],
+    ["!echo hi", true],
+    ["![ -f notes.txt ]", true],
+    ["![ -f a.json ] && jq '.[0][1]' a.json", true],
+    ['![ -f x ] && printf "%s" "a[0](1)"', true],
+    ["![ -f 'notes](draft).txt' ]", true],
+    ["![ -f 'notes](draft).txt' ]>/dev/null", true],
+    ["![>/dev/null -f 'notes](draft).txt' ]", true],
+    ["![ -f 'notes](draft).txt' ']'", true],
+    ["![ $(printf '%s' ')' 'a](b)') = x ]", true],
+    ["![ -f 'notes](draft).txt' ] # local check", true],
+    ["![ 'notes](draft).txt' = ]#tag ]", true],
+    ["![[ -f x ]] && echo ok", true],
+    ["![nested [diagram]][figure]", false],
+    ["![The `[` key](keys.png)", false],
+    ["![ alt text](image.png)", true],
+    ['![ diagram](image.png "Press ] to close")', true],
+    ["![ alt](diagram(1).png)", true],
+    ["![ alt](image.png) see this", true],
+    ["![See <https://example.com/a[b>](image.png)", false],
+    ["![ diagram][ref] ] see this", true],
+    ["![ diagram][ref] see this ]", true],
+    ['![See <span title="[">figure</span>](image.png)', false],
+    ['![ -n "$(printf "%s" "(x)")" ] && echo m[0][1]', true],
+    ['![ "${name:-"a(b)"}" = x ] && echo m[0][1]', true],
+    ["![[ $x =~ ^a[0-9](b)$ ]]", true],
+    ["![[ -f a && $x == m[0][1] ]]", true],
+    ["![ ! -f a -o x = 'm[0](1)' ]", true],
+    ["![ diagram][ref] flags: -f ]", true],
+    ["![ diagram][ref] -f flag ]", true],
+    ["![ \"${test_op:--f}\" 'notes](draft).txt' ]", true],
+    ["![ ${test_op:--f} 'notes](draft).txt' ]", true],
+    ["![ `printf -- -f` 'notes](draft).txt' ]", true],
+    ["![ -q flag][ref] ]", true],
+    ["![ '$5' off][ref] ]", true],
+    ["![\u00a0diagram][ref] see ]", false],
+    ["![](image.png)", false],
+    ["![ -n 'notes](draft).txt' \"${close:-]}\"", true],
+    ['![ diagram][ref] costs "\\$5" ]', true],
+    ["!['' -f 'notes](draft).txt' ]", true],
+    ["![\"\"[ -f 'notes](draft).txt' ]]", true],
+    ["![\\ -f 'notes](draft).txt' ]", true],
+    ["![$empty -f 'notes](draft).txt' ]", true],
+    ["![`true` -f 'notes](draft).txt' ]", true],
+    ["![", true],
+    ["![[", true],
+  ])("routes %j to the local shell: %s", (input, shell) => {
+    const { editor, sendMessage, handleCommand, handleBangLine, onSubmitError } =
+      createRealEditorSubmitHarness(vi.fn(() => ({ status: "allowed" as const })));
+    editor.setText(input);
+    editor.handleInput("\r");
+    const [used, unused] = shell ? [handleBangLine, sendMessage] : [sendMessage, handleBangLine];
+    expect(used).toHaveBeenCalledExactlyOnceWith(input);
+    expectUnused(handleCommand, unused, onSubmitError);
+  });
+
   it("continues to route slash commands while chat is busy", () => {
     const { editor, handleCommand, sendMessage, onBlockedMessageSubmit, onSubmit } =
       createSubmitHarness({ admitMessage: () => ({ status: "blocked", reason: "pending" }) });

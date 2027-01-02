@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { isBangCommandInput } from "../shared/bash-command-input.js";
 import type { TuiEditorSubmit } from "./tui-editor-submit.js";
 import type {
   TuiChatSubmitAdmission,
@@ -12,6 +13,16 @@ function isBrowserSetupInput(text: string): boolean {
   return /^\/browser-setup(?:\s|$)/i.test(text.trimStart());
 }
 
+export function isLocalShellInput(text: string): boolean {
+  return (
+    text.startsWith("!") &&
+    text.trimEnd() !== "!" &&
+    (isBangCommandInput(text) ||
+      /^!\[\[?(?=[ \t;&|<>()'"\\`$]|$)/.test(text) ||
+      /^!!\s+\S/.test(text))
+  );
+}
+
 export function resolveEditorSubmitAction(text: string): TuiSubmitAction {
   if (isBrowserSetupInput(text)) {
     return "command";
@@ -19,7 +30,7 @@ export function resolveEditorSubmitAction(text: string): TuiSubmitAction {
   if (text.includes("\n")) {
     return "message";
   }
-  if (text.startsWith("!") && text.trimEnd() !== "!") {
+  if (isLocalShellInput(text)) {
     return "local shell";
   }
   return text.trimStart().startsWith("/") ? "command" : "message";
