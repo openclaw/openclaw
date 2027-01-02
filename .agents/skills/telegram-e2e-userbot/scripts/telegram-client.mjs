@@ -96,17 +96,28 @@ export function proofAuthority({ env = process.env, parentPid, deadlineUnixMs } 
   };
 }
 
-function preparedTdlib(check) {
+function preparedTdlib(check, library) {
   check();
+  const prebuilt = library ? undefined : require("../runtime/node_modules/prebuilt-tdlib");
+  const path = library ?? prebuilt.getTdjson();
+  if (prepared && prepared.path !== path) {
+    throw new Error("Restart the Telegram driver before changing TDLib builds");
+  }
   if (!prepared) {
-    // A detached skill uses only its own pinned package, just like the pre-lease probe.
-    const prebuilt = require("../runtime/node_modules/prebuilt-tdlib");
     const tdl = require("../runtime/node_modules/tdl");
-    const path = prebuilt.getTdjson();
     check();
-    tdl.configure({ tdjson: path, useOldTdjsonInterface: true, verbosityLevel: 0 });
-    const result = tdl.execute({ _: "getOption", name: "version" });
-    if (result._ !== "optionValueString" || result.value !== prebuilt.getTdlibInfo().version) {
+    let result;
+    try {
+      tdl.configure({ tdjson: path, useOldTdjsonInterface: true, verbosityLevel: 0 });
+      result = tdl.execute({ _: "getOption", name: "version" });
+    } catch {
+      throw new Error("Could not load the selected TDLib library.");
+    }
+    if (
+      result._ !== "optionValueString" ||
+      !result.value ||
+      (prebuilt && result.value !== prebuilt.getTdlibInfo().version)
+    ) {
       throw new Error("TDLib version differs from the prepared package");
     }
     prepared = { path, version: result.value, tdl };
@@ -114,13 +125,13 @@ function preparedTdlib(check) {
   return prepared;
 }
 
-export function probeTelegramRuntime() {
-  const { path, version } = preparedTdlib(proofAuthority());
+export function probeTelegramRuntime(library) {
+  const { path, version } = preparedTdlib(proofAuthority(), library);
   return { path, version };
 }
 
-export function openTelegramClient({ check = proofAuthority() } = {}) {
-  const { tdl } = preparedTdlib(check);
+export function openTelegramClient({ check = proofAuthority(), library } = {}) {
+  const { tdl } = preparedTdlib(check, library);
   check();
   // The bare client sends immediately. Automatic login would queue requests
   // and could release them after the last authority check.

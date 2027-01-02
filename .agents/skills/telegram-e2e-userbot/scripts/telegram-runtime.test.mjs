@@ -42,7 +42,7 @@ test("the offline probe and detached worker share a directory and receive no bro
  import assert from "node:assert/strict";
  assert.equal(process.env.OPENCLAW_QA_CONVEX_SECRET_CI,undefined);
  assert.deepEqual(process.argv.slice(2),["--json"]);
- console.log(JSON.stringify({path:process.execPath,version:"1.8.71"}));`,
+ console.log(JSON.stringify({path:process.env.TELEGRAM_USER_DRIVER_TDLIB_PATH || process.execPath,version:"1.8.71"}));`,
   );
   const run = (extra = {}) =>
     spawnSync(
@@ -52,11 +52,12 @@ test("the offline probe and detached worker share a directory and receive no bro
         "-e",
         `
  import { prepareTelegramRuntime, USER_DRIVER_PATH } from ${JSON.stringify(new URL("./telegram-runtime.mjs", import.meta.url))};
- await prepareTelegramRuntime(); console.log(USER_DRIVER_PATH);`,
+ const library=await prepareTelegramRuntime(); console.log(USER_DRIVER_PATH,library);`,
       ],
       {
         env: {
           ...process.env,
+          HOME: root,
           TELEGRAM_E2E_SKILL_DIR: root,
           OPENCLAW_QA_CONVEX_SECRET_CI: "synthetic",
           ...extra,
@@ -66,7 +67,11 @@ test("the offline probe and detached worker share a directory and receive no bro
     );
   const ready = run();
   assert.equal(ready.status, 0, ready.stderr);
-  assert.equal(ready.stdout.trim(), path.join(scripts, "user-driver.mjs"));
+  const driver = path.join(scripts, "user-driver.mjs");
+  assert.equal(ready.stdout.trim(), driver + " " + process.execPath);
+  const explicit = run({ TELEGRAM_USER_DRIVER_TDLIB_PATH: probe });
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.equal(explicit.stdout.trim(), driver + " " + probe);
   if (process.platform !== "win32") {
     assert.match(run({ PATH: scripts }).stderr, /Install tar/u);
   }
@@ -89,6 +94,58 @@ test("the private runtime needs no interpreter or host library cache", (context)
     assert.doesNotMatch(key, /^(UV_|PYTHON|TELEGRAM_USER_DRIVER_TDLIB_)/u);
     assert.equal(path.relative(root, dir).split(path.sep)[0], "runtime");
     assert.equal(fs.statSync(dir).isDirectory(), true);
+  }
+});
+
+test("preflight selects a local TDLib path without importing restored credentials", (context) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tg-local-"));
+  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, "operator");
+  fs.mkdirSync(home);
+  const env = { HOME: home, TELEGRAM_USER_DRIVER_STATE_DIR: home };
+  const resolve = (overrides = {}) =>
+    createTelegramRuntimeEnvironment(path.join(root, "restored"), { ...env, ...overrides })
+      .TELEGRAM_USER_DRIVER_TDLIB_PATH;
+  const saved = path.join(home, "saved.so");
+  const explicit = path.join(home, "explicit.so");
+  fs.writeFileSync(saved, "");
+  fs.writeFileSync(explicit, "");
+  fs.writeFileSync(
+    path.join(home, "config.local.json"),
+    JSON.stringify({ tdlibPath: "~/saved.so" }),
+  );
+  assert.equal(resolve(), saved);
+  const choice = { TELEGRAM_USER_DRIVER_TDLIB_PATH: "~/explicit.so" };
+  assert.equal(resolve(choice), explicit);
+  for (const key of ["TELEGRAM_PROOF_PARENT_PID", "TELEGRAM_PROOF_AUTHORITY_FILE"]) {
+    assert.equal(resolve({ ...choice, [key]: "proof" }), undefined);
+  }
+  assert.throws(() => resolve({ TELEGRAM_USER_DRIVER_TDLIB_PATH: home }), /regular TDLib/u);
+  if (["darwin", "linux"].includes(process.platform) && ["arm64", "x64"].includes(process.arch)) {
+    const root = path.join(home, "cache");
+    const spec =
+      process.platform === "linux" ? `linux-${process.arch}-glibc` : `darwin-${process.arch}`;
+    const lock = JSON.parse(
+      fs.readFileSync(new URL("../runtime/package-lock.json", import.meta.url), "utf8"),
+    );
+    const digest = lock.packages[`node_modules/@prebuilt-tdlib/${spec}`].integrity;
+    const key = Buffer.from(digest.split("-")[1], "base64").toString("hex").slice(0, 16);
+    const cached = path.join(
+      root,
+      key,
+      "package",
+      process.platform === "linux" ? "libtdjson.so" : "libtdjson.dylib",
+    );
+    fs.mkdirSync(path.dirname(cached), { recursive: true });
+    fs.writeFileSync(cached, "");
+    const original = fs.statSync(cached);
+    const readOnly = { TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR: "~/cache" };
+    assert.equal(resolve(readOnly), cached);
+    assert.equal(resolve({ ...choice, ...readOnly }), explicit);
+    assert.equal(resolve({ TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR: root }), saved);
+    fs.unlinkSync(saved);
+    assert.equal(resolve({ TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR: root }), cached);
+    assert.equal(fs.statSync(cached).mtimeMs, original.mtimeMs);
   }
 });
 

@@ -149,9 +149,14 @@ function verifyArchiveEntries(archivePath) {
   }
 }
 
-export function restoreTelegramTestCredential(payloadValue, stateRoot, hostEnv = process.env) {
+export function restoreTelegramTestCredential(
+  payloadValue,
+  stateRoot,
+  hostEnv = process.env,
+  library,
+) {
   return restorePreparedTelegramTestCredential(payloadValue, stateRoot, (root) =>
-    createTelegramRuntimeEnvironment(root, hostEnv),
+    createTelegramRuntimeEnvironment(root, hostEnv, library),
   );
 }
 
@@ -195,6 +200,11 @@ export function restorePreparedTelegramTestCredential(
     throw new Error("Telegram Test Server TDLib config does not match the leased tester.");
   }
   fs.chmodSync(configPath, 0o600);
+  // Only the operator can select executable code. A leased session carries identity and database settings.
+  if (Object.hasOwn(config, "tdlibPath")) {
+    delete config.tdlibPath;
+    fs.writeFileSync(configPath, JSON.stringify(config, null, 2) + "\n");
+  }
   fs.chmodSync(path.join(userDriverDir, "db", "td_test.binlog"), 0o600);
   const credentialsPath = path.join(root, "credentials.local.json");
   fs.writeFileSync(
@@ -223,7 +233,7 @@ async function cleanupTemporaryCredential(leaseDir, upstreamRelease) {
   fs.rmSync(leaseDir, { recursive: true, force: true });
 }
 
-async function restoreTemporaryCredential(payload, lease, hostEnv, publishedUpgrade) {
+async function restoreTemporaryCredential(payload, lease, hostEnv, publishedUpgrade, library) {
   const upstreamRelease = lease.release;
   let leaseDir;
   try {
@@ -244,7 +254,7 @@ async function restoreTemporaryCredential(payload, lease, hostEnv, publishedUpgr
         mode: 0o600,
       },
     );
-    const credential = restoreTelegramTestCredential(payload, stateRoot, hostEnv);
+    const credential = restoreTelegramTestCredential(payload, stateRoot, hostEnv, library);
     let releasing;
     return {
       ...credential,
@@ -274,7 +284,7 @@ export async function acquireTelegramTestCredential({
   prepareRuntime = prepareTelegramRuntime,
   publishedUpgrade = false,
 } = {}) {
-  await prepareRuntime(signal);
+  const library = await prepareRuntime(signal, hostEnv);
   signal?.throwIfAborted();
   const lease = await acquireQaLease({ kind: TELEGRAM_TEST_CREDENTIAL_KIND, env, signal });
   const credential = await restoreTemporaryCredential(
@@ -282,6 +292,7 @@ export async function acquireTelegramTestCredential({
     lease,
     hostEnv,
     publishedUpgrade,
+    library,
   );
   return {
     ...credential,

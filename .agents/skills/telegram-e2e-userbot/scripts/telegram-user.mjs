@@ -1,11 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { accessSync, chmodSync, constants, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { duringWindow, untilAborted } from "./telegram-client.mjs";
 
-function expandHome(path) {
-  return path.startsWith("~/") ? homedir() + path.slice(1) : path;
+function expandHome(path, env) {
+  return path.startsWith("~/") ? join(env.HOME || homedir(), path.slice(2)) : path;
 }
 
 function readSettings(file, optional) {
@@ -19,12 +19,96 @@ function readSettings(file, optional) {
   }
 }
 
-function telegramSettings(env, optional = false) {
+function driverPaths(env) {
   const root = expandHome(
-    env.TELEGRAM_E2E_STATE_DIR || join(homedir(), ".local/share/telegram-e2e-bot-to-bot"),
+    env.TELEGRAM_E2E_STATE_DIR ||
+      join(env.HOME || homedir(), ".local/share/telegram-e2e-bot-to-bot"),
+    env,
   );
-  const directory = expandHome(env.TELEGRAM_USER_DRIVER_STATE_DIR || join(root, "user-driver"));
-  const configPath = join(directory, "config.local.json");
+  const directory = expandHome(
+    env.TELEGRAM_USER_DRIVER_STATE_DIR || join(root, "user-driver"),
+    env,
+  );
+  return { root, directory, configPath: join(directory, "config.local.json") };
+}
+
+function readableLibrary(file, env) {
+  if (!file) {
+    return;
+  }
+  const path = resolve(expandHome(file, env));
+  const fileInfo = statSync(path, { throwIfNoEntry: false });
+  if (!fileInfo) {
+    return;
+  }
+  accessSync(path, constants.R_OK);
+  if (!fileInfo.isFile()) {
+    throw new Error("Expected a regular TDLib library");
+  }
+  return path;
+}
+
+const cacheSuffix = ".cache/openclaw/telegram-e2e-userbot/tdlib";
+function cachedLibrary(root, env) {
+  const linux = process.platform === "linux";
+  if (
+    !root ||
+    (!linux && process.platform !== "darwin") ||
+    !["arm64", "x64"].includes(process.arch)
+  ) {
+    return;
+  }
+  try {
+    if (!statSync(expandHome(root, env), { throwIfNoEntry: false })?.isDirectory()) {
+      return;
+    }
+    const platform = `${process.platform}-${process.arch}${linux ? "-glibc" : ""}`;
+    const lock = readSettings(new URL("../runtime/package-lock.json", import.meta.url));
+    const digest = lock.packages[`node_modules/@prebuilt-tdlib/${platform}`].integrity;
+    if (!digest.startsWith("sha512-")) {
+      throw new Error("Missing TDLib archive digest");
+    }
+    const key = Buffer.from(digest.slice(7), "base64").toString("hex").slice(0, 16);
+    return readableLibrary(
+      join(root, key, "package", linux ? "libtdjson.so" : "libtdjson.dylib"),
+      env,
+    );
+  } catch (error) {
+    if (error.code !== "EACCES" && error.code !== "EPERM") {
+      throw error;
+    }
+  }
+}
+
+export function localTelegramLibrary(env, config) {
+  // Mantis verifies the packaged library before restoring any tester state.
+  if (
+    env.TELEGRAM_PROOF_PARENT_PID !== undefined ||
+    env.TELEGRAM_PROOF_AUTHORITY_FILE !== undefined
+  ) {
+    return;
+  }
+  if (env.TELEGRAM_USER_DRIVER_TDLIB_PATH !== undefined) {
+    return readableLibrary(env.TELEGRAM_USER_DRIVER_TDLIB_PATH, env);
+  }
+  const readHome = env.TELEGRAM_USER_DRIVER_TDLIB_READ_HOME;
+  const shared =
+    env.TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR || (readHome && join(readHome, cacheSuffix));
+  const cache =
+    env.TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR || (env.HOME && join(env.HOME, cacheSuffix));
+  const saved = () => {
+    if (config) {
+      return config.tdlibPath;
+    }
+    if (env.HOME || env.TELEGRAM_E2E_STATE_DIR || env.TELEGRAM_USER_DRIVER_STATE_DIR) {
+      return readSettings(driverPaths(env).configPath, true).tdlibPath;
+    }
+  };
+  return cachedLibrary(shared, env) ?? readableLibrary(saved(), env) ?? cachedLibrary(cache, env);
+}
+
+function telegramSettings(env, optional = false) {
+  const { root, directory, configPath } = driverPaths(env);
   const config = readSettings(configPath, optional);
   const apiId = Number(env.TELEGRAM_USER_DRIVER_API_ID || config.apiId);
   const apiHash = env.TELEGRAM_USER_DRIVER_API_HASH || config.apiHash;
@@ -147,7 +231,7 @@ export function telegramDoctor(env, probe) {
   );
   let tdjson = "";
   try {
-    tdjson = probe().path;
+    tdjson = probe(localTelegramLibrary(env, config)).path;
   } catch {
     // Native loader errors can include private filenames.
   }

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { openTelegramClient } from "../scripts/telegram-client.mjs";
@@ -34,6 +34,61 @@ test("the offline probe uses the trusted skill package from another working dire
   const invalid = spawnSync(process.execPath, [cli, "--json", "extra"], options);
   assert.equal(invalid.status, 2);
   assert.equal(invalid.stdout, "");
+});
+
+test("the local probe and bare client load one relocated build while trusted proofs stay pinned", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "telegram-build-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const tdlib = require("./node_modules/prebuilt-tdlib");
+  const source = tdlib.getTdjson();
+  const library = join(cwd, basename(source));
+  copyFileSync(source, library);
+  const options = {
+    cwd,
+    encoding: "utf8",
+    env: { HOME: cwd, TELEGRAM_USER_DRIVER_TDLIB_PATH: "./" + basename(source) },
+    timeout: 15_000,
+  };
+  const local = spawnSync(process.execPath, [cli, "--json"], options);
+  assert.equal(local.status, 0, local.stderr);
+  assert.deepEqual(JSON.parse(local.stdout), {
+    path: library,
+    version: tdlib.getTdlibInfo().version,
+  });
+  const worker = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+    import assert from "node:assert/strict";
+    import {prepareTelegramRuntime} from ${JSON.stringify(new URL("../scripts/telegram-runtime.mjs", import.meta.url))};
+    import {openTelegramClient,probeTelegramRuntime} from ${JSON.stringify(new URL("../scripts/telegram-client.mjs", import.meta.url))};
+    const library=await prepareTelegramRuntime();
+    assert.equal(library,process.argv[1]);
+    const client=openTelegramClient({library});
+    try {
+      assert.equal(probeTelegramRuntime(library).path,library);
+      assert.throws(()=>probeTelegramRuntime(),/Restart/u);
+      const state=await client.invoke({_: "getAuthorizationState"});
+      assert.equal(state._,"authorizationStateWaitTdlibParameters");
+    } finally {
+      await client.close();
+    }
+  `,
+      library,
+    ],
+    options,
+  );
+  assert.equal(worker.status, 0, worker.stderr);
+  if (process.platform === "linux") {
+    const proof = spawnSync(process.execPath, [cli, "--json"], {
+      ...options,
+      env: { ...options.env, TELEGRAM_PROOF_PARENT_PID: String(process.pid) },
+    });
+    assert.equal(proof.status, 0, proof.stderr);
+    assert.equal(JSON.parse(proof.stdout).path, source);
+  }
 });
 
 test(

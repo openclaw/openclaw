@@ -94,6 +94,33 @@ function fixture(t, active = ["fixture", "second"]) {
   return { client, config, env, calls, path, save, run };
 }
 
+test("doctor and the worker use the same saved or explicit local TDLib path", async (t) => {
+  for (const explicit of [false, true]) {
+    const { env, save, client } = fixture(t);
+    const home = env.TELEGRAM_E2E_STATE_DIR;
+    env.HOME = home;
+    const library = join(home, explicit ? "selected.so" : "saved.so");
+    writeFileSync(join(home, "saved.so"), "");
+    if (explicit) {
+      writeFileSync(library, "");
+      env.TELEGRAM_USER_DRIVER_TDLIB_PATH = "~/selected.so";
+    }
+    save({ tdlibPath: "~/saved.so", defaultChatId: -71, sutUsername: "@robot" });
+    const doctor = await runTelegramUserCommand(["doctor", "--json"], {
+      env,
+      probeRuntime: (path) => ({ path, version: "1.8.71" }),
+    });
+    assert.equal(doctor.tdjson, library);
+    await runTelegramUserCommand(["status"], {
+      env,
+      open: (options) => {
+        assert.equal(options.library, library);
+        return client;
+      },
+    });
+  }
+});
+
 test("doctor inspects the pinned runtime without opening a client or echoing configuration", async (t) => {
   const { env, save, path } = fixture(t);
   save({ defaultChatId: -77, sutUsername: "@robot", testerUsername: "tester" });
@@ -822,15 +849,7 @@ test("pre-send expands the template once and publishes the settled message", asy
     });
     return { ...delivered(3, text, 43, null), sending_state: { _: "messageSendingStatePending" } };
   });
-  const result = await run(
-    "send",
-    "--text",
-    "start {sut} {run}",
-    "--chat",
-    "42",
-    "--output",
-    output,
-  );
+  const result = await run("send", "--text", "start {sut} {run}", "--output", output);
   assert.equal(result.ok, true);
   assert.equal(result.sent.messageId, 10);
   assert.equal(result.sent.raw.content["@type"], "messageText");

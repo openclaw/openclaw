@@ -293,11 +293,17 @@ any working directory.
 node "$TELEGRAM_E2E_SKILL_DIR/scripts/telegram-tdlib.mjs" --json
 ```
 
-The probe checks the native library version against the locked package and
-prints its path and version. The driver uses the same loader. Prepare the
-matching package on each host before taking a lease. Keep the installed
-runtime readable during the run. The probe works offline and makes no claim
-about authorization or message delivery.
+The offline probe prints the selected library path and version. Mantis always
+checks the packaged library against the lock. Keep the runtime readable for
+the entire run. A successful probe confirms loading only.
+
+For a local build, set `TELEGRAM_USER_DRIVER_TDLIB_PATH` to a readable TDLib
+library before starting QA. Relative paths resolve from the launch directory.
+You can also save `tdlibPath` in your local driver config. The explicit path
+wins, followed by a supplied read-only host cache, the saved setting, an
+existing matching archive cache, and the packaged build. QA passes the path
+it verified to the worker before switching to a private HOME. A broker
+archive cannot select executable code. Restart the driver to change builds.
 
 Use low-level commands only with the restored credential's `driverEnv` and
 within its lease. The runner supplies the SUT bot, tester identity, encrypted

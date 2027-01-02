@@ -64,6 +64,21 @@ test(
   },
 );
 
+test("leased configuration cannot choose a native library", (context) => {
+  const { fixture, payload, hostEnv } = makeCredential(context);
+  const config = path.join(fixture, "config.local.json");
+  const original = readJson(config);
+  fs.writeFileSync(config, JSON.stringify({ ...original, tdlibPath: process.execPath }));
+  const restored = restoreTelegramTestCredential(
+    { ...payload, ...packCredential(fixture) },
+    path.join(fixture, "state"),
+    hostEnv,
+  );
+  assert.deepEqual(readJson(path.join(restored.userDriverDir, "config.local.json")), original);
+  assert.equal(restored.driverEnv.TELEGRAM_USER_DRIVER_TDLIB_PATH, undefined);
+  assert.equal(readJson(config).tdlibPath, process.execPath);
+});
+
 test("validates and restores one isolated Test Server credential", (context) => {
   const { fixture, payload, hostEnv } = makeCredential(context);
   const stateRoot = path.join(fixture, "restored");
@@ -259,12 +274,16 @@ test("removes restored Convex state before releasing the lease", async (context)
   });
 
   const credential = await acquireTelegramTestCredential({
-    prepareRuntime: async () => {},
+    prepareRuntime: async (_, host) => {
+      assert.equal(host, hostEnv);
+      return process.execPath;
+    },
     hostEnv,
     env: brokerEnv,
     publishedUpgrade: true,
   });
   stateRoot = credential.stateRoot;
+  assert.equal(credential.driverEnv.TELEGRAM_USER_DRIVER_TDLIB_PATH, process.execPath);
   const receipt = path.join(path.dirname(stateRoot), "lease.json");
   const recovery = readJson(receipt);
   assert.equal(recovery.publishedUpgrade, true);

@@ -16,6 +16,7 @@ import { forwardPublisher } from "./telegram-test-bot.mjs";
 import {
   authorizeTelegramUser,
   leasedTester,
+  localTelegramLibrary,
   ownerLogin,
   resolveTelegramChat,
   restoredTelegramUser,
@@ -251,7 +252,7 @@ export async function runTelegramUserCommand(
       probe.users.set(update.user.id, update.user.usernames?.active_usernames?.[0] ?? "");
     }
   }
-  const client = open({ check });
+  const client = open({ check, library: localTelegramLibrary(env, user.config) });
   let waiting;
   try {
     // A passive wait can receive its reply while TDLib is authorizing or resolving the chat.

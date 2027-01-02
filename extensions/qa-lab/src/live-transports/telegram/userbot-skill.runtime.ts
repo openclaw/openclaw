@@ -151,10 +151,15 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
   ) {
     throw new Error("Telegram userbot skill does not expose its runtime helpers.");
   }
+  let library: string | undefined;
   return {
     userDriverPath,
     async prepareRuntime() {
-      await Reflect.apply(prepareRuntime, undefined, []);
+      const selected: unknown = await Reflect.apply(prepareRuntime, undefined, []);
+      if (typeof selected !== "string" || !path.isAbsolute(selected)) {
+        throw new Error("Telegram userbot probe did not select a TDLib build.");
+      }
+      library = selected;
     },
     createStateRoot: () =>
       fs.mkdtempSync(path.join(resolvePreferredOpenClawTmpDir(), "openclaw-qa-telegram-")),
@@ -187,7 +192,7 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
     },
     restoreCredential(value, stateRoot) {
       return parseRestoredCredential(
-        Reflect.apply(restoreCredential, undefined, [value, stateRoot]),
+        Reflect.apply(restoreCredential, undefined, [value, stateRoot, undefined, library]),
       );
     },
     async startApiProxy(leaseHealth) {
