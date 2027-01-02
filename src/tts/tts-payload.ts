@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose } from "../globals.js";
 import { resolveSendableOutboundReplyParts } from "../infra/outbound/reply-payload-parts.js";
 import { truncateUtf16Safe } from "../utils.js";
+import { extractTtsDirectiveFacts } from "./directive-facts.js";
 import { parseTtsDirectives, resolveTtsDirectiveFacts } from "./directives.js";
 import { canonicalizeSpeechProviderId, getSpeechProvider } from "./provider-registry.js";
 import { assertSpeechRuntimeAvailable, isSpeechRuntimeAvailable } from "./runtime-availability.js";
@@ -30,6 +31,7 @@ import {
 import { textToSpeechCore, type TtsAudioPersistence } from "./tts-synthesis.js";
 import {
   applyExplicitSpeechVisibleFallback,
+  readSpokenWords,
   renderReplyWithoutSpeech,
 } from "./tts-visible-text.js";
 
@@ -172,7 +174,8 @@ export async function maybeApplyTtsToPayloadCore(
     applyExplicitSpeechVisibleFallback(
       nextPayload,
       params.channel,
-      explicitTtsText,
+      explicitTtsText &&
+        readSpokenWords(ttsMetadata?.tts ?? extractTtsDirectiveFacts(reply.text).facts),
       ttsMetadata?.responsePrefix,
     );
 

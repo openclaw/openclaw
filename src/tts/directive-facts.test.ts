@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  appendTtsBlockSource,
   createTtsDirectiveTextStreamCleaner,
   extractTtsDirectiveFacts,
 } from "./directive-facts.js";
@@ -107,6 +108,14 @@ describe("createTtsDirectiveTextStreamCleaner", () => {
       "Use \\\\`[[tts:text]]literal[[/tts:text]]` here.",
       "Use \\\\`[[tts:text]]literal[[/tts:text]]` here.",
     ],
+    [
+      "Example:\n\n    [[tts:text]]hello[[/tts:text]]\n\nDone. [[tts:text]]hidden[[/tts:text]]",
+      "Example:\n\n    [[tts:text]]hello[[/tts:text]]\n\nDone. ",
+    ],
+    [
+      "1. Step\n\n    More [[tts:text]]hidden[[/tts:text]]text\n\n>     [[tts:voice=alloy]]",
+      "1. Step\n\n    More text\n\n>     [[tts:voice=alloy]]",
+    ],
   ])("preserves expected text at every two-chunk cut: %j", (input, expected) => {
     for (let cut = 0; cut <= input.length; cut += 1) {
       const cleaner = createTtsDirectiveTextStreamCleaner();
@@ -143,6 +152,13 @@ describe("createTtsDirectiveTextStreamCleaner", () => {
     expect(chunks.map((chunk) => cleaner.push(chunk)).join("")).toBe(chunks.join(""));
     expect(cleaner.push("\n[[tts:Visible speech]]")).toBe("\nVisible speech");
     expect(cleaner.flush()).toBe("");
+  });
+
+  it("preserves an indented example that starts its own block", () => {
+    const cleaner = createTtsDirectiveTextStreamCleaner();
+    const example = "    [[tts:text]]hello[[/tts:text]]";
+    expect([cleaner.push("Example:"), cleaner.push(example)]).toEqual(["Example:", example]);
+    expect(appendTtsBlockSource("Example:", example, cleaner)).toBe(`Example:\n\n${example}`);
   });
 
   it("recognizes a TTS directive after a code-span delimiter split across chunks", () => {

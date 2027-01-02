@@ -379,6 +379,7 @@ export function setRuntimeContextRetention(
 export type AssistantDeliveryTtsFacts = {
   tagged: true;
   text?: string;
+  fallbackText?: string;
   directives?: Array<{
     provider?: string;
     values: Record<string, string>;

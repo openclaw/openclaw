@@ -46,9 +46,15 @@ function mergeTtsFacts(
   current: AssistantDeliveryTtsFacts | undefined,
   next: AssistantDeliveryTtsFacts,
 ): AssistantDeliveryTtsFacts {
+  const text = current?.text ?? next.text;
+  const fallbackText = [current, next]
+    .map((facts) => facts?.fallbackText ?? facts?.text)
+    .filter(Boolean)
+    .join("\n");
   return {
     tagged: true,
-    ...((current?.text ?? next.text) != null ? { text: current?.text ?? next.text } : {}),
+    ...(text != null ? { text } : {}),
+    ...(fallbackText && fallbackText !== text ? { fallbackText } : {}),
     ...(current?.directives || next.directives
       ? { directives: [...(current?.directives ?? []), ...(next.directives ?? [])] }
       : {}),

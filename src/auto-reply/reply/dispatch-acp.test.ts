@@ -2153,6 +2153,42 @@ describe("tryDispatchAcpReplyCore", () => {
     },
   );
 
+  it.each([
+    {
+      name: "every speech-only block",
+      text: "[[tts:text]]One.[[/tts:text]]\n[[tts:text]]Two.[[/tts:text]]",
+      expected: "One.\nTwo.",
+    },
+    {
+      name: "an indented example",
+      text: "Example:\n\n    [[tts:text]]hi[[/tts:text]]",
+      expected: "Example:\n\n```\n[[tts:text]]hi[[/tts:text]]\n```",
+    },
+    {
+      name: "a reply that starts with an indented example",
+      text: "    [[tts:text]]hi[[/tts:text]]",
+      expected: "```\n[[tts:text]]hi[[/tts:text]]\n```",
+    },
+  ])("keeps $name in an ACP reply when speech is off", async ({ text, expected }) => {
+    ttsCapabilityMocks.autoMode = "off";
+    mockVisibleTextTurn(text);
+    const delivered: Array<string | undefined> = [];
+    const dispatcher = createReplyDispatcher({
+      deliver: async (payload) => {
+        delivered.push(payload.text);
+      },
+    });
+    await runDispatch({
+      bodyForAgent: "reply",
+      cfg: liveConfig({ auto: "off" }),
+      dispatcher,
+      ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+    expect(delivered).toEqual([expected]);
+  });
+
   it("puts the response prefix before the words of a speech-only ACP reply", async () => {
     ttsCapabilityMocks.autoMode = "off";
     mockVisibleTextTurn("[[tts:text]]Private.[[/tts:text]]");

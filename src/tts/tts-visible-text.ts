@@ -8,18 +8,24 @@ import {
 } from "../auto-reply/reply-payload.js";
 import { getChannelPlugin } from "../channels/plugins/registry.js";
 import { hasReplyPayloadContent } from "../interactive/payload.js";
+import type { AssistantDeliveryTtsFacts } from "../llm/types.js";
+import { trimTextPreservingCode } from "../shared/text/text-projection.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import { extractTtsDirectiveFacts } from "./directive-facts.js";
 
 export function dropBareResponsePrefix(text: string, prefix?: string): string {
   const bare = prefix?.trim();
-  return bare && text.split("\n").every((line) => !line.trim() || line.trim() === bare) ? "" : text;
+  return text.split("\n").every((line) => !line.trim() || line.trim() === bare) ? "" : text;
+}
+
+export function readSpokenWords(facts?: AssistantDeliveryTtsFacts): string | undefined {
+  return (facts?.fallbackText ?? facts?.text)?.trim();
 }
 
 export function applyExplicitSpeechVisibleFallback(
   payload: ReplyPayload,
   channel?: string,
-  explicitText = getReplyPayloadMetadata(payload)?.tts?.text?.trim(),
+  explicitText = readSpokenWords(getReplyPayloadMetadata(payload)?.tts),
   responsePrefix = getReplyPayloadMetadata(payload)?.responsePrefix,
 ): ReplyPayload {
   const channelId = explicitText && payload.channelData ? normalizeMessageChannel(channel) : null;
@@ -89,12 +95,14 @@ export function renderReplyWithoutSpeech(
   if (!facts) {
     return payload;
   }
-  const visibleText = parsed.cleanedText.trim();
+  const visibleText = trimTextPreservingCode(parsed.cleanedText, "both");
   const visible =
-    visibleText === text.trim() ? payload : { ...payload, text: visibleText || undefined };
+    parsed.cleanedText.trim() === text.trim()
+      ? payload
+      : { ...payload, text: visibleText || undefined };
   const fallback = metadata?.speechBesideContent
     ? visible
-    : applyExplicitSpeechVisibleFallback(visible, channel, facts.text?.trim(), responsePrefix);
+    : applyExplicitSpeechVisibleFallback(visible, channel, readSpokenWords(facts), responsePrefix);
   const rendered =
     fallback.text && !dropBareResponsePrefix(fallback.text, responsePrefix)
       ? { ...fallback, text: undefined }

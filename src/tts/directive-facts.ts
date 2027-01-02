@@ -10,6 +10,7 @@ import {
   type FenceScanState,
 } from "../../packages/markdown-core/src/fences.js";
 import type { AssistantDeliveryTtsFacts } from "../llm/types.js";
+import { createCodeRegionResolver, isInsideCode } from "../shared/text/code-regions.js";
 import { replaceOutsideCodeRegionParts } from "../utils/directive-tags.js";
 
 function resolveTtsDirectiveBody(body: string): string | undefined {
@@ -53,8 +54,11 @@ export function extractTtsDirectiveParts(texts: readonly string[]): Array<{
 
   const blockRegex = /\[\[\s*tts\s*:\s*text\s*\]\]([\s\S]*?)\[\[\s*\/\s*tts\s*:\s*text\s*\]\]/gi;
   replaceStage(blockRegex, ([inner], next) => {
+    const spoken = String(inner).trim();
     if (next.text == null) {
-      next.text = String(inner).trim();
+      next.text = spoken;
+    } else {
+      next.fallbackText = [next.fallbackText ?? next.text, spoken].filter(Boolean).join("\n");
     }
     return "";
   });
@@ -118,14 +122,24 @@ type TtsDirectiveTextStreamCleaner = {
   pendingFenceLine: () => string | undefined;
 };
 
+function startsIndentedCode(text: string): boolean {
+  return /^(?: {4}|\t)/u.test(text);
+}
+
 export function appendTtsBlockSource(
   source: string,
   text: string,
   cleaner: TtsDirectiveTextStreamCleaner | undefined,
   cleanerInput = text,
 ): string {
-  if (!source || cleaner?.hasBufferedDirectiveText()) {
+  if (source && cleaner?.hasBufferedDirectiveText()) {
     return source + text;
+  }
+  if (startsIndentedCode(cleanerInput)) {
+    return `${source}${!source || source.endsWith("\n") ? "" : "\n\n"}${cleanerInput}`;
+  }
+  if (!source) {
+    return text;
   }
   const marker = cleanerInput[0];
   if (marker === "~" || marker === "`") {
@@ -174,17 +188,34 @@ export function createTtsDirectiveTextStreamCleaner(
   let hiddenSource = "";
   let inlineCode = createInlineCodeState();
   let fence: FenceScanState = {};
+  let shown = "";
+  let resolveCodeRegions = createCodeRegionResolver();
   const trackVisibleText = (
     text: string,
     code = buildCodeSpanIndex(text, inlineCode, fence),
   ): string => {
     inlineCode = code.inlineState;
     fence = code.fenceState;
+    shown += text;
     return text;
   };
+  const isInsideBlockCode = (segment: string, offset: number): boolean =>
+    isInsideCode(
+      shown.length + offset,
+      resolveCodeRegions(shown + segment).filter((region) => region.block),
+    );
 
   return {
     push(text: string): string {
+      if (
+        shown &&
+        !shown.endsWith("\n") &&
+        !pending &&
+        !insideHiddenTextBlock &&
+        startsIndentedCode(text)
+      ) {
+        shown += "\n\n";
+      }
       const input = pending + text;
       pending = "";
       hiddenSource += insideHiddenTextBlock ? text : "";
@@ -235,7 +266,11 @@ export function createTtsDirectiveTextStreamCleaner(
         if (!insideHiddenTextBlock) {
           const segment = input.slice(index, tagEnd + 2);
           const code = buildCodeSpanIndex(segment, inlineCode, fence);
-          if (code.isInside(tagStart - index)) {
+          const tagOffset = tagStart - index;
+          if (
+            code.isInside(tagOffset) ||
+            (tag !== "other" && isInsideBlockCode(segment, tagOffset))
+          ) {
             output += trackVisibleText(segment, code);
             index = tagEnd + 2;
             continue;
@@ -273,6 +308,8 @@ export function createTtsDirectiveTextStreamCleaner(
       insideHiddenTextBlock = false;
       inlineCode = createInlineCodeState();
       fence = {};
+      shown = "";
+      resolveCodeRegions = createCodeRegionResolver();
       return tail;
     },
     pendingFenceLine: () => fence.pendingLine?.text,

@@ -1,5 +1,6 @@
 import type { PartialReplyPayload } from "../auto-reply/get-reply-options.types.js";
 import { copyReplyPayloadMetadata, type ReplyPayload } from "../auto-reply/reply-payload.js";
+import { trimTextPreservingCode } from "../shared/text/text-projection.js";
 import { createTtsDirectiveTextStreamCleaner } from "./directive-facts.js";
 
 export function mergeDeferredFinalText(streamedText: string, finalText?: string): string {
@@ -41,7 +42,7 @@ export function withCleanPartialReplies<Result>(
             const { text } = payload;
             cleaned = {
               text: text?.includes("[[")
-                ? createTtsDirectiveTextStreamCleaner().push(text).trim()
+                ? trimTextPreservingCode(createTtsDirectiveTextStreamCleaner().push(text), "both")
                 : text,
             };
           }

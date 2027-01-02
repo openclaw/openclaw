@@ -160,6 +160,21 @@ it.each<{
   },
   { name: "a speech-only block", blocks: [speechOnly], expected: [spoken] },
   {
+    name: "two speech blocks in one final",
+    final: { text: `${speechOnly}\n[[tts:text]]Use the side door.[[/tts:text]]` },
+    expected: [`${spoken}\nUse the side door.`],
+  },
+  {
+    name: "two streamed speech blocks",
+    blocks: [speechOnly, "[[tts:text]]Use the side door.[[/tts:text]]"],
+    expected: [`${spoken}\nUse the side door.`],
+  },
+  {
+    name: "an indented example",
+    blocks: [`Example:\n\n    ${speechOnly}`],
+    expected: [`Example:\n\n    ${speechOnly}`],
+  },
+  {
     name: "a speech-only block in all mode",
     tts: { auto: "off", mode: "all" },
     blocks: [speechOnly],
@@ -268,6 +283,11 @@ it.each([
   { enabled: true, text: speechOnly, expected: spoken },
   { enabled: false, text: mixed, expected: "All done for now." },
   { enabled: false, text: speechOnly, expected: spoken },
+  {
+    enabled: true,
+    text: `${speechOnly}\n[[tts:text]]Use the side door.[[/tts:text]]`,
+    expected: `${spoken}\nUse the side door.`,
+  },
 ])(
   "keeps the words when captioned speech fails (directive parsing: $enabled): $text",
   async ({ enabled, text, expected }) => {
@@ -350,6 +370,8 @@ it("keeps speech tags out of live previews", async () => {
         `Hello.\n[[tts:text]]${speech}[[/tts:text]]\nDone.`,
         `[[tts:text]]${speech}[[/tts:text]]`,
         "Write `[[tts:text]]hi[[/tts:text]]` or [[a link]].",
+        "Example:\n\n    [[tts:text]]hi[[/tts:text]]",
+        "    [[tts:text]]hi[[/tts:text]]",
       ]) {
         await opts?.onPartialReply?.({ text });
       }
@@ -362,7 +384,12 @@ it("keeps speech tags out of live previews", async () => {
   const previews = onPartialReply.mock.calls.map(([payload]) => payload.text);
   expect(previews.slice(0, 3)).toEqual(["Hello.", "Hello.", "Hello."]);
   expect(previews[3]?.replace(/\n+/g, "\n")).toBe("Hello.\nDone.");
-  expect(previews.slice(4)).toEqual(["", "Write `[[tts:text]]hi[[/tts:text]]` or [[a link]]."]);
+  expect(previews.slice(4)).toEqual([
+    "",
+    "Write `[[tts:text]]hi[[/tts:text]]` or [[a link]].",
+    "Example:\n\n    [[tts:text]]hi[[/tts:text]]",
+    "    [[tts:text]]hi[[/tts:text]]",
+  ]);
 });
 
 it.each(["final", "block"] as const)(
