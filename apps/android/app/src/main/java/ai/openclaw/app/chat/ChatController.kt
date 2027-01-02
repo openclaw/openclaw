@@ -3028,6 +3028,8 @@ class ChatController internal constructor(
           requestSessionCreate(gatewayScope, params, lease)
         } catch (err: GatewayRequestRejected) {
           if (err.gatewayError.details?.retryable == true) return false
+          commandOutbox.rememberChatOrigin(sessionKey, "")
+          return@runCatchingCancellable
         }
       }
       commandOutbox.forgetChatOrigin(sessionKey)
