@@ -257,6 +257,38 @@ describe("transient outbox delivery recovery", () => {
     await waitForFast(() => expect(chatOutboxOwner(host).allItems(host)).toEqual([]));
   });
 
+  it("sends a goal waiting in another chat with the position it was written at", async () => {
+    const sessionKey = "agent:main:background";
+    const sessionId = "background-session";
+    const history = idleChatHistory(sessionKey);
+    const send = vi.fn((params: unknown) => ({ runId: started(params).runId, status: "ok" }));
+    const host = makeChatHost({
+      currentSessionId: "unrelated-visible-session",
+      chatQueue: [
+        {
+          id: "goal",
+          text: "Review the budget",
+          createdAt: 1,
+          sessionKey,
+          sessionId,
+          expectedLeafEntryId: "original",
+          intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() },
+        },
+      ],
+      requestHandlers: {
+        "chat.history": {
+          ...history,
+          sessionInfo: { ...history.sessionInfo, sessionId, activeLeafEntryId: "after-clear" },
+        },
+        "chat.send": send,
+      },
+    });
+    admitHostQueueItems(host);
+    await resumeStoredChatOutboxes(host);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]?.[0]).toMatchObject({ sessionId, expectedLeafEntryId: "original" });
+  });
+
   const cases = ["timeout", "admission", "reset", "replacement", "bound"];
   it.each(cases)("pins background replay after %s", async (cause) => {
     const sessionKey = "agent:main:background";

@@ -540,7 +540,10 @@ export async function reconcileStoredChatOutboxHead(
         ...(captures
           ? {
               offlineTarget: "captured" as const,
-              expectedLeafEntryId: row.activeLeafEntryId ?? null,
+              expectedLeafEntryId:
+                entry.expectedLeafEntryId === undefined
+                  ? (row.activeLeafEntryId ?? null)
+                  : entry.expectedLeafEntryId,
             }
           : {}),
       }));
