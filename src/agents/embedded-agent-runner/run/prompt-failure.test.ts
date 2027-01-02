@@ -101,10 +101,7 @@ function makeParams(overrides: FixtureOptions = {}): Params {
 }
 
 describe("handleEmbeddedPromptFailure", () => {
-  it.each([
-    { code: "user_budget_exceeded" },
-    { errorType: "USER_BUDGET_EXCEEDED" },
-  ])(
+  it.each([{ code: "user_budget_exceeded" }, { errorType: "USER_BUDGET_EXCEEDED" }])(
     "keeps a thrown request allowance refusal local and explains it (%s)",
     async (fields) => {
       const owner = vi
@@ -138,7 +135,9 @@ describe("handleEmbeddedPromptFailure", () => {
         expect(input.failover.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
         expect(input.runInput.suspendForFailure).not.toHaveBeenCalled();
         expect(input.traceAttempts).toMatchObject([{ result: "surface_error", reason: "format" }]);
-        expect(buildExternalRunFailureReply({ message: original.message, error: failure }).text).toBe(
+        expect(
+          buildExternalRunFailureReply({ message: original.message, error: failure }).text,
+        ).toBe(
           "This request exceeds your usage allowance. Check how much you have left before trying again. You don’t need to sign in again.",
         );
         expect(
