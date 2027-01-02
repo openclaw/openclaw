@@ -243,13 +243,13 @@ export function createOpenClawDelegateToolsForRun(
     label: "OpenClaw",
     catalogMode: "direct-only",
     description:
-      "Set up or repair config, channels, plugins, agents, models/providers and API keys. Restart Gateway. Review/install published ClawHub Templates. Use other tools for routine work. " +
-      "Free text uses a model. Recover without one using 'config set <path> <value>', 'config unset <path>', 'config get <path>', 'config schema <path>' or 'config validate'. " +
+      "Set up/repair config, channels, plugins, agents, models/providers and API keys. Restart Gateway. Review/install published ClawHub Templates. Use other tools for routine work. " +
+      "Free text uses a model. Without one, use 'config set <path> <value>', 'config unset <path>', 'config get <path>', 'config schema <path>' or 'config validate'. " +
       "Run 'configure model provider <id>'. Only with the exact path it returns, send 'config set-ref <path> <source> <ref-id> provider <alias>'. Use saved references from this setup or masked entry only. Never request or echo keys, invent resolvers or send CLI flags. " +
       "Custom/local provider IDs are user-defined. api selects protocol. " +
       "connectMcpServer requires a direct owner chat and human consent. " +
-      "To add one, send \"config set mcp.servers['<name>'] {url:'<url>',transport:'streamable-http',auth:'oauth'}\" (or 'sse'). " +
-      "Report each outcome, even pending or unsupported. Changes wait for the user to approve unless current Full Access or standing delegation permits. Approve in requesting chat (buttons or /approve), else Control UI/OpenClaw apps.",
+      "To add: \"config set mcp.servers['<name>'] {url:'<url>',transport:'streamable-http',auth:'oauth'}\" (or 'sse'). " +
+      "Report each outcome, even pending or unsupported. Changes wait for the user to approve unless Full Access or standing delegation permits. Approve in this chat (buttons, /approve), Control UI or apps.",
     parameters: OpenClawDelegateSchema,
     outputSchema: OpenClawDelegateOutputSchema,
     execute: async (_toolCallId, args, signal) => {
