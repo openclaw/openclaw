@@ -173,6 +173,16 @@ function splitCrossContextOrigin(payload: ReplyPayload): {
   };
 }
 
+/** Keeps the detail lines still in the text, so a line an earlier hook removed stays removed. */
+function keepPresentLines(details: string | undefined, text: string | undefined) {
+  const present = new Set(text?.split("\n").map((line) => line.trim()));
+  return details
+    ?.split("\n")
+    .filter((line) => present.has(line.trim()))
+    .join("\n")
+    .trim();
+}
+
 export async function applyMessageSendingHook(params: {
   hookRunner: ReturnType<typeof getGlobalHookRunner>;
   enabled: boolean;
@@ -279,7 +289,7 @@ export async function applyMessageSendingHook(params: {
         if (staleFallback) {
           payload.text = [
             renderMessagePresentationFallbackText({ presentation }),
-            payloadMetadata?.presentationTextDetails,
+            keepPresentLines(payloadMetadata?.presentationTextDetails, params.payload.text),
           ]
             .filter(Boolean)
             .join("\n\n");

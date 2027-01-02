@@ -172,8 +172,9 @@ broadcast differently for each target.
 - When the payload has `presentationTextMode: "fallback"`, its text stands in for the card, so it
   changes with the card. A new card gets new fallback text, made from the new card alone. OpenClaw
   keeps its own lines that were never in the card below it: the reference time and channel feature
-  line in a status reply, and the reply instructions under a question. To keep other text, read
-  `event.content` and return `content`. Text returned with a card is sent in addition to it,
+  line in a status reply, and the reply instructions under a question. A line that an earlier
+  `reply_payload_sending` hook removed stays removed. To keep other text, including lines that hook
+  added, read `event.content` and return `content`. Text returned with a card is sent in addition to it,
   including on channels that show only the card for fallback text. Removing the card removes the
   fallback text too, and if nothing else is left, the message is not sent.
 - Callback buttons and menus on a card from the `message` tool go to the agent, including those

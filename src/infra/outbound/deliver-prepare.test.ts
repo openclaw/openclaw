@@ -44,6 +44,7 @@ describe("message_sending presentation", () => {
     to: string,
     handlers: HookHandler | HookHandler[],
     input: ReplyPayload = structuredClone(original),
+    replyHandler?: HookHandler,
   ) {
     const send = vi.fn(async () => {
       throw new Error("Preparation must not send to the transport");
@@ -56,10 +57,24 @@ describe("message_sending presentation", () => {
     for (const handler of [handlers].flat()) {
       addTestHook({ registry, pluginId: plugin.id, hookName: "message_sending", handler });
     }
+    if (replyHandler) {
+      addTestHook({
+        registry,
+        pluginId: plugin.id,
+        hookName: "reply_payload_sending",
+        handler: replyHandler,
+      });
+    }
     const before = structuredClone(input);
     const batch = await withPluginRuntimeRegistryScope(registry, () =>
       prepareOutboundPayloadBatch(
-        { cfg: {}, channel: plugin.id, to, payloads: [input] },
+        {
+          cfg: {},
+          channel: plugin.id,
+          to,
+          payloads: [input],
+          replyPayloadSendingHook: { kind: "final", context: { channelId: plugin.id } },
+        },
         { hookRunner: createHookRunner(registry) },
       ),
     );
@@ -334,6 +349,26 @@ describe("message_sending presentation", () => {
       expect(entry.payload.text).toMatch(/^Reference UTC: /m);
       expect(entry.payload.text).not.toMatch(/Current time|Uptime|3h 12m/);
       expect(entry.payload.text).toContain("openai/gpt-test");
+    });
+
+    it("does not bring back a status detail that an earlier hook removed", async () => {
+      const entry = await prepareFor(
+        "anyone",
+        ((event: CardEvent) => ({
+          presentation: { ...event.presentation, title: "Renamed status" },
+        })) as never,
+        statusReply(),
+        ((event: { payload: ReplyPayload }) => ({
+          payload: {
+            ...event.payload,
+            text: event.payload.text!.replace(/^Reference UTC: .*\n/m, ""),
+          },
+        })) as never,
+      );
+      expect(entry.replyHookChanged).toBe(true);
+      expect(entry.payload.text).toMatch(/^Renamed status\n/);
+      expect(entry.payload.text).toMatch(/\n\nRich messages: on$/);
+      expect(entry.payload.text).not.toContain("Reference UTC");
     });
 
     it.each([
