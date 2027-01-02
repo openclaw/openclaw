@@ -105,7 +105,7 @@ export function createSessionEventReadmission(): SessionEventReadmission {
   };
 }
 
-type SessionEventReadmissionFacts = {
+export type SessionEventReadmissionFacts = {
   source: SessionEventOptions["source"];
   failure: unknown;
   configPolicy: { readonly changed: boolean; canReadmit(attempt: number): boolean };
@@ -172,6 +172,14 @@ function resolveSessionEventReadmissionKind(
     isUndispatchedWorkspaceDisconnect(facts.failure)
     ? "reconnect"
     : undefined;
+}
+
+export function isSessionEventConfigReadmissionPending(
+  readmission: SessionEventReadmission,
+  facts: SessionEventReadmissionFacts,
+  signal: AbortSignal,
+): boolean {
+  return resolveSessionEventReadmissionKind(readmission, facts, signal, false) === "config";
 }
 
 async function prepareSessionEventReadmission(

@@ -32,6 +32,10 @@ import {
 import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
 import * as sessionReplacement from "../../config/sessions/session-accessor.sqlite-replacement-worker.js";
 import * as sessionEntryRead from "../../config/sessions/session-entry-read-runtime.js";
+import {
+  isSessionWorkStartRetryPending,
+  SessionWorkStartChangedError,
+} from "../../config/sessions/work-start-error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
@@ -1240,6 +1244,102 @@ describe("session event target custody", () => {
         .db.prepare("SELECT state, end_cause FROM session_pending_inputs")
         .all();
       expect(rows).toEqual([{ state: pending ? "queued" : "cancelled", end_cause: endCause }]);
+    },
+  );
+
+  it.for([
+    ["wake-owned cron run", "agent:main:cron:job-1:run:run-1", true, true],
+    ["direct delivery", sessionKey, false, false],
+  ] as const)(
+    "takes the stored-result retry disposition from its delivery owner (%s)",
+    async ([, key, retriedByWakeLoop, marked], { receiptState: { env, storePath }, signal }) => {
+      const scope = { agentId: "main", sessionKey: key };
+      const database = openOpenClawAgentDatabase({ agentId: "main", env });
+      writeSessionEntry(database, key, {
+        sessionId: "original-session",
+        lifecycleRevision: "original-revision",
+        updatedAt: 1,
+        delivery: normalizeSessionDeliveryState({ context: route }),
+        permissionMode: "full",
+      });
+      const target = await captureTarget("main", key, { env });
+      const claim = key.startsWith("agent:main:cron:")
+        ? claimAgentRunContext(
+            "retry-owner-run",
+            {
+              sessionKey: key,
+              sessionId: target.sessionId,
+              agentId: "main",
+              cronRunsByJobId: new Map([["job-1", { nextCheckEnabled: false }]]),
+            },
+            { trackOwner: true },
+          )
+        : undefined;
+      const item = {
+        to: chatRef({ ...scope, storePath }),
+        id: "exec:staged",
+        kind: "exec",
+        text: "Process completed",
+      } as const;
+      await owe(item);
+      const operation = createReplyOperation({
+        sessionKey: key,
+        sessionId: target.sessionId,
+        resetTriggered: false,
+      });
+      let rejection: unknown;
+      dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+        replyOptions!.onReplyOperationOwned?.(operation);
+        const execution = replyOptions!.internalEventExecution!;
+        const recorder = createUserTurnTranscriptRecorder({
+          message: {
+            role: "user",
+            content: item.text,
+            timestamp: 1,
+            idempotencyKey: item.id,
+            provenance: { kind: "internal_system", sourceTool: "exec" },
+          },
+          target: {
+            ...scope,
+            sessionId: "original-session",
+            storePath,
+            sessionEntry: loadSessionEntry({ ...scope, storePath }),
+          },
+          trackInputCompletion: true,
+        });
+        await execution.prepareInput!(recorder, signal);
+        setRuntimeConfigSnapshot({
+          agents: { entries: { main: {} } },
+          tools: { deny: ["write"] },
+        });
+        try {
+          execution.assertCurrent!();
+        } catch (error) {
+          rejection = error;
+          throw error;
+        }
+        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+      });
+      try {
+        const receipt = enqueueEvent("Process completed", {
+          ...scope,
+          source: "exec",
+          expectedTarget: target,
+          execResultStored: true,
+          sourceTurnId: item.id,
+          ...(retriedByWakeLoop ? { execResultRetriedByWakeLoop: true } : {}),
+        });
+        const outcome = await withinTest(receipt.settled, signal);
+        expect(dispatch).toHaveBeenCalledTimes(1);
+        expect(outcome.executionStarted).toBe(false);
+        expect(rejection).toBeInstanceOf(SessionWorkStartChangedError);
+        expect(isSessionWorkStartRetryPending(rejection)).toBe(marked);
+      } finally {
+        operation.complete();
+        if (claim) {
+          releaseAgentRunContext("retry-owner-run", claim);
+        }
+      }
     },
   );
 

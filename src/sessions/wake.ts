@@ -511,6 +511,7 @@ export function enqueueOwedTurn(
   target: SessionEventTarget,
   stored: boolean,
   abortSignal?: AbortSignal,
+  retriedByWakeLoop?: true,
 ) {
   return withPluginRuntimeGatewayContextResolver(
     getSharedGatewayContextResolver([target]),
@@ -528,6 +529,7 @@ export function enqueueOwedTurn(
             restartTraceparent: owed.restartTraceparent,
             mcpTask: owed.originFacts?.mcpTask,
             execResultStored: stored,
+            ...(retriedByWakeLoop ? { execResultRetriedByWakeLoop: true } : {}),
             suppressErrorDelivery: FAILED_TURN_RETRY_ID.test(owed.id) || undefined,
             execDelivery: owed.originFacts?.execDelivery,
             contextKey: owed.id,
@@ -543,7 +545,7 @@ export function enqueueOwedTurn(
 }
 
 async function runTurn(item: Waiting, target: SessionEventTarget): Promise<SessionEventOutcome> {
-  const receipt = enqueueOwedTurn(item, target, true, item.standIn?.signal);
+  const receipt = enqueueOwedTurn(item, target, true, item.standIn?.signal, true);
   item.cancelTurn = receipt.cancel;
   try {
     return await receipt.settled;

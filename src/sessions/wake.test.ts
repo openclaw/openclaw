@@ -192,6 +192,17 @@ test("a shared turn keeps the first available launch link for delivery and repla
   expect(mocks.enqueue.mock.calls[1]?.[1].restartTraceparent).toBeUndefined();
 });
 
+test("the wake loop tells the handoff it owns retries for the stored result", async () => {
+  const result = owed("a");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(mocks.enqueue).toHaveBeenCalledTimes(1);
+  expect(mocks.enqueue.mock.calls[0]?.[1]).toMatchObject({
+    execResultStored: true,
+    execResultRetriedByWakeLoop: true,
+  });
+  await expect(result.settled).resolves.toBe(true);
+});
+
 test("each wake retries under its launch trace without passing it to the next run", async () => {
   const launch = createDiagnosticTraceContext();
   const parents: (DiagnosticTraceContext | undefined)[] = [];
