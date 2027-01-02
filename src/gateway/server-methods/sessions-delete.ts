@@ -88,6 +88,7 @@ type DeleteGatewaySessionOptions = Pick<
   params: SessionsDeleteParams;
   assertCurrent?: () => void;
   canManageCron?: boolean;
+  canDeleteEntry?: (entry: SessionEntry) => boolean;
   onDeleted?: (result: SessionsDeleteResult) => void;
 };
 type DeleteGatewaySessionResult =
@@ -121,6 +122,7 @@ async function deleteGatewaySessionInScope(
     expectedSessionMutationTarget,
     assertCurrent: assertCallerCurrent,
     canManageCron = client === null || client?.connect.scopes?.includes(ADMIN_SCOPE) === true,
+    canDeleteEntry,
     onDeleted,
   }: DeleteGatewaySessionOptions,
   memory?: SessionActorStorageBinding,
@@ -310,7 +312,8 @@ async function deleteGatewaySessionInScope(
       }
       if (
         (expectedSessionId && entry?.sessionId !== expectedSessionId) ||
-        (expectedLifecycleRevision && entry?.lifecycleRevision !== expectedLifecycleRevision)
+        (expectedLifecycleRevision && entry?.lifecycleRevision !== expectedLifecycleRevision) ||
+        (entry && canDeleteEntry?.(entry) === false)
       ) {
         return sessionChangedError();
       }

@@ -1,5 +1,26 @@
 import Foundation
 
+/// The main chat's own state, kept when its row also shows its side chats' activity.
+struct ChatSideChatActivity: Codable, Sendable, Hashable {
+    let mainIsUnread: Bool
+    let mainHasActiveRun: Bool
+    let markable: [OpenClawChatSessionEntry]
+}
+
+extension OpenClawChatSessionEntry {
+    public var hasOwnActiveRun: Bool {
+        self.sideChatActivity?.mainHasActiveRun ?? (self.hasActiveRun == true)
+    }
+
+    public var canMarkRead: Bool {
+        self.sideChatActivity.map { $0.mainIsUnread || !$0.markable.isEmpty } ?? (self.unread == true)
+    }
+
+    public var unreadSideChats: [OpenClawChatSessionEntry] {
+        self.sideChatActivity?.markable ?? []
+    }
+}
+
 extension ChatSessionSidebarModel {
     static func foldingSideChats(
         _ sessions: [OpenClawChatSessionEntry],
@@ -22,7 +43,12 @@ extension ChatSessionSidebarModel {
             guard let sideChats = byParent[key(row.key)] else { return row }
             var row = row
             row.childSessions = row.childSessions?.filter { !folded.contains(key($0)) }
-            if sideChats.contains(where: { $0.unread == true }) { row.unread = true }
+            let unread = sideChats.filter { $0.unread == true }
+            row.sideChatActivity = ChatSideChatActivity(
+                mainIsUnread: row.unread == true,
+                mainHasActiveRun: row.hasActiveRun == true,
+                markable: unread.filter { $0.sharingRole != .member && $0.sharingRole != .viewer })
+            if !unread.isEmpty { row.unread = true }
             if sideChats.contains(where: { $0.hasActiveRun == true }) { row.hasActiveRun = true }
             return row
         }

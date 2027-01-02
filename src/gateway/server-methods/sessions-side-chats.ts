@@ -134,6 +134,7 @@ export function deleteSideChats(
           params: { ...target, ...constraints },
           client: null,
           canManageCron,
+          canDeleteEntry: (entry) => isSideChatOf(entry, mainChat.sessionKey),
           context,
           assertCurrent: assertMainChatCurrent,
         });

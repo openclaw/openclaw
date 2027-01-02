@@ -61,7 +61,7 @@ struct ChatSessionSidebarFamiliesTests {
         ])
     }
 
-    @Test func `a side chat shows on its main chat's row instead of its own`() {
+    @Test func `a side chat shows on its main chat's row instead of its own`() throws {
         var main = self.entry("agent:main:main-chat", at: 1, children: ["agent:main:side", "agent:main:fork"])
         var side = self.entry("agent:main:side", at: 9, category: "Research", parent: main.key)
         side.createdSurface = "side-chat"
@@ -75,6 +75,17 @@ struct ChatSessionSidebarFamiliesTests {
         #expect(root?.session.unread == true)
         #expect(root?.session.hasActiveRun == true)
         #expect(root?.session.childSessions == [fork.key])
+        #expect(root?.session.hasOwnActiveRun == false)
+        var archivable = try #require(root?.session)
+        archivable.sessionId = "main-chat"
+        #expect(ChatSessionSidebarModel.canArchiveSession(archivable, mainSessionKey: "agent:main:main"))
+        #expect(root?.session.canMarkRead == true)
+        #expect(root?.session.unreadSideChats.map(\.key) == [side.key])
+        var theirs = side
+        theirs.sharingRole = .member
+        let shared = ChatSessionSidebarModel.familyTree(from: [main, theirs], homeKeys: []).first
+        #expect(shared?.session.unread == true)
+        #expect(shared?.session.canMarkRead == false)
 
         side.archived = true
         #expect(ChatSessionSidebarModel.familyTree(from: [side], homeKeys: []).map(\.id) == [side.key])

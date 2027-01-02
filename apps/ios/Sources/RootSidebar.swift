@@ -660,7 +660,7 @@ struct RootSidebar: View {
             do {
                 let key = try await self.appModel.makeChatTransport().forkSession(
                     parentKey: session.key,
-                    fromLastCompleted: session.hasActiveRun == true)
+                    fromLastCompleted: session.hasOwnActiveRun)
                 self.appModel.openChat(sessionKey: key)
                 self.selectSidebarDestination(.chat)
                 await self.model.refreshSessions(appModel: self.appModel)
