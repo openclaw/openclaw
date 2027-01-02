@@ -37,9 +37,10 @@ function generate(
 }
 
 it("reproduces the projection history, multi-chunk file bytes and fetch report", () => {
-  const output = path.join(tempDirs.make("projection-fetch-"), "space & café");
+  const cwd = tempDirs.make("projection-fetch-");
+  const output = path.join(cwd, "space & café");
   const dimensions = ["--files=5", "--file-bytes=131073", "--revisions=3", "--updates=2"];
-  const result = generate(output, dimensions);
+  const result = generate("./space & café/.", dimensions, { cwd });
   expect(result.status, result.stderr).toBe(0);
   const source = realpathSync(path.join(output, "source"));
   const git = (...args: string[]) =>
@@ -75,8 +76,9 @@ it("preserves an occupied output and rejects invalid dimensions before creating 
   const root = tempDirs.make("projection-refusal-");
   const sentinel = path.join(root, "fixture.json");
   writeFileSync(sentinel, "previous fixture");
-  const occupied = generate(root, []);
-  expect(occupied.status).toBe(1);
+  for (const occupied of [root, `${root}/.`, "."]) {
+    expect(generate(occupied, [], { cwd: root }).status).toBe(1);
+  }
   expect(readFileSync(sentinel, "utf8")).toBe("previous fixture");
   expect(existsSync(path.join(root, "source"))).toBe(false);
   const output = path.join(root, "invalid");
@@ -103,7 +105,7 @@ it.skipIf(process.platform === "win32")("creates the fixture under the physical 
   const sentinel = path.join(root, "fixture");
   writeFileSync(sentinel, "preserve this file");
   const output = path.join(root, "store", "fixture");
-  const result = generate(`${alias}/../fixture`, [
+  const result = generate(`${alias}/../fixture/./.`, [
     "--files=3",
     "--file-bytes=128",
     "--revisions=3",

@@ -111,9 +111,17 @@ function* fastImportRecords({ files, updates, fileBytes, revisions }) {
 }
 
 async function prepare(args) {
-  mkdirSync(path.dirname(args.output), { recursive: true });
-  mkdirSync(args.output);
-  const root = realpathSync.native(args.output);
+  let output = args.output;
+  while (path.basename(output) === ".") {
+    const parent = path.dirname(output);
+    if (parent === output) {
+      break;
+    }
+    output = parent;
+  }
+  mkdirSync(path.dirname(output), { recursive: true });
+  mkdirSync(output);
+  const root = realpathSync.native(output);
   const source = path.join(root, "source");
   mkdirSync(source);
   const env = {
