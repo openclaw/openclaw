@@ -11,7 +11,11 @@ import { createComposerEmojiMenu } from "./chat-composer-emoji-state.ts";
 import { createHumanMentionMenu } from "./chat-composer-mention-menu-state.ts";
 import { createSkillMenu } from "./chat-composer-skill-menu-state.ts";
 import { createSlashMenu } from "./chat-composer-slash-menu-state.ts";
-import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types.ts";
+import type {
+  ChatComposerProps,
+  ChatComposerState,
+  QueuedComposerFollowUp,
+} from "./chat-composer-types.ts";
 
 function createChatComposerState(): ChatComposerState {
   const [presentation, updatePresentation] = createStore<ChatComposerState["presentation"]>({
@@ -117,9 +121,13 @@ export function commitComposerDraft(
   props.onDraftChange(value, selected);
 }
 
-export function queueComposerSubmit(state: ChatComposerState, draft: string | null): void {
+export function queueComposerSubmit(
+  state: ChatComposerState,
+  draft: string | null,
+  followUp?: QueuedComposerFollowUp,
+): void {
   state.updatePresentation((presentation) => {
-    presentation.queuedSubmit = draft;
+    presentation.queuedSubmit = draft === null ? null : { draft, followUp };
   });
 }
 

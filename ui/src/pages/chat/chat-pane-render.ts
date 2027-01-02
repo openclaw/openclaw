@@ -548,6 +548,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       reasoning: catalog ? null : state.chatReasoning,
       streamStartedAt: catalog ? null : state.chatStreamStartedAt,
       runId: catalog ? null : projectionRunId,
+      runIdFromOutbox: projectionRunId !== null && !state.chatRunId,
       runUsageById: catalog ? undefined : state.chatRunUsageById,
       sendShortcut: state.settings.chatSendShortcut,
       followUpMode: steersPastQuestion ? "steer" : state.chatFollowUpMode,
@@ -757,6 +758,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           : this.openSessionCompanion(state, "", `${message}\n\n`);
       },
       replyTarget: state.chatReplyTarget ?? null,
+      getReplyTarget: () => state.chatReplyTarget ?? null,
       onClearReply: () => setReply(null),
       onSetReply: sessionDisabledBanner ? undefined : setReply,
       replyMessageAccess: catalogKey ? undefined : this.currentReplyMessageAccess(state.sessionKey),
