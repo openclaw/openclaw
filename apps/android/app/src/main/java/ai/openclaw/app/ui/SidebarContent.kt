@@ -9,7 +9,7 @@ import ai.openclaw.app.SessionCatalogEntry
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.SIDEBAR_SESSION_PAGE_SIZE
 import ai.openclaw.app.chat.SessionSnooze
-import ai.openclaw.app.chat.isLocalChatKey
+import ai.openclaw.app.chat.isUnsavedLocalChat
 import ai.openclaw.app.chat.normalizeSidebarSectionOrder
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.operatorScopesAllowWrite
@@ -136,16 +136,8 @@ internal fun OpenClawSidebar(
   val catalogSessionKeys = sidebarVisibleCatalogSessionKeys(catalogState.catalogs)
   val gatewayPinAccess by viewModel.personalSessionPinAccess.collectAsState()
   val personalPins = gatewayPinAccess != PersonalSessionPinAccess.Unsupported
-  val recentPresentation =
-    sidebarSessionPresentation(
-      sessions = sessions,
-      knownGroups = storedGroups,
-      excludedSessionKeys = catalogSessionKeys,
-      currentSessionKey = activeSessionKey,
-      nowMs = sessionNowMs,
-      personalPins = personalPins,
-    )
-  val pinnedSessions = recentPresentation.pinned
+  val outboxItems by viewModel.chatOutboxItems.collectAsState()
+  val queuedChatKeys = remember(outboxItems) { outboxItems.mapTo(mutableSetOf()) { it.sessionKey } }
   val attachmentDrafts by viewModel.chatComposerState.attachments.collectAsState()
   val textDrafts = viewModel.chatComposerState.textDrafts
   val draftOwners =
@@ -154,7 +146,7 @@ internal fun OpenClawSidebar(
         .distinct()
         .filter { owner ->
           owner.routingVerified && owner.gatewayStableId == gatewayStableId && owner.agentId == (selectedAgentId ?: defaultAgentId) &&
-            isLocalChatKey(owner.sessionKey) && owner.sessionKey !in liveSessionsByKey && owner.sessionKey !in catalogSessionKeys &&
+            isUnsavedLocalChat(owner.sessionKey, liveSessionsByKey[owner.sessionKey]) && owner.sessionKey !in queuedChatKeys && owner.sessionKey !in catalogSessionKeys &&
             (textDrafts[owner].isNotEmpty() || attachmentDrafts[owner].orEmpty().isNotEmpty())
         }
     } else {
@@ -174,6 +166,17 @@ internal fun OpenClawSidebar(
         localFallbackTitle = title.substringBefore('\n').takeUtf16Safe(96).ifEmpty { nativeString("New chat") },
       )
     }
+  val localDraftKeys = localDrafts.mapTo(mutableSetOf()) { it.key }
+  val recentPresentation =
+    sidebarSessionPresentation(
+      sessions = sessions.filterNot { it.key in localDraftKeys },
+      knownGroups = storedGroups,
+      excludedSessionKeys = catalogSessionKeys,
+      currentSessionKey = activeSessionKey,
+      nowMs = sessionNowMs,
+      personalPins = personalPins,
+    )
+  val pinnedSessions = recentPresentation.pinned
   val recentRows = localDrafts + recentPresentation.recent
   val groupsByName = recentPresentation.groups.associateBy { it.name }
   val sectionOrder =
@@ -205,7 +208,7 @@ internal fun OpenClawSidebar(
       needsDecision = request != null || session.declaresAttention(sessionNowMs),
       selected = session.key == activeSessionKey,
       onClick = { onSelectSession(session) },
-      onOpenActions = if (session.key in liveSessionsByKey) ({ onOpenSessionActions(session) }) else null,
+      onOpenActions = if (session.key in liveSessionsByKey && session.key !in localDraftKeys) ({ onOpenSessionActions(session) }) else null,
       depth = depth,
       children =
         SidebarSessionChildren(

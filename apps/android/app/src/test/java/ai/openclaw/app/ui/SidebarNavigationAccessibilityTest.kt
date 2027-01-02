@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.AndroidScreenshotFixture
 import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
@@ -9,6 +10,7 @@ import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
 import ai.openclaw.app.chat.ChatCommandOutbox
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.RoomChatCommandOutbox
 import ai.openclaw.app.closeNodeRuntimeTestFixture
@@ -49,6 +51,7 @@ import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -186,7 +189,6 @@ class SidebarNavigationAccessibilityTest {
       val outbox = ReflectionHelpers.getField<ChatCommandOutbox>(runtime, "chatCommandOutbox")
       outbox.rememberChatOrigin(owner.sessionKey, "agent:main:main")
       outbox.rememberChatOrigin(fileOwner.sessionKey, "")
-      outbox.rememberChatOrigin(queued.key, "agent:main:main")
     }
     showSidebar(sessions = listOf(queued, saved), activeSessionKey = saved.key)
     composeRule.onNodeWithText("Plan the weekend").assertDoesNotExist()
@@ -201,6 +203,7 @@ class SidebarNavigationAccessibilityTest {
     }
 
     awaitDraft("Plan the weekend")
+    queueChat(queued)
     composeRule.onNodeWithText("Plan the weekend").assertIsDisplayed().performClick()
     composeRule.onNodeWithText("Other gateway draft").assertDoesNotExist()
     composeRule.onNodeWithText("Other agent draft").assertDoesNotExist()
@@ -245,11 +248,29 @@ class SidebarNavigationAccessibilityTest {
     val saved = ChatSessionEntry(key = "agent:main:saved", sessionId = "saved-session", updatedAtMs = 10, displayName = "Saved conversation")
     val queued = ChatSessionEntry(key = "agent:main:android-queued", updatedAtMs = 20, localFallbackTitle = "Queued conversation")
     showSidebar(sessions = listOf(saved, queued))
+    queueChat(queued)
     awaitDraft("Plan the weekend")
     composeRule.onNodeWithText("Plan the weekend").assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnLongClick)).performClick()
     composeRule.onNodeWithText("Saved conversation").assert(SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick))
     composeRule.onNodeWithText("Queued conversation").assert(SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick))
     composeRule.runOnIdle { assertEquals(listOf(owner.sessionKey), selectedSessions) }
+    composeRule.runOnIdle {
+      displayedSessions.value = listOf(saved, queued, ChatSessionEntry(key = owner.sessionKey, ownerAgentId = owner.agentId, updatedAtMs = null, thinkingLevel = "off"))
+    }
+    composeRule
+      .onNodeWithText("Plan the weekend")
+      .assertIsDisplayed()
+      .assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnLongClick))
+      .performClick()
+    composeRule.onNodeWithText(owner.sessionKey).assertDoesNotExist()
+    composeRule.onNodeWithText("Queued conversation").assert(SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick))
+    composeRule.runOnIdle {
+      assertEquals(listOf(owner.sessionKey, owner.sessionKey), selectedSessions)
+      assertEquals("Plan the weekend", model.chatComposerState.textDrafts[owner])
+      displayedSessions.value = listOf(saved, queued, ChatSessionEntry(key = owner.sessionKey, sessionId = "saved-draft", updatedAtMs = 30, displayName = "Saved draft"))
+    }
+    composeRule.onNodeWithText("Plan the weekend").assertDoesNotExist()
+    composeRule.onNodeWithText("Saved draft").assertIsDisplayed().assert(SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick))
   }
 
   @Test
@@ -391,6 +412,17 @@ class SidebarNavigationAccessibilityTest {
         }
       }
     }
+  }
+
+  private fun queueChat(session: ChatSessionEntry) {
+    runBlocking {
+      val outbox = ReflectionHelpers.getField<ChatCommandOutbox>(runtime, "chatCommandOutbox")
+      outbox.rememberChatOrigin(session.key, "agent:main:main")
+      val gatewayId = AndroidScreenshotFixture.gatewayId
+      outbox.enqueue(gatewayId, session.key, "Queued conversation", "off", System.currentTimeMillis(), ownerAgentId = "main")
+      ReflectionHelpers.getField<MutableStateFlow<List<ChatOutboxItem>>>(runtime.chat, "_outboxItems").value = outbox.load(gatewayId)
+    }
+    composeRule.waitUntil(timeoutMillis = 5_000) { model.chatOutboxItems.value.any { it.sessionKey == session.key } }
   }
 
   private fun awaitDraft(text: String) {
