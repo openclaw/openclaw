@@ -449,16 +449,24 @@ export function buildSlackProgressCardBlocks(params: {
     params.maxLineChars,
     DEFAULT_SLACK_PROGRESS_DETAIL_MAX_CHARS,
   );
-  const selected = selectPlanChecklistSteps(params.detailed ? (params.plan ?? []) : [], {
-    maxLines: SLACK_MAX_BLOCKS,
-  });
-  const planLines = [
-    ...(selected.summary ? [selected.summary] : []),
-    ...selected.steps.map(
-      ({ step, status }) =>
-        `${status === "completed" ? "✓" : status === "in_progress" ? "▸" : "▢"} ${step}`,
-    ),
-  ].map((line) => compactChannelProgressDraftLine(line, maxLineChars));
+  const plan = params.detailed ? (params.plan ?? []) : [];
+  const renderPlan = (maxLines: number) => {
+    const selected = selectPlanChecklistSteps(plan, { maxLines });
+    return [
+      ...(selected.summary ? [selected.summary] : []),
+      ...selected.steps.map(
+        ({ step, status }) =>
+          `${status === "completed" ? "✓" : status === "in_progress" ? "▸" : "▢"} ${step}`,
+      ),
+    ]
+      .map((line) => renderProgressCardText(compactChannelProgressDraftLine(line, maxLineChars)))
+      .join("\n");
+  };
+  let planBudget = SLACK_MAX_BLOCKS;
+  let planSection = renderPlan(planBudget);
+  while (planSection.length > SLACK_PROGRESS_FIELD_MAX && planBudget > 1) {
+    planSection = renderPlan(--planBudget);
+  }
   const narration = new Map<string, SlackProgressText["format"]>();
   for (const part of params.narration ?? []) {
     const text = part.text.replace(/\s+/g, " ").trim();
@@ -498,7 +506,7 @@ export function buildSlackProgressCardBlocks(params: {
     return title === undefined ? [] : [escapeSlackMrkdwn(title)];
   });
   const sections = [
-    planLines.map((line) => renderProgressCardText(line)).join("\n"),
+    planSection,
     joinRecentProgressRows(
       lines
         .filter((line) => line.kind !== "approval" && lineTaskStatus(line) !== "error")
