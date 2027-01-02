@@ -125,7 +125,9 @@ function pluginVersionReadinessToHealthFindings(
 function pluginDiagnosticToHealthFinding(
   diagnostic: WorkspacePluginDiagnostic,
   message: string,
+  env?: NodeJS.ProcessEnv,
 ): HealthFinding {
+  const inspect = formatRecoveryCommand("openclaw plugins inspect", env);
   return {
     checkId: WORKSPACE_STATUS_CHECK_ID,
     severity: diagnostic.level === "warn" ? "warning" : diagnostic.level,
@@ -141,8 +143,8 @@ function pluginDiagnosticToHealthFinding(
     fixHint:
       diagnostic.fixHint ??
       (diagnostic.level === "error"
-        ? `Run openclaw plugins inspect ${diagnostic.pluginId ?? "--all"} --runtime to inspect the failure. Restore the configured plugin path or update the plugin, then rerun openclaw doctor.`
-        : "Run openclaw plugins inspect --all to review the named configuration or compatibility notice; update the affected plugin when a compatible release is available."),
+        ? `Run ${inspect} ${diagnostic.pluginId ?? "--all"} --runtime to inspect the failure. Restore the configured plugin path or update the plugin, then rerun ${formatRecoveryCommand("openclaw doctor", env)}.`
+        : `Run ${inspect} --all to review the named configuration or compatibility notice; update the affected plugin when a compatible release is available.`),
     message,
     ...(diagnostic.pluginId ? { target: diagnostic.pluginId } : {}),
     ...(diagnostic.pluginId && diagnostic.code !== "plugin-install-path-missing"
@@ -156,6 +158,7 @@ function pluginDiagnosticToHealthFinding(
 
 export function collectPluginLoadHealthFindings(
   diagnostics: readonly WorkspacePluginDiagnostic[],
+  env?: NodeJS.ProcessEnv,
 ): HealthFinding[] {
   const seen = new Set<string>();
   return diagnostics
@@ -164,6 +167,7 @@ export function collectPluginLoadHealthFindings(
       pluginDiagnosticToHealthFinding(
         diagnostic,
         `Plugin ${diagnostic.pluginId}: ${diagnostic.message}${diagnostic.errorCode ? ` [${diagnostic.errorCode}]` : ""} (${diagnostic.source})`,
+        env,
       ),
     );
 }
@@ -232,7 +236,11 @@ export function collectWorkspaceStatusHealthFindings(
       }
       workspaceFindings.push(
         ...diagnostics.map((diagnostic) =>
-          pluginDiagnosticToHealthFinding(diagnostic, `${prefix}${diagnostic.message}`),
+          pluginDiagnosticToHealthFinding(
+            diagnostic,
+            `${prefix}${diagnostic.message}`,
+            options.env,
+          ),
         ),
       );
     };
