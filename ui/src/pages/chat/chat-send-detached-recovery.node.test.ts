@@ -35,6 +35,8 @@ const resetScenarios = [
   "new session",
   "deferred",
   "settings",
+  "settings storage failure",
+  "settings rejected during storage failure",
   "settings and new leaf",
   "settings interrupted",
 ];
@@ -65,6 +67,7 @@ it.each(resetScenarios)(
       await vi.advanceTimersByTimeAsync(16_000);
     }
     const settings = scenario.startsWith("settings") ? Promise.withResolvers<void>() : undefined;
+    const rejectedSettings = scenario === "settings rejected during storage failure";
     const changedLeaf = scenario === "new leaf" || scenario === "settings and new leaf";
     const changedSession = scenario === "new session";
     const refresh = scenario === "deferred" || changedLeaf || Boolean(settings);
@@ -91,15 +94,15 @@ it.each(resetScenarios)(
     const refused = scenario === "refused" || deferred || Boolean(failedWrite);
     let rejected = 0;
     const write = sessionStorage.setItem.bind(sessionStorage);
-    const blocked =
-      failedWrite &&
+    const blockWrite = (match = "") =>
       vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
-        if (value.includes(runId) && value.includes(failedWrite)) {
+        if (value.includes(runId) && value.includes(match)) {
           rejected++;
           throw new DOMException("quota exceeded", "QuotaExceededError");
         }
         write(key, value);
       });
+    const blocked = failedWrite && blockWrite(failedWrite);
     if (deferred) {
       chatHistoryRequests(host).subscriptionReady = Promise.resolve(false);
     }
@@ -118,8 +121,8 @@ it.each(resetScenarios)(
     if (scenario === "lost ping" || scenario === "late") {
       expect(ws.sent.filter((s) => JSON.parse(s).method === "health.ping")).toHaveLength(1);
     }
-    if (blocked) {
-      blocked.mockRestore();
+    const resumeAfterFailure = async (failure: ReturnType<typeof blockWrite>) => {
+      failure.mockRestore();
       expect(rejected).toBe(1);
       expect(sends()).toHaveLength(1);
       expect(listStoredChatOutboxes(host)[0]?.queue[0]).toMatchObject({
@@ -130,6 +133,9 @@ it.each(resetScenarios)(
       void resumeStoredChatOutboxes(host);
       await vi.dynamicImportSettled();
       await vi.advanceTimersByTimeAsync(0);
+    };
+    if (blocked) {
+      await resumeAfterFailure(blocked);
     }
     if (deferred) {
       expect(sends()).toHaveLength(1);
@@ -144,6 +150,9 @@ it.each(resetScenarios)(
       if (settings) {
         vi.spyOn(host.sessions, "patch").mockImplementationOnce(async () => {
           await settings.promise;
+          if (rejectedSettings) {
+            return null;
+          }
           return {
             ok: true,
             path: "",
@@ -166,8 +175,13 @@ it.each(resetScenarios)(
       ready.resolve(true);
       await vi.dynamicImportSettled();
       await vi.advanceTimersByTimeAsync(0);
-      if (settings) {
-        expect(host.chatQueue[0]?.sendState).toBe("waiting-model");
+      if (settings && (scenario === "settings storage failure" || rejectedSettings)) {
+        const failure = blockWrite();
+        settings.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        await resumeAfterFailure(failure);
+      } else if (settings) {
+        expect(host.chatQueue[0]?.sendState).toBe("waiting-reconnect");
         history = loadChatHistory(host, { deferBranches: true });
         settings.resolve();
         await vi.advanceTimersByTimeAsync(0);
@@ -213,8 +227,8 @@ it.each(resetScenarios)(
         expect(host.chatDisplayedLeafEntryId).toBe(activeLeafEntryId);
       }
     }
-    const changedTarget = changedLeaf || changedSession;
-    if (changedTarget) {
+    const held = changedLeaf || changedSession || rejectedSettings;
+    if (held) {
       expect(sends().map((frame) => frame.params)).toEqual([params]);
       expect(host.chatQueue[0]).toMatchObject({
         sendRunId: runId,
@@ -243,9 +257,9 @@ it.each(resetScenarios)(
       ]);
     }
     await sending;
-    expect(host.chatQueue).toHaveLength(changedTarget ? 1 : 0);
+    expect(host.chatQueue).toHaveLength(held ? 1 : 0);
     expect(confirmConversationReset).toHaveBeenCalledOnce();
-    expect(sends()).toHaveLength(refused && !changedTarget ? 2 : 1);
+    expect(sends()).toHaveLength(refused && !held ? 2 : 1);
     expect(wsInstances).toHaveLength(1);
   },
 );

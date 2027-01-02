@@ -126,6 +126,7 @@ import {
   readSessionEventTargetScheduledRequester,
   readSessionEventTargetProducingRunModel,
   readSessionEventTargetRequesterOrigin,
+  readSessionEventTargetMcpRequesterProfileId,
   readSessionEventTargetTurnSender,
   readSessionEventTargetRequesterSteerEligible,
   intersectSessionEventToolsAllow,
@@ -173,6 +174,9 @@ function wakeRouteMatchesOrigin(
     channel === "telegram" && value ? /^(.+):(?:direct-)?topic:([^:]+)$/i.exec(value) : null;
   const routeThread = stringifyRouteThreadId(route.threadId);
   const originThread = stringifyRouteThreadId(origin.messageThreadId);
+  if (channel === "discord" && peer === originThread && (routeThread ?? peer) === peer) {
+    return true;
+  }
   const originPeer = norm(origin.conversationId);
   const routeTopic = parseTelegramTopic(peer);
   const originTopic = parseTelegramTopic(originPeer);
@@ -474,7 +478,7 @@ export function enqueueSessionEventForHost(
       log.warn("Restart progress unavailable; continuing the resumed turn");
     }
   };
-  const prepareStart = async (runId?: string, source?: "transport") => {
+  const prepareStart = async (runId?: string, source?: "transport", readerSignal?: AbortSignal) => {
     await prepareCurrent();
     if (startedAtMs !== undefined) {
       return;
@@ -489,14 +493,17 @@ export function enqueueSessionEventForHost(
     await prepareScheduledAutomationStart({
       automation: options.scheduledAutomation,
       operation: () => operation,
-      signal: startSignal,
+      signal: readerSignal ? AbortSignal.any([startSignal, readerSignal]) : startSignal,
       prepareCurrent,
       admission: automationAdmission,
       onReady: handoff ? undefined : bootstrapStart,
     });
     if (handoff) {
-      assertCurrent();
-      await handoff(assertCurrent, source);
+      const assertReaderCurrent = readerSignal
+        ? composeSessionSourceAssertion([assertCurrent, () => readerSignal.throwIfAborted()])
+        : assertCurrent;
+      assertReaderCurrent();
+      await handoff(assertReaderCurrent, source);
       if (source !== "transport") {
         start(runId);
       }
@@ -1051,7 +1058,11 @@ export function enqueueSessionEventForHost(
           isInputPaused: options.isInputPaused,
           handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
           ...(options.source === "exec" && options.execResultStored !== undefined
-            ? { execCompletion: true as const, execSourceRunId: options.sourceRunId }
+            ? {
+                execCompletion: true as const,
+                execSourceRunId: options.sourceRunId,
+                mcpRequesterProfileId: readSessionEventTargetMcpRequesterProfileId(target),
+              }
             : {}),
           suppressErrorNotice: options.execResultStored && options.suppressErrorDelivery,
           resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,

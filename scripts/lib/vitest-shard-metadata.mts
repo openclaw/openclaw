@@ -128,6 +128,15 @@ export function resolveShardTimingKey(spec: VitestShardTimingSpec): string {
 }
 
 const STRIPE_FILE_SECONDS_HINTS = new Map<string, number>([
+  ["src/gateway/gateway.sessions-send-settlement.product.test.ts", 676],
+  ["src/agents/subagents/spawn/subagent-spawn.production-boundary.test.ts", 593],
+  ["src/infra/session-cost-usage-refresh.test.ts", 183],
+  ["src/cron/delivery.ambiguous-final.test.ts", 144],
+  ["src/gateway/server-methods/cron-creator-transports.integration.test.ts", 105],
+  ["src/gateway/session-restart-resume.test.ts", 97],
+  ["src/agents/command/cli-compaction.test.ts", 52],
+  ["src/config/sessions/session-cold-storage.selection.test.ts", 52],
+  ["src/agents/command/session.exact-target.test.ts", 35],
   ["src/gateway/server-methods/agent.test.ts", 82],
   ["src/gateway/server-methods/chat.directive-tags.test.ts", 38],
   ["src/gateway/server-methods/sessions-rewind.test.ts", 32],
@@ -267,7 +276,9 @@ const STRIPE_FILE_SECONDS_HINTS = new Map<string, number>([
   ["src/infra/state-migrations.audit-logs.test.ts", 7],
   ["src/cli/local-state-owner.process.test.ts", 296],
   ["src/cli/update-cli.target-schema.test.ts", 186],
-  ["test/scripts/pr-worktree-provision.test.ts", 206],
+  ["test/scripts/pr-worktree-provision.hooks.test.ts", 50],
+  ["test/scripts/pr-worktree-provision.setup.test.ts", 84],
+  ["test/scripts/pr-worktree-provision.test.ts", 41],
   ["src/gateway/managed-image-attachments.test.ts", 24],
   ["src/gateway/session-message-events.test.ts", 26],
   ["src/gateway/tool-resolution.test.ts", 43],

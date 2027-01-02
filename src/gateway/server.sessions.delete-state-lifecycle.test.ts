@@ -27,6 +27,7 @@ import * as sqliteScope from "../config/sessions/session-accessor.sqlite-scope.j
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveDeletedSessionStateKey } from "../config/sessions/session-deleted-state-key.js";
 import * as deletedSessionState from "../config/sessions/session-deleted-state.js";
+import * as sessionEntryRead from "../config/sessions/session-entry-read-runtime.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
 import * as operationAdmission from "../infra/sqlite-worker-operation-admission.js";
@@ -440,6 +441,107 @@ test("repeating an interrupted purge finishes in the store that held the long ch
   });
   expect(remaining()).toEqual({});
   expect(hiddenNodes()).toEqual([]);
+});
+
+test("repeating an interrupted purge finishes a side chat stored with another agent", async () => {
+  const stores = await createConfiguredGlobalAgentSessionStore();
+  cleanups.push(() => resetConfiguredGlobalAgentSessionStore(stores));
+  const mainChat = "agent:work:dashboard:main-chat";
+  await writeSessionStore({
+    agentId: "work",
+    storePath: stores.workStorePath,
+    entries: { [mainChat]: sessionStoreEntry("main-chat") },
+  });
+  const sideChat = {
+    sessionKey: "agent:main:dashboard:side-chat",
+    sessionId: "side-chat",
+    storePath: stores.mainStorePath,
+  };
+  await upsertSessionEntryCore(
+    sideChat,
+    sessionStoreEntry(sideChat.sessionId, {
+      parentSessionKey: mainChat,
+      createdSurface: "side-chat",
+    }),
+  );
+  const { hiddenNodes, remaining } = await createLongStoredSession(sideChat);
+  const secondSideChat = {
+    sessionKey: "agent:main:dashboard:side-chat-two",
+    sessionId: "side-chat-two",
+    storePath: stores.mainStorePath,
+  };
+  await upsertSessionEntryCore(
+    secondSideChat,
+    sessionStoreEntry(secondSideChat.sessionId, {
+      parentSessionKey: mainChat,
+      createdSurface: "side-chat",
+    }),
+  );
+  const purge = () =>
+    directSessionReq("sessions.delete", {
+      key: mainChat,
+      purge: true,
+      expectedSessionId: "main-chat",
+    });
+  const finish = deletedSessionState.finishDeletedSessionState;
+  let failing = false;
+  const interrupted = vi
+    .spyOn(deletedSessionState, "finishDeletedSessionState")
+    .mockImplementation(async (options, params) => {
+      failing ||= params?.sessionId === sideChat.sessionId;
+      if (failing && options.agentId === "main") {
+        throw new Error("interrupted");
+      }
+      return finish(options, params);
+    });
+  expect(await purge()).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+  expect(loadSessionEntry(sideChat)).toBeUndefined();
+  expect(await purge()).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+  expect(remaining().transcript_events).toBe(1_501);
+
+  interrupted.mockRestore();
+  expect(await purge()).toMatchObject({ ok: true, payload: { purgeStatus: "purged" } });
+  expect(loadSessionEntry(secondSideChat)).toBeUndefined();
+  expect(remaining()).toEqual({});
+  expect(hiddenNodes()).toEqual([]);
+});
+
+test("a side chat moved out while its main chat is being deleted is kept", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const mainChat = { sessionKey: "agent:main:dashboard:main-chat", storePath };
+  const sideChat = { sessionKey: "agent:main:dashboard:side-chat", storePath };
+  await writeSessionStore({
+    entries: {
+      [mainChat.sessionKey]: sessionStoreEntry("main-chat"),
+      [sideChat.sessionKey]: sessionStoreEntry("side-chat", {
+        parentSessionKey: mainChat.sessionKey,
+        createdSurface: "side-chat",
+      }),
+    },
+  });
+  let moved = false;
+  const readEntry = sessionEntryRead.readSessionEntryReadOnlyInWorker;
+  vi.spyOn(sessionEntryRead, "readSessionEntryReadOnlyInWorker").mockImplementation(
+    async (scope) => {
+      const current = await readEntry(scope);
+      if (!moved && scope.sessionKey === sideChat.sessionKey) {
+        moved = true;
+        const { createdSurface: _sideChat, ...entry } = loadSessionEntry(sideChat)!;
+        replaceSessionEntrySync(sideChat, { ...entry, sidebarRoot: true });
+      }
+      return current;
+    },
+  );
+  const remove = () =>
+    directSessionReq("sessions.delete", {
+      key: mainChat.sessionKey,
+      expectedSessionId: "main-chat",
+    });
+  expect(await remove()).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+  expect(moved).toBe(true);
+  expect(loadSessionEntry(mainChat)?.sessionId).toBe("main-chat");
+  expect(await remove()).toMatchObject({ ok: true, payload: { deleted: true } });
+  expect(loadSessionEntry(sideChat)).toMatchObject({ sessionId: "side-chat", sidebarRoot: true });
 });
 
 function restartWithDatabase(databasePath: string, log = { info: vi.fn(), warn: vi.fn() }) {

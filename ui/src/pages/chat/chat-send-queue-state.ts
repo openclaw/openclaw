@@ -9,6 +9,7 @@ import {
 } from "../../lib/chat/outbox-store-codec.ts";
 import { isSessionAwaitingResult } from "../../lib/session-run-state.ts";
 import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
+import { refusedResets } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   getAcceptedChatHistorySession,
@@ -399,13 +400,15 @@ export async function settleDeliverySettings(
     repair ?? options?.pendingSettings ?? readPending(host, route, item.agentId);
   let current = pendingSettings ? readQueuedMessageById(host, item.id) : item;
   const unconfirmedRetry = queuedChatRejectionState(item) === "held";
+  const ownsRefusal = () => options?.target && refusedResets.get(host)?.target === options.target;
+  const saveWait = !repair && !unconfirmedRetry && !ownsRefusal();
   let barrierWriteFailed = false;
 
   while (pendingSettings && !consumed.has(pendingSettings)) {
     if (current?.sendState === "held") {
       return "pending";
     }
-    if (!repair && !unconfirmedRetry && current?.sendState !== "waiting-model") {
+    if (saveWait && current?.sendState !== "waiting-model") {
       current = setState("waiting-model");
       if (!current) {
         // Keep the exact picker operation alive until its result can be reconciled.
@@ -415,6 +418,7 @@ export async function settleDeliverySettings(
       }
     }
     const ready = await pendingSettings;
+    void (!ready && ownsRefusal() && refusedResets.delete(host));
     consumed.add(pendingSettings);
     current = readQueuedMessageById(host, item.id);
     if (
@@ -476,12 +480,11 @@ export async function settleDeliverySettings(
     }
     pendingSettings = readPending(host, route, current.agentId);
   }
-  if (consumed.size && !repair && !unconfirmedRetry) {
-    const reset = item.localCommandName === "reset" && item.sendState === "waiting-reconnect";
+  if (consumed.size && saveWait) {
     current =
       checkRetry && host.gatewayWorkPaused
         ? setState("failed", item.sendError)
-        : setState(reset ? item.sendState : reconnectSafeQueuedSendState(host));
+        : setState(reconnectSafeQueuedSendState(host));
   }
   if (!current) {
     return reportStorageFailure();

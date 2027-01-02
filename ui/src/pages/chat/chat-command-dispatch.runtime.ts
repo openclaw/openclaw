@@ -48,6 +48,7 @@ import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { updateQueuedMessage } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import {
+  isChatResetCommand,
   chatSendHoldReason,
   storedChatSendHoldReason,
   chatOfflineQueueStorageError,
@@ -353,6 +354,13 @@ export async function executeQueuedChatCommand(
     }
     return "continue";
   };
+  const releaseLaterPositions = () => {
+    for (const entry of readChatOutboxLane(host, outbox)?.queue ?? []) {
+      if (entry.offlineTarget && chatOutboxConversationKey(host, outbox, entry) === commandKey) {
+        updateQueuedMessage(host, entry.id, (row) => ({ ...row, expectedLeafEntryId: undefined }));
+      }
+    }
+  };
   if (!visibleSessionMatches(host, route, outbox.agentId)) {
     return "blocked";
   }
@@ -401,7 +409,11 @@ export async function executeQueuedChatCommand(
       }
       return "continue";
     }
-    return sendAsChatMessage(resetTarget);
+    const result = await sendAsChatMessage(resetTarget);
+    if (result === "continue" && isChatResetCommand(item.text)) {
+      releaseLaterPositions();
+    }
+    return result;
   }
   const target = captureChatCommandTarget(host);
   if (!target) {
@@ -519,6 +531,9 @@ export async function executeQueuedChatCommand(
     }
     if (dispatchResult === "uncertain") {
       return "blocked";
+    }
+    if (commandName === "clear" && dispatchResult === "completed") {
+      releaseLaterPositions();
     }
     if (commandScopeIsCurrent()) {
       setChatError(host, null);

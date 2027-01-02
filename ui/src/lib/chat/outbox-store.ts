@@ -19,7 +19,6 @@ import {
   hasValidQueuedRoutingSessionKey,
   MAX_STORED_SESSIONS,
   normalizeStoredSession,
-  type StoredComposerRecovery,
   type StoredComposerSession,
   type StoredComposerState,
   type StoredFailureRetirement,
@@ -36,9 +35,6 @@ import {
 export type { StoredComposerRecovery, StoredComposerState } from "./outbox-store-codec.ts";
 export { storedChatOutboxScopeKey } from "./outbox-store-scope.ts";
 
-const LEGACY_STORAGE_KEY_PREFIX = "openclaw.control.chatComposer.v1:";
-const PREVIOUS_STORAGE_KEY_PREFIX = "openclaw.control.chatComposer.v2:";
-const BLOB_STORAGE_KEY_PREFIX = "openclaw.control.chatComposer.v3:";
 const STORAGE_KEY_PREFIX = "openclaw.control.chatComposer.v4:";
 const storedChatOutboxChangeListeners = new Set<() => void>();
 let stopStorageChanges: (() => void) | undefined;
@@ -133,10 +129,6 @@ function retireEmptyComposerRecovery(store: StoredComposerState): void {
     }
   }
 }
-const pendingLegacyTransfers = new WeakMap<
-  StoredComposerState,
-  Array<{ key: string; raw: string }>
->();
 const projectedStoreByStorage = new WeakMap<Storage, Map<string, StoredComposerState>>();
 export function subscribeStoredChatOutboxChanges(listener: () => void): () => void {
   storedChatOutboxChangeListeners.add(listener);
@@ -159,13 +151,7 @@ export function notifyStoredChatOutboxChanges(): void {
 }
 
 function handleStoredChatOutboxStorageChange(event: StorageEvent): void {
-  if (
-    (event.key === null && event.storageArea) ||
-    event.key?.startsWith(STORAGE_KEY_PREFIX) ||
-    event.key?.startsWith(LEGACY_STORAGE_KEY_PREFIX) ||
-    event.key?.startsWith(PREVIOUS_STORAGE_KEY_PREFIX) ||
-    event.key?.startsWith(BLOB_STORAGE_KEY_PREFIX)
-  ) {
+  if ((event.key === null && event.storageArea) || event.key?.startsWith(STORAGE_KEY_PREFIX)) {
     if (event.storageArea) {
       projectedStoreByStorage.get(event.storageArea)?.clear();
     }
@@ -183,11 +169,7 @@ export function storageTargetForGateway(
     key: `${STORAGE_KEY_PREFIX}${encodedOwner}${recoveryScope ? `:account:${encodeURIComponent(recoveryScope)}` : ""}`,
     unscopedKey: `${STORAGE_KEY_PREFIX}${encodedOwner}`,
     recoveryScope,
-    legacyKey: `${LEGACY_STORAGE_KEY_PREFIX}${encodedOwner.slice(0, 240)}`,
-    previousKey: `${PREVIOUS_STORAGE_KEY_PREFIX}${encodedOwner}`,
-    blobKey: `${BLOB_STORAGE_KEY_PREFIX}${encodedOwner}`,
     gatewayOwner,
-    legacyOwnerIsUnambiguous: encodedOwner.length < 240,
   };
 }
 
@@ -250,7 +232,7 @@ export function planPendingComposerSessions(
   const next = { ...store, sessions: { ...store.sessions }, recovery: { ...store.recovery } };
   const holdPending = (key: string, session: StoredComposerSession) => {
     const receipt = bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(session))));
-    holdComposerRecovery(next, `pending:${key}:${receipt}`, 4, key, session);
+    holdComposerRecovery(next, `pending:${key}:${receipt}`, key, session);
   };
   for (const key of pendingKeys) {
     // A prior merge may have updated or resolved this destination already.
@@ -367,7 +349,6 @@ export function chatOutboxDeliveryKey(
 function holdComposerRecovery(
   store: StoredComposerState,
   id: string,
-  sourceVersion: StoredComposerRecovery["sourceVersion"],
   sourceScopeKey: string,
   session: StoredComposerSession,
 ): void {
@@ -384,7 +365,7 @@ function holdComposerRecovery(
   }
   for (const [owner, rows] of groups) {
     store.recovery[`${id}:${JSON.stringify(owner ?? null)}`] = {
-      sourceVersion,
+      sourceVersion: 4,
       sourceScopeKey,
       session: {
         ...(owner === undefined
@@ -393,41 +374,6 @@ function holdComposerRecovery(
         ...(rows.length ? { queue: rows } : {}),
       },
     };
-  }
-}
-
-function migrateComposerRow(
-  store: StoredComposerState,
-  version: 1 | 2 | 3,
-  sourceScopeKey: string,
-  session: StoredComposerSession,
-  scope: StoredChatOutboxScope | null,
-  receipt: string,
-): void {
-  const key = scope ? storedChatOutboxScopeKey(scope) : sourceScopeKey;
-  const conflictingItems = session.queue?.some(
-    (item) =>
-      (item.sessionKey && item.sessionKey !== scope?.sessionKey) ||
-      (item.agentId && item.agentId !== scope?.agentId),
-  );
-  if (
-    scope &&
-    !conflictingItems &&
-    !store.sessions[key] &&
-    Object.keys(store.sessions).length < MAX_STORED_SESSIONS
-  ) {
-    store.sessions[key] = {
-      ...session,
-      ...(session.queue ? { queue: session.queue.map((item) => ({ ...item, ...scope })) } : {}),
-    };
-  } else {
-    holdComposerRecovery(
-      store,
-      `${version}:${receipt}:${sourceScopeKey}`,
-      version,
-      sourceScopeKey,
-      session,
-    );
   }
 }
 
@@ -475,142 +421,7 @@ export function readStoredOutboxStore(
       delete store.retiredFailureRuns;
     }
   }
-  if (target.recoveryScope) {
-    return store;
-  }
-  const sources: Array<{ key: string; raw: string }> = [];
-  for (const [key, version] of [
-    [target.blobKey, 3],
-    [target.previousKey, 2],
-    ...(target.legacyOwnerIsUnambiguous ? [[target.legacyKey, 1] as const] : []),
-  ] as const) {
-    const legacyRaw = storage.getItem(key);
-    if (!legacyRaw) {
-      if (legacyRaw === "") {
-        sources.push({ key, raw: legacyRaw });
-      }
-      continue;
-    }
-    const receipt = bytesToHex(sha256(new TextEncoder().encode(legacyRaw)));
-    if (store.legacyReceipts?.[version] === receipt) {
-      sources.push({ key, raw: legacyRaw });
-      continue;
-    }
-    const legacy = JSON.parse(legacyRaw) as {
-      version: number;
-      gatewayOwner?: string;
-      mainAlias?: { key?: string };
-      sessions: Record<string, unknown>;
-    };
-    if (
-      legacy.version !== version ||
-      (version !== 1 && legacy.gatewayOwner !== target.gatewayOwner) ||
-      !legacy.sessions
-    ) {
-      throw new Error("Chat outbox legacy owner or version mismatch");
-    }
-    const previousSessions = { ...store.sessions };
-    const previousRecovery = { ...store.recovery };
-    let retiredLegacyDrafts = false;
-    for (const [sourceScopeKey, value] of Object.entries(legacy.sessions)) {
-      const session = normalizeStoredSession(
-        value,
-        parseStoredChatOutboxScope(sourceScopeKey) ?? undefined,
-      );
-      const removed =
-        isRecord(value) && Array.isArray(value.removedQueueItemIds)
-          ? value.removedQueueItemIds
-          : [];
-      const sourceQueue =
-        isRecord(value) && Array.isArray(value.queue)
-          ? value.queue.filter((item) => !isRecord(item) || !removed.includes(item.id))
-          : [];
-      if (!session || sourceQueue.length !== (session.queue?.length ?? 0)) {
-        throw new Error("Invalid legacy chat outbox record");
-      }
-      const scope = parseStoredChatOutboxScope(sourceScopeKey);
-      if (isRecord(value) && isIncognitoSessionKey(scope?.sessionKey)) {
-        retiredLegacyDrafts = clearStoredComposerDraftInput(value) || retiredLegacyDrafts;
-        clearStoredComposerDraftInput(session);
-        if (!normalizeStoredSession(value)) {
-          delete legacy.sessions[sourceScopeKey];
-        }
-      }
-      const identifiable =
-        scope &&
-        (parseAgentSessionKey(scope.sessionKey) ||
-          (version === 1 && scope.sessionKey === "global" && scope.agentId) ||
-          (scope.sessionKey !== "global" &&
-            scope.sessionKey !== "main" &&
-            scope.sessionKey !== legacy.mainAlias?.key));
-      if (!raw && version !== 1 && scope?.sessionKey === "global") {
-        const identified = new Map<string, ChatQueueItem[]>();
-        session.queue = session.queue?.filter((item) => {
-          const parsed = parseAgentSessionKey(item.sessionKey);
-          if (!parsed || (item.agentId && item.agentId !== parsed.agentId)) {
-            return true;
-          }
-          const identifiedKey = storedChatOutboxScopeKey({
-            sessionKey: item.sessionKey!,
-            agentId: parsed.agentId,
-          });
-          if (
-            !identified.has(identifiedKey) &&
-            Object.keys(store.sessions).length + identified.size >= MAX_STORED_SESSIONS
-          ) {
-            return true;
-          }
-          const rows = identified.get(identifiedKey) ?? [];
-          rows.push(item);
-          identified.set(identifiedKey, rows);
-          return false;
-        });
-        for (const [identifiedKey, queue] of identified) {
-          migrateComposerRow(
-            store,
-            version,
-            `${sourceScopeKey}:${identifiedKey}`,
-            { queue, updatedAt: session.updatedAt },
-            parseStoredChatOutboxScope(identifiedKey),
-            receipt,
-          );
-        }
-      }
-      if (
-        hasStoredComposerDraftInput(session) ||
-        session.draftRevision !== undefined ||
-        session.queue?.length
-      ) {
-        migrateComposerRow(
-          store,
-          version,
-          sourceScopeKey,
-          session,
-          !raw && identifiable ? scope : null,
-          receipt,
-        );
-      }
-    }
-    retireEmptyComposerRecovery(store);
-    if (Object.keys(store.recovery).length > MAX_RECOVERY_ROWS) {
-      store.sessions = previousSessions;
-      store.recovery = previousRecovery;
-      store.recoveryBlocked = true;
-      if (retiredLegacyDrafts && storage.getItem(key) === legacyRaw) {
-        try {
-          storage.setItem(key, JSON.stringify(legacy));
-        } catch {}
-      }
-      continue;
-    }
-    store.legacyReceipts = { ...store.legacyReceipts, [version]: receipt };
-    sources.push({ key, raw: legacyRaw });
-  }
-  const retiredPrivateDrafts = retireStoredIncognitoDrafts(store);
-  if (sources.length || retiredPrivateDrafts) {
-    if (sources.length) {
-      pendingLegacyTransfers.set(store, sources);
-    }
+  if (!target.recoveryScope && retireStoredIncognitoDrafts(store)) {
     try {
       writeStoredOutboxStore(storage, target, store);
     } catch {}
@@ -709,7 +520,7 @@ export function writeStoredOutboxStore(
   retireEmptyComposerRecovery(store);
   const previous = storage.getItem(target.key);
   if (Object.keys(store.recovery).length > MAX_RECOVERY_ROWS) {
-    throw new Error("Chat outbox recovery limit reached; legacy source retained");
+    throw new Error("Chat outbox recovery limit reached; source retained");
   }
   const entries = Object.entries(store.sessions);
   const outboxes = entries.filter(([, session]) => session.queue?.length);
@@ -762,21 +573,12 @@ export function writeStoredOutboxStore(
   }
   const retiredFailureRuns = normalizeOutboxFailureRetirements(store.retiredFailureRuns ?? {});
   const hasRetiredFailureRuns = Object.keys(retiredFailureRuns).length > 0;
-  if (
-    retained.length === 0 &&
-    !hasRetiredFailureRuns &&
-    Object.keys(store.recovery).length === 0 &&
-    !pendingLegacyTransfers.has(store) &&
-    !store.legacyReceipts
-  ) {
+  if (retained.length === 0 && !hasRetiredFailureRuns && Object.keys(store.recovery).length === 0) {
     options.beforeCommit?.();
     storage.removeItem(target.key);
     options.afterCommit?.();
     retireRemovedOutboxPayloads(storage, target, previous, null);
     return;
-  }
-  if (pendingLegacyTransfers.has(store) && retained.length < entries.length) {
-    throw new Error("Chat outbox migration exceeds retention; source retained");
   }
   const retainedStore: StoredComposerState = {
     version: 4,
@@ -784,25 +586,11 @@ export function writeStoredOutboxStore(
     sessions: Object.fromEntries(retained),
     recovery: store.recovery,
     ...(hasRetiredFailureRuns ? { retiredFailureRuns } : {}),
-    ...(store.legacyReceipts ? { legacyReceipts: store.legacyReceipts } : {}),
   };
   const payload = JSON.stringify(retainedStore);
   options.beforeCommit?.();
   storage.setItem(target.key, payload);
   options.afterCommit?.();
-  for (const source of pendingLegacyTransfers.get(store) ?? []) {
-    if (storage.getItem(source.key) === source.raw) {
-      try {
-        storage.removeItem(source.key);
-      } catch {}
-      try {
-        if (storage.getItem(source.key) === source.raw) {
-          storage.setItem(source.key, "");
-        }
-      } catch {}
-    }
-  }
-  pendingLegacyTransfers.delete(store);
   retireRemovedOutboxPayloads(storage, target, previous, retainedStore);
 }
 

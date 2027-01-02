@@ -132,13 +132,21 @@ test("preserves identifying text in an untitled command list label", async () =>
   expect(getTextContent(listed)).toContain(":: tail /logs/ preview .log");
 });
 
-test("keeps the existing answer for other suffixes, partial names and hidden commands", async () => {
+test("does not infer a restart or reveal a command from a mistyped full ID", async () => {
+  const { id } = start();
+  const typo = id.slice(0, -1) + (id.endsWith("0") ? "1" : "0");
+  const result = await call("poll", typo);
+  const text = getTextContent(result);
+  expect(result.details).toMatchObject({ status: "failed" });
+  expect(text).toContain("may be incorrect or from before a Gateway restart");
+  expect(text).not.toContain(id);
+  expect(text).not.toContain("command output");
+});
+
+test("keeps the existing answer for partial names and hidden commands", async () => {
   const { shortId } = start();
   const hidden = start({ scopeKey: "someone-else" });
   const unknown = await call("poll", UNKNOWN);
-  expect(getTextContent(await call("poll", `${shortId}:${OLD_BOOT}`))).toContain(
-    "was started before the Gateway restarted",
-  );
   const partial = shortId.slice(0, -1);
   expectSameAsUnknown(await call("poll", partial), partial, unknown);
   expectSameAsUnknown(await call("poll", hidden.shortId), hidden.shortId, unknown);

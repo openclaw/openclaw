@@ -46,7 +46,7 @@ type Scenario = {
   route: "chat" | "scheduled";
   silences?: number;
   toolOutlivesRun?: boolean;
-  limitsRetries?: boolean;
+  limitsRetries?: boolean | "window";
   secondAccountAnswers?: boolean;
   followup?: string;
   message?: string;
@@ -54,6 +54,8 @@ type Scenario = {
   refusal?: string;
   partialText?: readonly string[];
   answersWithTool?: boolean;
+  emptyAnswer?: boolean;
+  emptyAgain?: boolean;
   toolStaysInBackground?: boolean;
   pausedProgramThenDrop?: boolean;
   primaryUnreachable?: boolean;
@@ -143,7 +145,13 @@ function scenarioAgent({
     return "answered";
   }
   if (!refusal) {
-    return backup !== "none" ? "main" : scenarioLimitsRetries ? "limited" : "solo";
+    return backup !== "none"
+      ? "main"
+      : scenarioLimitsRetries === "window"
+        ? "windowed"
+        : scenarioLimitsRetries
+          ? "limited"
+          : "solo";
   }
   return backup === "none" ? "refused-solo" : backup === "refuses" ? "refused-twice" : "refused";
 }
@@ -152,12 +160,18 @@ async function startSuite() {
   const signal = AbortSignal.timeout(GATEWAY_STARTUP_TIMEOUT_MS);
   const state = await createOpenClawTestState({
     label: "silent-model-recovery",
-    env: { ...createAuthorityGatewayTestEnv(), OPENCLAW_SKIP_CRON: undefined },
+    env: {
+      ...createAuthorityGatewayTestEnv(),
+      OPENCLAW_SKIP_CRON: undefined,
+      OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
+      OPENCLAW_SKIP_CHANNELS: "1",
+    },
   });
   const effects = path.join(state.workspaceDir, "effects.txt");
   await writeFile(path.join(state.workspaceDir, "notes.txt"), "kept between cases\n");
   const chatEvents: unknown[] = [];
   const lifecycleErrors: unknown[] = [];
+  const statuses: unknown[] = [];
   const requests: Array<{ model: string; body: string; pausedPrograms: number }> = [];
   const accounts: string[] = [];
   let scenario: Scenario = { route: "chat", backup: "answers" };
@@ -314,6 +328,15 @@ async function startSuite() {
               arguments: JSON.stringify(effect),
             });
           } else if (
+            scenario.emptyAnswer &&
+            (requests.length === 2 || (scenario.emptyAgain && requests.length === 4))
+          ) {
+            writeOpenAiResponsesText(response, {
+              text: "",
+              messageId: "empty",
+              responseId: "response-empty",
+            });
+          } else if (
             (model === BACKUP && scenario.backup === "answers") ||
             (scenario.secondAccountAnswers && accounts.at(-1) !== accounts[0]) ||
             (scenario.followup && body.includes(scenario.followup)) ||
@@ -412,6 +435,9 @@ async function startSuite() {
       retry: { provider: { maxRetries: 1 } },
     });
   }
+  await state.writeJson("agents/windowed/agent/settings.json", {
+    retry: { provider: { maxRetryWindowMs: 180_000 } },
+  });
   const token = randomUUID();
   const cfg = {
     gateway: { mode: "local", auth: { mode: "token", token } },
@@ -429,6 +455,7 @@ async function startSuite() {
           model: { primary: `${SHARED_PRIMARY}/${SHARED_PRIMARY}`, fallbacks: [] },
         },
         limited: { workspace: state.workspaceDir, model: { primary: primaryRef, fallbacks: [] } },
+        windowed: { workspace: state.workspaceDir, model: { primary: primaryRef, fallbacks: [] } },
         refused: refusedAgent([backupRef]),
         "refused-twice": refusedAgent([refusingBackupRef]),
         "refused-solo": refusedAgent([]),
@@ -538,6 +565,9 @@ async function startSuite() {
         if (event.event === "agent" && run.stream === "lifecycle" && run.data?.phase === "error") {
           lifecycleErrors.push(run.data.error);
         }
+        if (run?.stream === "run_status") {
+          statuses.push(run.data);
+        }
       },
     });
     await gateway.server.startupSettled;
@@ -626,15 +656,17 @@ async function startSuite() {
       requests.length = 0;
       chatEvents.length = 0;
       lifecycleErrors.length = 0;
+      statuses.length = 0;
       accounts.length = 0;
       await rm(effects, { force: true });
-      const { sessionKey, status, shown, history } = await (next.route === "chat"
-        ? runChat()
-        : runScheduled());
+      const { sessionKey, status, shown, history } = await (next.route === "scheduled"
+        ? runScheduled()
+        : runChat());
       const outcome = {
         sessionKey,
         status,
         lifecycleErrors: [...lifecycleErrors],
+        statuses: [...statuses],
         replies: chatEvents.filter((event) =>
           ["final", "error"].includes((event as { state?: string }).state ?? ""),
         ),
@@ -686,6 +718,30 @@ it.each(["chat", "scheduled"] as const)(
 );
 
 it.each([
+  { backup: "none", toolStaysInBackground: false },
+  { backup: "none", toolStaysInBackground: true },
+  { backup: "silent", toolStaysInBackground: false },
+] as const)(
+  "answers once when the model goes silent after an empty answer: %o",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async ({ backup, toolStaysInBackground }) => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup,
+      emptyAnswer: true,
+      silences: 3,
+      toolStaysInBackground,
+    });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual(Array(5).fill(PRIMARY));
+    expect(outcome.status).toBe("ok");
+    expect(outcome.replies).toHaveLength(1);
+    expect(JSON.stringify(outcome.finals)).toContain(ANSWER);
+    expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
+  },
+);
+
+it.each([
   { route: "chat", backup: "none", silences: 1 },
   { route: "chat", backup: "none", silences: 5 },
   { route: "chat", backup: "silent", silences: 5 },
@@ -707,7 +763,7 @@ it.each([
     if (scenario.route === "chat") {
       expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
     }
-    expect(outcome.shown).not.toMatch(/stopped responding|did not answer|completed work/);
+    expect(outcome.shown).not.toMatch(/stopped responding|didn't answer|completed work/);
   },
 );
 
@@ -743,7 +799,7 @@ it.each(["/followup A separate question.", "Please also answer this."])(
     }
     expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
     expect(outcome.shown).not.toMatch(
-      /did not answer|couldn't be completed|superseded by|"state":"error"/,
+      /didn't answer|couldn't be completed|superseded by|"state":"error"/,
     );
   },
 );
@@ -755,7 +811,7 @@ it(
     const outcome = await runSilentTurn({ route: "chat", backup: "none", limitsRetries: true });
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).toEqual([PRIMARY, PRIMARY, PRIMARY]);
-    expect(outcome.shown).toContain("The AI service did not answer");
+    expect(outcome.shown).toContain("The model didn't answer before this request's time limit.");
     expect(outcome.shown).not.toMatch(
       /timeoutSeconds|models\.providers|agents\.defaults|--timeout/,
     );
@@ -1098,6 +1154,46 @@ it.each(["none", "answers"] as const)(
       REFUSING_PRIMARY,
       ...(backup === "answers" ? [BACKUP] : []),
     ]);
+    expect(outcome.effects).toEqual(["ran"]);
+  },
+);
+
+it.each([
+  { limit: "count", limitsRetries: true, silences: 4, emptyAgain: true, requests: 6 },
+  { limit: "window", limitsRetries: "window", silences: 4, requests: 6 },
+] as const)(
+  "keeps a closing request waiting inside a configured retry $limit",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async ({ limit: _limit, requests, ...scenario }) => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup: "none",
+      emptyAnswer: true,
+      ...scenario,
+    });
+    expect(outcome.status, JSON.stringify(outcome.lifecycleErrors)).toBe("ok");
+    expect(outcome.models).toHaveLength(requests);
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(JSON.stringify(outcome.history.at(-1))).toContain(ANSWER);
+    expect(outcome.statuses).toContainEqual(
+      expect.objectContaining({ phase: "retrying", message: "Waiting for the AI service" }),
+    );
+  },
+);
+
+it(
+  "stops a closing request at the configured retry count",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async () => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup: "none",
+      emptyAnswer: true,
+      limitsRetries: true,
+      silences: 9,
+    });
+    expect(outcome.status).toBe("error");
+    expect(outcome.models).toHaveLength(4);
     expect(outcome.effects).toEqual(["ran"]);
   },
 );

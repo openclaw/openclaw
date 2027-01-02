@@ -167,6 +167,7 @@ describe("session organizer nested archive choice", () => {
           gatewayRow(4, { sidebarRoot: true }),
           gatewayRow(5, { category: "Work" }),
           gatewayRow(6, { archived: true }),
+          gatewayRow(7, { createdSurface: "side-chat", parentSessionKey: root.key }),
         ],
       ],
       [worker.key, [child]],

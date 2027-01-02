@@ -405,12 +405,17 @@ export function getCandidateHint(
       .map((candidate) => {
         const location = `near line ${candidate.lineNumber}${sourceKind === "staged" ? " in staged text" : ""}`;
         const foundDisplay = JSON.stringify(candidate.line);
-        if (candidate.score === 1 && (expectedTruncated || candidate.truncated)) {
+        const matchingPrefix =
+          (candidate.truncated && expected.startsWith(candidate.line)) ||
+          (expectedTruncated && candidate.line.startsWith(expected));
+        if (
+          matchingPrefix ||
+          (candidate.score === 1 && (expectedTruncated || candidate.truncated))
+        ) {
           const indentation = describeIndentationDifference(expected, candidate.line);
-          const comparison =
-            expected === candidate.line
-              ? "matching prefix only"
-              : `matching prefix only after trimming${indentation ? `; ${indentation}` : ""}`;
+          const comparison = matchingPrefix
+            ? "matching prefix only"
+            : `matching prefix only after trimming${indentation ? `; ${indentation}` : ""}`;
           return [
             `  ${location} (${comparison}):`,
             `    expected: ${expectedDisplay}`,
@@ -512,6 +517,8 @@ function applyEdits(normalizedContent: string, edits: Edit[], path: string) {
     if (!searchText) {
       throw getUnsafeFuzzyBoundaryError(path, i, normalizedEdits.length);
     }
+    const trailing = untrimmedText?.slice(searchText.length);
+    const alternate = trailing === " " ? "\t" : trailing === "\t" ? " " : undefined;
     let occurrences = 0;
     const firstCandidate = matchIndex;
     matchIndex = -1;
@@ -521,9 +528,11 @@ function applyEdits(normalizedContent: string, edits: Edit[], path: string) {
         matchIndex = at;
         matchLength = length;
         occurrences++;
+      } else if (alternate && searchContent[at + searchText.length] === alternate) {
+        occurrences++;
       }
     }
-    if (occurrences > 1) {
+    if (matchIndex !== -1 && occurrences > 1) {
       throw new ToolInputError(
         normalizedEdits.length === 1
           ? `Found ${occurrences} occurrences of the text in ${path}. The text must be unique. Please provide more context to make it unique.`

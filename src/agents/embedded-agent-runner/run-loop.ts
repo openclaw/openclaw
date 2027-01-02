@@ -32,10 +32,7 @@ import { handleEmbeddedAssistantFailure } from "./run/assistant-failure.js";
 import { normalizeEmbeddedRunAttempt } from "./run/attempt-normalization.js";
 import { recoverEmbeddedRunAttempt } from "./run/attempt-recovery.js";
 import { createAttemptCarryover } from "./run/attempt-result.js";
-import {
-  didModelStaySilent,
-  resolveCurrentAttemptAssistant,
-} from "./run/attempt-terminal-evidence.js";
+import { resolveCurrentAttemptAssistant } from "./run/attempt-terminal-evidence.js";
 import { hasCodexAppServerRecoveryRetryBudget } from "./run/codex-app-server-recovery.js";
 import { createEmbeddedRunCompactionRuntime } from "./run/compaction-runtime.js";
 import { admitEmbeddedContextEngine } from "./run/context-engine-admission.js";
@@ -627,7 +624,7 @@ export async function runPreparedEmbeddedLoop(
           }
           codexAppServerRecoveryRetries = recovery.codexAppServerRecoveryRetries;
           lastRetryFailoverReason = recovery.lastRetryFailoverReason;
-          if (didModelStaySilent(attempt)) {
+          if (recovery.silentModel) {
             recordRunRetry(runRetryBudget, "progress_continuation");
           }
           continue;
@@ -693,6 +690,14 @@ export async function runPreparedEmbeddedLoop(
               hasTerminalToolPresentation: Boolean(terminalToolPresentationText),
               createAttemptControls: input.laneController.createAttemptControls,
               abortSignal: input.laneController.abortSignal,
+              waitForModel: failoverRetryController.maybeRetryTransient,
+              onEmptyAnswer: () =>
+                failoverRetryController.observeAttempt({
+                  ...attempt,
+                  hasSuccessfulModelResponse:
+                    (attempt.providerRetryMaxRetries ?? attempt.providerRetryMaxWindowMs) !==
+                    undefined,
+                }),
             },
           }),
         );

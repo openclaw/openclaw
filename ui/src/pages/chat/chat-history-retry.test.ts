@@ -9,6 +9,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import {
   getLatestWebSocket,
   HealthRespondingWebSocket,
+  MockWebSocket,
   stubWindowGlobals,
 } from "../../api/gateway-socket.test-support.ts";
 import { GatewayBrowserClient, GatewayRequestError } from "../../api/gateway.ts";
@@ -132,6 +133,22 @@ async function connectHistoryClient({ holdOwn = false } = {}) {
     socket.emitMessage({ type: "res", id, ok: true, payload: { messages } });
   return { client, socket, timing, reads, reply };
 }
+
+async function expectRetainedDisconnect(socket: MockWebSocket) {
+  const sent = socket.sent.length;
+  vi.spyOn(socket, "send").mockImplementation(MockWebSocket.prototype.send.bind(socket));
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(
+    socket.sent.slice(sent).filter((frame) => JSON.parse(frame).method === "health.ping"),
+  ).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(14_999);
+  expect(socket.lastClose).toBeNull();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(socket.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(getLatestWebSocket()).not.toBe(socket);
+}
+
 const timeout = (method = "chat.history") =>
   new GatewayProtocolRequestTimeoutError({ method, timeoutMs: 30_000, requestSent: true });
 const rejectedTimeout = () => vi.fn().mockRejectedValue(timeout());
@@ -4351,8 +4368,8 @@ describe("shared chat history transient recovery", () => {
       }
       const id = history().at(-1)!.id;
       if (kind === "disconnect") {
-        await vi.advanceTimersByTimeAsync(31_000);
-        expect(socket.lastClose?.reason).toBe("gateway first reply timeout");
+        await vi.advanceTimersByTimeAsync(29_000);
+        await expectRetainedDisconnect(socket);
       } else {
         socket.emitMessage(
           recovered || live
@@ -4586,8 +4603,7 @@ describe("shared chat history transient recovery", () => {
       await vi.advanceTimersByTimeAsync(29_000);
       expect(ownReads()).toHaveLength(0);
       if (kind === "retained disconnect") {
-        await vi.advanceTimersByTimeAsync(2_000);
-        expect(socket.lastClose?.reason).toBe("gateway first reply timeout");
+        await expectRetainedDisconnect(socket);
         expect(client.connected).toBe(false);
         expect(getChatPendingInputs(state)?.page.items).toEqual([]);
         expect(getChatHistoryLoadState(state).phase).toBe("failed");

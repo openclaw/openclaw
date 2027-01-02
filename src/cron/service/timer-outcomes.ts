@@ -1,12 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
 import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
+import { isOwnerAccessMissing } from "../../gateway/operator-refusal.js";
 import { ACTIVE_WINDOW_LOOKAHEAD_MS, firstCronActiveTimeInRange } from "../active-hours.js";
 import type { CronActiveJobMarker } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
 import { recordNoticeRefusal } from "../notice-refusal.js";
 import { resolvePacedNextRunAtMs } from "../pacing.js";
+import { parseAbsoluteTimeMs } from "../parse.js";
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { normalizeCronRunDiagnostics, summarizeCronRunDiagnostics } from "../run-diagnostics.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
@@ -149,6 +151,14 @@ export function applyJobResult(
   }
   job.state.pacedNextRunAtMs = undefined;
   job.state.forcePreservedNextRunAtMs = undefined;
+  const dueAtMs = job.schedule.kind === "at" ? parseAbsoluteTimeMs(job.schedule.at) : null;
+  const accessMissing = (error?: string) =>
+    dueAtMs !== null && isOwnerAccessMissing(new Error(error));
+  const clearedByTakeover = job.state.lastRunStatus === "error" && !job.state.lastError;
+  const waitedForAccess =
+    dueAtMs !== null &&
+    (clearedByTakeover || accessMissing(job.state.lastError)) &&
+    dueAtMs <= (opts.scheduleOwnershipAtMs ?? result.startedAt);
   job.state.lastRunAtMs = result.startedAt;
   recordNoticeRefusal(job.state, result);
   job.state.lastRunStatus = result.status;
@@ -157,6 +167,7 @@ export function applyJobResult(
   if (result.status === "ok" && result.result && result.result.outcome !== "no_change") {
     job.state.lastMeaningfulResult = { ...result.result, atMs: result.endedAt };
   }
+  const awaitsAccess = result.executionStarted === false && accessMissing(result.error);
   job.state.lastError = result.interruptedByRestart ? STARTUP_INTERRUPTED_ERROR : result.error;
   job.state.lastDiagnostics = normalizeCronRunDiagnostics(result.diagnostics);
   job.state.lastDiagnosticSummary = summarizeCronRunDiagnostics(job.state.lastDiagnostics);
@@ -250,7 +261,8 @@ export function applyJobResult(
   );
   if (result.status === "error") {
     if (runFailed && !opts.replacedOneShot) {
-      job.state.consecutiveErrors = previousConsecutiveErrors + 1;
+      job.state.consecutiveErrors =
+        (waitedForAccess && !awaitsAccess ? 0 : previousConsecutiveErrors) + 1;
     }
     job.state.consecutiveSkipped = 0;
   } else if (result.status === "skipped") {
@@ -264,7 +276,8 @@ export function applyJobResult(
     }
   }
 
-  const preserveOneShotSchedule = oneShotOccurrenceAtMs !== undefined;
+  const preserveOneShotSchedule =
+    oneShotOccurrenceAtMs !== undefined && !(waitedForAccess && completionStatus === "succeeded");
   const ownsSchedule = opts.scheduleOwnership !== "stale";
   const isOneShotSchedule = job.schedule.kind === "at" || job.schedule.kind === "on-exit";
   const stopRequested = result.nextCheck?.delayMs === Infinity;
@@ -394,9 +407,8 @@ export function applyJobResult(
         : undefined;
     const canRecover =
       job.schedule.kind === "at"
-        ? permanentFailure?.recovery !== undefined
-        : permanentFailure?.recovery === "occurrence" ||
-          (isRecurringTimeSchedule(job.schedule) && permanentFailure?.recovery === "schedule");
+        ? awaitsAccess || permanentFailure?.recovery !== undefined
+        : permanentFailure?.recovery === "occurrence" || permanentFailure?.recovery === "schedule";
     const ownerRefused = Boolean(job.ownerProfileId) && result.executionStarted === false;
     if (
       completedOneShot &&
@@ -496,6 +508,9 @@ export function applyJobResult(
       job.state.pacedNextRunAtMs = scheduleNextRun(
         result.endedAt + Math.max(MIN_REFIRE_GAP_MS, oneShotNextCheck.delayMs),
       );
+    } else if (awaitsAccess && isJobEnabled(job)) {
+      scheduleNextRun(result.endedAt + errorBackoffMs(job.state.consecutiveErrors ?? 1));
+      sameOccurrence = true;
     } else if (job.schedule.kind === "at" && isJobEnabled(job)) {
       if (result.status === "ok" || result.status === "skipped") {
         job.enabled = false;
@@ -819,6 +834,12 @@ export function applyTriggerNoFireResult(
     job.state.scheduleErrorCount = 0;
     applyTriggerEvaluationState(job, result.triggerEval, result.endedAt, "quiet");
     resolveFailureIncident(job, { triggerOnly: true });
+    if (isOwnerAccessMissing(new Error(job.state.lastError))) {
+      delete job.state.lastError;
+      delete job.state.lastErrorReason;
+      delete job.state.lastRunStatus;
+      delete job.state.lastStatus;
+    }
   }
   if (opts.scheduleMode === "immediate-preserve" || opts.scheduleMode === "stale-preserve") {
     job.state.nextRunAtMs = previousNextRunAtMs;

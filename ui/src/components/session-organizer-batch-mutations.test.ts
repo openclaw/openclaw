@@ -21,7 +21,7 @@ import {
 } from "../test-helpers/modal-dialog.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
-import { sessionMenuReasons } from "./session-menu-access.ts";
+import { markableHiddenRuns, sessionMenuReasons } from "./session-menu-access.ts";
 import type { SessionMenuAction } from "./session-menu-solid.tsx";
 import {
   createHarness as createBaseHarness,
@@ -245,6 +245,29 @@ describe("patchSessionRows", () => {
     await h.action({ kind: "toggle-unread" }, rows, false);
     expectNoCalls(h.request, h.patch);
     expect(h.publishSessionMutationError).toHaveBeenCalledOnce();
+  });
+
+  it("marks your side chats read with their main chat and leaves other people's alone", async () => {
+    const mine = makeRow(1, { isSideChat: true, unread: true });
+    const theirs = makeRow(2, {
+      isSideChat: true,
+      unread: true,
+      sharingRole: "member" as const,
+    });
+    const withMine = withHiddenRun(mine);
+    const parent = {
+      ...withMine,
+      subagentSummary: { ...withMine.subagentSummary!, unreadHiddenRuns: [mine, theirs] },
+    };
+    const h = createHarness({ scopes: ["operator.sessions.write"] });
+    expect(markableHiddenRuns(h.scope.gateway.snapshot, parent)).toEqual([mine]);
+    await h.action({ kind: "toggle-unread" }, [parent], true);
+    expect(h.request.mock.calls.map(([, params]) => params)).toEqual([
+      { targets: [sessionTarget(parent)], patch: { unread: false } },
+      { targets: [sessionTarget(mine)], patch: { unread: false } },
+    ]);
+    expect(h.acknowledgeHiddenRuns).toHaveBeenCalledWith([], expect.anything());
+    expect(h.publishSessionMutationError).not.toHaveBeenCalled();
   });
 
   it("leaves foreign hidden runs unread when an owner marks the parent read", async () => {

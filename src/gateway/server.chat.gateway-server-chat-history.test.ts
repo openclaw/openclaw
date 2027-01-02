@@ -104,6 +104,73 @@ describe("gateway server chat", () => {
     );
   };
 
+  test.each([
+    ["reset by a person", "reset", false, false],
+    ["started anew by a person", "new", false, false],
+    ["reset with its tail kept", "reset", true, true],
+    ["expired overnight", "daily", true, true],
+    ["expired while idle", "idle", true, true],
+    ["expired without a tail", "daily", false, true],
+  ])(
+    "decides on offline messages after the chat was %s",
+    async (_label, reason, kept, admitted) => {
+      await withMainSessionStore(async () => {
+        await writeMainChatSessionTranscript([
+          { type: "message", id: "seed", message: { role: "user", content: "original" } },
+          {
+            type: "reset",
+            id: "boundary",
+            parentId: "seed",
+            timestamp: new Date(0).toISOString(),
+            reason,
+            ...(kept ? { firstKeptEntryId: "seed" } : {}),
+          },
+        ]);
+        dispatchInboundMessageMock.mockResolvedValue({});
+        const send = (key: string, fields: Record<string, unknown> = {}) =>
+          sendChat(key, {
+            sessionId: "sess-main",
+            expectedLeafEntryId: "seed",
+            queueMode: "followup",
+            ...fields,
+          });
+        const offline = { expectedSessionId: "sess-main" };
+        for (const key of ["offline-first", "offline-second"]) {
+          expect(await send(key, offline)).toMatchObject(
+            admitted
+              ? { ok: true }
+              : { ok: false, error: { details: { reason: "active-leaf-changed" } } },
+          );
+        }
+        expect(await send("online")).toMatchObject({ ok: true });
+        expect(
+          await send("offline-reviewed", { ...offline, expectedLeafEntryId: "boundary" }),
+        ).toMatchObject({ ok: true });
+      });
+    },
+  );
+
+  test("recognizes an offline message sent again after a lost reply and a reset", async () => {
+    await withMainSessionStore(async () => {
+      await writeMainChatSessionTranscript([
+        { type: "message", id: "seed", message: { role: "user", content: "original" } },
+      ]);
+      dispatchInboundMessageMock.mockResolvedValue({});
+      const send = () =>
+        sendChat("offline-once", {
+          sessionId: "sess-main",
+          expectedSessionId: "sess-main",
+          expectedLeafEntryId: "seed",
+          queueMode: "followup",
+        });
+      expect(await send()).toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(dispatchInboundMessageMock).toHaveBeenCalledOnce());
+      expect((await rpcReq(ws, "sessions.reset", { key: "main" })).ok).toBe(true);
+      expect(await send()).toMatchObject({ ok: true });
+      expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
+    });
+  });
+
   test("admits only one competing idle send and retries the other from its original leaf", async ({
     signal,
   }) => {
