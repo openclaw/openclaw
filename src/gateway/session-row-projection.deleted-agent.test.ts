@@ -117,14 +117,19 @@ it("skips missing registered database paths on ENOENT while propagating lookup e
     });
 
     const nativeRealpath = fs.realpathSync.native;
+    let removedPathCalls = 0;
     const spy = vi.spyOn(fs.realpathSync, "native").mockImplementation((target, options) => {
       if (String(target) === removedPath) {
-        throw Object.assign(new Error("EIO: input/output error, realpath"), { code: "EIO" });
+        removedPathCalls += 1;
+        if (removedPathCalls >= 2) {
+          throw Object.assign(new Error("EIO: input/output error, realpath"), { code: "EIO" });
+        }
       }
       return nativeRealpath(target, options);
     });
     try {
       expect(() => matcher(removedPath, "other")).toThrow(/EIO/);
+      expect(removedPathCalls).toBe(2);
     } finally {
       spy.mockRestore();
     }
