@@ -163,6 +163,7 @@ export async function createBot(
   override?: OpenClawConfig,
   dmTopicsEnabled = false,
   accountId?: string,
+  dispatchReplyFromConfig?: Parameters<typeof createTelegramBot>[0]["dispatchReplyFromConfig"],
 ) {
   const cfg: OpenClawConfig = override ?? {
     commands: { native, text },
@@ -193,8 +194,9 @@ export async function createBot(
     accountId,
     fetchAbortSignal: abort.signal,
     telegramTransport: { fetch, sourceFetch: fetch, close: async () => {} },
-    dispatchReplyFromConfig: (params) =>
-      dispatchInboundMessage({ ...params, replyResolver: replySpy }),
+    dispatchReplyFromConfig:
+      dispatchReplyFromConfig ??
+      ((params) => dispatchInboundMessage({ ...params, replyResolver: replySpy })),
   });
   const handleUpdate = bot.handleUpdate.bind(bot);
   bot.handleUpdate = (...args) => {

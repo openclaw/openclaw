@@ -25,6 +25,7 @@ import {
   recordGroupThreadReply,
 } from "./group-thread-context.js";
 import { runGroupThread } from "./group-thread.js";
+import { resolveInboundMediaTitleObserver } from "./inbound-media-title.js";
 import { isReplyPayloadTerminalContent } from "./reply-payload.js";
 import { resolveBoundAcpDispatchSessionKey } from "./reply/dispatch-from-config.context.js";
 import type {
@@ -257,7 +258,7 @@ export async function dispatchGroupThread(
     params.replyOptions?.turnAdoptionLifecycle?.abortSignal,
   ].filter((signal): signal is AbortSignal => signal !== undefined);
   const abortSignal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
-  let publish = params.replyOptions?.onMediaTitleSource;
+  let publish = resolveInboundMediaTitleObserver(ctx) ?? params.replyOptions?.onMediaTitleSource;
   const observeInboundMedia = (source: string) => {
     if (!publish || abortSignal?.aborted) {
       return;
