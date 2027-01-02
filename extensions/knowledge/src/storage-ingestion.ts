@@ -782,7 +782,8 @@ export class StorageIngestion extends StorageLifecycle {
             access.assertCurrent,
             (chunk) => this.attach(chunk, access),
             quoteOnly,
-            (artifact) => this.store.withDatabase((db) => !!savedQuoteSource(db, scope, artifact)),
+            (artifact) =>
+              this.store.withDatabase((db) => Boolean(savedQuoteSource(db, scope, artifact))),
           );
           if ("evidence" in cited) {
             document = cited;

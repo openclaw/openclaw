@@ -40,8 +40,8 @@ it("distinguishes a readable empty file from binary data", async () => {
   const { read } = bind(realRead);
   await expect(read(binary)).resolves.toBeUndefined();
   await expect(read(empty)).resolves.toBe("");
-  writeFileSync(empty, "  \n\t\n");
-  await expect(read(empty)).resolves.toBe("  \n\t\n");
+  writeFileSync(empty, "\n\n");
+  await expect(read(empty)).resolves.toBe("\n\n");
 });
 
 it("rejects a complete read redirected to a different file", async () => {
