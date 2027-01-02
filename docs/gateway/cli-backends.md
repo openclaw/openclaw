@@ -247,17 +247,15 @@ A fresh CLI session receives at most 12,288 characters of history by default. Th
 
 When a `claude-cli` attempt fails over to a non-CLI model in [`agents.defaults.model.fallbacks`](/concepts/model-failover), the next model receives the latest compaction summary and the most recent turns from Claude Code's local transcript.
 
-A turn that called a tool and then exceeded the stream output limit (`CLI JSONL output exceeded …`) does not fall back, because another model would repeat the completed calls.
+After tool use, `CLI JSONL output exceeded …` does not trigger fallback, which could repeat completed calls.
 
 ## Images
 
-Claude gets attached images as native image blocks, with `@file` expansion disabled. Other backends get image paths via the plugin's image flag or the prompt.
-
-With `tools.fs.workspaceOnly: true`, image paths in prompts must be in the workspace.
+Claude sends image blocks and disables `@file` expansion; other backends send paths. `tools.fs.workspaceOnly: true` confines paths to the workspace.
 
 Gemini CLI image turns use ACP mode (`gemini --acp`, 0.34.0+), which skips `@file` text. With Gemini tool hooks or a sandbox configured, they use `@path` references, which 0.69.0+ ignores.
 
-With workspace-only tools, Gemini follow-ups can reuse earlier screenshots. A potentially applicable `.env` sandbox declaration keeps the native route instead. This check is conservative: a shadowed or excluded sandbox declaration can also leave earlier screenshots unavailable.
+Ordinary tool-limited follow-ups replay images unless possible `.env` sandbox declarations keep native routing, even when shadowed/excluded. New attachments can still stall with `.env` sandboxing ([0.74.1](https://github.com/google-gemini/gemini-cli/blob/b562fd5bb55fe49ecd85f68a8d96c9e14d81f2a0/packages/cli/src/gemini.tsx#L705), checked 2027-01-02).
 
 <a id="plugin-owned-defaults" />
 
