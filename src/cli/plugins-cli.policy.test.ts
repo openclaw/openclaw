@@ -329,26 +329,31 @@ it("applies enable in order using the previously committed config", async () => 
   expectRefreshes("beta", "alpha");
 });
 
-it.each([false, true])(
-  "disables Workshop after migrating its old policy (migrated=%s)",
-  async (migrated) => {
+it.each([
+  { enabled: false, migrated: false },
+  { enabled: false, migrated: true },
+  { enabled: true, migrated: false },
+  { enabled: true, migrated: true },
+])(
+  "applies effective Workshop policy (enabled=$enabled, migrated=$migrated)",
+  async ({ enabled, migrated }) => {
     const config: OpenClawConfig = {
-      ...pluginConfig(disabled("skill-workshop")),
+      ...pluginConfig({ "skill-workshop": { enabled } }),
       ...(migrated ? { meta: { migrations: { skillWorkshopPlugin: true as const } } } : {}),
     };
     mockCurrentConfig(config);
     mockPluginRegistry(["skill-workshop"]);
 
-    await runPluginCli("disable", "skill-workshop");
+    await runPluginCli(enabled ? "enable" : "disable", "skill-workshop");
 
-    expect(configWriteMock.mock.calls[0]?.[0] ?? config).toMatchObject({
-      meta: { migrations: { skillWorkshopPlugin: true } },
-      plugins: { entries: { "skill-workshop": { enabled: false } } },
-    });
-    if (migrated) {
+    if (migrated || enabled) {
       expectNoCalls(configWriteMock);
     } else {
       expect(configWriteMock).toHaveBeenCalledTimes(1);
+      expect(configWriteMock.mock.calls[0]?.[0]).toMatchObject({
+        meta: { migrations: { skillWorkshopPlugin: true } },
+        plugins: { entries: { "skill-workshop": { enabled: false } } },
+      });
     }
     expectRefreshes("skill-workshop");
     expect(runtimeErrors).toEqual([]);

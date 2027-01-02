@@ -369,7 +369,10 @@ export async function mutateManagedPluginEnabled(
     }
     let policyPluginId = normalizePluginId(pluginId);
     let next =
-      policyPluginId === "skill-workshop"
+      policyPluginId === "skill-workshop" &&
+      (!params.enabled ||
+        !installedPlugin.enabled ||
+        snapshot.config.plugins?.entries?.[policyPluginId]?.enabled !== true)
         ? materializeSkillWorkshopPlugin(snapshot.config).config
         : snapshot.config;
     if (params.enabled) {
