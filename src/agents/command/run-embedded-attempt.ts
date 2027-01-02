@@ -324,7 +324,6 @@ async function runCommandAttempts(
       recoveryContextTokenBudget: recovery.contextTokenBudget,
       checkpointTurnId,
       checkpointedCycle,
-      acceptEarlierFlush: recovery.acceptEarlierFlush,
       preflightAdmission: recovery.preflightAdmission,
       onlyAccount: recovery.onlyAccount,
       servedSpeed: recovery.servedSpeed,

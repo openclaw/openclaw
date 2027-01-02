@@ -165,7 +165,6 @@ describe("runMemoryFlushIfNeeded", () => {
       recoveryContextTokenBudget,
       checkpointTurnId = "turn",
       checkpointedCycle,
-      acceptEarlierFlush,
       ...rest
     } = overrides;
     const params = {
@@ -190,7 +189,6 @@ describe("runMemoryFlushIfNeeded", () => {
             recoveryContextTokenBudget,
             checkpointTurnId,
             checkpointedCycle,
-            acceptEarlierFlush,
           },
     );
   }
@@ -405,32 +403,37 @@ describe("runMemoryFlushIfNeeded", () => {
     },
   );
 
-  const confirmedFlush = { kind: "succeeded", compactionCount: 1, confirmed: true } as const;
+  const coveringFlush = {
+    kind: "succeeded",
+    compactionCount: 1,
+    through: "earlier-entry",
+  } as const;
   const ambiguousFlush = { kind: "succeeded", compactionCount: 1 } as const;
   it.each([
-    { label: "after-reply flush", memoryFlush: confirmedFlush, cycle: 1, outcome: "skipped" },
-    { label: "checkpoint", memoryFlush: confirmedFlush, cycle: 1, outcome: "completed" },
+    { label: "after-reply flush", memoryFlush: coveringFlush, cycle: 1, outcome: "skipped" },
+    { label: "checkpoint", memoryFlush: coveringFlush, cycle: 1, outcome: "completed" },
     { label: "checkpoint", memoryFlush: ambiguousFlush, cycle: 1, outcome: "skipped" },
     { label: "checkpoint", memoryFlush: ambiguousFlush, cycle: 2, outcome: "completed" },
-    { label: "restored summary", memoryFlush: confirmedFlush, cycle: 1, outcome: "skipped" },
   ] as const)(
     "$label in cycle $cycle with $memoryFlush recorded returns $outcome",
     async ({ label, memoryFlush, cycle, outcome }) => {
       const storePath = path.join(rootDir, "sessions.json");
       const sessionEntry = createFlushSessionEntry({ memoryFlush, compactionCount: cycle });
       await writeTestSessionStore(storePath, "main", sessionEntry);
+      const latest = SessionManager.open(sessionScope(), rootDir).appendMessage(
+        makeUserMessage("More work", 1),
+      );
 
       const result = await runDefaultMemoryFlush(loadMainSessionEntry(storePath), {
         storePath,
-        recoveryContextTokenBudget: label === "after-reply flush" ? undefined : 8_192,
-        acceptEarlierFlush: label === "restored summary",
+        recoveryContextTokenBudget: label === "checkpoint" ? 8_192 : undefined,
       });
 
       expect(result.outcome).toBe(outcome);
       expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(outcome === "completed" ? 1 : 0);
       expect(loadMainSessionEntry(storePath).memoryFlush).toEqual(
         outcome === "completed"
-          ? { kind: "succeeded", compactionCount: cycle, confirmed: true }
+          ? { kind: "succeeded", compactionCount: cycle, through: latest }
           : memoryFlush,
       );
     },
@@ -438,7 +441,7 @@ describe("runMemoryFlushIfNeeded", () => {
 
   it("stops checkpoints after exhausted failures until compaction advances the cycle", async () => {
     const storePath = path.join(rootDir, "sessions.json");
-    const sessionEntry = createFlushSessionEntry({ memoryFlush: confirmedFlush });
+    const sessionEntry = createFlushSessionEntry({ memoryFlush: coveringFlush });
     await writeTestSessionStore(storePath, "main", sessionEntry);
     const checkpoint = async () =>
       (
@@ -759,7 +762,6 @@ describe("runMemoryFlushIfNeeded", () => {
       expect(loadMainSessionEntry(scope.storePath).memoryFlush).toEqual({
         kind: "succeeded",
         compactionCount: 1,
-        confirmed: true,
       });
     } finally {
       vi.useRealTimers();
@@ -1008,7 +1010,6 @@ describe("runMemoryFlushIfNeeded", () => {
       expect(loadMainSessionEntry(storePath).memoryFlush).toEqual({
         kind: "succeeded",
         compactionCount: 1,
-        confirmed: true,
       });
     },
   );

@@ -85,7 +85,6 @@ async function runDefaultMemoryFlush(sessionEntry: SessionEntry, overrides: Flus
     recoveryContextTokenBudget,
     checkpointTurnId = "turn",
     checkpointedCycle,
-    acceptEarlierFlush,
     ...rest
   } = overrides;
   const cfg = withTestModelContextTokens({
@@ -111,7 +110,6 @@ async function runDefaultMemoryFlush(sessionEntry: SessionEntry, overrides: Flus
           recoveryContextTokenBudget,
           checkpointTurnId,
           checkpointedCycle,
-          acceptEarlierFlush,
         },
   );
 }
@@ -185,6 +183,10 @@ describe("provider-owned memory flush", () => {
       ...entryOverrides,
     };
     await writeTestSessionStore(storePath, sessionKey, entry);
+    SessionManager.open(
+      { agentId: "main", sessionId: entry.sessionId, sessionKey, storePath },
+      rootDir,
+    ).appendMessage({ role: "user", content: "Earlier work", timestamp: 1 });
     const followupRun = createTestFollowupRun({
       sessionId: entry.sessionId,
       sessionKey,
@@ -285,8 +287,14 @@ describe("provider-owned memory flush", () => {
     if (!source) {
       throw new Error("Missing summarized history");
     }
+    if (rewound) {
+      transcript.resetLeaf();
+      await transcript.appendMessageAsync({ role: "user", content: recent, timestamp: 3 });
+      await replaceTranscriptEvents(scope, [transcript.getHeader(), ...transcript.getEntries()]);
+      await waitForSessionTranscriptProjection(scope);
+    }
     entry.idleSummary = {
-      source: rewound ? { ...source, generation: "discarded" } : source,
+      source,
       route: { provider: "fixture", model: "active" },
       expiresAt: 1,
       endedAt: 1,
@@ -609,6 +617,42 @@ describe("provider-owned memory flush", () => {
     expect(result.outcome).toBe("failed");
     expect(loadSessionEntry(overrides)?.memoryFlush).toMatchObject({ kind: "failed" });
   });
+
+  it.each([
+    { chatType: "direct", senderIsOwner: false, outcome: "failed" },
+    { chatType: "direct", senderIsOwner: true, outcome: "skipped" },
+    { chatType: "group", senderIsOwner: false, outcome: "skipped" },
+  ] as const)(
+    "offers notes from before a reset to a $chatType chat with owner $senderIsOwner: $outcome",
+    async ({ chatType, senderIsOwner, outcome }) => {
+      const { entry, overrides } = await createToolsFlushFixture({
+        chatType,
+        idleSummary: {
+          route: { provider: "anthropic", model: "claude-opus-4-6" },
+          source: {
+            agentId: "main",
+            sessionId: "10000000-0000-4000-8000-000000000001",
+            sessionKey: "agent:main:main",
+            storePath: path.join(rootDir, "sessions.json"),
+            generation: "before-the-reset",
+            entryId: "deleted-reply",
+            rawSeq: 1,
+            effectiveParentId: null,
+            activeMessagePosition: 1,
+          },
+          endedAt: 1,
+          expiresAt: Number.MAX_SAFE_INTEGER,
+          applied: true,
+          notesOwed: true,
+          result: { summary: "Old chat", firstKeptEntryId: "deleted-reply", tokensBefore: 1 },
+        },
+      });
+      overrides.followupRun.run.senderIsOwner = senderIsOwner;
+      const result = await runDefaultMemoryFlush(entry, overrides);
+      expect(result.outcome).toBe(outcome);
+      expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("skips tools flush without a source memory audience", async () => {
     const { entry, overrides } = await createToolsFlushFixture({ chatType: undefined });

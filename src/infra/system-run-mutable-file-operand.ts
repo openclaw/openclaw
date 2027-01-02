@@ -31,7 +31,10 @@ import {
   resolveKnownPackageManagerExecInvocation,
   unwrapKnownPackageManagerExecInvocation,
 } from "./package-manager-exec-wrapper.js";
-import { resolvePowerShellInvocation } from "./shell-inline-command.js";
+import {
+  resolvePowerShellInvocation,
+  trimShellBoundaryWhitespace,
+} from "./shell-inline-command.js";
 import {
   BUN_OPTIONS_WITH_VALUE,
   BUN_SUBCOMMANDS,
@@ -524,7 +527,8 @@ async function shellPayloadNeedsStableBinding(
 ): Promise<boolean> {
   const needsLiteralCheck =
     /[;&|<>]/u.test(shellCommand) ||
-    (/[\r\n]/u.test(shellCommand) && hasTopLevelShellControlOperator(shellCommand));
+    (/[\r\n]/u.test(shellCommand) &&
+      hasTopLevelShellControlOperator(trimShellBoundaryWhitespace(shellCommand)));
   if (needsLiteralCheck && shellExecutable !== "sh") {
     return true;
   }

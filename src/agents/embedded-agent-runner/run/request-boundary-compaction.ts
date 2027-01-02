@@ -39,7 +39,7 @@ import {
   resolveEarlySummaryLead,
   resolveIdleCompactionSource,
 } from "../../prompt-cache-idle-compaction.js";
-import { persistAppliedIdleSummary } from "../../prompt-cache-idle-summary-store.js";
+import { appliedIdleSummary } from "../../prompt-cache-idle-summary-store.js";
 import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
@@ -78,6 +78,7 @@ import {
 import { recordSessionModelUsage } from "../../sessions/session-model-usage.js";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../../usage.js";
 import type { UtilityCheckpointWriter } from "../../utility-checkpoint.types.js";
+import { resolveReplayCacheLifetimeMs } from "../cache-ttl.js";
 import { ACCOUNT_FAILURES, resolveCompactionFailoverError } from "../compact-reasons.js";
 import type { runCompactionHooks, runPostCompactionSideEffects } from "../compaction-hooks.js";
 import { log } from "../logger.js";
@@ -170,8 +171,10 @@ export function createRequestBoundaryCompaction(params: {
   shortenedHistory?: boolean;
   /** No later turn reads this history, so a summary is worth its wait only when the request needs it. */
   discardsHistory?: boolean;
+  savesNotesAfterTurn?: boolean;
   timeoutMs: number;
   turnSignal?: AbortSignal;
+  savesNotes?: () => boolean;
   /** Summarizes a cold return that has no prepared summary, without this model. */
   createLateSummaryWriter?: () => Promise<UtilityCheckpointWriter | undefined>;
   authProfileId?: string;
@@ -182,11 +185,7 @@ export function createRequestBoundaryCompaction(params: {
   onFallbackRequested?: (failure: FailoverError) => void;
   summaryHandOff?: SummaryHandOff;
   rejectedPrompt?: RejectedPrompt;
-  beforeBoundaryCompaction?: (
-    route?: ServedRoute,
-    reuseChatPrompt?: boolean,
-    acceptEarlierFlush?: boolean,
-  ) => Promise<string>;
+  beforeBoundaryCompaction?: (route?: ServedRoute, reuseChatPrompt?: boolean) => Promise<string>;
   holdCompactionReadiness?: () => (() => void) | undefined;
   hookContext?: Pick<
     Parameters<typeof runCompactionHooks>[0],
@@ -382,14 +381,23 @@ export function createRequestBoundaryCompaction(params: {
       compacted: { result: PromptCacheIdleCompaction["result"]; tokensAfter: number },
       idle: PromptCacheIdleCompaction | undefined,
       active: boolean,
+      owesNotes = idle?.notesDue === true,
     ) => {
+      if (idleKey && owesNotes) {
+        promptCacheKeepWarmState.owedNotes.add(idleKey);
+        const held =
+          idle ??
+          promptCacheKeepWarmState.held.get(
+            idleKey,
+            params.session.sessionManager.getSessionTarget(),
+          );
+        if (held) {
+          promptCacheKeepWarmState.held.discard(idleKey, held, true);
+        }
+      }
       if (idle) {
         if (idleKey) {
-          const owesNotes = !active && idle.notesDue === "return";
-          promptCacheKeepWarmState.held.discard(idleKey, idle, owesNotes);
-          if (owesNotes) {
-            await persistAppliedIdleSummary(idle);
-          }
+          promptCacheKeepWarmState.held.discard(idleKey, idle);
         }
         log.info(active ? "Early compaction summary applied" : "Idle compaction applied", {
           precomputed: true,
@@ -423,7 +431,7 @@ export function createRequestBoundaryCompaction(params: {
     const readLastReplyAnchor = async () => {
       const target = params.session.sessionManager.getSessionTarget();
       const reply = params.session.sessionManager[sessionManagerReadTranscriptBranch]().findLast(
-        (entry) => entry.type === "message" && entry.message.role === "assistant",
+        (entry) => entry.type === "message" && entry.message.role !== "user",
       );
       if (!target?.storePath || !reply) {
         return undefined;
@@ -436,6 +444,58 @@ export function createRequestBoundaryCompaction(params: {
         throw new Error("The last reply is no longer in the active transcript.");
       }
       return anchor;
+    };
+    const readOwedNotes = async (
+      idle: PromptCacheIdleCompaction | undefined,
+      replaced: Awaited<ReturnType<typeof readLastReplyAnchor>>,
+    ) => {
+      if (idle ? !idle.notesDue : !replaced && !params.beforeBoundaryCompaction) {
+        return undefined;
+      }
+      const ignoreFailedRead = (error: unknown): undefined => {
+        assertActive();
+        log.warn(`Compacting without a lookup for memory notes: ${formatErrorMessage(error)}`);
+      };
+      const source =
+        params.savesNotesAfterTurn === false
+          ? undefined
+          : (idle?.source ?? replaced ?? (await readLastReplyAnchor().catch(ignoreFailedRead)));
+      if (!source) {
+        await runBoundaryMemoryCheckpoint();
+        return undefined;
+      }
+      const { areMemoryNotesSettled } =
+        await import("../../../auto-reply/reply/memory-flush-cycle.js");
+      const branch = params.session.sessionManager[sessionManagerReadTranscriptBranch]();
+      const position = (entryId: string) => branch.findIndex(({ id }) => id === entryId);
+      const settled = await areMemoryNotesSettled(
+        { ...source, abortSignal: requestOptions.signal },
+        (through) => position(source.entryId) <= position(through),
+      ).catch(ignoreFailedRead);
+      if (settled) {
+        return undefined;
+      }
+      const endedAt = Date.now();
+      const lifetimeMs =
+        replaced || promptTokens > window
+          ? undefined
+          : resolveReplayCacheLifetimeMs({
+              model,
+              route: { provider: model.provider, model: model.id },
+              history: params.session.messages,
+              retention: requestOptions.cacheRetention,
+              promptCacheTtl: undefined,
+            });
+      return (result: PromptCacheIdleCompaction["result"]) =>
+        appliedIdleSummary({
+          route: { provider: model.provider, model: model.id },
+          expiresAt: endedAt + (lifetimeMs ?? 0),
+          endedAt,
+          ...idle,
+          source,
+          result,
+          notesDue: true,
+        });
     };
     let startAnnounced = false;
     const compactionReason = historyGuard.shouldCompact ? "history_guard" : "threshold";
@@ -472,6 +532,7 @@ export function createRequestBoundaryCompaction(params: {
         });
       }
       const { replaced, ...checkpointSource } = source;
+      const owedNotes = await readOwedNotes(idle, replaced);
       assertActive();
       const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
         timeoutMs: params.timeoutMs,
@@ -487,49 +548,38 @@ export function createRequestBoundaryCompaction(params: {
           compactionError = error instanceof Error ? error : new Error(formatErrorMessage(error));
         },
         ...checkpointSource,
+        owedNotes,
+        lastingFacts: owedNotes !== undefined && params.savesNotes?.() === true,
       });
       assertActive();
       if (!compacted) {
         return compactionError;
       }
-      if (replaced) {
-        const target = params.session.sessionManager.getSessionTarget();
-        const superseded = idleKey ? promptCacheKeepWarmState.held.get(idleKey, target) : undefined;
-        if (idleKey && superseded) {
-          promptCacheKeepWarmState.held.discard(idleKey, superseded, true);
-        }
-        await persistAppliedIdleSummary({
-          source: replaced,
-          route: { provider: model.provider, model: model.id },
-          expiresAt: Date.now(),
-          endedAt: Date.now(),
-          result: compacted.result,
-          notesDue: "return",
-          row: replaced,
-        });
-        assertActive();
-      }
-      await finishCompaction(compacted, idle, !idle || source.tokensBefore !== undefined);
+      await finishCompaction(
+        compacted,
+        idle,
+        !idle || source.tokensBefore !== undefined,
+        owedNotes !== undefined,
+      );
       return undefined;
     };
     let memoryCheckpointed = false;
-    const runBoundaryMemoryCheckpoint = async (route?: ServedRoute, acceptEarlierFlush = false) => {
+    const runBoundaryMemoryCheckpoint = async (route?: ServedRoute): Promise<boolean> => {
       readiness.hold();
       const checkpoint = params.beforeBoundaryCompaction;
-      if (checkpoint && !memoryCheckpointed) {
-        memoryCheckpointed = !acceptEarlierFlush;
-        const fits =
-          route !== undefined ||
-          promptTokens + (requiredReplyTokens(window, transport) ?? 0) <=
-            Math.min(contextTokens, window);
-        await runCompactionMemoryCheckpoint({
-          checkpoint: () =>
-            runWithoutOwnedSessionTranscriptWrites(() =>
-              checkpoint(route, fits, acceptEarlierFlush),
-            ),
-          assertActive,
-        });
+      if (!checkpoint || memoryCheckpointed) {
+        return false;
       }
+      memoryCheckpointed = true;
+      const fits =
+        route !== undefined ||
+        promptTokens + (requiredReplyTokens(window, transport) ?? 0) <=
+          Math.min(contextTokens, window);
+      const outcome = await runCompactionMemoryCheckpoint({
+        checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => checkpoint(route, fits)),
+        assertActive,
+      });
+      return outcome !== "failed" && outcome !== "exhausted";
     };
     const manager = params.session.sessionManager;
     const settleRunningSummary = async (): Promise<AnnouncedCompaction | undefined> => {
@@ -710,11 +760,14 @@ export function createRequestBoundaryCompaction(params: {
         } else if (
           promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle
         ) {
-          if (idle.notesDue === true || (active && idle.notesDue)) {
-            await runBoundaryMemoryCheckpoint(
+          if (
+            idle.notesDue &&
+            previousRoute &&
+            (await runBoundaryMemoryCheckpoint(
               params.modelSwitch?.previousAvailable ? previousRoute : undefined,
-              idle.notesDue === "restored",
-            );
+            ))
+          ) {
+            delete idle.notesDue;
           }
           heldSummaryTried = true;
           const unapplied = await compact(undefined, {
@@ -1077,7 +1130,6 @@ export function createRequestBoundaryCompaction(params: {
       (historyGuard.shouldCompact && params.shortenedHistory);
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
     // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
-    await runBoundaryMemoryCheckpoint();
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;

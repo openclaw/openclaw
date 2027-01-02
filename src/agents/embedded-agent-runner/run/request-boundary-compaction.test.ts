@@ -18,6 +18,7 @@ import { configureAiTransportHost, getAiTransportHost } from "../../../../packag
 import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/anthropic.js";
 import { makeCompletionsChunk } from "../../../../packages/ai/src/transports/openai-completions.test-support.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
+import * as memoryFlushCycle from "../../../auto-reply/reply/memory-flush-cycle.js";
 import {
   loadSessionEntry,
   upsertSessionEntryCore,
@@ -3243,7 +3244,7 @@ describe("warm text compaction at the request boundary", () => {
     expect(checkpoint).not.toHaveBeenCalled();
     expect(compact).not.toHaveBeenCalled();
     await expect(send(6_988)).resolves.toBeUndefined();
-    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, true, false);
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, true);
     expect(compact).toHaveBeenCalledOnce();
     expect(checkpoint.mock.invocationCallOrder[0]).toBeLessThan(
       compact.mock.invocationCallOrder[0]!,
@@ -3273,7 +3274,7 @@ describe("warm text compaction at the request boundary", () => {
       { maxTokens: 512 },
       { requestIndex: 1, messageCount: messages.length, contextTokens: 9_000 },
     ).catch(() => undefined);
-    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, false, false);
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, false);
   });
 
   it.each([
@@ -3303,7 +3304,7 @@ describe("warm text compaction at the request boundary", () => {
       { maxTokens: 512 },
       { requestIndex: 1, messageCount: messages.length, contextTokens: 7_200 },
     ).catch(() => undefined);
-    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, false, false);
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, false);
   });
 
   it("warns and still compacts when the memory checkpoint fails", async () => {
@@ -4281,7 +4282,7 @@ describe("idle summary held by keep-warm", () => {
     });
     expectDefined(heldFor(f.manager), "held summary").notesDue = true;
     await expect(f.prepareRequest(7_000)).rejects.toThrow();
-    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(previous, true, false);
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(previous, true);
     expect(compactionEntries(f.manager)).toHaveLength(1);
   });
 
@@ -4296,35 +4297,64 @@ describe("idle summary held by keep-warm", () => {
     expect(checkpoint).not.toHaveBeenCalled();
   });
 
-  it("saves the notes that an early summary still needs before it applies it", async () => {
-    let compactionsAtCheckpoint: number | undefined;
-    const checkpoint = vi.fn(async () => {
-      compactionsAtCheckpoint = compactionEntries(f.manager).length;
-      return "flushed";
-    });
-    const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
-    expectDefined(heldFor(f.manager), "held summary").notesDue = true;
-    await f.submit("what is the codeword?");
-    expect(checkpoint).toHaveBeenCalledOnce();
-    expect(compactionsAtCheckpoint).toBe(0);
-    expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
-  });
+  it.each(["early summary", "idle summary"])(
+    "commits an %s with its notes still owed and does not wait for them",
+    async (kind) => {
+      const checkpoint = vi.fn(async () => "flushed");
+      const f = await idleSession({
+        beforeBoundaryCompaction: checkpoint,
+        ...(kind === "early summary" ? { endedAt: Date.now() } : {}),
+      });
+      const held = expectDefined(heldFor(f.manager), "held summary");
+      held.notesDue = true;
+      const append = f.manager.appendCompactionAsync.bind(f.manager);
+      let marked: unknown;
+      vi.spyOn(f.manager, "appendCompactionAsync").mockImplementationOnce(async (...args) => {
+        const id = await append(...args);
+        marked = loadSessionEntry(f.scope)?.idleSummary;
+        return id;
+      });
+      await expect(f.prepareRequest(7_000)).rejects.toMatchObject({
+        name: "RequestBoundaryCompactedSignal",
+      });
+      expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
+      const mark = { applied: true, notesOwed: true, source: { entryId: held.source.entryId } };
+      expect(marked).toMatchObject(mark);
+      expect(checkpoint).not.toHaveBeenCalled();
+      expect(heldFor(f.manager)).toBeUndefined();
+      await nextTurn();
+      expect(loadSessionEntry(f.scope)?.idleSummary).toMatchObject(mark);
+    },
+  );
 
-  it("leaves the notes that need the returning owner until after a cold return", async () => {
-    const checkpoint = vi.fn(async () => "flushed");
-    const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
-    const held = expectDefined(heldFor(f.manager), "held summary");
-    held.notesDue = "return";
-    held.row = f.scope;
-    await f.submit("what is the codeword?");
-    expect(checkpoint).not.toHaveBeenCalled();
-    expect(heldFor(f.manager)).toBeUndefined();
-    expect(loadSessionEntry(f.scope)?.idleSummary).toMatchObject({
-      applied: true,
-      source: { entryId: held.source.entryId },
-    });
-    expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
-  });
+  it.each(["saved notes", "last reply"] as const)(
+    "still compacts when the %s cannot be looked up",
+    async (lookup) => {
+      const notesDue = lookup === "saved notes";
+      const checkpoint = vi.fn(async () => "flushed");
+      const f = await idleSession({ endedAt: Date.now(), beforeBoundaryCompaction: checkpoint });
+      const failing = notesDue
+        ? vi.spyOn(memoryFlushCycle, "areMemoryNotesSettled")
+        : vi.spyOn(transcriptAnchors, "readActiveTranscriptEntryAnchorAsync");
+      failing.mockRejectedValueOnce(new Error("database is busy"));
+      if (notesDue) {
+        expectDefined(heldFor(f.manager), "held summary").notesDue = true;
+      } else {
+        promptCacheKeepWarmState.held.clear();
+        replies = ["summary"];
+      }
+      try {
+        await expect(f.prepareRequest(7_000)).rejects.toMatchObject({
+          name: "RequestBoundaryCompactedSignal",
+        });
+      } finally {
+        failing.mockRestore();
+      }
+      expect(compactionEntries(f.manager)).toHaveLength(1);
+      expect(checkpoint).toHaveBeenCalledTimes(notesDue ? 0 : 1);
+      expect(loadSessionEntry(f.scope)?.idleSummary?.notesOwed).toBe(notesDue || undefined);
+    },
+  );
 
   it("keeps the summary and refuses another write when failure reconciliation cannot read history", async () => {
     const f = await idleSession();

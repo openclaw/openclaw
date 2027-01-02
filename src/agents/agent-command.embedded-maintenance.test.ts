@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../config/sessions.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
@@ -19,6 +20,7 @@ import { runAgentAttempt } from "./command/attempt-execution.js";
 import * as embeddedAgent from "./embedded-agent.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
 import * as sessionMaintenance from "./session-maintenance/run.js";
+import { SessionManager } from "./sessions/session-manager.js";
 
 const {
   createAgentRunRestartAbortError,
@@ -87,6 +89,10 @@ describe("agentCommand embedded maintenance", () => {
       { sessionKey, storePath: requireStorePath() },
       { sessionId, updatedAt: Date.now(), chatType: "direct" },
     );
+    SessionManager.open(
+      { agentId: "main", sessionId, sessionKey, storePath: requireStorePath() },
+      path.dirname(requireStorePath()),
+    ).appendMessage({ role: "user", content: "Earlier work", timestamp: 1 });
     const registry = createEmptyPluginRegistry();
     registry.memoryCapabilities.push({
       pluginId: "knowledge",

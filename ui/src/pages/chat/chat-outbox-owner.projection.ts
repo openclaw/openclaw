@@ -29,11 +29,6 @@ export type ChatOutboxLiveProjection<Host> = {
   submissionIsCurrent?: () => boolean;
 };
 
-export type ChatOutboxHostProjection = {
-  byScope: Map<string, { scope: StoredChatOutboxScope; queue: ChatQueueItem[] }>;
-  durableSeen: Set<string>;
-};
-
 export function positionChatOutboxItem(
   host: ChatComposerScope,
   scope: StoredChatOutboxScope,
@@ -59,72 +54,6 @@ export function positionChatOutboxItem(
   return positioned;
 }
 
-export function locateLocalOutboxItem(state: ChatOutboxHostProjection, id: string) {
-  for (const { scope, queue } of state.byScope.values()) {
-    const index = queue.findIndex((item) => item.id === id);
-    if (index >= 0) {
-      return { scope, queue, index };
-    }
-  }
-  return undefined;
-}
-
-export function hasWaitingModelProjection(
-  projections: Iterable<ChatOutboxHostProjection>,
-  key: string,
-  id: string,
-): boolean {
-  return [...projections].some((state) =>
-    state.byScope
-      .get(key)
-      ?.queue.some((item) => item.id === id && item.sendState === "waiting-model"),
-  );
-}
-
-export function retainedOutboxAttachmentIds<Host extends { chatQueue: ChatQueueItem[] }>(
-  hosts: ReadonlyMap<Host, ChatOutboxHostProjection>,
-  live: ReadonlyMap<string, ReadonlyMap<string, { item: ChatQueueItem }>>,
-  volatile: ReadonlyMap<string, { item: ChatQueueItem }>,
-): ReadonlySet<string> {
-  const ids = new Set<string>();
-  const include = (item: ChatQueueItem) => {
-    for (const attachment of item.attachments ?? []) {
-      ids.add(attachment.id);
-    }
-  };
-  for (const [host, state] of hosts) {
-    host.chatQueue.forEach(include);
-    for (const { queue } of state.byScope.values()) {
-      queue.forEach(include);
-    }
-  }
-  for (const entries of live.values()) {
-    for (const { item } of entries.values()) {
-      include(item);
-    }
-  }
-  for (const { item } of volatile.values()) {
-    include(item);
-  }
-  return ids;
-}
-
-export function reconcileChatOutboxProjection(
-  state: ChatOutboxHostProjection,
-  durableIds: ReadonlySet<string>,
-  observeDurable: (id: string) => void,
-): void {
-  durableIds.forEach((id) => {
-    state.durableSeen.add(id);
-    observeDurable(id);
-  });
-  for (const local of state.byScope.values()) {
-    local.queue = local.queue.filter(
-      (item) => durableIds.has(item.id) || isActiveLocal(state, item),
-    );
-  }
-}
-
 export function projectChatOutboxItem(item: ChatQueueItem, local: ChatQueueItem): ChatQueueItem {
   const projected: ChatQueueItem = { ...item };
   if (local.attachments) {
@@ -139,21 +68,6 @@ export function projectChatOutboxItem(item: ChatQueueItem, local: ChatQueueItem)
     }
   }
   return projected;
-}
-
-export function isActiveLocal(
-  state: { durableSeen: ReadonlySet<string> },
-  item: ChatQueueItem,
-): boolean {
-  return Boolean(
-    item.pendingRunId || item.sendState === "waiting-model" || !state.durableSeen.has(item.id),
-  );
-}
-
-export function hasActiveChatOutboxProjection(state: ChatOutboxHostProjection): boolean {
-  return [...state.byScope.values()].some(({ queue }) =>
-    queue.some((item) => isActiveLocal(state, item)),
-  );
 }
 
 // Bucket custody is shared with released clients; only foreground presentation uses the recorded route.

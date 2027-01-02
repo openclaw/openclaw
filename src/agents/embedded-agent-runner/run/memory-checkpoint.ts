@@ -14,7 +14,6 @@ export type MemoryCheckpointContext = {
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   onlyAccount?: ServedAccount;
   reuseChatPrompt?: boolean;
-  acceptEarlierFlush?: boolean;
   servedSpeed?: ServedRoute;
   signal?: AbortSignal;
 };
@@ -44,19 +43,13 @@ export function buildAttemptMemoryCheckpoint(
   contextTokenBudget: number,
   attemptSignal?: AbortSignal,
   readSpeed?: () => ServedRoute["fastMode"],
-):
-  | ((
-      route?: ServedRoute,
-      reuseChatPrompt?: boolean,
-      acceptEarlierFlush?: boolean,
-    ) => Promise<string>)
-  | undefined {
+): ((route?: ServedRoute, reuseChatPrompt?: boolean) => Promise<string>) | undefined {
   const checkpoint = attempt.beforeRecoveryCompaction;
   if (!checkpoint) {
     return undefined;
   }
   const forwardedAuthProfileId = attempt.runtimePlan?.auth.forwardedAuthProfileId;
-  return async (route, reuseChatPrompt, acceptEarlierFlush) => {
+  return async (route, reuseChatPrompt) => {
     const servedSpeed =
       route ??
       (readSpeed && {
@@ -68,7 +61,6 @@ export function buildAttemptMemoryCheckpoint(
       sessionId: attempt.sessionId,
       ...(servedSpeed ? { servedSpeed } : {}),
       ...(reuseChatPrompt ? { reuseChatPrompt } : {}),
-      ...(acceptEarlierFlush ? { acceptEarlierFlush } : {}),
       ...(route
         ? {
             provider: route.provider,
@@ -96,10 +88,10 @@ export function buildAttemptMemoryCheckpoint(
 export async function runCompactionMemoryCheckpoint(params: {
   checkpoint?: () => Promise<string>;
   assertActive: () => void;
-}): Promise<void> {
+}): Promise<string> {
   const checkpoint = params.checkpoint;
   if (!checkpoint) {
-    return;
+    return "skipped";
   }
   let outcome: string;
   try {
@@ -112,4 +104,5 @@ export async function runCompactionMemoryCheckpoint(params: {
   }
   params.assertActive();
   log.info(`[memory-flush] threshold checkpoint ${outcome}`);
+  return outcome;
 }

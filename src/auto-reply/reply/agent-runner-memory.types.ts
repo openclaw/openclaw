@@ -19,13 +19,11 @@ type MemoryCheckpointParams =
       recoveryContextTokenBudget: number;
       checkpointTurnId: string;
       checkpointedCycle?: number;
-      acceptEarlierFlush?: boolean;
     }
   | {
       recoveryContextTokenBudget?: undefined;
       checkpointTurnId?: undefined;
       checkpointedCycle?: undefined;
-      acceptEarlierFlush?: undefined;
     };
 
 export type MemoryFlushRunParams = MemoryCheckpointParams & {

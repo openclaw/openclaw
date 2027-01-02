@@ -97,15 +97,16 @@ supplied audience and its current-authority check.
 `OpenClawPluginToolContext` then includes `memoryFlush: { flushId: string }`. The ID's
 scope depends on when the flush runs:
 
-| Flush                        | Scope of `flushId`                           |
-| ---------------------------- | -------------------------------------------- |
-| After a reply                | One compaction cycle of the session          |
-| Checkpoint before compaction | One source turn within that compaction cycle |
+| Flush                       | Scope of `flushId`                           |
+| --------------------------- | -------------------------------------------- |
+| After a reply               | One compaction cycle of the session          |
+| After a turn that compacted | The history that the compaction replaced     |
+| Checkpoint inside a turn    | One source turn within that compaction cycle |
 
-Each compaction or session reset starts a new cycle, so a turn that compacts twice gets a new
-ID for its second checkpoint. A retry in the same scope keeps its ID. A later turn's
-checkpoint gets a new ID, so treat it as a new write even when the cycle already had a
-flush. Combine the ID with your mutation's identity to deduplicate retries. It grants no
+Each compaction or session reset starts a new cycle. Inside a turn, a checkpoint runs only
+when the notes cannot wait for its end, for example before overflow recovery. A retry in the
+same scope keeps its ID. A later flush in the same cycle can have a new ID, so treat it as a
+new write. Combine the ID with your mutation's identity to deduplicate retries. It grants no
 authority.
 
 ### Completion evidence

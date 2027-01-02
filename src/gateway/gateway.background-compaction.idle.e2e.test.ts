@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
 import { runPromptCacheKeepWarm, startEarlySummary } from "../agents/prompt-cache-keep-warm.js";
 import * as sessionFork from "../agents/session-fork-run.js";
-import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -41,6 +40,7 @@ const {
   prefix,
   summaryKeys,
   answerKeys,
+  maintenanceSettled,
 } = createBackgroundCompactionHarness();
 
 describe("shared memory idle gateway (400k)", () => {
@@ -87,7 +87,7 @@ describe("shared memory idle gateway (400k)", () => {
       const { idle } = await runIdleSummary(key);
       await idle;
       await until(() => expect(stored(key)?.idleSummary).toBeDefined());
-      await waitForSessionMaintenance(key);
+      await maintenanceSettled(key);
       provider.mockRestore();
       expect(requests).toEqual(["summary"]);
       if (origin === "after a restart") {
@@ -97,7 +97,7 @@ describe("shared memory idle gateway (400k)", () => {
       requests.length = 0;
       await send(key, "Asked two hours later", 20_000);
       await until(() => expect(requests).toEqual(["answer", "notes"]));
-      await waitForSessionMaintenance(key);
+      await maintenanceSettled(key);
       for (const body of [answers.at(-1), notesBodies.at(-1)]) {
         expect(body).toContain("carried-by-checkpoint");
         expect(body).toContain("Asked two hours later");
@@ -109,13 +109,13 @@ describe("shared memory idle gateway (400k)", () => {
       expect(stored(key)?.idleSummary).toBeUndefined();
       requests.length = 0;
       await send(key, "Asked right after", 21_000);
-      await waitForSessionMaintenance(key);
+      await maintenanceSettled(key);
       expect(requests).toEqual(["answer"]);
     },
     180_000,
   );
 
-  it("saves the notes that failed beside an idle summary before it applies it", async () => {
+  it("applies an idle summary without waiting for its failed notes and saves them afterwards", async () => {
     fx.contextWindow = 400_000;
     await start("memory");
     const key = "agent:main:idle-notes-failed";
@@ -125,14 +125,16 @@ describe("shared memory idle gateway (400k)", () => {
     const { idle } = await runIdleSummary(key);
     await idle;
     await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     await send(key, "Asked with the summary ready", 345_000);
     await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 2 }));
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     fx.notes = "write";
     requests.length = 0;
     await send(key, "Asked at the trigger", 5_000);
-    expect(requests).toEqual(["notes", "answer"]);
+    await until(() => expect(requests).toEqual(["answer", "notes"]));
+    await maintenanceSettled(key);
+    expect(stored(key)?.idleSummary).toBeUndefined();
     expect(compactions(key)).toBe(1);
   }, 180_000);
 
@@ -232,7 +234,7 @@ describe("shared memory idle gateway (400k)", () => {
       await idle;
       expect(held).toHaveLength(1);
       await sleep(2_000);
-      await waitForSessionMaintenance(key);
+      await maintenanceSettled(key);
       expect(requests).not.toContain("notes");
       expect(stored(key)?.idleSummary).toBeUndefined();
     } finally {
@@ -381,7 +383,7 @@ describe("shared memory idle gateway (400k)", () => {
     expect(promptCacheKeepWarmState.summaries.size).toBe(0);
     expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
     expect(stored(key)?.idleSummary).toBeUndefined();
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     expect(requests).toEqual([]);
   }, 180_000);
 
@@ -392,7 +394,7 @@ describe("shared memory idle gateway (400k)", () => {
     await start("memory");
     await fill(key, 100_000);
     const answered = prefix(answers.at(-1)!);
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     promptCacheKeepWarmState.candidates.get(`main\0${key}`)!.dueAtMs = Infinity;
     await fill(other, 250_000);
     const { idle } = await runIdleSummary(other);
@@ -442,19 +444,19 @@ describe("shared memory idle gateway (400k)", () => {
       fx.summaries = "write";
       held.shift()?.();
       await idle;
-      await waitForSessionMaintenance(key);
+      await maintenanceSettled(key);
       requests.length = 0;
       promptCacheKeepWarmState.candidates.get(`main\0${second}`)!.dueAtMs = 0;
       await runPromptCacheKeepWarm(AbortSignal.timeout(120_000));
       await promptCacheKeepWarmState.summaries.get(`main\0${second}`)?.idle;
-      await waitForSessionMaintenance(second);
+      await maintenanceSettled(second);
       expect(requests.includes("summary")).toBe(first === "ends in time");
       expect(Boolean(stored(second)?.idleSummary)).toBe(first === "ends in time");
     },
     180_000,
   );
 
-  it("saves notes that a restart stopped beside an idle summary before it replaces the history", async () => {
+  it("saves notes once that a restart stopped beside an idle summary", async () => {
     fx.contextWindow = 400_000;
     await start("memory");
     const key = "agent:main:idle-notes-stopped";
@@ -464,20 +466,22 @@ describe("shared memory idle gateway (400k)", () => {
     const { idle } = await runIdleSummary(key);
     await idle;
     await until(() => expect(held).toHaveLength(1));
-    expect(stored(key)?.idleSummary).toBeUndefined();
+    expect(stored(key)?.idleSummary).toMatchObject({ notesOwed: true });
     fx.notes = "write";
     vi.useRealTimers();
     markGatewayRestartDraining();
     await chat.restart();
     promptCacheKeepWarmState.held.clear();
     requests.length = 0;
+    expect(stored(key)?.idleSummary).toMatchObject({ notesOwed: true });
     await send(key, "Asked after the restart", 330_000);
-    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
-    expect(requests).toEqual(["answer", "summary", "notes"]);
+    await maintenanceSettled(key);
     await send(key, "Asked with the summary ready", 345_000);
-    requests.length = 0;
+    await maintenanceSettled(key);
     await send(key, "Asked at the trigger", 5_000);
-    expect(requests).toEqual(["answer"]);
+    await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
+    await maintenanceSettled(key);
+    expect(requests.filter((kind) => kind === "notes")).toHaveLength(1);
     expect(compactions(key)).toBe(1);
   }, 180_000);
 });
@@ -542,7 +546,7 @@ describe("late return with a utility model (400k)", () => {
     await send(key, `Oldest question ${"detail ".repeat(60_000)} end-of-oldest`, 70_000);
     await send(key, `Older question ${"detail ".repeat(60_000)}`, 130_000);
     await fill(key, 250_000);
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     await chat.reconnectClient();
     vi.spyOn(GatewayScheduler.prototype, "now").mockImplementation(() => vi.getRealSystemTime());
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 2 * 60 * 60_000 });
@@ -580,11 +584,11 @@ describe("late return with a utility model (400k)", () => {
 
     await until(() => expect(requests).toEqual(["summary", "answer", "notes"]));
     expect(notesBodies[0]).toContain("lasting-fact-from-history");
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     expect(stored(key)?.idleSummary).toBeUndefined();
     requests.length = 0;
     await send(key, "Asked right after", 21_000);
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     expect(requests).toEqual(["answer"]);
   }, 180_000);
 
@@ -626,11 +630,11 @@ describe("late return with a utility model (400k)", () => {
     fx.notes = "fail";
     await send(key, "Asked two hours later", 250_000);
     await until(() => expect(requests).toEqual(["summary", "answer", "notes"]));
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     const owed = stored(key)?.idleSummary?.source.entryId;
     expect(owed).toBeDefined();
     await send(key, `Worked on ${"detail ".repeat(110_000)}`, 250_000);
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     expect(stored(key)?.idleSummary?.source.entryId).toBe(owed);
 
     fx.notes = "hold";

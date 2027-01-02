@@ -312,7 +312,7 @@ export function normalizeMemoryFlush(value: unknown): SessionEntry["memoryFlush"
     return {
       kind: "succeeded",
       compactionCount,
-      ...(value.confirmed === true ? { confirmed: true } : {}),
+      ...(typeof value.through === "string" ? { through: value.through } : {}),
     };
   }
   const failureCount = normalizeCount(value.failureCount);

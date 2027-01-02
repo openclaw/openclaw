@@ -146,7 +146,6 @@ export async function runEmbeddedFallbackCandidate(
           onlyAccount,
           servedSpeed,
           reuseChatPrompt,
-          acceptEarlierFlush,
           ...recovery
         }) => {
           if (turn.recoveryMemoryFlushFailed) {
@@ -173,7 +172,6 @@ export async function runEmbeddedFallbackCandidate(
             recoveryContextTokenBudget: recovery.contextTokenBudget,
             checkpointTurnId: params.runId,
             checkpointedCycle: turn.checkpointedCycle,
-            acceptEarlierFlush,
             preflightAdmission,
             onlyAccount,
             servedSpeed,
