@@ -3110,6 +3110,7 @@ const prProtectedRuntimeTestFiles: readonly string[] = [
   "test/line-question-gateway.test.ts",
   "test/loopback-ask-user-telegram-channel.test.ts",
   "test/matrix-channel-read-authority.integration.test.ts",
+  "test/matrix-metadata-room-params.integration.test.ts",
   "test/node-host-launcher.test.ts",
   "test/non-isolated-runner.sqlite.test.ts",
   "test/non-isolated-runner.test.ts",
