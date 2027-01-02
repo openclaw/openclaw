@@ -65,6 +65,7 @@ function prepareBundledOfficialExternalPluginCatalog() {
   const entries: OfficialExternalPluginCatalogEntry[] = [];
   const byId = new Map<string, OfficialExternalPluginCatalogEntry>();
   const byPackage = new Map<string, OfficialExternalPluginCatalogEntry>();
+  const byLegacyNpmPackage = new Map<string, OfficialExternalPluginCatalogEntry>();
   const canonicalIds = new Set<string>();
   for (const entry of BUNDLED_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_ENTRIES) {
     if (
@@ -87,13 +88,18 @@ function prepareBundledOfficialExternalPluginCatalog() {
       if (packageName && !byPackage.has(packageName)) {
         byPackage.set(packageName, entry);
       }
+      for (const legacyPackage of resolveOfficialExternalPluginLegacyNpmPackageNames(entry)) {
+        if (!byLegacyNpmPackage.has(legacyPackage)) {
+          byLegacyNpmPackage.set(legacyPackage, entry);
+        }
+      }
       const canonicalId = resolveOfficialExternalPluginId(entry)?.toLowerCase();
       if (canonicalId) {
         canonicalIds.add(canonicalId);
       }
     }
   }
-  return { entries, byId, byPackage, canonicalIds };
+  return { entries, byId, byPackage, byLegacyNpmPackage, canonicalIds };
 }
 
 let bundledCatalog: ReturnType<typeof prepareBundledOfficialExternalPluginCatalog> | undefined;
@@ -520,6 +526,12 @@ export function getOfficialExternalPluginCatalogEntryForPackage(
     return undefined;
   }
   return getBundledOfficialExternalPluginCatalog().byPackage.get(normalized);
+}
+
+export function getOfficialExternalPluginCatalogEntryForLegacyNpmPackage(
+  packageName: string,
+): OfficialExternalPluginCatalogEntry | undefined {
+  return getBundledOfficialExternalPluginCatalog().byLegacyNpmPackage.get(packageName);
 }
 
 export function isExternallyDistributedPlugin(plugin: {

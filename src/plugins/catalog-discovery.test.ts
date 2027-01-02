@@ -10,6 +10,7 @@ import {
 import { createPluginDeclaredSurface } from "../../test/helpers/plugin-declared-surface.js";
 import {
   joinClawHubPluginCatalog,
+  joinClawHubPluginDetail,
   joinLocalPluginDetail,
   resolvePluginDiscoveryIdentity,
 } from "./catalog-discovery.js";
@@ -33,6 +34,59 @@ function installed(overrides: Partial<PluginCatalogEntry>): PluginCatalogEntry {
 }
 
 describe("plugin discovery identity and local join", () => {
+  it.each([false, true])(
+    "uses the official replacement for retired QQ Bot (installed: %s)",
+    (isInstalled) => {
+      const packageName = "@tencent-connect/openclaw-qqbot";
+      const canonical = installed({ id: "openclaw-qqbot", packageName, name: "QQ Bot" });
+      const local = catalogState(isInstalled ? [canonical] : []);
+      const retired = {
+        ...remote,
+        packageName: "@openclaw/qqbot",
+        isOfficial: true,
+        runtimeId: "qqbot",
+      };
+      const items = joinClawHubPluginCatalog({
+        remote: [retired, remote],
+        local,
+        intent: "all",
+      });
+
+      expect(items).toHaveLength(2);
+      const replacement = items.find((item) => item.catalog.packageName === packageName);
+      expect(replacement).toMatchObject({
+        catalog: { name: "QQ Bot", packageName, official: true },
+        local: {
+          pluginId: "openclaw-qqbot",
+          installed: isInstalled,
+          action: isInstalled ? "manage" : "install",
+          ...(isInstalled ? {} : { install: { source: "official", pluginId: "openclaw-qqbot" } }),
+        },
+      });
+      expect(items.find((item) => item.catalog.packageName === remote.packageName)).toMatchObject({
+        local: { present: false, action: "install" },
+      });
+      expect(
+        joinClawHubPluginDetail({
+          local,
+          remote: {
+            ...retired,
+            registry: "https://clawhub.ai",
+            tags: {},
+            selectedRelease: null,
+            downloadability: { status: "unknown", reason: "No release selected." },
+            metadata: { manifest: "missing", readme: "missing", security: "missing" },
+            topics: [],
+            configFields: [],
+            mcpServers: [],
+            skills: [],
+            versions: [],
+          },
+        }),
+      ).toMatchObject({ plugin: replacement, detail: { packageName, origin: "local" } });
+    },
+  );
+
   it.each([
     {
       artifactContracts: { webSearchProviders: ["finder"] },

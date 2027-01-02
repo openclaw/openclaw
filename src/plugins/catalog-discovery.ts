@@ -21,6 +21,12 @@ import { buildPluginCapabilitySummary } from "./capability-summary.js";
 import { emptyInstalledPluginComponents } from "./installed-plugin-components.js";
 import { projectPluginOverviewCapabilities } from "./installed-plugin-overview.js";
 import type { PluginManifestRecord } from "./manifest-registry.types.js";
+import {
+  getOfficialExternalPluginCatalogEntryForLegacyNpmPackage,
+  resolveOfficialExternalPluginId,
+  resolveOfficialExternalPluginInstallSources,
+  resolveOfficialExternalPluginLabel,
+} from "./official-external-plugin-catalog.js";
 
 const DISCOVERY_ID_PREFIX = "ch_";
 const LOCAL_DISCOVERY_ID_PREFIX = "local_";
@@ -141,6 +147,7 @@ export function joinClawHubPluginCatalog(params: {
   cursor?: string;
 }): PluginDiscoveryEntry[] {
   const localIndex = indexClawHubPlugins(params.local.plugins);
+  const replacementIds = new Set<string>();
   const filter = params.capabilityFilter;
   const matches = (id: string) => {
     if (!filter) {
@@ -151,6 +158,13 @@ export function joinClawHubPluginCatalog(params: {
   };
   const remote = params.remote.map((plugin) => {
     const localPlugin = localIndex.get(normalizedAlias(plugin.packageName) ?? "");
+    const replacement = localPlugin
+      ? undefined
+      : resolveRetiredClawHubReplacement(plugin, params.local);
+    if (replacement) {
+      replacementIds.add(replacement.id);
+      return projectRetiredClawHubReplacement(plugin, replacement, params.local, params.categories);
+    }
     const categories = [
       ...new Set([...plugin.categories, ...(localPlugin?.capabilityCategories ?? [])]),
     ];
@@ -194,6 +208,7 @@ export function joinClawHubPluginCatalog(params: {
     .filter(
       (plugin) =>
         matches(plugin.id) &&
+        !replacementIds.has(plugin.id) &&
         !publishedPackages.has(normalizedAlias(localClawHubIdentity(plugin))) &&
         ((params.intent === "all" &&
           plugin.installed &&
@@ -247,6 +262,60 @@ function localClawHubIdentity(plugin: PluginCatalogEntry): string | undefined {
     plugin.clawhubPackage ??
     (plugin.install?.source === "clawhub" ? plugin.install.packageName : undefined)
   );
+}
+
+function resolveRetiredClawHubReplacement(
+  remote: ClawHubPluginCatalogEntry,
+  local: PluginsListResult,
+): PluginCatalogEntry | undefined {
+  if (!remote.isOfficial) {
+    return undefined;
+  }
+  const entry = getOfficialExternalPluginCatalogEntryForLegacyNpmPackage(remote.packageName);
+  if (!entry?.name) {
+    return undefined;
+  }
+  const id = resolveOfficialExternalPluginId(entry);
+  const [source] = resolveOfficialExternalPluginInstallSources(entry);
+  if (!id || source?.source !== "npm" || !source.expectedIntegrity) {
+    return undefined;
+  }
+  const packageName = entry.name;
+  return (
+    local.plugins.find((plugin) => plugin.id === id && plugin.packageName === packageName) ?? {
+      id,
+      packageName,
+      name: resolveOfficialExternalPluginLabel(entry),
+      ...(entry.description ? { description: entry.description } : {}),
+      origin: "official",
+      installed: false,
+      enabled: false,
+      state: "not-installed",
+      install: { source: "official", pluginId: id },
+    }
+  );
+}
+
+function projectRetiredClawHubReplacement(
+  remote: ClawHubPluginCatalogEntry,
+  replacement: PluginCatalogEntry,
+  local: PluginsListResult,
+  categories?: readonly PluginDiscoveryCategory[],
+): PluginDiscoveryEntry {
+  const projected = projectLocalDiscoveryEntry(
+    {
+      ...replacement,
+      categories: [...new Set([...remote.categories, ...localDiscoveryCategories(replacement)])],
+    },
+    local.mutationAllowed,
+    true,
+    categories,
+  );
+  return {
+    ...projected,
+    id: encodePluginDiscoveryId(remote.packageName),
+    catalog: { ...projected.catalog, official: true },
+  };
 }
 
 function projectLocalDiscoveryEntry(
@@ -361,6 +430,16 @@ export function joinClawHubPluginDetail(params: {
   remote: ClawHubPluginDetail;
   local: PluginsListResult;
 }): { plugin: PluginDiscoveryEntry; detail: PluginDiscoveryDetail } {
+  const { remote, local } = params;
+  const replacement = findLocalPluginByIdentity(local, remote.packageName)
+    ? undefined
+    : resolveRetiredClawHubReplacement(remote, local);
+  if (replacement) {
+    return {
+      ...joinLocalPluginDetail({ plugin: replacement, local }),
+      plugin: projectRetiredClawHubReplacement(remote, replacement, local),
+    };
+  }
   const [plugin] = joinClawHubPluginCatalog({ remote: [params.remote], local: params.local });
   if (!plugin) {
     throw new Error("ClawHub returned no plugin detail.");
