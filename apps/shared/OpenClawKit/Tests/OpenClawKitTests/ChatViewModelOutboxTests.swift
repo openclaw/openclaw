@@ -160,6 +160,7 @@ actor OutboxTransportState {
     /// answer with an empty delta at the same tip.
     var historyDeltaCursor: String?
     private var stateWaiters: [(
+        id: UUID,
         condition: @Sendable (isolated OutboxTransportState) -> Bool,
         continuation: CheckedContinuation<Void, Never>)] = []
 
@@ -189,9 +190,23 @@ actor OutboxTransportState {
 
     func waitForState(_ condition: @escaping @Sendable (isolated OutboxTransportState) -> Bool) async {
         guard !condition(self) else { return }
-        await withCheckedContinuation { continuation in
-            self.stateWaiters.append((condition, continuation))
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume()
+                } else {
+                    self.stateWaiters.append((id, condition, continuation))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelStateWaiter(id) }
         }
+    }
+
+    private func cancelStateWaiter(_ id: UUID) {
+        guard let index = self.stateWaiters.firstIndex(where: { $0.id == id }) else { return }
+        self.stateWaiters.remove(at: index).continuation.resume()
     }
 
     private func resumeStateWaiters() {

@@ -231,7 +231,6 @@ export type ChatQueueItem = {
   admissionPending?: true;
   sendError?: string;
   sendRunId?: string;
-  retryLifecycleRevision?: string | null;
   supersededFailureRunId?: string;
   replacesQueued?: string;
   queueMode?: QueueMode;
