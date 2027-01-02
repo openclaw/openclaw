@@ -1,6 +1,9 @@
+import fs from "node:fs/promises";
 import os from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { insertRegistryWorktree } from "../agents/worktrees/registry.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { appendGitConfig, gitMaintenanceEnvironment } from "../infra/git-maintenance-env.js";
 import * as hostMemory from "../infra/host-memory.js";
@@ -37,6 +40,8 @@ import {
   persistClaimPublicationWorkspace,
   persistPublicationTestSession,
   publicationTranscriptMessages,
+  publicationWorktree,
+  registryPublicationWorktree,
   root,
   seedLocalPublication,
 } from "./github-publication.test-support.js";
@@ -348,6 +353,59 @@ describe("Gateway GitHub publication", () => {
       logging.mockRestore();
     }
   });
+
+  it("keeps a current receipt retryable while its checkout is unavailable", async () => {
+    const database = openDatabase();
+    const coordinator = coordinatorFor(database);
+    seedLocalPublication(database, {
+      requestId: "missing-current-checkout",
+      status: "publishing",
+      headCommit: null,
+      createdAtMs: Date.now(),
+    });
+    const checkout = path.join(root, "synthetic-worktree");
+    await fs.rmdir(checkout);
+
+    await expect(coordinator.resumeSessionRequests()).rejects.toThrow("checkout is unavailable");
+    expect(await coordinator.readAsync("missing-current-checkout")).toMatchObject({
+      status: "publishing",
+    });
+    expect(commandMatchesAny("commit-tree", "update-ref", "push", "POST")).toEqual([]);
+
+    await fs.mkdir(checkout);
+    await coordinator.resumeSessionRequests();
+    expect(await coordinator.readAsync("missing-current-checkout")).toMatchObject({
+      status: "published",
+    });
+  });
+
+  it.each([true, false])(
+    "settles a stale receipt for a replaced worktree (checkout=%s)",
+    async (checkoutExists) => {
+      const database = openDatabase();
+      const coordinator = coordinatorFor(database);
+      seedLocalPublication(database, { requestId: "stale-worktree", status: "publishing" });
+      database.db
+        .prepare("UPDATE github_publication_requests SET worktree_id = ? WHERE request_id = ?")
+        .run("worktree-2", "stale-worktree");
+      await insertRegistryWorktree(process.env, {
+        ...registryPublicationWorktree({
+          ...publicationWorktree(),
+          id: "worktree-2",
+          path: "/repo/other-worktree",
+        }),
+        name: "other",
+      });
+      if (!checkoutExists) {
+        await fs.rmdir(path.join(root, "synthetic-other-worktree"));
+      }
+
+      await coordinator.resumeSessionRequests();
+
+      expect(await coordinator.readAsync("stale-worktree")).toMatchObject({ status: "failed" });
+      expect(commandMatchesAny("commit-tree", "update-ref", "push", "POST")).toEqual([]);
+    },
+  );
 
   it.for(["settled", "pending"] as const)(
     "singleflights concurrent coordinators with %s duplicate admission before any Git or GitHub mutation",
