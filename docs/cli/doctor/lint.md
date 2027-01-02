@@ -109,6 +109,7 @@ openclaw doctor --post-upgrade --json
 It exits `1` if a finding has `level: "error"`. JSON output is `{ probesRun, findings }`.
 
 - `plugin.version_drift`: an official plugin belongs to another OpenClaw release. Run the printed update command and restart the Gateway. This alone does not change the exit code.
+- `plugin.entry_unresolved`: an enabled plugin is missing or cannot load its entry file. Restore, reinstall, or uninstall the plugin. Refreshing the registry does not clear this by itself.
 - `plugin.index_unavailable`: the list of installed plugins is missing or damaged.
 
 ### Containers
