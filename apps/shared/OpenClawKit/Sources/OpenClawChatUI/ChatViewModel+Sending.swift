@@ -880,7 +880,7 @@ extension OpenClawChatViewModel {
     private func beginLiveSend(_ draft: SendDraft, tracksRun: Bool = true) -> LiveSendAttempt {
         errorText = nil
         let runId = draft.sendID
-        let storedThinkingLevel = preferredThinkingLevel
+        let storedThinkingLevel = capturedThinkingLevel
         if tracksRun { pendingRuns.insert(runId) }
         self.clearStreamingActivity()
 

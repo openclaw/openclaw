@@ -40,7 +40,7 @@ extension OpenClawChatViewModel {
             acceptedThinkingOverrideClearedByTarget[target] = currentSessionEntry()?.thinkingLevel == nil
         }
         prefersExplicitThinkingLevel = !clearsOverride
-        preferredThinkingLevel = next
+        preferredThinkingLevel = clearsOverride ? "" : next
         thinkingLevel = next
         self.syncThinkingLevelOptions()
         self.updateCurrentSessionThinkingLevel(clearsOverride ? nil : next, sessionKey: sessionKey)
@@ -81,7 +81,7 @@ extension OpenClawChatViewModel {
                 // a newer optimistic selection in the session row or picker.
                 self.lastSuccessfulSettingsPatchResultsByTarget[target] = acceptedResult
                 self.acceptedSettingsPatchResultsByTarget[target] = acceptedResult
-                self.acceptedPreferredThinkingLevelsByTarget[target] = acceptedLevel
+                self.acceptedPreferredThinkingLevelsByTarget[target] = clearsOverride ? "" : acceptedLevel
                 self.acceptedExplicitThinkingPreferencesByTarget[target] = !clearsOverride
                 self.acceptedThinkingOverrideClearedByTarget[target] = clearsOverride
                 self.lastSuccessfulSettingsPatchRequestIDsByTarget[target] = requestID
@@ -206,6 +206,11 @@ extension OpenClawChatViewModel {
         sessions[index].thinkingLevel = thinkingLevel
     }
 
+    var capturedThinkingLevel: String {
+        Self.normalizedThinkingLevel(self.preferredThinkingLevel) ??
+            Self.normalizedThinkingLevel(self.currentSessionEntry()?.thinkingLevel) ?? ""
+    }
+
     func effectiveThinkingLevelForSend(
         _ storedLevel: String,
         sessionKey: String? = nil,
@@ -213,6 +218,7 @@ extension OpenClawChatViewModel {
         agentID: String? = nil,
         sessionRoutingContract: String? = nil) -> String
     {
+        guard !storedLevel.isEmpty else { return "" }
         let usesCurrentSession = sessionKey == nil ||
             (sessionKey == self.sessionKey && canonicalSessionKey == nil && agentID == nil)
         let session: OpenClawChatSessionEntry?

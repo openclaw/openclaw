@@ -1335,11 +1335,40 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
             "client-state-composer-drafts-v11",
             "client-state-outbox-reply-v12",
             "client-state-outbox-new-chat-v14",
+            "client-state-outbox-inherit-thinking-v15",
         ])
     }
 }
 
 final class ClientDatabaseLegacyImportTests: TemporaryDatabaseTestSuite, @unchecked Sendable {
+    @Test func `v14 new chat upgrade inherits only until an explicit Off choice`() async throws {
+        let stateURL = directory.appendingPathComponent(OpenClawClientDatabases.clientStateFilename)
+        let legacy = try DatabaseQueue(path: stateURL.path)
+        var migrator = DatabaseMigrator()
+        OpenClawClientDatabases.registerClientStateMigrationsV1ThroughV5(&migrator)
+        OpenClawClientDatabases.registerClientStateMigrationsV6ThroughV8(&migrator)
+        OpenClawClientDatabases.registerWatchMessageJournalMigration(&migrator)
+        OpenClawClientDatabases.registerOutboxQueueModeMigration(&migrator)
+        OpenClawClientDatabases.registerComposerDraftsMigration(&migrator)
+        OpenClawClientDatabases.registerOutboxReplyMigration(&migrator)
+        OpenClawClientDatabases.registerOutboxNewChatMigration(&migrator)
+        try migrator.migrate(legacy, upTo: "client-state-outbox-new-chat-v14")
+        try await legacy.write { db in
+            for (index, settings) in ["{}", nil, #"{"thinkingLevel":"off"}"#, nil].enumerated() {
+                try db.execute(sql: """
+                INSERT INTO outbox_commands(gateway_id, client_uuid, session_key, delivery_session_key,
+                    routing_contract, agent_id, text, thinking, created_at, status, new_chat_settings_json)
+                VALUES ('gw-a', ?, 'ios-test', 'agent:main:ios-test', 'per-sender|main|main',
+                    'main', 'message', 'off', ?, 'queued', ?)
+                """, arguments: [String(index), index, settings])
+            }
+        }
+        try legacy.close()
+        let upgraded = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? upgraded.close() }
+        #expect(await upgraded.store(gatewayID: "gw-a").loadCommands().map(\.thinking) == ["", "", "off", "off"])
+    }
+
     @Test func `v9 outbox upgrade preserves drafts attachments routing and FIFO`() async throws {
         let stateURL = directory.appendingPathComponent(OpenClawClientDatabases.clientStateFilename)
         let legacy = try DatabaseQueue(path: stateURL.path)

@@ -918,7 +918,7 @@ public final class OpenClawChatViewModel {
         let normalizedThinkingLevel = Self.normalizedThinkingLevel(initialThinkingLevel)
         let initialResolvedThinkingLevel = normalizedThinkingLevel ?? "off"
         self.thinkingLevel = initialResolvedThinkingLevel
-        self.preferredThinkingLevel = initialResolvedThinkingLevel
+        self.preferredThinkingLevel = normalizedThinkingLevel ?? ""
         self.thinkingLevelOptions = []
         self.prefersExplicitThinkingLevel = normalizedThinkingLevel != nil
         let initialThinkingPreference = PreferenceState(
@@ -1781,6 +1781,9 @@ extension OpenClawChatViewModel {
         #if os(iOS)
         self.resolvedFailureRunID = nil
         #endif
+        if !self.prefersExplicitThinkingLevel {
+            self.preferredThinkingLevel = ""
+        }
         self.resetSessionPullRequests()
         self.activityChildren = ChatActivityChildren()
         self.goalActivity = ChatGoalActivity()

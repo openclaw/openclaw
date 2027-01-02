@@ -2379,7 +2379,9 @@ struct ChatViewModelOutboxTests {
         await MainActor.run { vm.load() }
         try await sendWhileOffline(vm, text: "first")
         try await sendWhileOffline(vm, text: "second")
-        let queuedIDs = await store.loadCommands().map(\.id)
+        let commands = await store.loadCommands()
+        #expect(commands.map(\.thinking) == ["", ""])
+        let queuedIDs = commands.map(\.id)
         #expect(queuedIDs.count == 2)
 
         let sendGate = OutboxTestGate()
@@ -2391,6 +2393,7 @@ struct ChatViewModelOutboxTests {
         // here, keyed by its client UUID, in strict createdAt order.
         #expect(await transport.state.sentIdempotencyKeys == queuedIDs)
         #expect(await transport.state.sentMessages == ["first", "second"])
+        #expect(await transport.state.sentThinkingLevels == ["", ""])
         #expect(await transport.state.sentSessionKeys == ["agent:main:main", "agent:main:main"])
 
         // Durable history replaced the queued bubbles without duplicating
