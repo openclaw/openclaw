@@ -90,6 +90,16 @@ payload cannot be serialized and retried.
 Set `outbound.sendPayloadGroupsMedia: true` only when your sender groups several attachments itself.
 Otherwise each attachment is sent separately. A grouped sender must check `signal` before each send.
 
+If the platform refuses a file and you post a text notice instead, say so on that message's receipt part.
+Chat history then shows the file as not sent. `index` is the file's 0-based position in `payload.mediaUrls`
+(always `0` in `sendMedia`):
+
+```ts
+receipt.parts[0].media = [{ index: 2, outcome: "not_sent", code: "file-too-large" }];
+```
+
+Don't set it when you send a file as a text link. A file that you don't list keeps its preview.
+
 When you call `sendDurableMessageBatch(...)`, pass on `onPlatformSendDispatch`,
 `assertDirectAdapterHandoff`, and `skipQueue` from the host's context:
 

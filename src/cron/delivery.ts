@@ -281,7 +281,10 @@ export async function sendCronAnnouncePayloadStrict(params: {
                   threadId: part.threadId ?? delivery.threadId,
                   messageId: part.platformMessageId,
                 });
-                params.onFileReceipt?.(part.kind !== "text");
+                const refused = part.media?.some(({ outcome }) => outcome === "not_sent") === true;
+                if (refused || part.kind !== "text") {
+                  params.onFileReceipt?.(!refused);
+                }
               }
             }
             reachRecipient();

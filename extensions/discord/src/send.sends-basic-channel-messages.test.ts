@@ -638,6 +638,8 @@ it.each([
   expect(postMock).not.toHaveBeenCalled();
 });
 
+const refusedFile = [{ index: 0, outcome: "not_sent", code: "file-too-large" }];
+
 it("preserves implicit reply scope and delivery progress in upload fallback chunks", async () => {
   const { send, postMock } = sendHarness(
     ["fallback-1", "fallback-2"],
@@ -676,10 +678,26 @@ it("preserves implicit reply scope and delivery progress in upload fallback chun
     onDeliveryResult.mock.calls.map(([part]) => [
       part?.messageId,
       part?.receipt.parts[0]?.replyToId,
+      part?.receipt.parts[0]?.media,
     ]),
   ).toEqual([
-    ["fallback-1", "orig-123"],
-    ["fallback-2", undefined],
+    ["fallback-1", "orig-123", refusedFile],
+    ["fallback-2", undefined, undefined],
+  ]);
+});
+
+it("names the refused file in a forum thread's receipt", async () => {
+  const { send, postMock } = sendHarness([], ChannelType.GuildForum);
+  queue(postMock, { id: "thread", message: { id: "starter" } }, discordApiError(413, {}), {
+    id: "notice",
+    channel_id: "thread",
+  });
+  const res = await send("Answer", { mediaUrl: "file:///tmp/photo.jpg" });
+  expect(
+    res.receipt.parts.map(({ platformMessageId, media }) => [platformMessageId, media]),
+  ).toEqual([
+    ["starter", undefined],
+    ["notice", refusedFile],
   ]);
 });
 
@@ -704,6 +722,7 @@ it("reports a media-only upload rejected with HTTP 413", async () => {
   expect(posts[0]?.contentType).toMatch(/^multipart\/form-data/);
   const fallback = JSON.parse(posts[1]?.body ?? "{}");
   expect(res.messageId).toBe("fallback-msg");
+  expect(res.receipt.parts).toMatchObject([{ kind: "text", media: refusedFile }]);
   expect(fallback.content).toBe("Attachment skipped: Discord rejected the file as too large.");
   expect(fallback).not.toHaveProperty("files");
 });

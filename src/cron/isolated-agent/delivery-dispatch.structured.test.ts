@@ -270,7 +270,14 @@ it.each([
       if (item === "cancelled" || item.startsWith("refused")) {
         throw new Error(item);
       }
-      return receipt(item, item === "Prepared final" || item === "notice" ? "text" : "media");
+      const accepted = receipt(
+        item,
+        item === "Prepared final" || item === "notice" ? "text" : "media",
+      );
+      if (item === "notice") {
+        accepted.receipt.parts[0]!.media = [{ index: 0, outcome: "not_sent" }];
+      }
+      return accepted;
     });
     vi.spyOn(confirmedVisibleMessage, "commitConfirmedVisibleMessage").mockImplementation(
       async ({ payload }) => {

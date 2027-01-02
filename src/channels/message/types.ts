@@ -1,4 +1,4 @@
-import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import type { ReplyMediaFailureCode, ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { ReplyToMode } from "../../config/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { OutboundSendDeps } from "../../infra/outbound/send-deps.js";
@@ -74,6 +74,7 @@ export type MessageReceiptPart = {
   threadId?: string;
   replyToId?: string;
   nativeReplyAbsent?: true;
+  media?: readonly { index: number; outcome: "not_sent"; code?: ReplyMediaFailureCode }[];
   raw?: MessageReceiptSourceResult;
 };
 

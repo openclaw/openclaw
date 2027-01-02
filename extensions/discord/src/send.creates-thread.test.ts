@@ -1,5 +1,6 @@
 import { ChannelType, Routes } from "discord-api-types/v10";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
+import { DiscordError } from "./internal/rest.js";
 import { hasDiscordMessageCreateAmbiguity } from "./retry.js";
 import { registerSendAssetsAndRetriesTests } from "./send.assets-and-retries.test-support.js";
 import { makeDiscordRest, requestBody, requestPath } from "./send.test-harness.js";
@@ -57,7 +58,10 @@ function forumPayloadHarness() {
   );
   return {
     postMock,
-    run: (payload: { text: string; mediaUrls?: string[] }, options: PayloadOptions = {}) =>
+    run: (
+      payload: { text: string; mediaUrls?: string[]; channelData?: Record<string, unknown> },
+      options: PayloadOptions = {},
+    ) =>
       discordOutbound.sendPayload?.({
         cfg,
         to: "channel:700",
@@ -109,6 +113,37 @@ it.each([false, true])("keeps chunked replies in one thread (explicit=%s)", asyn
   expect(result?.receipt).toMatchObject({
     platformMessageIds: explicit ? ["message-2"] : ["starter", "message-1", "message-2"],
   });
+});
+
+it.each([
+  ["plain files", undefined],
+  ["files with an embed", { discord: { embeds: [{ description: "orders" }] } }],
+])("names the refused file by its place among %s", async (_, channelData) => {
+  const { postMock, run } = forumPayloadHarness();
+  const tooLarge = new DiscordError(new Response(null, { status: 413 }), {});
+  postMock
+    .mockResolvedValueOnce({ id: "first", channel_id: "701" })
+    .mockRejectedValueOnce(tooLarge)
+    .mockResolvedValueOnce({ id: "notice", channel_id: "701" });
+  const onDeliveryResult = vi.fn();
+  await run(
+    {
+      text: "Done.",
+      mediaUrls: ["a", "b", "c"].map((name) => `https://example.com/${name}/photo.jpg`),
+      channelData,
+    },
+    { threadId: "701", onDeliveryResult },
+  );
+  expect(
+    onDeliveryResult.mock.calls.map(([{ messageId, receipt }]) => [
+      messageId,
+      receipt.parts[0].media,
+    ]),
+  ).toEqual([
+    ["first", undefined],
+    ["notice", [{ index: 1, outcome: "not_sent", code: "file-too-large" }]],
+    ["message-1", undefined],
+  ]);
 });
 
 it("does not follow up when delivery bookkeeping rejects the starter", async () => {

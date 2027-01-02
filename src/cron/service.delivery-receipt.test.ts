@@ -619,6 +619,14 @@ it.each(
       {
         ending,
         end,
+        state: "introduced by a text message",
+        sends: 2,
+        ids: ["m-1", "m-2"],
+        warnings: [open],
+      },
+      {
+        ending,
+        end,
         state: "refused",
         sends: 3,
         ids: ["m-1"],
@@ -642,8 +650,10 @@ it.each(
         }
         if (sent.length === 1 || state === "written") {
           await onDeliveryResult?.(result);
-        } else if (state === "replaced by a notice") {
-          const parts = [{ platformMessageId: result.messageId, kind: "text" as const, index: 0 }];
+        } else if (state === "replaced by a notice" || state === "introduced by a text message") {
+          const part = { platformMessageId: result.messageId, kind: "text" as const, index: 0 };
+          const media = [{ index: 0, outcome: "not_sent" as const }];
+          const parts = [state === "replaced by a notice" ? { ...part, media } : part];
           const receipt = { platformMessageIds: [result.messageId], parts, sentAt: 0 };
           await onDeliveryResult?.({ ...result, receipt });
         }
