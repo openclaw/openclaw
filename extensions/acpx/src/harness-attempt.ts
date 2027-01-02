@@ -1354,6 +1354,7 @@ export async function runAcpHarnessAttempt(params: {
       .filter(Boolean)
       .join("\n\n");
     const built = await resolveAgentHarnessBeforePromptBuildResult({
+      signal,
       currentUserMessage: recorder ? ((await recorder.resolveMessage()) ?? input.prompt) : "",
       prompt: input.prompt,
       currentInboundContext: input.currentInboundContext,

@@ -40,7 +40,7 @@ type AgentHarnessDeveloperInstructionBuilder = {
   build: (params: { toolsAllow?: string[]; hasToolRestrictions: boolean }) => string | undefined;
 };
 
-function resolvePromptHookWait(ctx: AgentHarnessHookContext) {
+function resolvePromptHookWait(ctx: AgentHarnessHookContext, signal?: AbortSignal) {
   const caller = getGatewayToolCallerIdentity();
   if (
     !caller?.watchdogAttempt ||
@@ -56,14 +56,19 @@ function resolvePromptHookWait(ctx: AgentHarnessHookContext) {
     return undefined;
   }
   const handle = registration?.handle;
+  const operationSignal = registration?.operation.abortSignal;
   return {
     watchdog: caller.watchdogAttempt,
-    signal: registration?.operation.abortSignal,
+    signal:
+      signal && operationSignal
+        ? AbortSignal.any([signal, operationSignal])
+        : (signal ?? operationSignal),
     isCurrent: () => !handle?.isAborted?.() && !handle?.isStopped?.(),
   };
 }
 
 export async function resolveAgentHarnessBeforePromptBuildResult(params: {
+  signal?: AbortSignal;
   prompt: string;
   currentInboundContext?: CurrentInboundPromptContext;
   currentUserMessage?: string | Pick<PersistedUserTurnMessage, "content" | "idempotencyKey">;
@@ -93,7 +98,9 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
   const projectMemoryBudget = projectMemoryBudgetForRun(
     hookCtx.runId ? getAgentRunContext(hookCtx.runId) : undefined,
   );
-  const promptHookWait = hasPromptBuildHooks ? resolvePromptHookWait(hookCtx) : undefined;
+  const promptHookWait = hasPromptBuildHooks
+    ? resolvePromptHookWait(hookCtx, params.signal)
+    : undefined;
   const currentUserMessage = params.currentUserMessage;
   const currentUserMessageText =
     typeof currentUserMessage === "string"

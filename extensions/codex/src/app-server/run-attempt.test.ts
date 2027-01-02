@@ -21,7 +21,10 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { initializeGlobalHookRunner, registerInternalHook } from "openclaw/plugin-sdk/hook-runtime";
 import { registerMemoryCapability } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { MESSAGE_TOOL_DELIVERY_HINTS } from "openclaw/plugin-sdk/message-tool-delivery-hints";
-import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  createMockPluginRegistry,
+  withAdmittedSessionTurnForTest,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
@@ -1902,6 +1905,65 @@ describe("runCodexAppServerAttempt", () => {
     );
     expect(authorizedEnrichment).not.toHaveBeenCalled();
   });
+
+  it.each(["ordinary", "authorized"])(
+    "releases a pending %s prompt rebuild on execution disconnect before registration",
+    async (phase) => {
+      const startup = vi.spyOn(attemptStartup, "startCodexAttemptThread");
+      const entered = createDeferred<void>();
+      const finish = createDeferred<void>();
+      const handler = async () => {
+        if (startup.mock.calls.length) {
+          entered.resolve();
+          await finish.promise;
+        }
+        return {};
+      };
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([
+          {
+            hookName: "before_prompt_build",
+            requiresToolAuthority: phase === "authorized" ? true : undefined,
+            handler,
+          },
+        ]),
+      );
+      const { sessionFile, params } = createRunFixture();
+      openRunSession(sessionFile).appendMessage(userMessage("previous request", Date.now()));
+      const { events } = installCleanupTrackingClient();
+      const disconnect = new Error("Paired execution device disconnected during prompt rebuild.");
+      await withAdmittedSessionTurnForTest(
+        { sessionKey: params.sessionKey!, sessionId: params.sessionId },
+        async (operation) => {
+          const attach = vi.spyOn(operation, "attachBackend");
+          const run = runCodexAppServerAttempt(params);
+          try {
+            await awaitGateBeforeSettlement(
+              entered.promise,
+              run,
+              "Expected a pending prompt rebuild",
+            );
+            expect(attach).not.toHaveBeenCalled();
+            expect(operation.watchdog.snapshot().waits).toContainEqual({
+              kind: "deferred_maintenance",
+              deadlineAtMs: expect.any(Number),
+            });
+            const input = startup.mock.calls[0]?.[0];
+            assert(input?.onExecutionDisconnect);
+            input.onExecutionDisconnect(disconnect);
+            expect(input.signal.aborted).toBe(true);
+            expect(operation.abortSignal.aborted).toBe(false);
+            expect(operation.watchdog.snapshot().waits).toEqual([]);
+          } finally {
+            finish.resolve();
+            await run.catch(() => undefined);
+          }
+          await expect(run).rejects.toBe(disconnect);
+          expect(events).not.toContain("request:turn/start");
+        },
+      );
+    },
+  );
 
   it("releases adopted startup resources when continuity prompt rebuilding fails", async () => {
     let promptBuildCount = 0;

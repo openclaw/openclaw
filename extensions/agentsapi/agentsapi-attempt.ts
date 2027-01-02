@@ -351,6 +351,7 @@ export async function runAgentsApiAttempt(
       return (preparedHistory = history.buildSessionContext().messages);
     };
     const promptBuild = await resolveAgentHarnessBeforePromptBuildResult({
+      signal: controller.signal,
       prompt: params.prompt,
       currentInboundContext: params.currentInboundContext,
       currentUserMessage: admittedMessage ?? params.prompt,

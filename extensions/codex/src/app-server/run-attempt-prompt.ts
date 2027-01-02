@@ -416,6 +416,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   let reportedContinuity: ReturnType<typeof resolveContinuity> | undefined;
   const buildPromptFromCurrentInputs = () =>
     resolveAgentHarnessBeforePromptBuildResult({
+      signal: connection.runAbortController.signal,
       currentUserMessage:
         admittedMessage ?? (params.pluginRuntimeRefreshMessages ? "" : params.prompt),
       prompt: prependCurrentInboundContext(promptState.promptText, params.currentInboundContext),
