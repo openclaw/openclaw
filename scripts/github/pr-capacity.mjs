@@ -450,13 +450,26 @@ function declined(item) {
   );
 }
 
-function otherProposal(timeline, original) {
-  return timeline.some(
-    (entry) =>
-      entry.event === "cross-referenced" &&
-      (!entry.source?.issue ||
-        (entry.source.issue.pull_request && entry.source.issue.node_id !== original)),
-  );
+function otherProposal(timeline, pr) {
+  return timeline.some((entry) => {
+    if (entry.event !== "cross-referenced") {
+      return false;
+    }
+    const source = entry.source?.issue;
+    if (!source) {
+      return true;
+    }
+    if (!source.pull_request || source.node_id === pr.node_id) {
+      return false;
+    }
+    const closed = time(source.closed_at);
+    return (
+      source.state !== "closed" ||
+      source.pull_request.merged_at !== null ||
+      !closed ||
+      closed >= time(pr.created_at)
+    );
+  });
 }
 
 function explicitWithdrawal(snapshot, event, since) {
@@ -489,7 +502,7 @@ function explicitWithdrawal(snapshot, event, since) {
     at - time(reason.created_at) <= 60_000 &&
     capacityReason.test(reason.body.trim()) &&
     !timeline.some((entry) => entry.event === "reopened") &&
-    !otherProposal(timeline, pr.node_id) &&
+    !otherProposal(timeline, pr) &&
     !snapshot.edits.some((edit) => !edit.commentId && time(edit.editedAt) >= since) &&
     !comments.some(
       (comment) =>
@@ -527,7 +540,7 @@ async function uncoveredIssues(io, pr, repository) {
           closingIssuesReferences(first:10) {
             totalCount pageInfo { hasNextPage }
             nodes {
-              id number state locked updatedAt repository { nameWithOwner }
+              id number state locked updatedAt duplicateOf { id } repository { nameWithOwner }
               closedByPullRequestsReferences(first:100,includeClosedPrs:true) {
                 totalCount pageInfo { hasNextPage }
                 nodes { id state }
@@ -557,6 +570,7 @@ async function uncoveredIssues(io, pr, repository) {
       issue.repository?.nameWithOwner === repository &&
       issue.state === "OPEN" &&
       issue.locked === false &&
+      issue.duplicateOf === null &&
       Number.isSafeInteger(issue.number) &&
       issue.number > 0 &&
       complete(refs) &&
@@ -619,7 +633,7 @@ export async function reportCapacityWithdrawal({
       const timeline = await io.pages(github.rest.issues.listEventsForTimeline, target);
       const { data: issue } = await io.call(github.rest.issues.get, target);
       if (
-        otherProposal(timeline, pr.node_id) ||
+        otherProposal(timeline, pr) ||
         issue.node_id !== id ||
         !time(issue.updated_at) ||
         !Array.isArray(issue.labels) ||

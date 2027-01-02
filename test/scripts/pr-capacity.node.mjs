@@ -389,6 +389,7 @@ function withdrawal(reason = "Closing this PR to free a PR slot.") {
         number,
         state: pr.state.toUpperCase(),
         locked: pr.locked,
+        duplicateOf: null,
         updatedAt: pr.updated_at,
         repository: { nameWithOwner: "openclaw/openclaw" },
         closedByPullRequestsReferences: connection(links),
@@ -491,6 +492,8 @@ describe("capacity withdrawals", () => {
     "closed issue": (issue) => (issue.pr.state = "closed"),
     "locked issue": (issue) => (issue.pr.locked = true),
     "held issue": (issue) => issue.pr.labels.push({ name: "bad-barnacle" }),
+    "native duplicate": (_, h) =>
+      (h.onLinks = (links) => (links.nodes[0].duplicateOf = { id: "canonical" })),
     "another PR referencing the issue": (issue) =>
       issue.timeline.push({
         event: "cross-referenced",
@@ -511,6 +514,24 @@ describe("capacity withdrawals", () => {
   it("rechecks the original between issues", async () => {
     const h = withdrawal();
     h.onComment = () => (h.rows.get(3).pr.state = "open");
+    await h.run();
+    assert.deepEqual(h.writes, [{ kind: "comment", number: 1 }]);
+  });
+  it("distinguishes a prior unmerged attempt from merged work", async () => {
+    const h = withdrawal();
+    for (const n of [1, 2]) {
+      h.rows.get(n).timeline.push({
+        event: "cross-referenced",
+        source: {
+          issue: {
+            node_id: "prior",
+            state: "closed",
+            closed_at: at(1),
+            pull_request: { merged_at: n === 1 ? null : at(1) },
+          },
+        },
+      });
+    }
     await h.run();
     assert.deepEqual(h.writes, [{ kind: "comment", number: 1 }]);
   });
