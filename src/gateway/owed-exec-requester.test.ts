@@ -1113,7 +1113,7 @@ describe("configured channel owner's saved work after a restart", () => {
       saved: "without images",
       notice: "MCP job finished (job-1, 2s):\nsee /tmp/remote.png",
       facts: { mcpTaskImages: "" },
-      images: undefined,
+      images: "",
     },
   ])(
     "scans only a recovered MCP notice's own images when it was saved $saved",
