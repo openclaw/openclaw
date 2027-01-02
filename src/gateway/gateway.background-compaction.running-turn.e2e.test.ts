@@ -701,7 +701,7 @@ describe("shared memory gateway", () => {
     const key = "agent:main:long-turn-notes-turned-off";
     fx.summaries = "write";
     const config = getRuntimeConfig();
-    const turnOff = () => {
+    const turnOff = async () => {
       const { defaults } = config.agents!;
       setRuntimeConfigSnapshot({
         ...config,

@@ -1,3 +1,4 @@
+import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { getAgentRunLifecycleGeneration } from "../../infra/agent-run-registry.js";
@@ -23,9 +24,9 @@ export function scheduleOwedNotes(
   { agentId, agentDir }: { agentId: string; agentDir: string },
   attempt: EmbeddedRunAttemptParams,
 ): Promise<void> | undefined {
-  const { config: cfg, sessionKey, timeoutMs } = attempt;
+  const { config, sessionKey, timeoutMs } = attempt;
   const fastMode = typeof attempt.fastMode === "function" ? attempt.fastMode() : attempt.fastMode;
-  if (!cfg || !sessionKey || !owesIdleSummaryNotes(agentId, sessionKey)) {
+  if (!config || !sessionKey || !owesIdleSummaryNotes(agentId, sessionKey)) {
     return undefined;
   }
   const turn = getCurrentSessionControllerOwner();
@@ -37,7 +38,7 @@ export function scheduleOwedNotes(
   }
   const storePath =
     attempt.sessionTarget?.storePath ??
-    resolveSessionStorePathCore(cfg.session?.store, { agentId });
+    resolveSessionStorePathCore(config.session?.store, { agentId });
   const runtimePolicySessionKey = attempt.sandboxSessionKey;
   const lifecycleGeneration = getAgentRunLifecycleGeneration();
   const schedule = async () => {
@@ -54,6 +55,7 @@ export function scheduleOwedNotes(
     if (!sessionEntry || !readOwedNotesSource(sessionEntry)) {
       return;
     }
+    const cfg = getRuntimeConfig();
     const request = await prepareSessionMaintenanceRequest({
       prepared: { cfg, sessionKey, storePath, timeoutMs, runtimePolicySessionKey },
       followupRun: createSessionMaintenanceFollowup({
