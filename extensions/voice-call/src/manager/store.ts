@@ -341,13 +341,13 @@ export async function persistCallRecord(
         : call,
     );
     for (let index = 0; index < encoded.meta.chunkCount; index += 1) {
-      await stores.chunks.register(buildChunkKey(eventKey, index), encoded.chunk(index));
+      await stores.chunks.register(buildChunkKey(eventKey, index), encoded.chunk(index), options);
     }
-    if (options?.assertCurrent) {
+    if (options?.assertCurrent && !encoded.meta.requesterCallId) {
       await pruneCallRecordEvents(stores, 1);
       await stores.events.register(eventKey, { ...encoded.meta, ...order }, options);
     } else {
-      await stores.events.register(eventKey, { ...encoded.meta, ...order });
+      await stores.events.register(eventKey, { ...encoded.meta, ...order }, options);
       try {
         await pruneCallRecordEvents(stores);
       } catch (error) {

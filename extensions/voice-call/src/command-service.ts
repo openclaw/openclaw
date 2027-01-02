@@ -106,7 +106,11 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
         return { callId: result.callId, pendingRecovery: true, error: result.error };
       }
       requireSuccess(result, "initiate failed");
-      return { callId: result.callId, initiated: true };
+      return {
+        callId: result.callId,
+        initiated: true,
+        ...(result.endReason ? { endReason: result.endReason } : {}),
+      };
     },
 
     async continueCall(callId?: string, message?: string) {

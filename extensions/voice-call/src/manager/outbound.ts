@@ -83,7 +83,13 @@ export async function initiateCall(
   to: string,
   sessionKey?: string,
   opts: OutboundCallOptions = {},
-): Promise<{ callId: CallId; success: boolean; error?: string; pendingRecovery?: true }> {
+): Promise<{
+  callId: CallId;
+  success: boolean;
+  error?: string;
+  pendingRecovery?: true;
+  endReason?: EndReason;
+}> {
   const initialMessage = opts.message;
   const mode = opts.mode ?? ctx.config.outbound.defaultMode;
   const dtmfSequence = opts.dtmfSequence;
@@ -205,6 +211,11 @@ export async function initiateCall(
     ctx.pendingCallAdmissions.delete(callId);
   }
 
+  const dialResult = () => ({
+    callId,
+    success: true,
+    ...(opts.requesterConsult && callRecord.endReason ? { endReason: callRecord.endReason } : {}),
+  });
   let submitted = false;
   let acceptedId: string | undefined;
   try {
@@ -272,11 +283,16 @@ export async function initiateCall(
       `[voice-call] Outbound call initiated: callId=${callId} providerCallId=${callRecord.providerCallId ?? result.providerCallId} mode=${mode} preConnectDtmf=${preConnectTwiml ? "yes" : "no"} initialMessage=${initialMessage ? "yes" : "no"}`,
     );
 
-    return { callId, success: true };
+    return dialResult();
   } catch (err) {
     const outcome = await ctx.mutationQueue.enqueue("state", async () => {
       if (!isCurrentCall(ctx, callRecord)) {
-        return "failed";
+        return opts.requesterConsult &&
+          submitted &&
+          callRecord.providerCallId &&
+          callRecord.endReason
+          ? "accepted"
+          : "failed";
       }
       if (opts.requesterConsult && submitted && callRecord.providerCallId?.trim()) {
         return "accepted";
@@ -303,7 +319,7 @@ export async function initiateCall(
       return "failed";
     });
     if (outcome === "accepted") {
-      return { callId, success: true };
+      return dialResult();
     }
     if (outcome === "held") {
       return {
