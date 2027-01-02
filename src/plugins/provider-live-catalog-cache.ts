@@ -17,10 +17,12 @@ type LiveCatalogCacheEntry<T> = {
   expiresAt: number;
   result: { state: "pending"; value: Promise<T> } | { state: "fulfilled"; value: T };
   retained: boolean;
+  superseded?: boolean;
   now?: () => number;
 };
 
 type LiveCatalogCache = {
+  loadOrder?: number;
   entries: Map<string, LiveCatalogCacheEntry<unknown>>;
   expiry?: { at: number; cancel: () => void };
 };
@@ -33,6 +35,11 @@ const cache = resolveGlobalSingleton<LiveCatalogCache>(
   "close-only",
 );
 const liveCatalogCache = cache.entries;
+
+export function nextLiveCatalogLoadOrder(): number {
+  cache.loadOrder = (cache.loadOrder ?? 0) + 1;
+  return cache.loadOrder;
+}
 
 function clearLiveCatalogCache(owner: LiveCatalogCache): void {
   owner.entries.clear();
@@ -107,18 +114,28 @@ export async function getCachedLiveCatalogValue<T>(params: {
   const pendingKey =
     key +
     ":" +
-    JSON.stringify([budget ? (budget.timeoutMs ?? "unscoped") : 5_000, budget?.providerTimeouts]);
+    JSON.stringify([
+      budget ? (budget.timeoutMs ?? "unscoped") : 5_000,
+      budget?.providerTimeouts,
+      budget?.inheritedDeadlineMs,
+    ]);
   // SAFETY: Callers reuse key parts only for the same catalog loader and result type.
   const existing = liveCatalogCache.get(key) as LiveCatalogCacheEntry<T> | undefined;
-  if (existing?.result.state === "fulfilled" && !refresh && existing.expiresAt > rawNow) {
-    return await consumeLiveCatalog(existing, params.signal);
-  }
+  const warm = existing?.result.state === "fulfilled" && !refresh && existing.expiresAt > rawNow;
   // SAFETY: The pending alias has the same load identity and stable acquisition budget.
   const shared = liveCatalogCache.get(pendingKey) as LiveCatalogCacheEntry<T> | undefined;
-  if (shared?.result.state === "pending" && shared.expiresAt > rawNow) {
+  if (
+    shared?.result.state === "pending" &&
+    shared.expiresAt > rawNow &&
+    (!warm || !shared.superseded)
+  ) {
     return await consumeLiveCatalog(shared, params.signal);
   }
+  if (warm) {
+    return await consumeLiveCatalog(existing, params.signal);
+  }
   liveCatalogCache.delete(key);
+  liveCatalogCache.delete(pendingKey);
   const pending = { state: "pending" as const, value: params.load() };
   const entry: LiveCatalogCacheEntry<T> = {
     key,
@@ -127,32 +144,36 @@ export async function getCachedLiveCatalogValue<T>(params: {
     result: pending,
     now: params.now,
   };
-  let completed: { state: "fulfilled"; value: T } | undefined;
   pending.value = pending.value
     .then((resolved) => {
-      if (params.shouldCache?.(resolved) ?? true) {
-        entry.expiresAt = (params.now?.() ?? Date.now()) + ttlMs;
-        entry.retained = true;
+      if (!(params.shouldCache?.(resolved) ?? true)) {
+        return resolved;
       }
-      completed = { state: "fulfilled", value: resolved };
+      entry.expiresAt = (params.now?.() ?? Date.now()) + ttlMs;
+      entry.retained = true;
+      if (entry.superseded || liveCatalogCache.get(pendingKey) !== entry) {
+        return resolved;
+      }
+      for (const [alias, previous] of liveCatalogCache) {
+        if (alias === pendingKey) {
+          break;
+        }
+        if (previous.key === key && previous.result.state === "pending") {
+          previous.superseded = true;
+        }
+      }
+      entry.result = { state: "fulfilled", value: resolved };
+      liveCatalogCache.delete(pendingKey);
+      liveCatalogCache.set(key, entry);
+      armLiveCatalogExpiry(ttlMs);
       return resolved;
     })
     .finally(() => {
-      if (completed) {
-        entry.result = completed;
-      }
-      const ownsPending = liveCatalogCache.get(pendingKey) === entry;
-      if (ownsPending) {
+      if (liveCatalogCache.get(pendingKey) === entry) {
         liveCatalogCache.delete(pendingKey);
       }
-      if (liveCatalogCache.get(key) === entry && (!entry.retained || !ownsPending)) {
-        liveCatalogCache.delete(key);
-      } else if (liveCatalogCache.get(key) === entry) {
-        armLiveCatalogExpiry(ttlMs);
-      }
     });
-  pruneMapToMaxSize(liveCatalogCache, LIVE_CATALOG_CACHE_MAX_ENTRIES - 2);
-  liveCatalogCache.set(key, entry);
+  pruneMapToMaxSize(liveCatalogCache, LIVE_CATALOG_CACHE_MAX_ENTRIES - 1);
   liveCatalogCache.set(pendingKey, entry);
   return await consumeLiveCatalog(entry, params.signal);
 }

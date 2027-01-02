@@ -16,6 +16,7 @@ type CatalogExpiryCapture = {
   discoveryBudget?: {
     timeoutMs: number | null;
     deadlineMs: number;
+    inheritedDeadlineMs?: number;
     providerTimeouts?: Readonly<Record<string, number>>;
   };
 };
@@ -31,6 +32,8 @@ export async function withProviderCatalogDiscoveryBudget<T>(
   providerTimeouts?: Readonly<Record<string, number>>,
 ): Promise<T> {
   const parent = capture.getStore();
+  const localDeadlineMs = timeoutMs === null ? Infinity : performance.now() + timeoutMs;
+  const parentDeadlineMs = parent?.discoveryBudget?.deadlineMs ?? Infinity;
   const current: CatalogExpiryCapture = {
     ...(parent ?? {
       providers: new Map(),
@@ -42,10 +45,8 @@ export async function withProviderCatalogDiscoveryBudget<T>(
         timeoutMs === null
           ? (parent?.discoveryBudget?.timeoutMs ?? null)
           : Math.min(timeoutMs, parent?.discoveryBudget?.timeoutMs ?? Infinity),
-      deadlineMs: Math.min(
-        timeoutMs === null ? Infinity : performance.now() + timeoutMs,
-        parent?.discoveryBudget?.deadlineMs ?? Infinity,
-      ),
+      deadlineMs: Math.min(localDeadlineMs, parentDeadlineMs),
+      inheritedDeadlineMs: parentDeadlineMs <= localDeadlineMs ? parentDeadlineMs : undefined,
     },
   };
   const value = await capture.run(current, load);

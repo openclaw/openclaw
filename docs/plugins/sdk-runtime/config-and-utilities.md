@@ -237,7 +237,17 @@ two-party event loops that do not go through the shared inbound reply runner.
 Use `performance.now()` for elapsed time and budgets within a process, and
 wall-clock time for stored times, user-facing dates, and cross-process deadlines.
 
-`openclaw/plugin-sdk/time-runtime` exports two helpers. Neither cancels the
+Use `resolveTimeoutMs(key, fallbackMs, config?)` from `openclaw/plugin-sdk/time-runtime`
+when an operation starts. Pass the request's config if available. Without it,
+the resolver uses the Gateway's published [operation timeouts](/gateway/configuration-reference#operation-timeouts).
+If the selected map has no valid value, `OPENCLAW_TIMEOUTS` applies before the fallback.
+Keep an explicit caller override ahead of the resolver.
+
+For APIs that accept whole seconds, use `resolveTimeoutSeconds(key, fallbackSeconds, config?)`.
+The fallback is in seconds. Configured values are still milliseconds and round up:
+1,001 ms becomes 2 seconds.
+
+The same entrypoint exports two helpers for stopping a wait. Neither cancels the
 underlying operation or waits for its cleanup.
 
 - `raceWithTimeout(operation, timeoutMs, onTimeout, { ref?, signal?, onAbort? })`:

@@ -240,6 +240,16 @@ For a separate authoritative metadata feed, `openclaw/plugin-sdk/provider-catalo
 | `listProviderCatalogSnapshotEntries`     | List entries with lifecycle facts.                                                                                                                                                                                                                                                                                                                                           |
 | `createUpstreamProviderCatalog`          | Private. Owns the snapshot lifecycle from a seed, routes, endpoints, and eligibility rules, with optional `upstreamSeed` and `projectRows`. Exposes `getSnapshot`, `refreshMetadata` (`undefined` when the feed lacks the provider), `buildStaticProvider`, `buildLiveProvider`, and `resolveStarterModel` (returns the preferred reference only when the account lists it). |
 
+For `getCachedUpstreamProviderCatalog`, set
+`timeouts["plugin-sdk.provider-catalog-live-acquisition-internal"]` in milliseconds.
+An explicit `timeoutMs` takes precedence. Without either, the request uses the
+parent discovery budget or 15 seconds when called alone. Explicit `0` removes
+only the local timer. A shorter remaining parent deadline still wins.
+
+This setting covers the metadata feed, not the account's model list.
+`createUpstreamProviderCatalog` accepts a number or a function of the request's
+`config` for its model-list `timeoutMs`, including starter-model selection.
+
 Public metadata never establishes account entitlement. Omitted reasoning controls stay unspecified, an empty
 effort list means no effort control, and a native `null` effort maps to `none`.
 

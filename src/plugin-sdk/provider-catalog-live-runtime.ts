@@ -10,10 +10,10 @@ import type {
   ProviderPlugin,
 } from "../plugins/types.js";
 import {
+  acquireUpstreamProviderCatalog,
   buildDefaultLiveModelCatalogHeaders,
   fetchLiveProviderModelIds,
   getCachedLiveProviderModelRows,
-  getCachedUpstreamProviderCatalog,
   liveModelCatalogAuthCacheKey,
   type FetchLiveProviderModelIdsParams,
   type FetchLiveProviderModelRowsParams,
@@ -251,7 +251,7 @@ export async function buildLiveModelProviderConfig<T extends ModelDefinitionConf
 type UpstreamProviderCatalogRequest = Pick<
   FetchLiveProviderModelIdsParams,
   "apiKey" | "discoveryApiKey" | "fetchGuard" | "signal"
->;
+> & { config?: Pick<OpenClawConfig, "timeouts"> };
 
 export function createUpstreamProviderCatalog(params: {
   providerId: string;
@@ -261,7 +261,7 @@ export function createUpstreamProviderCatalog(params: {
   metadataEndpoint: string;
   modelsEndpoint: string;
   anthropicBaseUrl: string;
-  timeoutMs: number;
+  timeoutMs: number | ((config: UpstreamProviderCatalogRequest["config"]) => number);
   ttlMs: number;
   auditContext: string;
   starterModelAuditContext: string;
@@ -272,7 +272,12 @@ export function createUpstreamProviderCatalog(params: {
     snapshot: ProviderCatalogSnapshot,
   ) => ProjectedUpstreamProviderCatalogModel[];
 }) {
+  const listTimeoutMs = (config: UpstreamProviderCatalogRequest["config"]) => {
+    const { timeoutMs } = params;
+    return typeof timeoutMs === "function" ? timeoutMs(config) : timeoutMs;
+  };
   let snapshot = params.seed;
+  let snapshotOrder = 0;
   const projectRows = params.projectRows ?? projectProviderCatalogSnapshotRows;
   const buildRequestHeaders = (ctx: LiveModelCatalogHeaderContext): HeadersInit => ({
     ...omitNullRequestHeaders(
@@ -294,25 +299,30 @@ export function createUpstreamProviderCatalog(params: {
       .map(({ model }) => model),
   });
   const refreshMetadata = async (
-    request: Pick<UpstreamProviderCatalogRequest, "fetchGuard" | "signal">,
+    request: Pick<UpstreamProviderCatalogRequest, "fetchGuard" | "signal" | "config">,
   ): Promise<ProviderCatalogSnapshot | undefined> => {
-    const provider = await getCachedUpstreamProviderCatalog({
+    const result = await acquireUpstreamProviderCatalog({
+      config: request.config,
       endpoint: params.metadataEndpoint,
       providerId: params.providerId,
       fetchGuard: request.fetchGuard,
       signal: request.signal,
     });
-    if (!provider) {
+    if (!result) {
       return undefined;
+    }
+    if (result.order < snapshotOrder) {
+      return snapshot;
     }
     snapshot = projectUpstreamProviderCatalogSnapshot({
       providerId: params.providerId,
-      provider,
+      provider: result.provider,
       seed: params.upstreamSeed ?? params.seed,
       anthropicBaseUrl: params.anthropicBaseUrl,
       defaultBaseUrl: params.providerConfig.baseUrl,
       decorateModel: params.decorateModel,
     });
+    snapshotOrder = result.order;
     return snapshot;
   };
   return {
@@ -321,7 +331,7 @@ export function createUpstreamProviderCatalog(params: {
     refreshMetadata,
     async resolveStarterModel(
       this: void,
-      request: Pick<UpstreamProviderCatalogRequest, "fetchGuard" | "signal"> & {
+      request: Pick<UpstreamProviderCatalogRequest, "fetchGuard" | "signal" | "config"> & {
         apiKey: string;
         preferredModelRef: string;
       },
@@ -332,7 +342,7 @@ export function createUpstreamProviderCatalog(params: {
         discoveryApiKey: request.apiKey,
         fetchGuard: request.fetchGuard,
         signal: request.signal,
-        timeoutMs: params.timeoutMs,
+        timeoutMs: listTimeoutMs(request.config),
         auditContext: params.starterModelAuditContext,
         buildRequestHeaders,
       });
@@ -359,7 +369,7 @@ export function createUpstreamProviderCatalog(params: {
         discoveryApiKey: request.discoveryApiKey,
         fetchGuard: request.fetchGuard,
         signal: request.signal,
-        timeoutMs: params.timeoutMs,
+        timeoutMs: listTimeoutMs(request.config),
         ttlMs: params.ttlMs,
         auditContext: params.auditContext,
         buildRequestHeaders,
