@@ -3,11 +3,11 @@ import { DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS } from "@openclaw/gateway-client/b
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { bindBrowserHttpFailures } from "../app/browser-http.ts";
-import { useSocketHarness } from "./gateway-handshake.test-support.ts";
+import { startConnect, useHandshakeHarness } from "./gateway-handshake.test-support.ts";
 import { getLatestWebSocket, wsInstances } from "./gateway-socket.test-support.ts";
 
 const gatewayUrl = "ws://127.0.0.1:18789";
-const createClient = useSocketHarness();
+const createClient = useHandshakeHarness();
 const fetchProbe = vi.fn<() => Promise<Response>>();
 const onClose = vi.fn();
 const reports = vi.fn();
@@ -103,4 +103,37 @@ it("reports an opening timeout before retrying even when the HTTP probe cannot f
   await vi.advanceTimersByTimeAsync(800);
   expect(wsInstances).toHaveLength(2);
   expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("carries a reachability probe across fast restart retries until it settles", async () => {
+  const pending = createDeferred<Response>();
+  fetchProbe.mockReturnValue(pending.promise);
+  const client = createClient({ url: gatewayUrl, token: "test-token", onClose });
+  const { ws, connectFrame } = await startConnect(client);
+  ws.emitMessage({
+    type: "res",
+    id: connectFrame.id,
+    ok: true,
+    payload: { type: "hello-ok", protocol: 3 },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  ws.emitMessage({
+    type: "event",
+    event: "shutdown",
+    payload: { reason: "restart", restartExpectedMs: 1_500 },
+  });
+  ws.emitClose(1012, "service restart");
+  onClose.mockClear();
+
+  await vi.advanceTimersByTimeAsync(50);
+  expect(wsInstances).toHaveLength(2);
+  wsInstances.at(-1)!.emitClose(1006);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(wsInstances).toHaveLength(3);
+  expect(fetchProbe).toHaveBeenCalledOnce();
+  pending.resolve(Response.json({ ok: true, status: "live" }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ code: 1006, willRetry: true, busy: true }),
+  );
 });

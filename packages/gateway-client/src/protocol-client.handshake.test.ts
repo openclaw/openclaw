@@ -72,9 +72,13 @@ async function expectCountAfter(ms: number, items: readonly unknown[], count: nu
   await vi.advanceTimersByTimeAsync(ms);
   expect(items).toHaveLength(count);
 }
-it("keeps fast bounded polling during a planned restart window and resumes exponential backoff afterward", async () => {
+it("keeps fast bounded polling during a planned restart window and preserves ordinary backoff for stops and local closes", async () => {
   const onReconnectScheduled = vi.fn<(delayMs: number, signal: AbortSignal) => void>();
-  const { connections, connection: first } = startProtocolHarness({
+  const {
+    client,
+    connections,
+    connection: first,
+  } = startProtocolHarness({
     reconnect: { initialMs: 1_000, multiplier: 2, maxMs: 30_000 },
     onReconnectScheduled,
   });
@@ -86,21 +90,39 @@ it("keeps fast bounded polling during a planned restart window and resumes expon
     event: "shutdown",
     payload: { reason: "restart", restartExpectedMs: 1_500 },
   });
-  first.close(1012, "service restart");
+  first.close(1006, "ECONNRESET");
   expect(onReconnectScheduled).toHaveBeenLastCalledWith(200, expect.any(AbortSignal));
 
-  await expectCountAfter(200, connections, 2);
-  connections[1]!.close(1006, "ECONNREFUSED");
-  expect(onReconnectScheduled).toHaveBeenLastCalledWith(200, expect.any(AbortSignal));
-
-  await vi.advanceTimersByTimeAsync(8_000);
-  const afterWindow = connections.at(-1);
-  assert(afterWindow);
-  afterWindow.close(1006, "ECONNREFUSED");
+  for (let i = 0; i < 40; i += 1) {
+    await vi.advanceTimersByTimeAsync(200);
+    connections.at(-1)!.close(1006, "ECONNREFUSED");
+    if (onReconnectScheduled.mock.calls.at(-1)?.[0] === 1_000) {
+      break;
+    }
+    expect(onReconnectScheduled).toHaveBeenLastCalledWith(200, expect.any(AbortSignal));
+  }
   expect(onReconnectScheduled).toHaveBeenLastCalledWith(1_000, expect.any(AbortSignal));
   await vi.advanceTimersByTimeAsync(1_000);
   connections.at(-1)!.close(1006, "ECONNREFUSED");
   expect(onReconnectScheduled).toHaveBeenLastCalledWith(2_000, expect.any(AbortSignal));
+
+  await vi.advanceTimersByTimeAsync(2_000);
+  const recovered = connections.at(-1)!;
+  receiveConnectChallenge(recovered);
+  receiveHello(recovered);
+  await vi.advanceTimersByTimeAsync(0);
+  receive(recovered, { type: "event", event: "shutdown", payload: { reason: "stop" } });
+  recovered.close(1012, "service stop");
+  expect(onReconnectScheduled).toHaveBeenLastCalledWith(1_000, expect.any(AbortSignal));
+
+  await vi.advanceTimersByTimeAsync(1_000);
+  const handoff = connections.at(-1)!;
+  receiveConnectChallenge(handoff);
+  receiveHello(handoff);
+  await vi.advanceTimersByTimeAsync(0);
+  client.resetReconnectBackoff(250);
+  client.closeSocket(1012, "gateway protocol upgraded");
+  expect(onReconnectScheduled).toHaveBeenLastCalledWith(250, expect.any(AbortSignal));
 });
 
 it("keeps admitted retry timing while advancing backoff", async () => {
