@@ -6,7 +6,7 @@ import { requiredWorkerHelperError } from "../config/required-worker-profile.js"
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { withTargetedRateLimitProbe } from "../llm/provider-rate-limit.js";
-import type { Model } from "../llm/types.js";
+import type { AssistantMessage, Model } from "../llm/types.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
@@ -19,7 +19,7 @@ import { resolveAgentDir, resolveAgentWorkspaceDir, resolveDefaultAgentId } from
 import { resolveCliBackendConfig } from "./cli-backends.js";
 import { normalizeCliModel } from "./cli-runner/helpers.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
-import { FailoverError } from "./failover/error.js";
+import { FailoverError, isFailoverError } from "./failover/error.js";
 import { AgentHarnessModelRequestPolicyError } from "./harness/errors.js";
 import { ensureSelectedAgentHarnessPlugin } from "./harness/runtime-plugin.js";
 import type {
@@ -45,7 +45,7 @@ import {
   requireIsolatedAssistantText,
   type IsolatedCompletionResult,
 } from "./isolated-completion-output.js";
-import { createIsolatedProfileRotation } from "./isolated-completion-profile-rotation.js";
+import { prepareIsolatedProfileRotation } from "./isolated-completion-profile-rotation.js";
 import {
   resolveIsolatedCompletionAuthorizationOwner,
   selectIsolatedHarnessAuthAttempt,
@@ -453,6 +453,7 @@ async function runIsolatedCompletionOwned(
       };
       const prepareHostAuthorization = async (
         authProfileId: string | undefined,
+        authStore = accountProbe?.authStore,
       ): Promise<Extract<AgentHarnessIsolatedCompletionAuthorization, { owner: "host" }>> => {
         const prepared = await prepareSimpleCompletionModel(
           {
@@ -462,7 +463,7 @@ async function runIsolatedCompletionOwned(
             modelId: request.model,
             agentDir,
             profileId: authProfileId,
-            authStore: accountProbe?.authStore,
+            authStore,
             modelIdSource: accountProbe ? "selected" : undefined,
             allowMissingApiKeyModes: ["aws-sdk"],
             allowBundledStaticCatalogFallback: true,
@@ -498,23 +499,27 @@ async function runIsolatedCompletionOwned(
       };
       let result: AgentHarnessIsolatedCompletionResult | undefined;
       if (harness.runIsolatedCompletionV2) {
-        const authParams = {
-          harness,
-          provider,
-          request,
-          context,
-          snapshot: lease.snapshot,
-          resolveAuthorizedModel,
-          assertCurrent,
-        };
         let harnessAuth =
           harness.authBootstrap === "harness"
-            ? await prepareIsolatedHarnessAuth(authParams)
+            ? await prepareIsolatedHarnessAuth({
+                harness,
+                provider,
+                request,
+                context,
+                snapshot: lease.snapshot,
+                resolveAuthorizedModel,
+                assertCurrent,
+              })
             : undefined;
-        const rotateProfile =
+        const rotation =
           selection.builtIn && !request.authProfileId
-            ? createIsolatedProfileRotation(authParams)
+            ? await prepareIsolatedProfileRotation({
+                harnessId: harness.id,
+                context,
+                snapshot: lease.snapshot,
+              })
             : undefined;
+        assertCurrent();
         const hasAuthCandidate = (attempt: PreparedAgentRuntimeAuthAttempt | undefined) =>
           attempt?.kind !== "profile" ||
           !harnessAuth ||
@@ -539,6 +544,19 @@ async function runIsolatedCompletionOwned(
         let firstError: unknown;
         let priorProfileAttempted = false;
         const pendingAttempts = [...(harnessAuth?.attempts ?? [undefined])];
+        let dispatched: { profileId: string; model: Model } | undefined;
+        const queueOtherAccounts = (assistant?: AssistantMessage) => {
+          if (!rotation || !dispatched) {
+            return;
+          }
+          const next = rotation.next({ ...dispatched, assistant });
+          if (!next) {
+            pendingAttempts.length = 0;
+          } else if (!harnessAuth) {
+            harnessAuth = next;
+            pendingAttempts.push(...next.attempts);
+          }
+        };
         while (pendingAttempts.length > 0) {
           const preparedAttempt = pendingAttempts.shift();
           assertCurrent();
@@ -554,6 +572,7 @@ async function runIsolatedCompletionOwned(
             firstError ??= cooldownError();
             continue;
           }
+          dispatched = undefined;
           try {
             let authorization: AgentHarnessIsolatedCompletionAuthorization;
             let completionModel: Model | undefined;
@@ -601,8 +620,11 @@ async function runIsolatedCompletionOwned(
             } else {
               authorization = await prepareHostAuthorization(
                 attempt?.kind === "profile" ? attempt.profileId : request.authProfileId,
+                rotation?.store,
               );
               completionModel = authorization.model;
+              const { profileId } = authorization.auth;
+              dispatched = profileId ? { profileId, model: authorization.model } : undefined;
             }
             if (!hasAuthCandidate(attempt)) {
               throw cooldownError();
@@ -636,25 +658,11 @@ async function runIsolatedCompletionOwned(
             const candidate = await pending;
             execution.assertCurrent();
             assertCurrent();
-            const recovering = Boolean(rotateProfile && harnessAuth);
             if (
               isRetryableIsolatedQuotaFailure(candidate.assistant) ||
-              (recovering && isRetryableIsolatedFailure(candidate.assistant))
+              (rotation && harnessAuth && isRetryableIsolatedFailure(candidate.assistant))
             ) {
-              if (rotateProfile && authorization.owner === "host" && authorization.auth.profileId) {
-                const rotation = await rotateProfile({
-                  assistant: candidate.assistant,
-                  profileId: authorization.auth.profileId,
-                  model: authorization.model,
-                });
-                assertCurrent();
-                if (!rotation) {
-                  pendingAttempts.length = 0;
-                } else if (!harnessAuth) {
-                  harnessAuth = rotation;
-                  pendingAttempts.push(...rotation.attempts);
-                }
-              }
+              queueOtherAccounts(candidate.assistant);
               requireIsolatedAssistantText(candidate.assistant);
             }
             result = candidate;
@@ -663,6 +671,9 @@ async function runIsolatedCompletionOwned(
             assertCurrent();
             if (error instanceof AgentHarnessModelRequestPolicyError) {
               throw error;
+            }
+            if (isFailoverError(error) && error.reason === "rate_limit") {
+              queueOtherAccounts();
             }
             firstError ??= error;
           }

@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { FailoverError } from "./failover/error.js";
 import {
   isolatedAssistant,
   isolatedErrorReply,
@@ -76,8 +77,15 @@ function complete(replies: Record<string, string>, overrides: { authProfileId?: 
 
 const usedProfiles = () =>
   hoisted.dispatch.mock.calls.map(([params]) => params.authorization.auth.profileId);
-const limitedProfiles = () =>
-  hoisted.markAuthProfileFailure.mock.calls.map(([params]) => [params.profileId, params.reason]);
+const expectSaved = (saved: string[][]) =>
+  vi.waitFor(() =>
+    expect(
+      hoisted.markAuthProfileFailure.mock.calls.map(([params]) => [
+        params.profileId,
+        params.reason,
+      ]),
+    ).toEqual(saved),
+  );
 
 it.each([
   ["rate_limit", rateLimit],
@@ -85,7 +93,7 @@ it.each([
 ])("answers from the next account after a %s failure", async (reason, message) => {
   await expect(complete({ [first]: message })).resolves.toMatchObject({ text: backup });
   expect(usedProfiles()).toEqual([first, backup]);
-  expect(limitedProfiles()).toEqual([[first, reason]]);
+  await expectSaved([[first, reason]]);
 });
 
 it("reports the first limit after every account was tried once", async () => {
@@ -94,7 +102,7 @@ it("reports the first limit after every account was tried once", async () => {
     complete({ [first]: rateLimit, [backup]: "429 Too many requests. Retry after 120 seconds." }),
   ).rejects.toMatchObject({ code: "output-rejected", cause: { retryAfterMs: 90_000 } });
   expect(usedProfiles()).toEqual([first, backup]);
-  expect(limitedProfiles()).toEqual([
+  await expectSaved([
     [first, "rate_limit"],
     [backup, "rate_limit"],
   ]);
@@ -124,7 +132,15 @@ it.each([
     complete({ [first]: rateLimit, [backup]: message, [third]: rateLimit }),
   ).rejects.toMatchObject({ retryableRateLimit: true, cause: { retryAfterMs: 90_000 } });
   expect(usedProfiles()).toEqual(used);
-  expect(limitedProfiles()[1]).toEqual(reason && [backup, reason]);
+  await expectSaved([
+    [first, "rate_limit"],
+    ...(reason
+      ? [
+          [backup, reason],
+          [third, "rate_limit"],
+        ]
+      : []),
+  ]);
 });
 
 it("stops when a second account's error carries a tool call", async () => {
@@ -141,15 +157,43 @@ it("records the limit when no other account can be tried", async () => {
   prepareAttempts([first]);
   await expect(complete({ [first]: rateLimit })).rejects.toThrow(rateLimit);
   expect(usedProfiles()).toEqual([first]);
-  expect(limitedProfiles()).toEqual([[first, "rate_limit"]]);
+  await expectSaved([[first, "rate_limit"]]);
 });
 
-it.each([
-  ["cannot be saved", () => Promise.reject(new Error("store is read-only"))],
-  ["is still being saved", () => new Promise(() => {})],
-])("tries the next account when the limit %s", async (_name, save) => {
-  hoisted.markAuthProfileFailure.mockImplementationOnce(save);
+it("tries the next account when the limit cannot be saved", async () => {
+  hoisted.markAuthProfileFailure.mockRejectedValueOnce(new Error("store is read-only"));
   await expect(complete({ [first]: rateLimit })).resolves.toMatchObject({ text: backup });
+});
+
+it("returns the limit without waiting for account storage", async () => {
+  prepareAttempts([first]);
+  mocks.ensureAuthProfileStore
+    .mockReturnValueOnce(store)
+    .mockReturnValueOnce(new Promise(() => {}));
+  await expect(complete({ [first]: rateLimit })).rejects.toThrow(rateLimit);
+  expect(mocks.ensureAuthProfileStore).toHaveBeenCalledTimes(2);
+});
+
+it("does not save a limit against a key that was replaced meanwhile", async () => {
+  const replaced = { ...store.profiles, [first]: { ...store.profiles[first]!, token: "new" } };
+  mocks.ensureAuthProfileStore
+    .mockReturnValueOnce(store)
+    .mockReturnValueOnce({ ...store, profiles: replaced });
+  await expect(complete({ [first]: rateLimit, [backup]: billing })).resolves.toMatchObject({
+    text: third,
+  });
+  await expectSaved([[backup, "billing"]]);
+});
+
+it("tries the next account when the first is held back before sending", async () => {
+  hoisted.dispatch.mockRejectedValueOnce(
+    new FailoverError("429 Shared model rate limit.", { reason: "rate_limit", status: 429 }),
+  );
+  hoisted.dispatch.mockResolvedValueOnce(isolatedReply("done"));
+  const request = isolatedRequest({ agentHarnessRuntimeOverride: undefined });
+  await expect(runIsolatedCompletion(request)).resolves.toMatchObject({ text: "done" });
+  expect(usedProfiles()).toEqual([first, backup]);
+  await expectSaved([]);
 });
 
 it.each([
@@ -165,5 +209,5 @@ it.each([
   setup();
   await expect(complete({ [first]: message }, overrides)).rejects.toThrow(message);
   expect(usedProfiles()).toEqual([first]);
-  expect(limitedProfiles()).toEqual([]);
+  await expectSaved([]);
 });
