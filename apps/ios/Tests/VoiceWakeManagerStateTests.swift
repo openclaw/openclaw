@@ -321,4 +321,11 @@ private actor VoiceWakeCommandBarrier {
         manager.stop()
         #expect(deactivationCount == 1)
     }
+
+    @Test @MainActor func `recognition stays on device where the recognizer supports it`() {
+        let supported = VoiceWakeManager.makeRecognitionRequest(supportsOnDeviceRecognition: true)
+        let unsupported = VoiceWakeManager.makeRecognitionRequest(supportsOnDeviceRecognition: false)
+        #expect(supported.requiresOnDeviceRecognition)
+        #expect(!unsupported.requiresOnDeviceRecognition)
+    }
 }
