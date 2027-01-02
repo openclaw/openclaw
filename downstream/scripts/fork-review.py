@@ -149,7 +149,10 @@ def owner_rules(files):
         if not raw.strip() or raw.lstrip().startswith("#"):
             continue
         path, owner = raw.split()
-        require(re.fullmatch(r"/[A-Za-z0-9_./*-]+", path) and path.count("*") <= 1
+        release_workflows = (path == "/.github/workflows/*release*.yml"
+                             and owner == "@openclaw/release-managers-openclaw")
+        require(re.fullmatch(r"/[A-Za-z0-9_./*-]+", path)
+                and (path.count("*") <= 1 or release_workflows)
                 and re.fullmatch(r"@openclaw/[A-Za-z0-9_-]+", owner), "unsupported owner rule")
         pattern = re.escape(path[1:].rstrip("/")).replace(r"\*", "[^/]*")
         suffix = "/.*" if path.endswith("/") else "(?:/.*)?"

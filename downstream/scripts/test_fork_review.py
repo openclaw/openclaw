@@ -114,6 +114,27 @@ class ForkReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "scope changed"):
             review.prepare(7, self.head, reviewed_scope=report["scope"])
 
+    def test_signed_release_workflow_pattern_stays_scoped(self):
+        owner = "@openclaw/release-managers-openclaw"
+        security = "@openclaw/openclaw-secops"
+
+        def rules(source):
+            blob = git("hash-object", "-w", "--stdin", data=source.encode())
+            return review.owner_rules({review.OWNERS: f"100644:{blob}"})
+
+        pattern = "/.github/workflows/*release*.yml"
+        accepted = rules(f"{pattern} {owner}\n/.github/workflows/codeql*.yml {security}\n")
+        names = ["release.yml", "full-release-validation.yml", "codeql-release.yml",
+                 "release.yaml", "nested/release.yml", "build.yml"]
+        paths = [".github/workflows/" + name for name in names]
+        self.assertEqual(review.matches(accepted, paths), {
+            paths[0]: owner, paths[1]: owner, paths[2]: security,
+        })
+        for rule in (f"/.github/workflows/**.yml {owner}", f"/other/*release*.yml {owner}",
+                     f"{pattern} @openclaw/other"):
+            with self.subTest(rule=rule), self.assertRaisesRegex(ValueError, "unsupported owner rule"):
+                rules(rule)
+
     def test_ordinary_review_has_no_import_credit(self):
         ordinary = review.prepare(7, self.head)
         self.assertIsNone(ordinary["comparison"]["release"])
