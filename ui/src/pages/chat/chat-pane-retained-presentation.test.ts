@@ -15,7 +15,6 @@ import { createMockBoardProvider } from "../../test-helpers/board-provider.ts";
 import { installDialogPolyfill } from "../../test-helpers/modal-dialog.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
-import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import { renderComposerFixture } from "./chat-composer.test-support.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
@@ -26,6 +25,7 @@ import {
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import {
   preparePaneStagedAttachments,
   restorePaneStagedAttachments,
@@ -814,59 +814,90 @@ describe("chat pane retained presentation lifecycle", () => {
     expect(state.handleSendChat).toHaveBeenCalledOnce();
   });
 
-  it("retains the submitted text and file when the destination adopts while disconnected", async (test) => {
-    installOutboxBrowserStorage();
-    vi.stubGlobal("sessionStorage", createStorageMock());
-    test.onTestFinished(() => {
-      vi.restoreAllMocks();
-    });
-    const client = versionsClient();
-    const request = vi.spyOn(client, "request");
-    const target = "agent:main:new-chat";
-    const sessions = createSessionCapabilityFixture({ create: async () => target });
-    const { pane, state } = createTestChatPane({ client, sessions });
-    pane.paneId = "new-chat";
-    pane.sessionKey = state.sessionKey;
-    state.chatMessage = "Keep my later draft";
-    expect(
-      await createCapturedChatSession({
-        state,
-        context: pane.context,
-        sessions,
-        paneId: pane.paneId,
-        isCurrent: () => true,
-        onSessionChange: () => true,
-        previousSessionKey: state.sessionKey,
-        expiredIncognito: false,
-        preservesBoard: false,
-        createParams: { agentId: "main" },
-        newCommandText: "Submitted before reconnect",
-        newCommandAttachments: [createStagedAttachment("submitted-file")],
-        readCreateAccess: () => ({ allowed: true, requiredScope: "operator.write" }),
-        confirmReset: async () => true,
-        signal: new AbortController().signal,
-      }),
-    ).toBe(true);
-    pane.presented = false;
-    pane.applyGatewaySnapshot({ ...pane.context.gateway.snapshot, phase: "reconnecting" });
-    pane.sessionKey = target;
-    state.sessionKey = target;
-    pane.presented = true;
-    Object.defineProperty(pane, "active", { configurable: true, value: true });
-    await vi.dynamicImportSettled();
-    await vi.waitFor(() => {
-      expect(state.chatQueue).toMatchObject([{ text: "Submitted before reconnect" }]);
-      expect(state.chatQueue[0]?.sendState).not.toBe("submitting");
-    });
-    expect(state.connected).toBe(false);
-    expect(state.chatMessage).toBe("Keep my later draft");
-    const attachment = state.chatQueue[0]?.attachments?.[0];
-    expect(attachment?.fileName).toBe("brief.pdf");
-    expect(attachment && getChatAttachmentDataUrl(attachment)).toBe(
-      "data:application/pdf;base64,JVBERi0xLjQK",
-    );
-    expect(request.mock.calls.filter(([method]) => method === "chat.send")).toEqual([]);
-  });
+  it.each(["disconnected", "storage readiness", "account change"] as const)(
+    "retains the submitted text and file through %s",
+    async (scenario, test) => {
+      installOutboxBrowserStorage();
+      vi.stubGlobal("sessionStorage", createStorageMock());
+      test.onTestFinished(() => {
+        vi.restoreAllMocks();
+      });
+      const target = "agent:main:new-chat";
+      const fallback = versionsClient();
+      const client = createGatewayBrowserClientFixture({
+        request: (method, ...args) =>
+          method === "chat.history" || method === "chat.startup"
+            ? idleChatHistory(target)
+            : method === "chat.send"
+              ? { status: "ok" }
+              : fallback.request(method, ...args),
+      });
+      const request = vi.spyOn(client, "request");
+      const sends = () => request.mock.calls.filter(([method]) => method === "chat.send");
+      const sessions = createSessionCapabilityFixture({ create: async () => target });
+      const { pane, state } = createTestChatPane({ client, sessions });
+      pane.paneId = "new-chat";
+      pane.sessionKey = state.sessionKey;
+      state.chatMessage = "Keep my later draft";
+      expect(
+        await createCapturedChatSession({
+          state,
+          context: pane.context,
+          sessions,
+          paneId: pane.paneId,
+          isCurrent: () => true,
+          onSessionChange: () => true,
+          previousSessionKey: state.sessionKey,
+          expiredIncognito: false,
+          preservesBoard: false,
+          createParams: { agentId: "main" },
+          newCommandText: "Submitted before reconnect",
+          newCommandAttachments: [createStagedAttachment("submitted-file")],
+          readCreateAccess: () => ({ allowed: true, requiredScope: "operator.write" }),
+          confirmReset: async () => true,
+          signal: new AbortController().signal,
+        }),
+      ).toBe(true);
+      const connected = pane.context.gateway.snapshot;
+      const ready = vi.spyOn(client, "recoveryScopeReady", "get");
+      ready.mockReturnValue(scenario === "disconnected");
+      pane.presented = false;
+      pane.applyGatewaySnapshot({
+        ...connected,
+        phase: scenario === "disconnected" ? "reconnecting" : "connected",
+      });
+      pane.sessionKey = target;
+      state.sessionKey = target;
+      pane.presented = true;
+      Object.defineProperty(pane, "active", { configurable: true, value: true });
+      await vi.dynamicImportSettled();
+      expect(sends()).toEqual([]);
+      if (scenario === "disconnected") {
+        await vi.waitFor(() =>
+          expect(state.chatQueue).toMatchObject([{ text: "Submitted before reconnect" }]),
+        );
+      } else {
+        expect(state.chatQueue).toEqual([]);
+      }
+      if (scenario === "account change") {
+        vi.spyOn(client, "recoveryScope", "get").mockReturnValue("another-account");
+      }
+      ready.mockReturnValue(true);
+      pane.applyGatewaySnapshot(connected);
+      await vi.dynamicImportSettled();
+      if (scenario === "account change") {
+        expect(sends()).toEqual([]);
+        return;
+      }
+      await vi.waitFor(() => expect(sends()).toHaveLength(1));
+      expect(sends()[0]?.[1]).toMatchObject({
+        sessionKey: target,
+        message: "Submitted before reconnect",
+        attachments: [{ fileName: "brief.pdf", content: "JVBERi0xLjQK" }],
+      });
+      expect(state.chatMessage).toBe("Keep my later draft");
+    },
+  );
 
   it.each([
     "ready",

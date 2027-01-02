@@ -11,10 +11,7 @@ import { setChatHistoryLoad } from "./chat-history-state.ts";
 import { findRequestPayload, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
-import {
-  createCapturedChatSession,
-  sendCapturedChatSessionMessage,
-} from "./chat-pane-session-operations.runtime.ts";
+import { createCapturedChatSession } from "./chat-pane-session-operations.runtime.ts";
 import { consumePaneSessionHandoff } from "./chat-pane-shared.ts";
 import { retryQueuedChatMessage } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
@@ -292,7 +289,7 @@ describe("createCapturedChatSession on a chat without a board", () => {
       consumePaneSessionHandoff(context, "pane", nextSessionKey),
       "ordinary new-chat handoff",
     );
-    if (typeof handoff.send !== "object") {
+    if (typeof handoff.send !== "function") {
       throw new Error("Missing submitted first message");
     }
     const destination = makeChatHost({
@@ -314,11 +311,7 @@ describe("createCapturedChatSession on a chat without a board", () => {
       return write(...args);
     });
     test.onTestFinished(chatOutboxOwner(destination).subscribe(destination));
-    const delivery = sendCapturedChatSessionMessage({
-      state: destination,
-      text: handoff.send.text,
-      submittedAttachments: handoff.send.attachments,
-    });
+    const delivery = handoff.send(destination);
     const originalScope = destination.client!.recoveryScope;
     const scope = vi.spyOn(destination.client!, "recoveryScope", "get");
     let pendingId = "";

@@ -1,5 +1,7 @@
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
+import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { capturePlacementStartupConnection } from "../../app/session-placement-startup.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { parseSlashCommand } from "../../lib/chat/commands.ts";
@@ -8,6 +10,7 @@ import { resolveChatModelSelectValues } from "../../lib/chat/model-select-state.
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import type { SessionMethodAccess } from "../../lib/session-method-access.ts";
 import {
   areUiSessionKeysEquivalent,
@@ -21,6 +24,7 @@ import {
 } from "./attachment-payload-store.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import type { PaneSessionHandoff } from "./chat-pane-handoff-lifecycle.ts";
 import { preparePaneSessionHandoff } from "./chat-pane-shared.ts";
 import {
   captureChatCommandComposerRecovery,
@@ -82,15 +86,33 @@ export async function createHarnessUpdateSession(
   return target.open(result.key) !== false;
 }
 
-export async function sendCapturedChatSessionMessage({
+async function sendCapturedChatSessionMessage({
   state,
   text,
   submittedAttachments,
+  gateway,
+  isCurrent,
 }: {
   state: ChatHost;
   text: string;
   submittedAttachments: readonly ChatAttachment[];
+  gateway: ApplicationContext["gateway"];
+  isCurrent: () => boolean;
 }): Promise<void> {
+  await Promise.resolve();
+  if (isCurrent() && !readOfflineStorageScope(state)) {
+    await new Promise<void>((resolve) => {
+      const stop = gateway.subscribe(() => {
+        if (!isCurrent() || readOfflineStorageScope(state)) {
+          stop();
+          resolve();
+        }
+      });
+    });
+  }
+  if (!isCurrent()) {
+    return;
+  }
   const sessionKey = state.sessionKey;
   const admission = captureChatOutboxAdmission(state, sessionKey);
   const owner = chatOutboxOwner(state);
@@ -428,6 +450,33 @@ export async function createCapturedChatSession({
   if (onSessionChange(nextSessionKey) === false) {
     return false;
   }
+  let send: PaneSessionHandoff["send"] = Boolean(newCommandText);
+  if (newCommandText && capturedSend) {
+    const text = newCommandText;
+    const submittedAttachments = cloneChatAttachmentsForIndependentOwner([
+      ...newCommandAttachments.filter((attachment) => !attachment.workContext),
+      ...state.chatAttachments.filter((attachment) => referenceIds.has(attachment.id)),
+    ]);
+    const gateway = context.gateway;
+    const ownsConnection = capturePlacementStartupConnection(gateway, {
+      gatewayUrl: gateway.connection.gatewayUrl,
+      recoveryScope: gateway.snapshot.client?.recoveryScope || undefined,
+    });
+    send = (destination) => {
+      const isCurrent = () => ownsConnection() && destination.sessionKey === nextSessionKey;
+      return sendCapturedChatSessionMessage({
+        state: destination,
+        text,
+        submittedAttachments,
+        gateway,
+        isCurrent,
+      }).catch((error: unknown) => {
+        if (isCurrent()) {
+          setChatError(destination, formatUiError(error));
+        }
+      });
+    };
+  }
   preparePaneSessionHandoff(context, paneId, nextSessionKey, {
     attachments: cloneChatAttachmentsForIndependentOwner([
       ...state.chatAttachments.filter(
@@ -443,19 +492,7 @@ export async function createCapturedChatSession({
       : {}),
     ...(state.chatGoalDraftMode ? { goalMode: state.chatGoalDraftMode } : {}),
     ...(state.chatReplyTarget ? { replyTarget: state.chatReplyTarget } : {}),
-    ...(newCommandText
-      ? {
-          send: capturedSend
-            ? {
-                text: newCommandText,
-                attachments: cloneChatAttachmentsForIndependentOwner([
-                  ...newCommandAttachments.filter((attachment) => !attachment.workContext),
-                  ...state.chatAttachments.filter((attachment) => referenceIds.has(attachment.id)),
-                ]),
-              }
-            : true,
-        }
-      : {}),
+    ...(send ? { send } : {}),
   });
   return true;
 }

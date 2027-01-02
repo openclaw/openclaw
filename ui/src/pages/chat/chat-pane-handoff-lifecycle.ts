@@ -7,6 +7,7 @@ import type {
   HumanMention,
 } from "../../lib/chat/chat-types.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import type { ChatHost } from "./chat-send-contract.ts";
 
 export type PaneSessionHandoff = {
   goalMode?: ChatGoalDraftMode;
@@ -18,7 +19,7 @@ export type PaneSessionHandoff = {
   mentions?: readonly HumanMention[];
   focus?: boolean;
   keepComposer?: boolean;
-  send?: boolean | { text: string; attachments: ChatAttachment[] };
+  send?: boolean | ((state: ChatHost) => Promise<void>);
   dictate?: boolean;
 };
 
