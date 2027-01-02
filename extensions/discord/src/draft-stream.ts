@@ -22,6 +22,7 @@ export function createDiscordDraftStream(params: {
   throttleMs?: number;
   minInitialChars?: number;
   suppressEmbeds?: boolean;
+  silent?: boolean;
   log?: (message: string) => void;
   warn?: (message: string) => void;
 }) {
@@ -31,7 +32,11 @@ export function createDiscordDraftStream(params: {
   let channelId = params.channelId;
   const rest = params.rest;
   const retryDelete = createDiscordRetryRunner({});
-  const flags = resolveDiscordMessageFlags({ suppressEmbeds: params.suppressEmbeds });
+  const editFlags = resolveDiscordMessageFlags({ suppressEmbeds: params.suppressEmbeds });
+  const createFlags = resolveDiscordMessageFlags({
+    suppressEmbeds: params.suppressEmbeds,
+    silent: params.silent,
+  });
 
   const streamState = { stopped: false, final: false };
   let streamMessage: DiscordDraftMessage | undefined;
@@ -65,11 +70,10 @@ export function createDiscordDraftStream(params: {
       const body = {
         content: trimmed,
         allowed_mentions: DISCORD_PREVIEW_ALLOWED_MENTIONS,
-        ...(flags ? { flags } : {}),
       };
       if (streamMessage !== undefined) {
         await editChannelMessage(rest, streamMessage.channelId, streamMessage.messageId, {
-          body,
+          body: { ...body, ...(editFlags ? { flags: editFlags } : {}) },
         });
         lastSentText = trimmed;
         return true;
@@ -85,6 +89,7 @@ export function createDiscordDraftStream(params: {
       const sent = (await rest.post(Routes.channelMessages(targetChannelId), {
         body: {
           ...body,
+          ...(createFlags ? { flags: createFlags } : {}),
           ...(messageReference ? { message_reference: messageReference } : {}),
         },
       })) as { id?: string }; // SAFETY: The create response's ID is checked before use.

@@ -1,4 +1,4 @@
-import { Routes } from "discord-api-types/v10";
+import { MessageFlags, Routes } from "discord-api-types/v10";
 import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
@@ -38,6 +38,7 @@ function createContinuationHarness(options?: {
     beforeCleanup?: () => Promise<void>;
   } = {};
   const requests: string[] = [];
+  const messageRequests: Array<{ method: string; flags?: number }> = [];
   const rest = new RequestClient("test-token", {
     queueRequests: options?.queueRequests ?? false,
     fetch: async (input, init, assertCurrent?: () => void) => {
@@ -65,7 +66,8 @@ function createContinuationHarness(options?: {
       if (typeof init?.body !== "string") {
         throw new Error("Expected a serialized Discord message");
       }
-      const body = JSON.parse(init.body) as { content: string };
+      const body = JSON.parse(init.body) as { content: string; flags?: number };
+      messageRequests.push({ method: init.method ?? "GET", flags: body.flags });
       const messageId = init.method === "POST" ? String(++nextId) : id;
       visible.set(messageId, body.content);
       if (init.method === "POST") {
@@ -111,6 +113,7 @@ function createContinuationHarness(options?: {
     failures,
     rest,
     requests,
+    messageRequests,
     admission,
     rateLimited,
     stream,
@@ -237,6 +240,53 @@ describe("Discord draft preview REST lifecycle", () => {
     expect(controller.draftStream).toBeUndefined();
     expect(visible.size).toBe(0);
   });
+
+  it.each([
+    { mode: "progress", discordConfig: {}, embedFlags: MessageFlags.SuppressEmbeds },
+    { mode: "progress", discordConfig: { suppressEmbeds: false }, embedFlags: undefined },
+    {
+      mode: "partial",
+      discordConfig: { streaming: { mode: "partial" } },
+      embedFlags: MessageFlags.SuppressEmbeds,
+    },
+    {
+      mode: "block",
+      discordConfig: { streaming: { mode: "block" } },
+      embedFlags: MessageFlags.SuppressEmbeds,
+    },
+  ] as const)(
+    "applies silent notifications only when creating a $mode status draft (embedFlags: $embedFlags)",
+    async ({ mode, discordConfig, embedFlags }) => {
+      const { controller, messageRequests, visible } = createContinuationHarness({ discordConfig });
+      if (mode === "progress") {
+        await pushTool(controller, "read", "read");
+        await advancePreview(controller);
+        await controller.pushItemEvent({
+          kind: "preamble",
+          itemId: "status",
+          progressText: "Checking the backup status.",
+        });
+      } else {
+        controller.updateFromPartial("The first part of the answer is ready to read.");
+        await advancePreview(controller);
+        controller.updateFromPartial(
+          "The first part of the answer is ready to read. Here is more information.",
+        );
+      }
+      await advancePreview(controller, 1_200);
+      expect(visible.size).toBe(1);
+      expect(messageRequests).toEqual([
+        {
+          method: "POST",
+          flags:
+            mode === "progress"
+              ? (embedFlags ?? 0) | MessageFlags.SuppressNotifications
+              : embedFlags,
+        },
+        { method: "PATCH", flags: embedFlags },
+      ]);
+    },
+  );
 
   it.each([undefined, false, true])(
     "shows tool activity only when opted in (%s)",
