@@ -4,6 +4,7 @@ import path from "node:path";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatRecoveryCommand } from "../cli/command-format.js";
+import { normalizeProfileName } from "../cli/profile-name.js";
 import { getSelectedCliProfile } from "../cli/profile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
@@ -41,12 +42,17 @@ async function collectInstallPolicyHealthLines(
       lines.push(`- ${severity.toUpperCase()}: ${message}`, `- ${fixHint}`);
     }
   };
-  const recoveryEnv = {
-    ...(options.env ?? process.env),
-    OPENCLAW_PROFILE: getSelectedCliProfile(),
-  };
-  const deepCommand = formatRecoveryCommand("openclaw doctor --deep", recoveryEnv);
-  const repairHint = `Correct security.installPolicy.exec and its command permissions, then run ${deepCommand}. Covered installs and updates remain blocked until the policy check succeeds.`;
+  const env = options.env ?? process.env;
+  const selectedProfile = getSelectedCliProfile();
+  const repairCommand = formatRecoveryCommand("openclaw doctor --deep", {
+    ...env,
+    OPENCLAW_PROFILE: selectedProfile,
+  });
+  const staticCheckCommand = formatRecoveryCommand("openclaw doctor --deep", {
+    ...env,
+    OPENCLAW_PROFILE: selectedProfile ?? normalizeProfileName(env.OPENCLAW_PROFILE) ?? undefined,
+  });
+  const repairHint = `Correct security.installPolicy.exec and its command permissions, then run ${repairCommand}. Covered installs and updates remain blocked until the policy check succeeds.`;
   const lines: string[] = [
     `- Install policy enabled for: ${validation.targets.length > 0 ? validation.targets.join(", ") : "none"}`,
   ];
@@ -61,7 +67,9 @@ async function collectInstallPolicyHealthLines(
   }
 
   if (!options.deep) {
-    lines.push(`- Static checks passed. Run ${deepCommand} to execute a synthetic policy check.`);
+    lines.push(
+      `- Static checks passed. Run ${staticCheckCommand} to execute a synthetic policy check.`,
+    );
     return lines;
   }
 

@@ -102,31 +102,56 @@ it("keeps static validation errors on one terminal line", async () => {
 });
 
 it.each([
-  [undefined, "work", undefined, "openclaw doctor --deep"],
-  ["default", "work", undefined, "openclaw --profile default doctor --deep"],
-  ["work", undefined, undefined, "openclaw --profile work doctor --deep"],
-  [undefined, undefined, "demo", "openclaw --container demo doctor --deep"],
+  [undefined, "work", undefined, "openclaw doctor --deep", "openclaw --profile work doctor --deep"],
+  [undefined, "default", undefined, "openclaw doctor --deep", "openclaw doctor --deep"],
+  [
+    "default",
+    "work",
+    undefined,
+    "openclaw --profile default doctor --deep",
+    "openclaw --profile default doctor --deep",
+  ],
+  [
+    "work",
+    "default",
+    undefined,
+    "openclaw --profile work doctor --deep",
+    "openclaw --profile work doctor --deep",
+  ],
+  [
+    undefined,
+    undefined,
+    "demo",
+    "openclaw --container demo doctor --deep",
+    "openclaw --container demo doctor --deep",
+  ],
 ] as const)(
-  "keeps the selected CLI context in the install policy hints",
-  async (selected, inherited, container, expectedCommand) => {
+  "keeps the selected CLI context in the install policy hints (selected=$0 inherited=$1 container=$2)",
+  async (selected, inherited, container, expectedRepair, expectedStatic) => {
     cliProfile.selected = selected;
-    const env = {
-      ...process.env,
-      OPENCLAW_PROFILE: inherited,
-      OPENCLAW_CONTAINER_HINT: container,
-    };
-    const lines = await collectInstallPolicyHealthLines(await policyConfig("allow"), { env });
-    expect(lines.join("\n")).toContain(`Static checks passed. Run ${expectedCommand}`);
-    const onFinding = vi.fn();
-    await noteInstallPolicyHealth(
-      { security: { installPolicy: { enabled: true } } },
-      { env, onFinding },
-    );
-    expect(onFinding).toHaveBeenCalledWith(
-      expect.objectContaining({
-        fixHint: expect.stringContaining(`then run ${expectedCommand}.`),
-      }),
-    );
+    vi.stubEnv("OPENCLAW_PROFILE", inherited);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
+    try {
+      const env = {
+        ...process.env,
+        OPENCLAW_PROFILE: inherited,
+        OPENCLAW_CONTAINER_HINT: container,
+      };
+      const lines = await collectInstallPolicyHealthLines(await policyConfig("allow"), { env });
+      expect(lines.join("\n")).toContain(`Static checks passed. Run ${expectedStatic}`);
+      const onFinding = vi.fn();
+      await noteInstallPolicyHealth(
+        { security: { installPolicy: { enabled: true } } },
+        { env, onFinding },
+      );
+      expect(onFinding).toHaveBeenCalledWith(
+        expect.objectContaining({
+          fixHint: expect.stringContaining(`then run ${expectedRepair}.`),
+        }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
   },
 );
 
