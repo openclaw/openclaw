@@ -206,6 +206,7 @@ export async function initiateCall(
   }
 
   let submitted = false;
+  let acceptedId: string | undefined;
   try {
     if (ctx.isStopping()) {
       throw new Error("Voice Call manager is stopping");
@@ -250,6 +251,7 @@ export async function initiateCall(
         : {}),
     });
 
+    acceptedId = result.providerCallId;
     await ctx.mutationQueue.enqueue("state", async () => {
       if (!isCurrentCall(ctx, callRecord) || callRecord.providerCallId) {
         return;
@@ -273,10 +275,20 @@ export async function initiateCall(
       if (
         opts.requesterConsult &&
         submitted &&
-        (callRecord.providerCallId || !isRejectedCarrierRequest(err))
+        (acceptedId || callRecord.providerCallId || !isRejectedCarrierRequest(err))
       ) {
         detachCall(ctx, callRecord, "Carrier submission uncertain");
         ctx.pendingCallAdmissions.set(callId, callRecord);
+        if (acceptedId && !callRecord.providerCallId) {
+          callRecord.providerCallId = acceptedId;
+          try {
+            await persistCallRecord(ctx.storePath, callRecord, ctx.stateRuntime);
+          } catch {
+            console.warn(
+              "[voice-call] Failed to save accepted carrier ID; retaining it for recovery.",
+            );
+          }
+        }
         if (callRecord.providerCallId) {
           ctx.reconcileInterrupted?.(callRecord);
         }

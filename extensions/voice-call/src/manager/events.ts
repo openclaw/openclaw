@@ -229,10 +229,12 @@ async function processEventInQueue(
     if (retained && retained.metadata?.rejectionReason !== "inbound-policy") {
       call = ctx.activeCalls.get(retained.callId);
       if (!call) {
+        const held = ctx.pendingCallAdmissions.get(retained.callId);
         if (
           retained.metadata?.requesterConsult === true &&
           !TerminalStates.has(retained.state) &&
-          ctx.pendingCallAdmissions.get(retained.callId) &&
+          held &&
+          (!held.providerCallId || held.providerCallId === providerCallId) &&
           retained.provider === ctx.provider?.name &&
           providerCallId &&
           (providerCallId === retained.providerCallId ||

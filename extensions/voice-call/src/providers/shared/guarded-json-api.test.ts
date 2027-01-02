@@ -7,7 +7,7 @@ vi.mock("../../../api.js", () => ({
   fetchWithSsrFGuard: fetchWithSsrFGuardMock,
 }));
 
-import { guardedJsonApiRequest } from "./guarded-json-api.js";
+import { guardedJsonApiRequest, isRejectedCarrierRequest } from "./guarded-json-api.js";
 
 const DEFAULT_REQUEST = {
   url: "https://api.example.com/v1/calls",
@@ -60,6 +60,22 @@ describe("guardedJsonApiRequest", () => {
     });
     expect(release).toHaveBeenCalledTimes(1);
   });
+
+  it.each([400, 408, 503])(
+    "preserves HTTP %i classification despite an interrupted body",
+    async (status) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.error(new Error("reset"));
+        },
+      });
+      const error: unknown = await request(new Response(body, { status })).catch(
+        (err: unknown) => err,
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect(isRejectedCarrierRequest(error)).toBe(status === 400);
+    },
+  );
 
   it("rejects malformed UTF-8 provider JSON instead of returning corrupted identifiers", async () => {
     await expect(

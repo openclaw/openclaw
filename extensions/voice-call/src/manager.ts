@@ -391,7 +391,8 @@ export class CallManager {
 
   private finishInterrupted(callId: CallId, providerCallId: string | undefined, reason: EndReason) {
     return this.mutationQueue.enqueue("state", async () => {
-      if (!this.pendingCallAdmissions.has(callId)) {
+      const held = this.pendingCallAdmissions.get(callId);
+      if (!held || held.providerCallId !== providerCallId) {
         return false;
       }
       const call = await findCallInStore(this.storePath, callId, this.stateRuntime);
@@ -399,11 +400,12 @@ export class CallManager {
         !call ||
         call.callId !== callId ||
         call.metadata?.requesterConsult !== true ||
-        call.providerCallId !== providerCallId ||
+        (call.providerCallId !== undefined && call.providerCallId !== providerCallId) ||
         TerminalStates.has(call.state)
       ) {
         return false;
       }
+      call.providerCallId = providerCallId;
       markRestoredCallSkipped(call, reason);
       await persistCallRecord(this.storePath, call, this.stateRuntime);
       this.pendingCallAdmissions.delete(callId);

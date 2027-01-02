@@ -50,7 +50,10 @@ export async function guardedJsonApiRequest<T = unknown>(params: {
         await response.body?.cancel().catch(() => undefined);
         return undefined as T;
       }
-      const prefix = await readResponseTextPrefix(response, PROVIDER_ERROR_RESPONSE_MAX_BYTES);
+      const prefix = await readResponseTextPrefix(
+        response,
+        PROVIDER_ERROR_RESPONSE_MAX_BYTES,
+      ).catch(() => ({ text: "response body unavailable", truncated: false }));
       const text = redactSensitiveText(prefix.text, { mode: "tools" });
       const errorText = prefix.truncated ? `${text.trimEnd()}... [truncated]` : text;
       const error = params.createError

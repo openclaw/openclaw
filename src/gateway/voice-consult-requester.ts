@@ -13,7 +13,6 @@ import {
   resolveAgentHarnessSelectionDecision,
 } from "../agents/harness/selection-decision.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
-import { resolveOperatorModelDefault } from "../agents/operator-model-policy.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -138,18 +137,7 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
         });
         const selected =
           model ??
-          resolveOperatorModelDefault({
-            cfg: admitted.config,
-            agentId,
-            policy: admitted.authority.modelPolicy,
-            model: resolveEffectiveSessionModelRef({
-              cfg: admitted.config,
-              entry,
-              agentId,
-              sessionKey,
-            }),
-            allows: visibility.allows,
-          });
+          resolveEffectiveSessionModelRef({ cfg: admitted.config, entry, agentId, sessionKey });
         if (!selected || !visibility.allows(selected)) {
           throw unavailable();
         }

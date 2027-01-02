@@ -131,6 +131,30 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
+it("retains and retries a returned carrier ID after a failed write without redialing", async () => {
+  const { ctx, place, initiateProviderCall } = dial({ maxConcurrentCalls: 1 });
+  persist.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("write failed"));
+  const result = await place({
+    requesterConsult: {
+      sessionId: "original",
+      sessionKey: "agent:main:project",
+      lifecycleRevision: null,
+      bindCall: vi.fn(),
+      run: vi.fn(),
+    },
+  });
+  expect(result.success).toBe(false);
+  expect(ctx.activeCalls.size).toBe(0);
+  expect(ctx.pendingCallAdmissions.get(result.callId)?.providerCallId).toBe("provider-1");
+  expect(persist).toHaveBeenCalledTimes(3);
+  expect(persist).toHaveBeenLastCalledWith(
+    ctx.storePath,
+    expect.objectContaining({ providerCallId: "provider-1" }),
+    undefined,
+  );
+  expect(initiateProviderCall).toHaveBeenCalledOnce();
+});
+
 it("holds a requester dial after losing the carrier response", async () => {
   const { ctx, place, initiateProviderCall } = dial({ maxConcurrentCalls: 1 });
   initiateProviderCall.mockRejectedValueOnce(new Error("connection reset"));
