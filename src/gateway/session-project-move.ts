@@ -1,4 +1,9 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-operator-authority.types.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { resolveSessionPermissionCoreToolPolicy } from "../agents/session-permission-exec-mode.js";
 import type { WorktreeCapacityRefusal } from "../agents/worktrees/errors.js";
 import { publishTranscriptUpdate } from "../config/sessions/session-accessor.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.sqlite-transcript-reports.js";
@@ -9,6 +14,7 @@ import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-tr
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import type { MediaFact } from "../media/media-facts.js";
 import {
   captureSessionTarget,
   runSessionMutation,
@@ -54,9 +60,55 @@ export class ProjectMoveDeclinedError extends Error {
   }
 }
 
+function attachmentDisplayName(fact: MediaFact): string {
+  const candidate = (fact.fileName ?? fact.path ?? "").split(/[\\/]/u).pop()?.trim();
+  return candidate ? candidate.slice(0, 120) : "attachment";
+}
+
+// Only an already-staged copy on a plain filesystem path can be reused directly by the
+// continuation; inbound URIs and relative references still go through the stager.
+function resolveStagedAttachmentPath(value?: string): string | undefined {
+  const raw = value?.trim();
+  if (!raw || raw.startsWith("media://")) {
+    return undefined;
+  }
+  let resolved = raw;
+  if (/^file:/iu.test(resolved)) {
+    try {
+      resolved = fileURLToPath(resolved);
+    } catch {
+      return undefined;
+    }
+  }
+  return path.isAbsolute(resolved) ? path.resolve(resolved) : undefined;
+}
+
+async function isReadableRegularFile(candidate: string): Promise<boolean> {
+  try {
+    return (await fs.stat(candidate)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isPathInside(root: string | undefined, candidate: string): boolean {
+  if (!root) {
+    return false;
+  }
+  const relative = path.relative(path.resolve(root), candidate);
+  return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
+}
+
 export async function moveSessionIntoProject(params: {
   context: GatewayRequestContext;
   session: { agentId: string; sessionKey: string };
+  inputs?: readonly MediaFact[];
+  channel?: string;
+  accountId?: string;
+  /** The admitted operator ceiling from the current turn; restricts staging inside the workspace. */
+  operatorAuthority?: Pick<AdmittedRunOperatorAuthority, "participationCeiling">;
+  /** The permission mode retained by the continuation for this turn; defaults to the stored row. */
+  retainedPermissionMode?: InternalSessionEntry["permissionMode"];
   carrySource:
     | CarrySource
     | ((scope: {
@@ -224,7 +276,7 @@ export async function moveSessionIntoProject(params: {
         if (!prepared.ok) {
           throw new ProjectMoveDeclinedError(prepared.error.message, prepared.capacityRefusal);
         }
-        const worktree = prepared.value.worktree;
+        const { worktree, sessionRoot, spawnedCwd } = prepared.value;
         if (!worktree) {
           await prepared.value.rollback?.();
           throw new ProjectMoveDeclinedError("The project checkout was not allocated.");
@@ -252,11 +304,124 @@ export async function moveSessionIntoProject(params: {
           missingSessionMessage: "The conversation disappeared during the project move.",
         });
         emitSessionsChanged(context, { ...target, reason: "project" });
+        const attachmentErrorText =
+          "The conversation moved to the project, but one or more attachments from the current request could not be transferred into the new workspace (any listed under attachments were). Attach any missing files again if they are still needed.";
+        const transferInputs =
+          params.inputs?.filter((fact) => fact.url?.startsWith("media://inbound/")) ?? [];
+        const failedNames: string[] = [];
+        for (const fact of params.inputs ?? []) {
+          if (!fact.url?.startsWith("media://inbound/")) {
+            failedNames.push(attachmentDisplayName(fact));
+          }
+        }
+        let attachments: { fileName?: string; path: string; previousPath?: string }[] | undefined;
+        const nextWorkspaceDir = spawnedCwd ?? sessionRoot;
+        if (transferInputs.length > 0) {
+          const next: { fileName?: string; path: string; previousPath?: string }[] = [];
+          let failed = false;
+          if (nextWorkspaceDir) {
+            try {
+              const [{ stageSandboxMedia }, { prepareSandboxWorkspaceForSession }] =
+                await Promise.all([
+                  import("../auto-reply/reply/stage-sandbox-media.js"),
+                  import("../agents/sandbox/context.js"),
+                ]);
+              using preparedWorkspace = await prepareSandboxWorkspaceForSession({
+                config: cfg,
+                agentId: target.agentId,
+                sessionKey: target.sessionKey,
+                workspaceDir: nextWorkspaceDir,
+                abortSignal: signal,
+              });
+              // The continuation keeps the admitted turn's narrower mode; a stored row that
+              // widened during the turn must not let staging escape its workspace.
+              const continuationMode = params.retainedPermissionMode ?? entry.permissionMode;
+              const requireWorkspaceOnly =
+                params.operatorAuthority?.participationCeiling !== undefined ||
+                (continuationMode !== undefined &&
+                  resolveSessionPermissionCoreToolPolicy({ mode: continuationMode }).workspaceOnly);
+              const oldWorkspaceRoots = [workspaceDir, fileRoot];
+              for (const fact of transferInputs) {
+                if (signal?.aborted) {
+                  failedNames.push(attachmentDisplayName(fact));
+                  failed = true;
+                  break;
+                }
+                try {
+                  // A host upload already staged outside any workspace stays readable from
+                  // the continuation; keep it instead of reopening an inbound source that
+                  // may have expired. Workspace-scoped copies still need restaging.
+                  const stagedSource = resolveStagedAttachmentPath(fact.path);
+                  if (
+                    stagedSource &&
+                    !requireWorkspaceOnly &&
+                    !oldWorkspaceRoots.some((root) => isPathInside(root, stagedSource)) &&
+                    (await isReadableRegularFile(stagedSource))
+                  ) {
+                    next.push({
+                      fileName: fact.fileName,
+                      path: stagedSource,
+                      previousPath: stagedSource,
+                    });
+                    continue;
+                  }
+                  const ctx = {
+                    media: [{ ...fact, path: fact.url }],
+                    Provider: params.channel,
+                    Surface: params.channel,
+                    AccountId: params.accountId,
+                  };
+                  const { staged } = await stageSandboxMedia({
+                    ctx,
+                    sessionCtx: ctx,
+                    cfg,
+                    agentId: target.agentId,
+                    sessionKey: target.sessionKey,
+                    workspaceDir: nextWorkspaceDir,
+                    requireWorkspaceOnly,
+                    ...(preparedWorkspace ? { preparedWorkspace } : {}),
+                    abortSignal: signal,
+                    assertCurrent,
+                  });
+                  const stagedPath = staged.get(0);
+                  if (stagedPath) {
+                    next.push({
+                      fileName: fact.fileName,
+                      path: stagedPath,
+                      previousPath: fact.path,
+                    });
+                  } else {
+                    failedNames.push(attachmentDisplayName(fact));
+                    failed = true;
+                  }
+                } catch {
+                  failedNames.push(attachmentDisplayName(fact));
+                  failed = true;
+                }
+              }
+            } catch {
+              failedNames.push(...transferInputs.map(attachmentDisplayName));
+              failed = true;
+            }
+          } else {
+            failedNames.push(...transferInputs.map(attachmentDisplayName));
+            failed = true;
+          }
+          if (next.length > 0) {
+            attachments = next;
+          }
+          if (failed) {
+            log.warn("project move attachment staging failed");
+          }
+        }
+        const attachmentError = failedNames.length > 0 ? attachmentErrorText : undefined;
         return {
           status: "moved" as const,
           projectId: project.id,
           projectName: project.displayName,
           branch: worktree.branch,
+          ...(attachments ? { attachments } : {}),
+          ...(attachmentError ? { attachmentError, failedAttachments: failedNames } : {}),
           ...(carried
             ? { carried: { commit: carried.commit, unsavedFiles: carried.unsavedFiles } }
             : {}),
