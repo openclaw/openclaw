@@ -1,5 +1,6 @@
 import { scopePreparedModelRuntimeLease } from "../../agents/prepared-model-runtime-generation-scope.js";
 import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
+import { runWithQueuedMessageTrace } from "../../infra/diagnostic-events.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { getGroupThreadTurn } from "../group-thread-context.js";
 import { markCommandReplyForDelivery } from "../reply-payload.js";
@@ -51,7 +52,17 @@ export async function dispatchLowLevelChannelReplyFromConfig(
   return await dispatchReplyFromConfigWithQueuePolicy(params, !getGroupThreadTurn());
 }
 
-async function dispatchReplyFromConfigWithQueuePolicy(
+function dispatchReplyFromConfigWithQueuePolicy(
+  inputParams: DispatchFromConfigParams,
+  allowActiveQueueResolution: boolean,
+): Promise<DispatchFromConfigResult> {
+  return runWithQueuedMessageTrace(
+    () => dispatchWithSessionRefresh(inputParams, allowActiveQueueResolution),
+    inputParams.replyOptions,
+  );
+}
+
+async function dispatchWithSessionRefresh(
   inputParams: DispatchFromConfigParams,
   allowActiveQueueResolution: boolean,
 ): Promise<DispatchFromConfigResult> {

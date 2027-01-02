@@ -55,12 +55,11 @@ class PluginRecommendationRowTest {
       )
     val opened = mutableListOf<String>()
     val requested = mutableListOf<String>()
-    var inventoryRequests = 0
     val state = mutableStateOf(GatewayPluginsState(inventory = inventory))
     val adminAccess = mutableStateOf(true)
     composeRule.setContent {
       ClawDesignTheme {
-        val access = ChatPluginAccess(connected = true, adminAccess = adminAccess.value, plugins = state.value, loadListing = { requested += it }, requestInventory = { inventoryRequests++ }, open = { id, _ -> opened += id })
+        val access = ChatPluginAccess(connected = true, adminAccess = adminAccess.value, plugins = state.value, loadListing = { requested += it }, open = { id, _ -> opened += id })
         CompositionLocalProvider(LocalChatPluginAccess provides access) { Message("assistant") }
       }
     }
@@ -69,7 +68,6 @@ class PluginRecommendationRowTest {
     composeRule.onNodeWithText("Built-in · Enabled").assertExists()
     composeRule.runOnIdle {
       assertEquals(setOf("ch_github", "ch_diffs"), requested.toSet())
-      assertEquals(1, inventoryRequests)
       state.value = state.value.copy(listings = mapOf("ch_github" to GatewayPluginListingState.Loaded(listing)))
     }
     composeRule.onNodeWithText("@openclaw · Official").assertExists()
@@ -110,7 +108,6 @@ class PluginRecommendationRowTest {
       role = role,
       live = false,
       content = recommendations.map { ChatMessageContent(type = "clawhub", pluginRecommendation = it) },
-      timestampMs = 1L,
       onReplyMessage = {},
       sessionActionsEnabled = false,
       onRewindMessage = {},

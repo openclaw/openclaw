@@ -15,7 +15,6 @@ import ai.openclaw.app.ui.pluginSourceLabel
 import ai.openclaw.app.ui.pluginStatusLabel
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,7 +43,6 @@ internal class ChatPluginAccess(
   val adminAccess: Boolean,
   val plugins: GatewayPluginsState,
   val loadListing: (String) -> Unit,
-  val requestInventory: () -> Unit = {},
   val open: (catalogId: String, name: String) -> Unit,
 ) {
   fun listing(catalogId: String): GatewayPluginListing? = (plugins.listings[catalogId] as? GatewayPluginListingState.Loaded)?.listing
@@ -66,6 +64,7 @@ internal val LocalChatPluginAccess = compositionLocalOf<ChatPluginAccess?> { nul
 internal fun ChatPluginHost(
   viewModel: MainViewModel,
   onOpenGatewaySettings: () -> Unit,
+  chatInfoOpen: Boolean = false,
   content: @Composable () -> Unit,
 ) {
   val plugins by viewModel.pluginsState.collectAsState()
@@ -75,11 +74,7 @@ internal fun ChatPluginHost(
   val sessionKey by viewModel.chatSessionKey.collectAsState()
   var openId by rememberSaveable(sessionKey) { mutableStateOf<String?>(null) }
   var openName by rememberSaveable { mutableStateOf("") }
-  var inventoryRequested by remember { mutableStateOf(false) }
-  val inventoryMissing = inventoryRequested && connected && plugins.inventory == null && !plugins.refreshFailed
-  LaunchedEffect(inventoryMissing) {
-    if (inventoryMissing) viewModel.refreshPlugins()
-  }
+  LaunchedEffect(chatInfoOpen) { if (chatInfoOpen) openId = null }
   val access =
     remember(plugins, connected, adminAccess) {
       ChatPluginAccess(
@@ -87,7 +82,6 @@ internal fun ChatPluginHost(
         adminAccess = adminAccess,
         plugins = plugins,
         loadListing = viewModel::loadPluginListing,
-        requestInventory = { inventoryRequested = true },
         open = { id, name ->
           focusManager.clearFocus()
           openName = name
@@ -109,27 +103,19 @@ internal fun ChatPluginHost(
 
 @Composable
 internal fun PluginRecommendations(recommendations: List<ChatPluginRecommendation>) {
-  val access = LocalChatPluginAccess.current
-  LaunchedEffect(access == null) { access?.requestInventory?.invoke() }
-  BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp)) {
-    val compact = maxWidth <= 340.dp
-    Column(
-      modifier =
-        Modifier
-          .fillMaxWidth()
-          .background(ClawTheme.colors.surface, RoundedCornerShape(20.dp))
-          .padding(6.dp),
-    ) {
-      recommendations.forEach { PluginRecommendationRow(it, compact) }
-    }
+  Column(
+    modifier =
+      Modifier
+        .fillMaxWidth()
+        .background(ClawTheme.colors.surface, RoundedCornerShape(20.dp))
+        .padding(6.dp),
+  ) {
+    recommendations.forEach { PluginRecommendationRow(it) }
   }
 }
 
 @Composable
-private fun PluginRecommendationRow(
-  recommendation: ChatPluginRecommendation,
-  compact: Boolean,
-) {
+private fun PluginRecommendationRow(recommendation: ChatPluginRecommendation) {
   val access = LocalChatPluginAccess.current
   LaunchedEffect(recommendation.id, access?.connected) {
     if (access?.connected == true && access.plugins.listings[recommendation.id] == null) access.loadListing(recommendation.id)
@@ -140,8 +126,7 @@ private fun PluginRecommendationRow(
     detail = recommendationDetail(recommendation, plugin, access),
     icon = pluginIcon(plugin?.category ?: access?.listing(recommendation.id)?.category),
     emphasized = true,
-    horizontalPadding = if (compact) 6.dp else 12.dp,
-    spacing = if (compact) 8.dp else 12.dp,
+    spacing = 12.dp,
     detailSpacing = 2.dp,
     onClick = access?.let { { it.open(recommendation.id, recommendation.name) } },
   )
@@ -156,11 +141,11 @@ private fun recommendationDetail(
   val listing = access?.listing(recommendation.id)
   val standing =
     when {
-      listing == null -> return if (recommendation.official) nativeString("Official") else nativeString("ClawHub")
+      listing == null -> return if (recommendation.official) nativeString("Official") else "ClawHub"
       listing.installed -> return nativeString("Installed")
       listing.install != null && !access.adminAccess -> nativeString("Admin required")
       listing.official -> nativeString("Official")
-      else -> nativeString("ClawHub")
+      else -> "ClawHub"
     }
   return listOfNotNull(listing.publisherHandle, standing).joinToString(" · ")
 }

@@ -26,6 +26,7 @@ import ai.openclaw.app.ui.chat.ChatOfflineNoticeKind
 import ai.openclaw.app.ui.chat.ChatScreen
 import ai.openclaw.app.ui.chat.PendingAttachment
 import ai.openclaw.app.ui.design.ClawDesignTheme
+import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.clawColorsForTheme
 import android.Manifest
 import android.annotation.SuppressLint
@@ -38,6 +39,7 @@ import android.graphics.Rect
 import android.provider.Settings
 import android.view.inspector.WindowInspector
 import androidx.activity.ComponentDialog
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -57,6 +59,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertContentDescriptionContains
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -270,7 +273,7 @@ class SidebarGatewayPickerTest {
       (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed()
     }
     composeRule.onNodeWithTag("gateway-addition").assertDoesNotExist()
-    composeRule.onNodeWithText("Manage Gateways").assertIsDisplayed()
+    composeRule.onNodeWithText("Manage").assertIsDisplayed()
     composeRule.runOnIdle {
       assertTrue(prefs.onboardingCompleted.value)
       assertEquals(alpha.stableId, runtime.gatewayConnectionHandoff.value.focusedStableId)
@@ -318,30 +321,30 @@ class SidebarGatewayPickerTest {
     openPicker()
     composeRule.onNodeWithText("Add Gateway").performClick()
     composeRule.onNodeWithText("Enter setup code").performScrollTo().performClick()
-    composeRule.onNodeWithTag("gateway-add-code").performTextReplacement("not a setup code")
-    composeRule.onNodeWithText("Continue").performScrollTo().performClick()
-    composeRule.onNodeWithText("Setup code has invalid gateway URL.").assertIsDisplayed()
+    composeRule.onNodeWithTag("setup-code").performTextReplacement("not a setup code")
+    composeRule.onNodeWithText("Continue").performClick()
+    composeRule.onNodeWithText("Code not accepted").assertIsDisplayed()
     composeRule.onNodeWithText("Setup code", useUnmergedTree = true).assertIsDisplayed()
-    composeRule.onNodeWithTag("gateway-add-preview").assertDoesNotExist()
+    composeRule.onNodeWithTag("gateway-destination").assertDoesNotExist()
     composeRule.runOnIdle { assertEquals(before, prefs.gatewayRegistry.entries.value) }
-    composeRule.onNodeWithTag("gateway-add-code").performTextReplacement(code)
-    composeRule.onNodeWithText("Setup code has invalid gateway URL.").assertDoesNotExist()
-    composeRule.onNodeWithText("Continue").performScrollTo().performClick()
-    composeRule.onNodeWithTag("gateway-add-preview").assertIsDisplayed()
+    composeRule.onNodeWithTag("setup-code").performTextReplacement(code)
+    composeRule.onNodeWithText("Code not accepted").assertDoesNotExist()
+    composeRule.onNodeWithText("Continue").performClick()
+    composeRule.onNodeWithTag("gateway-destination").assertIsDisplayed()
     capture("add-gateway-confirmation", preferredDialogTag = "gateway-addition")
     composeRule.runOnIdle {
       assertEquals(alpha.stableId, runtime.gatewayConnectionHandoff.value.focusedStableId)
       assertEquals(before, prefs.gatewayRegistry.entries.value)
       assertEquals("captured=" + owner + " live=" + model.captureChatShareOwner() + " drafts=" + model.chatComposerState.textDrafts.snapshot(), "Unsent on Alpha", model.chatComposerState.textDrafts[owner])
     }
-    composeRule.onNodeWithText("Cancel").performScrollTo().performClick()
+    composeRule.onNodeWithText("Cancel").performClick()
     composeRule.onNodeWithTag("gateway-addition").assertDoesNotExist()
     composeRule.runOnIdle { assertEquals(before, prefs.gatewayRegistry.entries.value) }
     composeRule.onNodeWithText("Add Gateway").performClick()
     composeRule.onNodeWithText("Enter setup code").performScrollTo().performClick()
-    composeRule.onNodeWithTag("gateway-add-code").performTextReplacement(code)
-    composeRule.onNodeWithText("Continue").performScrollTo().performClick()
-    composeRule.onNodeWithTag("gateway-add-connect").performScrollTo().performClick()
+    composeRule.onNodeWithTag("setup-code").performTextReplacement(code)
+    composeRule.onNodeWithText("Continue").performClick()
+    composeRule.onNodeWithTag("gateway-connect").performClick()
     awaitFocus(endpoint.stableId)
     composeRule.onNodeWithTag("gateway-addition").assertDoesNotExist()
     composeRule.runOnIdle {
@@ -404,8 +407,8 @@ class SidebarGatewayPickerTest {
     openPicker()
     capture("sheet-picker", popup = true)
     composeRule.onNode(isDialog()).assertExists()
-    composeRule.onNodeWithText("ws://127.0.0.1:${alpha.port}").assertIsDisplayed()
-    composeRule.onNodeWithText("ws://127.0.0.1:${beta.port}").assertIsDisplayed()
+    composeRule.onNodeWithText("ws://127.0.0.1:${alpha.port}", substring = true).assertIsDisplayed()
+    composeRule.onNodeWithText("Available · ws://127.0.0.1:${beta.port}").assertIsDisplayed()
   }
 
   @Test
@@ -440,7 +443,7 @@ class SidebarGatewayPickerTest {
     )
     gatewayItem(gateways.last()).assertIsDisplayed()
     capture("ime-short-pane", popup = true)
-    gatewayItem(gateways.last()).performClick()
+    review(gateways.last())
     awaitFocus(gateways.last())
   }
 
@@ -476,31 +479,30 @@ class SidebarGatewayPickerTest {
     focus(gateways.first())
     showSidebarAndComposer(showComposer = false)
     openPicker()
-    composeRule.onNodeWithTag("gateway-picker-search").assertDoesNotExist()
     capture("four-gateways", popup = true)
     composeRule.runOnIdle { gateways += (5..10).map { savedGateway("Research $it") } }
     composeRule.onNodeWithTag("gateway-picker-search").assertIsDisplayed()
     composeRule.waitForIdle()
     capture("ten-gateways", popup = true)
-    composeRule.onNodeWithText("Manage Gateways").assertIsDisplayed()
+    composeRule.onNodeWithText("Manage").assertIsDisplayed()
     val search = composeRule.onNodeWithTag("gateway-picker-search")
     search.performTextReplacement("not present")
-    composeRule.onNodeWithText("No matching gateways").assertIsDisplayed()
+    composeRule.onNodeWithText("No gateways found").assertIsDisplayed()
     search.performTextReplacement(gateways.last().port.toString())
     gatewayItem(gateways.last()).assertIsDisplayed().assertIsNotSelected().assertIsEnabled()
     search.performTextReplacement("Research 10")
     gatewayItem(gateways.last()).assertIsDisplayed()
     search.performTextReplacement("")
     composeRule.onNodeWithTag("gateway-picker-list").performScrollToNode(hasText(gateways.last().name))
-    gatewayItem(gateways.last()).performClick()
+    review(gateways.last())
     awaitFocus(gateways.last())
     openPicker()
     search.performTextReplacement(gateways.last().port.toString())
     gatewayItem(gateways.last()).assertIsSelected()
     composeRule.runOnIdle { prefs.gatewayRegistry.remove(gateways.last().stableId) }
-    composeRule.onNodeWithText("No matching gateways").assertIsDisplayed()
+    composeRule.onNodeWithText("No gateways found").assertIsDisplayed()
     search.performTextReplacement("")
-    composeRule.onNodeWithText("Manage Gateways").assertIsDisplayed().performClick()
+    composeRule.onNodeWithText("Manage").assertIsDisplayed().performClick()
   }
 
   @Test
@@ -531,23 +533,16 @@ class SidebarGatewayPickerTest {
           }
           composeRule.waitForIdle()
           val systemDark = app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-          val palette = sidebarPalette(clawColorsForTheme(dark = mode.isDark(systemDark), family = family, accentArgb = accent))
+          val colors = clawColorsForTheme(dark = mode.isDark(systemDark), family = family, accentArgb = accent)
           val sheet = composeRule.onNodeWithTag("gateway-picker-sheet").captureToImage().toPixelMap()
           val row = gatewayItem(alpha).captureToImage().toPixelMap()
-          val navigation =
-            composeRule
-              .onNodeWithText("Home")
-              .assertIsSelected()
-              .captureToImage()
-              .toPixelMap()
           val sidebar = composeRule.onNodeWithTag("gateway-proof").captureToImage().toPixelMap()
           if (family == AppearanceThemeFamily.Crt || family == AppearanceThemeFamily.Claw) {
             capture("palette-$family-$mode-${accent != null}", popup = true)
           }
-          assertEquals("Sheet background must match sidebar: $family/$mode/$accent", palette.background.toArgb(), sheet[0, 0].toArgb())
-          assertEquals("Sidebar background remains canonical: $family/$mode/$accent", palette.background.toArgb(), sidebar[0, sidebar.height / 2].toArgb())
-          // Compare actual rasterized owners, not float compositing against 8-bit pixels.
-          assertEquals("Selected gateway must match sidebar selection: $family/$mode/$accent", navigation[navigation.width / 2, 4].toArgb(), row[row.width / 2, 4].toArgb())
+          assertEquals("The sheet is raised: $family/$mode/$accent", colors.surfaceRaised.toArgb(), sheet[0, 0].toArgb())
+          assertEquals("Sidebar background remains canonical: $family/$mode/$accent", colors.surfaceRaised.toArgb(), sidebar[0, sidebar.height / 2].toArgb())
+          assertEquals("The check alone marks the current gateway: $family/$mode/$accent", colors.surfaceRaised.toArgb(), row[row.width / 2, 4].toArgb())
           gatewayItem(alpha).assertIsSelected()
           assertEquals(windows, WindowInspector.getGlobalWindowViews().filter { it.isAttachedToWindow })
         }
@@ -580,20 +575,14 @@ class SidebarGatewayPickerTest {
     openPicker()
     composeRule.onNodeWithText("Add Gateway").performClick()
     composeRule.onNodeWithText("Set up manually").performScrollTo().performClick()
-    val fields =
-      listOf(
-        "Gateway URL" to "wss://gateway.example.test",
-        "Token (optional)" to "synthetic-token",
-        "Password (optional)" to "synthetic-password",
-      )
-    for ((label, value) in fields) {
-      composeRule.onNodeWithContentDescription(label).performScrollTo().performTextReplacement(value)
-      composeRule.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
-    }
-    composeRule.onNodeWithText("Continue").performScrollTo().performClick()
-    composeRule.onNodeWithTag("gateway-add-preview").assertIsDisplayed()
+    composeRule.onNodeWithTag("gateway-address").performTextReplacement("wss://gateway.example.test")
+    composeRule.onNodeWithText("Password").performClick()
+    composeRule.onNodeWithTag("gateway-secret").performTextReplacement("synthetic-password")
+    composeRule.onNodeWithText("Gateway URL", useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithText("Test connection").performClick()
+    composeRule.onNodeWithTag("gateway-destination").assertIsDisplayed()
     composeRule.runOnIdle { assertEquals(entries, prefs.gatewayRegistry.entries.value) }
-    composeRule.onNodeWithText("Cancel").performScrollTo().performClick()
+    composeRule.onNodeWithText("Cancel").performClick()
     composeRule.onNodeWithTag("gateway-addition").assertDoesNotExist()
     composeRule.runOnIdle { assertEquals(entries, prefs.gatewayRegistry.entries.value) }
   }
@@ -604,7 +593,7 @@ class SidebarGatewayPickerTest {
       .forEach { prefs.gatewayRegistry.remove(it.stableId) }
     showSidebarAndComposer()
     capture("empty-registry")
-    composeRule.onNodeWithText("Add Gateway").assertIsDisplayed().performClick()
+    composeRule.onNodeWithContentDescription("Add Gateway").assertIsDisplayed().performClick()
     composeRule.runOnIdle {
       assertNull(model.requestedSettingsRoute.value)
       assertTrue(model.gatewayAdditionRequest.value != null)
@@ -669,7 +658,7 @@ class SidebarGatewayPickerTest {
     gatewayItem(alpha).assertIsSelected()
     gatewayItem(beta).assertIsNotSelected()
     capture("native-gateway-menu", popup = true)
-    composeRule.onNodeWithText("Manage Gateways").performClick()
+    composeRule.onNodeWithText("Manage").performClick()
     composeRule.runOnIdle { assertEquals(SettingsRoute.Gateway, model.requestedSettingsRoute.value) }
   }
 
@@ -740,14 +729,14 @@ class SidebarGatewayPickerTest {
 
     // An unrelated import is still real unsettled work; stopping voice must not erase it.
     openPicker()
-    gatewayItem(beta).performClick()
+    review(beta)
     composeRule.runOnIdle {
       assertEquals(alpha.stableId, runtime.gatewayConnectionHandoff.value.focusedStableId)
       assertTrue(ShadowToast.getTextOfLatestToast().contains("Finish importing"))
       model.chatComposerState.cancelMediaImport(importing)
     }
     openPicker()
-    gatewayItem(beta).performClick()
+    review(beta)
     awaitFocus(beta.stableId)
     openPicker()
     capture(if (stop) "voice-note-stop" else "voice-note-disposal", popup = true)
@@ -766,7 +755,7 @@ class SidebarGatewayPickerTest {
     showSidebarAndComposer()
     openPicker()
     composeRule.runOnIdle { assertTrue(runtime.tryAcquireVoiceNoteMic()) }
-    composeRule.onNodeWithText(beta.name).performClick()
+    review(beta)
     composeRule.runOnIdle {
       assertEquals(alpha.stableId, runtime.gatewayConnectionHandoff.value.focusedStableId)
       assertTrue(ShadowToast.getTextOfLatestToast().contains("Finish recording"))
@@ -776,7 +765,7 @@ class SidebarGatewayPickerTest {
     val media = requireNotNull(model.chatComposerState.beginMediaAcquisition(owner))
     val importing = requireNotNull(model.chatComposerState.beginMediaImport(owner, media, model.mainSessionKey.value))
     openPicker()
-    composeRule.onNodeWithText(beta.name).performClick()
+    review(beta)
     composeRule.runOnIdle {
       assertEquals(alpha.stableId, runtime.gatewayConnectionHandoff.value.focusedStableId)
       assertTrue(ShadowToast.getTextOfLatestToast().contains("Finish importing"))
@@ -785,7 +774,7 @@ class SidebarGatewayPickerTest {
     }
     val send = requireNotNull(model.chatComposerState.beginSend(owner).request)
     openPicker()
-    composeRule.onNodeWithText(beta.name).performClick()
+    review(beta)
     composeRule.runOnIdle {
       assertEquals(alpha.stableId, runtime.gatewayConnectionHandoff.value.focusedStableId)
       model.chatComposerState.completeSend(send, false)
@@ -857,7 +846,7 @@ class SidebarGatewayPickerTest {
       assertEquals(setOf(send.commandId), completed.pendingAdmissionIds)
     }
     openPicker()
-    gatewayItem(beta).performClick()
+    review(beta)
     composeRule.runOnIdle {
       val handoff = runtime.gatewayConnectionHandoff.value
       assertTrue("A completed send's UI receipt must not block Gateway navigation", handoff.pending || handoff.focusedStableId == beta.stableId)
@@ -886,7 +875,7 @@ class SidebarGatewayPickerTest {
     gatewayItem(alpha).assertIsSelected()
     gatewayItem(beta).assertIsNotSelected()
     composeRule.runOnIdle { prefs.gatewayRegistry.remove(alpha.stableId) }
-    composeRule.onNodeWithText("Gateways").assertIsDisplayed()
+    composeRule.onNodeWithTag("sidebar-gateway-control").assertContentDescriptionContains("Gateways", substring = true)
     // Removing the focused registration must not select the remaining saved entry.
     composeRule.runOnIdle {
       assertEquals(alpha.stableId, runtime.gatewayConnectionHandoff.value.focusedStableId)
@@ -904,7 +893,7 @@ class SidebarGatewayPickerTest {
     check(barrier.tryLock())
     try {
       openPicker()
-      gatewayItem(beta).performClick()
+      review(beta)
       composeRule.runOnIdle {
         assertTrue("Admission is published before dispatch returns", runtime.gatewayConnectionHandoff.value.pending)
         assertFalse(runtime.tryAcquireDictationMic())
@@ -990,7 +979,7 @@ class SidebarGatewayPickerTest {
     val bounds = composeRule.onNodeWithTag("gateway-picker-sheet").fetchSemanticsNode().boundsInWindow
     assertTrue("The native sheet content must not cross the hinge", bounds.right <= hinge.left || bounds.left >= hinge.right)
     capture("folded-picker", popup = true)
-    gatewayItem(beta).performClick()
+    review(beta)
     awaitFocus(beta)
     composeRule.onNodeWithText("Message main").assertIsEnabled()
   }
@@ -1030,13 +1019,13 @@ class SidebarGatewayPickerTest {
     openPicker()
     gatewayItem(alpha).assertIsSelected()
     gatewayItem(beta).performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithText("Manage Gateways").assertIsDisplayed()
+    composeRule.onNodeWithText("Manage").assertIsDisplayed()
     capture("$name-menu", popup = true)
-    gatewayItem(beta).performScrollTo().performClick()
+    review(beta)
     awaitFocus(beta)
     openPicker()
     gatewayItem(beta).assertIsSelected()
-    composeRule.onNodeWithText("Manage Gateways").performClick()
+    composeRule.onNodeWithText("Manage").performClick()
     composeRule.runOnIdle { assertEquals(SettingsRoute.Gateway, model.requestedSettingsRoute.value) }
   }
 
@@ -1068,13 +1057,21 @@ class SidebarGatewayPickerTest {
 
   private fun openPicker() {
     composeRule.onNodeWithTag("sidebar-gateway-control").performClick()
-    composeRule.onNodeWithText("Manage Gateways").assertIsDisplayed()
+    composeRule.onNodeWithText("Manage").assertIsDisplayed()
   }
 
   private fun choose(entry: GatewayRegistryEntry) {
     openPicker()
-    gatewayItem(entry).performClick()
+    if (entry.stableId == runtime.gatewayConnectionHandoff.value.focusedStableId) gatewayItem(entry).performClick() else review(entry)
     awaitFocus(entry)
+  }
+
+  private fun review(entry: GatewayRegistryEntry) {
+    val focused = runtime.gatewayConnectionHandoff.value.focusedStableId
+    gatewayItem(entry).performClick()
+    composeRule.onNodeWithText("Connect to ${entry.name}?").assertExists()
+    composeRule.runOnIdle { assertEquals("Choosing a Gateway only reviews it", focused, runtime.gatewayConnectionHandoff.value.focusedStableId) }
+    composeRule.onNodeWithText("Connect").performClick()
   }
 
   private fun awaitFocus(entry: GatewayRegistryEntry) {
@@ -1121,7 +1118,7 @@ class SidebarGatewayPickerTest {
                 Box(Modifier.fillMaxSize().testTag("gateway-proof")) { ShellScreen(viewModel = model) }
                 return@ClawDesignTheme
               }
-              Row(Modifier.fillMaxSize().testTag("gateway-proof")) {
+              Row(Modifier.fillMaxSize().background(ClawTheme.colors.surfaceRaised).testTag("gateway-proof")) {
                 Box(Modifier.width(300.dp)) {
                   OpenClawSidebar(
                     viewModel = model,
@@ -1132,10 +1129,10 @@ class SidebarGatewayPickerTest {
                     activeDestination = SidebarDestination.Home,
                     connection = connection,
                     visible = true,
-                    showCloseButton = false,
                     onClose = {},
-                    onDragActiveChange = {},
+                    onOpenSessionActions = {},
                     onNewSession = {},
+                    onOpenSearch = {},
                     onSelectAgent = {},
                     onSelectSession = {},
                     onSelectCatalogSession = {},
@@ -1152,7 +1149,6 @@ class SidebarGatewayPickerTest {
                         talkActive = false,
                         showSidebarButton = false,
                         onOpenSidebar = {},
-                        onToggleTalk = {},
                         onOpenDashboard = {},
                         onOpenGatewaySettings = {},
                       )

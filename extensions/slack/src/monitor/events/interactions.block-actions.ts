@@ -142,16 +142,21 @@ async function authorizeSlackBlockAction(
   params: SlackBlockActionContext,
   senderAuthentication?: "verified" | "asserted",
 ): Promise<SlackBlockActionAuthorization> {
-  const auth = await authorizeSlackSystemEventSender({
-    ctx: params.ctx,
-    senderAuthentication,
-    eventScope: params.eventScope,
-    senderId: params.parsed.userId,
-    channelId: params.parsed.channelId,
-    channelType: params.parsed.channelId ? undefined : "im",
-    expectedSenderId: params.parsed.userId,
-    interactiveEvent: true,
-  });
+  const authorize = () =>
+    authorizeSlackSystemEventSender({
+      ctx: params.ctx,
+      senderAuthentication,
+      eventScope: params.eventScope,
+      senderId: params.parsed.userId,
+      channelId: params.parsed.channelId,
+      channelType: params.parsed.channelId ? undefined : "im",
+      expectedSenderId: params.parsed.userId,
+      interactiveEvent: true,
+    });
+  let auth = await authorize();
+  if (isConversationUnverified(auth)) {
+    auth = await authorize();
+  }
   if (!auth.allowed) {
     params.ctx.runtime.log?.(
       `slack:interaction drop action=${params.parsed.actionId} user=${params.parsed.userId} channel=${params.parsed.channelId ?? "unknown"} reason=${auth.reason ?? "unauthorized"}`,

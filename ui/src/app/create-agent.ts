@@ -1,7 +1,8 @@
+import { isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { routeIdFromPath } from "../app-route-paths.ts";
 import { t } from "../i18n/index.ts";
 import { registerAgentCreationEnglish } from "../i18n/locales/en-agent-creation.ts";
-import { AgentCreationUncertainError } from "../lib/agents/creation-recovery.runtime.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
 import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
@@ -16,9 +17,27 @@ import { patchSettings } from "./settings.ts";
 
 registerAgentCreationEnglish();
 
+function reconnected(gateway: ApplicationContext["gateway"], client: unknown): Promise<void> {
+  const ready = () =>
+    gateway.snapshot.client !== client ||
+    !["starting", "connecting", "reconnecting"].includes(gateway.snapshot.phase);
+  if (ready()) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const stop = gateway.subscribe(() => {
+      if (ready()) {
+        stop();
+        resolve();
+      }
+    });
+  });
+}
+
 export async function createApplicationAgent(
   context: ApplicationContext,
   identity?: { name: string; avatar: string | null },
+  onFailed?: (error: string) => void,
 ): Promise<void> {
   const snapshot = context.gateway.snapshot;
   if (!canCallGatewayMethod(snapshot, "agents.create", "operator.admin")) {
@@ -28,7 +47,11 @@ export async function createApplicationAgent(
         : isGatewayMethodAdvertised(snapshot, "agents.create") !== true
           ? "agentChip.creationUnsupported"
           : "agentChip.creationUnavailable";
-    showToast({ severity: "error", message: t(reason), durationMs: 12_000 });
+    if (onFailed) {
+      onFailed(t(reason));
+    } else {
+      showToast({ severity: "error", message: t(reason), durationMs: 12_000 });
+    }
     return;
   }
   const client = context.gateway.snapshot.client;
@@ -50,37 +73,59 @@ export async function createApplicationAgent(
   };
   try {
     const name = identity?.name.trim() || t("agentChip.newAgent");
-    const result = await context.agents.create(
-      name,
-      (agentId) => {
-        creation.sessionKey = buildAgentMainSessionKey({
-          agentId,
-          mainKey: resolveUiConfiguredMainKey({
-            agentsList: context.agents.state.agentsList,
-            hello: context.gateway.snapshot.hello,
-          }),
-        });
-        const target = sessionNavigationTarget({
-          context,
-          face: "chat",
-          sessionKey: creation.sessionKey,
-          agentId,
-          preferenceDerivedFace: true,
-          exactKey: true,
-        });
-        clearPending = context.chatSubmissions.beginCreate({
-          creation,
-          message: null,
-          displayName: name,
-          canDisplay: () =>
-            context.gateway.snapshot.client === client &&
-            context.router.getState().location.pathname === target.options.pathname,
-        });
-        context.navigate("chat", target.options);
-        location = context.router.getState().location;
-      },
-      identity?.avatar ? { avatar: identity.avatar } : undefined,
-    );
+    const attempt = { started: false };
+    const create = () => {
+      attempt.started = false;
+      return context.agents.create(
+        name,
+        open,
+        identity?.avatar ? { avatar: identity.avatar } : undefined,
+      );
+    };
+    const open = (agentId: string) => {
+      attempt.started = true;
+      if (creation.sessionKey) {
+        return;
+      }
+      creation.sessionKey = buildAgentMainSessionKey({
+        agentId,
+        mainKey: resolveUiConfiguredMainKey({
+          agentsList: context.agents.state.agentsList,
+          hello: context.gateway.snapshot.hello,
+        }),
+      });
+      const target = sessionNavigationTarget({
+        context,
+        face: "chat",
+        sessionKey: creation.sessionKey,
+        agentId,
+        preferenceDerivedFace: true,
+        exactKey: true,
+      });
+      clearPending = context.chatSubmissions.beginCreate({
+        creation,
+        message: null,
+        displayName: name,
+        canDisplay: () =>
+          context.gateway.snapshot.client === client &&
+          context.router.getState().location.pathname === target.options.pathname,
+      });
+      context.navigate("chat", target.options);
+      location = context.router.getState().location;
+    };
+    let result = await create();
+    while (!result && attempt.started && context.gateway.snapshot.client === client) {
+      await reconnected(context.gateway, client);
+      if (context.gateway.snapshot.client !== client) {
+        break;
+      }
+      if (context.gateway.snapshot.phase !== "connected") {
+        throw new Error(
+          context.gateway.snapshot.lastError ?? t("agentChip.creationRequiresConnection"),
+        );
+      }
+      result = await create();
+    }
     if (!result || context.gateway.snapshot.client !== client || !client) {
       if (context.gateway.snapshot.client === client) {
         restoreUncreatedChat();
@@ -115,19 +160,27 @@ export async function createApplicationAgent(
     if (context.gateway.snapshot.client !== client) {
       return;
     }
+    const accountProblem =
+      isGatewayProtocolResponseError(error) &&
+      isRecord(error.details) &&
+      error.details.accountProblem === true;
+    const message = t(
+      created
+        ? "agentChip.chatStartFailed"
+        : accountProblem
+          ? "agentChip.creationAccountFailed"
+          : "agentChip.creationFailed",
+      { error: formatUiError(error) },
+    );
     if (!created) {
+      const waiting = ownsForeground();
       restoreUncreatedChat();
+      if (waiting && onFailed) {
+        onFailed(message);
+        return;
+      }
     }
-    showToast({
-      severity: created ? "warning" : "error",
-      message:
-        error instanceof AgentCreationUncertainError
-          ? error.message
-          : t(created ? "agentChip.chatStartFailed" : "agentChip.creationFailed", {
-              error: formatUiError(error),
-            }),
-      durationMs: 12_000,
-    });
+    showToast({ severity: created ? "warning" : "error", message, durationMs: 12_000 });
   } finally {
     clearPending();
   }

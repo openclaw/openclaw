@@ -35,7 +35,6 @@ import { withExecRequestTurn } from "../../infra/exec-request-context.js";
 import { readPersistedMediaFacts } from "../../media/media-facts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
-import { resolveActiveReplyRunOwnerForSignal } from "../../sessions/session-controller.barriers.js";
 import { hasEarlierWaitingInput } from "../../sessions/session-controller.mailbox-source.js";
 import { trackSessionControllerSourceWork } from "../../sessions/session-controller.mailbox.js";
 import {
@@ -45,6 +44,7 @@ import {
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { getOperationBackendRunIds } from "../../sessions/session-controller.state.js";
+import { producerCompletionByOperation } from "../../sessions/session-controller.storage.js";
 import { isPersonInput } from "../../sessions/session-participant-input.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
@@ -56,6 +56,7 @@ import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/age
 import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
 import { updateChatRunProvider } from "../chat-abort.js";
 import { discardPreparedInboundMedia } from "../chat-attachments.js";
+import { isRestoredInputPaused } from "../queued-chat-input-admission.js";
 import { recordSessionOperatorSource } from "../session-operator-sources.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { prepareGatewaySkillLibraryTurn } from "../skill-library-authoring.js";
@@ -282,16 +283,22 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
   });
   bindReplySourcePreparationRetry(admission.sourceRef.input, retryDispatch);
   let waitingEntry = admission.admittedSessionEntry ?? admission.initialSessionEntry;
+  const readWaitingEntry = () =>
+    (waitingEntry =
+      getSessionRowProjection(context)?.readCapabilityEntry({
+        agentId,
+        storePath,
+        key: sessionKey,
+      })?.entry ?? waitingEntry);
+  runWithoutSessionActorStorage(() => {
+    if (isRestoredInputPaused(session.clientRunId, readWaitingEntry())) {
+      admission.sourceRef.input.paused = true;
+    }
+  });
   admission.sourceRef.input.chatAwaitsResult = () =>
-    runWithoutSessionActorStorage(() => {
-      waitingEntry =
-        getSessionRowProjection(context)?.readCapabilityEntry({
-          agentId,
-          storePath,
-          key: sessionKey,
-        })?.entry ?? waitingEntry;
-      return isChatSendSessionAwaitingResult(session, waitingEntry);
-    });
+    runWithoutSessionActorStorage(() =>
+      isChatSendSessionAwaitingResult(session, readWaitingEntry()),
+    );
   const {
     emit: emitServerTiming,
     emitFirstAssistant: emitFirstAssistantServerTiming,
@@ -301,6 +308,7 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
   async function settleFailurePresentation() {
     const presentation = activeRunAbort.entry.adapter.chatFailurePresentation;
     if (!presentation?.event) {
+      delete activeRunAbort.entry.adapter.chatFailurePresentation;
       return;
     }
     let notice: string | undefined;
@@ -504,6 +512,21 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
           assertWorkspaceRunOwnership?.();
           applyChatSendManagedMedia(ctx, pluginBoundMedia, managedMediaApplyMode);
           phase?.mark("replyInitialization");
+          const { adapter } = activeRunAbort.entry;
+          const prepareFailurePresentation = (runId = clientRunId) => {
+            if (
+              !adapter.chatFailurePresentation &&
+              !replyDispatchRun &&
+              adapter.controlUiVisible !== false &&
+              isInternalSourceReplyChannel(ctx) &&
+              getRpcSourceForGateway(runId, context.resolveGatewayContext) ===
+                admission.sourceRef &&
+              getGlobalHookRunner()?.hasHooks("reply_payload_sending")
+            ) {
+              adapter.chatFailurePresentation = createDeferredCore<string | null | undefined>();
+            }
+          };
+          prepareFailurePresentation();
           const onAgentRunStart: NonNullable<GetReplyOptions["onAgentRunStart"]> = (
             runId,
             _identity,
@@ -516,25 +539,26 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
             if (activeRunAbort.markExecutionStarted()) {
               admission.armOperatorRunCancellation();
               const source = activeRunAbort.entry;
-              const producer =
-                source && resolveActiveReplyRunOwnerForSignal(source.input.abortSignal)?.producer;
-              if (source && producer) {
-                armAbortedPartialFallback({ context, runId: clientRunId, entry: source, producer });
+              const operation = source.input.claim?.operation;
+              const completed = operation && producerCompletionByOperation.get(operation);
+              if (completed) {
+                armAbortedPartialFallback({
+                  context,
+                  runId: clientRunId,
+                  entry: source,
+                  producer: { abortSignal: operation.abortSignal, completed },
+                });
               }
             }
             agentRunStarted = true;
             replyDispatch.captureAgentTranscriptStart(runId, transcriptStart);
             if (
               !options &&
-              getRpcSourceForGateway(runId, context.resolveGatewayContext) ===
-                admission.sourceRef &&
-              activeRunAbort.entry.adapter.controlUiVisible !== false &&
-              isInternalSourceReplyChannel(ctx) &&
-              getGlobalHookRunner()?.hasHooks("reply_payload_sending")
+              getRpcSourceForGateway(runId, context.resolveGatewayContext) === admission.sourceRef
             ) {
-              activeRunAbort.entry.adapter.chatFailurePresentation = createDeferredCore<
-                string | null | undefined
-              >();
+              prepareFailurePresentation(runId);
+            } else {
+              delete adapter.chatFailurePresentation;
             }
             emitServerTiming(
               "agent-run-started",
@@ -595,6 +619,9 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
                     phase?.mark("preparation");
                     admission.onSessionPrepared(binding);
                     replyDispatch.notePreparedSession(binding);
+                    if (!agentRunStarted) {
+                      prepareFailurePresentation();
+                    }
                     void recordSessionOperatorSource({
                       agentId,
                       sessionKey,

@@ -1,6 +1,23 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
-import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
+import {
+  readSessionMethodAccess,
+  readSessionMethodScopeAccess,
+} from "../../lib/session-method-access.ts";
+
+export function readChatComposeScope(
+  hello: ApplicationGatewaySnapshot["hello"],
+  session?: GatewaySessionRow,
+  sessionAbsent = false,
+) {
+  return readSessionMethodScopeAccess(hello?.auth, {
+    method: "chat.send",
+    requiredScope: "operator.write",
+    sessionScope: true,
+    session,
+    sessionAbsent,
+  });
+}
 
 export function readChatSessionActionAccess(
   snapshot: Pick<ApplicationGatewaySnapshot, "client" | "hello" | "phase"> | null | undefined,

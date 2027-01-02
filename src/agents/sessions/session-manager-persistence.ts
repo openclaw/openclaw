@@ -271,6 +271,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
       const outcome = await appendSessionManagerActor({
         actor,
         toolUsageRecorder: writeAdmission.toolUsageRecorder,
+        storageWait: writeAdmission.storageWait,
         assertCurrent,
         beforeFreshMessageCommit,
         toolResult: entry.type === "message" && entry.message.role === "toolResult",

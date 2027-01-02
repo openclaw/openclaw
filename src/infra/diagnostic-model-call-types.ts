@@ -37,6 +37,7 @@ type DiagnosticModelCallTerminalFields = {
   responseStreamBytes?: number;
   timeToFirstByteMs?: number;
   timeToFirstTokenMs?: number;
+  timeToFirstTextDeltaMs?: number;
   timeToFirstTokenUpperBoundMs?: number;
   generationDurationMs?: number;
   retryEvents?: readonly DiagnosticModelRetryEvent[];
