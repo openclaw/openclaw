@@ -838,24 +838,25 @@ describe("resolveSandboxContext", () => {
 
   it
     .skipIf(process.platform === "win32" || process.getuid?.() === 0)
-    .each(["creation", "lookup", "lock creation"])(
+    .each(["creation", "lookup", "lock creation", "skill writes"])(
     "uses private skills when the operator directory denies %s",
     async (operation) => {
       const workspaceDir = await createSandboxFixtureDir("exec-workspace");
       const stateDir = await createSandboxFixtureDir("exec-state");
       const scratch = await createSandboxFixtureDir("exec-temp");
       const env = { ...process.env, OPENCLAW_STATE_DIR: scratch };
-      let parent = path.join(stateDir, "sandbox");
+      let restricted = path.join(stateDir, "sandbox");
       await using lifetime = new AsyncDisposableStack();
       try {
-        if (operation === "lock creation") {
+        if (operation === "lock creation" || operation === "skill writes") {
           await using previous = new AsyncDisposableStack();
           pinRuntimePaths(env, { stateDir, lifetime: previous });
-          parent = (await prepareTemporaryLayout(workspaceDir)).skillsWorkspaceDir;
+          const root = (await prepareTemporaryLayout(workspaceDir)).skillsWorkspaceDir;
+          restricted = operation === "skill writes" ? path.join(root, "skills") : root;
         } else {
-          await fs.mkdir(parent);
+          await fs.mkdir(restricted);
         }
-        await fs.chmod(parent, operation === "lookup" ? 0o444 : 0o555);
+        await fs.chmod(restricted, operation === "lookup" ? 0o444 : 0o555);
         pinRuntimePaths(env, { stateDir, lifetime });
         const layout = await prepareTemporaryLayout(workspaceDir);
         expect(layout.skillsWorkspaceDir).toContain(scratch);
@@ -864,7 +865,9 @@ describe("resolveSandboxContext", () => {
             `${layout.skillsWorkspaceDir}/skills:/job/.openclaw/sandbox-skills/skills:ro,`,
           ),
         );
-        expect(await fs.readdir(parent)).toEqual(operation === "lock creation" ? ["skills"] : []);
+        expect(await fs.readdir(restricted)).toEqual(
+          operation === "lock creation" ? ["skills"] : [],
+        );
         await expect(
           prepareTemporaryLayout(workspaceDir, undefined, [`${scratch}:/extra:rw`]),
         ).rejects.toThrow(
@@ -872,7 +875,7 @@ describe("resolveSandboxContext", () => {
         );
       } finally {
         pinRuntimePaths();
-        await fs.chmod(parent, 0o755);
+        await fs.chmod(restricted, 0o755);
       }
     },
     15_000,

@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
 import { z } from "zod";
@@ -218,8 +219,12 @@ export async function ensureSandboxWorkspaceLayout(
   let mountPlan: SandboxMountPlan | undefined;
   if (temporarySkills) {
     const prepareProtectedPlan = async (skillsDir: string) => {
+      const directory = path.join(skillsDir, "skills");
       try {
         await prepareSources(skillsDir);
+        if (reusableSkills) {
+          await fs.access(directory, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
+        }
       } catch (error) {
         const cause =
           error instanceof Error && hasErrnoCode(error, "path-alias") ? error.cause : error;
@@ -244,7 +249,7 @@ export async function ensureSandboxWorkspaceLayout(
         return undefined;
       }
       if (reusableSkills) {
-        const lock = await acquireTemporarySkillsLock(path.join(skillsDir, "skills"));
+        const lock = await acquireTemporarySkillsLock(directory);
         if (!lock) {
           assertCurrent?.();
           return undefined;
