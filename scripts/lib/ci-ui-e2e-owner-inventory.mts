@@ -1536,6 +1536,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     [
       "ui/src/components/wizard-login-controller.tsx",
       "ui/src/pages/model-setup/wizard-view-solid.tsx",
+      "ui/src/pages/plugins/plugin-mcp-login.ts",
       "ui/src/pages/plugins/plugins-page-view.tsx",
     ],
   ),

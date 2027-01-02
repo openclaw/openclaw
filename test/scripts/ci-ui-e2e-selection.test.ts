@@ -23,6 +23,8 @@ const searchDestination = "ui/src/lib/sessions/message-search-destination.ts";
 const paletteAvatars = "ui/src/e2e/command-palette-avatars.e2e.test.ts";
 const routeAssets = "ui/src/e2e/route-asset-requests.e2e.test.ts";
 const settingsLoading = "ui/src/e2e/settings-loading-skeletons.e2e.test.ts";
+const pluginLogin = "ui/src/pages/plugins/plugin-mcp-login.ts";
+const wizardState = "ui/src/components/wizard-login-state.tsx";
 const { mocked, real } = CI_MANIFEST_FIXTURE_TARGETS;
 
 function runManifest(options: Omit<Parameters<typeof runCiManifestFixture>[0], "bundledPlanner">) {
@@ -48,6 +50,8 @@ const fixtureFiles: Record<string, string> = {
   [paletteAvatars]: "export {};",
   [routeAssets]: "export {};",
   [settingsLoading]: "export {};",
+  [pluginLogin]: 'import "../../components/wizard-login-state.tsx";',
+  [wizardState]: "export {};",
   [cron]: "export {};",
   [appearance]: "export {};",
   [unknown]: "export {};",
@@ -76,6 +80,8 @@ it.each([
   [[searchDestination], false, "owners", [paletteAvatars, smoke]],
   [["ui/src/pages/model-providers/view.tsx"], false, "owners", [smoke, settingsLoading]],
   [["ui/src/pages/model-setup/wizard-view-solid.tsx"], false, "owners", [smoke, routeAssets]],
+  [[pluginLogin], false, "owners", [smoke, routeAssets]],
+  [[wizardState], false, "owners", [smoke, routeAssets]],
   [["ui/src/lib/cron/labels.ts"], false, "owners", [smoke]],
 ] as const)("selects %j / force=%s as %s", (changed, forceFull, mode, files) => {
   const selected = select(changed, forceFull);
