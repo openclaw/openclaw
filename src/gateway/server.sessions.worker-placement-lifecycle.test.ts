@@ -32,7 +32,10 @@ import type {
   WorkerSessionPlacementRetirementService,
   WorkerSessionPlacementStore,
 } from "./worker-environments/placement-store.js";
-import { resolveSessionWorkerPlacementMutationError } from "./worker-environments/session-placement-lifecycle.js";
+import {
+  prepareSessionWorkerPlacementMessageCutCheckAsync,
+  resolveSessionWorkerPlacementMutationError,
+} from "./worker-environments/session-placement-lifecycle.js";
 import { executeLocalTurn } from "./worker-environments/worker-turn-admission.js";
 
 const { createSessionStoreDir, seedActiveMainSession } = setupGatewaySessionsHandlerTestHarness();
@@ -213,6 +216,113 @@ test.each([
     }
     expect(placementService.retireSessionPlacement).not.toHaveBeenCalled();
   }
+});
+
+test.each(["rewind", "switch"] as const)(
+  "idle active remote-exec placement permits %s without retiring the worker",
+  (action) => {
+    const sessionId = `active-remote-exec-${action}`;
+    const placement = {
+      ...placementRecord(sessionId, "active"),
+      executionMode: "remote-exec",
+    } satisfies WorkerSessionPlacementRecord;
+    const placementService = sequencedPlacementService([placement]);
+    const error = resolveSessionWorkerPlacementMutationError({
+      action,
+      context: { workerSessionPlacementService: placementService },
+      key: placement.sessionKey,
+      sessionId,
+    });
+
+    expect(error).toBeUndefined();
+    expect(placementService.retireSessionPlacement).not.toHaveBeenCalled();
+  },
+);
+
+test.each(["worker-turn", "claimed"] as const)(
+  "active %s placement keeps the rewind and branch-switch guard",
+  (mode) => {
+    for (const action of ["rewind", "switch"] as const) {
+      const sessionId = `active-${mode}-${action}`;
+      const base = placementRecord(sessionId, "active") as Extract<
+        WorkerSessionPlacementRecord,
+        { state: "active" }
+      >;
+      const placement: WorkerSessionPlacementRecord =
+        mode === "claimed"
+          ? {
+              ...base,
+              executionMode: "remote-exec",
+              turnClaim: {
+                claimId: "claim",
+                runId: "run",
+                generation: base.generation,
+                owner: "local",
+                ownerEpoch: null,
+              },
+            }
+          : {
+              ...base,
+              executionMode: mode === "worker-turn" ? "worker-turn" : "remote-exec",
+            };
+      const error = resolveSessionWorkerPlacementMutationError({
+        action,
+        context: { workerSessionPlacementService: sequencedPlacementService([placement]) },
+        key: placement.sessionKey,
+        sessionId,
+      });
+
+      expect(error?.message).toContain(`cannot ${action} while cloud worker placement is active`);
+    }
+  },
+);
+
+test("message-cut placement fence rejects an active placement identity change", async () => {
+  const placement: Extract<WorkerSessionPlacementRecord, { state: "active" }> = {
+    ...(placementRecord("message-cut-fence", "active") as Extract<
+      WorkerSessionPlacementRecord,
+      { state: "active" }
+    >),
+    executionMode: "remote-exec",
+  };
+  let current: WorkerSessionPlacementRecord | undefined = placement;
+  const placementService = {
+    getMany: (sessionIds: readonly string[]) =>
+      new Map(
+        current && sessionIds.includes(current.sessionId) ? [[current.sessionId, current]] : [],
+      ),
+  };
+  const assertCurrent = await prepareSessionWorkerPlacementMessageCutCheckAsync({
+    context: { workerSessionPlacementService: placementService },
+    sessionId: placement.sessionId,
+  });
+
+  assertCurrent();
+  for (const replacement of [
+    { ...placement, generation: placement.generation + 1 },
+    { ...placement, environmentId: "replacement-environment" },
+    { ...placement, activeOwnerEpoch: placement.activeOwnerEpoch + 1 },
+    { ...placement, sessionKey: "agent:main:replacement" },
+    { ...placement, agentId: "replacement-agent" },
+    { ...placement, executionMode: "worker-turn" as const },
+    {
+      ...placement,
+      turnClaim: {
+        claimId: "claim",
+        runId: "run",
+        generation: placement.generation,
+        owner: "local" as const,
+        ownerEpoch: null,
+      },
+    },
+    { ...placement, state: "draining" as const },
+    undefined,
+  ] satisfies Array<WorkerSessionPlacementRecord | undefined>) {
+    current = replacement;
+    expect(() => assertCurrent()).toThrow("changed before message-cut");
+  }
+  current = placement;
+  assertCurrent();
 });
 
 async function beginClaimedTurn(params: {
