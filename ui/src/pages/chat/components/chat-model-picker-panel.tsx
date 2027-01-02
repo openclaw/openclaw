@@ -11,6 +11,7 @@ import { showToast } from "../../../lib/toast.ts";
 import {
   ChatModelAccountOptions,
   ChatModelAccountSectionView,
+  presentModelAccounts,
 } from "./chat-model-account-control.tsx";
 import { ChatModelAuthState, activeModelAuthState } from "./chat-model-auth-state.tsx";
 import { isModelCatalogLoading } from "./chat-model-catalog-presentation.ts";
@@ -137,11 +138,12 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       state().hasOptions ||
       (panel.params.accountSection && !isModelCatalogLoading(panel.params.modelCatalogState)),
   );
-  const accounts = createMemo(() =>
-    panel.params.accountSection?.viewProps(
+  const accounts = createMemo(() => {
+    const section = panel.params.accountSection?.viewProps(
       state().orderedOptions.length + state().targetOptionCount,
-    ),
-  );
+    );
+    return section && presentModelAccounts(section);
+  });
   const searchCopy = createMemo(
     () =>
       [

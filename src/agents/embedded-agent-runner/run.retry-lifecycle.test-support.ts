@@ -559,9 +559,7 @@ describe("direct embedded retry lifecycle", () => {
     const { sleepWithAbort } = await import("../../infra/backoff.js");
     const mockedSleep = vi.mocked(sleepWithAbort);
     const sleep = mockedSleep.getMockImplementation()!;
-    const startedAt = Date.now();
     let elapsedMs = 0;
-    const wallClock = vi.spyOn(Date, "now").mockImplementation(() => startedAt + elapsedMs);
     const monotonic = vi.spyOn(performance, "now").mockImplementation(() => elapsedMs);
     mockedSleep.mockImplementation(async (ms) => {
       elapsedMs += ms;
@@ -590,7 +588,6 @@ describe("direct embedded retry lifecycle", () => {
       expect(attempts).toBe(silences + 1);
       expect(result.payloads).toEqual([expect.objectContaining({ text: "Recovered reply" })]);
     } finally {
-      wallClock.mockRestore();
       monotonic.mockRestore();
       mockedSleep.mockImplementation(sleep);
     }

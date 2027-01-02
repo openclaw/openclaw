@@ -50,11 +50,11 @@ function grantsSkillAuthoring(options: SkillLibraryRequestOwner, grant: TurnGran
   return Boolean(
     grant?.skillAuthoring &&
     client?.authenticatedUserProfile &&
-    !client.internal?.syntheticClient &&
+    (options.replayedUserInput ||
+      (!client.internal?.syntheticClient && !client.internal?.approvalRuntime)) &&
     !client.internal?.agentRuntimeIdentity &&
     !client.internal?.senderAttribution &&
     !client.internal?.pluginRuntimeOwnerId &&
-    !client.internal?.approvalRuntime &&
     !client.internal?.delegatedToolPolicyHandoffId,
   );
 }

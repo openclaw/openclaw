@@ -1,10 +1,10 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentProfileV2PromptSource } from "agentprofiles";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolvePluginConfigObject } from "../plugins/config-state.js";
-import { GPT5_MODEL_PROFILE } from "./model-profiles/gpt-5.generated.js";
-import { isGpt5ModelId } from "./model-selection-profile-classes.js";
-import type { ProviderSystemPromptContribution } from "./system-prompt-contribution.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolvePluginConfigObject } from "../../plugins/config-state.js";
+import { isGpt5ModelId } from "../model-selection-profile-classes.js";
+import type { ProviderSystemPromptContribution } from "../system-prompt-contribution.js";
+import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
 
 const OPENAI_FAMILY_GPT5_PROMPT_OVERLAY_PROVIDERS = new Set([
   "codex",
@@ -84,4 +84,18 @@ export function resolveGpt5SystemPromptContribution(params: {
     sectionOverrides:
       mode === "friendly" ? { interaction_style: GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY } : {},
   };
+}
+
+const { namespace, name } = GPT5_MODEL_PROFILE.metadata;
+const personalityProfileId = `${namespace}/${name}`;
+
+export function profileInteractionStyleEnabled(
+  origin: string | undefined,
+  config: OpenClawConfig | undefined,
+  providerId: string | undefined,
+): boolean {
+  return (
+    origin !== personalityProfileId ||
+    resolveGpt5PromptOverlayMode(config, undefined, { providerId }) === "friendly"
+  );
 }
