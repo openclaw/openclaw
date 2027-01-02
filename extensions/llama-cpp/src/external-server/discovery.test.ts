@@ -357,6 +357,42 @@ it("keeps existing configured thinking defaults and transport when a switch is d
   );
 });
 
+it("fills missing reasoning efforts on configured rows without replacing authored thinking settings", async () => {
+  const models = [
+    modelConfig({ id: "plain", reasoning: true }),
+    modelConfig({
+      id: "authored-efforts",
+      reasoning: true,
+      compat: { supportedReasoningEfforts: ["high"] },
+    }),
+    modelConfig({
+      id: "authored-switch",
+      reasoning: true,
+      compat: { thinkingFormat: "qwen-chat-template" },
+    }),
+  ];
+  await withDiscovery(
+    ({ url }) =>
+      url === "/models"
+        ? { data: models.map(({ id }) => ({ id })) }
+        : {
+            chat_template_caps: {
+              supports_reasoning_effort: true,
+              reasoning_effort_levels: ["low", "high", "xhigh"],
+              reasoning_effort_rejected: ["minimal", "medium", "max"],
+            },
+          },
+    async (baseUrl) => {
+      const rows = await refresh({ models: { providers: { "llama-cpp": { baseUrl, models } } } });
+      expect(rows.map(({ id, compat }) => [id, compat?.supportedReasoningEfforts])).toEqual([
+        ["plain", ["low", "high", "xhigh"]],
+        ["authored-efforts", ["high"]],
+        ["authored-switch", undefined],
+      ]);
+    },
+  );
+});
+
 const facts = (contextWindow: number, supportsTools: boolean, contextTokens = contextWindow) => ({
   contextWindow,
   contextTokens,

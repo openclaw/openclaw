@@ -11,13 +11,18 @@ import {
   SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
   SELF_HOSTED_DEFAULT_COST,
 } from "openclaw/plugin-sdk/provider-setup";
-import { asPositiveSafeInteger } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  asPositiveSafeInteger,
+  normalizeUniqueTrimmedStringList,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { LLAMA_CPP_SERVER, type LlamaServerIdentity } from "./defaults.js";
 import {
   matchesLlamaServerModelEndpoint,
   normalizeLlamaServerProviderConfig,
   resolveLlamaServerEndpoint,
 } from "./endpoint.js";
+
+const LLAMA_SERVER_REASONING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 type LlamaServerModelStatus = "unloaded" | "loading" | "loaded" | "sleeping" | "unknown";
 
@@ -164,7 +169,7 @@ function preservesThinkingChoice(statement: string): boolean {
     return false;
   }
   const [fallback, mode, extra] = args.split(",", 3).map((arg) => arg.trim());
-  const value = /^(?:default_value\s*=\s*)?([Tt]rue|[Ff]alse)$/u.exec(fallback ?? "")?.[1];
+  const value = /^(?:default_value\s*=\s*)?([Tt]rue|[Ff]alse|[Nn]one)$/u.exec(fallback ?? "")?.[1];
   if (!value || extra !== undefined) {
     return false;
   }
@@ -175,7 +180,7 @@ function preservesThinkingChoice(statement: string): boolean {
   return value.toLowerCase() === "false" && /^(?:boolean\s*=\s*)?[Tt]rue$/u.test(mode);
 }
 
-function hasThinkingSwitch(template: unknown): boolean {
+function hasThinkingSwitch(template: unknown, requireMarker = true): boolean {
   if (typeof template !== "string" || !template.includes("enable_thinking")) {
     return false;
   }
@@ -190,10 +195,13 @@ function hasThinkingSwitch(template: unknown): boolean {
     }
     const start = tags.lastIndex;
     tags.lastIndex = end + 2;
+    const statement = template.slice(start, end).replace(/^-|-$/gu, "").trim();
+    const readsSwitch =
+      !requireMarker && /(?<![.\w])enable_thinking\b(?!\s*=(?!=))/u.test(statement);
     if (tag[1] !== "%") {
+      found ||= tag[1] === "{" && !raw && readsSwitch;
       continue;
     }
-    const statement = template.slice(start, end).replace(/^-|-$/gu, "").trim();
     if (statement === "raw" || statement === "endraw") {
       raw = statement === "raw";
     } else if (!raw) {
@@ -203,6 +211,7 @@ function hasThinkingSwitch(template: unknown): boolean {
       ) {
         return false;
       }
+      found ||= readsSwitch && !/^set\s+enable_thinking\b/u.test(statement);
       if (
         /^(?:if|elif)\s+(?:enable_thinking\s+is\s+defined\s+and\s+)?(?:not\s+)?enable_thinking(?:\s+is\s+(?:true|false))?$/u.test(
           statement,
@@ -215,6 +224,27 @@ function hasThinkingSwitch(template: unknown): boolean {
     }
   }
   return found;
+}
+
+function supportsThinkingSwitch(props: LlamaServerPropsWire | undefined, requireMarker = true) {
+  return (
+    hasThinkingSwitch(props?.chat_template, requireMarker) &&
+    (props?.chat_template_tool_use === undefined ||
+      hasThinkingSwitch(props.chat_template_tool_use, requireMarker))
+  );
+}
+
+function resolveReasoningEfforts(props: LlamaServerPropsWire | undefined): string[] | undefined {
+  const caps = props?.chat_template_caps;
+  const listed = normalizeUniqueTrimmedStringList(caps?.reasoning_effort_levels);
+  if (listed.length === 0 || !Array.isArray(caps?.reasoning_effort_rejected)) {
+    return undefined;
+  }
+  const rejected = new Set(normalizeUniqueTrimmedStringList(caps.reasoning_effort_rejected));
+  const accepted = LLAMA_SERVER_REASONING_EFFORTS.filter((effort) => !rejected.has(effort));
+  return listed.includes("none") || supportsThinkingSwitch(props, false)
+    ? ["none", ...accepted]
+    : accepted;
 }
 
 function hasLlamaServerRuntime(row: LlamaServerModelWire) {
@@ -300,9 +330,13 @@ export function mapLlamaServerModel(
   const binaryThinking =
     !compat.supportsReasoningEffort &&
     !configuredModelIds?.has(id) &&
-    hasThinkingSwitch(props?.chat_template) &&
-    (props?.chat_template_tool_use === undefined ||
-      hasThinkingSwitch(props.chat_template_tool_use));
+    supportsThinkingSwitch(props);
+  const reasoningEfforts = compat.supportsReasoningEffort
+    ? resolveReasoningEfforts(props)
+    : undefined;
+  if (reasoningEfforts) {
+    compat.supportedReasoningEfforts = reasoningEfforts;
+  }
   if (binaryThinking) {
     compat.thinkingLevels = ["off", "low"];
     compat.defaultThinkingLevel = "off";
@@ -376,11 +410,15 @@ export function buildLlamaServerProviderConfig(params: {
               : rest;
           })()
         : (configured.inference ?? discovered.inference);
+    const discoveredCompat = { ...discovered.compat };
+    if (configured.compat?.thinkingFormat !== undefined) {
+      delete discoveredCompat.supportedReasoningEfforts;
+    }
     const merged = Object.assign({}, discovered, configured, {
       input: mergedInput,
       contextWindow: configured.contextWindow ?? discovered.contextWindow,
       contextTokens: configured.contextTokens ?? discovered.contextTokens,
-      compat: { ...discovered.compat, ...configured.compat },
+      compat: { ...discoveredCompat, ...configured.compat },
     });
     if (mergedInference) {
       merged.inference = mergedInference;
