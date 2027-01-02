@@ -1642,3 +1642,34 @@ describe("completed reply audio in the media merge", () => {
     },
   );
 });
+
+describe("authored voice notes in the media merge", () => {
+  it.each(["current", "carried"] as const)(
+    "keeps an authored voice note after duplicate tool audio is removed (%s)",
+    async (source) => {
+      const { filterMessagingToolMediaDuplicates } =
+        await import("../../../auto-reply/reply/reply-payloads-dedupe.js");
+      const note = "/tmp/note.opus";
+      const generated = "/tmp/generated.opus";
+      const batch = {
+        toolMediaUrls: [generated],
+        toolAudioAsVoice: true,
+        toolVoiceMediaUrls: [generated],
+        toolTrustedLocalMedia: true,
+      };
+      const params = { payloads: [media(note, { text: "Here is the note.", audioAsVoice: true })] };
+      const output =
+        (source === "current"
+          ? mergeAttemptToolMediaPayloads({ ...params, ...batch })
+          : pending(batch).merge(params)) ?? [];
+      expect(output.some((payload) => payload.mediaUrls?.includes(generated))).toBe(true);
+      const remaining = filterMessagingToolMediaDuplicates({
+        payloads: output,
+        sentMediaUrls: [generated],
+      });
+      const voiceNote = remaining.find((payload) => payload.mediaUrls?.includes(note));
+      expect(voiceNote?.mediaUrls).toEqual([note]);
+      expect(voiceNote?.audioAsVoice).toBe(true);
+    },
+  );
+});

@@ -353,6 +353,10 @@ function mergeToolMediaBatches(
           voice.push(file.url);
         }
       }
+      if (voice.length && source?.audioAsVoice && !original?.toolVoiceMediaUrls?.length) {
+        const authored = new Set(urlsFor(source));
+        voice.push(...urls.filter((url) => authored.has(url)));
+      }
     }
     const receipts: NonNullable<ReplyPayloadMetadata["carriedMediaSends"]>[number][] = [];
     const sourceOwned = (value: string) =>
