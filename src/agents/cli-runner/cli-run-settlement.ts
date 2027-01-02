@@ -499,6 +499,7 @@ export function buildCliRunResult(params: {
   context: PreparedCliRunContext;
   output: CliOutput;
   preparedReply: ReturnType<typeof prepareCliRunTerminalReply>;
+  continuationPending?: boolean;
   effectiveCliSessionId?: string;
   bindingFlushOk?: boolean;
   assistantTranscriptOwned?: boolean;
@@ -717,6 +718,7 @@ export function buildCliRunResult(params: {
           : yielded
             ? { yielded: true, livenessState: "paused" as const, stopReason }
             : {}),
+      ...(params.continuationPending ? { continuationPending: true } : {}),
       ...(output.yieldAcknowledgment ? { yieldAcknowledgment: output.yieldAcknowledgment } : {}),
       ...buildCliExecutionMetadata(context, {
         result: requiredReplyIncomplete ? "error" : (terminalInterruption?.reason ?? "success"),

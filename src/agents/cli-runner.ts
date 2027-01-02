@@ -13,6 +13,7 @@ import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { isHostGeneratedInputProvenance } from "../sessions/input-provenance.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
+import { isRealtimeVoiceAgentConsultInputProvenance } from "../talk/agent-consult-tool.js";
 import { sleep } from "../utils/sleep.js";
 import {
   hasAcceptedSessionSpawn,
@@ -90,6 +91,7 @@ import {
 } from "./command/attempt-execution.helpers.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "./embedded-agent-runner.js";
 import {
+  hasMessagingToolDeliveryEvidence,
   hasVisibleOutboundDeliveryEvidence,
   resolveSourceReplyDelivery,
 } from "./embedded-agent-runner/delivery-evidence.js";
@@ -581,6 +583,19 @@ async function runPreparedCliAgentOwned(
     const { sourceReplyMirror, completedFinalSource } = preparedReply;
     const assistantText = preparedReply.text;
     const replyExpectation = resolveReplyExpectation(params);
+    const continuationPending =
+      isRealtimeVoiceAgentConsultInputProvenance(params.inputProvenance) &&
+      !turnSideEffectsDisabled &&
+      !output.terminalInterruption &&
+      !output.terminalFailure &&
+      !output.errorText &&
+      !output.yielded &&
+      preparedReply.terminalReply.disposition !== "visible" &&
+      hasCompletionMessageSessionSpawn(output.acceptedSessionSpawns) &&
+      !sourceReplyMirror.delivered &&
+      resolveSourceReplyDelivery(output) === "missing" &&
+      !hasMessagingToolDeliveryEvidence(output) &&
+      !output.toolMediaUrls?.length;
     const authoredSilenceSettlesTurn =
       preparedReply.terminalReply.disposition === "silent" &&
       !hasAcceptedSessionSpawn(output.acceptedSessionSpawns) &&
@@ -588,6 +603,7 @@ async function runPreparedCliAgentOwned(
     if (
       !output.terminalInterruption &&
       !output.yielded &&
+      !continuationPending &&
       ((replyExpectation === "result-required" &&
         !params.controlOperation &&
         !(isolatedCompletion && params.outputTextPolicy === "strict-visible") &&
@@ -658,6 +674,7 @@ async function runPreparedCliAgentOwned(
     return {
       output,
       preparedReply,
+      continuationPending,
       assistantText,
       lastAssistant,
       nativeReplies,
@@ -812,6 +829,7 @@ async function runPreparedCliAgentOwned(
             ? { ...output, resumeCheckpointId: assistantTranscript.committedCheckpointId }
             : output,
           preparedReply,
+          continuationPending: result.continuationPending,
           effectiveCliSessionId,
           bindingFlushOk,
           assistantTranscriptOwned: assistantTranscript.owned,

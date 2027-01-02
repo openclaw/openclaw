@@ -120,7 +120,10 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   const sentFinalPayloadDedupeKeys = new Set<string>();
   let deferredTtsTextPending = explicitSilence ? "" : state.progressState.accumulatedBlockTtsText;
   let continuationSettlementAttempted = false;
-  let continuationSettlementRegistered = false;
+  let continuationStatusOutcome:
+    | Awaited<ReturnType<typeof state.sendFinalPayload>>["dispatcherOutcome"]
+    | undefined;
+  let continuationSettleResult: Awaited<ReturnType<typeof turnLedger.settleQueued>> | undefined;
   const settleContinuation = async (statusDelivered: boolean) => {
     if (!pendingContinuationSettlement || continuationSettlementAttempted) {
       return;
@@ -238,11 +241,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       }
       if (pendingContinuationSettlement && metadata?.continuationStatus) {
         if (finalReply.dispatcherOutcome) {
-          registerReplyDispatcherSettledTask(dispatcher, async () => {
-            const outcome = await finalReply.dispatcherOutcome;
-            await settleContinuation(outcome === "delivered");
-          });
-          continuationSettlementRegistered = true;
+          continuationStatusOutcome = finalReply.dispatcherOutcome;
         } else {
           await settleContinuation(finalReply.routedFinalCount > 0);
         }
@@ -252,13 +251,20 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       (explicitSilence ||
         (state.replyOperationRunState.replyCompletion?.outcome === "pending" &&
           replies.length === 0)) &&
-      !continuationSettlementRegistered
+      !continuationStatusOutcome
     ) {
       throwIfDispatchOperationAborted();
       await settleContinuation(true);
     }
   } finally {
-    if (!continuationSettlementRegistered) {
+    try {
+      if (continuationStatusOutcome) {
+        continuationSettleResult = await turnLedger.settleQueued(getDispatchAbortSignal());
+        const outcome =
+          continuationSettleResult === "settled" ? await continuationStatusOutcome : undefined;
+        await settleContinuation(outcome === "delivered");
+      }
+    } finally {
       await settleContinuation(false);
     }
   }
@@ -426,12 +432,14 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     !sessionWriterDeliveryRevoked &&
     !channelTransformSuppressed;
   const noVisibleReplyFallbackAllowed = () => !suppressDelivery && fallbackEligible();
-  let queuedSettleResult: Awaited<ReturnType<typeof turnLedger.settleQueued>> = "settled";
+  let queuedSettleResult: Awaited<ReturnType<typeof turnLedger.settleQueued>> =
+    continuationSettleResult ?? "settled";
   if (
-    noVisibleReplyFallbackAllowed() ||
-    turnLedger.hasQueuedTerminal() ||
-    turnLedger.resolveTerminalDelivery() === "pending" ||
-    (explicitSilence && queuedFinal)
+    queuedSettleResult === "settled" &&
+    (noVisibleReplyFallbackAllowed() ||
+      turnLedger.hasQueuedTerminal() ||
+      turnLedger.resolveTerminalDelivery() === "pending" ||
+      (explicitSilence && queuedFinal))
   ) {
     queuedSettleResult = await turnLedger.settleQueued(getDispatchAbortSignal());
     throwIfDispatchOperationAborted();

@@ -1,6 +1,12 @@
 import { projectChatErrorDetail } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { hasCompletionMessageSessionSpawn } from "../../agents/accepted-session-spawn.js";
 import { classifyAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
-import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
+import { sanitizeAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
+import {
+  hasCommittedSourceReplyDeliveryEvidence,
+  hasCompletedSourceReplyDeliveryEvidence,
+  hasVisibleCommittedMessagingToolDeliveryEvidence,
+} from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import { isContextOverflowError } from "../../agents/failover/context-overflow.js";
 import { isProviderRequestSizeCeilingError } from "../../agents/failover/message-patterns.js";
 import {
@@ -9,11 +15,15 @@ import {
 } from "../../agents/failover/user-copy.js";
 import {
   isHostMissingReplyNoticeText,
+  isRequiredReplyExpectation,
+  resolveClaimedReplyExpectation,
   resolveReplyExpectation,
 } from "../../agents/reply-completion.js";
 import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { defaultRuntime } from "../../runtime.js";
+import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
+import { isRealtimeVoiceAgentConsultInputProvenance } from "../../talk/agent-consult-tool.js";
 import { resolveDeferredLifecycleTerminal } from "./agent-lifecycle-terminal.js";
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
 import { resolveSourceReplyPolicy } from "./agent-runner-core.js";
@@ -27,6 +37,7 @@ import type {
 import { drainPendingToolTasks } from "./pending-tool-task-drain.js";
 import { isStrandedPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import { resolveReplyOperationAbortReason } from "./reply-operation-abort.js";
+import { resolveWaitingStatusText } from "./waiting-status.js";
 
 export async function settleAgentFallbackCycle(params: {
   cycle: AgentFallbackCycleParams;
@@ -161,14 +172,15 @@ export async function settleAgentFallbackCycle(params: {
       })
     : undefined;
   const successfulSourceReplyDelivery = hasCompletedSourceReplyDeliveryEvidence(runResult);
+  const replyExpectation = resolveReplyExpectation({
+    ...turn.followupRun.run,
+    replyOperation: turn.replyOperation,
+    scheduledAutomation: turn.followupRun.run.scheduledAutomation !== undefined,
+  });
   const privateFinalTerminalReply =
     !hasPendingAutomationContinuation(runResult.meta) &&
     isStrandedPrivateMessageToolFinal({
-      replyExpectation: resolveReplyExpectation({
-        ...turn.followupRun.run,
-        replyOperation: turn.replyOperation,
-        scheduledAutomation: turn.followupRun.run.scheduledAutomation !== undefined,
-      }),
+      replyExpectation,
       sourceReplyDeliveryMode: sourceReplyPolicy?.sourceReplyDeliveryMode,
       sendPolicyDenied: sourceReplyPolicy?.sendPolicyDenied === true,
       successfulSourceReplyDelivery,
@@ -235,12 +247,47 @@ export async function settleAgentFallbackCycle(params: {
     if (privateFinalTerminalReply) {
       runResult.meta.terminalReply = privateFinalTerminalReply;
     }
+    const continuationPending = runResult.meta?.continuationPending === true;
+    const yielded = runResult.meta?.yielded === true;
+    const authoredSilence = runResult.meta?.terminalReply?.disposition === "silent";
+    const claimed = resolveClaimedReplyExpectation(replyExpectation, runResult.meta);
+    const hasVisibleMessageDelivery =
+      hasCommittedSourceReplyDeliveryEvidence(runResult) ||
+      hasVisibleCommittedMessagingToolDeliveryEvidence(runResult) ||
+      runResult.didSendDeterministicApprovalPrompt === true;
+    const talkConsultWaitingText =
+      !privateFinalTerminalReply &&
+      isRealtimeVoiceAgentConsultInputProvenance(turn.followupRun.run.inputProvenance) &&
+      isRequiredReplyExpectation(claimed) &&
+      (continuationPending || yielded) &&
+      !(authoredSilence && !(claimed === "result-required" && continuationPending)) &&
+      !hasVisibleMessageDelivery
+        ? resolveWaitingStatusText({
+            mediaContinuation:
+              continuationPending &&
+              !hasCompletionMessageSessionSpawn(runResult.acceptedSessionSpawns),
+            talkConsultContinuation: true,
+            yieldAcknowledgment: runResult.meta?.yieldAcknowledgment,
+            yielded,
+            runId: cycle.runId,
+            steeredInputUnanswered: hasUnansweredSteeredUserInput(turn.replyOperation),
+          })
+        : undefined;
+    const talkConsultTerminalReply = talkConsultWaitingText
+      ? sanitizeAgentRunTerminalReply(talkConsultWaitingText)
+      : undefined;
     settledLifecycleTerminal?.emit(
       "end",
       runResult,
       privateFinalTerminalReply
         ? { ...terminalMetadata, terminalReply: privateFinalTerminalReply }
-        : terminalMetadata,
+        : talkConsultTerminalReply
+          ? {
+              ...terminalMetadata,
+              terminalReply: talkConsultTerminalReply,
+              continuationStatus: true,
+            }
+          : terminalMetadata,
     );
   }
   return {

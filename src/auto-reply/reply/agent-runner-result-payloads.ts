@@ -31,6 +31,7 @@ import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-st
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { formatUltrafastFallbackNotice } from "../../shared/fast-mode.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { isRealtimeVoiceAgentConsultInputProvenance } from "../../talk/agent-consult-tool.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import {
@@ -242,6 +243,9 @@ export async function prepareReplyAgentPayloads(state: {
           yielded: runResult.meta?.yielded === true,
           continuationPending: implicitContinuation,
           mediaContinuation: implicitContinuation && !continuationOwner,
+          talkConsultContinuation: isRealtimeVoiceAgentConsultInputProvenance(
+            followupRun.run.inputProvenance,
+          ),
           yieldAcknowledgment: runResult.meta?.yieldAcknowledgment,
           runId: context.runId,
           hasVisibleMessageDelivery,
@@ -540,7 +544,10 @@ export async function prepareReplyAgentPayloads(state: {
     }
   }
 
-  const quietFinal = (authoredSilence || automationNoChange) && completion.outcome !== "missing";
+  const quietFinal =
+    (authoredSilence || automationNoChange) &&
+    completion.outcome !== "missing" &&
+    completion.outcome !== "pending";
   const sourcePayloads = selectAutomationReplyPayloads(
     payloadArray,
     automationNoChange,

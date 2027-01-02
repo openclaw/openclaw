@@ -17,6 +17,7 @@ import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-st
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
+import { REALTIME_VOICE_AGENT_CONSULT_HANDOFF_TEXT } from "../../talk/agent-consult-tool.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
@@ -28,17 +29,15 @@ const STEERED_INPUT_WAITING_STATUS_TEXT =
 const COMMAND_WAITING_STATUS_TEXT =
   "A command is still running in the background; I’ll reply when it finishes.";
 
-export function buildWaitingStatusPayload(params: {
-  completion: ReplyCompletion;
-  continuationPending?: boolean;
+export function resolveWaitingStatusText(params: {
   mediaContinuation?: boolean;
+  talkConsultContinuation?: boolean;
   yieldAcknowledgment?: string;
   yielded?: boolean;
   runId: string;
-  hasVisibleMessageDelivery: boolean;
   steeredInputUnanswered?: boolean;
-}): ReplyPayload | undefined {
-  const text =
+}): string | undefined {
+  return (
     params.yieldAcknowledgment?.trim() ||
     (params.mediaContinuation
       ? "I’m continuing this work and will send the result when it is ready."
@@ -46,7 +45,24 @@ export function buildWaitingStatusPayload(params: {
         ? STEERED_INPUT_WAITING_STATUS_TEXT
         : params.yielded && listOwnedYieldWaits(params.runId).length > 0
           ? COMMAND_WAITING_STATUS_TEXT
-          : undefined);
+          : params.talkConsultContinuation
+            ? REALTIME_VOICE_AGENT_CONSULT_HANDOFF_TEXT
+            : undefined)
+  );
+}
+
+export function buildWaitingStatusPayload(params: {
+  completion: ReplyCompletion;
+  continuationPending?: boolean;
+  mediaContinuation?: boolean;
+  talkConsultContinuation?: boolean;
+  yieldAcknowledgment?: string;
+  yielded?: boolean;
+  runId: string;
+  hasVisibleMessageDelivery: boolean;
+  steeredInputUnanswered?: boolean;
+}): ReplyPayload | undefined {
+  const text = resolveWaitingStatusText(params);
   if (
     !isRequiredReplyExpectation(params.completion.expectation) ||
     params.completion.outcome !== "pending" ||

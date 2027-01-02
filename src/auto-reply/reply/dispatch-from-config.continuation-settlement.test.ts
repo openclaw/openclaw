@@ -10,12 +10,15 @@ import {
   setDiscordTestRegistry,
 } from "./dispatch-from-config.shared.test-harness.js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { clearAgentHarnesses } from "../../agents/harness/registry.js";
 import { resolveReplyCompletion } from "../../agents/reply-completion.js";
 import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
 } from "../../infra/outbound/deliver-types.js";
+import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
+import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { withReplyDispatcher } from "../dispatch-dispatcher.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -473,5 +476,91 @@ describe("accepted continuation status delivery", () => {
     expect(deliver).toHaveBeenCalledOnce();
     expect(result.queuedFinal).toBe(false);
     expect(memory.read()?.pendingFinalDelivery).toBeUndefined();
+  });
+
+  it("settles a dispatched continuation status while the reply operation is still current", async () => {
+    let operationDuringSettle = false;
+    await dispatchSettled({
+      dispatcher,
+      replyResolver: async (_ctx, opts) => {
+        const operation = getSessionControllerOperation("agent:test:session");
+        opts?.onPendingContinuation?.({
+          settle: async (delivered) => {
+            expect(delivered).toBe(true);
+            operationDuringSettle =
+              operation !== undefined && isCurrentSessionControllerOperation(operation);
+          },
+        });
+        return statusReply();
+      },
+    });
+
+    expect(operationDuringSettle).toBe(true);
+  });
+
+  it("releases a stalled continuation status and reply operation when Stop aborts dispatch", async () => {
+    const deliverEntered = createDeferred();
+    const stalled = createDeferred();
+    const abortController = new AbortController();
+    dispatcher = createReplyDispatcher({
+      deliver: async () => {
+        deliverEntered.resolve();
+        await stalled.promise;
+      },
+    });
+    const dispatchPromise = dispatchReplyFromConfig({
+      ctx: createHookCtx(),
+      cfg: emptyConfig,
+      dispatcher,
+      replyOptions: { abortSignal: abortController.signal },
+      replyResolver: statusResolver(settle, statusReply()),
+    });
+    try {
+      await deliverEntered.promise;
+      abortController.abort();
+
+      await dispatchPromise;
+
+      expect(settle).toHaveBeenCalledExactlyOnceWith(false);
+      expect(getSessionControllerOperation("agent:test:session")).toBeUndefined();
+    } finally {
+      stalled.resolve();
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+    }
+    expect(settle).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it("releases a stalled continuation status and reply operation when the delivery deadline expires", async () => {
+    vi.useFakeTimers();
+    const deliverEntered = createDeferred();
+    const stalled = createDeferred();
+    dispatcher = createReplyDispatcher({
+      deliver: async () => {
+        deliverEntered.resolve();
+        await stalled.promise;
+      },
+    });
+    const dispatchPromise = dispatchReplyFromConfig({
+      ctx: createHookCtx(),
+      cfg: emptyConfig,
+      dispatcher,
+      replyResolver: statusResolver(settle, statusReply()),
+    });
+    try {
+      await deliverEntered.promise;
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      await dispatchPromise;
+
+      expect(settle).toHaveBeenCalledExactlyOnceWith(false);
+      expect(getSessionControllerOperation("agent:test:session")).toBeUndefined();
+    } finally {
+      stalled.resolve();
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+      vi.useRealTimers();
+    }
+    expect(settle).toHaveBeenCalledExactlyOnceWith(false);
   });
 });

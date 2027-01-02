@@ -14,6 +14,7 @@ import { decodePostgresError } from "../../../infra/postgres-sync/protocol.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import { SKILL_READ_CHANGED_MESSAGE } from "../../../skills/skill-read-error.js";
+import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../../talk/agent-consult-tool.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
 import { createMediaGenerationOperation } from "../../media-generation-activity.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../../media-generation-activity.test-support.js";
@@ -30,6 +31,7 @@ import {
   markEmbeddedRunAuthProfileSuccess,
   reportEmbeddedRunSuccessfulAuthBinding,
 } from "./auth-profile-success.js";
+import { DEFAULT_EMPTY_RESPONSE_RETRY_LIMIT } from "./incomplete-turn-recovery.js";
 import { TRUNCATED_REPLY_NOTICE_TEXT } from "./incomplete-turn-resolution.js";
 import { toolAssistant } from "./settled-turn-fixtures.test-support.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
@@ -735,6 +737,113 @@ describe("terminal resolution", () => {
     expect(resolved.result.payloads).toBeUndefined();
     expect(resolved.result.meta.continuationPending).toBe(true);
   });
+
+  it.each([
+    { turnKind: "visible" as const, ending: "empty" as const },
+    { turnKind: "visible" as const, ending: "silent" as const },
+    { turnKind: "queued_followup" as const, ending: "empty" as const },
+    { turnKind: "queued_followup" as const, ending: "silent" as const },
+  ])(
+    "waits for an accepted child on a $turnKind Talk consult that ends $ending without yielding",
+    async ({ turnKind, ending }) => {
+      const assistant = ending === "silent" ? textAssistant(SILENT_REPLY_TOKEN) : emptyAssistant();
+      const attempt = makeEmbeddedRunnerAttempt({
+        assistantTexts: ending === "silent" ? [SILENT_REPLY_TOKEN] : [],
+        lastAssistant: assistant,
+        currentAttemptAssistant: assistant,
+        acceptedSessionSpawns: [
+          {
+            runId: "child-run",
+            childSessionKey: "agent:main:subagent:child",
+            expectsCompletionMessage: true,
+          },
+        ],
+      });
+
+      const resolved = await resolveTerminal({
+        attempt,
+        runParams: {
+          replyOperation: { turnKind } as never,
+          terminalReplyExpectation: "result-required",
+          inputProvenance: {
+            kind: "internal_system",
+            sourceTool: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+          },
+        },
+      });
+
+      expectComplete(resolved);
+      expect(resolved.result.meta.error).toBeUndefined();
+      expect(resolved.result.payloads).toBeUndefined();
+      expect(resolved.result.meta.continuationPending).toBe(true);
+    },
+  );
+
+  it.each([
+    {
+      label: "a genuinely empty Talk consult without spawned children",
+      acceptedSessionSpawns: [],
+      inputProvenance: {
+        kind: "internal_system" as const,
+        sourceTool: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+      },
+    },
+    {
+      label: "a Talk consult with only a fire-and-forget child",
+      acceptedSessionSpawns: [
+        {
+          runId: "child-run",
+          childSessionKey: "agent:main:subagent:child",
+          expectsCompletionMessage: false,
+        },
+      ],
+      inputProvenance: {
+        kind: "internal_system" as const,
+        sourceTool: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+      },
+    },
+    {
+      label: "a non-Talk internal_system turn with an accepted child",
+      acceptedSessionSpawns: [
+        {
+          runId: "child-run",
+          childSessionKey: "agent:main:subagent:child",
+          expectsCompletionMessage: true,
+        },
+      ],
+      inputProvenance: {
+        kind: "internal_system" as const,
+        sourceTool: "exec",
+      },
+    },
+  ])(
+    "still fails instead of setting continuationPending for $label",
+    async ({ acceptedSessionSpawns, inputProvenance }) => {
+      const assistant = textAssistant(SILENT_REPLY_TOKEN);
+      const attempt = makeEmbeddedRunnerAttempt({
+        assistantTexts: [SILENT_REPLY_TOKEN],
+        lastAssistant: assistant,
+        currentAttemptAssistant: assistant,
+        acceptedSessionSpawns,
+      });
+
+      const resolved = await resolveTerminal({
+        attempt,
+        retryState: { emptyResponseAttempts: DEFAULT_EMPTY_RESPONSE_RETRY_LIMIT },
+        runParams: {
+          replyOperation: { turnKind: "visible" } as never,
+          terminalReplyExpectation: "result-required",
+          inputProvenance,
+        },
+      });
+
+      expectComplete(resolved);
+      expect(resolved.result.meta.continuationPending).toBeUndefined();
+      expect(resolved.result.meta.error?.message).toBe(
+        "No answer was returned. Ask again if you still need one.",
+      );
+    },
+  );
 
   const detachedImageAttempt = (
     overrides: Parameters<typeof makeEmbeddedRunnerAttempt>[0] = {},

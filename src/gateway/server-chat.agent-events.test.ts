@@ -3300,6 +3300,31 @@ describe("agent event handler", () => {
       expect(changes()).toHaveLength(1);
     });
 
+    it("emits a single final carrying continuationStatus terminalReply text when no assistant delta streamed", async () => {
+      const h = createHarness();
+      h.registerNamed("talk-handoff");
+      const handoff =
+        "I handed this work off. The answer will arrive in the chat when it is ready.";
+
+      await h.emit(
+        "run-talk-handoff",
+        "lifecycle",
+        {
+          phase: "end",
+          continuationStatus: true,
+          terminalReply: { disposition: "visible", text: handoff },
+        },
+        { seq: 1 },
+      );
+
+      expect(h.chat()).toHaveLength(1);
+      expect(h.chat()[0]?.[1]).toMatchObject({
+        runId: "client-talk-handoff",
+        state: "final",
+        message: { content: [{ type: "text", text: handoff }] },
+      });
+    });
+
     it("retries an unchanged model snapshot after publication fails", async () => {
       const { broadcastToConnIds, changes, observe, sessionEventSubscribers } =
         createModelHarness();

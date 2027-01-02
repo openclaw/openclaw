@@ -34,6 +34,7 @@ export function resolveAutomationReplyState(
     !terminalFailurePayload;
   const authoredSilence =
     successfulTerminal && result.meta?.terminalReply?.disposition === "silent";
+  const implicitContinuation = result.meta?.continuationPending === true;
   const pendingContinuation = hasPendingAutomationContinuation(result.meta);
   if (successfulTerminal && pendingContinuation) {
     opts?.onReplyPending?.();
@@ -62,7 +63,8 @@ export function resolveAutomationReplyState(
       }
       return resolveReplyCompletion(
         claimed,
-        authoredSilence || automationNoChange
+        (authoredSilence && !(claimed === "result-required" && implicitContinuation)) ||
+          automationNoChange
           ? "silent"
           : pendingContinuation
             ? "pending"
