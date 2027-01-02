@@ -339,6 +339,26 @@ it.each([
   },
 );
 
+it("renders a profile-aware remedy for local no-model acquisition", async () => {
+  mocks.acquire.mockResolvedValueOnce({ error: "No model configured for agent main." });
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  try {
+    await expect(runModel("--local")).rejects.toThrow("exit 1");
+    expect(mocks.runtime.error).toHaveBeenCalledExactlyOnceWith(
+      "No model is configured. Choose one in Settings → Models, or run `openclaw --profile work models set <provider/model>`.",
+    );
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("rejects a malformed model argument after splitting its auth profile", async () => {
+  await expect(runModel("--local", "--model", "openai/@work")).rejects.toThrow(
+    "Pass --model <provider/model>",
+  );
+  expect(mocks.acquire).not.toHaveBeenCalled();
+});
+
 it("rejects --file before sending it to a text-only local model", async () =>
   withOpenClawTestState({}, async (state) => {
     const file = await state.writeText("pixel.svg", '<svg xmlns="http://www.w3.org/2000/svg"/>');

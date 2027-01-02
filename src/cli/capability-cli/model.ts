@@ -13,6 +13,7 @@ import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
+import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
 import { collectTextContentBlocks } from "../../agents/content-blocks.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
@@ -31,6 +32,7 @@ import {
   getAsyncWorkSignal,
 } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { formatRecoveryCommand } from "../command-format.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { collectOption } from "../program/helpers.js";
 import { formatEnvelopeForText, providerSummaryText } from "./output.js";
@@ -38,6 +40,25 @@ import { registerLocalProvidersCommand, runCapabilityCommand } from "./providers
 import type { CapabilityEnvelope } from "./result-types.js";
 
 const LOCAL_MODEL_RUN_SYSTEM_PROMPT = "You are a personal assistant running inside OpenClaw.";
+
+async function localModelSelectionError(
+  error: string,
+  cfg: OpenClawConfig,
+  agentId: string,
+): Promise<string> {
+  if (error !== `No model configured for agent ${agentId}.`) {
+    return error;
+  }
+  const { resolveAgentNativeModelPrimary } = await import("../../agents/agent-scope.js");
+  const primary = resolveAgentNativeModelPrimary(cfg, agentId);
+  const command = formatRecoveryCommand(
+    `openclaw ${primary ? `config set agents.entries.${agentId}.model.primary` : "models set"} <provider/model>`,
+  );
+  return primary
+    ? `Model "${sanitizeForLog(primary)}" configured for agent ${agentId} could not be resolved. Run \`${command}\` to set that agent's model.`
+    : `No model is configured. Choose one in Settings → Models, or run \`${command}\`.`;
+}
+
 const HEIC_MODEL_RUN_MIMES = new Set([
   "image/heic",
   "image/heic-sequence",
@@ -208,6 +229,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
           const { canonicalizeCaseOnlyCatalogModelRef } =
             await import("../../agents/model-selection.js");
           const { hasObservedModelUsage, normalizeUsage } = await import("../../agents/usage.js");
+          const { resolveModelRefOverride } = await import("../../shared/model-ref-override.js");
           const cfg = !gateway
             ? await resolveLocalCapabilityRuntimeConfig({
                 commandName: "infer model run",
@@ -218,6 +240,15 @@ export function registerModelCapabilityCommands(capability: Command): void {
           const agentId = resolveCapabilityProviderAgentId(cfg, agent, "infer model run");
           const requestedModelRef = await expandConfiguredModelAlias(requestedModel, cfg, agentId);
           const explicitModelOverride = requireProviderModelOverride(requestedModelRef);
+          if (
+            explicitModelOverride &&
+            !resolveModelRefOverride(splitTrailingAuthProfile(requestedModelRef ?? "").model)
+              .provider
+          ) {
+            throwExpectedCliError(
+              "Model overrides must use the form <provider/model>. Pass --model <provider/model> (optionally <provider/model>@<auth-profile>).",
+            );
+          }
           const modelRef = await canonicalizeCaseOnlyCatalogModelRef({
             raw: requestedModelRef,
             cfg,
@@ -295,7 +326,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
                 skipAgentDiscovery: true,
               });
               if ("error" in prepared) {
-                throw new Error(prepared.error);
+                throw new Error(await localModelSelectionError(prepared.error, cfg, agentId));
               }
               const work = new AsyncWorkScope();
               try {
