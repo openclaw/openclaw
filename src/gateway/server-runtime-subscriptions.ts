@@ -552,8 +552,8 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             clientRunId,
             persistence,
           });
-          if (!tracked) {
-            const userStop = evt.data.aborted === true && evt.data.stopReason === "stop";
+          const userStop = evt.data.aborted === true && evt.data.stopReason === "stop";
+          if (!tracked || userStop) {
             void (userStop ? waitForUserStopPersistence(persistence) : persistence).catch(
               (error: unknown) => {
                 params.log.warn("Terminal session persistence failed", { runId: evt.runId, error });
