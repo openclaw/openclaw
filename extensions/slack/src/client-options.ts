@@ -200,7 +200,7 @@ export function resolveSlackReadClientOptions(
 }
 
 export function resolveSlackWriteClientOptions(
-  options: WebClientOptions = {},
+  { signal, ...options }: WebClientOptions & { signal?: AbortSignal } = {},
   dispatcher = resolveSlackProxyDispatcher(),
   assertDirectAdapterHandoff?: () => void,
 ): WebClientOptions {
@@ -209,8 +209,10 @@ export function resolveSlackWriteClientOptions(
   if (resolved.rejectRateLimitedCalls !== true && resolved.retryConfig.retries === 0) {
     const slackFetch = resolved.fetch ?? buildSlackFetch(dispatcher);
     if (slackFetch) {
-      resolved.fetch = (input, init) =>
-        retryAsync(
+      resolved.fetch = (input, request) => {
+        const signals = [signal, request?.signal].filter((entry) => entry != null);
+        const init = signals.length ? { ...request, signal: AbortSignal.any(signals) } : request;
+        return retryAsync(
           async () => {
             init?.signal?.throwIfAborted();
             const response = await slackFetch(input, init);
@@ -238,6 +240,7 @@ export function resolveSlackWriteClientOptions(
             sleep: (delayMs) => sleepWithAbort(delayMs, init?.signal),
           },
         );
+      };
     }
     resolved.rejectRateLimitedCalls = true;
   }

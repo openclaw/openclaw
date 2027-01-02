@@ -653,6 +653,24 @@ export function applyPreparedReplyMedia(
   });
 }
 
+export function applyRefusedReplyMedia(
+  payload: ReplyPayload,
+  refused: ReadonlyMap<string, ReplyMediaFailure["code"] | undefined>,
+): ReplyPayload {
+  return applyPreparedReplyMedia(
+    payload,
+    resolveSendableOutboundReplyParts(payload).mediaUrls.flatMap((source, index) => {
+      if (!refused.has(source)) {
+        return [];
+      }
+      const failure = createReplyMediaFailure(source, index, undefined);
+      return [
+        { source, outcome: { failure: { ...failure, code: refused.get(source) ?? failure.code } } },
+      ];
+    }),
+  );
+}
+
 export function createReplyMediaPathNormalizer(
   params: Parameters<typeof createReplyMediaSourcePreparer>[0],
   readSource?: CapturedSessionEntryReadSource,

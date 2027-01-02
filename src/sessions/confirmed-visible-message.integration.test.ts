@@ -217,6 +217,166 @@ describe("confirmed visible message ownership", () => {
     });
   });
 
+  const image = (name: string) => expect.objectContaining({ type: "image", alt: name });
+  const tooLarge = (label: string, kind = "image") =>
+    expect.objectContaining({
+      type: "attachment_error",
+      attachment: expect.objectContaining({ code: "file-too-large", kind, label }),
+    });
+  const skipped = (name: string) => `⚠️ ${name}: Too large to attach. Look for this file in Files.`;
+  it.each([
+    {
+      name: "one file without text",
+      files: ["a/chart.png"],
+      refused: ["a/chart.png"],
+      text: skipped("chart.png"),
+      display: [tooLarge("chart.png")],
+    },
+    {
+      name: "one file with a caption",
+      caption: "Done.",
+      files: ["a/chart.png"],
+      refused: ["a/chart.png"],
+      text: `Done.\n${skipped("chart.png")}`,
+      display: [{ type: "text", text: "Done." }, tooLarge("chart.png")],
+    },
+    {
+      name: "one file of several",
+      caption: "Done.",
+      files: ["a/chart.png", "a/clip.mp4", "a/report.pdf", "a/stock.png"],
+      refused: ["a/clip.mp4"],
+      text: `Done.\n${skipped("clip.mp4")}\nchart.png, report.pdf, stock.png`,
+      display: [
+        { type: "text", text: "Done.\nreport.pdf" },
+        image("chart.png"),
+        image("stock.png"),
+        tooLarge("clip.mp4", "video"),
+        { type: "attachment", attachment: expect.objectContaining({ label: "report.pdf" }) },
+      ],
+    },
+    {
+      name: "the second of two files with one name",
+      caption: "Done.",
+      files: ["a/chart.png", "b/chart.png"],
+      refused: ["b/chart.png"],
+      text: `Done.\n${skipped("chart.png")}\nchart.png`,
+      display: [{ type: "text", text: "Done." }, image("chart.png"), tooLarge("chart.png")],
+    },
+    {
+      name: "the spoken answer",
+      spokenText: "Three orders are due.",
+      files: ["a/voice.mp3"],
+      refused: ["a/voice.mp3"],
+      text: `Three orders are due.\n${skipped("voice.mp3")}`,
+      display: [{ type: "text", text: "Three orders are due." }, tooLarge("voice.mp3", "audio")],
+    },
+    {
+      name: "nothing, with a file sent as a text link",
+      caption: "Done.",
+      files: ["a/chart.png"],
+      refused: [],
+      text: "Done.\nchart.png",
+      display: [{ type: "text", text: "Done." }, image("chart.png")],
+    },
+  ])("records $name as refused only when the channel says so", async (scenario) => {
+    for (const grouped of [false, true]) {
+      await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+        const { params, storePath } = setup();
+        const files = scenario.files.map((file) => path.join(state.workspaceDir, file));
+        for (const [index, file] of files.entries()) {
+          await fs.mkdir(path.dirname(file), { recursive: true });
+          await fs.writeFile(
+            file,
+            file.endsWith(".png") ? createSolidPngBuffer(2, 2, { r: index, g: 64, b: 128 }) : "x",
+          );
+        }
+        let sent = 0;
+        const result = (url: string, index: number) => {
+          const messageId = `m-${++sent}`;
+          const refused = scenario.refused.some((file) => url.endsWith(file));
+          const media = [{ index, outcome: "not_sent" as const, code: "file-too-large" as const }];
+          const part = { platformMessageId: messageId, kind: "text" as const, index: 0 };
+          const receipt = {
+            platformMessageIds: [messageId],
+            parts: [refused ? { ...part, media } : part],
+            sentAt: 0,
+          };
+          return { channel: "telegram", messageId, receipt };
+        };
+        const plugin = createOutboundTestPlugin({
+          id: "telegram",
+          outbound: {
+            deliveryMode: "direct",
+            sendText: async () => ({ channel: "telegram", messageId: "text" }),
+            sendMedia: async ({ mediaUrl }) => result(mediaUrl!, 0),
+            sendPayload: async ({ payload, onDeliveryResult }) => {
+              const results = (payload.mediaUrls ?? [payload.mediaUrl!]).map(result);
+              for (const delivery of results) {
+                await onDeliveryResult?.(delivery);
+              }
+              return results.at(-1)!;
+            },
+          },
+        });
+        const registry = captureActivePluginRegistrySnapshot();
+        setActivePluginRegistry(
+          createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]),
+        );
+        const delivered: unknown[] = [];
+        try {
+          await deliverOutboundPayloads({
+            cfg: {
+              ...params.config,
+              agents: { defaults: { workspace: state.workspaceDir } },
+            },
+            channel: "telegram",
+            to: route.to,
+            threadId: route.threadId,
+            transcriptRoute: route,
+            payloads: [
+              {
+                text: scenario.caption,
+                spokenText: scenario.spokenText,
+                mediaUrls: files,
+                trustedLocalMedia: true,
+                ...(grouped ? { channelData: { telegram: { silent: true } } } : {}),
+              },
+            ],
+            onDeliveredPayload: ({ text, mediaUrls }) => delivered.push({ text, mediaUrls }),
+          });
+        } finally {
+          restoreActivePluginRegistrySnapshot(registry);
+        }
+        const entry = loadSessionEntryReadOnly({ sessionKey: route.sessionKey, storePath });
+        const messages = (
+          await loadTranscriptEvents({
+            sessionKey: route.sessionKey,
+            sessionId: entry!.sessionId,
+            storePath,
+          })
+        )
+          .map(readTranscriptEventMessage)
+          .filter(Boolean);
+        expect(messages).toHaveLength(1);
+        expect(messages[0]?.content).toEqual([{ type: "text", text: scenario.text }]);
+        expect(readAssistantDisplayContent(messages[0])).toEqual(scenario.display);
+        expect(delivered).toEqual([
+          {
+            text: [
+              scenario.caption,
+              ...scenario.refused.map((file) => skipped(path.basename(file))),
+            ]
+              .filter(Boolean)
+              .join("\n"),
+            mediaUrls: files.filter(
+              (file) => !scenario.refused.some((name) => file.endsWith(name)),
+            ),
+          },
+        ]);
+      });
+    }
+  });
+
   it("keeps legacy SDK mirrors source-compatible without granting another transcript target", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const { params, storePath } = setup();

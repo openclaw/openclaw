@@ -160,6 +160,18 @@ it.each([false, true])(
   },
 );
 
+it("looks for files in the folder where a spawned session's job worked", async () => {
+  const folder = tempDirs.make("cron-task-");
+  const { entry } = bindSession(false, folder);
+  Object.assign(entry, {
+    spawnedBy: "agent:default:main",
+    spawnedWorkspaceDir: tempDirs.make("cron-parent-"),
+  });
+  await run();
+  expect(harness.runEmbeddedAgentMock.mock.calls[0]?.[0].cwd).toBe(folder);
+  expect(harness.resolveCronPayloadOutcomeMock.mock.calls[0]?.[0].cwd).toBe(folder);
+});
+
 it("keeps an unbound node workspace off the same-named Gateway catalog", async () => {
   harness.clearFastTestEnv();
   const agent = tempDirs.make("cron-node-skills-");

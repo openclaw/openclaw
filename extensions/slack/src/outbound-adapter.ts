@@ -195,6 +195,7 @@ async function prepareSlackOutboundSend(ctx: ChannelOutboundContext) {
             mediaAccess: params.mediaAccess,
             mediaLocalRoots: params.mediaLocalRoots,
             mediaReadFile: params.mediaReadFile,
+            signal: params.signal,
             ...(params.forceDocument ? { forceDocument: true } : {}),
           }
         : {}),

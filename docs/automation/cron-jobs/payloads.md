@@ -288,7 +288,7 @@ Automations created in Codex can keep the app access of the thread that created 
 
     Delivery sends the final child output. With `delivery.mode: "none"`, it is recorded but not sent. If a child returns only `NO_REPLY` and [missing-answer recovery](/tools/subagents/announce#announce) finds nothing, the automation fails.
 
-    For text-only Discord announce targets, the final text is sent once. Media and structured payloads are delivered separately.
+    Discord, Slack and Telegram announcements send the final text once. On Claude CLI, files from earlier replies follow as separate messages, voice notes as audio files. A file that is also in the answer can arrive twice. Earlier speech is not sent.
 
   </Accordion>
 </AccordionGroup>

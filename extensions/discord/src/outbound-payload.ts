@@ -52,7 +52,9 @@ type DiscordSendRuntime = typeof import("./send.js");
 
 type DiscordSendFn = DiscordSendRuntime["sendMessageDiscord"];
 type DiscordVoiceSendFn = DiscordSendRuntime["sendVoiceMessageDiscord"];
-type DiscordOutboundContext = Parameters<NonNullable<ChannelOutboundAdapter["sendText"]>>[0];
+type DiscordOutboundContext = Parameters<NonNullable<ChannelOutboundAdapter["sendText"]>>[0] & {
+  payload?: Parameters<typeof resolvePayloadMediaUrls>[0];
+};
 
 const loadDiscordSendRuntime = createLazyRuntimeModule(() => import("./send.js"));
 
@@ -143,6 +145,7 @@ async function createDiscordOutboundSendContext(
     mediaOptions: (mediaUrl: string | undefined, reply = resolveReply()) => ({
       ...options(reply),
       mediaUrl,
+      mediaIndex: ctx.payload && resolvePayloadMediaUrls(ctx.payload).indexOf(mediaUrl ?? ""),
       ...media,
     }),
     voiceOptions: (reply = resolveReply()) => ({ ...common, reply, ...media }),

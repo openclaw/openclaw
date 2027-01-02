@@ -1,11 +1,13 @@
 import type { CronStandingGrantAuthority } from "./standing-grant-authority.types.js";
 import { CronRunReceiptRevisionError } from "./store/run-receipt.types.js";
+import type { CronRunDiagnostics } from "./types.js";
 
 export type CronCompletionDeliveryFence = {
   standingGrantAuthority?: CronStandingGrantAuthority;
   prepare?: () => Promise<void>;
   beforeAttempt: () => Promise<void>;
   assertCurrent: () => void;
+  sendFollowUps?: (recordWarning: (warning?: CronRunDiagnostics) => void) => Promise<void>;
   recordWithheld?: (outcome: {
     runId: string;
     sessionKey?: string;

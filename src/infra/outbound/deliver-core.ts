@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { resolveChunkMode, resolveTextChunkLimit } from "../../auto-reply/chunk.js";
-import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import type { ReplyMediaFailureCode, ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { payloadRequiresDurablePayloadTransport } from "../../channels/message/capabilities.js";
 import { resolveReceiptSourceId } from "../../channels/message/receipt.js";
 import { renderPresentationForDelivery } from "../../channels/plugins/outbound/presentation-delivery.js";
@@ -77,8 +77,16 @@ export async function deliverOutboundPayloadsCore(
     placement: ReturnType<typeof createDeliveryPlacementEvidenceRecorder>;
     suppressionReason?: "adapter_returned_no_send" | "adapter_returned_no_identity";
   } = { placement: createDeliveryPlacementEvidenceRecorder(channel) };
+  let sendingMediaUrls: readonly string[] = [];
+  const refusedMedia = new Map<string, ReplyMediaFailureCode | undefined>();
   const observeDeliveryResult = (delivery: OutboundDeliveryResult): boolean => {
     payloadEvidence.placement.observe(delivery);
+    for (const media of delivery.receipt?.parts.flatMap((part) => part.media ?? []) ?? []) {
+      const url = sendingMediaUrls[media.index];
+      if (url && media.outcome === "not_sent") {
+        refusedMedia.set(url, media.code);
+      }
+    }
     if (resolveReceiptSourceId(delivery) !== undefined) {
       return true;
     }
@@ -333,6 +341,8 @@ export async function deliverOutboundPayloadsCore(
   const diagnosticSessionKey = params.session?.key ?? params.session?.policyKey;
   for (const [deliveryPayloadIndex, preparedEntry] of acceptedEntries.entries()) {
     reportedResults.clear();
+    sendingMediaUrls = [];
+    refusedMedia.clear();
     payloadEvidence = { placement: createDeliveryPlacementEvidenceRecorder(channel) };
     const payloadIndex = preparedEntry.sourceIndex;
     activeSourceIndex = payloadIndex;
@@ -461,6 +471,7 @@ export async function deliverOutboundPayloadsCore(
             sendTextOnlyErrorPayloads: deliveryHandler.sendTextOnlyErrorPayloads,
           }))
       ) {
+        sendingMediaUrls = payloadSummary.mediaUrls;
         const delivery = await deliveryHandler.sendPayload(
           effectivePayload,
           withPreparedTarget(applyReplyToConsumption(sendOverrides)),
@@ -516,6 +527,7 @@ export async function deliverOutboundPayloadsCore(
         for (const unit of mediaUnits) {
           throwIfAborted(abortSignal);
           const resultIndex = results.length;
+          sendingMediaUrls = [unit.mediaUrl];
           const delivery = await sendMedia(
             unit.caption ?? "",
             unit.mediaUrl,
@@ -541,6 +553,12 @@ export async function deliverOutboundPayloadsCore(
           reportedPlacement: payloadEvidence.placement.snapshot(preparedTarget.threadId),
         });
         if (!incompleteReason) {
+          if (refusedMedia.size > 0) {
+            const { applyRefusedReplyMedia } =
+              await import("../../auto-reply/reply/reply-media-paths.js");
+            deliveredPayload = applyRefusedReplyMedia(deliveredPayload, refusedMedia);
+            deliveredSummary = buildPayloadSummary(deliveredPayload);
+          }
           await recordDeliveredPayload(deliveredPayload, deliveredSummary, payloadIndex);
         }
       } else {

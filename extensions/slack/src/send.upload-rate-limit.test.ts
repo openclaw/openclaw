@@ -3,6 +3,7 @@ import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-run
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import { createSlackWriteClient } from "./client.js";
+import { slackOutbound } from "./outbound-adapter.js";
 import { sendMessageSlack } from "./send.js";
 
 vi.mock("openclaw/plugin-sdk/outbound-media", async (importOriginal) => ({
@@ -39,6 +40,7 @@ function withUploadApi(
   complete: (req: IncomingMessage, res: ServerResponse, body: string) => void = (_req, res) => {
     res.end(JSON.stringify({ ok: true, files: [{ id: "F001" }] }));
   },
+  upload?: (req: IncomingMessage, res: ServerResponse) => void,
 ) {
   const paths: string[] = [];
   let apiRoot = "";
@@ -54,7 +56,11 @@ function withUploadApi(
         if (req.url === UPLOAD_URL) {
           res.end(JSON.stringify({ ok: true, upload_url: `${apiRoot}/upload`, file_id: "F001" }));
         } else if (req.url === "/upload") {
-          res.end("ok");
+          if (!upload) {
+            res.end("ok");
+          } else {
+            upload(req, res);
+          }
         } else if (req.url === COMPLETE_URL) {
           complete(req, res, Buffer.concat(chunks).toString("utf8"));
         } else {
@@ -131,3 +137,50 @@ it("preserves upload dispatch after a completion rate limit followed by a lost r
     },
   );
 });
+
+it.each([
+  { stage: "file POST", dispatched: false },
+  { stage: "completion", dispatched: true },
+  { stage: "completion rate-limit wait", dispatched: true },
+])(
+  "closes a stalled $stage when the run ends",
+  async ({ stage, dispatched }) => {
+    vi.stubEnv("NO_PROXY", "*");
+    const run = new AbortController();
+    let closed = false;
+    const hold = (_req: IncomingMessage, res: ServerResponse) => {
+      res.once("close", () => {
+        closed = true;
+      });
+      if (stage === "completion rate-limit wait") {
+        res.writeHead(429, { "retry-after": "60" });
+        res.end("{}");
+      }
+      setTimeout(() => run.abort(new Error("out of time")), 50);
+    };
+    await withUploadApi(
+      async (baseUrl, paths) => {
+        vi.stubEnv("SLACK_API_URL", `${baseUrl}/api/`);
+        const onPlatformSendDispatch = vi.fn(async () => {});
+        const payload = { text: "", mediaUrl: "/tmp/upload.txt" };
+        const error = await slackOutbound.sendPayload!({
+          cfg: SLACK_TEST_CFG,
+          to: "channel:C123CHAN",
+          payload,
+          ...payload,
+          signal: run.signal,
+          assertDirectAdapterHandoff: () => run.signal.throwIfAborted(),
+          onPlatformSendDispatch,
+        }).catch((cause: unknown) => cause);
+        await vi.waitFor(() => expect(closed).toBe(true));
+        expect(error).toBeInstanceOf(Error);
+        expect(error instanceof PlatformMessageNotDispatchedError).toBe(!dispatched);
+        expect(onPlatformSendDispatch).toHaveBeenCalledTimes(dispatched ? 1 : 0);
+        expect(paths).toEqual([UPLOAD_URL, "/upload", ...(dispatched ? [COMPLETE_URL] : [])]);
+      },
+      dispatched ? hold : undefined,
+      dispatched ? undefined : hold,
+    );
+  },
+  10_000,
+);

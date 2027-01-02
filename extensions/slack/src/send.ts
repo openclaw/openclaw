@@ -133,6 +133,7 @@ type SlackSendOpts = {
   onPlatformSendDispatch?: () => Promise<void>;
   assertDirectAdapterHandoff?: () => void;
   onDeliveryResult?: (result: SlackSendResult) => Promise<void> | void;
+  signal?: AbortSignal;
 };
 
 export function setSlackDefaultSendIdentity(accountId: string, identity?: SlackSendIdentity): void {
@@ -324,7 +325,7 @@ function resolveSlackDelivery(params: {
   const client = params.opts.assertDirectAdapterHandoff
     ? createSlackWriteClient(
         credential,
-        { teamId: params.recipient.teamId },
+        { teamId: params.recipient.teamId, signal: params.opts.signal },
         params.opts.assertDirectAdapterHandoff,
       )
     : cachedClient;
@@ -987,6 +988,7 @@ export async function sendMessageSlack(
             ...(opts.forceDocument ? { optimizeImages: false } : {}),
             onPlatformSendDispatch: dispatchOnce,
             assertDirectAdapterHandoff: opts.assertDirectAdapterHandoff,
+            signal: opts.signal,
             ...(delivery.upload ? { auditContext: delivery.upload.auditContext } : {}),
           });
           await reportDelivery(
