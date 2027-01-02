@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import { normalizeReplyPayloadOutcome } from "../auto-reply/reply/normalize-reply.js";
+import {
+  createReplyDispatcher,
+  waitForReplyDispatcherIdle,
+} from "../auto-reply/reply/reply-dispatcher.js";
+import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { captureGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import {
   buildHandledBeforeAgentReplyPayloads,
@@ -130,6 +137,22 @@ describe("before_agent_reply runner boundary", () => {
     };
 
     expect(buildHandledBeforeAgentReplyPayloads(reply)).toEqual([reply]);
+  });
+
+  it("marks synthesized silent handled replies with silentReply metadata so NO_REPLY is never delivered", async () => {
+    const payloads = buildHandledBeforeAgentReplyPayloads();
+    expect(payloads).toEqual([{ text: SILENT_REPLY_TOKEN }]);
+    expect(getReplyPayloadMetadata(payloads[0])?.silentReply).toBe(true);
+    expect(normalizeReplyPayloadOutcome(payloads[0])).toEqual({
+      kind: "suppress",
+      reason: "silent",
+    });
+
+    const deliver = vi.fn(async () => {});
+    const dispatcher = createReplyDispatcher({ deliver });
+    expect(dispatcher.sendFinalReply(payloads[0])).toBe(false);
+    await waitForReplyDispatcherIdle(dispatcher);
+    expect(deliver).not.toHaveBeenCalled();
   });
 
   it("uses the validated turn trigger when context disagrees", async () => {
