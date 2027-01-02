@@ -1071,6 +1071,8 @@ async function selectAgent(agentId) {
     if (activeIdentity?.id !== identity.id) clearReply();
     draftRecipient = undefined;
     renderIdentity(identity);
+    sendError = "";
+    renderStatus();
     closePopover();
   } catch (error) {
     if (gatewayGeneration !== owner) return;
