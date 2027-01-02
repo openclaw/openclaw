@@ -249,6 +249,19 @@ describe("Codex Computer Use setup", () => {
       marketplaceName: "openai-bundled",
     });
     expect(request).toHaveBeenCalledWith("marketplace/add", { source: managedMarketplacePath });
+    vi.mocked(request).mockClear();
+    await expect(ensure()).resolves.toMatchObject({
+      ready: true,
+      marketplaceName: "openai-bundled",
+    });
+    expect(requestCalls(request, "plugin/list").map(([, args]) => args)).toEqual([
+      { cwds: [], marketplaceKinds: ["local"] },
+    ]);
+    expect(requestCalls(request, "plugin/read")).toHaveLength(1);
+    expect(requestCalls(request, "mcpServerStatus/list")[0]?.[1]).toMatchObject({
+      serverName: "computer-use",
+      detail: "toolsAndAuthOnly",
+    });
   });
 
   it("migrates the legacy bundled marketplace source through Codex", async () => {
