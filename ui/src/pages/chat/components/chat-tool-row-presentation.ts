@@ -1,6 +1,7 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
+import { resolveExecTitle } from "../../../../../src/agents/tool-display-exec.js";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
 import { execTargetLabel, resolveToolCallInput } from "../../../lib/chat/tool-call-input.ts";
 import type { ToolCallView } from "../../../lib/chat/tool-call-view.ts";
@@ -104,6 +105,11 @@ export function toolOperationLabel(
   const input = resolveToolCallInput(call.name, args);
   if (input.kind === "command") {
     const exec = input.exec;
+    const title = exec ? resolveExecTitle(args) : undefined;
+    if (title) {
+      const target = execTargetLabel(args, card.details);
+      return target ? `${target} · ${title}` : title;
+    }
     if (typeof args?.command === "string" && args.command.trim()) {
       const target = exec && execTargetLabel(args, card.details);
       const key =
@@ -114,9 +120,6 @@ export function toolOperationLabel(
             : "chat.toolCards.runCommand";
       const label = t(key, { command: commandPreview(args.command) });
       return target ? `${target} · ${label}` : label;
-    }
-    if (exec && typeof args?.title === "string" && args.title.trim()) {
-      return args.title.trim();
     }
     return t(
       `chat.toolCards.${byOutcome(outcome, "executingCode", "executedCode", "codeExecution")}`,

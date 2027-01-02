@@ -155,6 +155,15 @@ function ToolRowContent(props: {
       : props.outcome === "running" && (props.view.kind === "edit" || props.view.kind === "write")
         ? props.card.liveDiffStat
         : undefined;
+  const commandPhase = () =>
+    t(
+      props.outcome === "running"
+        ? "chat.toolCards.running"
+        : props.outcome === "succeeded" ||
+            (props.outcome === "failed" && props.card.exitCode !== undefined)
+          ? "chat.toolCards.ran"
+          : "chat.toolCards.run",
+    );
   return (
     <Switch
       fallback={
@@ -176,6 +185,19 @@ function ToolRowContent(props: {
           </ShimmerLight>
         </span>
       </Match>
+      <Match when={props.view.kind === "command" && props.view.title}>
+        <Show when={props.view.target}>
+          {(machine) => (
+            <strong class="chat-tool-row__target" title={machine()}>
+              {machine()}
+            </strong>
+          )}
+        </Show>
+        <span class="chat-tool-row__prompt">{commandPhase()}</span>
+        <span class={["chat-tool-row__title", { "text-shimmer": props.running }]}>
+          {props.view.title}
+        </span>
+      </Match>
       <Match when={props.view.kind === "command" && props.view.command}>
         <Show when={props.view.target}>
           {(machine) => (
@@ -184,16 +206,7 @@ function ToolRowContent(props: {
             </strong>
           )}
         </Show>
-        <span class="chat-tool-row__prompt">
-          {t(
-            props.outcome === "running"
-              ? "chat.toolCards.running"
-              : props.outcome === "succeeded" ||
-                  (props.outcome === "failed" && props.card.exitCode !== undefined)
-                ? "chat.toolCards.ran"
-                : "chat.toolCards.run",
-          )}
-        </span>
+        <span class="chat-tool-row__prompt">{commandPhase()}</span>
         <code class={["chat-tool-row__cmd", { "text-shimmer": props.running }]}>
           <HighlightedCommand command={shellCommandPreview(props.view.command!)} />
           <ShimmerLight active={props.running} text={shellCommandPreview(props.view.command!)} />
