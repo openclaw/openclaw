@@ -1,6 +1,7 @@
 import {
   hasMutableModelPayloadHook,
   markModelPayloadObserver,
+  someModelPayloadHook,
 } from "@openclaw/ai/internal/model-request-body";
 import type { StreamFn } from "@openclaw/llm-core";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
@@ -8,18 +9,50 @@ import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coer
 
 type PayloadHook = NonNullable<NonNullable<Parameters<StreamFn>[2]>["onPayload"]>;
 
+const sessionPayloadSelections = new WeakMap<object, { result: unknown }>();
+const sessionPayloadHooks = new WeakMap<object, () => boolean>();
+
+export function markBeforeProviderRequestHook(hook: PayloadHook, isActive: () => boolean): void {
+  sessionPayloadHooks.set(hook, isActive);
+}
+
+export function settleBeforeProviderRequestPayload(payload: unknown, result: unknown): unknown {
+  const input = asOptionalObjectRecord(payload);
+  if (input) {
+    sessionPayloadSelections.set(input, { result });
+  }
+  return result;
+}
+
 export function wrapProviderPayloadHook(
   onPayload: PayloadHook | undefined,
-  after: (payload: unknown, result: unknown, model: Parameters<PayloadHook>[1]) => unknown,
+  after: (
+    payload: unknown,
+    result: unknown,
+    model: Parameters<PayloadHook>[1],
+    fromSession?: true,
+  ) => unknown,
   before?: (payload: unknown, model: Parameters<PayloadHook>[1]) => void,
   inputObserver = false,
 ): PayloadHook {
   const hook: PayloadHook = (payload, model) => {
     before?.(payload, model);
+    const input = asOptionalObjectRecord(payload);
+    const previousSelection = input && sessionPayloadSelections.get(input);
     const result = onPayload?.(payload, model);
-    return isPromiseLike(result)
-      ? Promise.resolve(result).then((resolved) => after(payload, resolved, model))
-      : after(payload, result, model);
+    const settle = (resolved: unknown) => {
+      const selection = input && sessionPayloadSelections.get(input);
+      if (!selection || selection === previousSelection || !Object.is(selection.result, resolved)) {
+        return after(payload, resolved, model);
+      }
+      const finalized = after(payload, resolved, model, true);
+      if (Object.is(finalized, resolved)) {
+        return finalized;
+      }
+      const mark = (value: unknown) => settleBeforeProviderRequestPayload(payload, value);
+      return isPromiseLike(finalized) ? Promise.resolve(finalized).then(mark) : mark(finalized);
+    };
+    return isPromiseLike(result) ? Promise.resolve(result).then(settle) : settle(result);
   };
   return inputObserver ? markModelPayloadObserver(hook, onPayload) : hook;
 }
@@ -33,8 +66,14 @@ type CopyObserver = {
   issued(input: Record<string, unknown>): void;
   replaced(input: Record<string, unknown>, replacement: Record<string, unknown>): void;
 };
-type CopyPolicy = {
+type PayloadPolicy = {
   reconcileCopy?: (payload: Record<string, unknown>, restore: () => void) => void;
+  prepareSession?: (payload: Record<string, unknown>) => void;
+  reconcileSession?: (
+    payload: Record<string, unknown>,
+    restore: () => void,
+    input: Record<string, unknown>,
+  ) => void;
   observe?: () => CopyObserver;
 };
 
@@ -66,10 +105,15 @@ export function streamWithPayloadPolicy(
   options: Parameters<StreamFn>[2],
   patchPayload: (payload: Record<string, unknown>) => void,
   reconcileEdit?: (payload: Record<string, unknown>, restore: () => void) => void,
-  copyPolicy?: CopyPolicy,
+  copyPolicy?: PayloadPolicy,
 ): ReturnType<StreamFn> {
   const patchOptions: PatchOptions | undefined = options;
   const originalOnPayload = options?.onPayload;
+  const prepareSession =
+    copyPolicy?.prepareSession &&
+    someModelPayloadHook(originalOnPayload, (hook) => sessionPayloadHooks.get(hook)?.() === true)
+      ? copyPolicy.prepareSession
+      : undefined;
   const observe =
     copyPolicy?.observe && hasMutableModelPayloadHook(originalOnPayload)
       ? copyPolicy.observe
@@ -82,18 +126,27 @@ export function streamWithPayloadPolicy(
     onPayload: markModelPayloadObserver(
       wrapProviderPayloadHook(
         (payload) => originalOnPayload?.(payload, model),
-        (payload, result) => {
+        (payload, result, _model, fromSession) => {
           const replacement = asOptionalObjectRecord(result);
           const edited = asOptionalObjectRecord(payload);
-          if (replacement && replacement !== payload) {
-            if (edited) {
-              observer?.replaced(edited, replacement);
-            }
-            if (copyPolicy?.reconcileCopy && edited && incoming?.get(edited) === replacement) {
-              copyPolicy.reconcileCopy(replacement, () => patchPayload(replacement));
-            } else {
-              patchPayload(replacement);
-            }
+          const effective = result === undefined ? edited : replacement;
+          const copied = replacement !== undefined && replacement !== payload;
+          if (copied && edited) {
+            observer?.replaced(edited, replacement);
+          }
+          if (fromSession && effective && edited && copyPolicy?.reconcileSession) {
+            copyPolicy.reconcileSession(effective, () => patchPayload(effective), edited);
+          } else if (
+            copied &&
+            edited &&
+            copyPolicy?.reconcileCopy &&
+            incoming?.get(edited) === replacement
+          ) {
+            copyPolicy.reconcileCopy(replacement, () => patchPayload(replacement));
+          } else if (copied) {
+            patchPayload(replacement);
+          } else if (prepareSession && effective) {
+            patchPayload(effective);
           } else if (originalOnPayload && reconcileEdit && edited) {
             // In-place edits can change independent request fields. A provider
             // may need to repair just one without resetting an accepted effort.
@@ -104,7 +157,7 @@ export function streamWithPayloadPolicy(
         (payload) => {
           const input = asOptionalObjectRecord(payload);
           if (input) {
-            patchPayload(input);
+            (prepareSession ?? patchPayload)(input);
             observer?.issued(input);
           }
         },

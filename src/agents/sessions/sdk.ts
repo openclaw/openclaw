@@ -8,8 +8,13 @@ import {
   withSessionMetadataPublication,
   withSessionTranscriptWriteAssertion,
 } from "../../config/sessions/transcript-write-context.js";
+import {
+  markBeforeProviderRequestHook,
+  settleBeforeProviderRequestPayload,
+} from "../../llm/providers/stream-wrappers/stream-payload-utils.js";
 import type { Model } from "../../llm/types.js";
 import { sanitizeCompactionReplayMessages } from "../compaction-replay.js";
+import { checkpointSummaryRequest } from "../embedded-agent-runner/provider-prompt-state.js";
 import {
   Agent,
   type AgentMessage,
@@ -138,6 +143,29 @@ export async function createAgentSession(
       ? await options.withSessionWriteSettlement(run)
       : await run();
 
+  const beforeProviderRequest = markModelPayloadObserver(
+    async (payload: unknown) => {
+      const runner = extensionRunnerRef.current;
+      if (!runner?.hasHandlers("before_provider_request")) {
+        return payload;
+      }
+      const result = await runWithSessionWriteSettlement(
+        async () => await runner.emitBeforeProviderRequest(payload),
+      );
+      return checkpointSummaryRequest.getStore()
+        ? result
+        : settleBeforeProviderRequestPayload(payload, result);
+    },
+    undefined,
+    () => !extensionRunnerRef.current?.hasHandlers("before_provider_request"),
+  );
+  markBeforeProviderRequestHook(
+    beforeProviderRequest,
+    () =>
+      extensionRunnerRef.current?.hasHandlers("before_provider_request") === true &&
+      !checkpointSummaryRequest.getStore(),
+  );
+
   const agent: Agent = new Agent({
     initialState: {
       systemPrompt: options.systemPrompt,
@@ -148,19 +176,7 @@ export async function createAgentSession(
     convertToLlm: (messages) =>
       convertToLlmWithBlockImages(messages, settingsManager.getBlockImages()),
     streamFn: createSessionStreamFn(modelRegistry, settingsManager, options.thinkingExplicit),
-    onPayload: markModelPayloadObserver(
-      async (payload: unknown) => {
-        const runner = extensionRunnerRef.current;
-        if (!runner?.hasHandlers("before_provider_request")) {
-          return payload;
-        }
-        return await runWithSessionWriteSettlement(
-          async () => await runner.emitBeforeProviderRequest(payload),
-        );
-      },
-      undefined,
-      () => !extensionRunnerRef.current?.hasHandlers("before_provider_request"),
-    ),
+    onPayload: beforeProviderRequest,
     onResponse: async (response) => {
       const runner = extensionRunnerRef.current;
       if (!runner?.hasHandlers("after_provider_response")) {

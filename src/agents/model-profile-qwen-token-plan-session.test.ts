@@ -13,15 +13,18 @@ import {
   createOpenAICompletionsTransportStreamFn,
   prepareModelForSimpleCompletion,
 } from "@openclaw/ai/transports";
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import * as fc from "fast-check";
 import { assert, beforeAll, expect, it } from "vitest";
 import { expectedProfileThinking } from "../../test/helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
 import { resolveThinkingSelectionForModel } from "../auto-reply/thinking.js";
+import { createOpenAICompletionsStrictMessageKeysWrapper } from "../llm/providers/stream-wrappers/openai.js";
 import type { Model } from "../llm/types.js";
 import {
   streamWithOpenAICompatibleReasoningPatch,
   streamWithPayloadPatch,
+  wrapProviderPayloadHook,
 } from "../plugin-sdk/provider-stream-shared.js";
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
 import type { ProviderThinkingRegistry } from "../plugins/provider-thinking.types.js";
@@ -31,6 +34,10 @@ import {
   requireRegisteredProvider,
 } from "../test-utils/plugin-registration.js";
 import "./ai-transport-runtime-host.js";
+import {
+  checkpointSummaryRequest,
+  wrapStreamFnWithProviderPromptState,
+} from "./embedded-agent-runner/provider-prompt-state.js";
 import { prepareEmbeddedThinking } from "./embedded-agent-runner/utils.js";
 import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "./model-profile-thinking.test-support.js";
@@ -38,10 +45,12 @@ import { resolveThinkingSelection } from "./model-thinking-default.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "./openai-completions-payload-policy.js";
 import type { StreamFn, ThinkingLevel } from "./runtime/index.js";
 import {
+  createAssistant,
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
   streamMocks,
 } from "./sessions/agent-session-loop-correctness.test-support.js";
+import { SessionManager } from "./sessions/session-manager.js";
 import { completionChunk } from "./simple-completion.test-support.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
@@ -93,6 +102,561 @@ function captureRequests() {
   });
   return requests;
 }
+
+it.each(["in place", "shallow copy", "deep copy"] as const)(
+  "keeps deliberate before_provider_request overrides from %s local to the request",
+  async (style) => {
+    const baseModel = makeProviderModelFixture<"openai-completions">({
+      id: "custom-chat",
+      provider: "custom",
+      api: "openai-completions",
+      reasoning: true,
+      baseUrl: "https://example.invalid/v1",
+    });
+    const model = { ...baseModel, compat: { ...baseModel.compat, strictMessageKeys: true } };
+    const requests = captureRequests();
+    const configured = {
+      reasoning_effort: "high",
+      reasoning: { enabled: true, effort: "high", exclude: false },
+    };
+    let edit: ((body: Record<string, unknown>) => void) | undefined;
+    const { session, sessionManager } = await createTestSession({
+      model,
+      thinkingLevel: "medium",
+      extension: (api) => {
+        api.on("before_provider_request", async ({ payload }) => {
+          const input = asOptionalObjectRecord(payload);
+          assert(input);
+          const result =
+            style === "in place"
+              ? input
+              : style === "shallow copy"
+                ? { ...input }
+                : structuredClone(input);
+          edit?.(result);
+          return style === "in place" ? undefined : result;
+        });
+      },
+    });
+    session.agent.streamFn = createOpenAICompletionsPayloadPolicyWrapper(
+      createOpenAICompletionsStrictMessageKeysWrapper(session.agent.streamFn),
+      [{ extra_body: { ...configured, tool_choice: "required" } }],
+    );
+    const send = async (): Promise<unknown> => {
+      await session.prompt("hello");
+      expect(requests).toHaveLength(1);
+      const request = requests.shift();
+      assert(request);
+      return request.json();
+    };
+    const initial = await send();
+    expect(initial).toMatchObject(configured);
+    expect(initial).not.toHaveProperty("tool_choice");
+    for (const effort of ["low", "off", null]) {
+      edit = (body) => {
+        body.reasoning_effort = effort;
+        assert(body.reasoning && typeof body.reasoning === "object");
+        Object.assign(body.reasoning, { enabled: false, effort });
+        assert(Array.isArray(body.messages));
+        const first = asOptionalObjectRecord(body.messages[0]);
+        assert(first);
+        body.messages = [{ ...first, name: "fixture-name" }, ...body.messages.slice(1)];
+        body.store = true;
+        body.tool_choice = "none";
+      };
+      const request = await send();
+      expect(request).toMatchObject({
+        reasoning_effort: effort,
+        reasoning: { enabled: false, effort, exclude: false },
+      });
+      expect.soft(request).not.toHaveProperty("messages.0.name");
+      expect.soft(request).not.toHaveProperty("store");
+      expect.soft(request).toHaveProperty("tool_choice", "none");
+    }
+    edit = (body) => {
+      delete body.reasoning_effort;
+      body.reasoning = null;
+    };
+    const cleared = await send();
+    expect(cleared).not.toHaveProperty("reasoning_effort");
+    expect(cleared).toMatchObject({ reasoning: null });
+    edit = (body) => {
+      body.tool_choice = "required";
+    };
+    expect(await send()).toHaveProperty("tool_choice", "required");
+    edit = undefined;
+    expect(await send()).toMatchObject(configured);
+    expect(session.agent.state.thinkingLevel).toBe("medium");
+    expect(
+      sessionManager.getEntries().filter((entry) => entry.type === "thinking_level_change"),
+    ).toMatchObject([{ thinkingLevel: "medium" }]);
+    expect(configured).toStrictEqual({
+      reasoning_effort: "high",
+      reasoning: { enabled: true, effort: "high", exclude: false },
+    });
+  },
+);
+
+it.each([false, true])(
+  "removes only a surviving configured tool choice when the session hook removes tools (copy=%s)",
+  async (copy) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "custom-chat",
+      provider: "custom",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+    });
+    const requests = captureRequests();
+    const configured = { type: "function", function: { name: "lookup" } };
+    const { session } = await createTestSession({
+      model,
+      customTools: [createStubTool("lookup")],
+      extension: (api) => {
+        api.on("before_provider_request", ({ payload }) => {
+          const input = asOptionalObjectRecord(payload);
+          assert(input);
+          expect(input).toMatchObject({ tools: [expect.anything()], tool_choice: configured });
+          const chosen = copy ? structuredClone(input) : input;
+          delete chosen.tools;
+          return copy ? chosen : undefined;
+        });
+      },
+    });
+    session.agent.streamFn = createOpenAICompletionsPayloadPolicyWrapper(session.agent.streamFn, [
+      { extra_body: { tool_choice: configured } },
+    ]);
+    await session.prompt("hello");
+    expect(requests).toHaveLength(1);
+    const request = requests.shift();
+    assert(request);
+    const body: unknown = await request.json();
+    expect(body).not.toHaveProperty("tools");
+    expect(body).not.toHaveProperty("tool_choice");
+  },
+);
+
+it("keeps checkpoint summaries on the existing copied-payload policy", async () => {
+  const model = makeProviderModelFixture<"openai-completions">({
+    id: "custom-chat",
+    provider: "custom",
+    api: "openai-completions",
+    reasoning: true,
+    baseUrl: "https://example.invalid/v1",
+  });
+  const requests = captureRequests();
+  let calls = 0;
+  const { session } = await createTestSession({
+    model,
+    thinkingLevel: "medium",
+    extension: (api) => {
+      api.on("before_provider_request", ({ payload }) => {
+        const body = asOptionalObjectRecord(payload);
+        assert(body);
+        calls++;
+        return { ...body, reasoning_effort: "low" };
+      });
+    },
+  });
+  session.agent.streamFn = createOpenAICompletionsPayloadPolicyWrapper(session.agent.streamFn, [
+    { extra_body: { reasoning_effort: "high" } },
+  ]);
+  await checkpointSummaryRequest.run(true, () => session.prompt("checkpoint"));
+  await session.prompt("foreground");
+
+  expect(calls).toBe(2);
+  expect(requests).toHaveLength(2);
+  const [checkpoint, foreground] = await Promise.all(requests.map((request) => request.json()));
+  expect(checkpoint).toMatchObject({ reasoning_effort: "high" });
+  expect(foreground).toMatchObject({ reasoning_effort: "low" });
+});
+
+it("reconciles a detached before_provider_request replacement after ordered edits", async () => {
+  const baseModel = makeProviderModelFixture<"openai-completions">({
+    id: "custom-chat",
+    provider: "custom",
+    api: "openai-completions",
+    baseUrl: "https://example.invalid/v1",
+  });
+  const model = { ...baseModel, compat: { ...baseModel.compat, strictMessageKeys: true } };
+  const requests = captureRequests();
+  const { session } = await createTestSession({
+    model,
+    extension: (api) => {
+      api.on("before_provider_request", ({ payload }) => {
+        const body = asOptionalObjectRecord(payload);
+        assert(body);
+        body.reasoning_effort = "low";
+      });
+      api.on("before_provider_request", ({ payload }) => {
+        const body = asOptionalObjectRecord(payload);
+        assert(body);
+        expect(body.reasoning_effort).toBe("low");
+        return {
+          model: body.model,
+          messages: body.messages,
+          stream: true,
+          reasoning_effort: null,
+          tool_choice: "required",
+        };
+      });
+    },
+  });
+  const enforceProviderShape = createOpenAICompletionsStrictMessageKeysWrapper(
+    session.agent.streamFn,
+  );
+  const wrapped: StreamFn = (wireModel, context, options) =>
+    enforceProviderShape(wireModel, context, {
+      ...options,
+      onPayload: wrapProviderPayloadHook(
+        options?.onPayload,
+        (input, selected, _model, fromSession?: true) => {
+          expect(input).not.toBe(selected);
+          expect(fromSession).toBe(true);
+          const chosen = asOptionalObjectRecord(selected);
+          assert(chosen && Array.isArray(chosen.messages));
+          const first = asOptionalObjectRecord(chosen.messages[0]);
+          assert(first);
+          return {
+            ...chosen,
+            messages: [{ ...first, name: "fixture-name" }, ...chosen.messages.slice(1)],
+          };
+        },
+      ),
+    });
+  session.agent.streamFn = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [
+    { extra_body: { reasoning_effort: "high", temperature: 0.5 } },
+  ]);
+  await session.prompt("hello");
+  expect(requests).toHaveLength(1);
+  const request = requests.shift();
+  assert(request);
+  const body: unknown = await request.json();
+  expect(body).toMatchObject({ reasoning_effort: null, tool_choice: "required" });
+  expect(body).not.toHaveProperty("temperature");
+  expect(body).not.toHaveProperty("messages.0.name");
+});
+
+it.each([false, true])(
+  "sends an admitted Qwen effort through before_provider_request (copy=%s)",
+  async (copy) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "qwen3.8-flash",
+      provider: "qwen",
+      api: "openai-completions",
+      reasoning: true,
+      baseUrl: "https://example.invalid/v1",
+      compat: { supportedReasoningEfforts: ["custom-tier"] },
+    });
+    const requests = captureRequests();
+    const { session } = await createTestSession({
+      model,
+      thinkingLevel: "high",
+      extension: (api) => {
+        api.on("before_provider_request", ({ payload }) => {
+          const body = asOptionalObjectRecord(payload);
+          assert(body);
+          if (copy) {
+            return { ...body, reasoning_effort: "custom-tier" };
+          }
+          body.reasoning_effort = "custom-tier";
+          return undefined;
+        });
+      },
+    });
+    const wrapped = requireRegisteredProvider(providers, model.provider).wrapStreamFn?.({
+      provider: model.provider,
+      modelId: model.id,
+      model,
+      thinkingLevel: "high",
+      streamFn: session.agent.streamFn,
+    });
+    assert(wrapped);
+    session.agent.streamFn = wrapped;
+    await session.prompt("hello");
+    expect(requests).toHaveLength(1);
+    const request = requests.shift();
+    assert(request);
+    expect(await request.json()).toMatchObject({
+      enable_thinking: true,
+      reasoning_effort: "custom-tier",
+    });
+  },
+);
+
+it.each([
+  ["qwen-token-plan", "high", true],
+  ["bailian-token-plan", "off", false],
+] as const)(
+  "filters unsupported nested effort on a copied %s template",
+  async (providerId, level, enabled) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "deepseek-v4-pro",
+      provider: providerId,
+      api: "openai-completions",
+      reasoning: true,
+      baseUrl: "https://example.invalid/v1",
+      compat: { thinkingFormat: "qwen-chat-template", supportsReasoningEffort: false },
+    });
+    const requests = captureRequests();
+    const { session } = await createTestSession({
+      model,
+      thinkingLevel: level,
+      extension: (api) => {
+        api.on("before_provider_request", ({ payload }) => {
+          const body = asOptionalObjectRecord(payload);
+          assert(body);
+          return {
+            ...body,
+            chat_template_kwargs: { enable_thinking: enabled, reasoning_effort: "high" },
+          };
+        });
+      },
+    });
+    const wrapped = requireRegisteredProvider(providers, providerId).wrapStreamFn?.({
+      provider: providerId,
+      modelId: model.id,
+      model,
+      thinkingLevel: level,
+      streamFn: session.agent.streamFn,
+    });
+    assert(wrapped);
+    session.agent.streamFn = wrapped;
+    await session.prompt("hello");
+    expect(requests).toHaveLength(1);
+    const request = requests.shift();
+    assert(request);
+    const body: unknown = await request.json();
+    expect(body).toHaveProperty("chat_template_kwargs.enable_thinking", enabled);
+    expect(body).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
+  },
+);
+
+it("keeps configured GLM replay settings when a session hook rebuilds thinking", async () => {
+  const model = makeProviderModelFixture<"openai-completions">({
+    id: "glm-5.4",
+    provider: "zai",
+    api: "openai-completions",
+    reasoning: true,
+    baseUrl: "https://example.invalid/v1",
+  });
+  const requests = captureRequests();
+  const { session } = await createTestSession({
+    model,
+    thinkingLevel: "high",
+    extension: (api) => {
+      api.on("before_provider_request", ({ payload }) => {
+        const body = asOptionalObjectRecord(payload);
+        assert(body);
+        return { ...body, thinking: { type: "enabled" } };
+      });
+    },
+  });
+  const wrapped = zai.wrapStreamFn?.({
+    provider: model.provider,
+    modelId: model.id,
+    model,
+    thinkingLevel: "high",
+    extraParams: { preserveThinking: true },
+    streamFn: session.agent.streamFn,
+  });
+  assert(wrapped);
+  session.agent.streamFn = wrapped;
+  await session.prompt("hello");
+  expect(requests).toHaveLength(1);
+  const request = requests.shift();
+  assert(request);
+  expect(await request.json()).toMatchObject({
+    thinking: { type: "enabled", clear_thinking: false },
+  });
+});
+
+async function createToolCallHistory(model: Model) {
+  const manager = SessionManager.inMemory();
+  await manager.appendMessageAsync({ role: "user", content: "Earlier question", timestamp: 1 });
+  await manager.appendMessageAsync(
+    createAssistant(
+      model,
+      [
+        {
+          type: "thinking",
+          thinking: "earlier reasoning",
+          thinkingSignature: "reasoning_content",
+        },
+        { type: "toolCall", id: "call_1", name: "lookup", arguments: {} },
+      ],
+      "toolUse",
+    ),
+  );
+  await manager.appendMessageAsync({
+    role: "toolResult",
+    toolCallId: "call_1",
+    toolName: "lookup",
+    content: [{ type: "text", text: "Earlier result" }],
+    isError: false,
+    timestamp: Date.now(),
+  });
+  return manager;
+}
+
+function readReplayedAssistant(body: unknown) {
+  const messages = asOptionalObjectRecord(body)?.messages;
+  assert(Array.isArray(messages));
+  const assistant = messages.map(asOptionalObjectRecord).find((message) => message?.tool_calls);
+  assert(assistant);
+  expect(assistant).toMatchObject({
+    role: "assistant",
+    tool_calls: [{ id: "call_1", type: "function", function: { name: "lookup" } }],
+  });
+  return assistant;
+}
+
+it.each(["omit replay", "disable thinking"] as const)(
+  "keeps baseline MiMo copy policy when a session hook tries to %s",
+  async (edit) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "mimo-v2.5",
+      provider: "xiaomi",
+      api: "openai-completions",
+      reasoning: true,
+      baseUrl: "https://example.invalid/v1",
+      compat: { requiresReasoningContentOnAssistantMessages: true },
+    });
+    const sessionManager = await createToolCallHistory(model);
+    const requests = captureRequests();
+    const { session } = await createTestSession({
+      model,
+      sessionManager,
+      customTools: [createStubTool("lookup")],
+      thinkingLevel: "high",
+      extension: (api) => {
+        api.on("before_provider_request", ({ payload }) => {
+          const body = asOptionalObjectRecord(payload);
+          assert(body);
+          const chosen = structuredClone(body);
+          if (edit === "omit replay") {
+            delete readReplayedAssistant(chosen).reasoning_content;
+          } else {
+            chosen.thinking = { type: "disabled" };
+          }
+          return chosen;
+        });
+      },
+    });
+    const wrapped = requireRegisteredProvider(providers, model.provider).wrapStreamFn?.({
+      provider: model.provider,
+      modelId: model.id,
+      model,
+      thinkingLevel: "high",
+      streamFn: session.agent.streamFn,
+    });
+    assert(wrapped);
+    session.agent.streamFn = wrapped;
+    await session.prompt("hello");
+    expect(requests).toHaveLength(1);
+    const request = requests.shift();
+    assert(request);
+    const body: unknown = await request.json();
+    expect(body).toMatchObject({ reasoning_effort: "high", thinking: { type: "enabled" } });
+    expect(readReplayedAssistant(body)).toHaveProperty(
+      "reasoning_content",
+      edit === "omit replay" ? "" : "earlier reasoning",
+    );
+  },
+);
+
+it.each(["in place", "shallow copy", "deep copy"] as const)(
+  "keeps DeepSeek request settings and replay consistent after a before_provider_request %s",
+  async (style) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "deepseek-v4-pro",
+      provider: "deepseek",
+      api: "openai-completions",
+      reasoning: true,
+      baseUrl: "https://example.invalid/v1",
+    });
+    const sessionManager = await createToolCallHistory(model);
+    const extraParams = {
+      extra_body: {
+        reasoning_effort: null,
+        thinking: { type: "disabled" },
+      },
+    };
+    const originalParams = structuredClone(extraParams);
+    const requests = captureRequests();
+    let selected: "enable" | "omit" | undefined;
+    const { session } = await createTestSession({
+      model,
+      thinkingLevel: "off",
+      sessionManager,
+      customTools: [createStubTool("lookup")],
+      extension: (api) => {
+        api.on("before_provider_request", ({ payload }) => {
+          const input = asOptionalObjectRecord(payload);
+          assert(input);
+          expect(input).toMatchObject({
+            reasoning_effort: null,
+            thinking: { type: "disabled" },
+          });
+          const result =
+            style === "in place"
+              ? input
+              : style === "shallow copy"
+                ? { ...input }
+                : structuredClone(input);
+          if (selected === "enable") {
+            result.thinking = { type: "enabled" };
+            result.reasoning_effort = "max";
+          }
+          if (selected === "omit") {
+            delete result.reasoning_effort;
+          }
+          return style === "in place" ? undefined : result;
+        });
+      },
+    });
+    const wrapped = requireRegisteredProvider(providers, model.provider).wrapStreamFn?.({
+      provider: model.provider,
+      modelId: model.id,
+      model,
+      thinkingLevel: "off",
+      extraParams,
+      streamFn: session.agent.streamFn,
+    });
+    assert(wrapped);
+    assert(typeof model.contextWindow === "number");
+    session.agent.streamFn = wrapStreamFnWithProviderPromptState({
+      streamFn: createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]),
+      state: {},
+      effectiveContextTokenBudget: model.contextWindow,
+    });
+    for (const selection of [undefined, "enable", "omit", undefined] as const) {
+      selected = selection;
+      await session.prompt("hello");
+      expect(requests).toHaveLength(1);
+      const request = requests.shift();
+      assert(request);
+      const body: unknown = await request.json();
+      const assistant = readReplayedAssistant(body);
+      if (selection === "enable") {
+        expect(body).toMatchObject({
+          reasoning_effort: "max",
+          thinking: { type: "enabled" },
+        });
+        expect(assistant).toHaveProperty("reasoning_content", "earlier reasoning");
+      } else {
+        expect(body).toMatchObject({ thinking: { type: "disabled" } });
+        expect(assistant).not.toHaveProperty("reasoning_content");
+        if (selection === "omit") {
+          expect(body).not.toHaveProperty("reasoning_effort");
+        } else {
+          expect(body).toHaveProperty("reasoning_effort", null);
+        }
+      }
+    }
+    expect(extraParams).toEqual(originalParams);
+    expect(session.agent.state.thinkingLevel).toBe("off");
+  },
+);
 
 async function promptSession(
   plugin: ProviderPlugin,
