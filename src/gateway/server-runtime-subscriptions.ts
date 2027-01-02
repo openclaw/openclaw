@@ -554,9 +554,11 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
           });
           if (!tracked) {
             const userStop = evt.data.aborted === true && evt.data.stopReason === "stop";
-            void (userStop ? waitForUserStopPersistence(persistence) : persistence).catch((error: unknown) => {
-              params.log.warn("Terminal session persistence failed", { runId: evt.runId, error });
-            });
+            void (userStop ? waitForUserStopPersistence(persistence) : persistence).catch(
+              (error: unknown) => {
+                params.log.warn("Terminal session persistence failed", { runId: evt.runId, error });
+              },
+            );
           }
           return persistence;
         };
