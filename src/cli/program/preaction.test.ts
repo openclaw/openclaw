@@ -7,6 +7,10 @@ import { captureEnv } from "../../test-utils/env.js";
 import { createNonExitingRuntimeEnv } from "../../test-utils/plugin-runtime-env.js";
 import { writeFixtureJsonSync } from "../cli-fixtures.test-support.js";
 import { isConfigSetJsonParseOnly } from "../config-output-mode.js";
+import {
+  isJsonOutputModeActive,
+  withConsoleLogsRoutedToStderrForJson,
+} from "../json-output-mode.js";
 import { setCommandJsonMode } from "./json-mode.js";
 import {
   registerPreActionCommandFixtures,
@@ -210,6 +214,31 @@ describe("registerPreActionHooks", () => {
     await parse(["agent", "", "--message", "--json", "--message", "hello"]);
 
     expectNoCalls(configReadyMock, routeLogsToStderrMock);
+  });
+
+  it.each([
+    ["--limit -- --json", true],
+    ["--json --limit --json", true],
+    ["--limit --json", false],
+  ] as const)("resolves JSON output for sessions list %s", async (args, expected) => {
+    const parser = buildProgram();
+    parser
+      .command("sessions")
+      .option("--json", "Output JSON", false)
+      .enablePositionalOptions()
+      .command("list")
+      .option("--limit <n>")
+      .option("--json", "Output JSON", false)
+      .action(() => {});
+    process.argv = ["node", "openclaw", "sessions", "list", ...args.split(" ")];
+    await withConsoleLogsRoutedToStderrForJson(
+      process.argv,
+      async () => {
+        await parser.parseAsync(process.argv);
+        expect(isJsonOutputModeActive(process.argv)).toBe(expected);
+      },
+      { restoreChanges: true },
+    );
   });
 
   it.each([
