@@ -1,13 +1,14 @@
 /* @vitest-environment jsdom */
 
 import { createSignal, flush, Show } from "solid-js";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { ApplicationContext } from "../../../app/context.ts";
 import {
-  createContext,
-  createGatewayHarness,
-  createSessionsHarness,
-} from "../../../test-helpers/app-sidebar.ts";
+  createTestSessionCapability,
+  sessionsResult,
+} from "../../../lib/sessions/session-capability.test-support.ts";
+import { createContext, createGatewayHarness } from "../../../test-helpers/app-sidebar.ts";
 import { createApplicationContextProvider } from "../../../test-helpers/application-context.ts";
 import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
@@ -127,48 +128,60 @@ it.each([
   expect(retiredPage.textContent).not.toContain("Alpine");
 });
 
-it("loads the chats to hand over to when the list opens on a phone", async () => {
-  const gateway = createGatewayHarness(createTestGatewayClient(vi.fn()));
-  gateway.publish({ hello: gatewayHelloForMethods(["sessions.patch"]) });
-  const { publish, sessions } = createSessionsHarness("main", []);
-  const subscribeList = vi
-    .spyOn(sessions, "subscribeList")
-    .mockImplementation((scope, listener) =>
-      sessions.subscribe(() => listener(sessions.listSnapshot(scope))),
-    );
+it("lists the chats of the source chat's agent and searches the older ones", async () => {
+  const row = (name: string, agentId = "helper"): GatewaySessionRow => ({
+    key: `agent:${agentId}:dashboard:${name}`,
+    agentId,
+    kind: "direct",
+    sessionId: name,
+    label: name,
+  });
+  const lists: Record<string, unknown>[] = [];
+  const gateway = createGatewayHarness(
+    createTestGatewayClient(async (method, raw) => {
+      if (method !== "sessions.list") {
+        return {};
+      }
+      const params = raw as Record<string, unknown>;
+      lists.push(params);
+      if (params.agentId !== "helper") {
+        return sessionsResult([row("Main chat", "main")], 1);
+      }
+      return sessionsResult(
+        params.search
+          ? [row("Old supervisor")]
+          : Array.from({ length: 10 }, (_, index) => row(`Recent ${index}`)),
+        1,
+      );
+    }),
+  );
+  gateway.publish({ hello: gatewayHelloForMethods(["sessions.patch", "sessions.list"]) });
+  const sessions = createTestSessionCapability(gateway.gateway);
+  onTestFinished(() => sessions.dispose());
+  await sessions.refresh({ agentId: "main", force: true });
   const context = createContext(gateway.gateway, sessions);
   const { menu } = await menuFixture(true, "Alpha", context);
-  menu.session = {
-    ...menu.session,
-    row: {
-      key: "agent:main:dashboard:source",
-      kind: "direct",
-      sessionId: "session-123",
-    },
-  };
+  menu.session = { ...menu.session, row: row("source") };
   await menu.updateComplete;
   flush();
-  expect(subscribeList).not.toHaveBeenCalled();
+  const before = lists.length;
   menu.querySelector<HTMLButtonElement>('[value="compact:open-hand-over"]')!.click();
   flush();
-  await waitForSolid(() => expect(menu.textContent).toContain("No matching chats"));
-  expect(subscribeList).toHaveBeenCalledOnce();
-  publish({
-    result: {
-      ...sessions.state.result!,
-      sessions: [
-        {
-          key: "agent:main:dashboard:supervisor",
-          kind: "direct",
-          sessionId: "supervisor",
-          label: "Release supervisor",
-        },
-      ],
-    },
-  });
-  flush();
-  await waitForSolid(() => expect(menu.textContent).toContain("Release supervisor"));
-  expect(menu.querySelector('[value="mobile-copy"]')).toBeNull();
+  await waitForSolid(() => expect(menu.textContent).toContain("Recent 9"));
+  expect(menu.textContent).not.toContain("Main chat");
+  expect(lists.slice(before)).toEqual([expect.objectContaining({ agentId: "helper" })]);
+
+  const search = menu.querySelector<HTMLInputElement>("input[data-search]")!;
+  for (const query of ["Old", "Old super"]) {
+    search.value = query;
+    search.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  }
+  await vi.waitFor(() => expect(menu.textContent).toContain("Old supervisor"));
+  expect(menu.textContent).not.toContain("Recent 9");
+  expect(lists.slice(before + 1)).toEqual([
+    expect.objectContaining({ agentId: "helper", search: "Old super", searchTitlesOnly: true }),
+  ]);
+  expect(sessions.state.result?.sessions.map(({ label }) => label)).toEqual(["Main chat"]);
 });
 
 it.each([false, undefined])(

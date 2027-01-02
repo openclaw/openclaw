@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal } from "solid-js";
+import { createMemo, createSignal, onCleanup } from "solid-js";
 import { registerSessionMenuEnglish } from "../i18n/locales/en-session-menu.ts";
 import { EDITOR_IDS, EDITOR_LABELS } from "../lib/editor-links.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../lib/keyboard-shortcut-contract.ts";
@@ -193,11 +193,21 @@ export function useSessionMenuEntries(
   function prepareView(view: CompactSessionMenuView) {
     if (view === "group" || view === "hand-over") {
       setGroupQuery("");
+      if (view === "hand-over") {
+        actions.loadHandOverTargets();
+      }
     } else if (view === "icon") {
       appearance.prepare();
     }
   }
-  const searchEntry = (id: string, label: () => string) =>
+  let chatSearchTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(chatSearchTimer));
+  const searchChats = (query: string) => {
+    setGroupQuery(query);
+    clearTimeout(chatSearchTimer);
+    chatSearchTimer = setTimeout(() => actions.loadHandOverTargets(query.trim()), 200);
+  };
+  const searchEntry = (id: string, label: () => string, onQueryChange = setGroupQuery) =>
     content(
       id,
       <div
@@ -209,12 +219,16 @@ export function useSessionMenuEntries(
           query={groupQuery()}
           controlRef={() => options.controls?.ref()}
           inputProps={{ "data-search": "", "data-form-control": "" }}
-          onQueryChange={setGroupQuery}
+          onQueryChange={onQueryChange}
         />
       </div>,
     );
   const groupSearchEntry = searchEntry("groups-search", () => t("sessionsView.searchGroups"));
-  const chatSearchEntry = searchEntry("chats-search", () => t("sessionsView.searchChats"));
+  const chatSearchEntry = searchEntry(
+    "chats-search",
+    () => t("sessionsView.searchChats"),
+    searchChats,
+  );
   const noMatches = (id: string, label: string) =>
     content(
       id,
