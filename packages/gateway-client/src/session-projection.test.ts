@@ -683,6 +683,36 @@ it("retains an unsequenced terminal when multiple same-run rows have terminal co
   const second = savedReply("Selected answer", "assistant-second", 3, { runId });
   expect(snapshot(announce(), [first, second]).messages).toEqual([first, second, selected]);
 });
+it("drops empty live rows on reload but keeps a separate toolUse notice", () => {
+  const earlier = savedReply("Earlier step", "earlier-1", 1, { runId });
+  for (const [content, status] of [
+    ["", "aborted"],
+    [" ", "completed"],
+    ["", "error"],
+  ] as const) {
+    const live = reply(content, { runId });
+    const state = terminal(persist(projection(), live), {
+      status,
+      message: status === "aborted" ? undefined : live,
+    });
+    expectRows(snapshot(state, [earlier]), earlier);
+  }
+  const live = {
+    role: "assistant",
+    content: [{ type: "thinking", thinking: "plan" }],
+    __openclaw: { runId },
+  };
+  const notice = {
+    role: "assistant",
+    stopReason: "toolUse",
+    content: [
+      { type: "text", text: "Model Fallback: backup/model", openclawStatusNotice: true },
+      ...live.content,
+    ],
+    __openclaw: { id: "tool-fallback-1", seq: 1, runId },
+  };
+  expectRows(snapshot(persist(projection(), live), [notice]), notice, live);
+});
 it.each([
   ["input text error", [{ type: "input_text", text: "provider rate limit" }], true],
   ["thinking only", [{ type: "thinking", thinking: "Internal reasoning" }], true],
