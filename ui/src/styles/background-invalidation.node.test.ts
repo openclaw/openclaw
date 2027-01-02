@@ -38,4 +38,31 @@ fixture.describe("personal background style scope", () => {
       },
     );
   });
+
+  it("streams into a long reply without restyling the whole message after sidebar menus load", async () => {
+    await fixture.withPage(
+      "streamed-reply",
+      styleDocument(
+        readStyles("styles/base", "styles/chat/grouped", "styles/sidebar-menus"),
+        `<div class="chat-group assistant"><div class="chat-avatar assistant"></div>
+          <div class="chat-group-messages"><div class="chat-bubble">
+          ${Array.from({ length: 400 }, (_, index) => `<p>Paragraph ${index}</p>`).join("")}
+          </div></div></div>`,
+      ),
+      async (page) => {
+        const bubble = page.locator(".chat-bubble");
+        await bubble.evaluate((element) => getComputedStyle(element.lastElementChild!).display);
+        const finishTrace = await traceCss(page);
+        await bubble.evaluate((element) => {
+          const paragraph = document.createElement("p");
+          paragraph.textContent = "Streamed text";
+          element.append(paragraph);
+          return getComputedStyle(paragraph).display;
+        });
+        const recalculated = await finishTrace();
+        expect(recalculated.length).toBeGreaterThan(0);
+        expect(recalculated.reduce((total, count) => total + count, 0)).toBeLessThan(64);
+      },
+    );
+  });
 });
