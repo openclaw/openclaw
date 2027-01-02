@@ -854,12 +854,12 @@ describe("check-workflows", () => {
       writeCommand(temp, tool, ["echo unexpected >> native", "exit 41"]);
       writeCommand(temp, runner, [
         'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
-        'test -z "$PREK_SKIP$PREK_BINARY" && test "$SKIP" = "' + skip + '" || exit 8',
         runner === "pre-commit"
           ? 'if [ "$1" = run ] && [ "$4" = ' +
             excluded +
             ' ]; then /bin/cp "$3" checked; exit $?; fi'
-          : 'if [ "$1" = validate-config ]; then test "$2" = --full && /bin/cp "$3" checked; exit $?; fi',
+          : 'if [ "$1" = list ]; then test -z "$SKIP$PREK_SKIP$PREK_BINARY" && /bin/cp "$3" checked && echo "[{}]"; exit $?; fi',
+        'test -z "$PREK_SKIP$PREK_BINARY" && test "$SKIP" = "' + skip + '" || exit 8',
         'test "$1" = run && test "$2" = --config && test "$4" = ' + tool + " || exit 9",
         "echo run >> count",
         '/bin/cp "$3" selected',
@@ -914,9 +914,9 @@ describe("check-workflows", () => {
   it.skipIf(process.platform === "win32").each([
     ["pre-commit", "actionlint", "run"],
     ["pre-commit", "lint:ci", "run"],
-    ["prek", "actionlint", "validate-config"],
+    ["prek", "actionlint", "list"],
     ["prek", "\x1cactionlint", "run"],
-    ["prek", "\u0085actionlint", "validate-config"],
+    ["prek", "\u0085actionlint", "list"],
     ["prek", "\uFEFFactionlint", "run"],
     ["prek", "lint:ci", "run"],
   ] as const)("preserves %s validation for SKIP=%s using %s", (runner, skip, command) => {
@@ -932,7 +932,7 @@ describe("check-workflows", () => {
     writeCommand(temp, runner, [
       'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
       'test "$1" = ' + command + " || exit 9",
-      'if [ "$1" = validate-config ]; then test "$2" = --full || exit 10; fi',
+      'if [ "$1" = list ]; then test -z "$SKIP" && test "$5 $6 $7 $8" = "--hook-stage pre-commit --output-format json" || exit 10; fi',
       '/bin/cp "$3" checked',
       "exit 7",
     ]);
@@ -949,9 +949,13 @@ describe("check-workflows", () => {
     expect(existsSync(path.join(temp, "post"))).toBe(false);
   });
 
-  it.skipIf(process.platform === "win32").each(["", ", alias: actionlint"])(
-    "keeps an unresolved manifest out of the confirmed prek skip stage (%s)",
-    (alias) => {
+  it.skipIf(process.platform === "win32").each([
+    ["", "[]", 1],
+    [", alias: actionlint", "[]", 1],
+    [", alias: actionlint", '[{"id":"other","alias":"actionlint"}]', 0],
+  ] as const)(
+    "checks the effective commit stage for a skipped remote hook (%s, %s)",
+    (alias, rows, status) => {
       const { temp, config, configPath } = workflowFixture();
       writeFileSync(
         configPath,
@@ -961,24 +965,28 @@ describe("check-workflows", () => {
       writeCommand(temp, "node", ["echo post >> post"]);
       writeCommand(temp, "prek", [
         'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
-        'if [ "$1" = validate-config ]; then exit 0; fi',
-        'test "$1 $4" = "run actionlint" || exit 9',
+        'if [ "$1 $4" = "list zizmor" ]; then echo "[{}]"; exit 0; fi',
+        'test "$1 $4" = "list actionlint" && test -z "$SKIP" || exit 9',
+        'test "$5 $6 $7 $8" = "--hook-stage pre-commit --output-format json" || exit 10',
         '/bin/cp "$3" projected',
-        "exit 17",
+        "echo '" + rows + "'",
       ]);
       const result = spawnSync(testNodeExecPath, [scriptPath], {
         cwd: temp,
         encoding: "utf8",
-        env: { PATH: temp, HOME: temp, SKIP: "actionlint" },
+        env: { PATH: temp, HOME: temp, SKIP: "actionlint,zizmor" },
       });
-      expect(result.status, result.stderr).toBe(17);
+      expect(result.status, result.stderr).toBe(status);
+      if (status) {
+        expect(result.stderr).toContain("No matching actionlint hooks");
+      }
       expect(parse(readFileSync(path.join(temp, "projected"), "utf8"))).toMatchObject({
         repos: [
           { hooks: [{ id: "actionlint", stages: ["pre-push"] }] },
           { hooks: [{ id: "other" }] },
         ],
       });
-      expect(existsSync(path.join(temp, "post"))).toBe(false);
+      expect(existsSync(path.join(temp, "post"))).toBe(!status);
     },
   );
 
@@ -1047,7 +1055,7 @@ describe("check-workflows", () => {
       'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
       runner === "pre-commit"
         ? 'if [ "$1 $4" = "run ' + other + '" ]; then exit 0; fi'
-        : 'if [ "$1" = validate-config ] && [ "$2" = --full ]; then exit 0; fi',
+        : 'if [ "$1" = list ] && [ -z "$SKIP" ]; then echo "[{}]"; exit 0; fi',
       'test "$1 $2 $4" = "run --config ' + tool + '" && test "$SKIP" = "' + skip + '" || exit 8',
       "echo run >> count",
       '/bin/cp "$3" selected',

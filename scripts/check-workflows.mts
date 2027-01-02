@@ -366,16 +366,6 @@ function workflowPlan(
       defaultStringType: Scalar.QUOTE_DOUBLE,
       lineWidth: 0,
     }),
-    hasCommitStage:
-      pinned.some((entry) => entry.hooks.some(runsAtCommit)) ||
-      matches.some((entry) =>
-        entry.hooks.some(
-          (hook) =>
-            selects(hook) &&
-            (entry.repo === "local" || Boolean(hook.stages?.length)) &&
-            runsAtCommit(hook),
-        ),
-      ),
     caches: reuseScannerCache ? caches : [],
   };
 }
@@ -654,8 +644,14 @@ function runHookRunner(
   }
   return withConfiguredHook(configText, undefined, ({ home, file }) => {
     env.PREK_HOME = home;
-    if (plan.kind === "configured" && prekSkips.has(tool) && plan.hasCommitStage) {
-      return runPrek(local, ["validate-config", "--full", file], env, [], tool);
+    if (plan.kind === "configured" && prekSkips.has(tool)) {
+      return runPrek(
+        local,
+        ["list", "--config", file, tool, "--hook-stage", "pre-commit", "--output-format", "json"],
+        { ...env, SKIP: "" },
+        [],
+        tool,
+      );
     }
     return runPrek(
       local,
@@ -737,10 +733,11 @@ function runPrek(
     : npmPrek(env, args, offline);
   const mask = process.platform === "win32" ? undefined : process.umask(0o077);
   try {
+    const listing = args[0] === "list";
     const result = spawnSync(spec.command, spec.args, {
       ...spec.options,
-      stdio: ["pipe", "inherit", "inherit"],
-      input: selected.join("\0") + "\0",
+      stdio: ["pipe", listing ? "pipe" : "inherit", "inherit"],
+      input: listing ? undefined : selected.join("\0") + "\0",
     });
     if (result.error || result.status !== 0) {
       throw new WorkflowFailure({
@@ -750,6 +747,12 @@ function runPrek(
             ? null
             : `[check-workflows] pinned prek ${tool} hook failed: ${result.error?.message ?? result.signal ?? result.status}`,
       });
+    }
+    if (listing) {
+      const hooks: unknown = JSON.parse(result.stdout.toString("utf8"));
+      if (!Array.isArray(hooks) || hooks.length === 0) {
+        throw new Error(`No matching ${tool} hooks run at the pre-commit stage.`);
+      }
     }
   } finally {
     if (mask !== undefined) {

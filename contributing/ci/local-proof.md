@@ -371,12 +371,11 @@ different hook can still supply a value. It leaves plain scalars such as
 `"0123"` and `"no"`. It also preserves blank settings. For example, prek
 treats a blank `stages:` as unset and pre-commit rejects it.
 Pre-commit resolves hook definitions before applying `SKIP`. It can fetch
-a missing checkout even for a skipped hook. When you explicitly skip a
-scanner by ID, the checker uses `prek validate-config --full` when it can
-confirm a matching hook at the commit stage. If a remote manifest could
-supply the only matching alias or stage, the runner resolves it first. This fetches missing manifests and validates the effective hook without
-running it. Running prek directly in this case would report
-[no matching hooks](https://github.com/j178/prek/blob/8b60ba11d50f6c73a33886d70a78876893a6b925/crates/prek/src/cli/run/run.rs#L158-L215).
+a missing checkout even for a skipped hook. When you skip a scanner by ID,
+the checker asks [prek list](https://github.com/j178/prek/blob/v0.6.2/crates/prek/src/cli/list.rs#L40-L58)
+which hooks match at the pre-commit stage. It clears `SKIP` for that query
+so prek reads the manifests and resolves inherited aliases and stages.
+This does not execute the hooks. An empty selection fails the check.
 Aliases go through the runner's own selectors. In particular, prek treats
 `lint:ci` as a hook in a project and pre-commit reads it as a literal name.
 If you use Python-specific expressions such as `(?a)`, install pre-commit.

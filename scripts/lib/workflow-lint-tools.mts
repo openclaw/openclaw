@@ -769,7 +769,7 @@ export function runCargoTool(
             "cargo",
             process.env.PATH ?? (process.platform === "win32" ? undefined : "/usr/bin:/bin"),
             process.platform,
-            process.env,
+            { PATHEXT: ".COM;.EXE" },
             stage,
           )
         ) {
