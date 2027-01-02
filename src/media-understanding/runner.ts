@@ -68,10 +68,10 @@ import {
 } from "./provider-registry.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
 import {
-  isDefaultMediaConfig,
   resolveModelEntries,
   resolveScopeDecision,
   type ResolvedMediaModelEntry,
+  usesDefaultVideoUnderstanding,
 } from "./resolve.js";
 import { runAttachmentEntries } from "./runner.attachment.js";
 import type { MediaRequestOverrides } from "./runner.entries.js";
@@ -739,7 +739,7 @@ async function runCapabilityForAttachments(
     capability === "video" &&
     activeProvider &&
     resolvedEntries.length === 0 &&
-    isDefaultMediaConfig(config) &&
+    usesDefaultVideoUnderstanding(cfg, config) &&
     (await replyModelsReceiveVideo(params))
   ) {
     return await handOffToNativeModel(activeProvider);

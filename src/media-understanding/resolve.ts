@@ -32,6 +32,7 @@ import { DEFAULT_MEDIA_CONCURRENCY, MEDIA_CAPABILITY_DEFAULTS } from "./defaults
 import {
   mediaModelMatchRank,
   preferredMediaModelRank,
+  resolveConfiguredMediaEntryCapabilities,
   resolveEffectiveMediaEntryCapabilities,
 } from "./entry-capabilities.js";
 import type { MediaUnderstandingCapability } from "./types.js";
@@ -78,9 +79,21 @@ export function resolveCliModelEntry(
 const DEFAULT_MEDIA_RUNTIME_TIMEOUT_MS = 30_000;
 const MIN_MEDIA_TIMEOUT_MS = 1000;
 
-/** True when nothing is configured for a media capability, so its defaults apply. */
-export function isDefaultMediaConfig(config: MediaUnderstandingConfig | undefined): boolean {
-  return !Object.values(config ?? {}).some((value) => value !== undefined);
+/**
+ * True when nothing requests a separate video description. Skipping the description and giving the
+ * newest video the budget first both depend on this, so they cannot disagree. An entry without
+ * capabilities might describe videos and therefore counts as a request.
+ */
+export function usesDefaultVideoUnderstanding(
+  cfg: OpenClawConfig | undefined,
+  config: MediaUnderstandingConfig | undefined = cfg?.tools?.media?.video,
+): boolean {
+  return (
+    !Object.values(config ?? {}).some((value) => value !== undefined) &&
+    !(cfg?.tools?.media?.models ?? []).some(
+      (entry) => resolveConfiguredMediaEntryCapabilities(entry)?.includes("video") ?? true,
+    )
+  );
 }
 
 export function resolveTimeoutMs(seconds: number | undefined, fallbackSeconds: number): number {

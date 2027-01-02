@@ -13,7 +13,7 @@ import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-
 import { createOpenAIServiceTierObservationWrapper } from "../../../llm/providers/stream-wrappers/openai-service-tier-observation.js";
 import { createCodexNativeWebSearchWrapper } from "../../../llm/providers/stream-wrappers/openai.js";
 import type { Model } from "../../../llm/types.js";
-import { isDefaultMediaConfig } from "../../../media-understanding/resolve.js";
+import { usesDefaultVideoUnderstanding } from "../../../media-understanding/resolve.js";
 import { promptAudioInput } from "../../../media/prompt-image-input.js";
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
@@ -627,7 +627,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
         supportsNativeAudio,
         supportsNativeVideo: providerInput?.includes("video"),
         preferNewestVideo:
-          isDefaultMediaConfig(attempt.config?.tools?.media?.video) &&
+          usesDefaultVideoUnderstanding(attempt.config) &&
           resolveBundledProviderPolicySurface(attempt.model.provider)?.supportsNativeVideoInput?.({
             provider: attempt.model.provider,
             modelId: attempt.model.id,

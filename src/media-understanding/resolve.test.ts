@@ -6,10 +6,10 @@ import type { OpenClawConfig } from "../config/types.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
 import * as publicSurfaceLoader from "../plugins/public-surface-loader.js";
 import {
-  isDefaultMediaConfig,
   resolveMediaRuntimeTimeoutMs,
   resolveModelEntries,
   resolveTimeoutMs,
+  usesDefaultVideoUnderstanding,
 } from "./resolve.js";
 import type { MediaUnderstandingCapability } from "./types.js";
 
@@ -34,15 +34,18 @@ function resolve(
   });
 }
 
-describe("isDefaultMediaConfig", () => {
-  it.each([
-    [undefined, true],
-    [{}, true],
-    [{ prompt: undefined }, true],
-    [{ baseUrl: "https://video.example.test" }, false],
-    [{ enabled: true }, false],
-  ])("reads %j as default: %s", (config, expected) => {
-    expect(isDefaultMediaConfig(config)).toBe(expected);
+describe("usesDefaultVideoUnderstanding", () => {
+  const entry = { provider: "google", model: "gemini-3.5-flash" };
+  it.each<[string, NonNullable<OpenClawConfig["tools"]>["media"], boolean]>([
+    ["nothing", undefined, true],
+    ["an empty value", { video: { prompt: undefined } }, true],
+    ["a video endpoint", { video: { baseUrl: "https://video.example.test" } }, false],
+    ["explicit enablement", { video: { enabled: true } }, false],
+    ["a shared audio model", { models: [{ ...entry, capabilities: ["audio"] }] }, true],
+    ["a shared video model", { models: [{ ...entry, capabilities: ["video"] }] }, false],
+    ["an untagged shared model", { models: [entry] }, false],
+  ])("reads %s", (_name, media, expected) => {
+    expect(usesDefaultVideoUnderstanding({ tools: { media } })).toBe(expected);
   });
 });
 
