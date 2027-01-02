@@ -1,5 +1,5 @@
 import { StatementSync } from "node:sqlite";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { isCrustaceanSlug } from "../../agents/session-slug.js";
 import { INTERNAL_WAKE_TRANSCRIPT_PROMPTS } from "../../auto-reply/heartbeat.js";
@@ -9,6 +9,10 @@ import {
   type ReplyMediaFailure,
 } from "../../auto-reply/reply-payload.js";
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import {
@@ -37,7 +41,6 @@ import * as transcript from "../session-transcript-title-reader.js";
 import { scheduleChatDashboardSessionTitle } from "./chat-send-background.js";
 import type { DeliveredChatSendReply } from "./chat-send-command-replies.js";
 import { createReplyDispatch } from "./chat-send-reply-dispatch.test-support.js";
-import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import { bindInProcessRequestMutationAuthority } from "./session-mutation-guards.js";
 import { sessionCompactHandlers } from "./sessions-compact.js";
 
@@ -187,10 +190,7 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
       title = sessionTitleRequests.get(scope);
       expect(title).toBeDefined();
     },
-    followUp: async (
-      rawMessage: string,
-      normalizedAttachments: NormalizedChatSendRequest["normalizedAttachments"] = [],
-    ) => {
+    followUp: async (rawMessage: string) => {
       const work: Promise<unknown>[] = [];
       scheduleChatDashboardSessionTitle(
         {
@@ -198,7 +198,7 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
           admittedSessionId: scope.sessionId,
           cfg,
           context,
-          request: { rawMessage, normalizedAttachments },
+          request: { rawMessage, normalizedAttachments: [] },
           trackTitle: (naming) => work.push(naming),
         },
         undefined,
@@ -234,13 +234,15 @@ async function withTitle(
   });
 }
 
-it("counts every recorded follow-up towards the title review", async () => {
+it("counts the recorded follow-ups towards the title review", async () => {
   const cfg = {
     agents: { defaults: { model: { primary: "openai/gpt-5.6-sol" } } },
     session: { refineTitles: true },
   };
   await withTitle({ cfg }, async ({ scope, append, start, fail, followUp }) => {
-    const remaining = () => loadSessionEntry(scope)?.$titleReviewAfter;
+    setRuntimeConfigSnapshot(cfg);
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const pending = () => loadSessionEntry(scope)?.$titleReviewPending;
     await append("Plan the next release");
     await start("Plan the next release");
     await fail();
@@ -250,15 +252,17 @@ it("counts every recorded follow-up towards the title review", async () => {
     await append("Include the changelog");
     await followUp("Include the changelog");
     expect(loadSessionEntry(scope)?.displayName).toBe("Release planning");
-    expect(remaining()).toBe(5);
 
-    await append("[image]");
-    await followUp("", [{ type: "image", mimeType: "image/png", content: "AA==" }]);
-    expect(remaining()).toBe(4);
-
-    await append("/status");
+    for (const text of ["Ask the docs team", "/status", "hi", "Check the links", "Add a date"]) {
+      await append(text);
+    }
+    await followUp("Add a date");
     await followUp("/status");
-    expect(remaining()).toBe(4);
+    expect(pending()).toBe(true);
+
+    await append("Publish it on Friday");
+    await followUp("Publish it on Friday");
+    expect(pending()).toBeUndefined();
   });
 });
 

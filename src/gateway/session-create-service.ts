@@ -126,7 +126,6 @@ import {
   sessionCreationFailure,
   unavailableSessionRequest,
 } from "./session-request-error.js";
-import { SESSION_TITLE_REVIEW_AFTER } from "./session-title-state.js";
 import {
   loadGatewaySessionEntryReadOnlyInWorker,
   resolveGatewaySessionStoreTargetInWorker,
@@ -842,7 +841,7 @@ async function createGatewaySessionInScope(
             ? {
                 displayName,
                 ...(params.reviewTitle && !incognito && isDashboardSessionKey(target.canonicalKey)
-                  ? { $titleReviewAfter: SESSION_TITLE_REVIEW_AFTER }
+                  ? { $titleReviewPending: true as const }
                   : {}),
               }
             : {}),

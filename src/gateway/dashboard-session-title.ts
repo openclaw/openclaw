@@ -22,7 +22,6 @@ import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
-import { readRecentUserAssistantTextForSession } from "../config/sessions/transcript.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -57,9 +56,9 @@ import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 import {
   hasExplicitSessionName,
   resolveExplicitSessionName,
-  SESSION_TITLE_REVIEW_AFTER,
   sessionTitleRequests,
 } from "./session-title-state.js";
+import { readRecentSessionConversationTextAsync } from "./session-transcript-readers.js";
 import { readSessionTitleFieldsFromTranscriptAsync } from "./session-transcript-title-reader.js";
 import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
@@ -80,6 +79,7 @@ const DASHBOARD_SESSION_TITLE_MAX_CHARS = 60;
 const WORKTREE_SESSION_TITLE_WAIT_MS = 30_000;
 const DASHBOARD_SESSION_TITLE_PROMPT =
   "Generate a concise session title (3-6 words, max 60 characters) from the supplied source message. Use the language the message is written in, not the language of quoted literals, in sentence case: capitalize only the first word and words that language always capitalizes. No emoji. Return only the title.";
+const SESSION_TITLE_REVIEW_FOLLOW_UPS = 6;
 const SESSION_TITLE_REFINE_PROMPT =
   "Decide whether a chat title still fits. The input has the current title and the user's messages, oldest first. If the title still covers the subject, even broadly, return it unchanged. Otherwise return a new title (3-6 words, max 60 characters) in the language of the messages, in sentence case, without emoji. Return only the title.";
 
@@ -616,24 +616,35 @@ export async function maybeRefineSessionTitle(
   if (!params.cfg.session?.refineTitles || !isDashboardSessionKey(params.sessionKey)) {
     return false;
   }
-  const { operatorAuthority } = params;
+  const { operatorAuthority, sessionId } = params;
+  const signal = operatorAuthority?.signal;
   const sessionKey = resolveStoredSessionKeyForAgentStore(params);
   const scope = { agentId: params.agentId, sessionKey, storePath: params.storePath };
   const stored = await readSessionEntryReadOnlyInWorker(scope, () => {});
-  if (stored?.sessionId !== params.sessionId || !stored.$titleReviewAfter) {
+  if (stored?.sessionId !== sessionId || !stored.$titleReviewPending) {
+    return false;
+  }
+  const recent = await readRecentSessionConversationTextAsync(
+    { ...scope, sessionId },
+    { role: "user", limit: 20 },
+  );
+  const messages = recent.flatMap(({ text }) => resolveSessionTitleSource(text) ?? []);
+  if (messages.length <= SESSION_TITLE_REVIEW_FOLLOW_UPS) {
     return false;
   }
   let reviewed: SessionEntry | undefined;
   await patchSessionEntryCore(
     scope,
     (current) => {
-      if (!isSameSessionOccurrence(current, stored) || !current.$titleReviewAfter) {
+      if (
+        signal?.aborted ||
+        !isSameSessionOccurrence(current, stored) ||
+        !current.$titleReviewPending
+      ) {
         return null;
       }
-      const automatic = Boolean(current.displayName) && !current.label?.trim();
-      const remaining = automatic ? current.$titleReviewAfter - 1 : 0;
-      reviewed = automatic && remaining === 0 ? current : undefined;
-      return { $titleReviewAfter: remaining || undefined };
+      reviewed = current.displayName && !current.label?.trim() ? current : undefined;
+      return { $titleReviewPending: undefined };
     },
     { preserveActivity: true, requireWriteSuccess: true },
   );
@@ -642,21 +653,15 @@ export async function maybeRefineSessionTitle(
     return false;
   }
   return await sessionTitleRequests.run(
-    { ...scope, sessionId: params.sessionId },
+    { ...scope, sessionId },
     async () => {
-      const recent = await readRecentUserAssistantTextForSession({
-        ...scope,
-        role: "user",
-        limit: 20,
-      });
-      const messages = recent.flatMap(({ text }) => resolveSessionTitleSource(text) ?? []);
       const title = await generateDashboardSessionTitle({
         cfg: params.cfg,
         agentId: params.agentId,
         entry,
         prompt: SESSION_TITLE_REFINE_PROMPT,
         operatorAuthority,
-        abortSignal: operatorAuthority?.signal,
+        abortSignal: signal,
         sourceText: [
           `Current title: ${entry.displayName}`,
           ...messages.map((text) => `User: ${truncateUtf16Safe(text, 300)}`),
@@ -671,6 +676,7 @@ export async function maybeRefineSessionTitle(
         scope,
         (current) => {
           changed =
+            !signal?.aborted &&
             isSameSessionOccurrence(current, entry) &&
             current.displayName === entry.displayName &&
             !current.label?.trim();
@@ -778,7 +784,7 @@ async function requestSessionTitle(
               return {
                 displayName,
                 ...(timelyTitle && dashboard && params.cfg.session?.refineTitles
-                  ? { $titleReviewAfter: SESSION_TITLE_REVIEW_AFTER }
+                  ? { $titleReviewPending: true as const }
                   : {}),
               };
             }

@@ -280,12 +280,12 @@ test("sessions.create schedules a title review only for the draft the Gateway ti
     expect(entry?.displayName).toBe(displayName);
     return entry;
   };
-  const review = "$titleReviewAfter";
+  const review = "$titleReviewPending";
   try {
     expect(await create("dashboard:setting-off")).not.toHaveProperty([review]);
     testState.sessionConfig = { refineTitles: true };
     await (await getGatewayConfigModule()).writeConfigFile(loadGatewayTestConfig());
-    expect(await create("dashboard:prepared")).toHaveProperty([review], 6);
+    expect(await create("dashboard:prepared")).toHaveProperty([review], true);
     for (const [suffix, change] of [
       ["dashboard:own-title", { displayName: "Caller title" }],
       ["dashboard:other-draft", { message: "Book the offsite" }],

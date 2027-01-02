@@ -15,7 +15,6 @@ function requestKey(target: SessionTitleTarget) {
   return `${storePath}\0${target.sessionKey}\0${target.sessionId}`;
 }
 
-export const SESSION_TITLE_REVIEW_AFTER = 6;
 const PREPARED_TITLE_LIMIT = 256;
 type PreparedTitle = { connId?: string; agentId: string; message: string; title?: string };
 const preparedTitles = new Map<string, string>();

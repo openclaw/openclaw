@@ -200,7 +200,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "boardPresentation",
   "displayName",
   "titleFallbackReady",
-  "$titleReviewAfter",
+  "$titleReviewPending",
   "delivery",
   "groupId",
   "subject",

@@ -708,9 +708,12 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
           if (label) {
             await replaceSessionEntry(scope, { ...loadSessionEntry(scope)!, label });
           }
-          for (const text of ["Offsite 1", "hi", "Offsite 3", "Offsite 4", "Offsite 5"]) {
+          for (const text of ["Offsite 1", "hi", "Offsite 3"]) {
             await expect(followUp(text)).resolves.toBe(false);
           }
+          await say("Steered 4");
+          await say("/status");
+          await expect(followUp("Offsite 5")).resolves.toBe(false);
           expect(requests).toHaveLength(1);
 
           await expect(followUp("Offsite 6")).resolves.toBe(expected !== "Invoice follow-up");
@@ -725,6 +728,7 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
             const body = JSON.stringify(requests[1]!.body);
             expect(body).toContain("Current title: Invoice follow-up");
             expect(body).toContain("Fix invoice");
+            expect(body).toContain("Steered 4");
             expect(body).toContain("Offsite 6");
           }
         },
@@ -732,9 +736,14 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
     },
   );
 
-  it("does not review a title with a model the sender may not use", async () => {
+  it("reviews a title only within the sender's model and access rights", async () => {
+    const access = new AbortController();
+    let onRequest = () => {};
     await withTitleProvider(
-      "Plan a team offsite",
+      () => {
+        onRequest();
+        return "Plan a team offsite";
+      },
       async ({ cfg: baseCfg, storePath, requests }) => {
         const cfg = { ...baseCfg, session: { refineTitles: true } };
         const scope = { agentId: "main", sessionKey: "agent:main:dashboard:limited", storePath };
@@ -744,7 +753,7 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
             sessionId,
             updatedAt: 1,
             displayName: "Invoice follow-up",
-            $titleReviewAfter: 1,
+            $titleReviewPending: true,
           });
           return await maybeRefineSessionTitle({
             ...scope,
@@ -752,6 +761,7 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
             sessionId,
             operatorAuthority: createTestOperatorAuthority({
               profileId: "limited",
+              signal: access.signal,
               scopes: ["operator.write"],
               modelPolicy: prepareOperatorModelPolicy({
                 cfg,
@@ -761,10 +771,12 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
             }),
           });
         };
-        await appendProjectionMessages(
-          { ...scope, sessionId },
-          { role: "user", content: "Plan the offsite", timestamp: 1 },
-        );
+        for (let message = 1; message <= 7; message += 1) {
+          await appendProjectionMessages(
+            { ...scope, sessionId },
+            { role: "user", content: `Plan the offsite ${message}`, timestamp: message },
+          );
+        }
         await expect(review([`${provider}/not-configured-here`])).resolves.toBe(false);
         expect(requests).toHaveLength(0);
         expect(loadSessionEntry(scope)?.displayName).toBe("Invoice follow-up");
@@ -772,6 +784,14 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
         await expect(review([modelRef])).resolves.toBe(true);
         expect(requests).toHaveLength(1);
         expect(loadSessionEntry(scope)?.displayName).toBe("Plan a team offsite");
+
+        onRequest = () => access.abort(new Error("access removed"));
+        await Promise.allSettled([review([modelRef])]);
+        expect(requests).toHaveLength(2);
+        expect(loadSessionEntry(scope)?.displayName).toBe("Invoice follow-up");
+        await expect(review([modelRef])).resolves.toBe(false);
+        expect(requests).toHaveLength(2);
+        expect(loadSessionEntry(scope)?.$titleReviewPending).toBe(true);
       },
     );
   });
