@@ -12,7 +12,6 @@ import type { AssistantMessage, ToolCall } from "../types.js";
 import { projectProviderError } from "../utils/provider-error.js";
 
 type ChatCompletionToolCallDelta = ChatCompletionChunk.Choice.Delta.ToolCall;
-import { shortHash } from "../utils/hash.js";
 
 const FRAMING_TAG_NAMES = ["arg_key", "arg_value", "tool_call"] as const;
 const LEAKED_TOOL_CALL_FRAMING_ERROR_MESSAGE =
