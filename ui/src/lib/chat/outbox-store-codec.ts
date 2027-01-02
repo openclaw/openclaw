@@ -285,7 +285,7 @@ export function normalizeStoredQueueItem(
     : normalizeQueueMode(typeof entry.queueMode === "string" ? entry.queueMode : undefined);
   if (queueMode) {
     item.queueMode = queueMode;
-  } else if (item.offlineTarget) {
+  } else if (item.offlineTarget && !item.intent && entry.admissionPending !== true) {
     item.queueMode = offlineQueueMode(text);
   }
   if (attachments.length) {

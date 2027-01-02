@@ -192,8 +192,38 @@ describe("transient outbox delivery recovery", () => {
       expect(send.mock.calls[1]?.[0]).toEqual({
         ...requireRecord(send.mock.calls[0]?.[0], "first send"),
         ...(cause === "admission" ? { expectedSessionId: sessionId } : {}),
-        ...(cause === "admission" && !volatile ? { queueMode: "followup" } : {}),
       });
+    },
+  );
+
+  it.each(["goal", "ordinary message"])(
+    "resends a %s the Gateway is still admitting without a queue mode",
+    async (kind) => {
+      useFakeClock();
+      const sessionKey = "agent:main";
+      const sessionInfo = row(sessionKey, { sessionId: "physical-session" });
+      const send = vi.fn(started).mockRejectedValueOnce(pendingAdmission());
+      const host = makeChatHost({
+        sessionKey,
+        currentSessionId: "physical-session",
+        chatDisplayedLeafEntryId: "original",
+        chatMessage: "Review the budget",
+        requestHandlers: { "chat.history": { messages: [], sessionInfo }, "chat.send": send },
+      });
+      await handleSendChat(
+        host,
+        undefined,
+        kind === "goal"
+          ? { intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() } }
+          : {},
+      );
+      expect(host.chatQueue[0]?.admissionPending).toBe(true);
+      await vi.advanceTimersByTimeAsync(500);
+      await waitForFast(() => expect(send).toHaveBeenCalledTimes(2));
+      const [first, second] = send.mock.calls.map(([params]) => requireRecord(params, "send"));
+      expect(second?.idempotencyKey).toBe(first?.idempotencyKey);
+      expect(second?.intent).toEqual(first?.intent);
+      expect(second).not.toHaveProperty("queueMode");
     },
   );
 
