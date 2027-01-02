@@ -73,6 +73,7 @@ defineDiscordVoiceTests((h) => {
         ),
       fetchChannel: client.fetchChannel,
       connect: () => manager.join({ guildId: "g1", channelId: "1001" }),
+      leave: () => manager.leave({ guildId: "g1" }),
       speak: async () => {
         const entry = h.getSessionEntry(manager);
         const context = await manager["receive"].resolveDiscordVoiceIngressContext(
@@ -82,7 +83,7 @@ defineDiscordVoiceTests((h) => {
         return {
           admitted: context !== null,
           inTarget: context?.session === entry,
-          ...entry.agentSessionContext,
+          ...context?.session.agentSessionContext,
         };
       },
     };
@@ -156,6 +157,28 @@ defineDiscordVoiceTests((h) => {
     voice.fetchChannel.mockReturnValue(new Promise(() => {}));
     expect((await voice.connect()).ok).toBe(true);
     expect(await voice.speak()).toMatchObject({ admitted: true, groupChannel: "lobby" });
+  });
+
+  it.each([
+    { later: "renames back", rejoin: false },
+    { later: "a new call", rejoin: true },
+  ])("ignores a late name lookup after $later", async ({ rejoin }) => {
+    const voice = await join(undefined, { lobby: deny });
+    const late = createDeferred<unknown>();
+    voice.fetchChannel.mockImplementationOnce(voice.fetchChannel.getMockImplementation()!);
+    voice.fetchChannel.mockReturnValueOnce(late.promise as never);
+    expect((await voice.connect()).ok).toBe(true);
+    if (rejoin) {
+      await voice.leave();
+      expect((await voice.connect()).ok).toBe(true);
+    } else {
+      await voice.renamed([{ id: "1001", name: "lounge" }]);
+      await voice.renamed([{ id: "1001", name: "lobby" }]);
+    }
+    late.resolve({ id: "1001", name: "lounge" });
+    await late.promise;
+    await Promise.resolve();
+    expect((await voice.speak()).groupChannel).toBe("lobby");
   });
 
   it("keeps the target's name when its lookup fails after joining", async () => {
@@ -245,9 +268,7 @@ defineDiscordVoiceTests((h) => {
   it("never uses a thread's title as its channel name", async () => {
     const voice = await join(`channel:${THREAD}`, { topic: deny }, "");
     expect((await voice.connect()).ok).toBe(true);
-    const spoken = await voice.speak();
-    expect(spoken.inTarget).toBe(false);
-    expect(spoken.groupChannel).toBeUndefined();
+    expect(await voice.speak()).toMatchObject({ inTarget: false, groupChannel: "lobby" });
   });
 
   it.each<{ rules: string; channels: Record<string, object> }>([
@@ -268,14 +289,6 @@ defineDiscordVoiceTests((h) => {
     voice.unavailable.add(PARENT);
     expect((await voice.connect()).ok).toBe(true);
     expect(await voice.speak()).toMatchObject({ admitted: true, inTarget: false });
-    expect(sendMessageDiscord).not.toHaveBeenCalled();
-  });
-
-  it("does not need a channel name for a direct message target", async () => {
-    const voice = await join("user:2002", { lobby: deny });
-    expect((await voice.connect()).ok).toBe(true);
-    voice.unavailable.add("1001");
-    expect(await voice.speak()).toEqual({ admitted: true, inTarget: false });
     expect(sendMessageDiscord).not.toHaveBeenCalled();
   });
 });

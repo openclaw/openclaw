@@ -406,6 +406,7 @@ export class DiscordVoiceSessions {
       guildName: channelInfo.guild?.name,
       channelId,
       channelName: channelInfo.name ?? undefined,
+      renamedChannelIds: new Set(),
       voiceSessionKey: voiceRoute.sessionKey,
       agentSessionContext,
       route,
@@ -485,12 +486,10 @@ export class DiscordVoiceSessions {
     this.params.sessions.set(guildId, entry);
     this.params.membership.activate(entry, this.params.botUserId);
     const sessionNameId = agentSessionContext.groupParentId ?? agentSessionContext.groupId;
-    const nameOf = (id: string) =>
-      id === channelId ? entry.channelName : agentSessionContext.groupChannel;
     for (const id of new Set([channelId, sessionNameId ?? channelId])) {
-      const known = nameOf(id);
       void loadVoiceChannelName(this.params.client, id).then((name) => {
-        if (name && nameOf(id) === known) {
+        const isCurrent = this.params.sessions.get(guildId) === entry;
+        if (name && isCurrent && !entry.renamedChannelIds.has(id)) {
           this.params.updateChannelNames([{ id, name }]);
         }
       });

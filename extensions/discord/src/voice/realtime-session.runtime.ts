@@ -33,6 +33,7 @@ const REALTIME_SPEAKER_IDLE_MS = 60_000;
 type SpeakerSession = {
   userId: string;
   senderIsOwner: boolean;
+  chat: VoiceRealtimeSpeakerContext["session"];
   transcripts: VoiceSessionEntry["transcripts"];
   session: DiscordRealtimeSpeakerSession;
 };
@@ -145,7 +146,10 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
       );
     }
     for (const previous of this.sessions) {
-      if (previous.userId === userId && previous.senderIsOwner !== context.senderIsOwner) {
+      if (
+        previous.userId === userId &&
+        (previous.senderIsOwner !== context.senderIsOwner || previous.chat !== context.session)
+      ) {
         this.retireSpeaker(previous, "admission-changed");
       }
     }
@@ -174,6 +178,7 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
       speaker = {
         userId,
         senderIsOwner: context.senderIsOwner,
+        chat: context.session,
         transcripts,
         session,
       };

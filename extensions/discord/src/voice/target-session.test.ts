@@ -18,6 +18,7 @@ defineDiscordVoiceTests((h) => {
     guilds?: Record<string, object>;
     discord?: object;
     targetGuild?: string;
+    mode?: "bidi";
   }) {
     const unavailable = new Set<string>();
     const roles = new Map<string, string[]>();
@@ -51,7 +52,10 @@ defineDiscordVoiceTests((h) => {
     const target = params.target ?? `channel:${TARGET}`;
     const guilds = params.guilds ?? { g1: { channels: { "*": {}, ...params.channels } } };
     const discord = h.makeVoiceConfig(
-      target === "none" ? {} : { agentSession: { mode: "target", target } },
+      {
+        mode: params.mode ?? "stt-tts",
+        ...(target === "none" ? {} : { agentSession: { mode: "target", target } }),
+      },
       { groupPolicy: "open", allowFrom: ["*"], guilds, ...params.discord },
     );
     const cfg = { channels: { discord }, plugins: { enabled: false } };
@@ -206,6 +210,44 @@ defineDiscordVoiceTests((h) => {
       discord: { dmPolicy: "open", ...dm },
     });
     expect([await voice.chat(ALICE), await voice.chat(BOB)]).toEqual([alice, own]);
+  });
+
+  it("reconnects a realtime speaker whose chat changes", async () => {
+    const voice = await join({ mode: "bidi", channels: { projects: { roles: [ROLE] } } });
+    const lifecycle = voice.entry.realtimeLifecycle;
+    if (lifecycle.status !== "active") {
+      throw new Error(`expected active realtime, got ${lifecycle.status}`);
+    }
+    const connections = () => h.createRealtimeVoiceBridgeSessionMock.mock.calls.length;
+    const speak = async () => {
+      const context = (await voice.resolve(ALICE))!;
+      lifecycle.instance.beginSpeakerTurn(context, ALICE).close();
+      return [context.session.route.sessionKey, connections()];
+    };
+    voice.roles.set(ALICE, [ROLE]);
+    expect(await speak()).toEqual([shared, 1]);
+    const first = h.lastRealtimeBridge();
+    expect(await speak()).toEqual([shared, 1]);
+    expect(first.session.close).not.toHaveBeenCalled();
+    voice.roles.delete(ALICE);
+    expect(await speak()).toEqual([own, 2]);
+    expect(first.session.close).toHaveBeenCalledOnce();
+    const second = h.lastRealtimeBridge();
+    voice.roles.set(ALICE, [ROLE]);
+    expect(await speak()).toEqual([shared, 3]);
+    expect(second.session.close).toHaveBeenCalledOnce();
+  });
+
+  it("does not need a channel name for a direct message target", async () => {
+    const voice = await join({
+      target: `user:${ALICE}`,
+      channels: { lounge: { users: ["*"], tools: { deny: ["exec"] } } },
+      discord: { dmPolicy: "open" },
+    });
+    voice.unavailable.add("1001");
+    voice.client.fetchChannel.mockClear();
+    expect(await voice.chat(ALICE)).toBe(`discord:direct:${ALICE}`);
+    expect(voice.client.fetchChannel).not.toHaveBeenCalled();
   });
 
   it("controls only the run in the speaker's own chat", async () => {

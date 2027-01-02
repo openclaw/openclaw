@@ -108,6 +108,7 @@ export type VoiceSessionEntry = {
   guildName?: string;
   channelId: string;
   channelName?: string;
+  renamedChannelIds: Set<string>;
   voiceSessionKey: string;
   agentSessionContext: VoiceAgentSessionContext;
   route: ReturnType<typeof resolveAgentRoute>;
