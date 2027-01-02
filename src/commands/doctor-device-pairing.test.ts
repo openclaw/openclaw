@@ -207,6 +207,42 @@ describe("collectDevicePairingHealthFindings", () => {
     },
   );
 
+  it.each([
+    { file: "devices/paired.json", env: {}, command: "openclaw doctor --fix" },
+    {
+      file: "devices/paired.json",
+      env: { OPENCLAW_PROFILE: "work" },
+      command: "openclaw --profile work doctor --fix",
+    },
+    {
+      file: "devices/paired.json",
+      env: { OPENCLAW_PROFILE: "default" },
+      command: "openclaw --profile default doctor --fix",
+    },
+    {
+      file: "devices/paired.json",
+      env: { OPENCLAW_CONTAINER_HINT: "gateway" },
+      command: "openclaw --container gateway doctor --fix",
+    },
+    {
+      file: "identity/device-auth.json",
+      env: { OPENCLAW_PROFILE: "default" },
+      command: "openclaw --profile default doctor --fix",
+    },
+  ])("repairs unimported $file with `$command`", async ({ file, env, command }) => {
+    await withState(async (state) => {
+      await state.writeText(file, legacyDeviceAuthContents);
+      await withEnvAsync(
+        { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined, ...env },
+        async () => {
+          const [finding] = await collect("local");
+          expect(finding?.message).toContain(`Stop the Gateway and run ${command}`);
+          expect(finding?.fixHint).toContain(`Stop the Gateway and run ${command} to `);
+        },
+      );
+    });
+  });
+
   it("retains imported device-auth JSON without reimporting a removed token", async () => {
     await withState(async (state) => {
       const expectedToken = "synthetic-legacy-token";
