@@ -1,12 +1,14 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
+import type { GatewayHelloOk } from "../../api/gateway.ts";
 import { canReloadControlUiDocument } from "../../app/document-reload-guard.ts";
 import {
   createGatewayStoreTestStore,
   stubGatewayStoreTestGlobals,
 } from "../../app/gateway-store.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { REDACTED_SENTINEL } from "../config-form-utils.ts";
 import { setAvatarGatewayOrigin } from "../identity-avatar-context.ts";
 import { expectCalls, expectStoredConfig } from "./config-suite.test-support.ts";
 import {
@@ -439,6 +441,200 @@ describe("config write recovery", () => {
       }
     },
   );
+  it.each([
+    {
+      name: "its own save",
+      stored: { count: 2, meta: { version: "new" } },
+      sends: 1,
+      settled: true,
+    },
+    { name: "a save that never arrived", stored: { count: 1 }, sends: 2, settled: true },
+    { name: "someone else's change", stored: { count: 9 }, sends: 1, settled: false },
+    {
+      name: "a hidden secret",
+      edit: { path: ["token"], value: "typed" },
+      stored: { count: 1, token: REDACTED_SENTINEL },
+      sends: 1,
+      settled: false,
+    },
+  ])("recognizes $name after a dropped connection", async ({ edit, stored, sends, settled }) => {
+    let config: Record<string, unknown> = { count: 1 };
+    let hash = "before";
+    const submissions: Array<{ raw: string; baseHash: string }> = [];
+    const answer = deferred<unknown>();
+    const { runtimeConfig, publish, state } = createHarness(async (method, params) => {
+      if (method === "config.get") {
+        const raw = JSON.stringify(config);
+        return { config, sourceConfig: config, raw, hash, valid: true, issues: [] };
+      }
+      if (method !== "config.set") {
+        return {};
+      }
+      submissions.push(params as { raw: string; baseHash: string });
+      if (submissions.length === 1) {
+        return answer.promise;
+      }
+      config = JSON.parse(submissions[1]!.raw) as Record<string, unknown>;
+      hash = "resent";
+      return { config, hash };
+    });
+    await runtimeConfig.ensureLoaded();
+    runtimeConfig.patchForm(edit?.path ?? ["count"], edit?.value ?? 2);
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS);
+    expect(submissions).toHaveLength(1);
+    if (sends === 1) {
+      config = stored;
+      hash = "after";
+    }
+    answer.reject(new Error("socket closed"));
+    publish(false);
+    publish(true);
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS * 2);
+    expect(submissions).toHaveLength(sends);
+    expect(new Set(submissions.map(({ baseHash }) => baseHash))).toEqual(new Set(["before"]));
+    expect(state.configFormDirty).toBe(!settled);
+    expect(canReloadControlUiDocument()).toBe(settled);
+    if (settled) {
+      expect(state.lastError).toBeNull();
+      expect(config).toMatchObject({ count: 2 });
+    } else {
+      expect(state.configAutoSaveStatus).toBe("conflict");
+      expect(config).toEqual(stored);
+    }
+  });
+  it("keeps an edit made after a save that never arrived paused", async () => {
+    const harness = createRecoveryHarness("uncommitted");
+    const { runtimeConfig, submissions, state } = harness;
+    await harness.start();
+    runtimeConfig.patchForm(nodePath, "newer");
+    await harness.reconnect();
+    expect(state).toMatchObject({ configAutoSaveStatus: "paused", lastError: null });
+    expect(state.configForm).toEqual(nodeConfig("newer"));
+    await expect(runtimeConfig.save()).resolves.toBe(true);
+    expect(submissions[1]).toEqual({ raw: rawForNode("newer"), baseHash: "before" });
+  });
+  it("keeps a newer edit in conflict when someone else changed the same setting", async () => {
+    let config: Record<string, unknown> = { level: "info", consoleLevel: "error" };
+    let hash = "before";
+    let sends = 0;
+    const answer = deferred<unknown>();
+    const { runtimeConfig, publish, state } = createHarness(async (method) => {
+      if (method === "config.get") {
+        const raw = JSON.stringify(config);
+        return { config, sourceConfig: config, raw, hash, valid: true, issues: [] };
+      }
+      if (method === "config.set") {
+        sends += 1;
+        return answer.promise;
+      }
+      return {};
+    });
+    await runtimeConfig.ensureLoaded();
+    runtimeConfig.patchForm(["level"], "debug");
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS);
+    runtimeConfig.patchForm(["consoleLevel"], "info");
+    config = { level: "debug", consoleLevel: "warn" };
+    hash = "foreign";
+    answer.reject(new Error("socket closed"));
+    publish(false);
+    publish(true);
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS * 2);
+    expect(sends).toBe(1);
+    expect(state.configAutoSaveStatus).toBe("conflict");
+    expect(state.configDraftBaseHash).toBe("before");
+    expect(state.configForm).toEqual({ level: "debug", consoleLevel: "info" });
+    expect(canReloadControlUiDocument()).toBe(false);
+  });
+  it("does not take a field hidden from read-only access for a saved removal", async () => {
+    let config: Record<string, unknown> = { scope: "main", groupScope: "shared" };
+    let hash = "before";
+    const answer = deferred<unknown>();
+    const { runtimeConfig, publish, state } = createHarness(async (method) => {
+      if (method === "config.get") {
+        const raw = JSON.stringify(config);
+        return { config, sourceConfig: config, raw, hash, valid: true, issues: [] };
+      }
+      return method === "config.set" ? answer.promise : {};
+    });
+    await runtimeConfig.ensureLoaded();
+    runtimeConfig.removeFormValue(["groupScope"]);
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS);
+    config = { scope: "main" };
+    hash = "foreign";
+    answer.reject(new Error("socket closed"));
+    publish(false);
+    publish(true, undefined, {
+      type: "hello-ok",
+      protocol: 1,
+      auth: { role: "operator", scopes: ["operator.read"] },
+      features: { methods: ["config.get", "config.set"] },
+    } as GatewayHelloOk);
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS * 2);
+    expect(state.configSnapshot?.hash).toBe("foreign");
+    expect(state.configFormDirty).toBe(true);
+    expect(canReloadControlUiDocument()).toBe(false);
+  });
+  it("does not take an unreadable file for a saved removal", async () => {
+    const before = { count: 1 };
+    let snapshot: Record<string, unknown> = {
+      config: before,
+      sourceConfig: before,
+      raw: JSON.stringify(before),
+      hash: "before",
+      valid: true,
+      issues: [],
+    };
+    const answer = deferred<unknown>();
+    const { runtimeConfig, publish, state } = createHarness(async (method) =>
+      method === "config.get" ? snapshot : method === "config.set" ? answer.promise : {},
+    );
+    await runtimeConfig.ensureLoaded();
+    runtimeConfig.removeFormValue(["count"]);
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS);
+    const issues = [{ path: "", message: "JSON5 parse failed" }];
+    snapshot = { config: {}, sourceConfig: {}, raw: null, hash: "broken", valid: false, issues };
+    answer.reject(new Error("socket closed"));
+    publish(false);
+    publish(true);
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS * 2);
+    expect(state.configSnapshot?.hash).toBe("broken");
+    expect(state.configValid).toBe(false);
+    expect(state.configIssues).toEqual(issues);
+    expect(state.configFormDirty).toBe(true);
+    expect(canReloadControlUiDocument()).toBe(false);
+  });
+  it("does not take someone else's applied settings for its own Apply", async () => {
+    let config: Record<string, unknown> = { count: 1 };
+    let hash = "saved";
+    const { runtimeConfig, publish, state } = createHarness(async (method) => {
+      if (method === "config.get") {
+        const raw = JSON.stringify(config);
+        return {
+          config,
+          sourceConfig: config,
+          raw,
+          hash,
+          configRevisionHash: hash,
+          appliedConfigHash: hash === "saved" ? "older" : hash,
+          valid: true,
+          issues: [],
+        };
+      }
+      if (method === "config.apply") {
+        throw new Error("socket closed");
+      }
+      return {};
+    });
+    await runtimeConfig.ensureLoaded();
+    await expect(runtimeConfig.apply()).resolves.toBe(false);
+    config = { count: 9 };
+    hash = "foreign";
+    publish(false);
+    publish(true);
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS * 2);
+    expect(state.configAutoSaveStatus).toBe("conflict");
+    expect(canReloadControlUiDocument()).toBe(false);
+  });
   it.each([false, true])("pauses raw-first drafts (rejected edit: %s)", async (rejectFormEdit) => {
     const server = createConfigServerMock();
     const { runtimeConfig, publish, state } = createHarness(server.request);
