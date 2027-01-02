@@ -162,7 +162,9 @@ export function applyJobResult(
   const dueAtMs = job.schedule.kind === "at" ? parseAbsoluteTimeMs(job.schedule.at) : null;
   const accessMissing = (error?: string) =>
     dueAtMs !== null && isOwnerAccessMissing(new Error(error));
-  const waitedForAccess = accessMissing(job.state.lastError) && (dueAtMs ?? 0) <= result.startedAt;
+  const waitedForAccess =
+    accessMissing(job.state.lastError) &&
+    (dueAtMs ?? 0) <= (opts.scheduleOwnershipAtMs ?? result.startedAt);
   const awaitsAccess = result.executionStarted === false && accessMissing(result.error);
   job.state.lastError = result.interruptedByRestart ? STARTUP_INTERRUPTED_ERROR : result.error;
   job.state.lastDiagnostics = normalizeCronRunDiagnostics(result.diagnostics);

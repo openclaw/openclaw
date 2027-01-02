@@ -1290,17 +1290,26 @@ it.each([
   expect(job.state.nextRunAtMs).toBeUndefined();
 });
 
-it("keeps a future one-time run after Run now was first refused and then worked", () => {
+it.each([
+  ["at once", 0],
+  ["after waiting past the scheduled time", 7_201_000],
+])("keeps a future one-time run when a second Run now starts %s", (_name, queuedMs) => {
   const dueAtMs = startedAt + 7_200_000;
   const { job, apply } = outcomeFixture(startedAt, {
     schedule: { kind: "at", at: new Date(dueAtMs).toISOString() },
     ownerProfileId: "gateway-owner",
     deleteAfterRun: true,
   });
-  const early = { startedAt, endedAt: startedAt };
-  const runNow = { scheduleMode: "preserve" } as const;
-  apply({ status: "error", error: withdrawn, executionStarted: false, ...early }, runNow);
-  expect(apply({ status: "ok", delivered: true, ...early }, runNow)).toBe(false);
+  job.state.nextRunAtMs = dueAtMs;
+  const runNow = { scheduleMode: "preserve", scheduleOwnershipAtMs: startedAt } as const;
+  apply(
+    { status: "error", error: withdrawn, executionStarted: false, startedAt, endedAt: startedAt },
+    runNow,
+  );
+  const ranAt = startedAt + queuedMs;
+  expect(apply({ status: "ok", delivered: true, startedAt: ranAt, endedAt: ranAt }, runNow)).toBe(
+    false,
+  );
   expect(job).toMatchObject({ enabled: true, state: { nextRunAtMs: dueAtMs } });
 });
 
