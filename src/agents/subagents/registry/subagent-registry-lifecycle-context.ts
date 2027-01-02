@@ -1,6 +1,7 @@
 import type { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { callGateway as defaultCallGateway } from "../../../gateway/call.js";
+import type { Deferred } from "../../../shared/deferred.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { CompletedRequesterReview } from "../announce/subagent-announce-dispatch.js";
 import type { createSubagentRegistryContextCleanup } from "./subagent-registry-context-cleanup.js";
@@ -87,6 +88,13 @@ export interface SubagentLifecycleCompletionContext extends SubagentLifecycleCom
   startSubagentAnnounceCleanupFlow(entry: SubagentRunRecord): boolean;
 }
 
+export type SubagentCleanupAttempt = {
+  cleanupGeneration: number;
+  stateContext: OpenClawStateWorkerContext;
+  drain: AbortSignal;
+  released?: Deferred;
+};
+
 export type SubagentCleanupResume = {
   timer: ReturnType<typeof setTimeout>;
   historyGeneration?: number;
@@ -100,7 +108,7 @@ export interface SubagentLifecycleCleanupContext extends SubagentLifecycleCommon
   readonly scheduledResumeTimers: Map<object, SubagentCleanupResume>;
   readonly cleanupFailureCounts: WeakMap<object, number>;
   readonly cleanupReservations: Set<object>;
-  readonly activeCleanupAttempts: Map<object, number>;
+  readonly activeCleanupAttempts: Map<object, Set<SubagentCleanupAttempt>>;
   pruneRetiredRuns(runIds?: readonly string[]): void;
   bumpCleanupGeneration(entry: SubagentRunRecord): number;
   incrementCleanupFailureCount(entry: SubagentRunRecord): number;

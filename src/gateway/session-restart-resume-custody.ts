@@ -1,6 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import {
   childStatusTarget,
   mutateRequesterCompletionBatch,
@@ -20,11 +20,14 @@ import {
 } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../agents/subagents/registry/subagent-registry-persistence.js";
 import { hasRequesterWakeForRun } from "../agents/subagents/registry/subagent-registry-read.js";
-import { resumeSubagentRun } from "../agents/subagents/registry/subagent-registry.js";
+import {
+  drainingRequesterCleanup,
+  resumeSubagentRun,
+} from "../agents/subagents/registry/subagent-registry.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import {
   createRequesterSettleWakeRunIdResolver,
-  isRequesterSettleWakeForRun,
+  createRequesterSettleWakeMatcher,
   owesRequesterCompletion,
 } from "../agents/subagents/registry/subagent-requester-settle-identity.js";
 import {
@@ -53,6 +56,7 @@ import {
 import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store-identity.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import {
   bindGatewayContextResolver,
   withPluginRuntimeGatewayContextResolver,
@@ -66,7 +70,10 @@ import { chatRef } from "../sessions/chat-ref.js";
 import { UserProfileNotFoundError } from "../state/user-profiles-schema.js";
 import { GatewayOperatorAccessDeniedError } from "./operator-access-policy.js";
 import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
-import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
+import {
+  restoreGatewayQueuedOperatorRecovery,
+  type RestoredGatewayOperatorAuthority,
+} from "./operator-run-recovery.js";
 import { WRITE_SCOPE } from "./operator-scopes.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import {
@@ -126,7 +133,7 @@ export async function prepareRestartCompletionCustody(
 ): Promise<{
   assertCurrent: () => void;
   ownsInput: (row: SessionPendingInputRow, agentId: string, yieldedRunId?: string) => boolean;
-  resume: () => void;
+  resume: () => Promise<void>;
 }> {
   const assertCurrent = () => {
     signal.throwIfAborted();
@@ -291,14 +298,21 @@ export async function prepareRestartCompletionCustody(
       }
       return false;
     },
-    resume: () => {
+    resume: async () => {
       signal.throwIfAborted();
       if (!isGatewayRestartDraining()) {
-        for (const owner of recovered) {
-          if (isSameSubagentRunOwner(subagentRuns.get(owner.runId), owner)) {
-            resumeSubagentRun(owner.runId);
-          }
-        }
+        await Promise.all(
+          recovered.map(async (owner) => {
+            const pending = drainingRequesterCleanup(owner);
+            if (pending) {
+              await racePromiseWithAbortSignal(pending, signal);
+              assertCurrent();
+            }
+            if (isSameSubagentRunOwner(subagentRuns.get(owner.runId), owner)) {
+              resumeSubagentRun(owner.runId);
+            }
+          }),
+        );
       }
     },
   };
@@ -310,7 +324,7 @@ async function recoverRequesterCompletionCustody(params: {
   sessionKey: string;
   storePath: string;
   env?: NodeJS.ProcessEnv;
-  entry: Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision" | "archivedAt">;
+  entry: InternalSessionEntry;
   assertCurrent: () => void;
   log: RestartResumeParams["log"];
 }): Promise<{ recovered: SubagentRunRecord[]; settledWithoutNotice: number }> {
@@ -318,22 +332,25 @@ async function recoverRequesterCompletionCustody(params: {
   if (entry.archivedAt !== undefined) {
     return { recovered: [], settledWithoutNotice: 0 };
   }
-  const pending = [...getSubagentRunsForRequesterSession(sessionKey)].filter(
-    (child) =>
-      child.requesterAgentId === agentId &&
-      subagentRuns.isCompletionAuthorityRetired(child) &&
-      ((isYieldedSubagentRun(child) && owesRequesterCompletion(child)) ||
-        child.requesterSettleWake !== undefined ||
-        child.delivery?.status === "pending" ||
-        child.delivery?.status === "in_progress" ||
-        child.delivery?.status === "failed"),
-  );
+  const needsRecovery = (child: SubagentRunRecord) =>
+    child.requesterAgentId === agentId &&
+    subagentRuns.isCompletionAuthorityRetired(child) &&
+    ((isYieldedSubagentRun(child) && owesRequesterCompletion(child)) ||
+      child.requesterSettleWake !== undefined ||
+      child.delivery?.status === "pending" ||
+      child.delivery?.status === "in_progress" ||
+      child.delivery?.status === "failed");
+  const pending = [...getSubagentRunsForRequesterSession(sessionKey)].filter(needsRecovery);
   if (!pending.length) {
     return { recovered: [], settledWithoutNotice: 0 };
   }
   const recovered: SubagentRunRecord[] = [];
   const refused: SubagentRunRecord[] = [];
   const sourceUnavailable: SubagentRunRecord[] = [];
+  const batches = new Map<
+    string,
+    { first: SubagentRunRecord; admitted: RestoredGatewayOperatorAuthority }
+  >();
   let target: TranscriptLease | undefined;
   try {
     target = await acquireTranscriptLease(
@@ -352,23 +369,18 @@ async function recoverRequesterCompletionCustody(params: {
       assertRequesterCurrent,
     );
     const runsById = new Map(pending.map((child) => [child.runId, child]));
+    const matchesWake = createRequesterSettleWakeMatcher({
+      requesterSessionKey: sessionKey,
+      requesterAgentId: agentId,
+      runsById,
+    });
     const recoverConsumption = async (child: SubagentRunRecord) => {
       if (hasConsumedRequesterInput(child)) {
         return true;
       }
       const wake = child.requesterSettleWake;
       const runId = child.delivery?.requesterDelivery?.runId ?? wake?.privateInput?.runId;
-      if (
-        !runId ||
-        !wake?.batchRunIds?.length ||
-        !isRequesterSettleWakeForRun({
-          entry: child,
-          requesterSessionKey: sessionKey,
-          requesterAgentId: agentId,
-          runId,
-          runsById,
-        })
-      ) {
+      if (!runId || !wake?.batchRunIds?.length || !matchesWake(child, runId)) {
         return false;
       }
       const batch: SubagentRunRecord[] = [];
@@ -413,20 +425,50 @@ async function recoverRequesterCompletionCustody(params: {
       if (!child || (child.delivery?.status === "delivered" && !child.requesterSettleWake)) {
         continue;
       }
-      let authority: { authority: AdmittedRunOperatorAuthority; release: () => void } | undefined;
+      let individual: RestoredGatewayOperatorAuthority | undefined;
       try {
-        authority = await restoreGatewayQueuedOperatorRecovery({
-          agentId,
-          source: child.requesterOperatorSource ?? { kind: "unavailable", reason: "no-source" },
-          context,
-          assertCurrent,
-        });
+        const wake = child.requesterSettleWake;
+        const input = wake?.privateInput;
+        const batchId =
+          input &&
+          input.privateOnly !== false &&
+          child.completionTarget === "parent" &&
+          !child.requiresCompletionAuthority &&
+          (wake.batchRunIds?.length ?? 0) > 1 &&
+          isRequesterSettleMemberReady(child) &&
+          matchesCorrectionRequester(child, entry, storePath) &&
+          matchesWake(child, input.runId)
+            ? input.runId
+            : undefined;
+        const batch = batchId ? batches.get(batchId) : undefined;
+        let authority: RestoredGatewayOperatorAuthority;
+        if (
+          batch &&
+          batch.first.requesterStorePath === child.requesterStorePath &&
+          isDeepStrictEqual(batch.first.requesterOperatorSource, child.requesterOperatorSource) &&
+          isDeepStrictEqual(batch.first.requesterSettleWake?.privateInput, input) &&
+          isDeepStrictEqual(batch.first.requesterSettleWake?.batchRunIds, wake?.batchRunIds)
+        ) {
+          authority = batch.admitted;
+        } else {
+          authority = await restoreGatewayQueuedOperatorRecovery({
+            agentId,
+            source: child.requesterOperatorSource ?? { kind: "unavailable", reason: "no-source" },
+            context,
+            assertCurrent,
+          });
+          if (batchId && !batch) {
+            batches.set(batchId, { first: child, admitted: authority });
+          } else {
+            individual = authority;
+          }
+        }
         await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
           withOperatorToolGatewayAuthority(
             {
-              operatorRunAuthority: authority?.authority,
+              operatorRunAuthority: authority.authority,
               operatorRoleActor: { kind: "system" },
-              scopes: authority?.authority.scopes ?? [WRITE_SCOPE],
+              scopes: authority.authority.scopes ?? [WRITE_SCOPE],
               assertCurrent,
             },
             async () => {
@@ -438,10 +480,19 @@ async function recoverRequesterCompletionCustody(params: {
                 throw new Error("Restart completion has no current Gateway authority");
               }
               try {
-                assertCurrent();
-                requester.assertCurrent();
-                bindGatewayContextResolver(child, context.resolveGatewayContext);
-                subagentRuns.bindCompletionAuthority(child, custody);
+                assertRequesterCurrent();
+                const current = getCurrentSubagentRunOwner(subagentRuns, child);
+                if (
+                  !current ||
+                  !needsRecovery(current) ||
+                  !isDeepStrictEqual(current.requesterOperatorSource, child.requesterOperatorSource)
+                ) {
+                  custody.release();
+                  return;
+                }
+                bindGatewayContextResolver(current, context.resolveGatewayContext);
+                subagentRuns.bindCompletionAuthority(current, custody);
+                recovered.push(copySubagentRunRuntimeOwner(current, { ...current }));
               } catch (error) {
                 custody.release();
                 throw error;
@@ -449,7 +500,6 @@ async function recoverRequesterCompletionCustody(params: {
             },
           ),
         );
-        recovered.push(copySubagentRunRuntimeOwner(child, { ...child }));
       } catch (error) {
         assertRequesterCurrent();
         const refusedRecovery = isDefiniteRecoveryRefusal(error);
@@ -476,10 +526,13 @@ async function recoverRequesterCompletionCustody(params: {
           ).push(child);
         }
       } finally {
-        authority?.release();
+        individual?.release();
       }
     }
   } finally {
+    for (const batch of batches.values()) {
+      batch.admitted.release();
+    }
     target?.release();
   }
   let settledWithoutNotice = 0;

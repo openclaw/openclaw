@@ -32,6 +32,7 @@ import type {
   CleanupBookkeepingParams,
   RequesterSettleWakeEvaluation,
   RequesterSettleWakeWait,
+  SubagentCleanupAttempt,
   SubagentCleanupResume,
   SubagentLifecycleOptions,
 } from "./subagent-registry-lifecycle-context.js";
@@ -119,7 +120,7 @@ export class SubagentLifecycleController {
   private readonly cleanupGenerations = new WeakMap<object, number>();
   readonly progressEndedEntries = new WeakSet<object>();
   readonly cleanupReservations = new Set<object>();
-  readonly activeCleanupAttempts = new Map<object, number>();
+  readonly activeCleanupAttempts = new Map<object, Set<SubagentCleanupAttempt>>();
 
   private readonly runtimeRuns = new Map<object, TrackedRuntimeRun>();
   private readonly runtimeRunsById = new Map<string, Set<TrackedRuntimeRun>>();

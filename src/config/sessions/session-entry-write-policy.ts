@@ -3,6 +3,7 @@ import { getChildLogger } from "../../logging/logger.js";
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import { preserveSessionDelegationConstraints } from "./session-entry-lineage.js";
 import { preserveCreationStamp } from "./session-entry-provenance.js";
+import { currentNamedRestartStopRunId } from "./session-restart-resume-scope.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export function applySessionEntryWritePolicy(
@@ -32,6 +33,7 @@ export function applySessionEntryWritePolicy(
     delete normalizedEntry.resumeAfterRestart;
     delete normalizedEntry.pendingShellCalls;
     delete normalizedEntry.lifecycleRestartScope;
+    delete normalizedEntry.namedRestartStopRunId;
     delete normalizedEntry.mainRestartRecovery;
   } else {
     if (!Object.hasOwn(normalizedEntry, "resumeAfterRestart")) {
@@ -72,6 +74,12 @@ export function applySessionEntryWritePolicy(
         lifecycleRestartScope: canonicalPreviousEntry.lifecycleRestartScope,
       };
     }
+  }
+  if (
+    normalizedEntry.namedRestartStopRunId !== undefined &&
+    !currentNamedRestartStopRunId(normalizedEntry)
+  ) {
+    delete normalizedEntry.namedRestartStopRunId;
   }
   const sameSession =
     canonicalPreviousEntry?.sessionId === normalizedEntry.sessionId &&

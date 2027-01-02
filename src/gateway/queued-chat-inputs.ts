@@ -35,6 +35,7 @@ import { hashSavedLoginJob } from "../cron/store/row-codec.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   getAgentEventLifecycleGeneration,
+  isAgentEventLifecycleGenerationCurrent,
 } from "../infra/agent-events.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import {
@@ -626,6 +627,12 @@ export async function continueSessionQueuedInputs(
   const replayed = new Set<number>();
   const admit = async (row: SessionPendingInputRow) => {
     assertCurrent();
+    if (
+      options.endCause === "user-stop" &&
+      isAgentEventLifecycleGenerationCurrent(row.lifecycle_generation)
+    ) {
+      return undefined;
+    }
     const message = parseSessionPendingInputMessage(row.message_json);
     const owedKind = readOwedKind(row.message_json);
     const owedText = message.content;
@@ -831,6 +838,7 @@ export async function continueSessionQueuedInputs(
               acceptedAt: row.accepted_at,
             },
             recoverQueuedInput: row,
+            assertReplayCurrent: assertCurrent,
             isInputPaused: () => isQueuedInputPaused(context, target, row, authority.profileId),
             stopQueuedInput: async (assertStopCurrent) => {
               let entered = false;
@@ -840,7 +848,7 @@ export async function continueSessionQueuedInputs(
                   target,
                   row,
                   () => {
-                    assertCurrent();
+                    options.signal.throwIfAborted();
                     assertAgentRunLifecycleGenerationCurrent(replayGeneration);
                     assertStopCurrent();
                   },

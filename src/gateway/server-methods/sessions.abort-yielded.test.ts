@@ -31,17 +31,30 @@ import {
   loadSessionEntry,
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
+import { resolvePhysicalSessionStorePath } from "../../config/sessions/session-store-path.js";
 import { emitAgentEvent, getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { createExecRequestOwner, withExecRequestOwners } from "../../infra/exec-request-context.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import * as systemEvents from "../../infra/system-events.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
-import { listRpcSourceEntries } from "../../sessions/session-controller.rpc-sources.js";
+import {
+  listRpcSourceEntries,
+  registerRpcSource,
+} from "../../sessions/session-controller.rpc-sources.js";
+import {
+  registerWaitingRestartTurn,
+  type WaitingRestartTurn,
+} from "../../sessions/session-restart-waiting-turns.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db.js";
 import { listOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.test-support.js";
+import { createChatAbortOps } from "../chat-abort-ops.js";
+import { createGatewayRequestContext } from "../server-request-context.js";
+import { makeContextParams } from "../server-request-context.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "../session-lifecycle-state.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
+import { abortChatRunsForSessionKeyWithPartials } from "./chat-abort-runtime.js";
+import { createActiveRun } from "./chat.abort.test-helpers.js";
 import {
   abortContext,
   expectAbortFailure,
@@ -252,7 +265,7 @@ it("leaves an ownerless session without yielded work unchanged", async () => {
   expect(loadSessionEntry(target)).toEqual(before);
 });
 
-it("Stop on an idle parent stops a child paused on sessions_yield", async () => {
+async function seedDormantChild() {
   await seedYieldedParent();
   emitAgentEvent({
     runId: childRunId,
@@ -265,6 +278,144 @@ it("Stop on an idle parent stops a child paused on sessions_yield", async () => 
       execution: { status: "terminal" },
     }),
   );
+}
+
+const stopAdmin = {
+  connId: "operator",
+  connect: { scopes: ["operator.admin", "operator.read", "operator.write"] },
+};
+
+function registerDormantRestart(runId: string) {
+  const stop = vi.fn<WaitingRestartTurn["stop"]>().mockResolvedValue(undefined);
+  const unregister = registerWaitingRestartTurn(
+    {
+      agentId: "main",
+      storePath: resolvePhysicalSessionStorePath({ agentId: "main", sessionKey: childKey }),
+      sessionKey: childKey,
+      sessionId: childId,
+      runId,
+      stop,
+    },
+    undefined,
+  );
+  return { stop, unregister };
+}
+
+it.each([false, true])(
+  "preserves the queue on a run-specific dormant Stop (pause requested: %s)",
+  async (pause) => {
+    await seedDormantChild();
+    const { stop, unregister } = registerDormantRestart(childRunId);
+    const respond = vi.fn();
+    try {
+      await stopSession(
+        childKey,
+        respond,
+        abortContext(),
+        pause ? { runId: childRunId, pauseQueued: true } : { runId: childRunId },
+        stopAdmin,
+      );
+      await fixture.settle();
+      expect(respond.mock.calls[0]?.[1]).toMatchObject({ ok: true, status: "aborted" });
+      expect(stop).toHaveBeenCalledExactlyOnceWith({ runId: childRunId });
+      if (pause) {
+        expect(respond.mock.calls[0]?.[1]).toMatchObject({ queuePaused: false });
+      }
+      const session = loadSessionEntry({ agentId: "main", sessionKey: childKey });
+      expect(session).toBeDefined();
+      expect(session?.queuePausedAt).toBeUndefined();
+      expect(Object.keys(session?.queuePausedFor ?? {})).toEqual([]);
+    } finally {
+      unregister();
+    }
+  },
+);
+
+it("refuses a run-specific dormant Stop while a different run is waiting for restart", async () => {
+  await seedDormantChild();
+  const context = abortContext();
+  const { stop, unregister } = registerDormantRestart("other-waiting-run");
+  const respond = vi.fn();
+  try {
+    await stopSession(childKey, respond, context, { runId: childRunId }, stopAdmin);
+    await fixture.settle();
+    expectAbortFailure(respond, expect.stringContaining("Other work is active"));
+    expect(stop).not.toHaveBeenCalled();
+    expect(subagentRuns.get(childRunId)?.pauseReason).toBe("sessions_yield");
+  } finally {
+    unregister();
+  }
+});
+
+it("drains the dormant restart turn on archive without clearing a different run", async () => {
+  await seedDormantChild();
+  const context = createGatewayRequestContext(makeContextParams());
+  const matching = registerDormantRestart(childRunId);
+  const other = registerDormantRestart("other-waiting-run");
+  try {
+    const result = await abortChatRunsForSessionKeyWithPartials({
+      context,
+      ops: createChatAbortOps(context),
+      sessionKey: childKey,
+      sessionId: childId,
+      agentId: "main",
+      diagnosticReason: "archive",
+      stopSource: "mutation",
+      stopReason: "archive",
+      requester: { isAdmin: true },
+      cascadeDescendants: true,
+      includeProtectedRuns: true,
+    });
+    await fixture.settle();
+    expect(result.aborted).toBe(true);
+    expect(matching.stop).toHaveBeenCalledExactlyOnceWith({ runId: undefined });
+    expect(other.stop).not.toHaveBeenCalled();
+  } finally {
+    other.unregister();
+    matching.unregister();
+  }
+});
+
+it.each([
+  ["preserve", {}, false],
+  ["pause", { pauseQueued: true }, false],
+  ["clear", { clearQueued: true }, true],
+] as const)("Stop on a dormant child should %s its queued inputs", async (mode, params, clear) => {
+  await seedDormantChild();
+  const context = abortContext();
+  const queued = createActiveRun(childKey, {
+    runId: "queued-after-yield",
+    queued: true,
+    agentId: "main",
+    sessionId: childId,
+    owner: { connId: "operator" },
+  });
+  registerRpcSource("queued-after-yield", queued);
+  const { stop, unregister } = registerDormantRestart(childRunId);
+  const respond = vi.fn();
+  try {
+    await stopSession(childKey, respond, context, params, stopAdmin);
+    await fixture.settle();
+    expect(respond.mock.calls[0]?.[0]).toBe(true);
+    expect(respond.mock.calls[0]?.[1]).toMatchObject({ ok: true, status: "aborted" });
+    expect(stop).toHaveBeenCalledExactlyOnceWith(
+      clear ? { clearQueued: true, assertCurrent: expect.any(Function) } : { runId: undefined },
+    );
+    expect(queued.input.abortSignal.aborted).toBe(clear);
+    expect(Boolean(queued.input.paused)).toBe(mode === "pause");
+    if (mode === "pause") {
+      expect(respond.mock.calls[0]?.[1]).toMatchObject({ queuePaused: true });
+      expect(loadSessionEntry({ agentId: "main", sessionKey: childKey })?.queuePausedAt).toEqual(
+        expect.any(Number),
+      );
+    }
+  } finally {
+    unregister();
+  }
+});
+
+it("Stop on an idle parent stops a child paused on sessions_yield", async () => {
+  await seedDormantChild();
   const publications = observeChildPublications();
   const respond = vi.fn();
   try {
@@ -288,15 +439,7 @@ it.each([
 ] as const)(
   "a run-less chat.abort on the %s stops no turn and leaves the paused child whole",
   async (_target, sessionKey) => {
-    await seedYieldedParent();
-    emitAgentEvent({
-      runId: childRunId,
-      stream: "lifecycle",
-      data: { phase: "end", yielded: true, endedAt: Date.now() },
-    });
-    await vi.waitFor(() =>
-      expect(subagentRuns.get(childRunId)).toMatchObject({ pauseReason: "sessions_yield" }),
-    );
+    await seedDormantChild();
     const before = structuredClone(subagentRuns.get(childRunId));
     const respond = vi.fn();
     await handleChatAbortRequest({

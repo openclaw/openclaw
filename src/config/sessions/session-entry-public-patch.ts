@@ -32,6 +32,7 @@ function generationValidPrivateFieldsForSameSession(
     ...(existingEntry.activeWriterRunId !== undefined
       ? { activeWriterRunId: existingEntry.activeWriterRunId }
       : {}),
+    namedRestartStopRunId: existingEntry.namedRestartStopRunId,
     ...(existingEntry.lifecycleRestartScope !== undefined
       ? { lifecycleRestartScope: existingEntry.lifecycleRestartScope }
       : {}),

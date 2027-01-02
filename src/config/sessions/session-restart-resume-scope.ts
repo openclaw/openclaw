@@ -9,6 +9,59 @@ const personOf = (source: RestartResumeMarker["operatorSource"]) =>
       ? undefined
       : source?.snapshot.profileId;
 
+export function restartTurnRunId(
+  entry: Pick<InternalSessionEntry, "resumeAfterRestart" | "lifecycleRunId">,
+) {
+  return entry.resumeAfterRestart?.sourceRunId ?? entry.lifecycleRunId;
+}
+
+export function matchesRestartTurnFilter(
+  turn: { sessionId: string; runId?: string },
+  filter: { sessionId?: string; runId?: string },
+) {
+  return (
+    (filter.sessionId === undefined || turn.sessionId === filter.sessionId) &&
+    (filter.runId === undefined || turn.runId === filter.runId)
+  );
+}
+
+export function currentNamedRestartStopRunId(
+  entry: Pick<
+    InternalSessionEntry,
+    | "namedRestartStopRunId"
+    | "abortedLastRun"
+    | "status"
+    | "lastRunId"
+    | "activeWriterRunId"
+    | "lifecycleRunId"
+    | "resumeAfterRestart"
+  >,
+): string | undefined {
+  const runId = entry.namedRestartStopRunId;
+  return runId &&
+    entry.abortedLastRun &&
+    entry.status === "killed" &&
+    entry.lastRunId === runId &&
+    (!entry.activeWriterRunId || entry.activeWriterRunId === runId) &&
+    !entry.lifecycleRunId &&
+    !entry.resumeAfterRestart
+    ? runId
+    : undefined;
+}
+
+export function matchesNamedRestartStopInput(
+  stoppedRunId: string,
+  delivery: { runId?: string; blockingRunId?: string },
+  inputRunId: string,
+): boolean {
+  return Boolean(
+    delivery.blockingRunId === stoppedRunId &&
+    delivery.runId &&
+    delivery.runId !== stoppedRunId &&
+    inputRunId === delivery.runId,
+  );
+}
+
 export function restartResumeMarkerMatchesRun(
   marker: RestartResumeMarker,
   runId: string | undefined,

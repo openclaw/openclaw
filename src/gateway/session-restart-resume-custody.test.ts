@@ -4,6 +4,7 @@ import {
   createSubagentRunRecord,
   type SubagentRunRecordOverrides,
 } from "../agents/subagent-test-fixtures.test-helpers.js";
+import { isWaitingBehindNamedRestartStop } from "../agents/subagents/announce/subagent-announce.requester-settle-state.js";
 import * as announceRuntime from "../agents/subagents/announce/subagent-announce.runtime.js";
 import { deliverLateExecCompletion } from "../agents/subagents/registry/subagent-late-exec-completion.js";
 import { createLifecycleControllerFixture } from "../agents/subagents/registry/subagent-registry-lifecycle-controller.test-support.js";
@@ -16,21 +17,36 @@ import { clearSubagentRunsReadCacheForTest } from "../agents/subagents/registry/
 import { settleRestartInterruptedSubagentRun } from "../agents/subagents/registry/subagent-registry-sweep-settle.js";
 import { observeRootWork } from "../agents/subagents/registry/subagent-registry.browser-cleanup.test-support.js";
 import { retireSubagentObligations } from "../agents/subagents/registry/subagent-registry.js";
+import * as registry from "../agents/subagents/registry/subagent-registry.js";
 import { writeSubagentRunValuesInDatabase } from "../agents/subagents/registry/subagent-registry.store.kernel.js";
 import { buildRequesterSettleWakeIdentity } from "../agents/subagents/registry/subagent-requester-settle-identity.js";
 import * as runGeneration from "../agents/subagents/registry/subagent-run-generation.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
-import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
+import * as entryStore from "../config/sessions/session-accessor.sqlite-entry.js";
+import {
+  applySessionEntryOperation,
+  replaceSessionEntrySync,
+} from "../config/sessions/session-accessor.sqlite-entry.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
+import * as pendingStore from "../config/sessions/session-pending-input-store.js";
 import * as withdrawal from "../config/sessions/session-pending-input-withdrawal.js";
 import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
+import * as restartRecovery from "../config/sessions/session-restart-recovery.js";
 import { resolvePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
-import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import {
+  getGatewayContextResolver,
+  getPluginRuntimeGatewayRequestScope,
+} from "../plugins/runtime/gateway-request-scope.js";
+import { captureWaitingRestartTurns } from "../sessions/session-restart-waiting-turns.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
@@ -45,6 +61,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { gatewayWithRole } from "./operator-role.test-support.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import * as operatorRecovery from "./operator-run-recovery.js";
 import {
   createOperatorRecoveryFixture,
   pairedOperator,
@@ -55,8 +72,11 @@ import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { SharedGatewaySessionGenerationState } from "./server-shared-auth-generation.js";
+import * as admission from "./session-restart-resume-admission-queue.js";
 import { prepareRestartCompletionCustody } from "./session-restart-resume-custody.js";
 import { prepareRestartStores } from "./session-restart-resume-discovery.js";
+import { resumeMarkedSessions } from "./session-restart-resume.js";
+import * as systemTurnAuthority from "./session-sharing-authorization-async.js";
 
 function revokePairedDevice(stateDir: string, device: ReturnType<typeof pairedOperator>) {
   persistDevices(
@@ -71,7 +91,87 @@ type WokenAs = { profileId?: string; scopes?: readonly string[] };
 const MISSING_SOURCE_NOTICE =
   "OpenClaw did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
 
+it("only restores a batch of private results blocked by the acknowledged named Stop", () => {
+  const stopped = {
+    sessionId: "session",
+    updatedAt: 1,
+    lastRunId: "interrupted",
+    namedRestartStopRunId: "interrupted",
+    status: "killed" as const,
+    abortedLastRun: true,
+  };
+  const input = { runId: "private-run", message: "Earlier completion" };
+  const child = createSubagentRunRecord({
+    runId: "child",
+    childSessionKey: "agent:main:subagent:child",
+    requesterSessionKey: "agent:main:parent",
+    completionTarget: "parent",
+  });
+  const wake = {
+    status: "dispatching" as const,
+    attemptCount: 1,
+    batchRunIds: ["child"],
+    privateInput: input,
+  };
+  const waiting = {
+    state: "waiting" as const,
+    at: 2,
+    runId: input.runId,
+    blockingRunId: "interrupted",
+  };
+  const record = {
+    ...child,
+    requesterSettleWake: wake,
+    delivery: { status: "pending" as const, requesterDelivery: waiting },
+  };
+  expect(isWaitingBehindNamedRestartStop(stopped, [record])).toBe(true);
+  expect(
+    isWaitingBehindNamedRestartStop({ ...stopped, activeWriterRunId: "interrupted" }, [record]),
+  ).toBe(true);
+  expect(
+    isWaitingBehindNamedRestartStop({ ...stopped, activeWriterRunId: "replacement" }, [record]),
+  ).toBe(false);
+  expect(
+    isWaitingBehindNamedRestartStop({ ...stopped, namedRestartStopRunId: undefined }, [record]),
+  ).toBe(false);
+  for (const unrelated of [
+    { ...record, suppressCompletionDelivery: true },
+    {
+      ...record,
+      requesterSettleWake: { ...wake, privateInput: { ...input, privateOnly: false as const } },
+    },
+    { ...record, requesterSettleWake: { ...wake, privateInput: { ...input, runId: "other" } } },
+    {
+      ...record,
+      delivery: { ...record.delivery, requesterDelivery: { ...waiting, blockingRunId: "other" } },
+    },
+  ]) {
+    expect(isWaitingBehindNamedRestartStop(stopped, [record, unrelated])).toBe(false);
+  }
+});
+
 it.each([
+  { requester: "pending shell then session Stop", ended: false, correction: false },
+  { requester: "named then session Stop", ended: false, correction: false },
+  { requester: "preserved", ended: false, correction: false },
+  { requester: "preserved without a row", ended: false, correction: false },
+  { requester: "retry preserves unstaged", ended: false, correction: false },
+  { requester: "retry clears unstaged", ended: false, correction: false },
+  { requester: "preserve new input on clear", ended: false, correction: false },
+  { requester: "legacy clear", ended: false, correction: false },
+  { requester: "delivered clear", ended: false, correction: false },
+  { requester: "generic marker", ended: false, correction: false },
+  { requester: "replaced terminal run", ended: false, correction: false },
+  { requester: "missed during discovery", ended: false, correction: false },
+  { requester: "replaced without a row", ended: false, correction: false },
+  { requester: "replaced before selection", ended: false, correction: false },
+  { requester: "replaced before commit", ended: false, correction: false },
+  { requester: "preserved with failed peer", ended: false, correction: false },
+  { requester: "joined clear after preserve", ended: false, correction: false },
+  { requester: "revoked clear", ended: false, correction: false },
+  { requester: "revoked joined clear after preserve", ended: false, correction: false },
+  { requester: "expired clear joining named Stop", ended: false, correction: false },
+  { requester: "expired clear at marker commit", ended: false, correction: false },
   { requester: "historical", ended: false, correction: false },
   { requester: "current", ended: false, correction: false },
   { requester: "current", ended: true, correction: false },
@@ -106,7 +206,7 @@ it.each([
         const context = createContext();
         context.resolveGatewayContext = () => context;
         const current =
-          requester === "current"
+          requester !== "historical"
             ? await createOperatorRecoveryFixture({
                 stateDir,
                 profileId: ensureProfileForEmail("queued-requester@example.test").id,
@@ -132,6 +232,112 @@ it.each([
           ...(current ? { createdActor: current.entry.createdActor } : {}),
         };
         replaceSessionEntrySync(target, entry);
+        const retryClear = requester === "retry clears unstaged";
+        const accessRetry = retryClear || requester === "retry preserves unstaged";
+        const unstaged = requester === "preserved without a row" || accessRetry;
+        const withoutRow = unstaged || requester === "replaced without a row";
+        const replacedTerminal = requester === "replaced terminal run";
+        const generic = requester === "generic marker" || replacedTerminal;
+        const missed = requester === "missed during discovery";
+        const delivered = requester === "delivered clear";
+        const newInput = requester === "preserve new input on clear";
+        const legacyClear = requester === "legacy clear";
+        const clear =
+          newInput ||
+          legacyClear ||
+          delivered ||
+          requester === "generic marker" ||
+          missed ||
+          retryClear;
+        const replaced =
+          requester === "replaced without a row" ||
+          requester === "replaced before selection" ||
+          requester === "replaced before commit" ||
+          replacedTerminal;
+        const joining = requester === "expired clear joining named Stop";
+        const revokeMarker = joining || requester === "expired clear at marker commit";
+        const lateClear =
+          revokeMarker ||
+          requester === "joined clear after preserve" ||
+          requester === "revoked joined clear after preserve";
+        const revokeClear =
+          revokeMarker ||
+          requester === "revoked clear" ||
+          requester === "revoked joined clear after preserve";
+        const clearError = new Error(
+          revokeClear ? "Stop request expired" : "Queue storage unavailable",
+        );
+        const failedPeer =
+          lateClear || revokeClear || requester === "preserved with failed peer"
+            ? { ...target, sessionKey: "agent:main:dashboard:peer", sessionId: "peer-session" }
+            : undefined;
+        if (failedPeer) {
+          const peerEntry = {
+            ...entry,
+            sessionId: failedPeer.sessionId,
+            lifecycleRevision: "peer-revision",
+          };
+          replaceSessionEntrySync(failedPeer, peerEntry);
+          replaceSessionEntrySync(failedPeer, {
+            ...peerEntry,
+            ...(lateClear
+              ? { lifecycleRunId: "peer-interrupted", activeWriterRunId: "peer-interrupted" }
+              : {}),
+            resumeAfterRestart: {
+              sourceRunId: "peer-interrupted",
+              operatorSource: requesterOperatorSource,
+            },
+          });
+        }
+        const shell = requester === "pending shell then session Stop";
+        const broadened = shell || requester === "named then session Stop";
+        const stopped =
+          broadened || requester === "preserved" || failedPeer || replaced || unstaged || clear;
+        if (stopped) {
+          replaceSessionEntrySync(target, {
+            ...entry,
+            ...(broadened
+              ? { lifecycleRunId: "interrupted", activeWriterRunId: "interrupted" }
+              : {}),
+            ...(delivered
+              ? {
+                  lifecycleRunId: "interrupted",
+                  pendingFinalDelivery: {
+                    kind: "transport-only",
+                    intentId: "intent-interrupted",
+                    sourceRunId: "interrupted",
+                    createdAt: 1,
+                    deliveries: [{ id: "delivery-0", state: "delivered" }],
+                  },
+                }
+              : {}),
+            ...(legacyClear
+              ? {
+                  status: "interrupted",
+                  abortedLastRun: true,
+                  mainRestartRecovery: { cycleId: "old-cycle" },
+                }
+              : generic
+                ? {
+                    lifecycleRunId: "interrupted",
+                    activeWriterRunId: "interrupted",
+                    resumeAfterRestart: {},
+                  }
+                : {
+                    resumeAfterRestart: {
+                      sourceRunId: "interrupted",
+                      operatorSource: requesterOperatorSource,
+                    },
+                  }),
+          });
+          if (shell) {
+            await applySessionEntryOperation(target, {
+              kind: "shell-call",
+              runId: "interrupted",
+              call: { callId: "unresolved", key: "unresolved-receipt" },
+            });
+          }
+        }
         if (correction === "scope") {
           replaceSessionEntrySync(target, { ...entry, lifecycleRestartScope: "previous" });
         }
@@ -246,12 +452,12 @@ it.each([
         });
         const database = openOpenClawAgentDatabase({ agentId: target.agentId });
         ensureSessionPendingInputsSchema(database.db);
-        database.db
-          .prepare(`INSERT INTO session_pending_inputs (
+        const insertPending = database.db.prepare(`INSERT INTO session_pending_inputs (
       input_id, session_key, session_id, idempotency_key, run_id, request_hash,
       message_json, lifecycle_generation, state, accepted_at, consumed_event_id
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, NULL)`)
-          .run(
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, NULL)`);
+        if (!withoutRow) {
+          insertPending.run(
             "queued-input",
             target.sessionKey,
             target.sessionId,
@@ -262,6 +468,43 @@ it.each([
             "release-generation",
             2,
           );
+        }
+        if (newInput) {
+          insertPending.run(
+            "current-input",
+            target.sessionKey,
+            target.sessionId,
+            "current:user",
+            "current",
+            "request:current-request-hash",
+            JSON.stringify({
+              role: "user",
+              content: "later",
+              timestamp: 3,
+              idempotencyKey: "current:user",
+            }),
+            getAgentEventLifecycleGeneration(),
+            3,
+          );
+        }
+        if (failedPeer) {
+          insertPending.run(
+            "failed-input",
+            failedPeer.sessionKey,
+            failedPeer.sessionId,
+            "failed:user",
+            "failed",
+            "request:peer-request-hash",
+            JSON.stringify({
+              role: "user",
+              content: "later",
+              timestamp: 2,
+              idempotencyKey: "failed:user",
+            }),
+            "release-generation",
+            2,
+          );
+        }
         await closeOpenClawAgentDatabasesAsync(stateDir);
         await closeOpenClawStateDatabaseAsync();
         clearSubagentRunsReadCacheForTest();
@@ -274,7 +517,343 @@ it.each([
             expect(child.requesterSettleWake?.privateInput).toEqual({ runId, message: raw });
           }
           expect(subagentRuns.isCompletionAuthorityRetired(child)).toBe(true);
-          const restart = { context, signal: new AbortController().signal, log: { warn: vi.fn() } };
+          const lifetime = new AbortController();
+          const restart = { context, signal: lifetime.signal, log: { warn: vi.fn() } };
+          if (stopped) {
+            const before = (await readSessionQueuedInputPage(target)).rows;
+            expect(before).toHaveLength(withoutRow ? 0 : newInput ? 2 : 1);
+            const create = admission.createRestartAdmissionQueue;
+            const waiting = createDeferredCore();
+            const release = createDeferredCore();
+            using queue = vi
+              .spyOn(admission, "createRestartAdmissionQueue")
+              .mockImplementation((n) => {
+                const actual = create(n);
+                const occupied = Array.from({ length: n }, () =>
+                  actual.acquire(restart.signal, () => false),
+                );
+                void release.promise.then(async () => {
+                  for (const free of await Promise.all(occupied)) {
+                    free();
+                  }
+                });
+                return {
+                  acquire(signal, human, kind) {
+                    const permit = actual.acquire(signal, human, kind);
+                    if (kind !== "custody") {
+                      waiting.resolve();
+                    }
+                    return permit;
+                  },
+                };
+              });
+            using resume = vi.spyOn(registry, "resumeSubagentRun").mockImplementation(() => {});
+            const readOrphans = withdrawal.listOrphanedSessionPendingInputTargets;
+            using scan = vi.spyOn(withdrawal, "listOrphanedSessionPendingInputTargets");
+            if (missed) {
+              scan.mockRejectedValue(new Error("Queue scan unavailable"));
+            }
+            const recovery = resumeMarkedSessions(restart);
+            try {
+              await Promise.race([waiting.promise, recovery]);
+              expect(queue).toHaveBeenCalled();
+              const capture = (storePath: string) =>
+                captureWaitingRestartTurns(
+                  {
+                    agentId: target.agentId,
+                    storePath,
+                    sessionKeys: [sessionKey],
+                    sessionId: target.sessionId,
+                    ...(legacyClear ? {} : { runId: "interrupted" }),
+                  },
+                  context.resolveGatewayContext,
+                );
+              expect(capture(path.join(stateDir, "other.sqlite")).turns).toHaveLength(0);
+              const stop = capture(target.storePath);
+              const replaceRun = () =>
+                replaceSessionEntrySync(target, {
+                  ...entry,
+                  resumeAfterRestart: {
+                    sourceRunId: "replacement",
+                    operatorSource: requesterOperatorSource,
+                  },
+                });
+              if (
+                requester === "replaced without a row" ||
+                requester === "replaced before selection"
+              ) {
+                replaceRun();
+              }
+              const acknowledge = restartRecovery.acknowledgeRestartResumeMarker;
+              using marker = vi.spyOn(restartRecovery, "acknowledgeRestartResumeMarker");
+              const notify = restartRecovery.recordInterruptedShellNotice;
+              using notice = shell
+                ? vi.spyOn(restartRecovery, "recordInterruptedShellNotice")
+                : undefined;
+              if (broadened) {
+                const stale = capture(target.storePath);
+                const broaden = async () => {
+                  expect(capture(target.storePath).turns).toHaveLength(0);
+                  expect(stale.stop({ runId: "interrupted" })).toBe(false);
+                  expect(await readSessionEntryReadOnlyInWorker(target)).toMatchObject({
+                    namedRestartStopRunId: "interrupted",
+                    lastRunId: "interrupted",
+                  });
+                  const joined = captureWaitingRestartTurns(
+                    {
+                      sessionKeys: [sessionKey],
+                      agentId: target.agentId,
+                      sessionId: target.sessionId,
+                    },
+                    context.resolveGatewayContext,
+                  );
+                  expect(joined.stop()).toBe(true);
+                };
+                if (notice) {
+                  notice.mockImplementationOnce(async (params) => {
+                    const count = await notify(params);
+                    expect(count).toBe(1);
+                    await broaden();
+                    return count;
+                  });
+                } else {
+                  marker.mockImplementationOnce(async (...args) => {
+                    const confirmed = await acknowledge(...args);
+                    expect(confirmed).toBe(true);
+                    await broaden();
+                    return confirmed;
+                  });
+                }
+              }
+              if (requester === "replaced before commit" || replacedTerminal) {
+                marker.mockImplementationOnce(async (...args) => {
+                  if (replacedTerminal) {
+                    replaceSessionEntrySync(target, {
+                      ...entry,
+                      lastRunId: "replacement",
+                      resumeAfterRestart: {},
+                    });
+                  } else {
+                    replaceRun();
+                  }
+                  return await acknowledge(...args);
+                });
+              }
+              if (missed) {
+                expect(scan).toHaveBeenCalledTimes(4);
+                scan.mockImplementation(readOrphans);
+              }
+              using authority = vi.spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority");
+              if (accessRetry) {
+                authority.mockRejectedValue(new GatewayOperatorAccessUnavailableError());
+                release.resolve();
+                await recovery;
+                expect(authority).toHaveBeenCalled();
+              }
+              expect(
+                stop.stop(
+                  clear || replaced
+                    ? { clearQueued: true }
+                    : { runId: broadened ? "interrupted" : undefined },
+                ),
+              ).toBe(true);
+              await stop.settle();
+              if (broadened) {
+                expect(notice ?? marker).toHaveBeenCalledOnce();
+                if (notice) {
+                  expect(marker).not.toHaveBeenCalled();
+                }
+                const settled = await readSessionEntryReadOnlyInWorker(target);
+                expect(settled).toMatchObject({ status: "killed", lastRunId: "interrupted" });
+                expect(settled?.namedRestartStopRunId).toBeUndefined();
+              }
+              if (clear || unstaged) {
+                const saved = await readSessionEntryReadOnlyInWorker(target);
+                expect(saved).toBeDefined();
+                expect(saved?.resumeAfterRestart).toBeUndefined();
+                if (legacyClear) {
+                  expect(saved?.mainRestartRecovery).toBeUndefined();
+                  expect(saved?.status).toBe("interrupted");
+                }
+                if (delivered) {
+                  expect(saved).toMatchObject({ status: "done", lastRunId: "interrupted" });
+                }
+                if (generic) {
+                  expect(saved?.lastRunId).toBe("interrupted");
+                }
+                if (missed) {
+                  expect(scan).toHaveBeenCalledTimes(5);
+                }
+                if (clear && !withoutRow) {
+                  expect(
+                    await readSessionSubmittedInput(target, `${runId}:user`, {
+                      includeSource: true,
+                    }),
+                  ).toMatchObject({
+                    source: "pending",
+                    state: "cancelled",
+                    endCause: "user-stop",
+                  });
+                }
+              }
+              if (replaced) {
+                if (replacedTerminal) {
+                  expect(marker).toHaveBeenCalledOnce();
+                  expect(await readSessionEntryReadOnlyInWorker(target)).toMatchObject({
+                    lastRunId: "replacement",
+                    resumeAfterRestart: {},
+                  });
+                } else {
+                  expect(marker).toHaveBeenCalledTimes(
+                    requester === "replaced before commit" ? 1 : 0,
+                  );
+                  expect(
+                    (await readSessionEntryReadOnlyInWorker(target))?.resumeAfterRestart
+                      ?.sourceRunId,
+                  ).toBe("replacement");
+                }
+              }
+              if (failedPeer) {
+                const peer = captureWaitingRestartTurns(
+                  {
+                    agentId: failedPeer.agentId,
+                    sessionKeys: [failedPeer.sessionKey],
+                    sessionId: failedPeer.sessionId,
+                    runId: "peer-interrupted",
+                  },
+                  context.resolveGatewayContext,
+                );
+                expect(peer.turns).toHaveLength(1);
+                expect((await readSessionQueuedInputPage(failedPeer)).rows).toMatchObject([
+                  { input_id: "failed-input", state: "queued" },
+                ]);
+                const captureQueue = () =>
+                  captureWaitingRestartTurns(
+                    {
+                      agentId: failedPeer.agentId,
+                      sessionKeys: [failedPeer.sessionKey],
+                      sessionId: failedPeer.sessionId,
+                      clearQueued: true,
+                    },
+                    context.resolveGatewayContext,
+                  );
+                if (lateClear && !joining) {
+                  expect(peer.stop({ runId: "peer-interrupted" })).toBe(true);
+                  await peer.settle();
+                  expect(await readSessionEntryReadOnlyInWorker(failedPeer)).toMatchObject({
+                    namedRestartStopRunId: "peer-interrupted",
+                  });
+                }
+                const prepare = pendingStore.preparePendingInputStore;
+                using write = vi.spyOn(pendingStore, "preparePendingInputStore");
+                const caller = new AbortController();
+                const patch = entryStore.patchSessionEntryCore;
+                using revocation = revokeMarker
+                  ? vi.spyOn(entryStore, "patchSessionEntryCore")
+                  : undefined;
+                if (revocation) {
+                  revocation.mockImplementation((scope, update, options) =>
+                    patch(
+                      scope,
+                      (...args) => {
+                        const result = update(...args);
+                        if (
+                          scope.sessionKey === failedPeer.sessionKey &&
+                          args[0].namedRestartStopRunId === "peer-interrupted"
+                        ) {
+                          caller.abort(clearError);
+                        }
+                        return result;
+                      },
+                      options,
+                    ),
+                  );
+                  if (joining) {
+                    expect(peer.stop({ runId: "peer-interrupted" })).toBe(true);
+                  }
+                } else if (revokeClear) {
+                  write.mockImplementationOnce(async (...args) => {
+                    const pending = await prepare(...args);
+                    const mutate = pending.mutate;
+                    pending.mutate = (input, guard, publish) =>
+                      mutate(
+                        input,
+                        (...phase) => {
+                          if (phase[0] === "commit") {
+                            caller.abort(clearError);
+                          }
+                          guard(...phase);
+                        },
+                        publish,
+                      );
+                    return pending;
+                  });
+                } else {
+                  write.mockRejectedValueOnce(clearError);
+                }
+                const attempts = lateClear ? [captureQueue(), captureQueue()] : [peer];
+                for (const [index, attempt] of attempts.entries()) {
+                  expect(
+                    attempt.stop({
+                      clearQueued: true,
+                      assertCurrent: index === 0 ? () => caller.signal.throwIfAborted() : undefined,
+                    }),
+                  ).toBe(true);
+                }
+                if (joining) {
+                  await expect(peer.settle()).rejects.toThrow(clearError.message);
+                }
+                for (const attempt of attempts) {
+                  await expect(attempt.settle()).rejects.toThrow(clearError.message);
+                }
+                expect(caller.signal.aborted).toBe(revokeClear);
+                if (lateClear) {
+                  expect(captureQueue().turns).toHaveLength(0);
+                  expect(
+                    (await readSessionEntryReadOnlyInWorker(failedPeer))?.namedRestartStopRunId,
+                  ).toBe(revokeMarker ? "peer-interrupted" : undefined);
+                }
+                if (revokeMarker) {
+                  expect(write).not.toHaveBeenCalled();
+                } else {
+                  expect(write).toHaveBeenCalledExactlyOnceWith(
+                    expect.objectContaining({
+                      sessionKey: failedPeer.sessionKey,
+                      sessionId: failedPeer.sessionId,
+                    }),
+                    expect.any(Function),
+                  );
+                }
+              }
+              if (!accessRetry) {
+                expect(resume).not.toHaveBeenCalled();
+              }
+            } finally {
+              release.resolve();
+              if (accessRetry) {
+                lifetime.abort();
+              }
+              await Promise.allSettled([recovery]);
+            }
+            if (failedPeer) {
+              await expect(recovery).rejects.toThrow(clearError.message);
+            } else {
+              await recovery;
+            }
+            const remaining = (await readSessionQueuedInputPage(target)).rows;
+            expect(remaining).toEqual(
+              clear ? before.filter((row) => row.input_id === "current-input") : before,
+            );
+            expect(resume.mock.calls.map(([resumed]) => resumed)).toEqual(
+              clear ? [] : [child.runId],
+            );
+            if (failedPeer) {
+              expect((await readSessionQueuedInputPage(failedPeer)).rows).toMatchObject([
+                { input_id: "failed-input", state: "queued" },
+              ]);
+            }
+            return;
+          }
           const stores = await prepareRestartStores(restart, [target]);
           const custody = await prepareRestartCompletionCustody(restart, stores![0]!);
           const before = (await readSessionQueuedInputPage(target)).rows;
@@ -828,9 +1407,27 @@ it("recovers a sibling child when another child's saved requester is refused", (
       const context = spawned.context;
       const restart = { context, signal: new AbortController().signal, log: { warn: vi.fn() } };
       const stores = await prepareRestartStores(restart, [target]);
+      context.resolveGatewayContext ??= () => context;
+      const restore = operatorRecovery.restoreGatewayQueuedOperatorRecovery;
+      using _ = vi
+        .spyOn(operatorRecovery, "restoreGatewayQueuedOperatorRecovery")
+        .mockImplementation(async (params) => {
+          const admitted = await restore(params);
+          subagentRuns.set(
+            current!.runId,
+            runGeneration.copySubagentRunRuntimeOwner(current!, {
+              ...current!,
+              cleanupHandled: false,
+            }),
+          );
+          return admitted;
+        });
       await prepareRestartCompletionCustody(restart, stores![0]!);
+      const resident = subagentRuns.get(current!.runId)!;
+      expect(resident).not.toBe(current);
+      expect(getGatewayContextResolver(resident)?.()).toBe(context);
       expect(subagentRuns.isCompletionAuthorityRetired(refused!)).toBe(true);
-      expect(subagentRuns.isCompletionAuthorityRetired(current!)).toBe(false);
+      expect(subagentRuns.isCompletionAuthorityRetired(resident)).toBe(false);
       expect(restart.log.warn).toHaveBeenCalledWith(
         expect.stringContaining("Restart completion recovery failed for refused-child"),
       );

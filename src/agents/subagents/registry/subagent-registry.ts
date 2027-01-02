@@ -2,6 +2,8 @@ import { getRuntimeConfig } from "../../../config/config.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import {
   bindGatewayContextResolver,
+  getCanonicalGatewayContextResolver,
+  getGatewayContextLifetime,
   getGatewayContextResolver,
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import {
@@ -9,11 +11,12 @@ import {
   runWithGatewayIndependentRootWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
 import { findSessionControllerOperationByRunId } from "../../../sessions/session-controller.queries.js";
+import { createDeferredCore } from "../../../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
 import { reconcileRetiredSubagentCancellation } from "../completion/subagent-completion-admission.store.js";
 import { matchesSubagentChildSessionIdentity } from "./subagent-child-owner-match.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
-import { isDeliverySuspended } from "./subagent-delivery-state.js";
+import { hasPendingRequesterDelivery, isDeliverySuspended } from "./subagent-delivery-state.js";
 import { deliverLateExecCompletion } from "./subagent-late-exec-completion.js";
 import {
   SUBAGENT_ENDED_REASON_ERROR,
@@ -178,6 +181,28 @@ const {
   startSubagentAnnounceCleanupFlow,
 } = subagentLifecycleController;
 
+export function drainingRequesterCleanup(entry: SubagentRunRecord) {
+  if (
+    entry.requesterSettleWake ||
+    entry.completionTarget !== "parent" ||
+    entry.delivery?.requesterDelivery?.state !== "waiting"
+  ) {
+    return undefined;
+  }
+  const active = subagentLifecycleController.activeCleanupAttempts.get(
+    getSubagentRunRuntimeKey(entry),
+  );
+  for (const attempt of active ?? []) {
+    if (
+      attempt.drain.aborted &&
+      subagentLifecycleController.isCleanupGeneration(entry, attempt.cleanupGeneration)
+    ) {
+      return (attempt.released ??= createDeferredCore()).promise;
+    }
+  }
+  return undefined;
+}
+
 export function resumeSubagentRun(runId: string) {
   if (!runId) {
     return;
@@ -189,6 +214,13 @@ export function resumeSubagentRun(runId: string) {
   if (subagentRuns.isCompletionAuthorityRetired(entry)) {
     if (entry.requesterSettleWake) {
       resumeRequesterSettleWake(runId, entry);
+    } else if (
+      !entry.killReconciliation &&
+      entry.execution.status === "terminal" &&
+      entry.suppressCompletionDelivery === true &&
+      entry.delivery?.status === "not_required"
+    ) {
+      resumeFinalizedSubagentRun(runId, entry);
     }
     return;
   }
@@ -681,6 +713,17 @@ export async function activateSubagentRegistry(
   bindGatewayContextResolver(subagentRuns, activeGatewayContextResolver);
   await subagentRestorer.activate();
   for (const entry of subagentRuns.values()) {
+    const waiting =
+      entry.execution.status === "terminal" &&
+      entry.delivery?.requesterDelivery?.state === "waiting" &&
+      hasPendingRequesterDelivery(entry);
+    if (entry.requesterSettleWake || waiting) {
+      const bound = getGatewayContextResolver(entry);
+      const owner = bound && getCanonicalGatewayContextResolver(bound);
+      if (owner && getGatewayContextLifetime(owner).signal.aborted) {
+        subagentRuns.retireCompletionAuthority(entry);
+      }
+    }
     if (entry.requesterSettleWake) {
       subagentLifecycleController.markRequesterSettleWakeRestored(entry);
     }

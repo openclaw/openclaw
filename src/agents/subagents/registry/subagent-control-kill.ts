@@ -18,6 +18,7 @@ import { captureSubagentCommands } from "./subagent-control-commands.js";
 import {
   holdWaitingSubagentResults,
   isUndeliveredSubagentResult,
+  shouldDropCoveredResult,
   listUndeliveredSubagentResults,
 } from "./subagent-control-drop-results.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
@@ -33,6 +34,7 @@ import {
 } from "./subagent-control-kill-settlement.js";
 import {
   getLatestOwnedSubagentRun,
+  isCurrentSubagentRun,
   prepareSessionSubagentKillSelection,
   type captureExecRequestSubagentSelection,
 } from "./subagent-control-scope.js";
@@ -616,6 +618,7 @@ type SelectedKill = KillSelection & {
 type StopState = {
   mark: SubagentStopMark;
   dropErrors: Map<string, string>;
+  ownsEarlierWake: (entry: SubagentRunRecord) => boolean;
   unstoppable: Set<string>;
   reset: Set<string>;
 };
@@ -628,6 +631,18 @@ async function killSelectedSubagentRuns(params: SelectedKill) {
     ? {
         mark: markSubagentsStopping(params.resultRuns ?? runs, params),
         dropErrors: new Map(),
+        ownsEarlierWake: (entry) => {
+          const input = entry.requesterSettleWake?.privateInput;
+          return Boolean(
+            input &&
+            input.privateOnly !== false &&
+            entry.completionTarget === "parent" &&
+            entry.delivery?.requesterDelivery?.state === "waiting" &&
+            params.ownsRoot?.(entry) === true &&
+            !params.exactRunSelection &&
+            !isCurrentSubagentRun(entry, params.cfg),
+          );
+        },
         unstoppable: new Set(),
         reset: new Set(),
       }
@@ -682,7 +697,7 @@ async function killSelectedSubagentRuns(params: SelectedKill) {
     }
     const undropped = stop?.mark.accepted ? listUndeliveredSubagentResults(stop.mark) : [];
     const dropErrors = undropped
-      .filter((entry) => !entry.requesterSettleWake)
+      .filter((entry) => stop && shouldDropCoveredResult(entry, stop))
       .map(
         (entry) =>
           `Subagent result could not be dropped: ${stop?.dropErrors.get(entry.runId) ?? "it is still being added to the chat"}`,

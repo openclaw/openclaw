@@ -36,6 +36,7 @@ import type { InternalSessionEntry, SessionEntry } from "../config/sessions/type
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { attachSessionControllerInputOperation } from "../sessions/session-controller.mailbox-claim.js";
 import {
@@ -44,6 +45,7 @@ import {
 } from "../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import { captureSessionTarget } from "../sessions/session-controller.target.js";
+import { captureWaitingRestartTurns } from "../sessions/session-restart-waiting-turns.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -130,6 +132,80 @@ it("requests original recorded custody only at the actual marked restart admissi
     }
   }));
 
+it.each(["original", "captured before outage", "replacement", "replacement before retry"] as const)(
+  "checks the committed restart marker when Stop follows an access outage (%s)",
+  (scenario) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = { agents: { entries: { main: {} } } };
+      setRuntimeConfigSnapshot(cfg);
+      const context = createContext([], () => cfg);
+      context.resolveGatewayContext = () => context;
+      const target = {
+        agentId: "main",
+        sessionKey: "agent:main:projected-marker",
+        sessionId: "projected-marker",
+      };
+      const runId = "interrupted";
+      const marker = { sourcePolicy: { context: "x".repeat(9000) } };
+      const running = {
+        sessionId: target.sessionId,
+        updatedAt: 1,
+        lifecycleRunId: runId,
+        activeWriterRunId: runId,
+      };
+      replaceSessionEntrySync(target, running);
+      replaceSessionEntrySync(target, { ...running, resumeAfterRestart: marker });
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(marker);
+      const controller = new AbortController();
+      const capture = () =>
+        captureWaitingRestartTurns(
+          {
+            sessionKeys: [target.sessionKey],
+            sessionId: target.sessionId,
+            agentId: target.agentId,
+            runId,
+          },
+          context.resolveGatewayContext,
+        );
+      let prepared: ReturnType<typeof capture> | undefined;
+      using authority = vi
+        .spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority")
+        .mockImplementation(async () => {
+          prepared ??= capture();
+          throw new GatewayOperatorAccessUnavailableError();
+        });
+      try {
+        await resumeMarkedSessions({ context, signal: controller.signal, log: { warn: vi.fn() } });
+        expect(authority).toHaveBeenCalled();
+        const entry = loadExactSessionEntry(target)!.entry;
+        expect(entry.lifecycleRunId).toBeUndefined();
+        expect(entry.lastRunId).toBe(runId);
+        expect(entry.resumeAfterRestart).toEqual(marker);
+        const replacement = { sourcePolicy: { context: "new" } };
+        const replaced = scenario === "replacement" || scenario === "replacement before retry";
+        if (replaced) {
+          replaceSessionEntrySync(target, { ...entry, resumeAfterRestart: replacement });
+        }
+        const stop = scenario === "captured before outage" ? prepared! : capture();
+        if (scenario === "replacement before retry") {
+          expect(stop.turns).toHaveLength(1);
+          authority.mockClear();
+          await vi.waitFor(() => expect(capture().turns).toHaveLength(0));
+          expect(authority).not.toHaveBeenCalled();
+          expect(stop.stop()).toBe(false);
+        } else {
+          expect(stop.stop()).toBe(true);
+          await stop.settle();
+        }
+        expect(loadExactSessionEntry(target)!.entry.resumeAfterRestart).toEqual(
+          replaced ? replacement : undefined,
+        );
+      } finally {
+        controller.abort();
+      }
+    }),
+);
+
 it("limits restart discovery to the default store being admitted", ({ signal }) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = { agents: { entries: { main: {}, other: {} } } };
@@ -144,6 +220,123 @@ it("limits restart discovery to the default store being admitted", ({ signal }) 
       assertCurrent: () => signal.throwIfAborted(),
     });
     expect(inventory.mock.calls.map(([request]) => request.agentIds)).toEqual([["main"]]);
+  }));
+
+it("retires refused publication before stopping the same prepared turn on retry", (test) =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const cfg = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const target = { agentId: "main", sessionKey: "agent:main:publication" };
+    const sessionId = "publication";
+    const runId = "saved-run";
+    const finished = { ...target, sessionKey: "agent:main:finished" };
+    const completed = {
+      sessionId: "finished",
+      updatedAt: 100,
+      status: "done",
+      lastRunId: "completed-run",
+    } as const;
+    replaceSessionEntrySync(finished, completed);
+    replaceSessionEntrySync(finished, {
+      ...completed,
+      resumeAfterRestart: { sourceRunId: completed.lastRunId },
+    });
+    const requester = await createOperatorRecoveryFixture({
+      stateDir,
+      profileId: ensureProfileForEmail("publication@example.test").id,
+      context: createContext([], () => cfg),
+      config: cfg,
+      device: pairedOperator(),
+      sessionKey: target.sessionKey,
+      sessionId,
+    });
+    replaceSessionEntrySync(target, {
+      ...loadExactSessionEntry(target)!.entry,
+      sessionId,
+      updatedAt: 110,
+      resumeAfterRestart: {
+        sourceRunId: runId,
+        operatorSource: captureQueuedOperatorRecoverySource(requester.sourceAuthority),
+      },
+    });
+    const database = openOpenClawAgentDatabase({ agentId: "main" });
+    const context = createContext([], () => cfg);
+    context.resolveGatewayContext = () => context;
+    const capture = () =>
+      captureWaitingRestartTurns(
+        { sessionKeys: [target.sessionKey], agentId: "main", sessionId, runId },
+        context.resolveGatewayContext,
+      );
+    using handoff = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
+    for (const refuse of [true, false]) {
+      await withAgentDatabaseStartupAdmission(async (admission) => {
+        context.agentDatabaseStartup = admission.observation;
+        const params = { context, signal: admission.signal, log: { warn: vi.fn() } };
+        const refusals = admission.defer({
+          env: process.env,
+          reason: "Controlled publication",
+          inspections: [
+            {
+              target: { agentId: "main", path: database.path },
+              result: Promise.resolve({ incompatible: [], indeterminate: [] }),
+            },
+          ],
+        });
+        recordAgentDatabaseAdmissions(refusals, { source: "startup" });
+        const owner = admission.adopt();
+        let captured: ReturnType<typeof capture> | undefined;
+        let completedTurns: number | undefined;
+        let stopped = false;
+        try {
+          admission.activate({
+            isCurrent: () => true,
+            preparationReady: Promise.resolve(),
+            openAgent: async () => {},
+            migrateAgent: async ({ assertCurrent }) => ({
+              recoverInputs: await prepareAgentRestartRecovery({
+                ...params,
+                agentId: "main",
+                env: process.env,
+                assertCurrent,
+              }),
+            }),
+            publishAgent: async () => {
+              captured = capture();
+              completedTurns = captureWaitingRestartTurns(
+                { sessionKeys: [finished.sessionKey], agentId: "main" },
+                context.resolveGatewayContext,
+              ).turns.length;
+              if (refuse) {
+                throw new Error("Controlled publication refusal");
+              }
+              stopped = captured.stop();
+            },
+          });
+          await withinTest(
+            Promise.all([admission.pendingPreparation, resumeMarkedSessions(params)]),
+            test.signal,
+          );
+          expect(completedTurns).toBe(0);
+          expect(
+            captured?.runIds,
+            JSON.stringify({ refuse, warnings: params.log.warn.mock.calls }),
+          ).toEqual([runId]);
+          expect(capture().turns).toHaveLength(0);
+          if (refuse) {
+            expect(readAgentDatabaseAdmissionRefusal("main")?.reason).toContain(
+              "Controlled publication refusal",
+            );
+          } else {
+            expect(stopped).toBe(true);
+            await withinTest(captured!.settle(), test.signal);
+            expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
+          }
+          expect(handoff).not.toHaveBeenCalled();
+        } finally {
+          await owner.stop();
+        }
+      });
+    }
   }));
 
 it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(

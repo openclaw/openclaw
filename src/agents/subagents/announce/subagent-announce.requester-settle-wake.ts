@@ -78,6 +78,7 @@ import {
   captureRequesterRunOwner,
   isRequesterSettleDeliveryClosed,
   isRequesterStopped,
+  isWaitingBehindNamedRestartStop,
   resolveSharedYieldWakes,
   resolveRequesterSettlePolicy,
   waitForRequesterDescendants,
@@ -398,7 +399,8 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     if (
       params.isRecovering &&
       settledBatch.some(params.isRecovering) &&
-      isRequesterStopped(requester)
+      isRequesterStopped(requester) &&
+      !isWaitingBehindNamedRestartStop(requesterEntry, settledBatch)
     ) {
       if (params.isSourceCurrent() && isBatchCurrent()) {
         await completeBatch(settledBatch, selectedState);

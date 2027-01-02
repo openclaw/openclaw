@@ -281,6 +281,12 @@ export async function admitChatSend(
     agentId,
     incarnation: admittedSessionId,
   });
+  const queuedInput = readQueuedChatInputAdmission(clientRunId);
+  try {
+    queuedInput?.assertReplayCurrent?.();
+  } catch (error) {
+    clearReservationAndThrow(error);
+  }
   const admittedRunAbort = registerChatAbortController({
     target: sessionTarget,
     policy: resolveQueueSettings({
@@ -306,8 +312,7 @@ export async function admitChatSend(
     lifecycleGeneration,
   });
   if (admittedRunAbort.registered) {
-    admittedRunAbort.entry.adapter.stopQueuedInput =
-      readQueuedChatInputAdmission(clientRunId)?.stopQueuedInput;
+    admittedRunAbort.entry.adapter.stopQueuedInput = queuedInput?.stopQueuedInput;
   }
   const reservedInput = admittedRunAbort.entry?.input;
   if (reservedInput && progressRefresh) {

@@ -99,10 +99,19 @@ export function prepareChatSessionAbort(
         !(params.preserveSideRuns && identity.turnKind === "btw")));
   const includesUnboundActions =
     params.stopSource === "client-session" || params.stopSource === "channel-user";
+  const isCommandStop = isExplicitRunStopSource(params.stopSource);
+  const isLifecycleAbort = Boolean(params.cascadeDescendants);
+  const keepQueued = params.keepQueued === true;
+  const clearWaitingQueue =
+    params.stopSource !== "client-run" && isCommandStop && isLifecycleAbort && !keepQueued;
   const waitingTurns = captureWaitingRestartTurns(
     {
-      sessionKeys: isExplicitRunStopSource(params.stopSource) ? sessionKeys : [],
+      sessionKeys: isCommandStop || selectedRunId !== undefined ? sessionKeys : [],
+      runId: isCommandStop ? undefined : selectedRunId,
+      clearQueued: clearWaitingQueue,
       agentId: params.agentId,
+      storePath: session?.readSource?.path ?? params.controllerTargets?.[0]?.physicalStorePath,
+      sessionId: params.requiredSessionId ?? params.sessionId,
     },
     resolveGatewayContext,
   );
@@ -143,7 +152,6 @@ export function prepareChatSessionAbort(
     preserveSideRuns: params.preserveSideRuns,
     includeProtectedRuns: params.includeProtectedRuns,
   };
-  const keepQueued = params.keepQueued === true;
   const queuedSources = chatSources.filter(
     ({ entry }) => isRpcSourceQueued(entry) && !isPreparingAgentInput(entry.input),
   );
@@ -165,7 +173,6 @@ export function prepareChatSessionAbort(
   );
   const hasAuthorizedGatewayRuns =
     authorizedRuns.length > 0 || queuedPlan.authorizedRuns.length > 0;
-  const isLifecycleAbort = Boolean(params.cascadeDescendants);
   const hasWorkerRun = Boolean(
     (!hasAuthorizedGatewayRuns || isLifecycleAbort) && workerCancellation?.runIds.length,
   );
@@ -490,13 +497,24 @@ export function prepareChatSessionAbort(
           result.aborted = true;
           commands.requestRunIds.forEach(recordRun);
         }
-        if (!hasUnauthorizedOwner && waitingTurns.stop()) {
+        if (
+          !hasUnauthorizedOwner &&
+          waitingTurns.stop(
+            clearWaitingQueue
+              ? { clearQueued: true, assertCurrent: params.assertCurrent }
+              : {
+                  runId:
+                    params.stopSource === "client-run" && !isOtherRun(params.runId)
+                      ? selectedRunId
+                      : undefined,
+                },
+          )
+        ) {
           result.aborted = true;
           waitingTurns.runIds.forEach(recordRun);
         }
       }
     };
-    const isCommandStop = isExplicitRunStopSource(params.stopSource);
     if (!params.hookContext && isCommandStop) {
       throw new Error(`Stop source ${params.stopSource} requires command hook context`);
     }
@@ -546,10 +564,12 @@ export function prepareChatSessionAbort(
         : stopSession({ ...stopRequest, source: params.stopSource });
     return result;
   };
+  const isOtherRun = (runId: string | undefined) => runId !== selectedRunId;
   const hasOtherWork =
-    matchedActiveRunIds.some((runId) => runId !== selectedRunId) ||
-    queuedPlan.matchedRunIds.some((runId) => runId !== selectedRunId) ||
-    stopCapture.effects.some((effect) => effect.run?.runId !== selectedRunId) ||
+    waitingTurns.turns.some((turn) => isOtherRun(turn.runId)) ||
+    matchedActiveRunIds.some(isOtherRun) ||
+    queuedPlan.matchedRunIds.some(isOtherRun) ||
+    stopCapture.effects.some((effect) => isOtherRun(effect.run?.runId)) ||
     (hasWorkerRun && (!selectedRunId || !workerCancellation?.runIds.includes(selectedRunId)));
   return {
     canCascade: canRunLifecycleCleanup && !hasUnauthorizedLifecycleOwner,

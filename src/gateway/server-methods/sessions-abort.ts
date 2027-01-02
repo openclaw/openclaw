@@ -521,7 +521,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
     };
     let pausePersistence: Promise<boolean> | undefined;
     const pauseQueued =
-      p.pauseQueued && loadedSession
+      p.pauseQueued && !requestedRunId && loadedSession
         ? (queued: readonly SessionControllerInput[], senders?: readonly string[]) => {
             const queuePausedAt = Date.now();
             const held = queued.filter((input) => !input.paused);
@@ -560,6 +560,10 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
             void pausePersistence.catch(() => {});
           }
         : undefined;
+    const queuePolicy = {
+      ...(!requestedRunId && p.clearQueued !== true ? { keepQueued: true as const } : {}),
+      onStopAuthorized: pauseQueued,
+    };
     const dormant = captureDormantSubagentStop({
       sessionKey: canonicalKey,
       agentId: targetAgentId,
@@ -582,6 +586,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
           diagnosticReason: p.userInitiated ? "user-stop" : "rpc",
           requester,
           stopSource: requestedRunId ? "client-run" : "client-session",
+          ...queuePolicy,
           onSessionQueueClearApplied: options.onSessionQueueClearApplied,
           hookContext: stopHookContext,
           assertCurrent: assertAbortCurrent,
@@ -675,8 +680,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       ),
       {
         ...(!requestedRunId ? { cascadeDescendants: true as const } : {}),
-        ...(!requestedRunId && p.clearQueued !== true ? { keepQueued: true as const } : {}),
-        onStopAuthorized: pauseQueued,
+        ...queuePolicy,
         yieldedRequesterRunId: nativeYieldedCandidate?.runId,
         hookContext: stopHookContext,
         markPhase: (phase) => timing?.mark(phase),

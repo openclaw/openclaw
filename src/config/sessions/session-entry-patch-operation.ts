@@ -91,6 +91,7 @@ type SessionEntryPatchStep = (
       call?: { callId: string; key: string };
       notice?: NonNullable<SessionEntry["pendingShellCalls"]>["notice"];
       acknowledged?: {
+        namedStopRunId?: string;
         marker: NonNullable<SessionEntry["resumeAfterRestart"]>;
         pending: NonNullable<SessionEntry["pendingShellCalls"]>;
       };
@@ -320,7 +321,15 @@ export function reduceSessionEntryPatch(
         ) {
           throw new Error("The interrupted shell no longer owns this restart marker");
         }
-        return { pendingShellCalls: undefined, resumeAfterRestart: undefined };
+        return {
+          pendingShellCalls: undefined,
+          resumeAfterRestart: undefined,
+          namedRestartStopRunId:
+            operation.acknowledged.namedStopRunId === runId &&
+            operation.acknowledged.marker.sourceRunId === runId
+              ? runId
+              : undefined,
+        };
       }
       if (!call) {
         return pending?.runId === runId ? { pendingShellCalls: pending } : null;

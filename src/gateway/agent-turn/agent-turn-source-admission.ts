@@ -216,6 +216,8 @@ export function registerAgentTurnRunAbort(
     agentId: target.agentId,
     incarnation: target.incarnation,
   });
+  const queued = readQueuedChatInputAdmission(runId);
+  queued?.assertReplayCurrent?.();
   if (source.controllerInput && !source.controllerInput.target) {
     retargetSessionControllerSource(source.controllerInput, sourceTarget);
   }
@@ -247,7 +249,6 @@ export function registerAgentTurnRunAbort(
   });
   source.onRegistered(registration);
   if (registration.entry) {
-    const queued = readQueuedChatInputAdmission(runId);
     registration.entry.adapter.stopQueuedInput = queued?.stopQueuedInput;
     if (inputProvenance?.sourceTool === "sessions_send") {
       registration.entry.input.sentByChat = true;
