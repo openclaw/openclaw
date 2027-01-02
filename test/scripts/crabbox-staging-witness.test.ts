@@ -26,7 +26,7 @@ const fsck = vi.hoisted(() => ({
   duringCheck: undefined as ((options: RunManagedCommandOptions) => Promise<number>) | undefined,
   older: false,
   timeOut: false,
-  budgets: [] as Array<number | undefined>,
+  checks: [] as Pick<RunManagedCommandOptions, "args" | "timeoutMs">[],
 }));
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -53,7 +53,7 @@ vi.mock("../../scripts/lib/managed-child-process.mts", async (importOriginal) =>
     ...original,
     runManagedCommand: (options: RunManagedCommandOptions) => {
       if (options.args?.includes("fsck")) {
-        fsck.budgets.push(options.timeoutMs);
+        fsck.checks.push({ args: options.args, timeoutMs: options.timeoutMs });
         if (fsck.duringCheck) {
           return fsck.duringCheck(options);
         }
@@ -72,7 +72,7 @@ afterEach(() => {
   fsck.duringCheck = undefined;
   fsck.timeOut = false;
   fsck.older = false;
-  fsck.budgets.length = 0;
+  fsck.checks.length = 0;
 });
 
 function fixture(bytes = 0) {
@@ -92,6 +92,8 @@ function fixture(bytes = 0) {
     GIT_COMMITTER_EMAIL: "fixture@example.invalid",
   };
   delete env.GIT_CONFIG_PARAMETERS;
+  // The fixture checkout hydrates from its local file remote. Verification disables lazy fetch itself.
+  delete env.GIT_NO_LAZY_FETCH;
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", repository, ...args], { env, encoding: "utf8" }).trim();
   git("init", "--quiet", "--initial-branch=main", "--template=");
@@ -138,7 +140,7 @@ function fixture(bytes = 0) {
         throw new Error("fixture witness must verify");
       }
       if (bytes) {
-        expect(fsck.budgets[0]).toBeGreaterThan(200_000);
+        expect(fsck.checks[0]?.timeoutMs).toBeGreaterThan(200_000);
       }
       vi.spyOn(Date, "now").mockReturnValue(Date.now() + 121_000);
       await expect(result.revalidate()).resolves.toBeUndefined();
@@ -147,6 +149,28 @@ function fixture(bytes = 0) {
 }
 
 describe.skipIf(process.platform === "win32")("Crabbox staging witness object proof", () => {
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])("bounds fsck mappings unless configured (window=%s, limit=%s)", async (window, limit) => {
+    const f = fixture();
+    if (window) {
+      f.git("config", "core.packedGitWindowSize", "8m");
+    }
+    if (limit) {
+      f.git("config", "core.packedGitLimit", "64m");
+    }
+    await f.verify();
+    expect(fsck.checks).toHaveLength(1);
+    const args = fsck.checks[0]?.args ?? [];
+    expect(args.filter((arg) => arg.startsWith("core.packedGit"))).toEqual([
+      ...(window ? [] : ["core.packedGitWindowSize=32m"]),
+      ...(limit ? [] : ["core.packedGitLimit=256m"]),
+    ]);
+  });
+
   it.each([
     ["native", 4 * 1024 ** 3],
     ["older", 0],
@@ -227,7 +251,7 @@ describe.skipIf(process.platform === "win32")("Crabbox staging witness object pr
       await expect(absent.revalidate()).rejects.toThrow("source witness changed");
     }
     await verifySourceWitness(f.params);
-    expect(fsck.budgets).toHaveLength(2);
+    expect(fsck.checks).toHaveLength(2);
   });
 
   it.each([
