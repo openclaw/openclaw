@@ -13,6 +13,7 @@ import { waitForSessionMaintenance } from "../../agents/session-maintenance/coor
 import * as owedNotes from "../../agents/session-maintenance/owed-notes.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "../../agents/sessions/compaction/checkpoint.js";
 import { checkpointText } from "../../agents/sessions/compaction/checkpoint.test-support.js";
+import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { writeTempPlugin } from "../../agents/test-helpers/temp-plugin-extension-fixtures.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { loadExactSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -63,6 +64,7 @@ async function withLedgerChat(
     storePath: string;
     sent: Sent[];
     compactions: () => number;
+    replaced: () => Promise<number[]>;
     respondWith: (hook: (sent: Sent, signal: AbortSignal) => Promise<Response | undefined>) => void;
     finishAfter: (count: number) => void;
     send: (abortSignal?: AbortSignal) => Promise<unknown>;
@@ -140,6 +142,27 @@ async function withLedgerChat(
         database.close();
       }
     };
+    const replaced = async () => {
+      const branch = (
+        await SessionManager.openAsync({
+          agentId: "main",
+          sessionId: entry().sessionId,
+          sessionKey,
+          storePath,
+        })
+      ).getBranch();
+      const cut = branch.findLast((item) => item.type === "compaction")?.firstKeptEntryId;
+      return branch
+        .slice(
+          0,
+          branch.findIndex(({ id }) => id === cut),
+        )
+        .flatMap((item) =>
+          Array.from(JSON.stringify(item).matchAll(/RECORD-(\d+)-START/g), (match) =>
+            Number(match[1]),
+          ),
+        );
+    };
     vi.spyOn(globalThis, "fetch").mockImplementation(async (url, options) => {
       const request = new Request(url, options);
       const body = await request.text();
@@ -150,9 +173,9 @@ async function withLedgerChat(
         ),
       };
       sent.push(current);
-      const replaced = await hook?.(current, request.signal);
-      if (replaced) {
-        return replaced;
+      const reply = await hook?.(current, request.signal);
+      if (reply) {
+        return reply;
       }
       const index = sent.length;
       const wroteNote = current.kind === "flush" && body.includes("Ledger note body");
@@ -218,6 +241,7 @@ async function withLedgerChat(
         storePath,
         sent,
         compactions,
+        replaced,
         entry,
         maintained,
         respondWith: (next) => {
@@ -251,14 +275,48 @@ async function withLedgerChat(
   });
 }
 
+function createLedgerFollowupRun(
+  state: OpenClawTestState,
+  config: OpenClawConfig,
+  sessionId: string,
+) {
+  return createTestFollowupRun({
+    sessionId,
+    sessionKey,
+    sessionFile: sessionKey,
+    agentId: "main",
+    agentDir: state.agentDir(),
+    workspaceDir: state.workspaceDir,
+    config,
+    provider,
+    model,
+    messageProvider: undefined,
+    senderIsOwner: true,
+    timeoutMs: 90_000,
+  });
+}
+
+function offeredRecords(sent: readonly Sent[]): number[] {
+  return sent.filter(({ kind }) => kind === "flush").flatMap(({ records }) => Array.from(records));
+}
+
 function recordsNeverOfferedToNotes(sent: readonly Sent[]): number[][] {
-  const offered = new Set(
-    sent.flatMap(({ kind, records }) => (kind === "flush" ? [...records] : [])),
-  );
+  const offered = new Set(offeredRecords(sent));
   return sent.flatMap(({ kind, records }) =>
     kind === "summary" ? [[...records].filter((id) => !offered.has(id))] : [],
   );
 }
+
+const contextOverflow = () =>
+  Response.json(
+    {
+      error: {
+        message: "This model's maximum context length is 64000 tokens.",
+        code: "context_length_exceeded",
+      },
+    },
+    { status: 400 },
+  );
 
 const untilAborted = (signal: AbortSignal) =>
   new Promise<never>((_resolve, reject) => {
@@ -351,6 +409,101 @@ it(
 );
 
 it(
+  "saves notes once in a turn that repeats a failed compaction, and not again for what it read",
+  { timeout: 180_000 },
+  () =>
+    withLedgerChat("flush-repeated-compaction", async (chat) => {
+      const { sent, compactions, respondWith, send } = chat;
+      let rejectSummaries = true;
+      let overflowAt: number | undefined;
+      respondWith(async ({ kind, records }) => {
+        if (kind === "summary" && rejectSummaries) {
+          overflowAt = records.size + 2;
+          return Response.json({ error: { message: "summary rejected" } }, { status: 400 });
+        }
+        if (kind === "ordinary" && records.size === overflowAt) {
+          overflowAt = undefined;
+          return contextOverflow();
+        }
+        return undefined;
+      });
+      const compactionSteps = async () => {
+        const start = sent.length;
+        await send();
+        await chat.maintained();
+        return sent
+          .slice(start)
+          .map(({ kind }) => kind)
+          .filter((kind, index, kinds) => kind !== "ordinary" && kind !== kinds[index - 1]);
+      };
+      expect(await compactionSteps()).toEqual(["summary", "flush", "summary", "summary"]);
+      expect(compactions()).toBe(0);
+      rejectSummaries = false;
+      expect(await compactionSteps()).toEqual(["summary"]);
+      expect(compactions()).toBe(1);
+      const offered = offeredRecords(sent);
+      expect(offered).toEqual(expect.arrayContaining(await chat.replaced()));
+    }),
+);
+
+it.each([
+  { flushedAt: 12, replaced: "records read after the flush", flushes: 1 },
+  { flushedAt: 22, replaced: "only records the flush read", flushes: 0 },
+  { flushedAt: 20, replaced: "the same records after an overflow", flushes: 0, overflow: true },
+])(
+  "saves notes $flushes time(s) when a turn after an after-reply flush replaces $replaced",
+  { timeout: 180_000 },
+  ({ flushedAt, flushes, overflow }) =>
+    withLedgerChat("flush-before-compacting-turn", async (chat) => {
+      const { state, config, storePath, sent, compactions, entry } = chat;
+      let turn = 1;
+      chat.respondWith(async ({ kind, records }) => {
+        if (kind === "ordinary") {
+          chat.finishAfter(turn === 1 && records.size >= flushedAt ? 0 : 1);
+        }
+        if (turn === 2 && compactions() === 0 && overflow) {
+          return kind === "ordinary" ? contextOverflow() : undefined;
+        }
+        return undefined;
+      });
+      await chat.send();
+      const defaults = config.agents!.defaults!;
+      const flushed = await runMemoryFlushIfNeeded({
+        cfg: {
+          ...config,
+          agents: {
+            ...config.agents,
+            defaults: { ...defaults, compaction: { memoryFlush: { softThresholdTokens: 30_000 } } },
+          },
+        },
+        defaultModel: `${provider}/${model}`,
+        sessionEntry: entry(),
+        sessionStore: { [sessionKey]: entry() },
+        sessionKey,
+        storePath,
+        resolvedVerboseLevel: "off",
+        followupRun: createLedgerFollowupRun(state, config, entry().sessionId),
+      });
+      expect(flushed.outcome).toBe("completed");
+      expect(compactions()).toBe(0);
+
+      turn = 2;
+      const start = sent.length;
+      await chat.send();
+      await chat.maintained();
+      expect(compactions()).toBe(1);
+      const replaced = await chat.replaced();
+      const offered = offeredRecords(sent);
+      expect(replaced.length).toBeGreaterThan(0);
+      expect(Math.max(...replaced) > flushedAt).toBe(flushes > 0);
+      expect(offered).toEqual(expect.arrayContaining(replaced));
+      const kinds = sent.slice(start).map(({ kind }) => kind);
+      expect(kinds.includes("flush")).toBe(flushes > 0);
+      expect(entry().idleSummary).toBeUndefined();
+    }),
+);
+
+it(
   "flushes the next compaction cycle after a crash between a summary and its count",
   { timeout: 180_000 },
   () =>
@@ -383,26 +536,14 @@ it(
         cfg: config,
         compactionPending: true,
         recoveryContextTokenBudget: 64_000,
+        checkpointTurnId: "next-turn",
         defaultModel: `${provider}/${model}`,
         sessionEntry: survivor,
         sessionStore: { [sessionKey]: survivor },
         sessionKey,
         storePath: crashed,
         resolvedVerboseLevel: "off",
-        followupRun: createTestFollowupRun({
-          sessionId: survivor.sessionId,
-          sessionKey,
-          sessionFile: sessionKey,
-          agentId: "main",
-          agentDir: state.agentDir(),
-          workspaceDir: state.workspaceDir,
-          config,
-          provider,
-          model,
-          messageProvider: undefined,
-          senderIsOwner: true,
-          timeoutMs: 90_000,
-        }),
+        followupRun: createLedgerFollowupRun(state, config, survivor.sessionId),
       });
       expect({
         outcome: result.outcome,

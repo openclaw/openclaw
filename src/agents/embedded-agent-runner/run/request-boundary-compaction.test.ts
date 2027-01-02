@@ -450,6 +450,7 @@ async function fixture(
     beforeBoundaryCompaction?: Parameters<
       typeof createRequestBoundaryCompaction
     >[0]["beforeBoundaryCompaction"];
+    savesNotesAfterTurn?: boolean;
     holdCompactionReadiness?: Parameters<
       typeof createRequestBoundaryCompaction
     >[0]["holdCompactionReadiness"];
@@ -557,6 +558,7 @@ async function fixture(
           onFallbackRequested: options.onFallbackRequested,
           summaryHandOff: options.summaryHandOff,
           holdCompactionReadiness: options.holdCompactionReadiness,
+          savesNotesAfterTurn: options.savesNotesAfterTurn,
           ...(options.beforeBoundaryCompaction
             ? { beforeBoundaryCompaction: options.beforeBoundaryCompaction }
             : {}),
@@ -3496,6 +3498,7 @@ describe("idle summary held by keep-warm", () => {
       beforeBoundaryCompaction?: NonNullable<
         Parameters<typeof fixture>[0]
       >["beforeBoundaryCompaction"];
+      savesNotesAfterTurn?: boolean;
       modelSwitch?: NonNullable<Parameters<typeof fixture>[0]>["modelSwitch"];
       promptCacheTtl?: string;
       extension?: NonNullable<Parameters<typeof fixture>[0]>["extension"];
@@ -3545,6 +3548,7 @@ describe("idle summary held by keep-warm", () => {
         callableToolNames: options.callableToolNames,
         toolSafe: options.toolSafe,
         beforeBoundaryCompaction: options.beforeBoundaryCompaction,
+        savesNotesAfterTurn: options.savesNotesAfterTurn,
         modelSwitch: options.modelSwitch,
         promptCacheTtl: options.promptCacheTtl,
         extension: options.extension,
@@ -4332,6 +4336,55 @@ describe("idle summary held by keep-warm", () => {
     },
   );
 
+  const switchedFrom = {
+    modelSwitch: {
+      previous: { provider: model.provider, model: model.id },
+      previousAvailable: true,
+    },
+  };
+  it.each([
+    { run: "chat", flushed: "all", owed: false },
+    { run: "chat", flushed: "part", owed: true },
+    { run: "chat", flushed: "missing", owed: true },
+    { run: "one-shot", flushed: "all", saves: 0, options: { savesNotesAfterTurn: false } },
+    { run: "one-shot", flushed: "part", saves: 1, options: { savesNotesAfterTurn: false } },
+    { run: "switched", flushed: "all", saves: 0, options: switchedFrom },
+    { run: "switched", flushed: "part", saves: 1, options: switchedFrom },
+  ])(
+    "saves notes of a $run run only for replaced history the last flush did not read ($flushed)",
+    async ({ flushed, owed = false, saves = 0, options }) => {
+      const checkpoint = vi.fn(async () => "flushed");
+      const f = await idleSession({
+        beforeBoundaryCompaction: checkpoint,
+        endedAt: Date.now(),
+        ...options,
+      });
+      const held = expectDefined(heldFor(f.manager), "held summary");
+      held.notesDue = true;
+      const ids = f.manager.getBranch().map(({ id }) => id);
+      const through = {
+        all: ids[ids.indexOf(held.result.firstKeptEntryId) - 1],
+        part: ids[0],
+        missing: "gone",
+      }[flushed];
+      await upsertSessionEntryCore(f.scope, {
+        sessionId: f.scope.sessionId,
+        updatedAt: Date.now(),
+        memoryFlush: {
+          kind: "succeeded",
+          compactionCount: await memoryFlushCycle.resolveMemoryFlushCycle(held.source, 0),
+          through,
+        },
+      });
+      await expect(f.prepareRequest(7_000)).rejects.toMatchObject({
+        name: "RequestBoundaryCompactedSignal",
+      });
+      expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
+      expect(checkpoint).toHaveBeenCalledTimes(saves);
+      expect(loadSessionEntry(f.scope)?.idleSummary?.applied).toBe(owed || undefined);
+    },
+  );
+
   it.each([
     { history: "leaves room for the reply", replyTokens: 500, cachedMs: 12 * 60 * 60_000 },
     { history: "leaves no room for the reply", replyTokens: 1_500, cachedMs: 0 },
@@ -4390,7 +4443,7 @@ describe("idle summary held by keep-warm", () => {
       const checkpoint = vi.fn(async () => "flushed");
       const f = await idleSession({ endedAt: Date.now(), beforeBoundaryCompaction: checkpoint });
       const failing = notesDue
-        ? vi.spyOn(memoryFlushCycle, "areMemoryNotesSettled")
+        ? vi.spyOn(memoryFlushCycle, "readCycleMemoryFlush")
         : vi.spyOn(transcriptAnchors, "readActiveTranscriptEntryAnchorAsync");
       failing.mockRejectedValueOnce(new Error("database is busy"));
       if (notesDue) {

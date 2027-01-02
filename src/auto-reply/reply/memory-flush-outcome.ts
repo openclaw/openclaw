@@ -16,6 +16,7 @@ export async function recordMemoryFlushSuccess(
   { sessionKey, storePath }: Pick<MemoryFlushRunParams, "sessionKey" | "storePath">,
   compactionCount: number | undefined,
   initialSessionEntry?: SessionEntry,
+  through?: string,
 ): Promise<MemoryFlushResult> {
   let sessionEntry = initialSessionEntry;
   if (storePath && sessionKey) {
@@ -24,7 +25,9 @@ export async function recordMemoryFlushSuccess(
         { storePath, sessionKey },
         async () => ({
           memoryFlush:
-            compactionCount === undefined ? undefined : { kind: "succeeded", compactionCount },
+            compactionCount === undefined
+              ? undefined
+              : { kind: "succeeded", compactionCount, through },
         }),
         { skipMaintenance: true, takeCacheOwnership: true },
       );

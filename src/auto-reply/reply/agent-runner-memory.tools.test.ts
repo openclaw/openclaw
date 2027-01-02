@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   assertMemoryFlushPersistenceToolAvailable,
@@ -81,6 +82,12 @@ type FlushOverrides = Required<
 
 async function runDefaultMemoryFlush(sessionEntry: SessionEntry, overrides: FlushOverrides) {
   const defaultModel = "anthropic/claude-opus-4-6";
+  const {
+    recoveryContextTokenBudget,
+    checkpointTurnId = "turn",
+    checkpointedCycle,
+    ...rest
+  } = overrides;
   const cfg = withTestModelContextTokens({
     cfg: overrides.cfg ?? {},
     followupRun: overrides.followupRun,
@@ -88,14 +95,24 @@ async function runDefaultMemoryFlush(sessionEntry: SessionEntry, overrides: Flus
     contextTokens: 100_000,
   });
   setRuntimeConfigSnapshot(cfg);
-  return await runMemoryFlushIfNeeded({
+  const params = {
     defaultModel,
-    resolvedVerboseLevel: "off",
+    resolvedVerboseLevel: "off" as const,
     sessionEntry,
     sessionStore: { [overrides.sessionKey]: sessionEntry },
-    ...overrides,
+    ...rest,
     cfg,
-  });
+  };
+  return await runMemoryFlushIfNeeded(
+    recoveryContextTokenBudget === undefined
+      ? params
+      : {
+          ...params,
+          recoveryContextTokenBudget,
+          checkpointTurnId,
+          checkpointedCycle,
+        },
+  );
 }
 
 describe("provider-owned memory flush", () => {
@@ -167,6 +184,11 @@ describe("provider-owned memory flush", () => {
       ...entryOverrides,
     };
     await writeTestSessionStore(storePath, sessionKey, entry);
+    const transcript = await SessionManager.openAsync(
+      { agentId: "main", sessionId: entry.sessionId, sessionKey, storePath },
+      rootDir,
+    );
+    await transcript.appendMessageAsync({ role: "user", content: "Earlier work", timestamp: 1 });
     const followupRun = createTestFollowupRun({
       sessionId: entry.sessionId,
       sessionKey,
@@ -446,6 +468,56 @@ describe("provider-owned memory flush", () => {
     expect(second).not.toBe(first);
   });
 
+  it("saves once per compaction cycle in a turn and lets a later turn save again", async () => {
+    const { entry, overrides } = await createToolsFlushFixture();
+    const transcript = await SessionManager.openAsync(
+      { ...overrides, agentId: "main", sessionId: entry.sessionId },
+      rootDir,
+    );
+    const work = (timestamp: number) =>
+      transcript.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: "page",
+        toolName: "read",
+        content: [{ type: "text", text: "More work" }],
+        isError: false,
+        timestamp,
+      });
+    const compact = async (timestamp: number) => {
+      const kept = expectDefined(await work(timestamp), "kept entry");
+      await transcript.appendCompactionAsync("Summary", kept, 120);
+    };
+    runEmbeddedAgentMock.mockImplementation(persist);
+    let sessionEntry = entry;
+    let checkpointedCycle: number | undefined;
+    const checkpoint = async (checkpointTurnId: string) => {
+      const result = await runDefaultMemoryFlush(sessionEntry, {
+        ...overrides,
+        recoveryContextTokenBudget: 8_192,
+        checkpointTurnId,
+        checkpointedCycle,
+      });
+      sessionEntry = result.sessionEntry ?? sessionEntry;
+      checkpointedCycle = sessionEntry.memoryFlush?.compactionCount;
+      return result.outcome;
+    };
+
+    await compact(1);
+    expect(await checkpoint("long-turn")).toBe("completed");
+    expect(await checkpoint("long-turn")).toBe("skipped");
+    await compact(2);
+    expect(await checkpoint("long-turn")).toBe("completed");
+    checkpointedCycle = undefined;
+    expect(await checkpoint("later-turn")).toBe("skipped");
+    await work(3);
+    checkpointedCycle = undefined;
+    expect(await checkpoint("later-turn")).toBe("completed");
+
+    expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(3);
+    const ids = [0, 1, 2].map((index) => requireEmbeddedAgentCall(index).memoryFlushTools?.flushId);
+    expect(new Set(ids).size).toBe(3);
+  });
+
   it("keeps a tools flush ID across fallback and retry, then changes it after compaction", async () => {
     const { entry, overrides } = await createToolsFlushFixture();
     runEmbeddedAgentMock.mockRejectedValueOnce(new Error("model unavailable"));
@@ -485,6 +557,52 @@ describe("provider-owned memory flush", () => {
     expect(requireEmbeddedAgentCall(2).memoryFlushTools?.flushId).toBe(firstId);
     expect(requireEmbeddedAgentCall(2).sessionKey).not.toBe(requireEmbeddedAgentCall(0).sessionKey);
     expect(requireEmbeddedAgentCall(3).memoryFlushTools?.flushId).not.toBe(firstId);
+  });
+
+  it("keys checkpoints after an after-reply flush by source turn", async () => {
+    const { entry, overrides } = await createToolsFlushFixture();
+    runEmbeddedAgentMock.mockImplementation(persist);
+    const afterReply = await runDefaultMemoryFlush(entry, overrides);
+    expect(afterReply.outcome).toBe("completed");
+    const transcript = await SessionManager.openAsync(
+      { ...overrides, agentId: "main", sessionId: entry.sessionId },
+      rootDir,
+    );
+    const work = (timestamp: number) =>
+      transcript.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: "page",
+        toolName: "read",
+        content: [{ type: "text", text: "More work" }],
+        isError: false,
+        timestamp,
+      });
+    await work(2);
+    const checkpoint = {
+      ...overrides,
+      recoveryContextTokenBudget: 8_192,
+      checkpointTurnId: "jumping-turn",
+    };
+    runEmbeddedAgentMock.mockRejectedValueOnce(new Error("model unavailable"));
+    expect((await runDefaultMemoryFlush(afterReply.sessionEntry!, checkpoint)).outcome).toBe(
+      "failed",
+    );
+    runEmbeddedAgentMock.mockImplementation(persist);
+    const retried = await runDefaultMemoryFlush(afterReply.sessionEntry!, checkpoint);
+    expect(retried.outcome).toBe("completed");
+    await work(3);
+    const laterCheckpoint = { ...checkpoint, checkpointTurnId: "later-turn" };
+    expect((await runDefaultMemoryFlush(retried.sessionEntry!, laterCheckpoint)).outcome).toBe(
+      "completed",
+    );
+
+    const afterReplyId = requireEmbeddedAgentCall(0).memoryFlushTools?.flushId;
+    const checkpointId = requireEmbeddedAgentCall(1).memoryFlushTools?.flushId;
+    expect(checkpointId).toMatch(/^[a-f0-9-]{36}$/);
+    expect(checkpointId).not.toBe(afterReplyId);
+    expect(requireEmbeddedAgentCall(2).memoryFlushTools?.flushId).toBe(checkpointId);
+    const laterId = requireEmbeddedAgentCall(3).memoryFlushTools?.flushId;
+    expect([afterReplyId, checkpointId]).not.toContain(laterId);
   });
 
   it.each([

@@ -162,24 +162,26 @@ it.each(["during its turn", "after maintenance took the session"])(
     }),
 );
 
-async function oweNotes(scope: Awaited<ReturnType<typeof setup>>["scope"]) {
-  await upsertSessionEntryCore(scope, {
-    idleSummary: appliedIdleSummary({
-      source: {
-        ...scope,
-        generation: "1",
-        entryId: "reply",
-        rawSeq: 2,
-        effectiveParentId: null,
-        activeMessagePosition: 1,
-      },
-      route: { provider: "test-provider", model: "test-model" },
-      expiresAt: 1,
-      endedAt: 1,
-      notesDue: true,
-      result: { summary: "Summary", firstKeptEntryId: "reply", tokensBefore: 1 },
-    }),
+function summaryWithDueNotes(scope: Awaited<ReturnType<typeof setup>>["scope"]) {
+  return appliedIdleSummary({
+    source: {
+      ...scope,
+      generation: "1",
+      entryId: "reply",
+      rawSeq: 2,
+      effectiveParentId: null,
+      activeMessagePosition: 1,
+    },
+    route: { provider: "test-provider", model: "test-model" },
+    expiresAt: 1,
+    endedAt: 1,
+    notesDue: true,
+    result: { summary: "Summary", firstKeptEntryId: "reply", tokensBefore: 1 },
   });
+}
+
+async function oweNotes(scope: Awaited<ReturnType<typeof setup>>["scope"]) {
+  await upsertSessionEntryCore(scope, { idleSummary: summaryWithDueNotes(scope) });
   promptCacheKeepWarmState.owedNotes.add(
     promptCacheKeepWarmCandidateKey(scope.agentId, scope.sessionKey),
   );
@@ -218,6 +220,30 @@ it.each([
       const stored = await readSessionEntryReadOnlyInWorker(scope);
       expect(readOwedNotesSource(stored) !== undefined).toBe(kept);
       expect(owesIdleSummaryNotes(scope.agentId, scope.sessionKey)).toBe(kept);
+    }),
+);
+
+it.each([
+  { flushed: "up to an entry", through: "earlier", due: true },
+  { flushed: "the whole cycle", through: undefined, due: false },
+])(
+  "leaves the notes of a prepared summary due: $due when the cycle's flush saved $flushed",
+  ({ through, due }) =>
+    withOpenClawTestState({ label: "maintenance-prepared-notes" }, async ({ env }) => {
+      const { scope, schedule, request } = await setup(env, "maintenance-prepared-notes");
+      request.earlySummaryReady = 0;
+      const { applied: _applied, ...prepared } = summaryWithDueNotes(scope);
+      await upsertSessionEntryCore(scope, {
+        idleSummary: prepared,
+        memoryFlush: { kind: "succeeded", compactionCount: 0, through },
+      });
+      memory.runMemoryFlushIfNeeded.mockResolvedValueOnce({ outcome: "skipped" });
+      schedule();
+      await waitForSessionMaintenance(scope.sessionKey);
+      expect(memory.runMemoryFlushIfNeeded.mock.calls[0]?.[0]).toMatchObject({
+        compactionPending: true,
+      });
+      expect((await readSessionEntryReadOnlyInWorker(scope))?.idleSummary?.notesOwed).toBe(due);
     }),
 );
 

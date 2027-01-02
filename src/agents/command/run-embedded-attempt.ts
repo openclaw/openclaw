@@ -132,6 +132,7 @@ async function runCommandAttempts(
     cwd,
     agentDir,
     runId,
+    checkpointTurnId,
     pluginsEnabled,
     manifestMetadataSnapshot,
     modelManifestContext,
@@ -277,6 +278,7 @@ async function runCommandAttempts(
   const logicalTurnOpts = { ...params.opts, abortSignal: deferredLifecycle.signal };
   const turnWatchdog = getCurrentSessionControllerOwner()?.watchdog;
   let boundaryMemoryFlushFailed = false;
+  let checkpointedCycle: number | undefined;
   const beforeRecoveryCompaction: AgentAttemptParams["beforeRecoveryCompaction"] = async (
     recovery,
   ) => {
@@ -320,6 +322,8 @@ async function runCommandAttempts(
         operatorAuthority: params.opts.operatorAuthority,
       }),
       recoveryContextTokenBudget: recovery.contextTokenBudget,
+      checkpointTurnId,
+      checkpointedCycle,
       preflightAdmission: recovery.preflightAdmission,
       onlyAccount: recovery.onlyAccount,
       servedSpeed: recovery.servedSpeed,
@@ -337,6 +341,9 @@ async function runCommandAttempts(
       opts: { runId },
     });
     boundaryMemoryFlushFailed = ["failed", "exhausted"].includes(flushed.outcome);
+    if (flushed.outcome === "completed") {
+      checkpointedCycle = flushed.sessionEntry?.memoryFlush?.compactionCount;
+    }
     return flushed.outcome;
   };
   let liveSwitchMediaTaskIds: ReadonlySet<string> = new Set();

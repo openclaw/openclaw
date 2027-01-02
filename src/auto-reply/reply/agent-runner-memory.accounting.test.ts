@@ -55,10 +55,11 @@ const storeDirs = useSessionStoreTempDirs(afterEach, "unreadable-history-");
 
 function runAccounting(
   alreadyFlushed: boolean,
-  checkpoint?: Pick<
-    Parameters<typeof runMemoryFlushIfNeeded>[0],
-    "beforeFlush" | "recoveryContextTokenBudget"
-  >,
+  checkpoint?: {
+    beforeFlush: () => Promise<void>;
+    recoveryContextTokenBudget: number;
+    checkpointTurnId: string;
+  },
 ) {
   const followupRun = createTestFollowupRun();
   const params = {
@@ -79,12 +80,12 @@ function runAccounting(
       agents: { defaults: { compaction: { maxActiveTranscriptBytes: 1000, memoryFlush: {} } } },
     },
   };
-  return runMemoryFlushIfNeeded({
+  const flushParams = {
     ...params,
     cfg: withTestModelContextTokens({ ...params, contextTokens: 100000 }),
-    resolvedVerboseLevel: "off",
-    ...checkpoint,
-  });
+    resolvedVerboseLevel: "off" as const,
+  };
+  return runMemoryFlushIfNeeded(checkpoint ? { ...flushParams, ...checkpoint } : flushParams);
 }
 
 it.each([
@@ -112,6 +113,7 @@ it("does not take a failed history read for an already saved cycle", async () =>
   await runAccounting(true, {
     beforeFlush,
     recoveryContextTokenBudget: 8_192,
+    checkpointTurnId: "turn",
   });
   expect(beforeFlush).toHaveBeenCalledOnce();
 });
@@ -145,6 +147,9 @@ it.each([
       sessionId: "session",
       updatedAt: 1,
       compactionCount: 1,
+      totalTokens: 90_000,
+      totalTokensFresh: true,
+      totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
     });
     const defaultModel = "anthropic/claude-opus-4-6";
     const seen: string[] = [];
@@ -163,7 +168,6 @@ it.each([
         sessionKey,
         storePath,
         resolvedVerboseLevel: "off",
-        recoveryContextTokenBudget: 8_192,
       });
       seen.push(result.outcome);
     }

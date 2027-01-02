@@ -14,9 +14,20 @@ export type MemoryFlushResult = {
   outcome: MemoryFlushOutcome;
 };
 
-export type MemoryFlushRunParams = {
+type MemoryCheckpointParams =
+  | {
+      recoveryContextTokenBudget: number;
+      checkpointTurnId: string;
+      checkpointedCycle?: number;
+    }
+  | {
+      recoveryContextTokenBudget?: undefined;
+      checkpointTurnId?: undefined;
+      checkpointedCycle?: undefined;
+    };
+
+export type MemoryFlushRunParams = MemoryCheckpointParams & {
   backgroundMaintenance?: true;
-  recoveryContextTokenBudget?: number;
   compactionPending?: true;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   onlyAccount?: ServedAccount;

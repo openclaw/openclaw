@@ -25,6 +25,7 @@ import { getMemoryProviderRuntime } from "../../plugins/memory-state.js";
 import { resolvePluginMetadataSnapshotAsync } from "../../plugins/plugin-metadata-snapshot.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { buildEmbeddedRunContext, resolveModelFallbackOptions } from "./agent-runner-utils.js";
+import { findUnansweredRequest, replacesUnsavedMessages } from "./memory-flush-cycle.js";
 import {
   isToolsMemoryFlushPlan,
   type MemoryFlushPlanForRunResolution,
@@ -49,6 +50,7 @@ export async function prepareMemoryFlushAttempt(params: {
   storePath?: string;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   recoveryContextTokenBudget?: number;
+  checkpointTurnId?: string;
   onlyAccount?: ServedAccount;
   reuseChatPrompt?: boolean;
   sandboxToolPolicy?: SandboxToolPolicy;
@@ -225,6 +227,18 @@ export async function prepareMemoryFlushAttempt(params: {
       workspaceDir: followupRun.run.workspaceDir,
       signal: params.abortSignal,
     });
+    const branch = memorySession.sessionManager[sessionManagerReadTranscriptBranch]();
+    const saved = sessionEntry.memoryFlush;
+    if (
+      params.recoveryContextTokenBudget !== undefined &&
+      saved?.kind === "succeeded" &&
+      saved.compactionCount === params.compactionCount &&
+      saved.through !== undefined &&
+      !replacesUnsavedMessages(branch, saved.through, findUnansweredRequest(branch)?.id)
+    ) {
+      release();
+      return null;
+    }
     if (!isToolsMemoryFlushPlan(plan)) {
       assertMemoryFlushTargetPath({
         workspaceDir: followupRun.run.workspaceDir,
@@ -253,6 +267,7 @@ export async function prepareMemoryFlushAttempt(params: {
             sourceLifecycleRevision: sessionEntry.lifecycleRevision,
             compactionCount: params.compactionCount,
             summarizedThrough: readOwedNotesSource(sessionEntry)?.entryId,
+            checkpointTurnId: params.checkpointTurnId,
           }),
           resolveUserMessageExcerpt: captureUserMessageExcerptResolver(
             [memorySession.sessionManager, ...(summarized ? [summarized] : [])].flatMap((manager) =>
@@ -276,6 +291,7 @@ export async function prepareMemoryFlushAttempt(params: {
       followupRun.operatorAuthority,
     );
     return {
+      through: branch.at(-1)?.id,
       writePath: isToolsMemoryFlushPlan(plan) ? undefined : plan.relativePath,
       systemPrompt,
       selection,

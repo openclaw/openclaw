@@ -595,6 +595,7 @@ describe("CLI attempt execution", () => {
     const modelManifestContext = { manifestPlugins: manifestMetadataSnapshot ?? [] };
     const prepared: Parameters<typeof runEmbeddedAgentAttempt>[0]["prepared"] = {
       ...params,
+      checkpointTurnId: params.runId,
       opts,
       cfg,
       body: opts.message,

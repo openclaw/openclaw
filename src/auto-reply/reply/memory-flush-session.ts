@@ -24,13 +24,16 @@ export function deriveMemoryFlushId(params: {
   sourceLifecycleRevision: string | undefined;
   compactionCount: number;
   summarizedThrough?: string;
+  checkpointTurnId?: string;
 }): string {
   const stretch = params.summarizedThrough
     ? `through\0${params.summarizedThrough}`
     : `${params.sourceLifecycleRevision ?? ""}\0${params.compactionCount}`;
+  const checkpoint =
+    params.checkpointTurnId === undefined ? "" : `\0checkpoint\0${params.checkpointTurnId}`;
   const bytes = crypto
     .createHash("sha256")
-    .update(`openclaw-memory-flush\0${params.sourceSessionId}\0${stretch}`)
+    .update(`openclaw-memory-flush\0${params.sourceSessionId}\0${stretch}${checkpoint}`)
     .digest()
     .subarray(0, 16);
   bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x80;

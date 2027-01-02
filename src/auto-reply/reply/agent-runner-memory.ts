@@ -209,7 +209,12 @@ export async function runMemoryFlushIfNeeded(
   }
   await resolveCycle();
   assertMemoryFlushCurrent();
-  if (entry.memoryFlush?.compactionCount === compactionCount) {
+  const recorded = entry.memoryFlush;
+  const checkpointAllowed =
+    params.recoveryContextTokenBudget !== undefined &&
+    params.checkpointedCycle !== compactionCount &&
+    (recorded?.kind !== "succeeded" || recorded.through !== undefined);
+  if (recorded?.compactionCount === compactionCount && !checkpointAllowed) {
     return { sessionEntry: entry, outcome: "skipped" };
   }
   await params.beforeFlush?.();
@@ -458,6 +463,7 @@ export async function runMemoryFlushIfNeeded(
           params,
           params.compactionPending ? undefined : compactionCount,
           entry,
+          preparedAttempt.through,
         );
   } catch (error) {
     if (error instanceof MemoryFlushToolsUnavailableError) {

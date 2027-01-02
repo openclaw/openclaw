@@ -150,7 +150,7 @@ type CompactionWorkOutcome =
   | { status: "aborted" }
   | { status: "skipped"; reason: string };
 type SettledCompactionWorkOutcome = Exclude<CompactionWorkOutcome, { status: "aborted" }>;
-type OwedNotes = (result: CompactionResult) => SessionIdleSummary;
+type OwedNotes = (result: CompactionResult) => SessionIdleSummary | undefined;
 type CompactionWorkOptions = {
   itemId: string;
   settings: ReturnType<SettingsManager["getCompactionSettings"]>;

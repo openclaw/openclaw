@@ -131,6 +131,7 @@ export type AgentCommandOpts = {
   lane?: string;
   swarmExecutionLane?: CommandLaneConfiguration;
   runId?: string;
+  checkpointTurnId?: string;
   lifecycleGeneration?: string;
   onExecutionStarted?: () => unknown;
   getQueueDeadlineAtMs?: () => number | undefined;
@@ -201,6 +202,7 @@ export type AgentCommandOpts = {
 export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
   clientConversation: undefined,
   clientCaps: undefined,
+  checkpointTurnId: undefined,
   gatewayUiCommandTarget: undefined,
   toolBindings: undefined,
   taskSuggestionDeliveryMode: undefined,

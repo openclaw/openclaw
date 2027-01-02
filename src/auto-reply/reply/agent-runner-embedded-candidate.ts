@@ -170,6 +170,8 @@ export async function runEmbeddedFallbackCandidate(
               run: { ...candidateRun, ...recovery },
             },
             recoveryContextTokenBudget: recovery.contextTokenBudget,
+            checkpointTurnId: params.runId,
+            checkpointedCycle: turn.checkpointedCycle,
             preflightAdmission,
             onlyAccount,
             servedSpeed,
@@ -187,6 +189,9 @@ export async function runEmbeddedFallbackCandidate(
             opts: { runId: params.runId },
           });
           turn.recoveryMemoryFlushFailed = ["failed", "exhausted"].includes(flushed.outcome);
+          if (flushed.outcome === "completed") {
+            turn.checkpointedCycle = flushed.sessionEntry?.memoryFlush?.compactionCount;
+          }
           return flushed.outcome;
         },
         lifecycleGeneration: params.getLifecycleGeneration(),
