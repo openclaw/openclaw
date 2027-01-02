@@ -5,6 +5,8 @@ import type { NativeWorkerFailure } from "../infra/worker-native-error.js";
 import type { SandboxStateOwnerPath } from "./sandbox/state-owner-path.js";
 import type { WorkspaceFilesystemEvidence } from "./workspace-state-guard.js";
 
+export type SharedWorkspaceAccount = { backend: "docker" | "podman"; user?: string };
+
 export type WorkspaceFilesystemMutation =
   | { kind: "mkdir"; dir: string }
   | {
@@ -35,7 +37,7 @@ export type WorkspaceFilesystemMutation =
       maxBytes: number;
     }
   | { kind: "remove-empty-input"; dir: string; directory: string }
-  | { kind: "copy"; dir: string; seed?: string; sharedNativeBackend?: "docker" | "podman" }
+  | { kind: "copy"; dir: string; seed?: string; sharedAccount?: SharedWorkspaceAccount }
   | { kind: "git-init"; dir: string };
 
 export type LegacyWorkspaceResetPlan = {

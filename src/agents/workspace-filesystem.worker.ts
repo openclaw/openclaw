@@ -5,7 +5,7 @@ import { openRootFile } from "../infra/boundary-file-read.js";
 import { isHardlinkFallbackError } from "../infra/directory-durability.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { FsSafeError, openLocalFileSafely, root as fsRoot } from "../infra/fs-safe.js";
-import { lstatIfExists } from "../infra/path-existence.js";
+import { lstatIfExists, statIfExists } from "../infra/path-existence.js";
 import { encodeNativeWorkerFailure } from "../infra/worker-native-error.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { STAGED_INPUT_GITIGNORE, ensureStagedInputDirectory } from "../media/staged-inputs.js";
@@ -22,6 +22,7 @@ import {
 } from "./workspace-bootstrap-read.js";
 import { readLocalWorkspaceFileWithGuards } from "./workspace-file-read.js";
 import type {
+  SharedWorkspaceAccount,
   WorkspaceFilesystemCommand,
   WorkspaceFilesystemReply,
   WorkspaceLegacyResetOperation,
@@ -36,40 +37,73 @@ import { resolveHostWorkspaceRoot } from "./workspace-write-scope.js";
 
 const log = createSubsystemLogger("sandbox-workspace");
 
-async function preserveSharedWorkspaceGroup(
+async function createSharedWorkspace(
   dir: string,
-  backend: "docker" | "podman",
-  assertOwner: () => void,
-) {
-  const parent = await fs.stat(path.dirname(dir));
+  account: SharedWorkspaceAccount,
+  assertCurrent: () => void,
+): Promise<boolean> {
+  const parentDir = path.dirname(dir);
+  const parent = await statIfExists(parentDir);
   const uid = process.geteuid?.();
-  if (
-    parent.uid === uid ||
-    (parent.mode & 0o330) !== 0o330 ||
-    (backend === "podman" && (!parent.uid || !parent.gid))
-  ) {
-    return;
+  if (!parent || uid === undefined) {
+    return false;
   }
-  await using folder = await fs.open(dir, constants.O_DIRECTORY | constants.O_NOFOLLOW);
-  const child = await folder.stat();
-  const assertTarget = () => {
-    const current = lstatSync(dir);
-    if (child.uid !== uid || current.dev !== child.dev || current.ino !== child.ino) {
-      throw new Error("Shared workspace changed during creation");
+  let owner = parent.uid;
+  const user = account.user?.trim();
+  if (user) {
+    const ids = /^(\d+):(\d+)$/.exec(user);
+    if (!ids || Number(ids[2]) !== parent.gid) {
+      return false;
     }
-    assertOwner();
-  };
-  if (child.gid !== parent.gid) {
-    if (!process.getgroups?.().includes(parent.gid)) {
-      return;
-    }
-    assertTarget();
-    await folder.chown(child.uid, parent.gid);
+    owner = Number(ids[1]);
+  } else if (account.backend === "podman" && (!parent.uid || !parent.gid)) {
+    return false;
   }
-  assertTarget();
-  await folder.chmod(
-    (child.mode & 0o7700) | (parent.mode & 0o070) | (child.mode & parent.mode & 0o007),
-  );
+  const access = parent.mode & 0o070 & (owner === parent.uid ? parent.mode >> 3 : 0o070);
+  if (owner === uid || (access & 0o030) !== 0o030) {
+    return false;
+  }
+  const root = await fsRoot(parentDir);
+  assertCurrent();
+  const stage = await fs.mkdtemp(path.join(parentDir, ".workspace-"));
+  let moved = false;
+  try {
+    await using folder = await fs.open(stage, constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    const child = await folder.stat();
+    const assertStage = () => {
+      const current = lstatSync(stage);
+      if (child.uid !== uid || current.dev !== child.dev || current.ino !== child.ino) {
+        throw new Error("Shared workspace changed during creation");
+      }
+      assertCurrent();
+    };
+    if (child.gid !== parent.gid) {
+      if (!process.getgroups?.().includes(parent.gid)) {
+        return false;
+      }
+      assertStage();
+      await folder.chown(uid, parent.gid);
+    }
+    assertStage();
+    await folder.chmod(0o700 | access);
+    await root.move(path.basename(stage), path.basename(dir), {
+      assertBeforeMutation: assertStage,
+    });
+    moved = true;
+    return true;
+  } catch (error) {
+    if (error instanceof FsSafeError && error.code === "helper-unavailable") {
+      throw new Error(
+        "Cannot safely create the shared sandbox folder. Have its owner prepare a separate folder with write access for the Gateway and container account, then retry.",
+        { cause: error },
+      );
+    }
+    throw error;
+  } finally {
+    if (!moved) {
+      await fs.rmdir(stage);
+    }
+  }
 }
 
 async function removeLegacyState(
@@ -160,17 +194,14 @@ export async function executeWorkspaceFilesystemOperation(
     if (!original) {
       throw new Error("Workspace filesystem effect has no original target");
     }
-    const assertOwner = () => {
-      if (command.stateOwnerPath) {
-        assertSandboxStateOwnerPathCurrent(command.stateOwnerPath);
-      }
-      grant();
-    };
     const assertCurrent = () => {
       for (const evidence of filesystem) {
         assertWorkspaceFilesystemEvidence(evidence);
       }
-      assertOwner();
+      if (command.stateOwnerPath) {
+        assertSandboxStateOwnerPathCurrent(command.stateOwnerPath);
+      }
+      grant();
     };
     const dir = original.canonical;
     let created = false;
@@ -347,9 +378,13 @@ export async function executeWorkspaceFilesystemOperation(
       }
       case "copy": {
         assertCurrent();
-        const made = await fs.mkdir(dir, { recursive: true });
-        if (made === dir && operation.sharedNativeBackend && process.geteuid) {
-          await preserveSharedWorkspaceGroup(dir, operation.sharedNativeBackend, assertOwner);
+        if (
+          original.root[1] ||
+          !operation.sharedAccount ||
+          !(await createSharedWorkspace(dir, operation.sharedAccount, assertCurrent))
+        ) {
+          assertCurrent();
+          await fs.mkdir(dir, { recursive: true });
         }
         for (const evidence of filesystem) {
           assertWorkspaceFilesystemEvidence(evidence);

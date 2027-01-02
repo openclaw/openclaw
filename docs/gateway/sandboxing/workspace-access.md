@@ -35,11 +35,21 @@ for that chat. Check `effectiveHostWorkspaceRoot` and any refused bind mounts. R
 sandbox, including the agent workspace with `ro` access. Recreating a container with the same
 overlapping mounts won't fix the problem.
 
-Review files from the old root individually. Copy only the files meant for everyone into the
-new shared folder. With Docker or Podman and `none` access, keep the same relative paths
-so saved absolute links in Files open the restored copies. Files won't read the old folder.
-Unless you set `docker.user`, shared containers with `none` or `ro` access continue to use
-the owner and group of `workspaceRoot`. Podman still skips root IDs.
+For Docker and Podman, check which account needs to write to the new folder. With
+`none` or `ro` access, the container keeps using `docker.user` if you set it. Otherwise
+it uses the owner and group of `workspaceRoot`. Podman still skips root IDs.
+
+OpenClaw leaves permissions on existing folders alone. If you create the shared folder
+before the first chat, check that both the Gateway and the container account can write
+there. For example, if they used the same writable group before the upgrade, have the
+folder owner assign that group to the new folder and give it read, write and search
+access. Leave the parent and private folders unchanged.
+
+Review files from the old root individually. Copy only team files to the new folder.
+Keep the same relative paths so saved absolute links in Files open the restored copies
+with `none` access. Files won't read the old folder. Check that the container account
+can still edit each file it could edit before. If a copy lost group write access, restore
+the original group and write permission on that copy only.
 
 For a separate read-only bind, put reviewed assets in their own directory
 under the agent workspace, outside the writable shared folder. Update the source and keep the

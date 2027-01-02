@@ -76,35 +76,56 @@ it.skipIf(process.platform === "win32")(
     await fs.chmod(root, 0o775);
     const canonical = await fs.realpath(root);
     const parent = await fs.stat(canonical);
+    let restore: string | undefined;
     const stat = fs.stat.bind(fs);
     using _ = vi.spyOn(fs, "stat").mockImplementation(async (target, options) => {
       const info = await stat(target, options);
       if (target === canonical && info && typeof info.uid === "number") {
+        if (restore) {
+          await fs.rename(restore, dir);
+          restore = undefined;
+        }
         Object.assign(info, { uid: parent.uid + 1 });
       }
       return info;
     });
-    const prepare = async () => {
-      const result = await executeWorkspaceFilesystemOperation(
+    const prepare = async (user?: string) =>
+      executeWorkspaceFilesystemOperation(
         {
           type: "workspace",
-          nativeMode: "off",
-          operation: { kind: "copy", dir, sharedNativeBackend: "docker" },
+          nativeMode: "auto",
+          operation: { kind: "copy", dir, sharedAccount: { backend: "docker", user } },
           filesystem: [await captureWorkspaceFilesystemEvidence(dir)],
           decision: new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
         },
         () => {},
       );
-      expect(result.type).toBe("workspace");
-    };
-    await prepare();
+    expect((await prepare()).type).toBe("workspace");
     const child = await stat(dir);
     expect(child.gid).toBe(parent.gid);
     expect(child.mode & 0o072).toBe(0o070);
+    await fs.rmdir(dir);
+    expect((await prepare("worker")).type).toBe("workspace");
+    expect((await stat(dir)).mode).toBe((await stat(path.join(root, "seed"))).mode);
+    await fs.rmdir(dir);
+    const user = `${parent.uid + 1}:${parent.gid}`;
+    expect((await prepare(user)).type).toBe("workspace");
+    expect((await stat(dir)).mode & 0o072).toBe(0o070);
     await fs.chmod(dir, 0o700);
-    await prepare();
+    expect((await prepare()).type).toBe("workspace");
     expect((await stat(dir)).mode & 0o777).toBe(0o700);
+    await fs.rmdir(dir);
+    restore = path.join(root, "restore");
+    await fs.mkdir(restore, { mode: 0o700 });
+    const restored = await stat(restore);
+    expect((await prepare(user)).type).toBe("workspace-failed");
+    expect(await stat(dir)).toMatchObject({
+      ino: restored.ino,
+      mode: restored.mode,
+      gid: restored.gid,
+    });
     expect((await stat(root)).mode).toBe(parent.mode);
+    expect((await fs.readdir(root)).toSorted()).toEqual(["sandbox", "seed"]);
   },
 );
 
