@@ -1133,10 +1133,37 @@ it.each([
       }
       expect(started).toBe(true);
       const records = await listManagedImageRecordEntries({ sessionKey: "agent:main:main" });
-      expect(records.filter(({ record }) => record.messageId === "final")).toHaveLength(
-        phase.startsWith("queued") ? 0 : 1,
-      );
+      const owned = records.filter(({ record }) => record.messageId === "final");
+      expect(owned).toHaveLength(phase.startsWith("queued") ? 0 : 1);
       expect(updates).toEqual(phase === "active control" ? ["final"] : []);
+      const sessionKey = "agent:main:main";
+      const { storePath } = await loadSessionEntryAsync(sessionKey, { agentId: "main" });
+      const row = loadTranscriptEventsSync({
+        sessionKey,
+        storePath,
+        agentId: "main",
+        sessionId: "talk-media-session",
+      })
+        .map(asOptionalRecord)
+        .find((event) => event?.id === "final");
+      const display = asOptionalRecord(row?.message)?.openclawDisplayContent;
+      expect(display).toHaveLength(media.length);
+      for (const { record } of owned) {
+        expect(display).toContainEqual(
+          expect.objectContaining({
+            type: "image",
+            url: expect.stringContaining(`/${record.attachmentId}/full`),
+          }),
+        );
+      }
+      if (owned.length < media.length) {
+        expect(display).toContainEqual(
+          expect.objectContaining({
+            type: "attachment_error",
+            attachment: expect.objectContaining({ code: "delivery-failed" }),
+          }),
+        );
+      }
     } finally {
       unsubscribe();
     }

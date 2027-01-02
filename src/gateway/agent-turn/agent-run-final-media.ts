@@ -152,30 +152,30 @@ export async function finalizeAgentRunMedia(
             await Promise.allSettled(work ? [work] : []);
           },
         });
+        const assertTargetCurrent = () => {
+          try {
+            assertExistingDatabaseIdentity(source.path, databaseIdentity, source.databaseBirthtime);
+          } catch {
+            throw new SessionTranscriptWriterClaimReboundError();
+          }
+          if (
+            !active ||
+            !predicate?.isCurrent() ||
+            !authority.matches(scope.sessionEntry, placement.current(), getRuntimeConfig())
+          ) {
+            throw new SessionTranscriptWriterClaimReboundError();
+          }
+        };
         return {
           ...scope,
           readSource: source,
           workspace: authority.workspace,
           prepareRead: predicate.prepareRead,
           release,
+          assertTargetCurrent,
           assertCurrent: () => {
             assertCurrent();
-            try {
-              assertExistingDatabaseIdentity(
-                source.path,
-                databaseIdentity,
-                source.databaseBirthtime,
-              );
-            } catch {
-              throw new SessionTranscriptWriterClaimReboundError();
-            }
-            if (
-              !active ||
-              !predicate?.isCurrent() ||
-              !authority.matches(scope.sessionEntry, placement.current(), getRuntimeConfig())
-            ) {
-              throw new SessionTranscriptWriterClaimReboundError();
-            }
+            assertTargetCurrent();
           },
         };
       },
@@ -312,7 +312,9 @@ export async function finalizeAgentRunMedia(
               }
               const withdrawn = await withSessionTranscriptWriteAssertion(
                 scope,
-                prepared.assertCurrent,
+                params.assertSettlementCurrent
+                  ? prepared.assertTargetCurrent
+                  : prepared.assertCurrent,
                 () =>
                   rewritePreparedAssistantTranscriptMessageForRun({
                     ...transcriptTarget,
