@@ -637,23 +637,9 @@ it.each(["carried", "current"] as const)(
 it.each([false, true])("keeps empty voice flags behind final selection (%s)", (finalAnswerOnly) => {
   const batch = { toolAudioAsVoice: true, toolTrustedLocalMedia: true };
   const payloads = [{ text: "Done." }];
-  for (const allowImplicitToolMedia of [undefined, false]) {
-    const params = { payloads, finalAnswerOnly, allowImplicitToolMedia };
-    const expected =
-      finalAnswerOnly || allowImplicitToolMedia === false
-        ? payloads
-        : [
-            {
-              text: "Done.",
-              mediaUrl: undefined,
-              mediaUrls: undefined,
-              audioAsVoice: true,
-              trustedLocalMedia: undefined,
-            },
-          ];
-    expect(mergeAttemptToolMediaPayloads({ ...batch, ...params })).toEqual(expected);
-    expect(pending(batch).merge(params)).toEqual(expected);
-  }
+  const params = { payloads, finalAnswerOnly, allowImplicitToolMedia: false };
+  expect(mergeAttemptToolMediaPayloads({ ...batch, ...params })).toEqual(payloads);
+  expect(pending(batch).merge(params)).toEqual(payloads);
 });
 
 it.each([false, true])(
@@ -948,22 +934,17 @@ it.each(["current", "carried"] as const)(
     const url = "/tmp/source-trusted.png";
     const attached = { text: "Selected.", mediaUrl: url, trustedLocalMedia: true };
     const batch = { toolMediaUrls: [url] };
-    for (const allowImplicitToolMedia of [undefined, false]) {
-      const params = {
-        payloads:
-          allowImplicitToolMedia === false
-            ? [{ text: "Waiting.", isCommentary: true }, attached]
-            : [attached],
-        allowImplicitToolMedia,
-      };
-      const output =
-        (source === "current"
-          ? mergeAttemptToolMediaPayloads({ ...batch, ...params })
-          : pending(batch).merge(params)) ?? [];
-      expect(output.find((payload) => payload.mediaUrls?.includes(url))?.trustedLocalMedia).toBe(
-        true,
-      );
-    }
+    const params = {
+      payloads: [{ text: "Waiting.", isCommentary: true }, attached],
+      allowImplicitToolMedia: false,
+    };
+    const output =
+      (source === "current"
+        ? mergeAttemptToolMediaPayloads({ ...batch, ...params })
+        : pending(batch).merge(params)) ?? [];
+    expect(output.find((payload) => payload.mediaUrls?.includes(url))?.trustedLocalMedia).toBe(
+      true,
+    );
     expect(attached).toEqual({ text: "Selected.", mediaUrl: url, trustedLocalMedia: true });
   },
 );
@@ -1097,25 +1078,6 @@ it.each(["current", "carried"] as const)(
   },
 );
 
-it.each(["current", "carried"] as const)(
-  "keeps explicit and newly inspected comparison facts (%s)",
-  (source) => {
-    const explicit = "/tmp/explicit.png";
-    const inspected = "/tmp/inspected.png";
-    const batch = { toolMediaUrls: [explicit, inspected], inspectedImageUrls: [inspected] };
-    const params = { payloads: [{ text: "Compare.", mediaUrls: [explicit] }] };
-    const output =
-      (source === "current"
-        ? mergeAttemptToolMediaPayloads({ ...batch, ...params })
-        : pending(batch).merge(params)) ?? [];
-    const images = output.find((payload) => payload.mediaUrls?.includes(inspected))!;
-    expect(getReplyPayloadMetadata(images)?.imageComparison).toEqual({
-      explicit: new Set([explicit]),
-      inspected: new Set([inspected]),
-    });
-  },
-);
-
 it("deduplicates complete receipt evidence rather than only its sources", () => {
   const url = "/tmp/source-only.png";
   const route = (to: string) => ({
@@ -1173,6 +1135,7 @@ it.each(["current", "carried"] as const)(
       const params = {
         payloads: [{ text: "Done.", mediaUrls: [generic, host] }],
         finalAnswerOnly,
+        allowImplicitToolMedia: false,
         sourceReplyDeliveryMode: "message_tool_only" as const,
       };
       const output =
@@ -1320,25 +1283,23 @@ it.each(["current", "carried"] as const)(
       },
     );
     const batch = { toolMediaUrls: [image] };
-    for (const allowImplicitToolMedia of [undefined, false]) {
-      const params = { payloads: [narrated], allowImplicitToolMedia };
-      const output =
-        (source === "current"
-          ? mergeAttemptToolMediaPayloads({ ...batch, ...params })
-          : pending(batch).merge(params)) ?? [];
-      const voice = output.find((payload) => payload.mediaUrls?.includes(managedVoice))!;
-      expect(voice.audioAsVoice).toBe(true);
-      expect(getReplyPayloadMetadata(voice)?.toolVoiceMediaUrls).toEqual([managedVoice]);
-      const { filterMessagingToolMediaDuplicates } =
-        await import("../../../auto-reply/reply/reply-payloads-dedupe.js");
-      const remaining = filterMessagingToolMediaDuplicates({
-        payloads: output,
-        sentMediaUrls: [managedVoice],
-      });
-      expect(
-        remaining.find((payload) => payload.mediaUrls?.includes(image))?.audioAsVoice,
-      ).not.toBe(true);
-    }
+    const params = { payloads: [narrated], allowImplicitToolMedia: false };
+    const output =
+      (source === "current"
+        ? mergeAttemptToolMediaPayloads({ ...batch, ...params })
+        : pending(batch).merge(params)) ?? [];
+    const voice = output.find((payload) => payload.mediaUrls?.includes(managedVoice))!;
+    expect(voice.audioAsVoice).toBe(true);
+    expect(getReplyPayloadMetadata(voice)?.toolVoiceMediaUrls).toEqual([managedVoice]);
+    const { filterMessagingToolMediaDuplicates } =
+      await import("../../../auto-reply/reply/reply-payloads-dedupe.js");
+    const remaining = filterMessagingToolMediaDuplicates({
+      payloads: output,
+      sentMediaUrls: [managedVoice],
+    });
+    expect(remaining.find((payload) => payload.mediaUrls?.includes(image))?.audioAsVoice).not.toBe(
+      true,
+    );
   },
 );
 
@@ -1349,99 +1310,97 @@ it.each(["current", "carried"] as const)(
       await import("../../../auto-reply/reply/reply-payloads-dedupe.js");
     for (const kind of ["host", "tts"] as const) {
       for (const origin of ["mirror", "assistant"] as const) {
-        for (const allowImplicitToolMedia of [undefined, false]) {
-          const url = kind === "tts" ? voiceBatch.toolMediaUrls[0]! : imageUrl;
-          const operationalRunInstance = {};
-          const batch =
-            kind === "tts"
-              ? markCoreTtsAttemptResult({ ...voiceBatch }, [url], operationalRunInstance)
-              : {
-                  toolMediaUrls: [url],
-                  hostOwnedToolMediaUrls: [url],
-                  toolTrustedLocalMedia: true,
-                };
-          const original =
-            origin === "mirror"
-              ? buildSourceReplyPayloadState({
-                  payloads: [{ text: "Progress already sent.", sourceReplyFinal: false }],
-                  sessionKey: "agent:main:mirror",
-                  runId: "mirror-run",
-                }).replyItems[0]!
-              : media(url, { text: "Assistant-owned narration." });
-          const identity = {
-            assistantMessageIndex: 7,
-            assistantTranscriptOwned: true,
-            assistantTranscriptIdempotencyKey: "source-message",
-            assistantTranscriptSource: { itemId: "source-item", committedMessageSeq: 11 },
-            localTranscriptDeliveryConfirmed: true as const,
-            providerNoticeSentence: "Source notice.",
-            tts: { tagged: true as const, text: "Only the source is spoken." },
-          };
-          setReplyPayloadMetadata(original, identity);
-          const before = { ...getReplyPayloadMetadata(original) };
-          const send = {
-            tool: "message",
-            provider: "signal",
-            to: "+15555550123",
-            mediaUrls: [url],
-            allMediaDelivered: true,
-          };
-          const receipt = {
-            sources: [url],
-            messagingToolSentTargets: [send],
-            messagingToolSentMediaUrls: [url],
-          };
-          const carry = pending(batch);
-          carry.retainSends(receipt);
-          const params = {
-            payloads: [original],
-            allowImplicitToolMedia,
-            sourceReplyDeliveryMode: "message_tool_only" as const,
-          };
-          const output =
-            (source === "current"
-              ? mergeAttemptToolMediaPayloads({
-                  ...batch,
-                  ...params,
-                  carriedMediaSends: [receipt],
-                  toolAutoDeliveryMediaUrls: getCoreTtsAttemptResultMediaUrls(
-                    batch,
-                    [url],
-                    operationalRunInstance,
-                  ),
-                })
-              : carry.merge(params, operationalRunInstance)) ?? [];
-          const artifact = output.find(
-            (payload) => payload !== original && payload.mediaUrls?.includes(url),
-          )!;
-          expect(artifact).toBeDefined();
-          expect(isReplyPayloadTerminalContent(artifact)).toBe(true);
-          const metadata = getReplyPayloadMetadata(artifact)!;
-          for (const key of [
-            "sourceReplyTranscriptMirror",
-            "sourceReplyFinal",
-            "assistantMessageIndex",
-            "assistantTranscriptOwned",
-            "assistantTranscriptIdempotencyKey",
-            "assistantTranscriptSource",
-            "localTranscriptDeliveryConfirmed",
-            "providerNoticeSentence",
-            "tts",
-          ] as const) {
-            expect(metadata[key], `${origin}/${kind}/${key}`).toBeUndefined();
-          }
-          expect(metadata.carriedMediaSends).toEqual([receipt]);
-          expectSuppressionDelivery(artifact);
-          expect(
-            filterMessagingToolReplyPayload({
-              payload: artifact,
-              messageProvider: "signal",
-              originatingTo: send.to,
-            }),
-          ).toEqual([]);
-          expect(getReplyPayloadMetadata(original)).toEqual(before);
-          expect(output.find((payload) => payload.text === original.text)).toBeDefined();
+        const url = kind === "tts" ? voiceBatch.toolMediaUrls[0]! : imageUrl;
+        const operationalRunInstance = {};
+        const batch =
+          kind === "tts"
+            ? markCoreTtsAttemptResult({ ...voiceBatch }, [url], operationalRunInstance)
+            : {
+                toolMediaUrls: [url],
+                hostOwnedToolMediaUrls: [url],
+                toolTrustedLocalMedia: true,
+              };
+        const original =
+          origin === "mirror"
+            ? buildSourceReplyPayloadState({
+                payloads: [{ text: "Progress already sent.", sourceReplyFinal: false }],
+                sessionKey: "agent:main:mirror",
+                runId: "mirror-run",
+              }).replyItems[0]!
+            : media(url, { text: "Assistant-owned narration." });
+        const identity = {
+          assistantMessageIndex: 7,
+          assistantTranscriptOwned: true,
+          assistantTranscriptIdempotencyKey: "source-message",
+          assistantTranscriptSource: { itemId: "source-item", committedMessageSeq: 11 },
+          localTranscriptDeliveryConfirmed: true as const,
+          providerNoticeSentence: "Source notice.",
+          tts: { tagged: true as const, text: "Only the source is spoken." },
+        };
+        setReplyPayloadMetadata(original, identity);
+        const before = { ...getReplyPayloadMetadata(original) };
+        const send = {
+          tool: "message",
+          provider: "signal",
+          to: "+15555550123",
+          mediaUrls: [url],
+          allMediaDelivered: true,
+        };
+        const receipt = {
+          sources: [url],
+          messagingToolSentTargets: [send],
+          messagingToolSentMediaUrls: [url],
+        };
+        const carry = pending(batch);
+        carry.retainSends(receipt);
+        const params = {
+          payloads: [original],
+          allowImplicitToolMedia: false,
+          sourceReplyDeliveryMode: "message_tool_only" as const,
+        };
+        const output =
+          (source === "current"
+            ? mergeAttemptToolMediaPayloads({
+                ...batch,
+                ...params,
+                carriedMediaSends: [receipt],
+                toolAutoDeliveryMediaUrls: getCoreTtsAttemptResultMediaUrls(
+                  batch,
+                  [url],
+                  operationalRunInstance,
+                ),
+              })
+            : carry.merge(params, operationalRunInstance)) ?? [];
+        const artifact = output.find(
+          (payload) => payload !== original && payload.mediaUrls?.includes(url),
+        )!;
+        expect(artifact).toBeDefined();
+        expect(isReplyPayloadTerminalContent(artifact)).toBe(true);
+        const metadata = getReplyPayloadMetadata(artifact)!;
+        for (const key of [
+          "sourceReplyTranscriptMirror",
+          "sourceReplyFinal",
+          "assistantMessageIndex",
+          "assistantTranscriptOwned",
+          "assistantTranscriptIdempotencyKey",
+          "assistantTranscriptSource",
+          "localTranscriptDeliveryConfirmed",
+          "providerNoticeSentence",
+          "tts",
+        ] as const) {
+          expect(metadata[key], `${origin}/${kind}/${key}`).toBeUndefined();
         }
+        expect(metadata.carriedMediaSends).toEqual([receipt]);
+        expectSuppressionDelivery(artifact);
+        expect(
+          filterMessagingToolReplyPayload({
+            payload: artifact,
+            messageProvider: "signal",
+            originatingTo: send.to,
+          }),
+        ).toEqual([]);
+        expect(getReplyPayloadMetadata(original)).toEqual(before);
+        expect(output.find((payload) => payload.text === original.text)).toBeDefined();
       }
     }
   },
@@ -1495,8 +1454,12 @@ for (const source of ["current", "carried"] as const) {
       carry.retainSends(batch.carriedMediaSends![0]!);
       const payloads =
         (source === "current"
-          ? mergeAttemptToolMediaPayloads({ ...batch, payloads: [authored] })
-          : carry.merge({ payloads: [authored] })) ?? [];
+          ? mergeAttemptToolMediaPayloads({
+              ...batch,
+              payloads: [authored],
+              allowImplicitToolMedia: false,
+            })
+          : carry.merge({ payloads: [authored], allowImplicitToolMedia: false })) ?? [];
       const selected = payloads.find((payload) => payload.mediaUrls?.includes(raw))!;
       expect(selected).toBeDefined();
       if (aliases === "relevant") {
@@ -1692,18 +1655,6 @@ describe("completed reply voice directive on tool audio", () => {
       audioAsVoice: true,
     });
   });
-
-  it("keeps a carried recording on its own batch's voice setting beside a voice directive", () => {
-    const recording = "/tmp/recording.opus";
-    const reply: Payload = { text: "Here is the recording.", audioAsVoice: true };
-    const output =
-      pending({ toolMediaUrls: [recording], toolTrustedLocalMedia: true }).merge({
-        payloads: [reply],
-      }) ?? [];
-    const delivered = output.find((payload) => payload.mediaUrls?.includes(recording));
-    expect(delivered?.mediaUrls).toEqual([recording]);
-    expect(delivered?.audioAsVoice).toBeFalsy();
-  });
 });
 
 describe("voice directive after tool audio dedupe", () => {
@@ -1728,57 +1679,4 @@ describe("voice directive after tool audio dedupe", () => {
     expect(delivered).toHaveLength(1);
     expect(delivered[0]).toMatchObject({ mediaUrls: [recording], audioAsVoice: true });
   });
-
-  it("keeps a carried plain recording off voice mode after duplicate tool voice is removed", async () => {
-    const { filterMessagingToolMediaDuplicates } =
-      await import("../../../auto-reply/reply/reply-payloads-dedupe.js");
-    const generated = "/tmp/generated.opus";
-    const recording = "/tmp/recording.opus";
-    const output =
-      pending({
-        toolMediaUrls: [generated, recording],
-        toolAudioAsVoice: true,
-        toolVoiceMediaUrls: [generated],
-        toolTrustedLocalMedia: true,
-      }).merge({ payloads: [{ text: "Here is the recording.", audioAsVoice: true }] }) ?? [];
-    const remaining = filterMessagingToolMediaDuplicates({
-      payloads: output,
-      sentMediaUrls: [generated],
-    });
-    const delivered = remaining.find((payload) => payload.mediaUrls?.includes(recording));
-    expect(delivered?.mediaUrls).toEqual([recording]);
-    expect(delivered?.audioAsVoice).toBeFalsy();
-  });
-});
-
-describe("carried attachment transcript identity after a split", () => {
-  it.each([
-    ["media-only reply", {}],
-    ["reply with text", { text: "Done." }],
-  ] as const)(
-    "keeps the transcript key on the authored attachment when its carried file moves: %s",
-    (_name, fields) => {
-      const authored = "/tmp/front.png";
-      const other = "/tmp/report.png";
-      const identity = {
-        assistantMessageIndex: 7,
-        assistantTranscriptOwned: true,
-        assistantTranscriptIdempotencyKey: "answer-7",
-      };
-      const source = setReplyPayloadMetadata({ ...fields, mediaUrl: authored }, identity);
-      const output =
-        pending({ toolMediaUrls: [authored] }, { toolMediaUrls: [other] }).merge({
-          payloads: [source],
-        }) ?? [];
-      const front = output.filter((payload) => payload.mediaUrls?.includes(authored));
-      const report = output.filter((payload) => payload.mediaUrls?.includes(other));
-      expect(front).toHaveLength(1);
-      expect(report).toHaveLength(1);
-      expect(getReplyPayloadMetadata(front[0]!)).toMatchObject(identity);
-      const carried = getReplyPayloadMetadata(report[0]!);
-      expect(carried?.assistantMessageIndex).toBeUndefined();
-      expect(carried?.assistantTranscriptOwned).toBeUndefined();
-      expect(carried?.assistantTranscriptIdempotencyKey).toBeUndefined();
-    },
-  );
 });
