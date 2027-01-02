@@ -188,6 +188,22 @@ describe("skills cli commands", () => {
     });
   });
 
+  it("reports the lint input to correct instead of suggesting Doctor", async () => {
+    await withTestDir({ prefix: "skills-lint-" }, async (workspace) => {
+      const missing = path.join(workspace, "missing");
+      for (const [args, message] of [
+        [[missing], `Cannot find the execution workspace directory: ${JSON.stringify(missing)}`],
+        [["--agent", " "], "--agent must not be blank"],
+      ] as const) {
+        const argv = ["node", "openclaw", "skills", "lint", ...args];
+        const error = await run(["lint", ...args]).catch((err: unknown) => err);
+        expect
+          .soft(formatCliFailureLines({ title: "The CLI command failed.", error, argv, env: {} }))
+          .toEqual([message]);
+      }
+    });
+  });
+
   it("lints the selected agent’s skills across non-Git source directories", async () => {
     await withTestDir({ prefix: "skills-lint-" }, async (workspace) => {
       const extra = path.join(workspace, "installed");
