@@ -82,7 +82,7 @@ it("retries a generated native list with complete mrkdwn and the same delivery o
   expect(postedMessage()).toMatchObject({
     text: "Before\n\n• *Parent*\n  • Child\n\nAfter",
     blocks: [
-      { type: "section" },
+      { type: "section", block_id: expect.stringMatching(/^openclaw_text_./) },
       {
         type: "rich_text",
         elements: [

@@ -4,6 +4,7 @@ import {
   readNonBlankString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { renderSlackBlockFallbackText } from "../blocks-fallback.js";
+import { hasSlackCompleteTextMarker } from "../markdown-lists.js";
 
 type SlackBlocksText = {
   text: string;
@@ -120,7 +121,7 @@ export function resolveSlackMessageText(
   let resolved = chooseSlackPrimaryText({
     messageText,
     blocksText: resolveSlackBlocksText(message.blocks),
-    hasList: hasSlackListBlock(message.blocks),
+    textIsComplete: hasSlackCompleteTextMarker(message.blocks),
   });
   for (const tableText of resolveSlackAttachmentTableTexts(message.attachments)) {
     resolved = appendDistinctSlackText(resolved, tableText);
@@ -128,60 +129,10 @@ export function resolveSlackMessageText(
   return resolved;
 }
 
-function hasSlackListBlock(blocks: unknown[] | undefined): boolean {
-  return (
-    blocks?.some((block) => {
-      const record = asOptionalRecord(block);
-      return (
-        record?.type === "rich_text" &&
-        Array.isArray(record.elements) &&
-        record.elements.some((element) => asOptionalRecord(element)?.type === "rich_text_list")
-      );
-    }) ?? false
-  );
-}
-
-function readSlackWords(text: string): string[] {
-  return text
-    .replace(/<([@#!][^|>\n]*)\|[^>\n]*>/gu, "<$1>")
-    .replace(/<(?![@#!])(?:[^|>\n]*\|)?([^>\n]*)>/gu, "$1")
-    .replace(/[*_~`]/gu, "")
-    .split(/\s+/u)
-    .filter(Boolean);
-}
-
-function containsWordsInOrder(text: string, expected: string): boolean {
-  const words = readSlackWords(text);
-  let cursor = 0;
-  return readSlackWords(expected).every((word) => {
-    const found = words.indexOf(word, cursor);
-    cursor = found + 1;
-    return found >= 0;
-  });
-}
-
-const EMOJI_RE =
-  /:[a-z0-9_+'-]+:(?::skin-tone-\d:)?|\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:\p{Emoji_Modifier}|\uFE0F|\u200D\p{Extended_Pictographic})*/giu;
-
-function keepsSlackBlocksDetail(messageText: string, blocksText: string): boolean {
-  const message = messageText.replace(EMOJI_RE, " :emoji: ");
-  const expected = blocksText
-    .replace(EMOJI_RE, " :emoji: ")
-    .replace(/<(?:mailto:|http:\/\/)?([^|>\n]+)\|([*_~]*)\1([*_~]*)>/gu, "$2$1$3");
-  const count = (text: string, pattern: RegExp) => text.match(pattern)?.length ?? 0;
-  return (
-    containsWordsInOrder(message, expected) &&
-    [...expected.matchAll(/<[^>\n]+/gu)].every(([token]) => message.includes(token)) &&
-    [/[*_~`]/gu, /\n/gu, /\s/gu].every(
-      (pattern) => count(message, pattern) >= count(expected, pattern),
-    )
-  );
-}
-
 function chooseSlackPrimaryText(params: {
   messageText: string | undefined;
   blocksText: SlackBlocksText | undefined;
-  hasList: boolean;
+  textIsComplete: boolean;
 }): string | undefined {
   const { messageText, blocksText } = params;
   if (!blocksText) {
@@ -189,6 +140,9 @@ function chooseSlackPrimaryText(params: {
   }
   if (!messageText) {
     return blocksText.text;
+  }
+  if (params.textIsComplete) {
+    return messageText;
   }
   if (blocksText.hasNativeData) {
     const comparableMessageText = messageText.replace(/\s+/g, " ").trim();
@@ -199,9 +153,6 @@ function chooseSlackPrimaryText(params: {
     return comparableBlocksText.startsWith(comparableMessageText)
       ? blocksText.text
       : `${messageText}\n${blocksText.text}`;
-  }
-  if (params.hasList && keepsSlackBlocksDetail(messageText, blocksText.text)) {
-    return messageText;
   }
   const preview = messageText.trim();
   return blocksText.text.length > preview.length &&

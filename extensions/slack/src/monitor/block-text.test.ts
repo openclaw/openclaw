@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { markdownToSlackMessages } from "../format.js";
+import { markdownToSlackMessages, markdownToSlackStreamBlocks } from "../format.js";
 import {
   hasSlackMessageTableBlock,
   resolveSlackBlocksText,
@@ -194,10 +194,18 @@ describe("reads lists back no worse than before native lists", () => {
       Object.entries(surroundings).map(([place, surround]) => ({
         name: `${list} ${place}`,
         markdown: surround(markdown),
+        native: list !== "numbers under a bullet",
       })),
     ),
-  )("keeps the complete text of a sent message: $name", ({ markdown }) => {
+  )("keeps the complete text of a sent message: $name", ({ markdown, native }) => {
     const [sent] = markdownToSlackMessages(markdown, 4000);
+    expect(
+      sent?.blocks?.some(
+        (block) =>
+          block.type === "rich_text" &&
+          block.elements.some((element) => element.type === "rich_text_list"),
+      ) ?? false,
+    ).toBe(native);
     for (const text of [sent?.text, linkedBySlack(sent?.text)]) {
       expect(resolveSlackMessageText({ text, blocks: sent?.blocks })).toBe(text);
     }
@@ -208,13 +216,21 @@ describe("reads lists back no worse than before native lists", () => {
     ["👩🏽‍💻", ":female-technologist::skin-tone-4:"],
     ["🇩🇪", ":flag-de:"],
     ["❤️", ":heart:"],
+    ["1️⃣", ":one:"],
   ])("keeps a sent list whole when Slack returns %s as %s", (emoji, name) => {
     const [sent] = markdownToSlackMessages(
-      `Runbook https://example.com/releases/rollout/production\n\n- ${emoji} Stage\n- Deploy`,
+      `Runbook https://example.com/releases/rollout/production\n\n7. ${emoji} Stage\n   - Check\n8. Deploy`,
       4000,
     );
+    expect(sent?.blocks).toBeDefined();
     const stored = sent?.text.replace(emoji, name);
     expect(resolveSlackMessageText({ text: stored, blocks: sent?.blocks })).toBe(stored);
+  });
+
+  it("reads a list in a live card from its blocks, not from Slack's own text", () => {
+    const blocks = markdownToSlackStreamBlocks("1. Stage\n   - Check\n2. Deploy");
+    expect(blocks?.map(({ type }) => type)).toEqual(["rich_text"]);
+    expect(resolveSlackMessageText({ text: "Working", blocks })).toBe("Stage\nCheck\nDeploy");
   });
 
   const text = (value: string) => ({ type: "text", text: value });
@@ -289,6 +305,17 @@ describe("reads lists back no worse than before native lists", () => {
         ...typed(list("bullet", 0, ["Fix login"])),
       ],
       main: "Plan\n<https://example.com/a|https://example.com/a>\nFix login",
+    },
+    {
+      name: "another app's emoji",
+      message: "• 🐱",
+      blocks: typed({
+        type: "rich_text_list",
+        style: "bullet",
+        indent: 0,
+        elements: [{ type: "rich_text_section", elements: [{ type: "emoji", name: "warning" }] }],
+      }),
+      main: ":warning:",
     },
     {
       name: "a mention label only the blocks have",

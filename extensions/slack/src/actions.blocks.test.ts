@@ -110,6 +110,7 @@ describe("Slack edits", () => {
       update(text, [
         {
           type: "rich_text",
+          block_id: expect.stringMatching(/^openclaw_text_./),
           elements: [
             {
               type: "rich_text_list",
@@ -166,7 +167,11 @@ describe("Slack edits", () => {
     });
     expect(client.chat.update).toHaveBeenCalledExactlyOnceWith(
       update("• Parent\n  • Child", [
-        { type: "rich_text", elements: [bullet(0, "Parent"), bullet(1, "Child")] },
+        {
+          type: "rich_text",
+          block_id: expect.stringMatching(/^openclaw_text_./),
+          elements: [bullet(0, "Parent"), bullet(1, "Child")],
+        },
       ]),
     );
   });

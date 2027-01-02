@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type {
   KnownBlock,
   RichTextBlock,
@@ -5,6 +6,7 @@ import type {
   RichTextLink,
   RichTextList,
 } from "@slack/types";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { MarkdownIR, MarkdownLinkSpan } from "openclaw/plugin-sdk/text-chunking";
 import { isAllowedSlackAngleToken } from "./angle-tokens.js";
 import { SLACK_MAX_BLOCKS } from "./blocks-input.js";
@@ -12,6 +14,18 @@ import { SLACK_SECTION_TEXT_MAX } from "./presentation.js";
 
 const SLACK_INLINE_TOKEN =
   /<([^>\n]+)>|((?<![\w/])(?:https?:\/\/|www\.)[^\s<>]+|(?<![\w.+-])[\w.+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+)|:([a-z0-9_+-]+):(?!\/\/)/giu;
+
+const SLACK_COMPLETE_TEXT_BLOCK_ID_PREFIX = "openclaw_text_";
+
+export function markSlackTextComplete(blocks: readonly KnownBlock[]): KnownBlock[] {
+  const blockId = `${SLACK_COMPLETE_TEXT_BLOCK_ID_PREFIX}${randomUUID()}`;
+  return blocks.map((block, index) => (index === 0 ? { ...block, block_id: blockId } : block));
+}
+
+export function hasSlackCompleteTextMarker(blocks: readonly unknown[] | undefined): boolean {
+  const blockId = asOptionalRecord(blocks?.[0])?.block_id;
+  return typeof blockId === "string" && blockId.startsWith(SLACK_COMPLETE_TEXT_BLOCK_ID_PREFIX);
+}
 
 export type SlackNativeListProjection = {
   text: string;

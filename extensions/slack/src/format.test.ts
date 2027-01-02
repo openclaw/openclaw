@@ -5,6 +5,7 @@ import {
   markdownToSlackMrkdwnChunks,
   markdownToSlackStreamBlocks,
   normalizeSlackOutboundText,
+  type SlackMarkdownMessage,
 } from "./format.js";
 import { escapeSlackMrkdwn } from "./monitor/mrkdwn.js";
 
@@ -322,6 +323,13 @@ describe("escapeSlackMrkdwn", () => {
 });
 
 describe("Slack Markdown message lists", () => {
+  const readMarkedBlocks = (message: SlackMarkdownMessage | undefined) => {
+    const [first, ...rest] = message?.blocks ?? [];
+    expect(first?.block_id).toMatch(/^openclaw_text_./);
+    const { block_id: _marker, ...block } = first ?? {};
+    return [block, ...rest];
+  };
+
   const item = (text: string) => ({
     type: "rich_text_section",
     elements: [{ type: "text", text }],
@@ -354,7 +362,7 @@ describe("Slack Markdown message lists", () => {
       ],
     ],
   ] as const)("renders list structure for %s", (markdown, elements) => {
-    expect(markdownToSlackMessages(markdown, 4000)[0]?.blocks).toEqual([
+    expect(readMarkedBlocks(markdownToSlackMessages(markdown, 4000)[0])).toEqual([
       { type: "rich_text", elements },
     ]);
   });
@@ -364,7 +372,7 @@ describe("Slack Markdown message lists", () => {
       "- **Bold** and *italic* [link](https://example.com) :sparkles: <@U123> <#C123|general> `<@U999> :wave:`",
       4000,
     );
-    expect(message?.blocks).toEqual([
+    expect(readMarkedBlocks(message)).toEqual([
       {
         type: "rich_text",
         elements: [
@@ -408,7 +416,7 @@ describe("Slack Markdown message lists", () => {
         .join("")
         .trim(),
     ).toBe(`7. ${first}\n8. ${second}`);
-    expect(messages.map(({ blocks }) => blocks)).toEqual([
+    expect(messages.map(readMarkedBlocks)).toEqual([
       [{ type: "rich_text", elements: [{ ...list("ordered", 0, first), offset: 6 }] }],
       [{ type: "rich_text", elements: [{ ...list("ordered", 0, second), offset: 7 }] }],
     ]);
@@ -420,7 +428,7 @@ describe("Slack Markdown message lists", () => {
     const messages = markdownToSlackMessages(`- ${first}\n  - Child\n    - ${second}`, 120, {
       chunkMode: "newline",
     });
-    expect(messages.map(({ blocks }) => blocks)).toEqual([
+    expect(messages.map(readMarkedBlocks)).toEqual([
       [{ type: "rich_text", elements: [list("bullet", 0, first), list("bullet", 1, "Child")] }],
       [{ type: "rich_text", elements: [list("bullet", 2, second)] }],
     ]);
@@ -451,7 +459,7 @@ describe("Slack Markdown message lists", () => {
       "- See https://example.com/a_(b). or www.example.org, mail ops@example.com `https://code.example`",
       4000,
     );
-    expect(message?.blocks).toEqual([
+    expect(readMarkedBlocks(message)).toEqual([
       {
         type: "rich_text",
         elements: [
@@ -482,7 +490,9 @@ describe("Slack Markdown message lists", () => {
 
   it("keeps an explicit link whose label is inline code", () => {
     expect(
-      markdownToSlackMessages("- [`README.md`](https://example.com/readme)", 4000)[0]?.blocks,
+      readMarkedBlocks(
+        markdownToSlackMessages("- [`README.md`](https://example.com/readme)", 4000)[0],
+      ),
     ).toEqual([
       {
         type: "rich_text",
@@ -512,7 +522,7 @@ describe("Slack Markdown message lists", () => {
 
   it("keeps the whole angle-link label after its first pipe", () => {
     const [message] = markdownToSlackMessages("- <https://example.com|CI | release>", 4000);
-    expect(message?.blocks).toEqual([
+    expect(readMarkedBlocks(message)).toEqual([
       {
         type: "rich_text",
         elements: [
@@ -547,7 +557,7 @@ describe("Slack Markdown message lists", () => {
   );
 
   it("links a bare URL that follows a colon", () => {
-    expect(markdownToSlackMessages("- Docs:https://a.com", 4000)[0]?.blocks).toEqual([
+    expect(readMarkedBlocks(markdownToSlackMessages("- Docs:https://a.com", 4000)[0])).toEqual([
       {
         type: "rich_text",
         elements: [
@@ -616,7 +626,7 @@ describe("Slack Markdown message lists", () => {
   });
 
   it("keeps whitespace owned by trailing inline code", () => {
-    expect(markdownToSlackMessages("- `x `\n- y  ", 4000)[0]?.blocks).toEqual([
+    expect(readMarkedBlocks(markdownToSlackMessages("- `x `\n- y  ", 4000)[0])).toEqual([
       {
         type: "rich_text",
         elements: [
@@ -650,7 +660,7 @@ describe("Slack Markdown message lists", () => {
         `Before ${mention}\n\n- Inside ${mention}\n\nAfter ${mention}`,
         4000,
       );
-      expect(message?.blocks).toEqual([
+      expect(readMarkedBlocks(message)).toEqual([
         { type: "section", text: { type: "mrkdwn", text: `Before ${mention}`, verbatim: true } },
         { type: "rich_text", elements: [list("bullet", 0, `Inside ${mention}`)] },
         { type: "section", text: { type: "mrkdwn", text: `After ${mention}`, verbatim: true } },
@@ -663,7 +673,7 @@ describe("Slack Markdown message lists", () => {
       "See **https://example.com/a?b=1&c=2**, www.example.org, ops@example.com, <https://example.net> and `https://code.example`.\n\n- Item",
       4000,
     );
-    expect(message?.blocks?.[0]).toEqual({
+    expect(readMarkedBlocks(message)[0]).toEqual({
       type: "section",
       text: {
         type: "mrkdwn",
@@ -687,7 +697,7 @@ describe("Slack Markdown message lists", () => {
       "**Before**\n\n- List\n\n```text\n- code\n1. code\n```\n\nAfter",
       4000,
     );
-    expect(message?.blocks).toEqual([
+    expect(readMarkedBlocks(message)).toEqual([
       { type: "section", text: { type: "mrkdwn", text: "*Before*", verbatim: true } },
       { type: "rich_text", elements: [list("bullet", 0, "List")] },
       {
@@ -800,7 +810,7 @@ describe("Slack Markdown message lists", () => {
   ])("leaves an answer with %s to Slack's Markdown stream", (_name, prefix) => {
     const steps = "1. First\n   - Child\n2. Second";
     expect(markdownToSlackStreamBlocks(`Intro\n\n${steps}`)).toEqual(
-      markdownToSlackMessages(`Intro\n\n${steps}`, Number.POSITIVE_INFINITY)[0]?.blocks,
+      readMarkedBlocks(markdownToSlackMessages(`Intro\n\n${steps}`, Number.POSITIVE_INFINITY)[0]),
     );
     expect(markdownToSlackStreamBlocks(`${prefix}${steps}`)).toBeUndefined();
   });

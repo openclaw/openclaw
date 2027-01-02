@@ -23,6 +23,7 @@ import { isAllowedSlackAngleToken } from "./angle-tokens.js";
 import {
   isSlackRichTextUrl,
   isListMisrenderedBySlackMarkdown,
+  markSlackTextComplete,
   projectSlackNativeListText,
   renderSlackMarkdownLists,
   renderSlackMarkdownTextBlock,
@@ -516,7 +517,9 @@ export function markdownToSlackMessages(
   options: SlackMarkdownOptions & { chunkMode?: ChunkMode } = {},
 ): SlackMarkdownMessage[] {
   const renderSource = (source: string) =>
-    renderSlackMarkdownChunks(prepareSlackMarkdownIR(source, options), limit, true);
+    renderSlackMarkdownChunks(prepareSlackMarkdownIR(source, options), limit, true).map(
+      ({ text, blocks }) => (blocks ? { text, blocks: markSlackTextComplete(blocks) } : { text }),
+    );
   if (options.chunkMode !== "newline") {
     return renderSource(markdown);
   }
@@ -543,9 +546,10 @@ export function markdownToSlackStreamBlocks(
   ) {
     return undefined;
   }
+  const prepared = prepareSlackMarkdownIR(markdown, options);
   return (
-    markdownToSlackMessages(markdown, Number.POSITIVE_INFINITY, options)[0]?.blocks ??
-    renderSlackMarkdownTextBlock(prepareSlackMarkdownIR(markdown, options), renderSlackProseMrkdwn)
+    renderSlackMarkdownChunks(prepared, Number.POSITIVE_INFINITY, true)[0]?.blocks ??
+    renderSlackMarkdownTextBlock(prepared, renderSlackProseMrkdwn)
   );
 }
 
