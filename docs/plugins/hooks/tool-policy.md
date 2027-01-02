@@ -306,7 +306,7 @@ you trust.
 
 ### Tool call observation
 
-`after_tool_call` observes a tool call that has already run. It receives the same context
+`after_tool_call` observes a completed or refused tool call. It receives the same context
 type as `before_tool_call` (`PluginHookToolContext`); the fields present depend on the
 harness. `params` includes changes made by `before_tool_call`.
 
@@ -319,6 +319,7 @@ type AfterToolCallEvent = {
   result?: unknown;
   error?: string;
   durationMs?: number;
+  rejected?: boolean;
 };
 ```
 
@@ -330,6 +331,19 @@ It is an observation hook, so it cannot change what already happened:
 
 A missing `error` does not prove that the tool succeeded. If an event has neither `result`
 nor `error`, treat the outcome as unknown.
+
+`rejected: true` means nothing ran: the model named a tool the run never
+offered, the harness refused it on its own, and `result` holds the harness's
+refusal text rather than tool output. `error` does not distinguish that case,
+because a tool that ran and failed carries the same harness-supplied message.
+The host sets `rejected` only from the run's own offered-tool registry, and
+omits it whenever that set is not known to be complete, so a missing field
+means unknown rather than "the call ran". It is also omitted for tools the
+harness does not dispatch itself, such as a search the provider runs on its own
+servers: the harness cannot refuse those, so they are never marked. A handler that treats tool results as
+content should skip a rejected call entirely, and must not reconstruct the
+signal from `error` or from text inside `result`, which the called tool
+authors.
 
 Do not use this hook to enforce policy; use `before_tool_call`.
 
