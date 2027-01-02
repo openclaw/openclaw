@@ -68,9 +68,9 @@ function query(db: EngineConnection) {
   return getNodeSqliteKysely<CronRunReceiptDatabase>(db);
 }
 
-function loadJobs(db: EngineConnection, storeKey: string) {
+function loadJobs(db: EngineConnection, storeKey: string, jobIds?: ReadonlySet<string>) {
   const jobs = loadedCronStoreFromRows(
-    loadCronRows(db, storeKey, undefined, { includeGrantDefinitionProjection: true }),
+    loadCronRows(db, storeKey, jobIds, { includeGrantDefinitionProjection: true }),
   ).store.jobs;
   const { repairJobIds } = loadCronRuntimeAuthorities({ db, storeKey, jobs });
   if (repairJobIds.length > 0) {
@@ -361,12 +361,7 @@ export function drainCronQueueInWorker(
         requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
       }
       const receiptSchema = prepareCronRunReceiptWriteSchema(db);
-      const result = drainCronQueueInDatabase(
-        db,
-        input,
-        loadJobs(db, input.storeKey),
-        receiptSchema,
-      );
+      const result = drainCronQueueInDatabase(db, input, receiptSchema);
       if (hasEvents) {
         requestSqliteWorkerOperationAdmission({ stage: "commit", facts: undefined });
       }
@@ -380,12 +375,11 @@ export function drainCronQueueInWorker(
 function drainCronQueueInDatabase(
   db: EngineConnection,
   input: CronRunQueueOperations["cron.drainQueue"]["input"],
-  jobs: Map<string, CronStoredJob>,
   receiptSchema: CronRunReceiptWriteSchema,
+  batchJobs?: Map<string, CronStoredJob>,
   freshReceipts?: Set<string>,
 ): CronRunQueueOperations["cron.drainQueue"]["output"] {
   const contexts = new Map(input.requests.map((request) => [request.receiptId, request]));
-  const jobOrder = new Map([...jobs.keys()].map((jobId, index) => [jobId, index]));
   const rows = executeSqliteQuerySync(
     db,
     query(db)
@@ -403,6 +397,9 @@ function drainCronQueueInDatabase(
       .orderBy("started_at_ms")
       .orderBy("job_id"),
   ).rows;
+  const receiptJobIds = batchJobs ? undefined : new Set(rows.map((row) => row.job_id));
+  const jobs = batchJobs ?? loadJobs(db, input.storeKey, receiptJobIds);
+  const jobOrder = new Map([...jobs.keys()].map((jobId, index) => [jobId, index]));
   const cancelled = rows
     .filter((row) => row.status === "skipped")
     .map((row) => ({
@@ -429,6 +426,18 @@ function drainCronQueueInDatabase(
     skipped: cancelled,
   };
   let checkingCount = [...jobs.values()].filter(isCheckingCondition).length;
+  if (
+    receiptJobIds &&
+    checkingCount < MAX_CONCURRENT_CONDITION_CHECKS &&
+    queued.some((receipt) => jobs.get(receipt.jobId)?.trigger !== undefined)
+  ) {
+    const otherRuns = loadCronRows(db, input.storeKey, undefined, {
+      includeGrantDefinitionProjection: true,
+      runningOutside: receiptJobIds,
+    });
+    checkingCount +=
+      loadedCronStoreFromRows(otherRuns).store.jobs.filter(isCheckingCondition).length;
+  }
   const { hasRunSlot, takeRunSlot, promotedReceiptIds } = createCronRunSlots(
     { ...input, db },
     receipts,
@@ -632,8 +641,8 @@ export function requestAndDrainCronRunsInWorker(
       const drained = drainCronQueueInDatabase(
         db,
         { ...input, ...queue },
-        jobs,
         receiptSchema,
+        jobs,
         new Set(requested.accepted.map(({ runReceipt }) => runReceipt.receiptId)),
       );
       for (const { job } of requested.accepted) {

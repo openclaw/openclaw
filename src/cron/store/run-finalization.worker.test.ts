@@ -1,6 +1,9 @@
 import { expect, it, vi } from "vitest";
 import { createDueIsolatedJob } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import {
+  observeHostDataSql,
+  trackSqliteStatementExecutions,
+} from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import * as bundledChannels from "../../channels/plugins/bundled.js";
 import { runWithSqliteWorkerStateContext as withWorkerState } from "../../infra/sqlite-worker-state-context.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -15,6 +18,7 @@ import {
   createDirectOutboundTestAdapter,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
+import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { readCronRunHistoryPageForTests } from "../run-history.test-support.js";
@@ -519,6 +523,20 @@ it("keeps requested occurrences and siblings intact when activation rolls back",
   });
 });
 
+function measureDrain(...[database, input]: Parameters<typeof drainCronQueueInWorker>) {
+  const reads = trackSqliteStatementExecutions(
+    requireNativeSqliteDatabase(database.db),
+    ["jobs"],
+    (sql) => (/^select\b/i.test(sql) && sql.includes('"cron_jobs"') ? "jobs" : null),
+  );
+  try {
+    const result = drainCronQueueInWorker(database, input);
+    return { ...result, jobRows: reads.rowCounts.jobs };
+  } finally {
+    reads.restore();
+  }
+}
+
 it("preserves capacity and cancellation contexts when draining receipts", async () => {
   await withOpenClawTestState({ label: "cron-drain-receipt-reads" }, async (fixture) => {
     const storeKey = fixture.statePath("cron", "local.json");
@@ -538,12 +556,7 @@ it("preserves capacity and cancellation contexts when draining receipts", async 
       const request = (key: string, entries: typeof requests) =>
         requestCronRunsInWorker(database, { storeKey: key, nowMs: now, requests: entries });
       const drain = (contexts: typeof requests, maxConcurrentRuns: number, nowMs = now + 3) =>
-        drainCronQueueInWorker(database, {
-          storeKey,
-          nowMs,
-          requests: contexts,
-          maxConcurrentRuns,
-        });
+        measureDrain(database, { storeKey, nowMs, requests: contexts, maxConcurrentRuns });
       request(storeKey, [blocker!]);
       expect(drain([], 1, now + 1).launches.map(({ job }) => job.id)).toEqual(["blocker"]);
       expect(request(storeKey, [second!, cancelled!, omitted!, first!, first!]).rejected).toEqual([
@@ -568,18 +581,57 @@ it("preserves capacity and cancellation contexts when draining receipts", async 
       }
       const withoutContexts = drain([], 2);
       const withContexts = drain([cancelled!, foreign], 3);
+      expect(withoutContexts.jobRows).toBe(3);
+      expect(withContexts.jobRows).toBe(4);
       expect(withoutContexts.launches.map(({ job }) => job.id)).toEqual(["z-first"]);
       expect(withoutContexts.launches[0]?.job.state.lastError).toBe("previous run failed");
       expect(withContexts.launches.map(({ job }) => job.id)).toEqual(["a-second"]);
       expect(withoutContexts.skipped).toEqual([]);
       expect(
-        withContexts.skipped.map(({ runReceipt, error }) => [runReceipt.receiptId, error]),
-      ).toEqual([[cancelled!.receiptId, ""]]);
+        withContexts.skipped.map(({ job, runReceipt, error }) => [
+          job?.id,
+          runReceipt.receiptId,
+          error,
+        ]),
+      ).toEqual([["cancelled", cancelled!.receiptId, ""]]);
     });
   });
 });
 
 const quiet = { script: "return { fire: false }" };
+
+it("counts receiptless checks without reloading queued jobs or reading idle jobs", async () => {
+  await withOpenClawTestState({ label: "cron-drain-other-checks" }, async (fixture) => {
+    const storeKey = fixture.statePath("cron", "jobs.json");
+    const checks = ["a", "b", "c"].map((id) =>
+      queueJob(id, now, {
+        trigger: quiet,
+        state: { runningAtMs: now, runningReceiptId: id, conditionCheckReceiptId: id },
+      }),
+    );
+    const next = queueJob("next", now, { trigger: quiet });
+    const jobs = [...checks, next, queueJob("idle", now)];
+    await saveCronStore(storeKey, { version: 1, jobs });
+    await closeOpenClawStateDatabaseAsync();
+    const database = openOpenClawStateDatabase();
+    withWorkerState({ environment: { OPENCLAW_STATE_DIR: fixture.stateDir } }, () => {
+      const requests = [scheduled(storeKey, next, now)];
+      expect(
+        requestCronRunsInWorker(database, { storeKey, nowMs: now, requests }).accepted,
+      ).toHaveLength(1);
+      const result = measureDrain(database, {
+        storeKey,
+        nowMs: now + 1,
+        requests: [],
+        maxConcurrentRuns: 1,
+      });
+      expect(result.launches).toEqual([]);
+      expect(result.jobRows).toBe(checks.length + 1);
+      const saved = loadCronStoreFromDatabase(database.db, storeKey).store.jobs;
+      expect(saved.find((job) => job.id === next.id)?.state.queuedAtMs).toBe(now);
+    });
+  });
+});
 
 it("keeps checks beyond three queued in due order, off the run slots", async () => {
   await withOpenClawTestState({ label: "cron-condition-checks" }, async (fixture) => {
