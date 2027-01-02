@@ -16,6 +16,7 @@ import {
 } from "../../agents/prepared-model-runtime-generation-scope.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
+import { getSubagentRunsForChildSession } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import {
   resolveReplySourceTurnId,
@@ -518,6 +519,17 @@ async function executeAgentRun(
         finalizePreparedAgentRunUserTurn(prepared.userTurn);
         const borrow = createPreparedModelRuntimeSnapshotBorrow(preparedModelRuntimeLease.snapshot);
         snapshotBorrow = borrow;
+        const key = params.resolvedSessionKey;
+        if (key && prepared.userTurn.replyExpectation === "allow-authored-silence") {
+          for (const run of getSubagentRunsForChildSession(key, params.activeSessionAgentId)) {
+            const open =
+              run.execution.status !== "terminal" || run.pauseReason === "sessions_yield";
+            if (open && (run.completion?.required || run.expectsCompletionMessage)) {
+              prepared.userTurn.replyExpectation = "result-required";
+              break;
+            }
+          }
+        }
         await dispatchAdmittedAgentRun(
           withAgentRunDispatchExecutionIdentity(
             {

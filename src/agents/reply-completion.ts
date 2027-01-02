@@ -1,7 +1,7 @@
 import { setReplyPayloadMetadata, type ReplyPayload } from "../auto-reply/reply-payload.js";
 import { normalizeChatType } from "../channels/chat-type.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
-import type { SessionEntry } from "../config/sessions/types.js";
+import type { SessionAcpMeta, SessionEntry } from "../config/sessions/types.js";
 import { resolveSilentReplySettings } from "../config/silent-reply.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSubagentSessionKey } from "../routing/session-key.js";
@@ -37,6 +37,7 @@ export type {
 export function isRequiredReplyExpectation(expectation: ReplyExpectation | undefined): boolean {
   return expectation === "required" || expectation === "result-required";
 }
+export type CommandReplyExpectation = ReplyExpectation | "allow-authored-silence";
 export type ReplyDeliveryObserver = (
   minimumAssistantMessageIndex?: number,
   refusedAssistantMessageIndex?: number,
@@ -88,16 +89,26 @@ export function resolveCompletionInputReplyExpectation(
 export function resolveCommandReplyExpectation(params: {
   cfg: OpenClawConfig;
   sessionKey?: string;
-  sessionEntry?: Pick<SessionEntry, "chatType" | "spawnDepth" | "spawnedBy">;
+  sessionEntry?: Pick<SessionEntry, "chatType" | "spawnDepth" | "spawnedBy" | "parentSessionKey">;
+  acpMeta?: SessionAcpMeta;
   messageChannel?: string;
   opts: {
     lane?: string;
     privateCompletion?: true;
     inputProvenance?: InputProvenance;
-    replyExpectation?: ReplyExpectation;
+    replyExpectation?: CommandReplyExpectation;
   };
 }): ReplyExpectation | undefined {
   const provenance = params.opts.inputProvenance;
+  const isSubagentWork =
+    isSubagentSessionKey(params.sessionKey) && provenance?.kind !== "external_user";
+  if (params.opts.replyExpectation === "allow-authored-silence") {
+    return params.opts.privateCompletion ||
+      isSubagentWork ||
+      isSubagentSessionFromEntry(params.sessionKey ?? "", params.sessionEntry, params.acpMeta)
+      ? "result-required"
+      : "required";
+  }
   if (
     provenance?.kind === "inter_session" &&
     (provenance.sourceTool === "subagent_announce" || provenance.sourceTool === "subagent_settle")
@@ -117,7 +128,7 @@ export function resolveCommandReplyExpectation(params: {
   ) {
     return "required";
   }
-  if (isSubagentSessionKey(params.sessionKey) && provenance?.kind !== "external_user") {
+  if (isSubagentWork) {
     return "result-required";
   }
   if (isExecCompletionInputProvenance(provenance)) {
@@ -218,6 +229,7 @@ export function isOptionalTopLevelSettleWake(
 
 export function shouldDeliverMissingReplyNotice(
   params: Parameters<typeof resolveReplyExpectation>[0] & {
+    missingReplyNoticeExpectation?: ReplyExpectation;
     currentInboundEventKind?: InboundEventKind;
     oneShotCliRun?: boolean;
   },
@@ -225,7 +237,7 @@ export function shouldDeliverMissingReplyNotice(
   if (readReplyOperationAcceptedUserReply(params.replyOperation)) {
     return true;
   }
-  const expectation = resolveReplyExpectation(params);
+  const expectation = params.missingReplyNoticeExpectation ?? resolveReplyExpectation(params);
   return (
     (expectation === "required" ||
       (params.oneShotCliRun === true && expectation === "result-required")) &&

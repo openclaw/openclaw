@@ -256,6 +256,7 @@ export const AgentParamsSchema = closedObject({
   ),
   thinking: Type.Optional(Type.String()),
   deliver: Type.Optional(Type.Boolean()),
+  replyExpectation: Type.Optional(Type.Literal("optional")),
   attachments: Type.Optional(Type.Array(Type.Unknown())),
   channel: Type.Optional(Type.String()),
   replyChannel: Type.Optional(Type.String()),

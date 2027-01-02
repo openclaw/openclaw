@@ -111,6 +111,50 @@ export function registerCommandReplyPolicyTests({
     },
   );
 
+  it.each([
+    ["subagent", undefined, "none", "NO_REPLY"],
+    ["subagent", undefined, "none", ""],
+    [undefined, undefined, undefined, "NO_REPLY"],
+    ["subagent", "generic", "generic", "NO_REPLY"],
+  ] as const)(
+    "keeps the CLI silence prompt on lane %s with override %s (expected %s) for %j",
+    async (lane, silentReplyPromptMode, expected, text) => {
+      const sessionKey = "agent:main:discord:channel:wake";
+      const sessionEntry = makeSessionEntry("wake");
+      const sessionStore = await seedSessionStore(sessionKey, sessionEntry);
+      for (const replyExpectation of [undefined, "allow-authored-silence"] as const) {
+        cliRunner.mockImplementationOnce(runPreparedAttempt);
+        execute.mockResolvedValueOnce(
+          text
+            ? { text, rawText: text }
+            : {
+                text,
+                didSendViaMessagingTool: true,
+                messagingToolSentTargets: [
+                  { tool: "message", to: "wake", sourceReplyFinal: false },
+                ],
+              },
+        );
+        const result = await runStoredAttempt({
+          providerOverride: "claude-cli",
+          modelOverride: "opus",
+          sessionEntry,
+          sessionKey,
+          sessionStore,
+          messageChannel: "discord",
+          opts: { lane, silentReplyPromptMode, replyExpectation },
+        });
+        expect(cliRunner.mock.calls.at(-1)?.[0].silentReplyPromptMode).toBe(expected);
+        if (!text) {
+          expect(result.meta.error?.kind).toBe("incomplete_turn");
+          expect(result.payloads).toBeUndefined();
+        } else if (replyExpectation) {
+          expect(result.meta.terminalReply).toEqual({ disposition: "silent" });
+        }
+      }
+    },
+  );
+
   it("preserves a genuine CLI failure while consuming a private completion", async () => {
     const sessionKey = "agent:main:direct:failed-private-completion";
     const sessionEntry = makeSessionEntry("failed-private-completion");

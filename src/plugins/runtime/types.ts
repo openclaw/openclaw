@@ -30,6 +30,7 @@ type SubagentRunParams = {
   lane?: string;
   lightContext?: boolean;
   deliver?: boolean;
+  replyExpectation?: "optional";
   completionDelivery?: "current-requester";
   idempotencyKey?: string;
   cwd?: string;
