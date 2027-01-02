@@ -544,7 +544,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         !hasFallback || retry.failoverEligible === false || retry.closingRequest === true;
       const connectionFailed = !retry.providerAnswered && retry.reason === "timeout";
       if (
-        (!hasFallback || retry.failoverEligible === false || modelWorkState.waitsForNetwork) &&
+        (noFallbackAvailable || modelWorkState.waitsForNetwork) &&
         connectionFailed &&
         (await isOffline())
       ) {
@@ -715,7 +715,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       const idleRetryLimit =
         !retry.idleTimedOut || transientRetryBudget !== undefined
           ? undefined
-          : hasFallback
+          : hasFallback && !retry.closingRequest
             ? MAX_SILENT_MODEL_RETRIES_WITH_FALLBACK
             : MAX_SILENT_MODEL_RETRIES;
       if (

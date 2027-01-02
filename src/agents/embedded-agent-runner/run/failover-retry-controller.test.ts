@@ -982,6 +982,18 @@ it("waits out an outage longer than the retry window without a retry or its capa
   expect(controller.transientRetryCount).toBe(0);
 });
 
+it("waits for the network in a closing request although a backup is configured", async () => {
+  mocks.isNetworkOffline.mockReset().mockResolvedValueOnce(true).mockResolvedValue(false);
+  const onWait = vi.fn();
+  controller = createRetryController({
+    fallbackConfigured: true,
+    runtime: remoteRuntime,
+    runParams: { isFinalFallbackAttempt: false },
+  });
+  await checkRetry({ ...idleRetry, closingRequest: true, onWait });
+  expect(onWait).toHaveBeenCalledExactlyOnceWith("offline");
+});
+
 it("stops waiting for the network when the run is stopped", async () => {
   const stop = new AbortController();
   mocks.isNetworkOffline.mockResolvedValue(true);
