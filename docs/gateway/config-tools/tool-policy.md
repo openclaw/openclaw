@@ -252,7 +252,7 @@ For example, to send one model's unapproved commands to the [exec reviewer](/too
 }
 ```
 
-The reviewer uses `tools.exec.reviewer.model`, or the agent's primary model. Native Codex sessions use `tools.exec.mode` instead.
+The reviewer uses `tools.exec.reviewer.model` if set, otherwise the agent's primary model or, for an ACP default, the first usable configured fallback. Native Codex sessions use `tools.exec.mode` instead.
 
 ## `tools.toolsBySender`
 

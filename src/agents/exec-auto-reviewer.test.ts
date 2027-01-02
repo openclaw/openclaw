@@ -2,11 +2,18 @@ import assert from "node:assert/strict";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import type { ModelsConfig } from "../config/types.models.js";
+import { runWithOperatorToolGatewayAuthority } from "../gateway/operator-tool-gateway-authority.js";
 import type { BoardWidgetAutoReviewInput } from "../infra/exec-auto-review.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { input, preparedModel, response } from "./exec-auto-review.test-support.js";
 import { createModelExecAutoReviewer as createProductionReviewer } from "./exec-auto-reviewer.js";
+import { createOperationalRunInstanceRef } from "./operational-run-instance.js";
+import { setScheduledRunAccessPolicy } from "./scheduled-run-access-policy.js";
 import * as completionRuntime from "./simple-completion-runtime.js";
+import { completionModelDefinition } from "./simple-completion.test-support.js";
+import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -149,6 +156,161 @@ describe("parseExecAutoReviewResponse", () => {
 });
 
 describe("createModelExecAutoReviewer", () => {
+  type PrepareRequest = Parameters<
+    typeof completionRuntime.acquireSimpleCompletionModelForAgent
+  >[0];
+  const firstRef = "openrouter/first";
+  const secondRef = "openrouter/second";
+  const both = [firstRef, secondRef];
+  it.each([
+    { name: "ACP primary", attempts: [firstRef], expected: "allow-once" },
+    {
+      name: "ACP runtime without primary",
+      acp: true,
+      attempts: [firstRef],
+      expected: "allow-once",
+    },
+    {
+      name: "ACP before catalog",
+      acp: true,
+      catalog: true,
+      attempts: [firstRef],
+      expected: "allow-once",
+    },
+    { name: "Antigravity overlay", overlay: true, attempts: [firstRef], expected: "allow-once" },
+    { name: "first unavailable", missing: [firstRef], attempts: both, expected: "allow-once" },
+    { name: "deny is final", verdict: "deny", attempts: [firstRef], expected: "deny" },
+    { name: "ask is final", verdict: "ask", attempts: [firstRef], expected: "ask" },
+    { name: "none available", missing: both, attempts: [...both, undefined], expected: "ask" },
+    {
+      name: "catalog restored after misses",
+      acp: true,
+      catalog: true,
+      missing: both,
+      attempts: [...both, undefined],
+      expected: "allow-once",
+    },
+    { name: "role forbids first", role: "chat", attempts: both, expected: "allow-once" },
+    {
+      name: "scheduled role forbids first",
+      role: "scheduled",
+      attempts: both,
+      expected: "allow-once",
+    },
+    {
+      name: "scheduled policy cannot replace missing operator authority",
+      role: "unbound",
+      attempts: [undefined],
+      expected: "ask",
+    },
+  ])(
+    "ACP reviewer: $name",
+    async ({ acp, catalog, overlay, missing, role, verdict, attempts, expected }) => {
+      const fallbacks = [firstRef, secondRef];
+      const main = acp
+        ? { runtime: { type: "acp" as const }, model: { fallbacks } }
+        : { model: { primary: "acp-antigravity/fixture", fallbacks } };
+      const providers: ModelsConfig["providers"] = catalog
+        ? {
+            fixture: {
+              baseUrl: "https://example.test",
+              models: [completionModelDefinition({ id: "catalog-first" })],
+            },
+          }
+        : overlay
+          ? { "acp-antigravity": { baseUrl: "", models: [] } }
+          : undefined;
+      const prepare = vi.fn(async (params: PrepareRequest) => {
+        const selection = completionRuntime.resolveSimpleCompletionSelectionForAgent(params);
+        if (!selection || (!params.modelRef && !catalog)) {
+          return { error: "primary unavailable" };
+        }
+        params.assertSelectionAllowed?.(selection);
+        return missing?.includes(selection.modelId)
+          ? { error: "missing credentials" }
+          : preparedModel(selection.modelId);
+      });
+      const complete = vi.fn(async ({ model }: { model: { id: string } }) =>
+        response(verdict, "low", model.id),
+      );
+      const reviewer = withCompletion(prepare, complete, {
+        agentId: "main",
+        cfg: { agents: { entries: { main } }, models: { providers } },
+      });
+      const policy = createTestOperatorAuthority({
+        profileId: "reviewer-test",
+        scopes: ["operator.write"],
+        modelPolicy: { models: [], allows: ({ model }) => model !== firstRef },
+      });
+      const operationalRunInstance = createOperationalRunInstanceRef("review");
+      if (role === "scheduled" || role === "unbound") {
+        setScheduledRunAccessPolicy(operationalRunInstance, policy);
+      }
+      const result = await withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey: "agent:main:review",
+          operationalRunInstance,
+          operatorAuthority: role === "chat" ? policy : undefined,
+        },
+        () =>
+          role === "unbound"
+            ? runWithOperatorToolGatewayAuthority(
+                {
+                  authenticatedUserProfile: {
+                    profileId: "reviewer-test",
+                    displayName: null,
+                    avatarRevision: "0",
+                    hasAvatar: false,
+                    updatedAt: 1,
+                  },
+                  scopes: ["operator.write"],
+                  signal: new AbortController().signal,
+                },
+                () => reviewer(input),
+              )
+            : reviewer(input),
+      );
+      expect(prepare.mock.calls.map(([p]) => [p.modelRef, p.bindAuthOwner])).toEqual(
+        attempts.map((ref) => [ref, ref === undefined ? undefined : true]),
+      );
+      const reviews = attempts.at(-1) ?? (catalog ? "catalog-first" : undefined);
+      expect(complete.mock.calls.map(([p]) => p.model.id)).toEqual(reviews ? [reviews] : []);
+      expect(result.decision).toBe(expected);
+      expect(result.rationale).toContain(reviews ?? "primary unavailable");
+    },
+  );
+
+  it.each([
+    { primary: "openrouter/main" },
+    { primary: "acp-typo/main" },
+    { primary: "muse/main" },
+    { primary: "claude-cli/main" },
+    { primary: undefined },
+    { primary: "acp-antigravity/main", model: "openrouter/pinned" },
+    { primary: "acp-antigravity/main", widget: true },
+  ])(
+    "leaves fallbacks untouched on missing credentials: %j",
+    async ({ primary, model, widget }) => {
+      const prepare = vi.fn(async (params: PrepareRequest) => ({
+        error: "missing credentials",
+        selection: completionRuntime.resolveSimpleCompletionSelectionForAgent(params) ?? undefined,
+      }));
+      const reviewer = withCompletion(prepare, undefined, {
+        cfg: {
+          agents: { defaults: { model: { primary, fallbacks: [firstRef] } } },
+          plugins: { entries: { muse: { enabled: true } } },
+        },
+        reviewer: { model },
+      });
+      const request = widget
+        ? { kind: "board-widget" as const, name: "test", declared: {} }
+        : input;
+      await expect(reviewer(request)).resolves.toMatchObject({ decision: "ask" });
+      expect(prepare).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ modelRef: model }));
+    },
+  );
+
   it("labels host-added names separately in the request the model sees", async () => {
     const { reviewer, complete } = createReviewerHarness();
     await reviewer({

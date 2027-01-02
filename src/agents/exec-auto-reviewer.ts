@@ -16,13 +16,25 @@ import type { Model } from "../llm/types.js";
 import { escapeModelSpecialTokensInJson } from "../security/external-content.js";
 import { AsyncWorkScope, captureAsyncWorkTracker } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
-import { resolveAmbientOwnerAgentId } from "./agent-scope-config.js";
+import { assertModelPolicy } from "./admitted-run-context.js";
+import {
+  resolveAgentConfig,
+  resolveAmbientOwnerAgentId,
+  resolveNativeModelPrimary,
+} from "./agent-scope-config.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
+import { isAgentHarnessProvider } from "./model-selection-cli.js";
+import {
+  resolveConfiguredModelFallbacks,
+  resolveDefaultModelForAgent,
+} from "./model-selection-config.js";
+import { readScheduledRunAccessPolicy } from "./scheduled-run-access-policy.js";
 import type {
   acquireSimpleCompletionModelForAgent as prepareModel,
   completeWithPreparedSimpleCompletionModel as complete,
 } from "./simple-completion-runtime.js";
+import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { coerceToolModelConfig } from "./tools/model-config.helpers.js";
 
 const DEFAULT_EXEC_REVIEWER_SYSTEM_PROMPT = `You are OpenClaw's exec safety reviewer. You review exactly one pending shell command before it runs on the user's behalf and return one JSON object and no other text.
@@ -297,6 +309,14 @@ async function raceWithReviewerTimeout<T>(
   }
 }
 
+function isAcpDefault(cfg: OpenClawConfig, agentId: string) {
+  if (!resolveNativeModelPrimary(cfg, agentId)) {
+    return resolveAgentConfig(cfg, agentId)?.runtime?.type === "acp";
+  }
+  const id = resolveDefaultModelForAgent({ cfg, agentId })?.provider;
+  return id?.startsWith("acp-") && isAgentHarnessProvider(id, { ...cfg, models: undefined });
+}
+
 export function createModelExecAutoReviewer(params: {
   cfg?: OpenClawConfig;
   agentId?: string;
@@ -350,15 +370,35 @@ export function createModelExecAutoReviewer(params: {
         try {
           const runtime = await import("./simple-completion-runtime.js");
           signal.throwIfAborted();
-          acquired = await work.track(() =>
-            runtime.acquireSimpleCompletionModelForAgent({
-              cfg,
-              agentId,
-              modelRef,
-              allowMissingApiKeyModes: ["aws-sdk"],
-              signal,
-            }),
-          );
+          acquired = await work.track(async () => {
+            const acquire = runtime.acquireSimpleCompletionModelForAgent;
+            const request = { cfg, agentId, allowMissingApiKeyModes: ["aws-sdk"] as const, signal };
+            const implicit = !("kind" in input) && modelRef === undefined;
+            if (implicit && isAcpDefault(cfg, agentId)) {
+              const gateway = await import("../gateway/operator-invocation-authority.js");
+              const caller = getGatewayToolCallerIdentity();
+              const operatorAuthority = gateway.readOperatorToolRunAuthority();
+              const policy = operatorAuthority ?? readScheduledRunAccessPolicy(caller);
+              for (const fallback of resolveConfiguredModelFallbacks(request)) {
+                signal.throwIfAborted();
+                if (!operatorAuthority && gateway.hasOperatorToolGatewayAuthority()) {
+                  break;
+                }
+                const candidate = await acquire({
+                  ...request,
+                  modelRef: fallback,
+                  bindAuthOwner: true,
+                  assertSelectionAllowed: ({ provider, modelId }) =>
+                    assertModelPolicy(policy?.modelPolicy, { provider, model: modelId }),
+                }).catch(() => undefined);
+                if (candidate && !("error" in candidate)) {
+                  return candidate;
+                }
+              }
+            }
+            signal.throwIfAborted();
+            return acquire({ ...request, modelRef });
+          });
           preparedResult.resolve({
             prepared: acquired,
             complete: runtime.completeWithPreparedSimpleCompletionModel,
