@@ -8919,6 +8919,7 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     "apps/linux/scripts/tauri-appimage-tools-x86_64.tsv",
     "apps/linux/scripts/finalize-appimage.sh",
     "apps/linux/tests/packaged-runtime-smoke.mjs",
+    "apps/linux/tests/packaged_runtime_smoke.py",
     "apps/linux/tests/first_run.py",
   ];
   expect(String(trustedToolingOptions?.["sparse-checkout"]).trim().split("\n")).toEqual(
@@ -9840,6 +9841,7 @@ int main(int argc, char **argv) {
     "apps/linux/scripts/stage-appimage-gstreamer.sh",
     "apps/linux/scripts/finalize-appimage.sh",
     "apps/linux/tests/packaged-runtime-smoke.mjs",
+    "apps/linux/tests/packaged_runtime_smoke.py",
   ]) {
     expect(linuxBuildBodies).toContain(`.release-tooling/${helper}`);
     expect(linuxBuildBodies).not.toMatch(new RegExp(`(^|\\s)${helper.replaceAll(".", "\\.")}`));
@@ -9860,8 +9862,12 @@ it.skipIf(process.platform !== "linux")(
     mkdirSync(path.dirname(trusted), { recursive: true });
     copyFileSync("apps/linux/tests/packaged-runtime-smoke.mjs", trusted);
     expectProcessExit(spawnSync(testNodeExecPath, [trusted, "--help"], { cwd, encoding: "utf8" }));
-    writeExecutable(path.join(cwd, "xvfb-run"), ["#!/bin/sh", 'printf "%s\\n" "$@"']);
-    const run = (resources: unknown) => {
+    writeExecutable(path.join(cwd, "xvfb-run"), [
+      "#!/bin/sh",
+      'printf "%s\\n" "$@"',
+      'exit "$SMOKE_STATUS"',
+    ]);
+    const run = (resources: unknown, status = 0) => {
       writeFileSync(config, JSON.stringify({ bundle: { resources } }));
       return spawnSync(
         "bash",
@@ -9879,38 +9885,65 @@ it.skipIf(process.platform !== "linux")(
           env: {
             PATH: [cwd, path.dirname(testNodeExecPath), "/usr/bin", "/bin"].join(path.delimiter),
             RUNNER_TEMP: cwd,
+            SMOKE_STATUS: String(status),
             RELEASE_TAG: "v2026.8.2",
           },
         },
       );
     };
-    for (const [destination, legacy] of [
-      ["desktop-runtime", false],
-      ["desktop-runtime///", false],
-      ["desktop-runtime/bin/bun", false],
-      ["desktop-runtime-old", true],
-      ["assets/", true],
-    ] as const) {
-      const result = expectProcessExit(run({ other: "assets", bundle: destination }));
-      const args = result.stdout.trim().split("\n");
-      expect(args.slice(args.indexOf("--") + 1)).toEqual([
-        "node",
-        checker,
-        "dist/linux-app/unsigned/OpenClaw-2026.8.2-amd64.AppImage",
-        "--output",
-        path.join(cwd, "linux-packaged-runtime"),
-        "--require-fuse",
-        ...(legacy ? ["--allow-legacy-runtime"] : []),
-        "--shell-container",
-        expect.stringMatching(/^archlinux@sha256:[a-f0-9]{64}$/u),
-      ]);
-    }
+    const historical = ".release-tooling/apps/linux/tests/packaged_runtime_smoke.py";
+    const python = path.join(cwd, historical);
+    const checkCommand = (command: string[], status = 0) => {
+      for (const [destination, legacy] of [
+        ["desktop-runtime", false],
+        ["desktop-runtime///", false],
+        ["desktop-runtime/bin/bun", false],
+        ["desktop-runtime-old", true],
+        ["assets/", true],
+      ] as const) {
+        const result = run({ other: "assets", bundle: destination }, status);
+        expect(result.status, result.stderr).toBe(status);
+        const args = result.stdout.trim().split("\n");
+        expect(args.slice(args.indexOf("--") + 1)).toEqual([
+          ...command,
+          "dist/linux-app/unsigned/OpenClaw-2026.8.2-amd64.AppImage",
+          "--output",
+          path.join(cwd, "linux-packaged-runtime"),
+          "--require-fuse",
+          ...(legacy ? ["--allow-legacy-runtime"] : []),
+          "--shell-container",
+          expect.stringMatching(/^archlinux@sha256:[a-f0-9]{64}$/u),
+        ]);
+      }
+    };
+    checkCommand(["node", checker]);
+    writeFileSync(python, "");
+    checkCommand(["node", checker], 27);
+    rmSync(trusted);
+    checkCommand(["/usr/bin/python3", historical]);
+    checkCommand(["/usr/bin/python3", historical], 19);
     for (const resources of [null, [], { valid: "desktop-runtime", invalid: 42 }]) {
       const result = run(resources);
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("bundle.resources");
       expect(result.stdout).toBe("");
     }
+    const rejectChecker = () => {
+      const result = run({ bundle: "desktop-runtime" });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Missing or invalid trusted packaged runtime checker");
+      expect(result.stdout).toBe("");
+    };
+    symlinkSync(python, trusted);
+    rejectChecker();
+    rmSync(trusted);
+    rmSync(python);
+    rejectChecker();
+    symlinkSync(config, python);
+    rejectChecker();
+    rmSync(python);
+    mkdirSync(trusted);
+    rejectChecker();
   },
 );
 

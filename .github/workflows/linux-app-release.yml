@@ -415,6 +415,7 @@ jobs:
             apps/linux/scripts/tauri-appimage-tools-x86_64.tsv
             apps/linux/scripts/finalize-appimage.sh
             apps/linux/tests/packaged-runtime-smoke.mjs
+            apps/linux/tests/packaged_runtime_smoke.py
             apps/linux/tests/first_run.py
           sparse-checkout-cone-mode: false
 
@@ -514,8 +515,18 @@ jobs:
           if [[ "$runtime_mode" == legacy ]]; then
             runtime_args+=(--allow-legacy-runtime)
           fi
+          runtime_smoke=.release-tooling/apps/linux/tests/packaged-runtime-smoke.mjs
+          runtime_command=(node "$runtime_smoke")
+          if [[ ! -e "$runtime_smoke" && ! -L "$runtime_smoke" ]]; then
+            runtime_smoke=.release-tooling/apps/linux/tests/packaged_runtime_smoke.py
+            runtime_command=(/usr/bin/python3 "$runtime_smoke")
+          fi
+          if [[ ! -f "$runtime_smoke" || -L "$runtime_smoke" ]]; then
+            echo "Missing or invalid trusted packaged runtime checker: $runtime_smoke" >&2
+            exit 1
+          fi
           xvfb-run -a -s '-screen 0 1280x1024x24' dbus-run-session -- \
-            node .release-tooling/apps/linux/tests/packaged-runtime-smoke.mjs \
+            "${runtime_command[@]}" \
             "dist/linux-app/unsigned/OpenClaw-${version}-amd64.AppImage" \
             --output "${RUNNER_TEMP}/linux-packaged-runtime" \
             --require-fuse \
