@@ -2616,6 +2616,21 @@ class MainViewModel internal constructor(
     if (startNewChat()) newChatReply = target
   }
 
+  internal fun startNewChatWithDraft(
+    text: String,
+    onFailed: () -> Unit,
+  ) {
+    viewModelScope.launch {
+      var selected = false
+      ensureRuntime().startNewChatAwait {
+        selected = true
+        setChatDraft(ChatDraft(text = text, placement = ChatDraftPlacement.AfterExisting, owner = currentOrProvisionalChatComposerOwner()))
+        _requestedHomeDestination.value = HomeDestination.Chat
+      }
+      if (!selected) onFailed()
+    }
+  }
+
   fun refreshChatCommands(): Unit = ensureRuntime().chat.refreshCommands()
 
   fun retryChatOutboxCommand(
