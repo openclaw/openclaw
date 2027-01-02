@@ -282,6 +282,7 @@ function forum(t) {
       assert.equal(f.read().title, q.title);
       return created;
     },
+    searchChatsOnServer: () => ({ chat_ids: [-71] }),
     getBasicGroup: () => ({ id: 71, is_active: true, upgraded_to_supergroup_id: 0 }),
     upgradeBasicGroupChatToSupergroupChat: (q) => {
       assert.equal(f.read().basicGroupId, "-71");
@@ -530,12 +531,31 @@ test("a renamed lease cannot silently change which bot is restored", async (t) =
   assert.equal(f.read().status, "ready");
 });
 
+test("a stale basic-group cache cannot authorize deletion after a lost migration reply", async (t) => {
+  const f = forum(t);
+  f.actions.upgradeBasicGroupChatToSupergroupChat = () => {
+    throw new Error("reply lost");
+  };
+  await assert.rejects(f.run("prepare"), /reply lost/u);
+  for (const chat_ids of [[], [-100080], [-71, -100080]]) {
+    f.actions.searchChatsOnServer = ({ query }) => {
+      assert.equal(query, f.read().title);
+      return { chat_ids };
+    };
+    await assert.rejects(f.run("cleanup"), /migration/u);
+    assert.equal(f.count("deleteChat"), 0);
+    assert.equal(f.read().status, "setup-failed");
+  }
+  assert.equal(f.count("upgradeBasicGroupChatToSupergroupChat"), 1);
+});
+
 test("a lost upgrade reply follows the server migration before deleting a forum", async (t) => {
   const f = forum(t);
   f.actions.upgradeBasicGroupChatToSupergroupChat = () => {
     throw new Error("no reply");
   };
   await assert.rejects(f.run("prepare"), /no reply/u);
+  f.actions.searchChatsOnServer = () => ({ chat_ids: [-100080] });
   let successor = 0;
   f.actions.getBasicGroup = ({ basic_group_id }) => {
     assert.equal(basic_group_id, 71);
@@ -598,6 +618,52 @@ test("a disable-only retry requires current bot ownership and primary username",
   assert.deepEqual(f.modes, [true, false]);
 });
 
+test("a cached absence needs matching evidence from the leased bot after a lost add", async (t) => {
+  const f = lease(t);
+  const member_id = { _: "messageSenderUser", user_id: 42 };
+  f.actions.getChat = () => basic;
+  f.actions.getChatMember = () => ({ member_id, status: { _: "chatMemberStatusLeft" } });
+  f.actions.addChatMember = () => {
+    throw new Error("reply lost");
+  };
+  await assert.rejects(f.run("prepare", "--chat", "-71"), /reply lost/u);
+  writeFileSync(
+    join(f.root, "credentials.local.json"),
+    JSON.stringify({ sutBotToken: "synthetic" }),
+    { mode: 0o600 },
+  );
+  const actions = [];
+  let result;
+  f.actions.fetch = async (url, options) => {
+    const name = url.split("/").at(-1);
+    actions.push(name);
+    assert.match(url, /^https:\/\/api\.telegram\.org\/botsynthetic\/test\//u);
+    if (name === "getMe") {
+      return Response.json({ ok: true, result: { id: 42 } });
+    }
+    assert.equal(name, "getChatMember");
+    assert.deepEqual(JSON.parse(options.body), { chat_id: -71, user_id: 42 });
+    if (!result) {
+      throw new Error(url);
+    }
+    return Response.json({ ok: true, result });
+  };
+  for (result of [
+    undefined,
+    { status: "member", user: { id: 42 } },
+    { status: "left", user: { id: 43 } },
+  ]) {
+    await assert.rejects(f.run("cleanup"), /unconfirmed|Test Server getChatMember failed/u);
+    assert.equal(f.read().status, "adding-member");
+    assert.equal(f.read().removal, undefined);
+  }
+  result = { status: "left", user: { id: 42 } };
+  assert.equal((await f.run("cleanup")).status, "membership-removed");
+  assert.equal(f.read().removal, false);
+  assert.equal(f.count("addChatMember"), 1);
+  assert.deepEqual(actions, Array.from({ length: 4 }, () => ["getMe", "getChatMember"]).flat());
+});
+
 test("an interrupted add needs an attributable join or confirmed absence", async (t) => {
   for (const legacy of [false, true]) {
     const f = lease(t);
@@ -639,6 +705,12 @@ test("an interrupted add needs an attributable join or confirmed absence", async
     f.actions.fetch = async (url) => {
       const name = url.split("/").at(-1);
       methods.push(name);
+      if (name === "getChatMember") {
+        return Response.json({
+          ok: true,
+          result: { status: legacy ? "left" : "member", user: { id: 42 } },
+        });
+      }
       return Response.json({ ok: true, result: name === "getMe" ? { id: 42 } : true });
     };
     live = membership("Member", 100, now);
@@ -648,7 +720,10 @@ test("an interrupted add needs an attributable join or confirmed absence", async
     }
     assert.equal((await f.run("cleanup")).status, "membership-removed");
     assert.equal((await f.run("cleanup")).status, "membership-removed");
-    assert.deepEqual(methods, legacy ? [] : ["getMe", "leaveChat"]);
+    assert.deepEqual(
+      methods,
+      legacy ? ["getMe", "getChatMember"] : ["getMe", "getChatMember", "leaveChat"],
+    );
     assert.equal(f.count("addChatMember"), 1);
   }
 });

@@ -100,13 +100,13 @@ async function searchGroups(request, title, observed) {
     try {
       chat = await request({ _: "getChat", chat_id: id });
     } catch (error) {
-      observed();
+      observed?.();
       throw error;
     }
     if (chat.title === title) {
       // Remember this before the next request. A later empty result can no
       // longer prove that Telegram never created the group.
-      observed();
+      observed?.();
       matches.push(chat);
     }
   }
@@ -203,7 +203,7 @@ async function prepareGroup(ctx, chat) {
   return { ok: true, ...record };
 }
 
-async function removeMembership({ env, signal, identity, fetchImpl }, group) {
+async function leasedBot({ env, signal, identity, fetchImpl }) {
   const { sutBotToken: token } = JSON.parse(
     readFileSync(join(env.TELEGRAM_E2E_STATE_DIR, "credentials.local.json"), "utf8"),
   );
@@ -235,12 +235,21 @@ async function removeMembership({ env, signal, identity, fetchImpl }, group) {
   if (String(me.id) !== identity.sutBotId) {
     throw new Error("Membership cleanup bot identity does not match the lease");
   }
+  return call;
+}
+
+async function removeMembership(call, group) {
   if ((await call("leaveChat", { chat_id: group })) !== true) {
     throw new Error("The SUT did not confirm leaving its temporary membership");
   }
 }
 
-async function reconcileMembership({ request, identity, fixture: { record, save } }) {
+async function reconcileMembership(ctx) {
+  const {
+    request,
+    identity,
+    fixture: { record, save },
+  } = ctx;
   const id = groupId(record.groupId);
   const bot = Number(identity.sutBotId);
   const chat = await request({ _: "getChat", chat_id: id });
@@ -260,23 +269,32 @@ async function reconcileMembership({ request, identity, fixture: { record, save 
   if (live.member_id?._ !== "messageSenderUser" || live.member_id.user_id !== bot) {
     throw new Error("The selected Telegram member changed");
   }
-  if (live.status._ === "chatMemberStatusLeft") {
-    save({ status: "membership-removed", removal: false });
-    return;
-  }
-  // An administrator or another member may have added the bot. Only the
-  // leased tester’s own invitation since our recorded intent can be undone.
+  const absent = live.status._ === "chatMemberStatusLeft";
+  // Only the tester's own invitation since the recorded intent can be undone.
   if (
-    live.status._ !== "chatMemberStatusMember" ||
-    String(live.inviter_user_id) !== identity.testerUserId ||
-    !Number.isSafeInteger(record.addStartedAt) ||
-    record.addStartedAt <= 0 ||
-    !Number.isSafeInteger(live.joined_chat_date) ||
-    live.joined_chat_date < record.addStartedAt
+    !absent &&
+    (live.status._ !== "chatMemberStatusMember" ||
+      String(live.inviter_user_id) !== identity.testerUserId ||
+      !Number.isSafeInteger(record.addStartedAt) ||
+      record.addStartedAt <= 0 ||
+      !Number.isSafeInteger(live.joined_chat_date) ||
+      live.joined_chat_date < record.addStartedAt)
   ) {
     throw new Error("Temporary membership is unconfirmed. Preserve the lease for reconciliation.");
   }
+  // TDLib may serve the tester's persisted member list during a refresh.
+  // Ask the leased bot about itself before releasing or changing membership.
+  const call = await leasedBot(ctx);
+  const current = await call("getChatMember", { chat_id: id, user_id: bot });
+  if (current?.user?.id !== bot || current.status !== (absent ? "left" : "member")) {
+    throw new Error("Bot membership is unconfirmed. Preserve the lease for reconciliation.");
+  }
+  if (absent) {
+    save({ status: "membership-removed", removal: false });
+    return;
+  }
   save({ status: "membership-added", additionReadback: toTdJson(live) });
+  return call;
 }
 
 async function cleanupGroup(ctx) {
@@ -292,15 +310,16 @@ async function cleanupGroup(ctx) {
       save({ status: "create-failed" });
     }
   }
+  let call;
   if (
     record.status === "adding-member" ||
     (record.status === "membership-add-failed" && !record.addition?.failed_to_add_members?.length)
   ) {
-    await reconcileMembership(ctx);
+    call = await reconcileMembership(ctx);
   }
   if (record.status === "membership-added") {
     groupId(record.groupId);
-    await removeMembership(ctx, record.groupId);
+    await removeMembership(call ?? (await leasedBot(ctx)), record.groupId);
     save({ status: "membership-removed", removal: true });
   } else if (record.status === "created") {
     const id = groupId(record.groupId);
@@ -459,6 +478,7 @@ async function cleanupForum(ctx) {
   if (record.status === "deletion-pending-verification") {
     return verifyDeletion(ctx);
   }
+  let matching;
   if (!record.groupId && !record.basicGroupId) {
     save({ creationUncertain: true });
     try {
@@ -477,6 +497,7 @@ async function cleanupForum(ctx) {
           "Forum creation remains uncertain. Expected exactly one chat with the recorded title.",
         );
       }
+      matching = exact;
       save({ groupId: String(groupId(exact[0].id)) });
     } catch (error) {
       save({ status: "uncertain-creation", ok: false, error: sendFailure(error) });
@@ -488,6 +509,9 @@ async function cleanupForum(ctx) {
   groupChat(chat, id);
   let successor;
   if (chat.type._ === "chatTypeBasicGroup") {
+    // getBasicGroup is offline for a user. A lost upgrade response must
+    // also agree with the server search in this recovery invocation.
+    matching ??= await searchGroups(request, record.title);
     const basicId = positiveId(chat.type.basic_group_id);
     const group = await request({ _: "getBasicGroup", basic_group_id: basicId });
     // The server can complete the upgrade before the reply reaches us.
@@ -507,6 +531,9 @@ async function cleanupForum(ctx) {
         throw new Error("Forum migration did not resolve to the recorded successor");
       }
       id = groupId(chat.id);
+    }
+    if (matching.length !== 1 || matching[0].id !== id) {
+      throw new Error("Cannot confirm the forum migration from the server. Preserve the lease.");
     }
   }
   const owner = await request({ _: "getChatMember", ...member(id, identity.testerUserId) });
