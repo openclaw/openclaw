@@ -632,7 +632,7 @@ export function createOperationsRecorders(
           ...(message ? { message } : {}),
         });
       }
-      runtime.completeTurnSpan(trustedTrace, span, evt.ts);
+      runtime.completeTurnSpan(trustedTrace, span, evt.ts, metadata);
     },
   } satisfies DiagnosticHandlers;
 }

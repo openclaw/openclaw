@@ -79,7 +79,7 @@ import {
   runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
-import { isLocalDiagnosticSpan } from "./diagnostic-trace-origin.js";
+import { diagnosticTraceHandoff, isLocalDiagnosticSpan } from "./diagnostic-trace-origin.js";
 import {
   getActivePropagatedDiagnosticTraceContext,
   hasDiagnosticTracePropagationConsumer,
@@ -981,6 +981,7 @@ function reservePostgres(budget: { used: number }, slots: number): PostgresReser
 type QueuedDiagnosticEvent = {
   event: DiagnosticEventPayload;
   metadata: DiagnosticEventMetadata;
+  otelMetadata?: DiagnosticEventMetadata;
   cronJob?: DiagnosticCronJob;
   workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
   privateData?: DiagnosticExporterPrivateData;
@@ -1062,6 +1063,7 @@ function dispatchDiagnosticEvent(
   privateData?: DiagnosticExporterPrivateData,
   options: {
     cronJob?: DiagnosticCronJob;
+    otelMetadata?: DiagnosticEventMetadata;
     hostPluginId?: string;
     workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
     hostPostgres?: true;
@@ -1174,7 +1176,11 @@ function dispatchDiagnosticEvent(
             privateValue = Object.freeze(attributed);
           }
         }
-        listener(event, metadata, privateValue);
+        listener(
+          event,
+          otel && options.otelMetadata ? options.otelMetadata : metadata,
+          privateValue,
+        );
       } catch (err) {
         const errorMessage = err instanceof Error ? formatErrorStackWithMessage(err) : String(err);
         console.error(
@@ -1458,6 +1464,13 @@ function emitDiagnosticEventWithTrust(
   });
   const prepareTracePropagation =
     trusted && !options.queuedPhase && shouldPrepareDiagnosticTracePropagation(enriched);
+  const scope =
+    capturedToolEvent && "trace" in event ? (event.trace ?? enriched.trace) : enriched.trace;
+  const traceHandoff =
+    scope && (trusted || internal || trustedTraceContext) && hasDiagnosticTracePropagationConsumer()
+      ? diagnosticTraceHandoff(scope)
+      : undefined;
+  const otelMetadata = traceHandoff ? Object.freeze({ ...metadata, traceHandoff }) : undefined;
 
   const queued =
     interested && (options.queuedPhase || ASYNC_DIAGNOSTIC_EVENT_TYPES.has(enriched.type));
@@ -1475,6 +1488,7 @@ function emitDiagnosticEventWithTrust(
     const entry: QueuedDiagnosticEvent = {
       event: enriched,
       metadata,
+      otelMetadata,
       cronJob,
       workerDatabase: options.workerDatabase,
       privateData,
@@ -1519,12 +1533,16 @@ function emitDiagnosticEventWithTrust(
     if (!queued) {
       enriched = cloneDiagnosticValueForListener(enriched, true);
     }
-    prepareDiagnosticTracePropagation(cloneDiagnosticValueForListener(enriched), metadata);
+    prepareDiagnosticTracePropagation(
+      cloneDiagnosticValueForListener(enriched),
+      otelMetadata ?? metadata,
+    );
   }
   if (queued) {
     scheduleAsyncDiagnosticDrain(state);
   } else if (interested) {
     dispatchDiagnosticEvent(state, enriched, metadata, privateData, {
+      otelMetadata,
       hostPluginId,
       cronJob,
       otelListenersOnly: options.otelListenersOnly,

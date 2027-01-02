@@ -2,7 +2,11 @@ import { randomBytes } from "node:crypto";
 import { asOptionalRecord, expectDefined } from "@openclaw/normalization-core";
 import { AsyncContext } from "../shared/async-context.js";
 import { runWithAsyncStore } from "../shared/async-store.js";
-import { isLocalDiagnosticSpan, withSpanOrigin } from "./diagnostic-trace-origin.js";
+import {
+  bindDiagnosticParent,
+  isLocalDiagnosticSpan,
+  withSpanOrigin,
+} from "./diagnostic-trace-origin.js";
 
 const TRACEPARENT_VERSION = "00";
 const DEFAULT_TRACE_FLAGS = "01";
@@ -84,6 +88,7 @@ export function normalizeDiagnosticTraceContext(
       ...(candidate.traceFlags ? { traceFlags: candidate.traceFlags } : {}),
     },
     isLocalDiagnosticSpan(candidate),
+    candidate,
   );
 }
 
@@ -168,6 +173,7 @@ export function createDiagnosticTraceContext(
         DEFAULT_TRACE_FLAGS,
     },
     localSpan,
+    spanId === input.spanId && traceId === input.traceId ? input : undefined,
   );
 }
 
@@ -186,7 +192,7 @@ export function createChildDiagnosticTraceContext(
       parentKind = "local";
     }
   }
-  return createDiagnosticTraceContext({
+  const child = createDiagnosticTraceContext({
     traceId: parent.traceId,
     spanId: input.spanId,
     parentSpanId,
@@ -194,6 +200,8 @@ export function createChildDiagnosticTraceContext(
     parentKind,
     traceFlags: input.traceFlags ?? parent.traceFlags,
   });
+  bindDiagnosticParent(child, parent);
+  return child;
 }
 
 export function createDiagnosticTraceContextFromActiveScope(
@@ -215,10 +223,12 @@ export function freezeDiagnosticTraceContext(
       ...(context.spanId ? { spanId: context.spanId } : {}),
       ...(context.parentSpanId ? { parentSpanId: context.parentSpanId } : {}),
       ...(context.parentKind ? { parentKind: context.parentKind } : {}),
+      ...("exportedParent" in context ? { exportedParent: context.exportedParent } : {}),
       ...(context.httpRequest ? { httpRequest: true as const } : {}),
       ...(context.traceFlags ? { traceFlags: context.traceFlags } : {}),
     }),
     isLocalDiagnosticSpan(context),
+    context,
   );
 }
 
@@ -242,6 +252,7 @@ export function runWithDiagnosticSpanParent<T>(
   const effective = withSpanOrigin(
     Object.freeze({ ...parent, traceFlags }),
     isLocalDiagnosticSpan(parent),
+    parent,
   );
   return caller
     ? spanParent.run({ caller, parent: effective }, run)
