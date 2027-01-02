@@ -350,7 +350,10 @@ describe("convertResponsesMessages", () => {
         convert(target, context, testAllowedToolCallProviders, options);
       const first = build();
       expect(JSON.stringify(first)).toBe(golden);
-      context.tools = [
+      const malformed = freezeJsonSnapshot([
+        assistant([toolCall("bad", "git status", {})], { stopReason: "toolUse" }),
+      ]);
+      const tools = [
         {
           get name(): never {
             throw new Error("unreadable tool name");
@@ -359,7 +362,9 @@ describe("convertResponsesMessages", () => {
           parameters: {},
         },
       ];
-      expect(JSON.stringify(build())).toBe(golden);
+      expect(
+        convert(model, { messages: malformed, tools }, testAllowedToolCallProviders)[0],
+      ).toMatchObject({ name: "git_status" });
       for (const [target, options] of [
         [model, { ...reasoningReplayIdentity, sessionId: "other" }],
         [{ ...model, baseUrl: "https://other.invalid/v1" }, reasoningReplayIdentity],

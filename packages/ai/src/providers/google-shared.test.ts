@@ -638,6 +638,39 @@ it.each(["claude-test", "gpt-oss-test", "gemini-test"])(
   },
 );
 
+it.each(["google-generative-ai", "google-vertex"] as const)(
+  "keeps each result's name for a repeated ID on %s",
+  (api) => {
+    const read = { ...result, toolName: "read" };
+    const exec = { ...result, toolName: "exec" };
+    const pair = assistant([
+      { ...call, name: "read" },
+      { ...call, name: "exec" },
+    ]);
+    const contents = projectGoogleMessages({
+      model: { ...conversionModel, api },
+      replay: "managed",
+      requiresToolCallSignature: false,
+      messages: [
+        pair,
+        read,
+        exec,
+        pair,
+        exec,
+        read,
+        pair,
+        exec,
+        assistant([{ ...call, name: "" }]),
+        read,
+      ],
+    });
+    const sent = contents.flatMap(({ parts }) =>
+      parts.flatMap(({ functionResponse }) => (functionResponse ? [functionResponse.name] : [])),
+    );
+    expect(sent).toEqual(["read", "exec", "exec", "read", "exec", "unknown"]);
+  },
+);
+
 it("preserves managed signature ownership with required signatures", () => {
   const args = { first: 1, nested: { alpha: 2, beta: 3 } };
   const reordered = { nested: { beta: 3, alpha: 2 }, first: 1 };

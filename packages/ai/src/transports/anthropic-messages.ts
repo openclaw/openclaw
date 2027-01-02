@@ -257,6 +257,7 @@ export async function buildAnthropicRequest(
       isOAuthToken ? toClaudeCodeToolName(name) : name,
     );
   }
+  const toolNames = toolProjection?.tools.map((tool) => tool.originalName);
   const cacheBreakpointOptOutMessageIndexes = new Set<number>();
   const transformed = managed
     ? getAiTransportHost().transformTransportMessages(
@@ -433,7 +434,7 @@ export async function buildAnthropicRequest(
             blocks.push({ type: "text", text: formatReplayToolCall(block) });
             continue;
           }
-          const name = replayName(block.name, context.tools, 200);
+          const name = replayName(block.name, toolNames);
           blocks.push({
             type: "tool_use",
             id: block.id,
@@ -565,7 +566,7 @@ export async function buildAnthropicRequest(
     inHistorySystemUpdates,
     // The same immutable history can be replayed after model capabilities change.
     supportsTools,
-    toolProjection?.tools.map((tool) => tool.originalName),
+    toolNames,
   ]);
   const activeProjectionKey = `${projectionKey}:active`;
   const canReuse = (message: Context["messages"][number]) =>

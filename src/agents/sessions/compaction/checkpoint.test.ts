@@ -1030,20 +1030,24 @@ describe("checkpoint compaction", () => {
   it.each([
     ["x".repeat(201), "x".repeat(64)],
     ["", "unknown"],
+    ["", "unknown", "read"],
     ["git status --short", "git_status_--short"],
     ["functions.exec", "functions.exec"],
     ["repo/天気", "repo/天気"],
-    ["a".repeat(65), "a".repeat(65)],
-    ["b".repeat(128), "b".repeat(128)],
+    ["a".repeat(65), "a".repeat(64)],
+    ["c".repeat(100), "c".repeat(100)],
     ["read", "read"],
-  ])("projects saved tool name %j only on the wire", async (name, expected) => {
+  ])("projects saved tool name %j as %j (result %j)", async (name, expected, result = name) => {
     const history: AgentMessage[] = [
       { role: "user", content: "Check status.", timestamp: 1 },
       toolCall(name, 2),
-      toolOutput(name, "STATUS", 3),
+      toolOutput(result, "STATUS", 3),
     ];
     const stored = structuredClone(history);
-    const tools = name === "repo/天気" ? [{ name, description: name, parameters: {} }] : undefined;
+    const tools =
+      name === "repo/天気" || name.length === 100
+        ? [{ name, description: name, parameters: { type: "object" } }]
+        : undefined;
     const host = createAiTransportHost({ transformTransportMessages });
     for (const cold of [true, false]) {
       const context = async (api: Model["api"]) => ({
@@ -1053,6 +1057,17 @@ describe("checkpoint compaction", () => {
       await runWithAiTransportHost(host, async () => {
         const claude = makeProviderModel("anthropic-messages", "anthropic", "claude");
         const ctx = await context(claude.api);
+        if (name.includes(" ")) {
+          ctx.tools = [
+            {
+              get name(): never {
+                throw new Error("unreadable");
+              },
+              description: "",
+              parameters: { type: "object" },
+            },
+          ];
+        }
         for (const oauth of [false, true]) {
           const req = await buildAnthropicRequest(claude, ctx, {}, "transport", oauth, false);
           const sent = req.params.messages;
@@ -1082,7 +1097,7 @@ describe("checkpoint compaction", () => {
         const steps = buildGoogleInteractionsParams(interactions, interaction).input;
         expect.soft(steps.slice(1, 3)).toMatchObject([
           { type: "function_call", name: name ? expected : "tool" },
-          { type: "function_result", name: name ? expected : "tool" },
+          { type: "function_result", name: name ? expected : result || "tool" },
         ]);
         const chat = makeProviderModel("openai-completions", "openai", "gpt");
         const { messages } = buildOpenAICompletionsParams(chat, await context(chat.api), undefined);

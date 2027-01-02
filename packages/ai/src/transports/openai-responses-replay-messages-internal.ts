@@ -447,6 +447,7 @@ function convertResponsesMessagesWithStyle(
   const convertMessage = (
     msg: Context["messages"][number],
     messageIndex: number,
+    names?: string[],
   ): ResponseInput => {
     const replayItemIds = shouldReplayResponsesItemIds && !recoveryAnchor;
     const converted: ResponseInput = [];
@@ -488,7 +489,7 @@ function convertResponsesMessagesWithStyle(
       let seenReplayableReasoning = false;
       const isDifferentModel =
         msg.model !== model.id && msg.provider === model.provider && msg.api === model.api;
-      for (const block of msg.content) {
+      for (const [index, block] of msg.content.entries()) {
         if (block.type === "thinking") {
           if (recoveryAnchor) {
             continue;
@@ -587,7 +588,7 @@ function convertResponsesMessagesWithStyle(
             providerStyle,
             msg.model === model.id && msg.provider === model.provider && msg.api === model.api,
           );
-          const name = replayName(block.name, context.tools);
+          const name = names?.[index] ?? replayName(block.name, context.tools);
           output.push({
             type: "function_call",
             ...(itemId && !args.rewritten && name === block.name ? { id: itemId } : {}),
@@ -699,15 +700,15 @@ function convertResponsesMessagesWithStyle(
         (immutable.isDeeplyFrozenPlainData(msg) &&
           (typeof msg.content === "string" || !msg.content.some(isMediaBlock))));
     const names =
-      msg.role === "assistant"
-        ? msg.content.map(
-            (block) => block.type === "toolCall" && replayName(block.name, context.tools),
+      reusable && msg.role === "assistant"
+        ? msg.content.map((block) =>
+            block.type === "toolCall" ? replayName(block.name, context.tools) : "",
           )
-        : [];
-    const key = `${projectionKey}:${msgIndex}:${recoveryAnchor ?? ""}:${names.join(",")}`;
+        : undefined;
+    const key = `${projectionKey}:${msgIndex}:${recoveryAnchor ?? ""}:${JSON.stringify(names)}`;
     let output = reusable ? projections?.get(key) : undefined;
     if (!output) {
-      output = convertMessage(msg, msgIndex);
+      output = convertMessage(msg, msgIndex, names);
       if (reusable) {
         publishResponsesProjection(msg, key, output, immutable);
       }

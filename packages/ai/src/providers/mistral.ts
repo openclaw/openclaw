@@ -715,7 +715,7 @@ function toChatMessages(
           }
           continue;
         }
-        const name = replayName(block.name, tools, 256);
+        const name = replayName(block.name, tools);
         toolCalls.push({
           id: block.id,
           type: "function",
@@ -770,7 +770,7 @@ function toChatMessages(
     result.push({
       role: "tool",
       toolCallId: msg.toolCallId,
-      name: msg.toolName === undefined ? undefined : replayName(msg.toolName, tools, 256),
+      name: msg.toolName === undefined ? undefined : replayName(msg.toolName, tools),
       content: toolContent,
     });
   }

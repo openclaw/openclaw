@@ -109,6 +109,7 @@ export type GoogleInteractionsRequestBody = {
 function convertMessages<T extends GoogleApiType>(
   model: ProviderModel<T>,
   context: ProviderContext,
+  tools: GoogleInteractionsRequestBody["tools"],
   videoSlots?: GoogleVideoSlots,
 ): GoogleInteractionsStep[] {
   const steps: GoogleInteractionsStep[] = [];
@@ -153,7 +154,7 @@ function convertMessages<T extends GoogleApiType>(
       steps.push({
         type: "function_result",
         call_id: message.toolCallId,
-        name: replayName(message.toolName || "tool", context.tools),
+        name: replayName(message.toolName || "tool", tools),
         result: message.content.map((item) =>
           item.type === "image"
             ? { type: "image", mime_type: item.mimeType, data: item.data }
@@ -219,7 +220,7 @@ function convertMessages<T extends GoogleApiType>(
       steps.push({
         type: "function_call",
         id: block.id,
-        name: replayName(block.name || "tool", context.tools),
+        name: replayName(block.name || "tool", tools),
         arguments: mapGoogleToolArguments(context.tools, block.name, block.arguments, "encode"),
       });
     }
@@ -307,6 +308,7 @@ export function buildGoogleInteractionsParams<T extends GoogleApiType>(
   const input = convertMessages(
     { ...model, input: options[PROVIDER_MODEL_INPUT] ?? model.input },
     context,
+    tools,
     videoSlots,
   );
   const prompt = context.systemPrompt

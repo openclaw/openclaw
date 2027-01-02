@@ -94,7 +94,7 @@ export function projectGoogleMessages(params: {
   const contents: GoogleContent[] = [];
   const pendingToolResultImageTurns: GoogleContent[] = [];
   const sameRouteToolCallIds = new Set<string>();
-  const callNames = new Map<string, string>();
+  const callNames = new Map<string, string[]>();
   let activeToolResultParts: GoogleContentPart[] | undefined;
   const flushToolResultRun = (): void => {
     contents.push(...pendingToolResultImageTurns);
@@ -156,6 +156,7 @@ export function projectGoogleMessages(params: {
       }
       contents.push({ role: "user", parts: visibleParts });
     } else if (msg.role === "assistant") {
+      callNames.clear();
       const parts: GoogleContentPart[] = [];
       let sawFunctionCall = false;
       const nextReplaySignatures = new Map<string, string>();
@@ -209,10 +210,13 @@ export function projectGoogleMessages(params: {
               ? GEMINI_THOUGHT_SIGNATURE_VALIDATOR_SKIP
               : undefined);
           sawFunctionCall = true;
-          callNames.set(block.id, block.name);
+          const name = replayName(block.name, params.tools);
+          const names = callNames.get(block.id) ?? [];
+          names.push(name);
+          callNames.set(block.id, names);
           const part: GoogleContentPart = {
             functionCall: {
-              name: replayName(block.name, params.tools),
+              name,
               args,
               ...((managed ? isSameProviderAndModel : sameRouteToolCallIds.has(block.id)) ||
               requiresCallId
@@ -261,9 +265,11 @@ export function projectGoogleMessages(params: {
       }));
 
       const includeId = sameRouteToolCallIds.has(msg.toolCallId) || requiresCallId;
+      const ownName = replayName(msg.toolName, params.tools);
+      const names = callNames.get(msg.toolCallId);
       const functionResponsePart: GoogleContentPart = {
         functionResponse: {
-          name: replayName(msg.toolName || callNames.get(msg.toolCallId), params.tools),
+          name: !names || names.includes(ownName) ? ownName : names[0],
           response: msg.isError ? { error: responseValue } : { output: responseValue },
           ...(hasImages && modelSupportsMultimodalFunctionResponse && { parts: imageParts }),
           ...(includeId ? { id: msg.toolCallId } : {}),
