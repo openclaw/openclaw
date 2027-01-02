@@ -342,6 +342,43 @@ extension ChatViewModelOutboxTests {
         #expect(await transport.state.sentMessages == [first, "second"])
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    @MainActor
+    func `a message in another chat does not postpone the next check of a reset chat`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let now = Date().timeIntervalSince1970
+        try #require(await store.enqueueCommand(outboxTestCommand(id: "reset", text: "/reset Plan", createdAt: now)))
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "other", text: "other", createdAt: now + 1, sessionKey: "other")))
+        let transport = OutboxTestTransport(healthy: true)
+        transport.releaseModelPatch()
+        let gate = OutboxTestGate()
+        await transport.state.update {
+            $0.staleHistoryRows = []
+            $0.sendGatesByMessage = ["other": gate]
+        }
+        let model = await makeOutboxViewModel(
+            transport: transport, outbox: store, retryDelaysMs: [60000, 120_000])
+        defer { model.detachTransport() }
+        model.applyTransportHealth(true)
+        await gate.waitUntilStarted()
+        while model.heldOutboxScopes.isEmpty {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        let held = model.heldOutboxScopes
+
+        await gate.release()
+        await transport.state.waitForState { $0.historyRequestSessionKeys.contains("agent:main:other") }
+        while model.outboxConfirmationTask != nil || model.outboxDeliveryTask != nil {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(model.heldOutboxScopes == held)
+    }
+
     @Test(arguments: [
         ("/reset Plan", true), (" /NEW: plan", true), ("/new soft", true), ("/reset@bot Plan", true),
         ("/reset software", true), ("/reset:Plan soft", true), ("/reset soft", false), ("/reset: soft\nPlan", false),

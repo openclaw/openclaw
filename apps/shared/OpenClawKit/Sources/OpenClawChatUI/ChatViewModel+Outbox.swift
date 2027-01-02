@@ -1696,7 +1696,7 @@ extension OpenClawChatViewModel {
         for scope in started {
             self.startingChatChecks[scope] = nil
         }
-        for scope in starting {
+        for scope in starting where self.heldOutboxScopes[scope] == nil {
             let checks = (self.startingChatChecks[scope] ?? 0) + 1
             self.startingChatChecks[scope] = checks
             self.holdOutboxScope(scope, afterAttempts: checks)
