@@ -6,6 +6,7 @@ import {
   constants,
   copyFileSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -1480,26 +1481,35 @@ function writeHookConfig(home: string, bytes: Buffer, mode: "cached" | "temporar
   const name = hookConfigFile;
   const file = join(dir, name);
   const directory = lstatSync(dir, { throwIfNoEntry: false });
-  if (
-    mode === "temporary" ||
-    (directory?.isDirectory() &&
+  if (mode === "temporary") {
+    writeFileSync(file, bytes, { mode: 0o600, flag: "wx" });
+  } else if (
+    !directory ||
+    (directory.isDirectory() &&
       cachePathAllowed(dir, home) &&
       !lstatSync(file, { throwIfNoEntry: false }))
   ) {
+    const stage = mkdtempSync(join(directory ? dir : home, "openclaw-"));
+    const staged = join(stage, name);
     try {
-      writeFileSync(file, bytes, { mode: 0o600, flag: "wx" });
-    } catch (error) {
-      if (mode === "temporary" || !existsSync(file)) {
-        throw error;
+      writeFileSync(staged, bytes, { mode: 0o600, flag: "wx" });
+      if (directory) {
+        linkSync(staged, file);
+      } else {
+        renameSync(stage, dir);
       }
-    }
-  } else if (!directory) {
-    const stage = mkdtempSync(join(home, "openclaw-"));
-    try {
-      writeFileSync(join(stage, name), bytes, { mode: 0o600, flag: "wx" });
-      renameSync(stage, dir);
     } catch (error) {
-      if (!existsSync(file)) {
+      if (!lstatSync(file, { throwIfNoEntry: false })) {
+        if (
+          types.isNativeError(error) &&
+          "code" in error &&
+          (error.code === "ENOTSUP" ||
+            error.code === "EOPNOTSUPP" ||
+            error.code === "ENOSYS" ||
+            error.code === "EMLINK")
+        ) {
+          throw new CacheUnavailableError("Cannot atomically publish the hook config");
+        }
         throw error;
       }
     } finally {

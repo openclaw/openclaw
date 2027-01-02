@@ -1981,6 +1981,13 @@ describe("check-workflows", () => {
         expect(run(dependencies, "default")).toMatch(/^private /u);
         rmSync(entry);
         expect(run(dependencies, "default")).toBe("warmed " + realpathSync(home));
+        const threaded = python + "t";
+        renameSync(python, threaded);
+        symlinkSync(threaded, python);
+        expect(run(dependencies, "default")).toBe("warmed " + realpathSync(home));
+        chmodSync(dir, 0o770);
+        expect(run(dependencies, "default")).toMatch(/^private /u);
+        chmodSync(dir, 0o700);
         const build = path.join(checkout, "pyproject.toml");
         writeFileSync(build, "");
         chmodSync(build, 0o770);
@@ -1991,6 +1998,12 @@ describe("check-workflows", () => {
         rmSync(python);
         writeCommand(hidden, language, ["shift", saved]);
         rmSync(path.join(caller, "python3"));
+        writeCommand(caller, language + "t", ["shift", saved]);
+        writeFileSync(entry, "#!" + threaded + "\n" + saved, { mode: 0o755 });
+        renameSync(dir, dir + "t");
+        expect(run(dependencies, "default")).toBe("warmed " + realpathSync(home));
+        renameSync(dir + "t", dir);
+        rmSync(threaded);
         symlinkSync(language, path.join(hidden, "python"));
         writeFileSync(entry, "#!" + path.join(hidden, "python") + "\n" + saved, { mode: 0o755 });
         const defaultEnv = path.join(checkout, "py_env-default");
@@ -2782,6 +2795,79 @@ describe("check-workflows", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout.trim()).toBe(file);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "publishes complete repairs without replacing a concurrent hook config",
+    () => {
+      const base = realpathSync(tempDirs.make("workflow-repair-"));
+      const result = spawnSync(
+        testNodeExecPath,
+        [
+          "--input-type=module",
+          "-e",
+          `
+      import assert from "node:assert/strict";
+      import fs from "node:fs";
+      import path from "node:path";
+      import {syncBuiltinESMExports} from "node:module";
+      import {preparePrekConfig} from "./scripts/lib/workflow-lint-tools.mts";
+      const prepare = () => preparePrekConfig("complete", { repo:"https://github.com/rhysd/actionlint",revision:"fixture" });
+      const {file,home}=prepare();
+      assert.equal(home,process.env.PREK_HOME);
+      const directory=path.dirname(file);
+      const {writeFileSync,linkSync}=fs;
+      for(const failure of ["ENOSPC","ENOTSUP","complete","mismatch"]) {
+        fs.unlinkSync(file);
+        let injected = false;
+        fs.writeFileSync=(name,data,opts)=>{
+          if(failure==="ENOSPC" && !injected && path.basename(name)===path.basename(file)){
+            injected=true;
+            writeFileSync(name,"part",opts);
+            throw Object.assign(new Error("short write"),{code:failure});
+          }
+          return writeFileSync(name,data,opts);
+        };
+        fs.linkSync=(source,dest)=>{
+          assert.equal(dest,file);
+          assert.equal(fs.readFileSync(source,"utf8"),"complete");
+          assert(!fs.existsSync(file));
+          injected=true;
+          if(failure==="ENOTSUP")throw Object.assign(new Error("no links"),{code:failure});
+          writeFileSync(file,failure,{flag:"wx",mode:0o600});
+          return linkSync(source,dest);
+        };
+        syncBuiltinESMExports();
+        const location=prepare();
+        assert(injected);
+        fs.writeFileSync=writeFileSync;
+        fs.linkSync=linkSync;
+        syncBuiltinESMExports();
+        if(failure.startsWith("E")){
+          assert.notEqual(location.home,home);
+          assert.deepEqual(fs.readdirSync(directory),[]);
+          assert.equal(prepare().file,file);
+          assert.equal(fs.readFileSync(file,"utf8"),"complete");
+        } else {
+          assert.equal(location.home===home,failure==="complete");
+          assert.equal(fs.readFileSync(file,"utf8"),failure);
+        }
+        assert.deepEqual(fs.readdirSync(directory),[path.basename(file)]);
+      }
+    `,
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            HOME: base,
+            PREK_HOME: path.join(base, "private"),
+            XDG_CACHE_HOME: path.join(base, "fallback"),
+          },
+        },
+      );
+      expect(result.status, result.stderr).toBe(0);
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "keeps a stable config under a protected prek store",

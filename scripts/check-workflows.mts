@@ -607,17 +607,21 @@ function defaultPreCommitPython(command: string, env: NodeJS.ProcessEnv) {
   const executable =
     command !== "pre-commit"
       ? runner
-      : /^#![ \t]*(\/\S*\/python[\d.]*)[ \t]*$/u.exec(readExecutableFirstLine(runner))?.[1];
+      : /^#![ \t]*(\/\S*\/python[\d.]*t?)[ \t]*$/u.exec(readExecutableFirstLine(runner))?.[1];
   if (!executable) {
     return undefined;
   }
   try {
-    const version = /\/((python\d+)\.\d+)$/u.exec(realpathSync(executable));
+    const resolved = basename(realpathSync(executable));
+    const version = /^((python\d+)\.\d+)t?$/u.exec(resolved);
     if (!version) {
       return undefined;
     }
-    const name = basename(executable);
-    return version.slice(1).find(locate) ?? (name !== "python" && locate(name) ? name : "default");
+    return (
+      [...version.slice(1), basename(executable), resolved].find(
+        (name) => name !== "python" && locate(name),
+      ) ?? "default"
+    );
   } catch {
     return undefined;
   }
