@@ -122,7 +122,7 @@ export const healthHandlers: GatewayRequestHandlers = {
         throw error;
       }
       blocked.issues.push(
-        "PostgreSQL reader unavailable. Session and heartbeat details could not be loaded.",
+        "PostgreSQL reader unavailable. Sessions, heartbeat, channels and queued events could not be collected.",
       );
       return {
         publish: () => ({
@@ -131,8 +131,10 @@ export const healthHandlers: GatewayRequestHandlers = {
             ...readStatusRuntimeFields(includeSensitive),
             hostDesktop: hostDesktopStatus,
             partial: true,
+            channelSummary: null,
+            queuedSystemEvents: null,
             databaseReader: blocked.reader,
-            unavailable: ["sessions", "heartbeat"],
+            unavailable: ["sessions", "heartbeat", "channelSummary", "queuedSystemEvents"],
             ...(params.includeCliProjection === true
               ? {
                   databaseStores: includeSensitive

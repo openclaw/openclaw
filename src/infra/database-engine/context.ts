@@ -63,6 +63,17 @@ export function getScopedDatabaseEngineSelection() {
   return withOwnerLock(maintenance.getStore());
 }
 
+export function selectUpgradeDatabaseEngine(
+  resolved: DatabaseEngineSelection,
+): DatabaseEngineSelection {
+  const current = maintenance.getStore() ?? state.selection;
+  if (!current?.postgres?.reader || !withOwnerLock(current)?.postgres?.ownerLock) {
+    return resolved;
+  }
+  assertSameDatabaseEngineSelection(current, resolved);
+  return current;
+}
+
 export function postgresWriterAdmission(input: NonNullable<DatabaseEngineInput>) {
   if (!input.reader || input.readOnly) {
     return {};

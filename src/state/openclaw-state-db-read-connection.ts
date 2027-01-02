@@ -2,6 +2,11 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { getSqliteRuntimeCapabilities } from "../infra/bun-sqlite-library.js";
+import {
+  getDatabaseEngineSelection,
+  withDatabaseEngineSelection,
+} from "../infra/database-engine/context.js";
+import { isPostgresWriterOperation } from "../infra/database-engine/writer-operation.js";
 import { enableNodeSqliteKyselyStatementCache } from "../infra/kysely-sync-cache-state.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { runPostgresReadSnapshotSync } from "../infra/postgres-sync/transaction.js";
@@ -322,7 +327,7 @@ export function readOpenClawStateReadOnlyLocation<T>(
     try {
       let operationStarted = false;
       const snapshot = postgresStateReadSnapshot.getStore();
-      const [snapshotId, readerInstance] =
+      const [snapshotId, instance] =
         snapshot?.path === pathname ? snapshot.snapshot.split("@") : [];
       const read = () =>
         runSqliteReadOperationSync(opened.database.db, () => {
@@ -355,7 +360,9 @@ export function readOpenClawStateReadOnlyLocation<T>(
                 }
                 return read();
               },
-              { readerInstance },
+              instance?.startsWith("writer:")
+                ? { writerInstance: instance.slice("writer:".length) }
+                : { readerInstance: instance },
             )
           : retained && ownedSource === pathname
             ? runSqliteReadSnapshotSync(opened.database.db, read)
@@ -493,7 +500,20 @@ function openStateReadConnectionResult(
       if (checkSchemaPolicy) {
         isExistingOpenClawStateSchema(pathname);
       }
-      const postgres = openExistingStatePostgresConnection(pathname, expectedIdentity);
+      const selection = getDatabaseEngineSelection();
+      const input = selection?.postgres;
+      const inspect = () => openExistingStatePostgresConnection(pathname, expectedIdentity);
+      const postgres =
+        selection &&
+        input?.reader &&
+        input.ownership === "installation" &&
+        !input.ownerLock &&
+        isPostgresWriterOperation()
+          ? withDatabaseEngineSelection(
+              { ...selection, postgres: { ...input, readOnly: true } },
+              inspect,
+            )
+          : inspect();
       if (postgres) {
         return { status: "available", value: postgres };
       }

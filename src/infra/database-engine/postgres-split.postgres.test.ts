@@ -278,6 +278,75 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
       });
     });
 
+    it("persists a Doctor reconciliation warning to an existing writer ledger with the reader offline", async () => {
+      installDatabaseProcessRole("cli-oneshot");
+      const stateDir = dirs.make("split-update-warning-");
+      vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
+      const { createUpdateRun, finishUpdateRun } = await import("../update-run-ledger.js");
+      const { readBackupEngine } = await import("./physical-store.js");
+      const { noteStaleUpdateRuns } = await import("../../commands/doctor-update-run.js");
+      const interrupted = await import("../update-run-interruption-worker.js");
+      const { runId } = createUpdateRun({ trigger: "cli" });
+      finishUpdateRun(runId, { status: "succeeded" });
+      await closeOpenClawStateDatabaseAsync();
+      const anchor = readBackupEngine(path.join(stateDir, "state", "openclaw.sqlite"));
+      assert(anchor.engine === "postgres");
+      const ledger = primary.escapeIdentifier(anchor.namespace) + ".update_runs";
+      const steps = async () =>
+        (await primary.query("SELECT steps_json FROM " + ledger + " WHERE run_id=$1", [runId]))
+          .rows[0]?.steps_json;
+      expect(await steps()).toBeDefined();
+      const pg = input();
+      const selection = {
+        effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
+        postgres: {
+          ...pg,
+          reader: {
+            ...pg.reader,
+            connection: "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+          },
+        },
+      };
+      await withDatabaseEngineSelection(selection, () =>
+        noteStaleUpdateRuns({ migrateState: false }),
+      );
+      expect(postgresReaderStatus().reason).toBe("unreachable");
+      const detail = "synthetic interrupted update fixture";
+      using failure = vi
+        .spyOn(interrupted, "readInterruptedUpdateCandidateAsync")
+        .mockRejectedValueOnce(new Error(detail));
+      await withDatabaseEngineSelection(selection, () => noteStaleUpdateRuns());
+      expect(failure).toHaveBeenCalledOnce();
+      const saved = JSON.stringify(await steps());
+      expect(saved).toContain("warning:update-history-reconciliation");
+      expect(saved).not.toContain("missing update_runs");
+      expect(saved).toContain(detail);
+    });
+
+    it("imports a writer-owned snapshot only while its primary exporter is present", async () => {
+      const read = () =>
+        withEngineStoreAdmission(() =>
+          withOpenClawStateDatabaseReadOnly(({ db }) =>
+            db.prepare("SELECT pg_is_in_recovery()::int AS replica").get(),
+          ),
+        );
+      withEngineStoreAdmission(() => openOpenClawStateDatabase());
+      await withPostgresWriter(() =>
+        withOpenClawStateDatabaseReadSnapshot(async () => {
+          const retained = postgresStateReadSnapshot.getStore();
+          assert(retained);
+          expect(retained.snapshot).toMatch(/^[0-9a-f-]+@writer:[0-9]+:[0-9]+$/iu);
+          expect(read()).toEqual({ replica: 0 });
+          const snapshot = retained.snapshot.split("@")[0] + "@writer:0:0";
+          expect(() => postgresStateReadSnapshot.run({ ...retained, snapshot }, read)).toThrow(
+            /different instance/i,
+          );
+        }),
+      );
+      expect(read()).toEqual({ replica: 1 });
+    });
+
     it("opens an explicitly read-only store without a writer and never silently replaces a missing reader", async () => {
       const pg = input();
       const absent = "postgresql://localhost/test?host=/nonexistent&sslmode=disable";

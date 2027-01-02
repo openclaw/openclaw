@@ -8,6 +8,7 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 import { resolveRuntimeServiceCommit, VERSION } from "../version.js";
+import { postgresWriterOperation } from "./database-engine/writer-operation.js";
 import {
   buildGatewayCrashLoopBreakerDecision,
   isRepairableMaintenanceStartupFailure,
@@ -153,7 +154,9 @@ export async function didGatewayExitForReplacedInstallation(pid: number, env = p
   return shutdown?.pid === pid && isInstallationReplacement(shutdown.reason);
 }
 
-export async function beginGatewayBootLifecycle(
+export const beginGatewayBootLifecycle = postgresWriterOperation(runBeginGatewayBootLifecycle);
+
+async function runBeginGatewayBootLifecycle(
   env: NodeJS.ProcessEnv = process.env,
   nowMs = Date.now(),
   previousOwner?: { pid: number; heartbeatAt?: number },

@@ -20,6 +20,7 @@ import { ensureOpenClawStatePermissions } from "../state/openclaw-state-db-permi
 import { acquireWithWait } from "./acquire-with-wait.js";
 import { sha256HexPrefixCore } from "./crypto-digest.js";
 import { readProcessMachineIdentity } from "./current-machine-identity.js";
+import { withPostgresWriter } from "./database-engine/writer-operation.js";
 import {
   assertDatabasePortRecoveryAllowed,
   assertDatabasePortStartupAllowed,
@@ -533,7 +534,9 @@ export async function acquireGatewayLock(
                   if (role === "gateway") {
                     ensureOpenClawStatePermissions(databasePath, env, { createDirectory: true });
                   }
-                  return assertGatewayOwnerLeaseStopped(env, owner, role === "sqlite-maintenance");
+                  return withPostgresWriter(() =>
+                    assertGatewayOwnerLeaseStopped(env, owner, role === "sqlite-maintenance"),
+                  );
                 });
               } catch (error) {
                 databaseFailure = { error };

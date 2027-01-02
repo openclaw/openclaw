@@ -68,6 +68,7 @@ import {
 } from "./reader.js";
 import {
   isCommittingPostgresReadSnapshot,
+  matchesPostgresSnapshotInstance,
   runPostgresTransactionSync,
   snapshotReaderInstance,
 } from "./transaction.js";
@@ -186,17 +187,14 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     }
   }
 
+  get snapshotEndpoint(): "writer" | "reader" {
+    return this.snapshot || this.explicitReader ? "reader" : "writer";
+  }
+
   private pinReaderInstance(instance: string) {
     const deadline = this.readerDeadline!;
-    const [pid, started] = instance.split(":");
     const mismatch = () => new ReaderAdmissionError(postgresReaderBlocked("wrong-instance"));
-    if (!pid || !started) {
-      throw mismatch();
-    }
-    const matches = () =>
-      this.prepare(
-        "SELECT 1 FROM pg_catalog.pg_stat_activity WHERE pid = ?::int AND datname = current_database() AND (extract(epoch FROM backend_start)*1000000)::bigint = ?::bigint",
-      ).get(pid, started);
+    const matches = () => matchesPostgresSnapshotInstance(this, instance);
     if (matches()) {
       return;
     }

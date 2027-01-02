@@ -183,7 +183,7 @@ export async function scanStatusJsonGateway(
                 reason: projectionError,
               },
             ]
-          : summary.channelSummary.length === 0
+          : !summary.unavailable?.includes("channelSummary") && summary.channelSummary.length === 0
             ? [
                 {
                   fields: ["channelSummary"],

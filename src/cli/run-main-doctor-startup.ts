@@ -1,4 +1,5 @@
 import type { DoctorDatabasePreflight } from "../commands/doctor-database-preflight.js";
+import { withPostgresWriter } from "../infra/database-engine/writer-operation.js";
 
 type DoctorCliStartup =
   | { handled: true }
@@ -15,11 +16,14 @@ export async function prepareDoctorCliStartup(
     }
   }
   const { preflightUpdateDoctorCli } = await import("../commands/doctor-update-schema-guard.js");
-  return {
-    handled: false,
-    preflight: await preflightUpdateDoctorCli({
+  const preflight = () =>
+    preflightUpdateDoctorCli({
       ...options,
       fullIntegrityCheck: argv.includes("--full-integrity-check"),
-    }),
+    });
+  const repair = argv.some((arg) => arg === "--fix" || arg === "--repair" || arg === "--yes");
+  return {
+    handled: false,
+    preflight: await (repair ? withPostgresWriter(preflight) : preflight()),
   };
 }

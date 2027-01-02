@@ -13,7 +13,10 @@ import { describeConfigSnapshotInputChange } from "../config/snapshot-inputs.js"
 import type { ConfigFileSnapshot } from "../config/types.js";
 import { shouldWarnOnTouchedVersion } from "../config/version.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
-import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
+import {
+  withDatabaseEngineSelection,
+  selectUpgradeDatabaseEngine,
+} from "../infra/database-engine/context.js";
 import { postgresWriterOperation } from "../infra/database-engine/writer-operation.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
@@ -161,7 +164,9 @@ async function runUpgradeStateDirectory(params: {
       `The selected config changed during startup (${configChange}). Retry startup so the new config can be validated.`,
     );
   }
-  const initialSelection = await resolveDatabaseEngineSelection(snapshot.config, env);
+  const initialSelection = selectUpgradeDatabaseEngine(
+    await resolveDatabaseEngineSelection(snapshot.config, env),
+  );
   const inventory = await measureStateUpgradeStep("database-inventory", () =>
     withDatabaseEngineSelection(initialSelection, () =>
       discoverDatabases(stateDir, snapshot.config, env, {
@@ -344,7 +349,7 @@ async function runUpgradeStateDirectory(params: {
   }
   const config = configRepair?.config ?? includeRepair?.config ?? snapshot.config;
   const mandatoryConfig = snapshot.valid ? snapshot.config : config;
-  const selection = await resolveDatabaseEngineSelection(config, env);
+  const selection = selectUpgradeDatabaseEngine(await resolveDatabaseEngineSelection(config, env));
   const result = await withDatabaseEngineSelection(
     selection,
     async (): Promise<StateUpgradeResult> => {

@@ -227,7 +227,11 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
                     : "SELECT pg_export_snapshot() AS snapshot",
                 )
                 .get()?.snapshot;
-            const response = await channel.request(snapshot);
+            const token =
+              typeof snapshot === "string" && db.snapshotEndpoint === "writer"
+                ? snapshot.replace("@", "@writer:")
+                : snapshot;
+            const response = await channel.request(token);
             const readSucceeded = response.input === true;
             response.consumed();
             success = readSucceeded;

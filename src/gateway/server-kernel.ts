@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { closePreparedModelRuntimeSnapshots } from "../agents/prepared-model-runtime.lifecycle.js";
 import { measureGatewayBootstrapStep } from "../cli/startup-trace.js";
 import { isNixMode, resolveIsConfigReadOnly } from "../config/paths.js";
+import { withPostgresStartup } from "../infra/database-engine/writer-operation.js";
 import { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { clearGatewayAgentCliShim } from "../infra/openclaw-cli-shim.js";
 import { ensureOpenClawCliOnPath } from "../infra/path-env.js";
@@ -163,14 +164,17 @@ async function createGatewayKernelWithSdkHost(
   let startupError: unknown;
   try {
     const bootstrap = await pluginMetadata.runBootstrap(() =>
-      prepareGatewayServerBootstrap({
-        port,
-        opts,
-        log,
-        logSecrets,
-        loadWorkerEnvironmentStartupModule: () => import("./server-worker-environment-startup.js"),
-        formatRuntimeGatewayAuthTokenWarning,
-      }),
+      withPostgresStartup(() =>
+        prepareGatewayServerBootstrap({
+          port,
+          opts,
+          log,
+          logSecrets,
+          loadWorkerEnvironmentStartupModule: () =>
+            import("./server-worker-environment-startup.js"),
+          formatRuntimeGatewayAuthTokenWarning,
+        }),
+      ),
     );
     closeStartupTrace = bootstrap.startupTrace.close;
     pluginRegistryOwner = createPluginRegistryOwner(

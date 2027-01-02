@@ -85,6 +85,7 @@ const connection = typeof configured === "string" ? configured : undefined;
 const DSN_ENV = "OPENCLAW_PGPREP_BOOTSTRAP_DSN";
 const PREFIX = `pgprep_boot_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
 const PREFS_PATH = "/synthetic/postgres-bootstrap";
+const splitReader = getEnvironmentData("openclaw.test.state.conformance.reader");
 
 function quoteIdentifier(value: string): string {
   return `"${value.replaceAll('"', '""')}"`;
@@ -204,6 +205,144 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
     });
     return state;
   }
+
+  it
+    .skipIf(typeof splitReader !== "string")
+    .for([
+      "gateway run",
+      "gateway run installation",
+      "doctor --fix writer only",
+      "doctor --fix online",
+      "doctor --fix offline",
+    ] as const)(
+    "admits an existing split PostgreSQL store through %s",
+    { timeout: 150_000 },
+    async (mode, { signal }) => {
+      const replica = splitReader;
+      if (typeof replica !== "string") {
+        throw new Error("Expected streaming reader");
+      }
+      const node = resolveTestNodeExecPath();
+      const readerKey = "OPENCLAW_PGPREP_READER_DSN";
+      const instance = await createOpenClawTestInstance({
+        name: "postgres-split-cli",
+        signal,
+        entrypoint: resolveRuntimeWorkerArgv(
+          resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.cli),
+          node,
+        ),
+        gatewayCommandPrefix: [node],
+        gatewayArgs: ["run"],
+        env: {
+          [DSN_ENV]: connection,
+          [readerKey]: mode.endsWith("online")
+            ? replica
+            : "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+          OPENCLAW_SKIP_CHANNELS: "1",
+          OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+          OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
+          OPENCLAW_SKIP_CRON: "1",
+          OPENCLAW_SKIP_GMAIL_WATCHER: "1",
+          OPENCLAW_SKIP_PROVIDERS: "1",
+          OPENCLAW_NO_RESPAWN: "1",
+          OPENCLAW_TEST_MINIMAL_GATEWAY: "1",
+        },
+        config: {
+          database: {
+            engine: "postgres",
+            postgres: {
+              connection: { source: "env", provider: "default", id: DSN_ENV },
+              schemaPrefix: PREFIX,
+            },
+          },
+          gateway: { mode: "local", controlUi: { enabled: false } },
+          plugins: { enabled: false },
+          skills: { load: { watch: false } },
+        },
+      });
+      try {
+        const current = instance.state;
+        current.applyEnv();
+        const { sourceConfig } = await bootstrap();
+        const { withEngineStoreAdmission } =
+          await import("../infra/database-engine/admission-scope.js");
+        const { createUpdateRun, finishUpdateRun, recordUpdateRunStep } =
+          await import("../infra/update-run-ledger.js");
+        const warning = "split-history-fixture";
+        if (!mode.startsWith("gateway run")) {
+          withEngineStoreAdmission(() => {
+            const { runId } = createUpdateRun({ trigger: "cli" });
+            recordUpdateRunStep(runId, {
+              step: "warning:openclaw doctor",
+              status: "completed",
+              detail: warning,
+              endedAtMs: Date.now(),
+            });
+            finishUpdateRun(runId, { status: "succeeded" });
+          });
+        }
+        await closeStateDatabaseForTest();
+        const anchor = await readPostgresAnchor(current);
+        expect(anchor).toBeDefined();
+        await current.writeConfig({
+          ...sourceConfig,
+          database: {
+            ...sourceConfig.database,
+            postgres: {
+              ...sourceConfig.database?.postgres,
+              ...(mode.endsWith("installation") ? { ownership: "installation" as const } : {}),
+              ...(mode.endsWith("writer only")
+                ? {}
+                : {
+                    readConnection: { source: "env" as const, provider: "default", id: readerKey },
+                  }),
+            },
+          },
+        });
+        delete instance.env.NODE_OPTIONS;
+        delete instance.env.VITEST;
+        delete instance.env.NODE_ENV;
+        if (mode.startsWith("gateway run")) {
+          await instance.startGateway();
+          expect(instance.child?.pid).toBeGreaterThan(0);
+          expect(instance.logs().includes("PostgreSQL reader: unreachable (blocked)")).toBe(true);
+          const status = await instance.cli(["gateway", "call", "status", "--json"], {
+            execPath: node,
+            timeoutMs: 30000,
+          });
+          expect(status.code).toBe(0);
+          expect(JSON.parse(status.stdout)).toMatchObject({
+            partial: true,
+            databaseReader: { reason: "unreachable" },
+            unavailable: ["sessions", "heartbeat", "channelSummary", "queuedSystemEvents"],
+            channelSummary: null,
+            queuedSystemEvents: null,
+          });
+          await instance.stopGateway();
+        } else {
+          const result = await instance.cli(["doctor", "--fix", "--non-interactive"], {
+            execPath: node,
+            timeoutMs: 90000,
+          });
+          const output = result.stdout + result.stderr;
+          expect.soft(result.code).toBe(0);
+          expect
+            .soft(
+              output.match(
+                /reconciliation could not complete|wrong-instance|warning could not be saved|missing update_runs/,
+              )?.[0],
+            )
+            .toBeUndefined();
+          expect(output.includes(warning)).toBe(true);
+        }
+        expect(await readPostgresAnchor(current)).toEqual(anchor);
+      } finally {
+        await closeStateDatabaseForTest();
+        await instance.state.restoreEnv();
+        await instance.cleanup();
+      }
+    },
+  );
 
   it("reports invalid config with exit 78 through gateway run on PostgreSQL and SQLite", async () => {
     const { current, snapshot } = await bootstrapped();

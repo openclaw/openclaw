@@ -631,7 +631,7 @@ export type StatusSummary = Omit<
     "heartbeat" | "channelSummary" | "queuedSystemEvents" | "sessions"
   > & {
     runtimeVersion?: string | null;
-    unavailable?: ("sessions" | "heartbeat")[];
+    unavailable?: ("sessions" | "heartbeat" | "channelSummary" | "queuedSystemEvents")[];
     tlsRenewalValidFrom?: string;
     recentCrashes?: readonly import("../infra/gateway-crash.js").GatewayCrashRecord[];
     childRuntime?: {

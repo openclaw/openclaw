@@ -119,6 +119,10 @@ export async function runStatusJsonCommand(params: {
   const databaseFamilies = describeDatabaseEngineSelection(surface.cfg, databaseEngines.stores);
   const payload = {
     ...scan.summary,
+    ...(scan.summary.unavailable?.includes("channelSummary") ? { channelSummary: null } : {}),
+    ...(scan.summary.unavailable?.includes("queuedSystemEvents")
+      ? { queuedSystemEvents: null }
+      : {}),
     ...(scan.summary.unavailable?.includes("sessions")
       ? { sessions: { ...scan.summary.sessions, count: null } }
       : {}),

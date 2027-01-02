@@ -17,6 +17,7 @@ const writerEnv = "OPENCLAW_TEST_POSTGRES_CONFORMANCE_CONNECTION_STRING";
 const readerEnv = "OPENCLAW_TEST_POSTGRES_CONFORMANCE_READ_CONNECTION_STRING";
 const splitTargets = [
   "src/infra/database-engine/postgres-split.postgres.test.ts",
+  "src/gateway/server-database-engine.postgres.test.ts",
   "src/infra/database-engine/port-provider.postgres.test.ts",
   "src/commands/doctor-database-diagnostics.postgres.test.ts",
   "src/commands/database-prepare-state.postgres.test.ts",
@@ -31,6 +32,7 @@ const splitTargets = [
 ];
 const splitCases = [
   "physical streaming endpoint split",
+  "admits an existing split PostgreSQL store",
   "routes direct maintenance reads only",
   "gives standalone replica statements",
   "keeps standalone replica",

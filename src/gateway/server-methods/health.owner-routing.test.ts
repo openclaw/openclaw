@@ -429,8 +429,10 @@ describe("Gateway status owner routing", () => {
     const result = await callStatus(cfg);
     expect(result).toMatchObject({
       partial: true,
+      channelSummary: null,
+      queuedSystemEvents: null,
       databaseReader: status,
-      unavailable: ["sessions", "heartbeat"],
+      unavailable: ["sessions", "heartbeat", "channelSummary", "queuedSystemEvents"],
       runtimeVersion: expect.any(String),
       pid: process.pid,
     });

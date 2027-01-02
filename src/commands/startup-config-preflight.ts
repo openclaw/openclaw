@@ -4,6 +4,7 @@ import { resolveStateDir } from "../config/paths.js";
 import type { ConfigFileSnapshot } from "../config/types.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
+import { withPostgresStartup } from "../infra/database-engine/writer-operation.js";
 import { assertDatabasePortStartupAllowed } from "../infra/database-port-recovery.js";
 import type { StartupMigrationLease } from "../infra/startup-migration-checkpoint.js";
 import { recordStartupMigrationWarnings } from "../infra/state-migrations.messages.js";
@@ -53,7 +54,9 @@ export async function runStartupConfigPreflight(
     const { withSqliteReadOnlyWorkerScope } = await import("../infra/sqlite-readonly-worker.js");
     try {
       const prepared = await withSqliteReadOnlyWorkerScope(() =>
-        prepareStartupConfig(options, snapshots),
+        options.gateway
+          ? withPostgresStartup(() => prepareStartupConfig(options, snapshots))
+          : prepareStartupConfig(options, snapshots),
       );
       return {
         ...prepared,

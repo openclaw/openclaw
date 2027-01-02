@@ -170,7 +170,7 @@ it.each([true, false])(
         sessions: { count: 0, byAgent: [] },
         ...(partial
           ? {
-              unavailable: ["sessions", "heartbeat"],
+              unavailable: ["sessions", "heartbeat", "channelSummary", "queuedSystemEvents"],
               databaseReader: { state: "blocked", reason: "unreachable" },
             }
           : {}),
@@ -186,6 +186,9 @@ it.each([true, false])(
       const count = partial ? null : 0;
       expect(runtime.writeJson).toHaveBeenCalledTimes(1);
       const payload = runtime.writeJson.mock.calls[0]?.[0];
+      if (partial) {
+        expect(payload).toMatchObject({ channelSummary: null, queuedSystemEvents: null });
+      }
       expect(payload).toMatchObject({
         gateway: { reachable: true },
         agents: { totalSessions: count },

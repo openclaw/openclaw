@@ -3,15 +3,25 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 
 const writer = resolveGlobalSingleton(
   Symbol.for("openclaw.postgresWriterOperation"),
-  () => new AsyncLocalStorage<true>(),
+  () => new AsyncLocalStorage<true | { active: boolean }>(),
 );
 
 export function isPostgresWriterOperation(): boolean {
-  return writer.getStore() === true;
+  const scope = writer.getStore();
+  return scope === true || scope?.active === true;
 }
 
 export function withPostgresWriter<T>(run: () => T): T {
   return isPostgresWriterOperation() ? run() : writer.run(true, run);
+}
+
+export async function withPostgresStartup<T>(run: () => Promise<T>): Promise<T> {
+  const scope = { active: true };
+  try {
+    return await writer.run(scope, run);
+  } finally {
+    scope.active = false;
+  }
 }
 
 export function postgresWriterOperation<Args extends unknown[], Result>(

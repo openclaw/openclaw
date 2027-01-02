@@ -1,5 +1,6 @@
 import { note } from "../../packages/terminal-core/src/note.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { withPostgresWriter } from "../infra/database-engine/writer-operation.js";
 import { readRetiredDeferredUpdateWarnings } from "../infra/deferred-update-warnings.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
@@ -27,7 +28,8 @@ export async function noteStaleUpdateRuns(
     warnings.add(`Update history reconciliation could not complete: ${String(error)}`);
   };
   try {
-    await inspectStaleUpdateRuns(options, reportReconciliationError);
+    const inspect = () => inspectStaleUpdateRuns(options, reportReconciliationError);
+    await (options.migrateState === false ? inspect() : withPostgresWriter(inspect));
   } catch (error) {
     reportReconciliationError(error);
   }
@@ -36,7 +38,7 @@ export async function noteStaleUpdateRuns(
   }
   if (warnings.size && options.migrateState !== false) {
     try {
-      await recordUpdateHistoryWarning([...warnings].join("\n"));
+      await withPostgresWriter(() => recordUpdateHistoryWarning([...warnings].join("\n")));
     } catch (error) {
       if (hasCommandProcessCleanupError(error)) {
         throw error;

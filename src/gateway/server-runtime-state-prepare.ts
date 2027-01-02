@@ -6,6 +6,7 @@ import { createDefaultDeps } from "../cli/deps.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { withPostgresWriter } from "../infra/database-engine/writer-operation.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import { readDevicePairingNodeSnapshot } from "../infra/device-pairing-store-readonly.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
@@ -158,7 +159,9 @@ export async function prepareGatewayKernelState(params: {
     loadOrCreateProcessDeviceIdentityAsync().catch(() => {}),
   );
   if (gatewaySubsystems.nodes) {
-    await startupTrace.measure("device-pairing", () => readDevicePairingNodeSnapshot());
+    await startupTrace.measure("device-pairing", () =>
+      withPostgresWriter(() => readDevicePairingNodeSnapshot()),
+    );
   }
   const workerEnvironmentRuntime = workerEnvironmentStartup
     ? await startupTrace.measure("worker-environments.runtime-imports", async () => {

@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
+import { withPostgresWriter } from "../infra/database-engine/writer-operation.js";
 import { withPersistedStateOwnerInspection } from "../infra/gateway-state-owner-record.js";
 import {
   assertStateDatabaseAccessAllowed,
@@ -53,10 +54,12 @@ async function assertWriteAllowed(options: StateWriteAdmissionOptions): Promise<
   }
   const env = options.env ?? process.env;
   if (getDatabaseEngineInput("state")) {
-    const read = await executeExistingOpenClawStateRead(
-      { path: databasePath, env },
-      { type: "stateBootstrap.ownership", input: { pathname: databasePath } },
-      { current: true, signal: options.signal },
+    const read = await withPostgresWriter(() =>
+      executeExistingOpenClawStateRead(
+        { path: databasePath, env },
+        { type: "stateBootstrap.ownership", input: { pathname: databasePath } },
+        { current: true, signal: options.signal },
+      ),
     );
     options.signal?.throwIfAborted();
     assertStateDatabaseAccessAllowed(databasePath);
