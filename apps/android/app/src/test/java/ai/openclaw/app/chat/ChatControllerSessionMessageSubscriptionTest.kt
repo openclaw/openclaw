@@ -144,6 +144,7 @@ class ChatControllerSessionMessageSubscriptionTest {
       val confirmed = controller.messages.value.last()
       assertEquals("live-photo", confirmed.entryId)
       assertEquals(optimistic.id, confirmed.id)
+      assertEquals("photo.png", confirmed.content.single { it.type == "image" }.fileName)
     }
 
   @Test

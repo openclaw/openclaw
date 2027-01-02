@@ -11600,12 +11600,12 @@ private fun adoptCanonicalChatMessage(
       )
   return incoming.copy(
     id = previous.id,
-    content = if (retainPrivate) previous.content else preserveOptimisticAudioDuration(previous, incoming),
+    content = if (retainPrivate) previous.content else preserveOptimisticMediaMetadata(previous, incoming),
     privateCommandRedactedContent = if (retainPrivate) incoming.content else incoming.privateCommandRedactedContent,
   )
 }
 
-private fun preserveOptimisticAudioDuration(
+private fun preserveOptimisticMediaMetadata(
   previous: ChatMessage,
   incoming: ChatMessage,
 ): List<ChatMessageContent> {
@@ -11616,17 +11616,38 @@ private fun preserveOptimisticAudioDuration(
     previous.content
       .filter { it.mimeType?.startsWith("audio/") == true && it.durationMs != null }
       .toMutableList()
-  if (remainingAudio.isEmpty()) return incoming.content
-
-  return incoming.content.map { part ->
-    if (part.durationMs != null || part.mimeType?.startsWith("audio/") != true) return@map part
-    if (remainingAudio.isEmpty()) return@map part
-    val exactIndex =
-      remainingAudio.indexOfFirst {
-        it.mimeType == part.mimeType && it.fileName == part.fileName
+  val previousImages = previous.content.filter { it.type == "image" && !it.base64.isNullOrBlank() }
+  val incomingImages = incoming.content.filter { it.type == "image" }
+  val canPreservePhotoNames =
+    previousImages.isNotEmpty() &&
+      previousImages.size == incomingImages.size &&
+      previousImages.zip(incomingImages).all { (prev, next) ->
+        (next.fileName.isNullOrBlank() || prev.fileName.isNullOrBlank() || next.fileName == prev.fileName) &&
+          (next.mimeType.isNullOrBlank() || prev.mimeType.isNullOrBlank() || next.mimeType.equals(prev.mimeType, ignoreCase = true))
       }
-    val match = remainingAudio.removeAt(if (exactIndex >= 0) exactIndex else 0)
-    part.copy(durationMs = match.durationMs)
+  if (remainingAudio.isEmpty() && !canPreservePhotoNames) return incoming.content
+
+  var imageIndex = 0
+  return incoming.content.map { part ->
+    if (part.type == "image") {
+      val preserved =
+        if (canPreservePhotoNames && part.fileName.isNullOrBlank()) {
+          previousImages.getOrNull(imageIndex)?.fileName?.let { part.copy(fileName = it) } ?: part
+        } else {
+          part
+        }
+      imageIndex += 1
+      preserved
+    } else if (part.durationMs == null && part.mimeType?.startsWith("audio/") == true && remainingAudio.isNotEmpty()) {
+      val exactIndex =
+        remainingAudio.indexOfFirst {
+          it.mimeType == part.mimeType && it.fileName == part.fileName
+        }
+      val match = remainingAudio.removeAt(if (exactIndex >= 0) exactIndex else 0)
+      part.copy(durationMs = match.durationMs)
+    } else {
+      part
+    }
   }
 }
 

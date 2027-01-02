@@ -289,7 +289,7 @@ class ChatMessageViewsTest {
         android.util.Base64.NO_WRAP,
       )
     bitmap.recycle()
-    val photos = mutableStateOf(listOf(ChatPhoto(alt = "Sent photo", mimeType = "image/png", base64 = base64)))
+    val photos = mutableStateOf(listOf(ChatPhoto(alt = "Sent photo", fileName = "red.png", mimeType = "image/png", base64 = base64)))
     var fetches = 0
     composeRule.setContent {
       CompositionLocalProvider(LocalChatImageDecodeDispatcher provides Dispatchers.Unconfined) {
@@ -308,11 +308,16 @@ class ChatMessageViewsTest {
       }
     }
     composeRule.onNodeWithContentDescription("Sent photo").assertExists()
-    composeRule.runOnIdle { photos.value = listOf(ChatPhoto(alt = "Sent photo", mimeType = "image/png", artifactId = "media://inbound/sent.png")) }
+    composeRule.runOnIdle { photos.value = listOf(ChatPhoto(alt = "Sent photo", fileName = "red.png", mimeType = "image/png", artifactId = "media://inbound/red.png")) }
     composeRule.waitForIdle()
     composeRule.onNodeWithContentDescription("Sent photo").assertExists()
     composeRule.onNodeWithContentDescription("Loading image…").assertDoesNotExist()
     assertEquals(0, fetches)
+    composeRule.runOnIdle { photos.value = listOf(ChatPhoto(alt = "Sent photo", fileName = "red.png", mimeType = "image/png", base64 = base64)) }
+    composeRule.waitForIdle()
+    composeRule.runOnIdle { photos.value = listOf(ChatPhoto(alt = "Other photo", fileName = "blue.png", mimeType = "image/png", artifactId = "media://inbound/blue.png")) }
+    composeRule.waitForIdle()
+    assertEquals(1, fetches)
   }
 
   @Test

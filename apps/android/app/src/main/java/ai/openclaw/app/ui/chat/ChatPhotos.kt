@@ -203,10 +203,30 @@ private fun reconcileChatPhotoLoad(
     val load = sameSource.second
     return ChatPhotoLoad(photo, slots, initialImage = load.image, initialLoadedPath = load.loadedPath)
   }
-  val slot = prior.getOrNull(index)
-  if (slot != null && prior.size == totalCount) {
-    val (old, load) = slot
-    if (old.base64 != null && old.artifactId == null && photo.base64 == null && photo.artifactId != null) {
+  if (photo.base64 == null && photo.artifactId != null) {
+    val matched =
+      if (photo.fileName != null) {
+        val named =
+          prior.filter { (old, _) ->
+            old.base64 != null && old.artifactId == null && old.fileName == photo.fileName &&
+              (old.mimeType == null || photo.mimeType == null || old.mimeType.equals(photo.mimeType, ignoreCase = true))
+          }
+        named.singleOrNull()
+          ?: prior.getOrNull(index)?.takeIf { (old, _) ->
+            prior.size == totalCount && old.base64 != null && old.artifactId == null && old.fileName == photo.fileName
+          }
+      } else {
+        prior.getOrNull(index)?.takeIf { (old, _) ->
+          prior.size == totalCount &&
+            old.base64 != null &&
+            old.artifactId == null &&
+            old.fileName == null &&
+            old.alt == photo.alt &&
+            (old.mimeType == null || photo.mimeType == null || old.mimeType.equals(photo.mimeType, ignoreCase = true))
+        }
+      }
+    if (matched != null) {
+      val load = matched.second
       val path = inboundMediaBasePath.takeIf { isInboundMediaSource(photo.artifactId) }
       return ChatPhotoLoad(photo, slots, initialImage = load.image, initialLoadedPath = path, preserveInitialImage = load.image != null)
     }
