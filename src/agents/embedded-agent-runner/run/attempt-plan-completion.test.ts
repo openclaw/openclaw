@@ -440,7 +440,7 @@ it.each(["missing", "incomplete"])("finishes readable work after a %s source", a
     ],
   });
   const prompt =
-    "  - Conversations: active and archived, from any time.\n\nSettings:\n - Conversations: active only, from the last 30 days. \t\nUse knowledge_plan_conversations and finish all pending sources.";
+    "  - Conversations: active and archived, from any time.\n\nSettings:\n \t\n - Conversations: active only, from the last 30 days. \t\nUse knowledge_plan_conversations and finish all pending sources.";
   const completionCheck = { unfinishedPlan: false };
   const prepared = prepare({
     activeSession: session,

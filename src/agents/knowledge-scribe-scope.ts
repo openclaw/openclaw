@@ -7,14 +7,16 @@ export class ConversationScribeScopeError extends Error {
   constructor() {
     super(
       scheduledScribe.getStore()
-        ? "Unsupported conversation scope. Open Knowledge → Scribes. Use Settings → Reset… or, for older instructions, Replace with new… to restore a supported time range."
+        ? "Unsupported conversation scope. Open Knowledge → Scribes. If Upgrade automation… is shown, use it first. Then use Settings → Reset… or Replace with new… to restore a supported time range."
         : "Unsupported conversation scope. Open Knowledge → Scribes and choose Start again… with a supported time range.",
     );
   }
 }
 
 export function readConversationScribeScope(prompt: string) {
-  const block = /^[ \t]*Settings:[ \t]*\r?\n((?:[ \t]*-[^\r\n]*(?:\r?\n|$))*)/m.exec(prompt);
+  const block = /^[ \t]*Settings:[ \t]*\r?\n((?:[ \t]*\r?\n|[ \t]*-[^\r\n]*(?:\r?\n|$))*)/m.exec(
+    prompt,
+  );
   const lines = (block?.[1] ?? prompt)
     .split(/\r?\n/)
     .filter((line) => line.trimStart().startsWith("- Conversations:"));
