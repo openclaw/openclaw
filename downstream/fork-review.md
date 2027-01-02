@@ -128,6 +128,30 @@ scope the same way. A PR label or author assertion is not evidence.
    actual landed comparison and resolve any findings before resuming.
    Post-merge checks detect a race; they cannot prevent it or undo a merge.
 
+## Signed schema imports on Life
+
+Before importing a stable upgrade that edits the classifier, use a clean
+trusted main checkout with the selected annotated tag and commit available.
+Run `python3 -I -B downstream/scripts/schema_import.py --prepare "$tag" "$tag_object" "$candidate_tree"`.
+Use the full Git tree ID of the independently reviewed private integration,
+including the verifier, tests and workflow. The candidate digest covers
+every tracked path except the pin itself, which must match main byte for
+byte. Any other candidate change needs a fresh pin and review.
+Independently reproduce and review the output as `downstream/schema-import.json`
+on protected main **before** the import, using the normal governance route.
+Never source a pin from the import PR. Compare its release identity against
+the mandatory signed-import comparison below at review and landing. A moved
+tag, changed classifier coverage or changed check semantics requires fresh
+review; reject the import on any mismatch. Review all local differences,
+including schema history. Replace the pin on the next applicable upgrade.
+
+Only Life PRs to main can use the base verifier. It runs the upstream guard
+against the actual PR base. Only a sole classifier self-edit finding with a
+completed simulation and exact signed path, mode and blob fingerprint can
+satisfy this job via the alternative check. Keep the original diagnostic.
+No floor increase, other failure, review or CI requirement is waived. Other
+events use the ordinary guard. Revert the workflow change to withdraw this route.
+
 ## Complete signed-import comparison
 
 Run from the root of the trusted base checkout with Python 3, Git, Node
