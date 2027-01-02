@@ -66,6 +66,25 @@ it.each([
     bound: true,
   },
   {
+    name: "matching enabled destination",
+    source: "telegram",
+    sourceAccount: "ops",
+    requested: "signal",
+    channel: "signal",
+    expected: "ops",
+    bound: false,
+  },
+  {
+    name: "disabled matching destination",
+    source: "telegram",
+    sourceAccount: "ops",
+    requested: "signal",
+    channel: "signal",
+    expected: "default",
+    bound: false,
+    disabledMatchingAccount: true,
+  },
+  {
     name: "source-provider fallback",
     source: "signal",
     sourceAccount: "office",
@@ -125,13 +144,15 @@ it.each([
     bound,
     required = false,
     omitTarget = false,
+    disabledMatchingAccount = false,
   }) => {
     const sent: Array<string | undefined> = [];
     const plugin: ChannelPlugin = {
       ...createChannelTestPluginBase({
         id: channel,
         config: {
-          listAccountIds: () => (channel === "signal" ? ["default", "office"] : ["ops", "broken"]),
+          listAccountIds: () =>
+            channel === "signal" ? ["default", "office", "ops"] : ["ops", "broken"],
           defaultAccountId: () => (channel === "signal" || bound ? "default" : "ops"),
           resolveAccount: (_cfg, accountId) => ({ accountId, enabled: true, configured: true }),
           isConfigured: () => true,
@@ -154,7 +175,13 @@ it.each([
       bindings: bound ? [{ agentId: "main", match: { channel: "discord", accountId: "ops" } }] : [],
       channels: {
         slack: { enabled: true },
-        signal: { account: "+15555550101", accounts: { office: { account: "+15555550102" } } },
+        signal: {
+          account: "+15555550101",
+          accounts: {
+            office: { account: "+15555550102" },
+            ops: { account: "+15555550103", enabled: !disabledMatchingAccount },
+          },
+        },
         discord: {
           defaultAccount: "ops",
           accounts: {
@@ -262,6 +289,8 @@ it("gateway credential scope keeps an unavailable sibling out of a default send"
     );
     const handler: GatewayRequestHandler = async ({ params, respond }) => {
       const args = asOptionalRecord(params.params) ?? {};
+      expect(params.accountId).toBeUndefined();
+      expect(args.accountId).toBeUndefined();
       const route = await resolveMessageOperationAccountRoute({
         cfg: config,
         channel: "telegram",

@@ -528,6 +528,7 @@ function* createMessageToolSteps(
             action,
             args: accountParams,
             accountId: scope.accountId,
+            inheritedAccountId: agentAccountId,
             agentId: resolvedAgentId,
             hasGateway: Boolean(gateway),
           }).accountId ?? undefined;

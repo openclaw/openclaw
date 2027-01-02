@@ -33,12 +33,31 @@ export function resolveMessageActionAccountSelection(params: {
   action: ChannelMessageActionName;
   args: Record<string, unknown>;
   accountId?: string | null;
+  inheritedAccountId?: string | null;
   agentId?: string;
   hasGateway: boolean;
   gatewayOwnedDelivery?: boolean;
 }) {
   const { cfg, channel, plugin, action, args, agentId } = params;
+  const delegatesActionToGateway =
+    params.hasGateway && plugin.actions?.resolveExecutionMode?.({ action, args }) === "gateway";
+  const selectsLocalSendAccount =
+    action === "send" &&
+    !delegatesActionToGateway &&
+    (plugin.outbound?.deliveryMode !== "gateway" || params.gatewayOwnedDelivery === true);
   let accountId = params.accountId;
+  const inheritedAccountId = normalizeOptionalAccountId(params.inheritedAccountId);
+  if (
+    !accountId &&
+    selectsLocalSendAccount &&
+    inheritedAccountId &&
+    plugin.config
+      .listAccountIds(cfg)
+      .some((candidate) => normalizeOptionalAccountId(candidate) === inheritedAccountId) &&
+    !isChannelAccountExplicitlyDisabled({ cfg, channel, accountId: inheritedAccountId })
+  ) {
+    accountId = inheritedAccountId;
+  }
   if (!accountId && agentId) {
     accountId = resolveMessageAgentBinding(
       cfg,
@@ -48,14 +67,7 @@ export function resolveMessageActionAccountSelection(params: {
       readTrimmedStringAlias(args, ["to", "channelId"]),
     );
   }
-  const delegatesActionToGateway =
-    params.hasGateway && plugin.actions?.resolveExecutionMode?.({ action, args }) === "gateway";
-  if (
-    !accountId &&
-    action === "send" &&
-    !delegatesActionToGateway &&
-    (plugin.outbound?.deliveryMode !== "gateway" || params.gatewayOwnedDelivery === true)
-  ) {
+  if (!accountId && selectsLocalSendAccount) {
     accountId = resolveChannelDefaultAccountId({ plugin, cfg });
   }
   return { accountId, delegatesActionToGateway };
