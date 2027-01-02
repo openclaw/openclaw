@@ -20,7 +20,7 @@ import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
 import {
   type ConfiguredHook,
-  configuredPreCommitHome,
+  cachedPreCommitHome,
   type HookCache,
   probeCachedZizmor,
   resolveCachedHook,
@@ -687,8 +687,7 @@ function runHookRunner(
       run(runner.command, [...args, ...selected], env);
     });
   };
-  const cached =
-    temporaryPrek && configuredPreCommitHome(preCommit(installed?.command ?? "python3"));
+  const cached = temporaryPrek && cachedPreCommitHome(preCommit(installed?.command ?? "python3"));
   if (installed && (!temporaryPrek || cached)) {
     return invoke(installed);
   }

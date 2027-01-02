@@ -2344,6 +2344,8 @@ describe("check-workflows", () => {
           { phase: "stock-prek-no-python", status: 0, calls: ["version", "scan"] },
           { phase: "stock-prek-no-store", status: 7, calls: ["version", "scan"] },
           { phase: "stock-prek-empty", status: 0, calls: ["version", "scan"] },
+          { phase: "stock-prek-private", status: 0, calls: ["version", "venv", "pip", "hook"] },
+          { phase: "stock-prek-private-empty", status: 0, calls: ["version", "scan"] },
           { phase: "stock-prek-stale", status: 0, calls: ["version", "scan"] },
           { phase: "stock-prek-venv", status: 0, calls: ["version", "venv", "scan"] },
           { phase: "stock-prek-pip", status: 0, calls: ["version", "venv", "pip", "scan"] },
@@ -2396,20 +2398,28 @@ describe("check-workflows", () => {
         writeCommand(temp, "prek", [
           'if [ "$1" = --version ]; then echo version >> calls; echo "prek 0.6.2"; exit 0; fi',
           'test "$1 $2" = "run --config" && test -f "$3" && test "$4" = actionlint || exit 91',
-          'case "$PREK_HOME" in "$TMPDIR"/*) ;; *) exit 92;; esac',
+          'case "$PREK_HOME" in "$TMPDIR"/*|"$HOME/.cache/openclaw/hooks") ;; *) exit 92;; esac',
           "echo scan >> calls",
           'if [ "$PHASE" = stock-prek-no-store ]; then exit 7; fi',
           "exit 0",
         ]);
       }
-      mkdirSync(path.join(temp, ".cache"), { mode: 0o500 });
-      const home = path.join(temp, "pre-commit");
-      mkdirSync(home, { mode: 0o700 });
+      const cache = path.join(temp, ".cache");
+      const privateStore = phase.startsWith("stock-prek-private");
+      const home = privateStore
+        ? path.join(cache, "openclaw", "hooks")
+        : path.join(temp, "pre-commit");
+      mkdirSync(home, { recursive: true, mode: 0o700 });
+      mkdirSync(cache, { recursive: true, mode: 0o700 });
+      chmodSync(cache, 0o500);
+      if (privateStore) {
+        chmodSync(path.join(cache, "openclaw"), 0o500);
+      }
       if (phase !== "stock-prek-no-store") {
         const index = new DatabaseSync(path.join(home, "db.db"));
         try {
           index.exec("CREATE TABLE repos (repo TEXT, ref TEXT, path TEXT)");
-          if (phase !== "stock-prek-empty") {
+          if (!phase.endsWith("-empty")) {
             const settings = parse(config) as {
               repos: { repo: string; rev: string; hooks: { id: string }[] }[];
             };
@@ -2467,6 +2477,7 @@ describe("check-workflows", () => {
       "fi",
       'test "$1 $2 $3 $4" = "-m pre_commit run --config" && test -f "$5" || exit 20',
       'test "$6 $7 $8" = "$TOOL --files .github/workflows/a.yaml" || exit 21',
+      'if [ "$PHASE" = stock-prek-private ]; then test "$PRE_COMMIT_HOME" = "$HOME/.cache/openclaw/hooks" || exit 24; fi',
       'test -d "$PRE_COMMIT_HOME" && test "$SKIP" = "' +
         (stock ? "" : "actionlint") +
         '" && test -z "$PREK_BINARY" || exit 22',
@@ -2493,9 +2504,9 @@ describe("check-workflows", () => {
         cwd: temp,
         encoding: "utf8",
         env: {
-          HOME: temp,
+          HOME: realpathSync(temp),
           PATH: search,
-          TMPDIR: stage,
+          TMPDIR: realpathSync(stage),
           SKIP: tool === "zizmor" ? "actionlint" : "zizmor",
           TOOL: tool,
           PRE_COMMIT_HOME: readOnly ? path.join(temp, "pre-commit") : undefined,
@@ -2506,6 +2517,10 @@ describe("check-workflows", () => {
         },
       },
     );
+    if (phase.startsWith("stock-prek-private")) {
+      chmodSync(path.join(temp, ".cache"), 0o700);
+      chmodSync(path.join(temp, ".cache", "openclaw"), 0o700);
+    }
     expect(result.status, result.stderr).toBe(status);
     expect(readFileSync(marker, "utf8").trim().split("\n").filter(Boolean)).toEqual(calls);
     if (phase === "stock-build-error") {

@@ -1544,6 +1544,17 @@ type PreCommitPlan = {
   check?: CheckHook;
 };
 
+function privateHookHome() {
+  return ownCacheDirectory(join(cacheHome(), "openclaw", "hooks"));
+}
+
+export function cachedPreCommitHome(plan: PreCommitPlan) {
+  const warmed = configuredPreCommitHome(plan);
+  if (warmed) return warmed;
+  const home = tryToolInstall(privateHookHome);
+  return home && configuredPreCommitHome(plan, home);
+}
+
 export function withConfiguredHook<T>(
   contents: string,
   preCommit: PreCommitPlan | undefined,
@@ -1556,16 +1567,13 @@ export function withConfiguredHook<T>(
       ? windowsPreCommitConfigFits(process.cwd(), file)
       : onCheckoutDrive(file);
   const file = tryToolInstall(() => {
-    const root =
-      warmed && onCheckoutDrive(warmed)
-        ? warmed
-        : ownCacheDirectory(join(cacheHome(), "openclaw", "hooks"));
+    const root = warmed && onCheckoutDrive(warmed) ? warmed : privateHookHome();
     return writeHookConfig(root, bytes);
   });
   if (file !== undefined) {
     let home = warmed ?? (file ? ownCacheDirectory(dirname(file)) : undefined);
     if (!warmed && preCommit && home && lstatSync(join(home, "db.db"), { throwIfNoEntry: false })) {
-      home = configuredPreCommitHome(preCommit, home);
+      home = configuredPreCommitHome(preCommit, home, "allow-install");
     }
     if (home && file && usableConfig(file)) {
       return run({ home, file });
@@ -1862,9 +1870,10 @@ function hasHookInstallation(dir: string) {
   );
 }
 
-export function configuredPreCommitHome(
+function configuredPreCommitHome(
   { hooks, defaultPython, check }: PreCommitPlan,
   home?: string,
+  mode: "cached" | "allow-install" = "cached",
 ) {
   const first = hooks[0];
   if (!first) {
@@ -1879,7 +1888,7 @@ export function configuredPreCommitHome(
       let base = bases.get(key);
       if (!base) {
         base = indexedCheckout(db, root, request.repo, request.revision, "execute");
-        if (!base || (!home && base === "uncloned")) {
+        if (!base || (mode === "cached" && base === "uncloned")) {
           return undefined;
         }
         if (base !== "uncloned") {
@@ -1922,7 +1931,7 @@ export function configuredPreCommitHome(
       }
       const hook: HookCache = { ...request, dependencies, languageVersion: version };
       const row = hook.dependencies?.length ? hookCheckout(db, root, hook, "execute") : base;
-      if (!row || (!home && row === "uncloned")) {
+      if (!row || (mode === "cached" && row === "uncloned")) {
         return undefined;
       }
       if (row === "uncloned") {
