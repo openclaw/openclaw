@@ -36,7 +36,6 @@ How to make the bot follow people between Discord voice channels, plus voice con
 - `followUsers` does not grant speaker access or owner authority; configure `commands.ownerAllowFrom` and guild or channel users and roles separately.
 - The bot joins, moves, and leaves with the followed user. If that user leaves, it moves to another followed user in the guild before leaving. If several move at once, the latest event wins.
 - `allowedChannels` still applies: a followed user in a disallowed channel is ignored.
-- Missed voice events are reconciled at intervals, so very large `followUsers` lists may take longer to catch up.
 
 | Join mode     | Use for                                                                     |
 | ------------- | --------------------------------------------------------------------------- |
@@ -153,7 +152,7 @@ Agent turns use the target's normal session and agent, and the result is spoken 
 - `channel:123456789012345678`, or a bare ID: a Discord text channel session.
 - `dm:123456789012345678` or `user:123456789012345678`: that direct-message session.
 
-Turns use the target's guild and channel tool policy plus the speaking user's sender policy. If Discord cannot establish the destination or speaker identity, the join or turn fails.
+Each turn goes to the target only if the speaker can see the channel and read its history in Discord and is on its `users` or `roles` list, if it has one; a direct message target is only for its own person. Otherwise the turn uses the voice channel's own session. Changes to a member's roles or thread membership can take up to 30 seconds to apply. Turns use the target's guild and channel tool policy plus the speaking user's sender policy. If Discord cannot establish the destination or speaker identity, the join or turn fails.
 
 ## Control a call by voice
 

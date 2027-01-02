@@ -6,6 +6,7 @@ import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
 import {
   SUBAGENT_ENDED_REASON_ERROR,
   SUBAGENT_ENDED_REASON_KILLED,
+  subagentStoppedWithGateway,
 } from "./subagent-lifecycle-events.js";
 import { updateSubagentArchiveAtMs } from "./subagent-registry-helpers.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
@@ -38,8 +39,7 @@ export async function restoreSubagentRunMetadata(
         draft.expectsCompletionMessage === true &&
         draft.delivery?.status === "pending" &&
         draft.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
-        draft.execution.outcome?.status === "error" &&
-        draft.execution.outcome.error === "Gateway stopped" &&
+        subagentStoppedWithGateway(draft.execution.outcome) &&
         draft.killReconciliation?.suppressTaskDelivery === true &&
         draft.killReconciliation.taskCancellationAccepted !== true;
       if (interruptedShutdown) {

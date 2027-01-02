@@ -14,9 +14,9 @@ const base = {
 };
 type Options = Partial<Parameters<typeof resolveChatSendReplyContext>[0]>;
 const resolve = (options: Options = {}) => resolveChatSendReplyContext({ ...base, ...options });
-function resolveMessage(message: Record<string, unknown>, options: Options = {}) {
+function resolveMessage(message: Record<string, unknown>) {
   read.mockResolvedValue({ found: true, message });
-  return resolve(options);
+  return resolve();
 }
 beforeEach(() => {
   read.mockReset().mockResolvedValue({ found: false });
@@ -53,6 +53,23 @@ it("hydrates display-visible assistant content without tool payloads", async () 
   expect(fields.ReplyToBody).not.toContain("tool_call");
 });
 
+it("marks a reply to a question the agent did not wait for", async () => {
+  expect(
+    await resolveMessage({
+      role: "assistant",
+      content: "Which audience?",
+      openclawAsyncDelivery: { itemId: "audience", questions: [{ title: "Which audience?" }] },
+    }),
+  ).toMatchObject({ ReplyToBody: "Which audience?", answersAsyncQuestion: true });
+  expect(
+    await resolveMessage({
+      role: "assistant",
+      content: "Tests are running.",
+      openclawAsyncDelivery: { itemId: "progress" },
+    }),
+  ).not.toHaveProperty("answersAsyncQuestion");
+});
+
 it("keeps the visible quote after hidden reasoning within the display window", async () => {
   expect(
     await resolveMessage({
@@ -68,6 +85,7 @@ it("retains exactly the first 2,000 characters of an oversized reply body", asyn
     content: "a".repeat(2_000) + "b".repeat(3_000),
   });
   expect(fields.ReplyToBody).toBe("a".repeat(2_000));
+  expect(fields.ReplyToSender).toBe("User");
 });
 
 it.each([
@@ -78,7 +96,7 @@ it.each([
   ],
   ["assistant", [{ type: "text", text: "NO_REPLY" }], {}],
 ] as const)("projects %s reply targets", async (role, content, expected) => {
-  expect(await resolveMessage({ role, content }, { userSenderLabel: "Ada" })).toEqual({
+  expect(await resolveMessage({ role, content, __openclaw: { senderName: "Ada" } })).toEqual({
     ReplyToId: "msg-1",
     ...expected,
   });

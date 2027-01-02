@@ -131,3 +131,30 @@ it("lets the active locale place and quote running and blocked web search querie
   expect(catalogToolOperation(card, "running")?.label).toBe("Nach „API docs“ wird im Web gesucht");
   expect(catalogToolOperation(card, "blocked")?.label).toBe("„API docs“ im Web suchen");
 });
+
+it.each([false, true])("uses the dismissal receipt for completed task copy (%s)", (dismissed) => {
+  const card = { id: "dismiss", name: "dismiss_task", args: { task_id: "task_example" } };
+  const details = { task_id: "task_example", dismissed, futureField: "accepted" };
+  for (const receipt of [
+    { details },
+    { details: { result: { details } } },
+    { outputText: JSON.stringify(details) },
+  ]) {
+    expect(catalogToolOperation({ ...card, ...receipt }, "succeeded")?.label).toBe(
+      dismissed ? "Dismissed task" : "Dismiss task",
+    );
+    expect(catalogToolOperation({ ...card, ...receipt }, "running")?.label).toBe("Dismissing task");
+    expect(catalogToolOperation({ ...card, ...receipt }, "failed")?.label).toBe("Dismiss task");
+  }
+  expect(
+    catalogToolOperation(
+      { ...card, details: { ...details, dismissed: true }, outputText: '{"dismissed":false}' },
+      "succeeded",
+    )?.label,
+  ).toBe("Dismissed task");
+});
+
+it("keeps the action label when a completed dismissal has no receipt", () => {
+  const card = { id: "dismiss", name: "dismiss_task" };
+  expect(catalogToolOperation(card, "succeeded")?.label).toBe("Dismiss task");
+});

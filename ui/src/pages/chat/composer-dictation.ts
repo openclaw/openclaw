@@ -1,6 +1,5 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
-import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
@@ -40,7 +39,7 @@ type ComposerDictationOwnerOptions = ComposerDictationDelivery & {
   prepareSession?: () => Promise<string | undefined>;
   draftKey?: string;
   connected: boolean;
-  readDictationReady?: () => boolean | Promise<boolean | undefined>;
+  readDictationReady?: () => boolean | Promise<boolean | "deferred" | undefined>;
   recovery?: ComposerDictationRecoveryTarget;
   canRestore?: () => boolean;
   onRecovered?: () => void;
@@ -167,31 +166,14 @@ export class ComposerDictationOwner extends EventTarget {
     this.options = options;
     this.syncRecovery();
     if (!options.connected) {
-      const recovering =
-        this.dictation?.markGatewayDisconnected() ||
-        Boolean(this.dictation?.current?.recoveryRecordingId);
-      if (disconnected && recovering) {
-        options.onError(t("chat.composer.dictationDisconnected"), {
-          kind: "recovering",
-          preservesText: false,
-        });
-      }
+      this.dictation?.markGatewayDisconnected(disconnected ? options : undefined);
     }
-    if (this.phase === "stopping") {
-      return;
-    }
-    if (this.phase !== "idle" && !this.canStart()) {
+    if (this.locksComposer && !this.finalizing && !this.canStart()) {
       const keepFinal = this.active && !options.connected;
-      const recovering = Boolean(this.dictation?.current?.recoveryRecordingId);
-      const preservesText = keepFinal
-        ? (this.dictation?.current?.markGatewayDisconnected() ?? false)
-        : false;
+      const interrupted = keepFinal && this.dictation?.interruptCurrent();
       void this.stop({ commit: keepFinal });
-      if (keepFinal && preservesText && !recovering) {
-        options.onError(t("chat.composer.dictationDisconnected"), {
-          kind: "interrupted",
-          preservesText,
-        });
+      if (interrupted) {
+        interrupted(options);
       }
     }
   }
@@ -278,7 +260,7 @@ export class ComposerDictationOwner extends EventTarget {
     this.playback.stop();
     if (this.dictation?.size) {
       this.dictation.retire(preserveRecovery);
-      this.pendingCommitsChanged();
+      this.notify();
     }
     void this.stop({ commit: false, preserveRecovery });
   }
@@ -320,8 +302,8 @@ export class ComposerDictationOwner extends EventTarget {
       recording ? "capture" : "start",
     ];
     try {
-      this.playback.prepare(client, () => this.cancel());
       if (recording) {
+        this.playback.prepare(client, () => this.cancel());
         const { createComposerAudioRecorder } = await retryControlUiImport(
           () => import("./components/chat-audio-recorder.ts"),
         );
@@ -357,23 +339,28 @@ export class ComposerDictationOwner extends EventTarget {
         await audio.start();
         return;
       }
+      this.playback.reserve(client, () => this.cancel());
       const sessionKey = this.options.prepareSession
         ? await this.options.prepareSession()
         : this.options.sessionKey;
-      const ready =
-        this.options.prepareSession || !this.options.readDictationReady
-          ? true
-          : await this.options.readDictationReady();
       const { ComposerDictationSessions, describeDictationStartError, showDictationUnavailable } =
         await retryControlUiImport(() => import("./composer-dictation-session.ts"));
       if (!canCapture()) {
         return;
       }
-      if (!ready) {
+      const ready =
+        this.options.prepareSession || !this.options.readDictationReady
+          ? true
+          : await this.options.readDictationReady();
+      if (!canCapture()) {
+        return;
+      }
+      if (ready !== true) {
         showDictationUnavailable(ready, this.options.onOpenDictationSettings);
         await this.stop({ commit: false });
         return;
       }
+      this.playback.prepare(client);
       describeStartError = describeDictationStartError;
       this.dictation ??= new ComposerDictationSessions(
         this,
@@ -440,11 +427,11 @@ export class ComposerDictationOwner extends EventTarget {
         void this.refreshRecovery(this.recovery);
       }
       this.releasePlayback();
-      this.pendingCommitsChanged();
+      this.notify();
       this.recovery?.controller?.resume();
       return result;
     });
-    this.pendingCommitsChanged();
+    this.notify();
     return committed;
   }
 
@@ -454,7 +441,7 @@ export class ComposerDictationOwner extends EventTarget {
     }
   }
 
-  private pendingCommitsChanged(): void {
+  private notify(): void {
     this.syncCancellationListeners();
     this.dispatchEvent(new Event("change"));
   }
@@ -467,8 +454,7 @@ export class ComposerDictationOwner extends EventTarget {
       this.recordingRequested = false;
     }
     this.phase = phase;
-    this.syncCancellationListeners();
-    this.dispatchEvent(new Event("change"));
+    this.notify();
   }
 
   private syncCancellationListeners(): void {

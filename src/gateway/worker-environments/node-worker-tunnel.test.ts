@@ -993,4 +993,22 @@ describe("node worker tunnel manager", () => {
       await handle.stop();
     },
   );
+
+  it("retries pending reads from a projection retained across module reloads", async () => {
+    vi.resetModules();
+    const reloaded = await import("./store-errors.js");
+    const record = environment();
+    const getEnvironment = vi
+      .fn(() => undefined)
+      .mockImplementationOnce(() => {
+        throw new reloaded.WorkerEnvironmentMutationPendingError(record.environmentId);
+      });
+    const manager = createManager(record, {
+      getEnvironment,
+      workspaceTransfer: workspaceTransfer({ closeAll: async () => {} }),
+    });
+
+    await manager.stopAll(Promise.resolve());
+    expect(getEnvironment).toHaveBeenCalledTimes(2);
+  });
 });

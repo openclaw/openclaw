@@ -48,7 +48,7 @@ class ChatMarkdownTest {
     assertTrue((collapsed.blocks.single() as ChatMarkdownRenderBlock.CommonMark).node is Paragraph)
     val renderedSummary = buildChatInlineMarkdown(checkNotNull(collapsed.summary))
     assertEquals("Why", renderedSummary.text)
-    assertTrue(renderedSummary.spanStyles.any { it.item.fontWeight == FontWeight.SemiBold })
+    assertTrue(renderedSummary.spanStyles.any { it.item.fontWeight == FontWeight.Bold })
     assertEquals("More", expanded.summary)
     assertEquals(true, expanded.isExpanded)
   }
@@ -387,6 +387,19 @@ class ChatMarkdownTest {
 
       assertEquals("Open settings", annotated.text)
       assertTrue(annotated.getLinkAnnotations(0, annotated.length).isEmpty())
+    }
+  }
+
+  @Test
+  fun linksToFilesNameAPathAndWebAddressesDoNot() {
+    mapOf(
+      "Launch%20notes.md" to "Launch notes.md",
+      "notes/launch.md:42" to "notes/launch.md",
+      "../build/report.pdf" to "../build/report.pdf",
+      "/home/molty/app/Main.kt" to "/home/molty/app/Main.kt",
+    ).forEach { (destination, path) -> assertEquals(path, chatFileLinkPath(destination)) }
+    listOf("example.com", "example.com/guide.html", "//example.com/guide.md", "file:///sdcard/x.md", "content://downloads/1.md", "#notes.md", "notes/").forEach { destination ->
+      assertNull(destination, chatFileLinkPath(destination))
     }
   }
 

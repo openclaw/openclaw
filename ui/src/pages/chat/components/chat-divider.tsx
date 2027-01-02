@@ -29,17 +29,11 @@ registerEnglishCatalog(registerChatMessageMetadataEnglish);
 
 export type ChatNoticeProps = {
   item: Extract<ChatItem, { kind: "notice" }>;
-  allowTextRecovery?: boolean;
   onOpenHelper?: (sessionKey: string) => void;
   onPermissionRetry?: (message: string) => void;
   modelCatalog?: ModelCatalogEntry[];
   presented?: boolean;
-  recovery?: Partial<
-    Pick<
-      ChatThreadProps,
-      "sessionKey" | "messages" | "connected" | "selectedSession" | "historyState" | "userId"
-    >
-  > &
+  recovery?: Partial<Pick<ChatThreadProps, "sessionKey">> &
     Pick<
       ChatThreadProps,
       | "currentAgentId"
@@ -55,6 +49,9 @@ export type ChatNoticeProps = {
       | "onStartNewSession"
       | "runFailureModelsAction"
       | "onRefreshRunFailure"
+      | "readUsageLimitDetails"
+      | "onRefresh"
+      | "connected"
       | "onDismissPendingInput"
     >;
 };
@@ -129,7 +126,7 @@ function NoticeBody(props: { text: string }) {
       class="chat-text chat-notice__body"
       dir={detectTextDirection(props.text)}
       markdown={props.text}
-      options={{ codeBlockChrome: "none" }}
+      options={{ codeBlockChrome: "none", codeBlockInteraction: "wrap" }}
     />
   );
 }
@@ -204,6 +201,9 @@ function noticeChange(item: ChatNoticeProps["item"], catalog?: ModelCatalogEntry
     from.name = handoffProvider(from.provider);
     to.name = handoffProvider(to.provider);
     label = t("chat.systemNotice.contextHandoff", { from: from.name, to: to.name });
+  } else if (!handoff && from.name === to.name) {
+    from.name = from.value;
+    to.name = to.value;
   }
   return { from, to, label, handoff };
 }
@@ -274,7 +274,9 @@ function OrdinaryNotice(props: ChatNoticeProps) {
     <div
       class={[
         "chat-notice",
-        { "chat-notice--model-change": Boolean(props.item.modelChange || props.item.sentenceCase) },
+        {
+          "chat-notice--model-change": Boolean(props.item.modelChange || props.item.sentenceCase),
+        },
         props.item.tone === "danger" ? "chat-notice--danger callout danger" : "",
       ]}
       data-chat-row-key={props.item.key}
@@ -329,9 +331,10 @@ function OrdinaryNotice(props: ChatNoticeProps) {
                 <button
                   class="btn btn--sm"
                   type="button"
-                  aria-label={t("chat.pendingInputs.dismissCancelled", {
-                    preview: retired().preview,
-                  })}
+                  aria-label={
+                    retired().preview &&
+                    t("chat.pendingInputs.dismissCancelled", { preview: retired().preview! })
+                  }
                   onClick={() => dismiss()(retired().id)}
                 >
                   {t("chat.pendingInputs.dismiss")}

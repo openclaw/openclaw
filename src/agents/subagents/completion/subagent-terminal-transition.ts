@@ -5,7 +5,6 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
 import { mergeAgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.js";
-import { withSubagentOutcomeTiming } from "../announce/subagent-announce-output.js";
 import { resolveSubagentChildAuthority } from "../registry/subagent-child-owner-match.js";
 import {
   hasSubagentKill,
@@ -14,8 +13,10 @@ import {
 import type { SubagentKillSession } from "../registry/subagent-control-session.js";
 import {
   clearDeliveryState,
+  consumeSubagentPauseNotice,
   ensureCompletionState,
-  markRequesterSettleWakePending,
+  disarmDiscardedRun,
+  isTerminalDiscardedSubagentRun,
   recordRequesterHandoff,
 } from "../registry/subagent-delivery-state.js";
 import {
@@ -32,7 +33,12 @@ import type {
 } from "../registry/subagent-registry-lifecycle-context.js";
 import type { captureSubagentRunResult } from "../registry/subagent-registry-lifecycle-delivery.js";
 import { SubagentRegistryMutationRejectedError } from "../registry/subagent-registry-persistence.js";
-import { isCompletionHeldByYield } from "../registry/subagent-registry-run-pause.js";
+import {
+  getHeldSubagentReply,
+  isCompletionHeldByYield,
+  joinHeldSubagentReply,
+  readHeldReplyText,
+} from "../registry/subagent-registry-run-pause.js";
 import type {
   SubagentCompletionRequest,
   SubagentRunRecord,
@@ -47,8 +53,10 @@ import {
   resolveSubagentRunEffectiveEndedAt,
   shouldPreservePublishedExplicitRunTimeout,
 } from "../registry/subagent-run-timeout.js";
+import { withSubagentOutcomeTiming } from "../subagent-run-outcome.js";
 import { updateSwarmCollectorCompletion } from "../swarm/swarm-collector.js";
 import { isSwarmRunActive } from "../swarm/swarm-scheduler.js";
+import { readJoinedSubagentReplyText } from "./subagent-completion-result.js";
 
 const MISSING_REQUIRED_FINAL_REPLY_ERROR = "subagent run ended before producing a final reply";
 
@@ -91,6 +99,13 @@ function resolveTerminalRequest(
     completionOutcome = { status: "timeout" };
     completionReason = SUBAGENT_ENDED_REASON_COMPLETE;
   }
+  const joinedReply =
+    getHeldSubagentReply(entry) !== undefined ||
+    (previousOutcome?.status === "ok" &&
+      !entry.completion?.terminalReply &&
+      Boolean(entry.completion?.resultText?.trim()) &&
+      typeof existingEndedAt === "number" &&
+      (completeParams.endedAt ?? now) <= existingEndedAt);
   const terminalReply = mergeAgentRunTerminalReplySnapshot(
     entry.completion?.terminalReply,
     entry.completion?.terminalReply &&
@@ -106,7 +121,8 @@ function resolveTerminalRequest(
     completionReason,
     observedStartedAt,
     terminalReply,
-    missingRequiredReply: entry.expectsCompletionMessage === true && !terminalReply,
+    joinedReply,
+    missingRequiredReply: entry.expectsCompletionMessage === true && !terminalReply && !joinedReply,
   };
 }
 
@@ -174,6 +190,7 @@ function planTerminalCompletion(
     suppressSessionEffects: boolean;
     structuredOutput: SubagentRunRecord["structuredOutput"];
     capture: Awaited<ReturnType<typeof captureSubagentRunResult>>;
+    finalAnswer?: string;
     collectorSession?: SubagentKillSession;
   },
 ) {
@@ -185,6 +202,11 @@ function planTerminalCompletion(
     return undefined;
   }
   const entry = structuredClone(currentEntry);
+  const heldReply = getHeldSubagentReply(currentEntry);
+  if (completeParams.parentTakeover) {
+    consumeSubagentPauseNotice(entry);
+    entry.recovery = "takeover";
+  }
   let suppressSessionEffects =
     prepared.suppressSessionEffects || entry.execution.suppressSessionEffects === true;
   let replacedProvisionalKill = false;
@@ -225,6 +247,7 @@ function planTerminalCompletion(
     endedAt,
     observedStartedAt,
     terminalReply,
+    joinedReply,
     missingRequiredReply,
     ...terminal
   } = resolveTerminalRequest(entry, completeParams, prepared.now);
@@ -355,8 +378,24 @@ function planTerminalCompletion(
     completion.capturedAt = completeParams.completionSnapshot.capturedAt;
   }
 
+  if (heldReply) {
+    const finalReply =
+      completeParams.completionSnapshot?.resultText ??
+      readHeldReplyText(terminalReply, prepared.finalAnswer);
+    completion.resultText = joinHeldSubagentReply(heldReply, finalReply);
+    completion.capturedAt = endedAt;
+    if (
+      terminalReply?.disposition === "visible" &&
+      (completion.resultText === terminalReply.text ||
+        readJoinedSubagentReplyText({ resultText: completion.resultText, terminalReply }))
+    ) {
+      completion.terminalReply = terminalReply;
+    }
+  }
+
   if (
     terminalReply &&
+    !joinedReply &&
     (JSON.stringify(terminalReply) !== JSON.stringify(completion.terminalReply) ||
       completion.resultText === undefined)
   ) {
@@ -375,6 +414,7 @@ function planTerminalCompletion(
     executionOutcome.status === "ok" &&
     terminalReply?.disposition === "empty" &&
     terminalReply.code !== "message-tool-not-called" &&
+    !joinedReply &&
     !hasRequesterTurnYielded(entry) &&
     entry.requesterSettleWake === undefined;
   if (closesAsIntentionalNonDelivery) {
@@ -577,21 +617,22 @@ function planCleanupBookkeeping(
   params: CleanupBookkeepingParams,
   suppressSessionEffects: boolean,
 ) {
+  const discarded = isTerminalDiscardedSubagentRun(entry);
+  const skipWake = params.skipRequesterSettleWake || discarded;
   const isDeleteCleanup = !params.provisionalKill && params.cleanup === "delete";
+  const completed = !params.provisionalKill && !entry.collect;
   const retireAfterSettle =
-    !params.provisionalKill &&
-    !entry.collect &&
+    completed &&
     ((isDeleteCleanup &&
       (!isCronRunSessionKey(entry.requesterSessionKey) ||
-        (entry.delivery?.status === "discarded" && entry.delivery.discardReason === "expired"))) ||
+        (discarded && entry.delivery?.discardReason === "expired"))) ||
       (entry.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
         entry.suppressAnnounceReason !== "killed"));
-  const retireImmediately =
-    retireAfterSettle &&
-    params.skipRequesterSettleWake === true &&
-    params.retainForCleanup !== true;
-  const wakeRequester =
-    !params.provisionalKill && !entry.collect && !params.skipRequesterSettleWake;
+  const retireImmediately = retireAfterSettle && skipWake && !params.retainForCleanup;
+  const wakeRequester = completed && !skipWake;
+  if (discarded && !params.provisionalKill) {
+    disarmDiscardedRun(entry);
+  }
   if (!params.provisionalKill && !retireImmediately) {
     entry.cleanupCompletedAt = params.completedAt;
     if (suppressSessionEffects) {
@@ -603,24 +644,21 @@ function planCleanupBookkeeping(
       if (retireAfterSettle) {
         entry.retireAfterSettle = true;
       }
-      markRequesterSettleWakePending(entry);
+      entry.requesterSettleWake ??= { status: "pending", attemptCount: 0 };
     }
   }
   return {
     retireImmediately,
     retireAfterSettle,
     wakeRequester,
-    retireBinding:
-      !params.provisionalKill &&
-      (retireImmediately || Boolean(entry.collect) || Boolean(params.skipRequesterSettleWake)),
+    retireBinding: !params.provisionalKill && !wakeRequester,
     clearPendingError: isDeleteCleanup || retireAfterSettle,
     removeTranscript: !params.preserveTranscript && !entry.completion?.preserveTranscript,
     retireMcp: entry.spawnMode !== "session",
-    contextEndedReason:
-      !params.provisionalKill && (isDeleteCleanup || !entry.collect)
-        ? isDeleteCleanup
-          ? ("deleted" as const)
-          : ("completed" as const)
+    contextEndedReason: isDeleteCleanup
+      ? ("deleted" as const)
+      : completed
+        ? ("completed" as const)
         : undefined,
   };
 }

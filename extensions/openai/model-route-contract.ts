@@ -1,3 +1,4 @@
+import inheritedProfiles from "./model-profile-routes.json" with { type: "json" };
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 export const OPENAI_DEFAULT_RUNTIME_CONTEXT_TOKENS = 272_000;
@@ -10,13 +11,61 @@ export const OPENAI_DAYBREAK_MODEL_IDS = [
 ] as const;
 export const OPENAI_GPT_6_ASTRA_MODEL_ID = "gpt-6-astra";
 export const OPENAI_GPT_61_SOL_MODEL_ID = "gpt-6.1-sol";
+export const OPENAI_GPT_62_CYBER_MODEL_ID = "gpt-6.2-cyber";
 export const OPENAI_GPT_6_MODEL_IDS = manifest.modelCatalog.providers.openai.models
   .map(({ id }) => id)
   .filter((id) => /^gpt-6(?:\.\d+)?-/.test(id));
+export const OPENAI_GPT_6_ASTRA_MODEL_IDS = OPENAI_GPT_6_MODEL_IDS.filter((id) =>
+  id.endsWith("-astra"),
+);
 export const OPENAI_GPT_56_MODEL_ID = "gpt-5.6";
 export const OPENAI_GPT_56_SOL_MODEL_ID = "gpt-5.6-sol";
 export const OPENAI_GPT_56_TERRA_MODEL_ID = "gpt-5.6-terra";
 export const OPENAI_GPT_56_LUNA_MODEL_ID = "gpt-5.6-luna";
+
+type InheritedProfileRouteData = {
+  nameSuffix: string;
+  parentName: string;
+  wireModelIds?: string;
+};
+
+function inheritedProfileRoute(
+  { nameSuffix, parentName }: InheritedProfileRouteData,
+  catalogModelIds: readonly string[],
+) {
+  const profileName = `openai-gpt-${nameSuffix}` as const;
+  return {
+    profileName,
+    parentProfileId: `openclaw/${parentName}`,
+    classId: `openclaw:${profileName}`,
+    catalogModelIds,
+  } as const;
+}
+
+const routeData: Record<keyof typeof inheritedProfiles, InheritedProfileRouteData> =
+  inheritedProfiles;
+
+const astraWireSource = routeData.astra.wireModelIds;
+if (routeData.gpt6.wireModelIds !== undefined || routeData.gpt56.wireModelIds !== undefined) {
+  throw new Error("Exact OpenAI route wire filters are only supported for Astra");
+}
+if (astraWireSource !== undefined && astraWireSource !== "catalog") {
+  throw new Error("Astra wireModelIds must use the OpenAI catalog");
+}
+export const OPENAI_GPT_6_ASTRA_PROFILE_ROUTE = {
+  ...inheritedProfileRoute(routeData.astra, OPENAI_GPT_6_ASTRA_MODEL_IDS),
+  wireModelIds: astraWireSource === "catalog" ? OPENAI_GPT_6_ASTRA_MODEL_IDS : undefined,
+};
+export const OPENAI_GPT_6_ASTRA_PROFILE_CLASS = OPENAI_GPT_6_ASTRA_PROFILE_ROUTE.classId;
+
+export const OPENAI_SOL_PROFILE_ROUTES = {
+  gpt6: inheritedProfileRoute(
+    inheritedProfiles.gpt6,
+    OPENAI_GPT_6_MODEL_IDS.filter((id) => id.endsWith("-sol")),
+  ),
+  gpt56: inheritedProfileRoute(inheritedProfiles.gpt56, [OPENAI_GPT_56_SOL_MODEL_ID]),
+} as const;
+
 export const OPENAI_GPT_55_MODEL_ID = "gpt-5.5";
 export const OPENAI_GPT_55_PRO_MODEL_ID = "gpt-5.5-pro";
 export const OPENAI_GPT_54_MODEL_ID = "gpt-5.4";
@@ -52,7 +101,7 @@ const OPENAI_CODEX_REASONING_EFFORTS_BY_MODEL = new Map<
 ]);
 
 export const OPENAI_DUAL_ROUTE_MODEL_IDS = [
-  ...OPENAI_GPT_6_MODEL_IDS,
+  ...OPENAI_GPT_6_MODEL_IDS.filter((id) => id !== OPENAI_GPT_62_CYBER_MODEL_ID),
   ...OPENAI_GPT_56_VARIANT_MODEL_IDS,
   OPENAI_GPT_55_MODEL_ID,
   OPENAI_GPT_55_PRO_MODEL_ID,
@@ -64,6 +113,7 @@ export const OPENAI_DUAL_ROUTE_MODEL_IDS = [
 const OPENAI_PLATFORM_ONLY_ROUTE_MODEL_IDS = [
   OPENAI_CHAT_LATEST_MODEL_ID,
   OPENAI_GPT_56_MODEL_ID,
+  OPENAI_GPT_62_CYBER_MODEL_ID,
 ] as const;
 
 const OPENAI_SUBSCRIPTION_ONLY_ROUTE_MODEL_IDS = [OPENAI_GPT_53_CODEX_SPARK_MODEL_ID] as const;

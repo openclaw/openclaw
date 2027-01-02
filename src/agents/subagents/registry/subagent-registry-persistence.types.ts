@@ -14,6 +14,7 @@ export type PendingRegistryWrite = {
   admission: OpenClawStateWorkerContext["admission"];
   settled: ReturnType<typeof createDeferredCore<void>>;
   uncertain?: SubagentRegistryWriteFailure;
+  finishReadback?: () => void;
   onReconciled?: (
     rows: ReadonlyMap<string, SubagentRunRecord>,
     context: OpenClawStateWorkerContext,
@@ -73,8 +74,8 @@ export type SubagentRegistryWorkerWrite<T> = {
       terminalEvents: SubagentRunMutation<unknown>["terminalEvents"];
     }
   | {
-      kind: "completion";
-      execute: (scope: DomainScope) => Promise<T>;
-      decodeCommitted: (value: unknown) => T;
+      kind: "completion" | "requester";
+      execute: (scope: DomainScope) => Promise<T | undefined>;
+      decodeCommitted: (value: unknown, transferred?: true) => T;
     }
 );

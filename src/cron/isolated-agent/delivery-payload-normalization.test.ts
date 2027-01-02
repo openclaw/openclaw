@@ -83,10 +83,11 @@ it.each(["whatsapp", "telegram", "slack"] as const)(
       }),
     );
     assert(normalized.kind === "deliver", "expected deliverable canonical reply");
+    const notice = { text: "Workspace conflict", isStatusNotice: true };
 
     const result = await maybeApplyTtsToCronPayloads({
       cfg: createTtsConfig(`openclaw-cron-speech-${randomUUID()}`),
-      payloads: normalized.payload,
+      payloads: [notice, ...normalized.payload],
       delivery: { channel },
       agentId: "main",
       ttsAuto: channel === "telegram" ? "always" : "tagged",
@@ -95,6 +96,7 @@ it.each(["whatsapp", "telegram", "slack"] as const)(
     expect(synthesizeMock).toHaveBeenCalledTimes(1);
     expect(synthesizeMock.mock.calls[0]?.[0].text).toBe(spokenText);
     expect(result).toMatchObject([
+      notice,
       { text: visibleText, spokenText, mediaUrl: "/tmp/cron-speech-proof.ogg" },
     ]);
     expect(getReplyPayloadMetadata(payloads[0]!)?.tts?.text).toBe(spokenText);
@@ -112,6 +114,13 @@ it.each([undefined, {}, { cron: {} }, { cron: { labelResults: false } }])(
     );
   },
 );
+
+it("labels the report instead of a status notice in front of it", () => {
+  const notice = { text: "Workspace conflict", isStatusNotice: true };
+  expect(
+    labelCronDeliveryPayloads([notice, { text: "tick" }], { id: "nightly" }, labelsOn),
+  ).toEqual([notice, { text: "[nightly]\ntick" }]);
+});
 
 it("heads the first text payload with the job name and keeps its metadata", () => {
   const metadata = { channelReplyTransformOwner: {} };

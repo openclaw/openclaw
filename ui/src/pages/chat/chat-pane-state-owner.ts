@@ -144,25 +144,36 @@ export abstract class ChatPaneStateOwner {
   composerFloat: HTMLElement | null = null;
   private composerActivityLayout: ComposerActivityLayout | null = null;
   protected readonly onActivityPillsLayout = (layout: ComposerActivityLayout, detached = false) => {
-    if (detached && this.composerActivityLayout?.strip !== layout.strip) {
+    if (
+      this.inputRegion === "dock" ||
+      (detached && this.composerActivityLayout?.strip !== layout.strip)
+    ) {
       return;
     }
     this.composerActivityLayout = detached ? null : layout;
-    this.transcript.syncViewportGeometry();
+    this.syncComposerGeometry();
   };
+  private get hasFloatingComposer(): boolean {
+    return this.inputRegion === "dock" || this.usesMobileHost;
+  }
+  private syncComposerGeometry(): void {
+    if (this.hasFloatingComposer) {
+      this.transcript.syncViewportGeometry();
+    }
+  }
   private registerPaneElement(
     key: "headerElement" | "transcriptAnnouncement" | "composerShell" | "composerFloat",
   ) {
     return (element: HTMLElement) => {
       this[key] = element;
       if (key === "composerFloat") {
-        this.transcript.syncViewportGeometry();
+        this.syncComposerGeometry();
       }
       return () => {
         if (this[key] === element) {
           this[key] = null;
           if (key === "composerFloat") {
-            this.transcript.syncViewportGeometry();
+            this.syncComposerGeometry();
           }
         }
       };
@@ -214,6 +225,12 @@ export abstract class ChatPaneStateOwner {
     this.chatState.addCleanup(
       this.context.overlays?.subscribe((snapshot) => {
         if (this.state) {
+          const queue = this.state.chatSessionApprovalQueue;
+          const settledId = snapshot.settledApprovalId;
+          if (queue?.some(({ id }) => id === settledId)) {
+            this.state.chatSessionApprovalQueue = queue.filter(({ id }) => id !== settledId);
+            chatRunPresentation(this.state).publish();
+          }
           this.reconcileWaitingApprovalSnapshot(snapshot.approvalQueue);
         }
       }) ?? (() => {}),
@@ -243,7 +260,7 @@ export abstract class ChatPaneStateOwner {
     this.boardPresentation.provider = undefined;
     const paneRoot = this.paneLifecycleRoot;
     this.paneLifecycleRoot = null;
-    this.conversationVisible = false;
+    this.conversationVisible = undefined;
     paneRoot?.dispatchEvent(new Event(CHAT_PANE_LIFECYCLE_CHANGED_EVENT));
   }
 
@@ -260,10 +277,14 @@ export abstract class ChatPaneStateOwner {
   agentId?: string = undefined;
   inputRegion: ChatInputRegion = "page";
   compact = false;
-  subagentReader?: { component: typeof SubagentReaderHeader; onBack: () => void } = undefined;
+  subagentReader?: {
+    component: typeof SubagentReaderHeader;
+    globalParentAgentId?: string;
+    onBack: () => void;
+  } = undefined;
   workContext?: ChatWorkContext = undefined;
-  workContextAttachment?: ChatWorkContext = undefined;
-  private conversationVisible = false;
+  workContextAttachment?: ChatWorkContext & { focusComposer?: boolean } = undefined;
+  private conversationVisible?: boolean;
   get visuallyPresented(): boolean {
     return this.presentation.visuallyPresented;
   }
@@ -278,11 +299,18 @@ export abstract class ChatPaneStateOwner {
     this.notifyConversationPresentation(wasConversationPresented);
   }
   get conversationPresented(): boolean {
-    return this.presented && this.visuallyPresented && this.conversationVisible;
+    return this.presented && this.visuallyPresented && this.conversationVisible === true;
+  }
+  get conversationHidden(): boolean {
+    return this.conversationVisible === false;
   }
   protected setConversationVisible(visible: boolean): void {
+    if (this.conversationVisible === visible) {
+      return;
+    }
     const wasConversationPresented = this.conversationPresented;
     this.conversationVisible = visible;
+    this.element.dispatchEvent(new Event(PRESENTATION_CHANGED_EVENT));
     this.notifyConversationPresentation(wasConversationPresented);
   }
   private notifyConversationPresentation(wasPresented: boolean): void {
@@ -329,6 +357,14 @@ export abstract class ChatPaneStateOwner {
   }
   private readonly reconnectRun = () =>
     this.state ? reconnectChatRunId(this.state, selectedChatSessionRow(this.state)) : undefined;
+  get transcriptSettled(): boolean {
+    return this.transcript.messageElements?.elements.size
+      ? this.transcript.isFramePlaced
+      : this.transcriptReady &&
+          !this.state?.chatMessages.length &&
+          !this.state?.chatStream &&
+          !this.history.catalogLoading;
+  }
   protected readonly synchronizeForegroundTranscript = () => {
     const state = this.state;
     if (state) {
@@ -368,8 +404,7 @@ export abstract class ChatPaneStateOwner {
                 (item) =>
                   item.sendRunId === runId &&
                   item.sendAttempts === 0 &&
-                  item.sendState === "waiting-reconnect" &&
-                  !item.retryAbortedAttempt,
+                  item.sendState === "waiting-reconnect",
               ) === true,
           }
         : null,
@@ -428,6 +463,7 @@ export abstract class ChatPaneStateOwner {
   ) => void = undefined;
   viewport?: {
     readonly narrow?: boolean;
+    readonly shownSessionKeys?: readonly string[];
     readonly mergedChrome?: boolean;
     readonly onOpenSplitView?: () => void;
     readonly navDrawerOpen?: boolean;
@@ -496,10 +532,12 @@ export abstract class ChatPaneStateOwner {
   }
   readonly transcript = createChatTranscript(() => this.paneId, {
     geometryEventTarget: this.element,
-    getComposerFloat: () => (this.usesMobileHost ? this.composerFloat : null),
-    getComposerActivityLayout: () => (this.usesMobileHost ? this.composerActivityLayout : null),
+    getComposerFloat: () => (this.hasFloatingComposer ? this.composerFloat : null),
+    getComposerActivityLayout: () =>
+      this.inputRegion === "dock" ? "stack" : this.composerActivityLayout,
     onViewportResize: () => this.chatState.handleTranscriptResize(),
     deferInitialReveal: () => this.evaluateHistoryEdge(true),
+    onRequestStart: () => this.requestHistoryStart(),
     canFollowEnd: () => this.state !== undefined && canAutoFollowChat(this.state),
     onReaderScroll: (towardEnd) => this.state && handleChatScrollTakeover(this.state, towardEnd),
     onRequestEnd: () => this.state?.scrollToBottom({ smooth: true }),
@@ -656,7 +694,7 @@ export abstract class ChatPaneStateOwner {
         }
       | undefined;
   } = { pending: undefined };
-  protected readonly observedBoardPresence = new Map<string, boolean>();
+  protected readonly observedBoardPresence = new Map<string, boolean | "plugin-page">();
   protected dashboardPresentationActivation?: {
     client: ChatPageHost["client"];
     key: string;
@@ -708,6 +746,7 @@ export abstract class ChatPaneStateOwner {
   protected readonly typingTimers = new Map<string, number>();
   readonly publication = githubPublication.projectGitHubPublication();
   readonly publicationTasks = githubPublication.projectGitHubPublicationTasks();
+  protected publicationRunActive = false;
   readonly workspaceConflicts = { dismissedRefs: new Map<string, string>() };
   readonly history = projectChatFields<{
     catalogPreviewImage: SessionsCatalogReadResult["previewImage"];
@@ -732,11 +771,10 @@ export abstract class ChatPaneStateOwner {
   });
   protected catalogLoadGeneration = 0;
   protected catalogRequestedSessionKey: string | null = null;
-  protected olderLoadGeneration = 0;
   protected historyReaderIntent = false;
   protected historyAutoLoadBlocked = false;
   protected historyIntentTimer: number | null = null;
-  protected transcriptScrollTop: number | null = null;
+  protected transcriptEndDistance: number | null = null;
   protected readonly olderCursorsSeen = new Set<string>();
 
   constructor(
@@ -800,6 +838,7 @@ export abstract class ChatPaneStateOwner {
   protected abstract cancelHeaderRename(): void;
   protected abstract handleArchiveSessionShortcut(event: KeyboardEvent): boolean;
   protected abstract resetOlderMessagesViewport(): void;
+  protected abstract requestHistoryStart(): void;
   protected abstract evaluateHistoryEdge(beforeInitialReveal?: boolean): boolean | void;
   protected abstract handleTranscriptScroll(event: Event): void;
   protected abstract syncQueuedEditRetention(): void;

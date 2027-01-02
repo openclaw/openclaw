@@ -19,6 +19,7 @@ defineDiscordVoiceTests(
         throw new Error("SECRET_SURFACE_UNAVAILABLE: test owner is unavailable");
       });
       const session = new realtimeModule.DiscordRealtimeVoiceSession({
+        agentContexts: new Map(),
         accountId: "work",
         cfg: {},
         discordConfig: {
@@ -60,6 +61,7 @@ defineDiscordVoiceTests(
         };
       });
       const session = new realtimeModule.DiscordRealtimeVoiceSession({
+        agentContexts: new Map(),
         accountId: "work",
         cfg: {},
         discordConfig: { voice: { enabled: true, mode: "agent-proxy", realtime: {} } },
@@ -96,6 +98,7 @@ defineDiscordVoiceTests(
         throw new Error("expected availability assertion to throw");
       });
       const session = new realtimeModule.DiscordRealtimeVoiceSession({
+        agentContexts: new Map(),
         accountId: "work",
         cfg: {},
         discordConfig: { voice: { enabled: true, mode: "agent-proxy", realtime: {} } },

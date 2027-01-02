@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { ExecCommandSegment } from "./exec-command-analysis-types.js";
+import { isShellApplet } from "./exec-command-resolution.js";
 import { rebuildWindowsShellCommandFromSource, windowsEscapeArg } from "./windows-shell-command.js";
 
 export { analyzeArgvCommand } from "./exec-argv-analysis.js";
@@ -58,22 +59,42 @@ export function resolvePlannedSegmentArgv(
     return null;
   }
   const argv = [...baseArgv];
+  const dispatch = segment.resolution?.dispatch;
   const execution = segment.resolution?.execution;
   const realPath = execution?.resolvedRealPath?.trim();
   const lookupPath = execution?.resolvedPath?.trim();
-  // A safe bin is judged under its lookup name. A multi-call binary (BusyBox) picks its program
-  // from argv[0], so a link to a differently named target must run under the link's name.
   const resolvedExecutable =
-    options?.safeBin &&
-    realPath &&
     lookupPath &&
-    path.basename(realPath) !== path.basename(lookupPath)
+    (dispatch ||
+      segment.resolution?.transport ||
+      ((options?.safeBin || (execution && isShellApplet(execution))) &&
+        realPath &&
+        path.basename(realPath) !== path.basename(lookupPath)))
       ? lookupPath
       : (realPath ?? lookupPath ?? "");
   if (resolvedExecutable) {
     argv[0] = resolvedExecutable;
   }
-  return argv;
+  if (!dispatch) {
+    return argv;
+  }
+  const prefix: string[] = [];
+  for (const [index, launcher] of dispatch.entries()) {
+    const invoked = launcher.resolvedPath;
+    const target = launcher.resolvedRealPath;
+    const child = dispatch[index + 1]?.argv ?? baseArgv;
+    const offset = launcher.argv.length - child.length;
+    if (
+      !invoked ||
+      !target ||
+      offset < 1 ||
+      !child.every((arg, i) => launcher.argv[offset + i] === arg)
+    ) {
+      return null;
+    }
+    prefix.push(invoked, ...launcher.argv.slice(1, offset));
+  }
+  return [...prefix, ...argv];
 }
 
 export function buildEnforcedShellCommand(params: {

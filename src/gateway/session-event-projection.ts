@@ -414,8 +414,9 @@ export function prepareSessionEventProjection(
       if (!audience.ancestors) {
         references.clearAncestors(audience.ancestorInvalidations);
       }
-      const omitMessage = event === "session.message" && prepared?.omitMessage?.(client);
-      const roster = rowDeltas && omitMessage && audience.ancestors?.length;
+      const rosterOnly = prepared?.omitMessage?.(client);
+      const omitMessage = event === "session.message" && rosterOnly;
+      const roster = rowDeltas && rosterOnly && audience.ancestors?.length;
       const deliveries = (audience.deliveries[roster ? 2 : rowDeltas ? 1 : 0] ??= new WeakMap<
         object,
         PublicationDelivery
@@ -489,9 +490,10 @@ export function prepareSessionEventProjection(
         };
         deliveries.set(references.history, delivery);
       }
-      const fieldRefs =
-        rowDeltas &&
-        hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.SESSION_EVENT_FIELD_REFS);
+      const fieldRefs = hasGatewayClientCap(
+        client.connect.caps,
+        GATEWAY_CLIENT_CAPS.SESSION_EVENT_FIELD_REFS,
+      );
       const variant = Number(fieldRefs) + (omitMessage ? 2 : 0);
       let projected = delivery.variants[variant];
       if (!projected) {

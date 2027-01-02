@@ -9,7 +9,8 @@ struct ChatNarration {
         let eventID: String
         let followingCallID: String?
         let sequence: Int?
-        let message: OpenClawChatMessage
+        var message: OpenClawChatMessage
+        var cliUTF8End: Int?
     }
 
     private var segments: [Segment] = []
@@ -65,7 +66,9 @@ struct ChatNarration {
         return true
     }
 
-    mutating func appendCLICommentary(_ text: String, before tool: OpenClawChatPendingToolCall, runID: String) {
+    mutating func appendCLICommentary(
+        _ text: String, before tool: OpenClawChatPendingToolCall, runID: String, end: Int)
+    {
         let message = OpenClawChatMessage(
             role: "assistant",
             content: [.init(type: "text", text: text)],
@@ -73,7 +76,47 @@ struct ChatNarration {
             transcriptRunID: runID,
             phase: "commentary")
         self.segments.append(Segment(
-            runID: runID, itemID: nil, eventID: tool.id, followingCallID: tool.id, sequence: nil, message: message))
+            runID: runID,
+            itemID: nil,
+            eventID: tool.id,
+            followingCallID: tool.id,
+            sequence: nil,
+            message: message,
+            cliUTF8End: end))
+    }
+
+    mutating func reconcileCLICommentary(runID: String, saved: String) -> Bool {
+        var changed = false
+        for index in self.segments.indices.reversed() {
+            let segment = self.segments[index]
+            guard segment.runID == runID, let end = segment.cliUTF8End,
+                  let note = segment.message.content.first?.text else { continue }
+            let offset = end - note.utf8.count
+            guard offset >= 0, offset < saved.utf8.count else { continue }
+            let overlap = saved.utf8.dropFirst(offset)
+            if overlap.starts(with: note.utf8) {
+                self.segments.remove(at: index)
+            } else if note.utf8.starts(with: overlap) {
+                let boundary = note.utf8.index(note.startIndex, offsetBy: overlap.count)
+                guard let split = String.Index(boundary, within: note) else { continue }
+                self.segments[index].message.content[0].text = String(note[split...].drop(while: \.isNewline))
+            } else {
+                continue
+            }
+            changed = true
+        }
+        return changed
+    }
+
+    static func insertionIndex(for note: OpenClawChatMessage, in messages: [OpenClawChatMessage]) -> Int {
+        let owner = (note.transcriptRunID ?? note.streamFallback?.runId).flatMap { run in
+            messages.firstIndex {
+                $0.role.lowercased() == "user" && ($0.transcriptRunID == run || $0.idempotencyKey == "\(run):user")
+            }
+        }
+        let start = owner.map { messages.index(after: $0) } ?? messages.startIndex
+        guard let timestamp = note.timestamp else { return messages.endIndex }
+        return messages[start...].firstIndex { ($0.timestamp.map { $0 > timestamp }) == true } ?? messages.endIndex
     }
 
     func projecting(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
@@ -98,6 +141,9 @@ struct ChatNarration {
                 result[start...].firstIndex { ($0.timestamp.map { $0 > timestamp }) == true }
             } ?? result.endIndex
             result.insert(segment.message, at: index)
+            #if os(iOS)
+            result[index].isTransientNarration = true
+            #endif
         }
         return result
     }
@@ -132,6 +178,7 @@ struct ChatNarration {
             // Retire the transient copy while preserving the canonical Markdown
             // and the live row's SwiftUI identity across the handoff.
             messages[index].id = segment.message.id
+            messages[index].isTransientNarration = false
             return true
         }
         return (messages, self.segments.count != previousCount)
@@ -163,7 +210,8 @@ extension OpenClawChatViewModel {
               self.streamingAssistantRunID == source.runID, let text = self.streamingAssistantText
         else { return }
         if let visible = self.liveText(text), !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            self.narration.appendCLICommentary(visible, before: tool, runID: source.runID)
+            self.narration.appendCLICommentary(
+                visible, before: tool, runID: source.runID, end: source.text.utf8.count)
         }
         source.sealedPrefix = source.text
         self.cliAssistantStream = source
@@ -174,7 +222,7 @@ extension OpenClawChatViewModel {
         guard event.stream == "item", event.data["kind"]?.value as? String == "preamble",
               self.ownsLiveTelemetryRun(event.runId)
         else { return }
-        if !self.isApplyingRunSnapshot { self.invalidateRunSnapshots() }
+        if !self.isApplyingRunSnapshot { self.recordLiveUpdate(for: event.runId, carriesText: false) }
         var narration = self.narration
         guard narration.receive(event, history: self.messages) else { return }
         self.narration = narration
@@ -185,8 +233,12 @@ extension OpenClawChatViewModel {
 extension OpenClawChatMessage {
     /// Text blocks as sent, without Markdown parsing, for comparing transcript and streaming sources.
     var rawText: String {
+        self.untrimmedRawText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var untrimmedRawText: String {
         self.content.compactMap {
             ChatMessageVisibleText.isVisibleContentType($0.type, role: self.role) ? $0.text : nil
-        }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        }.joined(separator: "\n")
     }
 }

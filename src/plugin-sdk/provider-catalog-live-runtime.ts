@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
 import { resolveProviderRequestHeaders } from "../agents/provider-request-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { recordLiveCatalogExpiry } from "../plugins/provider-catalog-expiry.js";
 import type {
   ProviderCatalogContext,
   ProviderCatalogOutcome,
@@ -47,6 +48,7 @@ import {
 } from "./provider-model-shared.js";
 
 export { LiveModelCatalogHttpError, runLiveProviderCatalog };
+export { hasDefaultedInput } from "../config/model-provider-rows.js";
 export { resolveOpenAICompatibleModelDefaults } from "../agents/bundled-model-identity-facts.js";
 export { fetchLiveProviderModelIds, getCachedLiveProviderModelRows };
 export {
@@ -64,16 +66,22 @@ export type {
 } from "./provider-catalog-live-acquisition.internal.js";
 export { clearLiveCatalogCacheForTests } from "./provider-catalog-shared.js";
 export {
+  applySelectedLiveModelAudioDecision,
   buildOpenAICompatibleLiveModels,
+  collectEligibleLiveModelCapabilities,
   readEligibleOpenAICompatibleLiveModelId,
+  readLiveModelAudioInputDecision,
   readLiveModelCatalogBooleanField,
   readLiveModelCatalogPositiveSafeIntegerField,
   readLiveModelCatalogStringField,
+  readLiveModelContextWindow,
 } from "./provider-catalog-live-normalize.internal.js";
 export {
   listProviderCatalogSnapshotEntries,
+  normalizeProjectedCatalogModelCompat,
   projectProviderCatalogSnapshotRows,
   projectUpstreamProviderCatalogSnapshot,
+  toProjectedCatalogRuntimeModel,
   type ProviderCatalogSnapshot,
 } from "./provider-catalog-snapshot.internal.js";
 export type {
@@ -101,6 +109,7 @@ export type BuildLiveModelProviderConfigParams<T extends ModelDefinitionConfig> 
     ttlMs?: number;
     cacheKeyParts?: readonly unknown[];
     projectRows?: LiveModelRowProjection<T>;
+    shouldCacheModels?: (models: readonly ModelDefinitionConfig[]) => boolean;
     fallbackToAnonymousOnUnauthorized?: boolean;
   };
 
@@ -172,6 +181,12 @@ async function projectCachedLiveModelRows<T extends ModelDefinitionConfig>(
           : undefined,
       shouldCacheRows: (candidateRows) => {
         projected = params.projectRows(candidateRows, params.fallback);
+        if (params.shouldCacheModels?.(projected) === false) {
+          if (params.ttlMs && params.ttlMs > 0) {
+            recordLiveCatalogExpiry(Date.now() + params.ttlMs);
+          }
+          return false;
+        }
         return projected.length > 0 || params.discoveryMode === "strict";
       },
     });

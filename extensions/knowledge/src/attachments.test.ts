@@ -459,7 +459,7 @@ it("agent download JSON survives the dynamic-tool response budget with continuat
     const chunk = Buffer.from(downloaded.data, "base64");
     expect(downloaded.offset).toBe(offset);
     expect(downloaded.sha256).toBe(evidence.sha256);
-    expect(chunk.length > 0 && chunk.length <= ATTACHMENT_DOWNLOAD_CHUNK_BYTES).toBeTruthy();
+    expect(chunk.length > 0 && chunk.length <= 32 * 1024).toBeTruthy();
     expect(downloaded.nextOffset).toBe(
       offset + chunk.length < bytes.length ? offset + chunk.length : null,
     );

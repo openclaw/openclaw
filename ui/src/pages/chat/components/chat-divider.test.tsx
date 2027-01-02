@@ -67,6 +67,30 @@ it.each([false, true])(
   },
 );
 
+it("distinguishes ordinary model switches when both routes show the same name", () => {
+  const from = "openai/demo";
+  const to = "clawrouter/demo";
+  const view = mountSolid(() => (
+    <ChatNotice
+      item={{
+        kind: "notice",
+        key: "switch",
+        timestamp: 1,
+        text: "",
+        label: `Model changed from ${from} to ${to}.`,
+        modelChange: { from, to },
+      }}
+      modelCatalog={[
+        { provider: "openai", id: "demo", name: "Demo" },
+        { provider: "clawrouter", id: "demo", name: "Demo" },
+      ]}
+    />
+  ));
+  const line = view.container.querySelector("[role=separator]")!;
+  expect([...line.querySelectorAll("bdi")].map((node) => node.textContent)).toEqual([from, to]);
+  expect(line.getAttribute("aria-label")).toBe(`Model changed from ${from} to ${to}.`);
+});
+
 it.each(["demo", "openai/demo"])(
   "names the providers when a handoff routes the same model through %s",
   (id) => {
@@ -161,3 +185,35 @@ it("retains actionable update outcomes rather than collapsing them", async () =>
   expect(view.container.textContent).toContain("OpenClaw couldn’t finish the update");
   expect(view.container.textContent).not.toContain("doctor");
 });
+
+it.each([true, false])(
+  "shows a failed subagent delivery with tool calls shown: %s",
+  async (showToolCalls) => {
+    await loadNoticeContent.preload();
+    const [item] = projectChatSystemNotice(
+      {
+        kind: "message",
+        key: "failed",
+        message: {
+          role: "custom",
+          customType: "subagent-delivery-failed",
+          content: "Gateway closed",
+          timestamp: 1000,
+        },
+      },
+      undefined,
+      undefined,
+      showToolCalls,
+    );
+    expect(item).toMatchObject(
+      showToolCalls
+        ? {
+            kind: "message",
+            message: {
+              activity: [{ itemId: "failed", status: "failed", error: "Gateway closed" }],
+            },
+          }
+        : { kind: "notice", text: "Gateway closed", icon: "bot", timestamp: 1000 },
+    );
+  },
+);

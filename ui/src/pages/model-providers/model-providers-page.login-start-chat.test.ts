@@ -214,8 +214,15 @@ it.each([
       available = true;
       publishEvent({ type: "event", event: "chat.metadata.changed", payload: {} });
     }
-    await waitForSolid(() => expect(startChat()?.textContent).toBe("Choose a model"));
-    startChat()!.click();
+    if (verified) {
+      // Once the catalog loads, the verified model keeps its chat button and gains a picker.
+      await waitForSolid(() =>
+        expect(page.querySelector(".model-setup-wizard__success .model-picker")).not.toBeNull(),
+      );
+    } else {
+      await waitForSolid(() => expect(startChat()?.textContent).toBe("Choose a model"));
+      startChat()!.click();
+    }
     await waitForSolid(() =>
       expect(startChat()?.textContent).toBe("Start a new chat with Example best"),
     );

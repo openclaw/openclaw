@@ -16,11 +16,8 @@ publish its own featured list, which leads that provider's recommendations.
 
 Maintainers curate the list by hand in
 [`scripts/lib/recommended-models.json`](https://github.com/openclaw/openclaw/blob/main/scripts/lib/recommended-models.json)
-and change it through reviewed pull requests. This is a curated shortlist, not
-a history of previously recommended models or a list of everything providers
-serve. Automated suggestions are a starting point; the reviewer's edit is the
-source of truth. Removing a recommendation does not remove that model from the
-full availability catalog, manual selection, or existing runtime defaults.
+and change it through reviewed pull requests. It is a shortlist, not a list of
+everything providers serve. You can still select a model that is not on it.
 
 When the [hosted catalog](/concepts/models#hosted-catalog-updates) is published,
 each provider's served model ids are matched against the list; deprecated,
@@ -31,12 +28,6 @@ only the newest appears. Providers without matching catalog rows get no list,
 and catalog v1 carries none. Model pickers list a provider's recommended models
 first and collapse its other models under **All models**; see
 [Models](/concepts/models#selection-source-and-fallback-strictness).
-
-After an upgrade, a compatible stored catalog can still supply recommendations
-even when it is older than the installed build's bundled catalog. Its older
-model rows and prices are not used. Pickers match recommendations only against
-currently available rows, so a recommendation cannot bring back a retired or
-hidden model.
 
 ## Provider featured lists
 
@@ -84,11 +75,9 @@ older model may have no global recommendation for that family. Retain an older
 model only for a specific independent recommendation merit, such as a measured
 cost, latency, or task-quality advantage, and record that reason in the PR.
 
-The suggestion generator proposes the newest explicitly versioned member of
-each canonical family and reports superseded entries for removal, even when
-the older model is still served. It also replaces an unranked curated
-predecessor when usage data is unavailable. Review aliases and distinct classes
-manually rather than treating an unversioned id as an older release.
+The suggestion generator proposes the newest versioned member of each family and
+lists superseded entries for removal. Review aliases and new classes by hand; an
+unversioned id is not necessarily an older release.
 
 **New class.** A model whose family name differs from every listed family, such
 as a new `-mini` or `-pro` tier, is a new class, never an automatic successor.
@@ -103,8 +92,7 @@ Do not wait for every provider to offer the successor.
 
 **Same-model aliases.** Separate canonical ids may still refer to one release.
 For example, `muse-wonder` and `muse-wonder-1` name the same recommended model,
-not an older and newer recommendation. Keep both while the identity owner
-distinguishes them; do not infer a version upgrade from the added `-1` alone.
+not an older and newer recommendation. Keep both; the added `-1` alone does not mean a newer version.
 
 **Ordering.** Start from the model's Arena agent score, then break ties and
 fill gaps with observed usage. A reviewer may move any entry; human judgement

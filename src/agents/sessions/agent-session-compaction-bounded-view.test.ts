@@ -7,6 +7,7 @@ import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
+import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -40,9 +41,14 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   }),
 );
 
+const PEER = "+15555550123";
+
 async function seedSession(sessionId: string, withCheckpoint: boolean) {
   const dir = tempDirs.make("openclaw-bounded-compaction-");
-  const scope = sessionScope(path.join(dir, "sessions.json"), sessionId);
+  const scope = {
+    ...sessionScope(path.join(dir, "sessions.json"), sessionId),
+    sessionKey: `agent:main:whatsapp:direct:${PEER}`,
+  };
   await upsertSessionEntryCore(scope, { sessionId, updatedAt: 1 });
   const writer = await SessionManager.openAsync(scope, dir);
   let timestamp = 1;
@@ -101,10 +107,19 @@ it("summarizes a bounded view on top of the earlier checkpoint it still holds", 
 });
 
 it("marks a checkpoint degraded when the bounded view dropped history without a boundary", async () => {
-  const { branch, compaction } = await compactBoundedView("bounded-without-boundary", false);
+  const warnings = createWarnLogCapture("openclaw-degraded-checkpoint");
+  try {
+    const { branch, compaction } = await compactBoundedView("bounded-without-boundary", false);
 
-  expect(branch.some((entry) => entry.id === compaction.firstKeptEntryId)).toBe(true);
-  expect(compaction.details).toMatchObject({ qualityDegraded: true });
+    expect(branch.some((entry) => entry.id === compaction.firstKeptEntryId)).toBe(true);
+    expect(compaction.details).toMatchObject({ qualityDegraded: true });
+    expect(await warnings.findText("Compaction checkpoint degraded")).toMatch(
+      /sessionId=bounded-without-boundary sessionKey=sha256:\w+ reason=history not in view$/,
+    );
+    expect(await warnings.findText(PEER)).toBeUndefined();
+  } finally {
+    warnings.cleanup();
+  }
 });
 
 it.each(["missing", "off-branch", "valid"] as const)(
@@ -291,3 +306,55 @@ it("still gives a compaction handler entries it can edit", async () => {
   });
   expect(edited).toBe(24);
 });
+
+it.each(["in the same session", "after a restart"])(
+  "names unanswered photos again in a second summary %s",
+  async (when) => {
+    const dir = tempDirs.make("openclaw-unanswered-photos-");
+    const scope = sessionScope(path.join(dir, "sessions.json"), "unanswered-photos");
+    await upsertSessionEntryCore(scope, { sessionId: "unanswered-photos", updatedAt: 1 });
+    const open = () => SessionManager.openAsync(scope, dir, { maxBytes: 64 * 1024, maxEvents: 8 });
+    let timestamp = 1;
+    const ask = async (manager: SessionManager, content: string, photo = false) => {
+      const message = makeUserMessage(content, timestamp++);
+      const id = await manager.appendMessageAsync(
+        photo
+          ? {
+              ...message,
+              content: [
+                { type: "text", text: content },
+                { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
+              ],
+            }
+          : message,
+      );
+      await manager.appendMessageAsync(createAssistant(testModel, "", "error"));
+      return id!;
+    };
+    streamMocks.streamSimple.mockImplementation((activeModel: Model) =>
+      createAssistantResultStream(createAssistant(activeModel, checkpointText())),
+    );
+    const compact = async (manager: SessionManager) => {
+      const { session } = await createTestSession({
+        sessionManager: manager,
+        settingsManager: createAutoCompactionSettings(),
+      });
+      try {
+        return (await session.compact()).summary;
+      } finally {
+        session.dispose();
+      }
+    };
+    const first = await open();
+    const photoId = await ask(first, "What is on this photo?", true);
+    for (let index = 0; index < 3; index++) {
+      await ask(first, `early ${index} ${"history ".repeat(40)}`);
+    }
+    expect(await compact(first)).toContain(`[image omitted, message ${photoId}]`);
+    for (let index = 0; index < 6; index++) {
+      await ask(first, `late ${index} ${"recent ".repeat(40)}`);
+    }
+    const second = when === "after a restart" ? await open() : first;
+    expect(await compact(second)).toContain(`[image omitted, message ${photoId}]`);
+  },
+);

@@ -76,7 +76,7 @@ export function resolveChatModelSetup(
   if (retired) {
     modelUnavailableBanner =
       state.modelCatalogState.status === "error"
-        ? { kind: "above-composer", text: t("chat.modelControls.modelsUnavailable") }
+        ? { kind: "conversation", text: t("chat.modelControls.modelsUnavailable") }
         : undefined;
   } else if (
     policy?.restricted &&
@@ -100,7 +100,7 @@ export function resolveChatModelSetup(
       ? undefined
       : reason === "auth-failed"
         ? {
-            kind: "above-composer",
+            kind: "conversation",
             text: message,
             actionLabel: t("chat.recovery.openModels"),
             onAction: () => state.onOpenModels(provider),

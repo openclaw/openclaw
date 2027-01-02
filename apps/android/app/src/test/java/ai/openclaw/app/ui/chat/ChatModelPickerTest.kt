@@ -2,6 +2,8 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.GatewayModelUnavailableReason
+import ai.openclaw.app.chat.ChatModelFailure
+import ai.openclaw.app.chat.parseChatModelFailure
 import ai.openclaw.app.parseGatewayModels
 import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.selectedChatModelSendBlockingReason
@@ -11,6 +13,7 @@ import ai.openclaw.app.ui.design.providerFallbackLabel
 import ai.openclaw.app.ui.design.providerIconSlug
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -185,10 +188,10 @@ class ChatModelPickerTest {
     }
     assertEquals("O", providerFallbackLabel(" openai"))
     assertEquals("", providerFallbackLabel(" -- "))
-    assertEquals(0xFF10A37FL, providerBrandTintArgb("codex"))
-    assertEquals(0xFFD97757L, providerBrandTintArgb("claude"))
-    assertEquals(0xFF4285F4L, providerBrandTintArgb("gemini"))
-    assertEquals(null, providerBrandTintArgb("openrouter"))
+    assertEquals(null, providerBrandTintArgb("codex", dark = true))
+    assertEquals(listOf(0xFFB54B24L, 0xFFFFAB82L), listOf(false, true).map { providerBrandTintArgb("claude", it) })
+    assertEquals(listOf(0xFF335DA5L, 0xFF9BBFFFL), listOf(false, true).map { providerBrandTintArgb("gemini", it) })
+    assertEquals(null, providerBrandTintArgb("openrouter", dark = false))
   }
 
   @Test
@@ -218,6 +221,23 @@ class ChatModelPickerTest {
       chatModelPickerAction(model(id = "cooling", provider = "synthetic", available = false, reason = GatewayModelUnavailableReason.Cooldown)),
     )
     assertEquals(ChatModelPickerAction.Disabled, chatModelPickerAction(model(id = "unknown", provider = "synthetic", available = false)))
+  }
+
+  @Test
+  fun onlyAnExhaustedPlanOffersAnotherModelAndOnlyUntilTheModelChanges() {
+    fun failure(detail: String) = parseChatModelFailure(Json.parseToJsonElement(detail).jsonObject, "main", "openai/gpt-5.5", nowMs = 1_000)
+
+    val limit = requireNotNull(failure("""{"provider":"openai","failoverReason":"rate_limit","providerErrorType":"usage_limit_reached"}"""))
+    assertTrue(limit.appliesTo("main", "openai/gpt-5.5"))
+    assertFalse(limit.appliesTo("main", "anthropic/claude"))
+    assertFalse(limit.appliesTo("other", "openai/gpt-5.5"))
+    assertTrue(failure("""{"failoverReason":"rate_limit","rateLimitResetAt":3600000}""") != null)
+    assertTrue(failure("""{"provider":"claude-cli","failoverReason":"rate_limit","providerErrorCode":"claude_five_hour_limit"}""") != null)
+    val signIn = requireNotNull(failure("""{"provider":"anthropic","failoverReason":"auth"}"""))
+    assertEquals(ChatModelFailure.Kind.SignIn to "anthropic", signIn.kind to signIn.provider)
+    for (temporary in listOf("""{"provider":"anthropic","failoverReason":"timeout"}""", """{"failoverReason":"auth"}""", """{"failoverReason":"rate_limit","rateLimitResetAt":31000}""", """{"failoverReason":"rate_limit"}""", """{"failoverReason":"overloaded"}""", "{}")) {
+      assertEquals(null, failure(temporary))
+    }
   }
 
   @Test

@@ -14,6 +14,10 @@ import {
   resolvePrivateSessionEventBroadcastScope,
   resolveSessionEventAgentScope,
 } from "./session-request-agent.js";
+import {
+  isCurrentIncognitoEvent,
+  type IncognitoEventOwner,
+} from "./session-row-projection-access.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionSubscriptionKeys } from "./session-subscription-keys.js";
 
@@ -25,7 +29,10 @@ export function createLifecycleEventBroadcastHandler(params: {
   getSessionRowProjection?: () => SessionRowProjection | undefined;
   resolveGatewayContext?: GatewayContextResolver;
 }) {
-  return async (emittedEvent: SessionLifecycleEvent): Promise<void> => {
+  return async (
+    emittedEvent: SessionLifecycleEvent,
+    incognito?: IncognitoEventOwner,
+  ): Promise<void> => {
     const connIds = params.sessionEventSubscribers.getAll();
     if (!hasSessionChangeReceivers(connIds)) {
       return;
@@ -56,7 +63,16 @@ export function createLifecycleEventBroadcastHandler(params: {
         : [emittedEvent.sessionKey],
       dropIfSlow: !runStatusChange,
     };
-    const broadcastInvalidation = (withoutRow: boolean) =>
+    const broadcastInvalidation = (withoutRow: boolean) => {
+      // A keyed fallback reaches plugins too. Lazy dispatch and failed row
+      // preparation can both outlive the session that emitted it.
+      if (
+        incognito &&
+        (routingAgentId !== incognito.query.agentId ||
+          !isCurrentIncognitoEvent(incognito, params.getSessionRowProjection?.(), "unprepared"))
+      ) {
+        return;
+      }
       params.broadcastToConnIds(
         "sessions.changed",
         {
@@ -71,6 +87,7 @@ export function createLifecycleEventBroadcastHandler(params: {
           ? { ...broadcastOptions, dropIfSlow: false, prepareSessionProjection: () => undefined }
           : broadcastOptions,
       );
+    };
     if (
       emittedEvent.reason === "delete" ||
       emittedEvent.reason === "run-settled" ||
@@ -81,8 +98,16 @@ export function createLifecycleEventBroadcastHandler(params: {
       return;
     }
     const projection = params.getSessionRowProjection?.();
-    const query = { key: emittedEvent.sessionKey, agentId: routingAgentId };
-    const captured = projection?.capture(query);
+    if (
+      incognito &&
+      (!incognito.record ||
+        projection !== incognito.projection ||
+        routingAgentId !== incognito.query.agentId)
+    ) {
+      return;
+    }
+    const query = incognito?.query ?? { key: emittedEvent.sessionKey, agentId: routingAgentId };
+    const captured = incognito ? incognito.record : projection?.capture(query);
     const event: SessionLifecycleEvent =
       projection && !captured
         ? {
@@ -122,7 +147,6 @@ export function createLifecycleEventBroadcastHandler(params: {
       !event.swarmGroupId && !event.catalogChanged && event.reason !== "run-capacity"
         ? `lifecycle:${event.reason}:${eventAgentId ?? ""}\0${routingAgentId}\0${event.sessionKey}`
         : undefined;
-    const onPreparationError = runStatusChange ? () => broadcastInvalidation(true) : undefined;
     const publish = () =>
       withPreparedEventRow(
         projection,
@@ -131,7 +155,9 @@ export function createLifecycleEventBroadcastHandler(params: {
           const current = captured ?? projection?.capture(query);
           if (
             params.getSessionRowProjection?.() !== projection ||
-            (projection && (!current || !projection.isCurrent(current)))
+            (incognito
+              ? !isCurrentIncognitoEvent(incognito, projection, read)
+              : projection && (!current || !projection.isCurrent(current)))
           ) {
             return;
           }
@@ -183,7 +209,7 @@ export function createLifecycleEventBroadcastHandler(params: {
           );
         },
         coalesceKey,
-        onPreparationError,
+        runStatusChange ? () => broadcastInvalidation(true) : undefined,
         true,
       );
     try {

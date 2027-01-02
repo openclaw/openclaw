@@ -137,6 +137,9 @@ export function createSessionActorMemoryTranscript(options: {
       if (input.initialModel && !result.appended) {
         throw new Error("Initial thinking metadata was not persisted");
       }
+      if (input.idleSummary) {
+        state.hot.entry = mergeSessionEntry(requireEntry(), { idleSummary: input.idleSummary });
+      }
     }
     const value: SessionMetadataOperations["session.metadata.append"]["output"] = {
       snapshot: {
@@ -326,6 +329,12 @@ export function createSessionActorMemoryTranscript(options: {
             !state.hot.transcript.anchors.some((anchor) => anchor.entryId === predicate.entryId)
           ) {
             throw new Error(predicate.errorMessage);
+          }
+        } else if (predicate?.kind === "message-unsaved") {
+          if (
+            state.hot.transcript.idempotency.some(({ key }) => key === predicate.idempotencyKey)
+          ) {
+            continue;
           }
         } else if (predicate) {
           const latest = selectSessionTranscriptTreePathNodes(tree(), tree().leafId).findLast(

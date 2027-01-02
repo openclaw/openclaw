@@ -15,8 +15,8 @@ import { markPluginRegistryRetired } from "../plugins/registry-lifecycle.js";
 import { finalizeActiveDebugProxyCaptures } from "../proxy-capture/runtime-cleanup.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { hasOpenClawAgentDatabaseAsyncResources } from "../state/openclaw-agent-db-resources.js";
+import { runCliDisposer, waitForPendingCliDisposers } from "./runtime-cleanup-disposers.js";
 import type { CliHarnessCleanup } from "./runtime-cleanup-scope.js";
-import { runCliDisposer, waitForPendingCliDisposers } from "./runtime-cleanup.js";
 
 export async function finalizeCliResources(cleanup?: CliHarnessCleanup): Promise<void> {
   const runCleanup = cleanup?.pluginResources?.runCleanup;

@@ -292,6 +292,7 @@ export function resolveOfficialExternalPluginInstall(
     ...(defaultChoice ? { defaultChoice } : {}),
     ...(install?.minHostVersion ? { minHostVersion: install.minHostVersion } : {}),
     ...(install?.expectedIntegrity ? { expectedIntegrity: install.expectedIntegrity } : {}),
+    ...(install?.replacedNpmVersions ? { replacedNpmVersions: install.replacedNpmVersions } : {}),
     ...(install?.allowInvalidConfigRecovery === true ? { allowInvalidConfigRecovery: true } : {}),
   };
 }
@@ -499,6 +500,16 @@ export function getOfficialExternalPluginCatalogEntry(
     return undefined;
   }
   return getBundledOfficialExternalPluginCatalog().byId.get(normalized);
+}
+
+export function resolveOfficialExternalProvider(
+  id: string,
+): NonNullable<OfficialExternalPluginCatalogManifest["providers"]>[number] | undefined {
+  const entry = getOfficialExternalPluginCatalogEntry(id);
+  const manifest = entry && getOfficialExternalPluginCatalogManifest(entry);
+  return manifest?.providers?.find(
+    (provider) => provider.id === id || provider.aliases?.includes(id),
+  );
 }
 
 export function getOfficialExternalPluginCatalogEntryForPackage(

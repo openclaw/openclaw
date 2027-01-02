@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { setTimeout as waitForProcessTick } from "node:timers/promises";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import {
   fixtureReceiptClientSource,
   openFixtureReceiptChannel,
@@ -316,6 +317,7 @@ child.on("exit", (code, signal) => {
         await wrapperClosed;
         await started;
         store.clear();
+        await closeOpenClawStateDatabaseAsync();
         await fs.rm(root, { recursive: true, force: true });
       }
     },

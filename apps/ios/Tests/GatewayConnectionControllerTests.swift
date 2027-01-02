@@ -4,6 +4,7 @@ import Foundation
 import Network
 import Observation
 import OpenClawChatUI
+import struct OpenClawProtocol.EventFrame
 import os
 import Speech
 import Testing
@@ -375,16 +376,27 @@ private func pendingHandoffDiagnostic(
 
     @Test(arguments: LocalNetworkUserAction.allCases)
     @MainActor func `deferred discovery starts only from user actions`(action: LocalNetworkUserAction) async {
-        await withUserDefaults(["gateway.discovery.debugLogs": true, "gateway.autoconnect": false]) {
+        await withUserDefaults([
+            "gateway.discovery.debugLogs": true,
+            "gateway.autoconnect": false,
+            "node.instanceId": UUID().uuidString,
+        ]) {
             let discovery = GatewayDiscoveryModel()
             defer { discovery.stop() }
             let appModel = NodeAppModel()
             defer { appModel.disconnectGateway() }
+            let stableID = "test|\(UUID().uuidString)"
             let controller = GatewayConnectionController(
                 appModel: appModel,
                 discovery: discovery,
                 deferDiscoveryUntilLocalNetworkRequest: true,
-                serviceEndpointResolver: { _ in nil },
+                serviceEndpointResolver: { _ in
+                    await appModel.apply(.failed(nil), to: .operator, route: nil)
+                    let status = await GatewayStatusBuilder.reconnectSource(
+                        appModel: appModel, stableID: stableID, pendingID: stableID)
+                    #expect(status.displayState == .connecting)
+                    return nil
+                },
                 ingress: makeOrdinaryIngress())
 
             controller.setScenePhase(.active)
@@ -400,7 +412,7 @@ private func pendingHandoffDiagnostic(
                 let gateway = GatewayDiscoveryModel.DiscoveredGateway(
                     name: "Nearby",
                     endpoint: .service(name: "Nearby", type: "_openclaw-gw._tcp", domain: "local.", interface: nil),
-                    stableID: "test|\(UUID().uuidString)",
+                    stableID: stableID,
                     debugID: "nearby",
                     lanHost: nil,
                     tailnetDns: nil,
@@ -409,7 +421,19 @@ private func pendingHandoffDiagnostic(
                     tlsFingerprintSha256: nil,
                     cliPath: nil)
                 // The endpoint resolver returns nil, so the attempt ends before any network work.
-                #expect(await controller.connectWithDiagnostics(gateway) != nil)
+                let result = await controller.connectWithDiagnostics(gateway)
+                #expect(result == "Failed to resolve the discovered gateway endpoint.")
+                #expect(!appModel.isManualGatewayConnectPending)
+                #expect(appModel.lastGatewayProblem == nil)
+                #expect(!appModel.hasGatewayPreconnectProblem(for: stableID))
+                #expect(GatewayStatusBuilder.buildChat(appModel: appModel) == .connecting)
+                appModel.connectedGatewayID = stableID
+                appModel.apply(.connected(GatewaySessionInfo()), to: .node, route: nil)
+                let status = GatewayStatusBuilder.reconnectSource(appModel: appModel, stableID: stableID)
+                #expect(status.displayState == .error)
+                #expect(SettingsProTab.gatewayActionFailure(result ?? "", for: stableID, appModel: appModel) == nil)
+                appModel.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+                #expect(appModel.lookupFailure(for: stableID) == nil)
             }
 
             #expect(discovery.debugLog.contains { $0.message == "start()" })
@@ -603,6 +627,33 @@ private func pendingHandoffDiagnostic(
         }
     }
 
+    @Test func `session update preserves clears and nested rows`() throws {
+        let fields: [String: Any] = [
+            "childSessions": ["child"], "color": NSNull(), "hasActiveRun": false,
+            "label": "Work", "model": "local", "status": "done", "unread": true,
+        ]
+        let row = fields.merging(["key": "main"]) { current, _ in current }
+        let complete = fields.merging(["session": row]) { current, _ in current }
+        let refs = OpenClawGatewayClientCapability.sessionEventFieldRefs
+        func restore(_ indices: [Int]) throws -> Data? {
+            let payload: [String: Any] = ["session": row, "sessionFieldRefs": indices]
+            let frame = EventFrame(type: "event", event: "sessions.changed", payload: AnyCodable(payload))
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            return try GatewayChannelActor.restoreSessionFields(frame, caps: [refs])?.payload
+                .map { try encoder.encode($0) }
+        }
+        let expected = try JSONSerialization.data(withJSONObject: complete, options: .sortedKeys)
+        #expect(try restore([0, 1, 2, 4, 5, 6, 7]) == expected)
+        #expect(try restore([0, 8]) == nil)
+        let patch = AnyCodable([
+            "session": ["key": "main", "version": 2, "base": 1, "set": ["label": "Work"], "remove": []],
+            "sessionFieldRefs": [11, 35, 46],
+        ] as [String: Any])
+        let event = EventFrame(type: "event", event: "session.message", payload: patch)
+        #expect(GatewayChannelActor.restoreSessionFields(event, caps: [refs, "session-row-deltas"])?.payload == patch)
+    }
+
     @Test @MainActor func `operator connect options only request approval scope when enabled`() {
         let appModel = NodeAppModel()
         let withoutApprovalScope = appModel._test_makeOperatorConnectOptions(
@@ -628,12 +679,14 @@ private func pendingHandoffDiagnostic(
         #expect(withoutApprovalScope.scopes.contains("operator.talk.secrets"))
         #expect(!withoutApprovalScope.scopesAreExplicit)
         #expect(withoutApprovalScope.caps == [
+            OpenClawGatewayClientCapability.chatHistoryUnclippedRun,
             OpenClawGatewayClientCapability.chatVideoUpload,
             "ui-desktop-commands",
             OpenClawGatewayClientCapability.agentKind,
             OpenClawGatewayClientCapability.approvals,
             OpenClawGatewayClientCapability.inlineWidgets,
             OpenClawGatewayClientCapability.modelSelectionPolicy,
+            OpenClawGatewayClientCapability.sessionEventFieldRefs,
             OpenClawGatewayClientCapability.sessionEditorAttachmentWarnings,
             GatewayServerCapability.sessionScopedStreamDeltas.rawValue,
             OpenClawGatewayClientCapability.ultrafast,
@@ -895,6 +948,8 @@ private func pendingHandoffDiagnostic(
             appModel.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
             appModel.clearGatewayConnectionProblem()
             #expect(appModel.lastGatewayProblem == nil)
+            #expect(GatewayStatusBuilder.reconnectSource(
+                appModel: appModel, stableID: replacement.stableID) == .problem(preconnectTimeoutProblem))
         } else {
             #expect(appModel.lastGatewayProblem == pairingScopeUpgradeProblem)
         }
@@ -1497,7 +1552,7 @@ private func pendingHandoffDiagnostic(
         var nodeOptions = Self.makeNodeOptions(
             allowStoredDeviceAuth: false,
             deviceAuthGatewayID: stableID)
-        let config = try GatewayConnectConfig(
+        var config = try GatewayConnectConfig(
             url: #require(URL(string: "wss://127.0.0.1:1")),
             stableID: stableID,
             tls: nil,
@@ -1505,6 +1560,7 @@ private func pendingHandoffDiagnostic(
             bootstrapToken: "one-time-bootstrap",
             password: nil,
             nodeOptions: nodeOptions)
+        config.controlUiLinkURL = URL(string: "https://public.example/ui")
         GatewaySettingsStore.saveGatewayCredentials(
             token: nil,
             bootstrapToken: "one-time-bootstrap",
@@ -1555,6 +1611,7 @@ private func pendingHandoffDiagnostic(
         #expect(nodeOptions.allowStoredDeviceAuth)
         #expect(appModel.activeGatewayConnectConfig?.nodeOptions.allowStoredDeviceAuth == true)
         #expect(appModel.activeGatewayConnectConfig?.bootstrapToken == nil)
+        #expect(appModel.activeGatewayConnectConfig?.controlUiLinkURL == config.controlUiLinkURL)
         #expect(GatewaySettingsStore.loadGatewayCredentialMetadata(
             instanceId: instanceID,
             gatewayStableID: stableID) == nil)
@@ -1974,7 +2031,7 @@ private func pendingHandoffDiagnostic(
                 // and replaces a stale socket within the same connect attempt.
                 defaults.set(false, forKey: "gateway.autoconnect")
                 let connectsBeforeRestart = nodeConnects()
-                await model.restartGatewaySessionsAfterForegroundStaleConnection()
+                await model._test_replaceNodeSocket()
                 try await TestWait.state("node reconnected") { nodeConnects() > connectsBeforeRestart }
                 try await TestWait.observed("node connected again") { model.gatewayConnected }
                 #expect(!defaults.bool(forKey: "gateway.autoconnect"))
@@ -2064,6 +2121,7 @@ private func pendingHandoffDiagnostic(
         probe.results.continuation.finish()
         await connectTask.value
         await controller.acceptPendingTrustPrompt(controller.pendingTrustPrompt)
+        #expect(appModel.isManualGatewayConnectPending)
         appModel.applyGatewayConnectConfig(
             duringResolutionConfig,
             expectedGeneration: duringResolutionGeneration)
@@ -3365,48 +3423,6 @@ private func pendingHandoffDiagnostic(
         #expect(controller.pendingTrustPrompt == nil)
     }
 
-    @Test @MainActor func `activation finishes a foreground restart interrupted during loop cleanup`() async throws {
-        let appModel = NodeAppModel()
-        appModel.activeGatewayConnectConfig = Self.makeGatewayConnectConfig()
-        let release = AsyncTestGate()
-        let cleanup = Task { await release.wait() }
-        appModel._test_setGatewayLoopTasks(node: Task { await cleanup.value })
-        defer {
-            release.open()
-            appModel.disconnectGateway()
-        }
-
-        let restart = Task { await appModel.restartGatewaySessionsAfterForegroundStaleConnection() }
-        await waitUntil { appModel.hasGatewaySessionResetInFlight }
-        try #require(appModel.hasGatewaySessionResetInFlight)
-        appModel.setScenePhase(.inactive)
-        release.open()
-        await restart.value
-        #expect(!appModel._test_hasGatewayLoopTasks().node)
-
-        appModel.setScenePhase(.active)
-        await waitUntil { appModel._test_hasGatewayLoopTasks().node }
-        #expect(appModel._test_hasGatewayLoopTasks().node)
-        #expect(appModel._test_hasGatewayLoopTasks().operator)
-    }
-
-    @Test @MainActor func `foreground stale connection restart reapplies active gateway config`() async {
-        let appModel = NodeAppModel()
-        defer { appModel.disconnectGateway() }
-
-        let config = Self.makeGatewayConnectConfig()
-        let focusedSessionKey = "agent:main:ios-foreground-focused"
-        appModel.applyGatewayConnectConfig(config)
-        appModel.focusChatSession(focusedSessionKey)
-        await appModel.restartGatewaySessionsAfterForegroundStaleConnection()
-
-        #expect(appModel.connection.node == .connecting(reconnect: true))
-        #expect(appModel.activeGatewayConnectConfig?.hasSameConnectionInputs(as: config) == true)
-        #expect(appModel.chatSessionKey == focusedSessionKey)
-        #expect(appModel._test_hasGatewayLoopTasks().node)
-        #expect(appModel._test_hasGatewayLoopTasks().operator)
-    }
-
     private enum PickerHandoffOutcome: CaseIterable {
         case commit
         case cancel
@@ -3461,7 +3477,7 @@ private func pendingHandoffDiagnostic(
         // connection owner still has a queued handoff behind the reset barrier.
         appModel.isGatewayPickerRequestInFlight = false
         #expect(result == .accepted)
-        #expect(controller.hasPendingConnectionHandoff)
+        #expect(controller.hasPendingHandoff(awayFrom: currentID))
         #expect(appModel.chatViewModelOwnerID == previousOwnerID)
 
         let expectedID: String
@@ -3567,10 +3583,14 @@ private func pendingHandoffDiagnostic(
             startDiscovery: false,
             ingress: makeOrdinaryIngress())
 
+        let generation = appModel.beginGatewayConnectAttempt(userInitiated: true)
+        appModel.failGatewayLookup(stableID: discoveredID, expectedGeneration: generation)
+        #expect(appModel.lookupFailure(for: discoveredID) != nil)
         let result = await controller.connectActiveGateway()
 
         #expect(result == .failed("Couldn’t find Kitchen Gateway on this network."))
         #expect(GatewaySettingsStore.activeGatewayEntry()?.stableID == discoveredID)
+        #expect(appModel.lookupFailure(for: discoveredID) == nil)
         #expect(appModel.activeGatewayConnectConfig == nil)
     }
 
@@ -3649,7 +3669,6 @@ private func pendingHandoffDiagnostic(
         #expect(SessionStatusScope.available(isConnected: appModel.isOperatorGatewayConnected).contains(.snoozed))
         let snoozed = roster.sessions.filter { SessionStatusScope.snoozed.includes($0, at: now) }
         #expect(snoozed == [session])
-        #expect(SessionPresentation.detail(session, now: now).hasPrefix("Wakes "))
         appModel.selectedAgentId = "work"
         #expect(await appModel.loadCachedChatSessions(gatewayID: gatewayA, agentID: "work") == [workGlobal])
     }

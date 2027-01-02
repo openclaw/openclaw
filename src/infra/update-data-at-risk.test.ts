@@ -70,12 +70,12 @@ it("reads current state in place beside an open write transaction", async () => 
 
 it("refuses state written at a newer schema than this build supports", async () => {
   openOpenClawStateDatabase();
-  setStateUserVersion(OPENCLAW_STATE_SCHEMA_VERSION + 1);
+  setStateUserVersion(OPENCLAW_STATE_SCHEMA_VERSION + 2);
 
   const verdict = await verify();
 
   expect(verdict).toMatchObject({ status: "inconsistent" });
-  expect(verdict.detail).toContain(`schema ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+  expect(verdict.detail).toContain(`schema ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`);
   expect(verdict.status !== "consistent" && verdict.nextAction).toContain("`openclaw update`");
 });
 

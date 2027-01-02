@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { resolveGatewayPort } from "../config/paths.js";
 import * as talk from "../config/talk.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isPlainObject } from "../utils.js";
@@ -83,6 +84,26 @@ function projectGatewayReloadBoundaries(config: OpenClawConfig) {
   };
 }
 
+function keepsGatewayListener(
+  path: string,
+  prevConfig: OpenClawConfig,
+  nextConfig: OpenClawConfig,
+): boolean {
+  if (path === "gateway.port") {
+    const env = { ...process.env, OPENCLAW_GATEWAY_PORT: undefined };
+    return resolveGatewayPort(prevConfig, env) === resolveGatewayPort(nextConfig, env);
+  }
+  if (path === "gateway.tailscale" || path === "gateway.tailscale.mode") {
+    const prev = prevConfig.gateway?.tailscale;
+    const next = nextConfig.gateway?.tailscale;
+    return isDeepStrictEqual(
+      { ...prev, mode: prev?.mode ?? "off" },
+      { ...next, mode: next?.mode ?? "off" },
+    );
+  }
+  return false;
+}
+
 export function diffGatewayReloadPaths(
   prevConfig: OpenClawConfig,
   nextConfig: OpenClawConfig,
@@ -142,14 +163,12 @@ export function diffGatewayConfigPaths(
     projectGatewayReloadBoundaries(prevConfig),
     projectGatewayReloadBoundaries(nextConfig),
   );
-  const reloadPaths = [
+  const allPaths = [
     ...changedPaths,
     ...[...rosterPaths, ...boundaryPaths].filter((path) => !changedPaths.includes(path)),
   ];
   return {
-    reloadPaths,
-    changedPaths: emptyParents.length
-      ? [...new Set([...reloadPaths, ...emptyParents])]
-      : reloadPaths,
+    reloadPaths: allPaths.filter((path) => !keepsGatewayListener(path, prevConfig, nextConfig)),
+    changedPaths: emptyParents.length ? [...new Set([...allPaths, ...emptyParents])] : allPaths,
   };
 }

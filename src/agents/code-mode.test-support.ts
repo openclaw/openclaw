@@ -5,6 +5,7 @@ import { codeModeReplayIdForToolCall } from "./code-mode-bridge.js";
 import type { CodeModeExecutorContinuation } from "./code-mode-executor-types.js";
 import { runCodeModeExecutor } from "./code-mode-executor.js";
 import type { CodeModeSkill } from "./code-mode-skills.js";
+import * as codeModeState from "./code-mode-state.js";
 import {
   activeRuns,
   disposeAllCodeModeRuns,
@@ -12,6 +13,7 @@ import {
   resumingRunIds,
 } from "./code-mode-state.js";
 import { applyCodeModeCatalog, createCodeModeTools } from "./code-mode.js";
+import { createTestCheckpoint } from "./entered-gate.test-support.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
 import {
   createToolSearchCatalogRef,
@@ -41,6 +43,24 @@ export async function resetCodeModeTestState(): Promise<void> {
   await disposeAllCodeModeRuns();
   await Promise.all([...directContinuations].map((continuation) => continuation.dispose()));
   directContinuations.clear();
+}
+
+export function observeCodeModeBridgeWait() {
+  const waiting = createTestCheckpoint();
+  const waitForSettlement = codeModeState.waitForPendingBridgeSettlement;
+  const spy = vi
+    .spyOn(codeModeState, "waitForPendingBridgeSettlement")
+    .mockImplementation((pending, ...rest) => {
+      const settled = waitForSettlement(pending, ...rest);
+      if (pending.some((entry) => !entry.settled)) {
+        waiting.resolve();
+      }
+      return settled;
+    });
+  return {
+    waitBefore: waiting.waitBefore,
+    [Symbol.dispose]: () => spy.mockRestore(),
+  };
 }
 
 export function pluginTool(

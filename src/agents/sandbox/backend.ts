@@ -227,10 +227,13 @@ export async function createSandboxBackend(
         ? await createSshSandboxBackend(preparedParams, guard)
         : await factory(preparedParams);
     phases.mark("attempt.setup.sandbox.backend.registry_publish");
-    await updateRegistry(toEntry(backend), {
-      ...guard,
-      beforeLegacyApply: assertRuntimeCurrent,
-    });
+    await updateRegistry(
+      { ...toEntry(backend), workspaceDir: params.workspaceDir },
+      {
+        ...guard,
+        beforeLegacyApply: assertRuntimeCurrent,
+      },
+    );
     return backend;
   }
   for (let attempt = 0; ; attempt++) {
@@ -321,6 +324,14 @@ builtinSandboxBackends.set("ssh", {
   resolveWorkdir: ({ cfg, scopeKey }) =>
     resolveSshRuntimePaths(cfg.ssh.workspaceRoot, scopeKey).remoteWorkspaceDir,
 });
+
+export function usesBuiltinSandboxBackend(id: string): boolean {
+  const registration = resolveSandboxBackendRegistration(id);
+  return (
+    registration !== undefined &&
+    registration === builtinSandboxBackends.get(normalizeSandboxBackendId(id))
+  );
+}
 
 function resolveSandboxBackendRegistration(id: string): RegisteredSandboxBackend | undefined {
   const normalizedId = normalizeSandboxBackendId(id);
