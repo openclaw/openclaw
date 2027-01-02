@@ -5,14 +5,30 @@ import {
 } from "./model-special-token-transform.js";
 import type { TextFilter, TextProjection } from "./text-projection.js";
 
-const TOKEN_START_RE = /<[|｜]/;
+const TOKEN_START_RE = /<[|｜]|<(?:thought|channel|turn)\|>/i;
+const HALF_MARKERS = ["<thought|>", "<channel|>", "<turn|>"];
+
+function activationSuffix(text: string): string {
+  const tail = text.slice(-10);
+  const lower = tail.toLowerCase();
+  for (let length = tail.length; length > 0; length--) {
+    const suffix = lower.slice(-length);
+    if (
+      suffix === "<" ||
+      HALF_MARKERS.some((marker) => marker.length > suffix.length && marker.startsWith(suffix))
+    ) {
+      return tail.slice(-length);
+    }
+  }
+  return "";
+}
 
 function findLastPipe(text: string, fromIndex: number): number {
   return Math.max(text.lastIndexOf("|", fromIndex), text.lastIndexOf("｜", fromIndex));
 }
 
 function endsWithIncompleteTokenPrefix(text: string): boolean {
-  if (text.endsWith("<")) {
+  if (text.endsWith("<") || activationSuffix(text).length > 1) {
     return true;
   }
   const closePipe = findLastPipe(text, text.length - 1);
@@ -42,9 +58,11 @@ function endsWithCompleteToken(text: string): boolean {
   }
   const openPipe = findLastPipe(text, closePipe - 1);
   return (
-    openPipe > 0 &&
-    text[openPipe - 1] === "<" &&
-    !/[\s|｜]/.test(text.slice(openPipe + 1, closePipe))
+    (openPipe > 0 &&
+      text[openPipe - 1] === "<" &&
+      !/[\s|｜]/.test(text.slice(openPipe + 1, closePipe))) ||
+    /<(?:thought|channel|turn)\|>$/i.test(text) ||
+    /<\|(?:thought|channel|turn)>$/i.test(text)
   );
 }
 
@@ -77,7 +95,7 @@ function createModelSpecialTokenProjector(): (input: TextProjection) => TextProj
       delta === null ? null : next.startsWith(output) ? next.slice(output.length) : null;
     output = next;
     active ||= TOKEN_START_RE.test(text);
-    activationTail = text.slice(-1);
+    activationTail = activationSuffix(text);
     pendingPrefix = endsWithIncompleteTokenPrefix(text);
     separatorPending =
       endsWithCompleteToken(text) ||
@@ -98,7 +116,7 @@ function createModelSpecialTokenProjector(): (input: TextProjection) => TextProj
     if (!active) {
       const windowText = activationTail + appended;
       active = TOKEN_START_RE.test(windowText);
-      activationTail = windowText.slice(-1);
+      activationTail = activationSuffix(windowText);
       if (!active) {
         inputLength = input.text.length;
         output = input.text;
@@ -120,7 +138,7 @@ function createModelSpecialTokenProjector(): (input: TextProjection) => TextProj
     }
     inputLength = input.text.length;
     output += appended;
-    pendingPrefix = appended.endsWith("<");
+    pendingPrefix = endsWithIncompleteTokenPrefix(appended);
     tildeCarry = input.text.slice(-2);
     return { text: output, delta: appended };
   };

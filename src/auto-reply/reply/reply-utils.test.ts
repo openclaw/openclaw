@@ -356,6 +356,28 @@ it("keeps repeated final-tag examples in reasoning without leaking or rescanning
   expect(stream.sourceText).toBe("<think>" + sample.repeat(3_000) + "</think><final></final>");
 });
 
+it("keeps a long private internal block from rescanning the reply", () => {
+  const stream = createStreamingDirectiveAccumulator();
+  const sample = "x".repeat(32);
+  stream.consume("<internal>");
+  const started = performance.now();
+  for (let index = 0; index < 3_000; index++) {
+    stream.consume(sample);
+  }
+  expect(stream.consume("</internal><channel|>NO_REPLY", { final: true })).toBeNull();
+  expect(performance.now() - started).toBeLessThan(1_000);
+  expect(stream.sourceText).toBe("<internal>" + sample.repeat(3_000));
+});
+
+it("releases visible text after a private internal block closes", () => {
+  const accumulator = createStreamingDirectiveAccumulator();
+  const chunks = ["<internal>", "secret", "</internal>Hello", " visible"];
+  const streamed = chunks.map((chunk) => accumulator.consume(chunk)?.text ?? "").join("");
+  expect(streamed + (accumulator.consume("", { final: true })?.text ?? "")).toBe(
+    chunks.join(""),
+  );
+});
+
 it("reports the appended source only for chunks appended verbatim", () => {
   const held = createStreamingDirectiveAccumulator();
   held.consume("N");
@@ -382,6 +404,62 @@ it("reports the appended source only for chunks appended verbatim", () => {
       }
     }
   }
+});
+
+it("holds split model-framed silent replies without streaming them", () => {
+  const accumulator = createStreamingDirectiveAccumulator();
+  for (const chunk of ["<|tho", "ught|>\n<chan", "nel|>NO_", "REPLY<tu", "rn|>"]) {
+    expect(accumulator.consume(chunk)).toBeNull();
+  }
+  expect(accumulator.consume("", { final: true })).toBeNull();
+});
+
+it("holds model-framed silence inside a split final envelope", () => {
+  const accumulator = createStreamingDirectiveAccumulator();
+  for (const chunk of ["<final>", "<channel|>NO_REPLY", "</final>"]) {
+    expect(accumulator.consume(chunk)).toBeNull();
+  }
+  expect(accumulator.consume("", { final: true })).toBeNull();
+});
+
+it.each([
+  [["<think>quiet</think>\n<channel|>NO_REPLY"]],
+  [["<th", "ink>qu", "iet</th", "ink>\n<chan", "nel|>NO_", "REPLY"]],
+])("holds model-framed silence after reasoning: %j", (chunks) => {
+  const accumulator = createStreamingDirectiveAccumulator();
+  const streamed = chunks.map((chunk) => accumulator.consume(chunk)?.text ?? "");
+  streamed.push(accumulator.consume("", { final: true })?.text ?? "");
+  expect(streamed.join("")).not.toContain("NO_REPLY");
+  expect(accumulator.sourceText).not.toContain("NO_REPLY");
+});
+
+it("releases reasoning and visible text that follows it", () => {
+  const accumulator = createStreamingDirectiveAccumulator();
+  const chunks = ["<th", "ink>qu", "iet</th", "ink>\n<chan", "nel|>Hello"];
+  const streamed = chunks.map((chunk) => accumulator.consume(chunk)?.text ?? "").join("");
+  expect(streamed + (accumulator.consume("", { final: true })?.text ?? "")).toBe(chunks.join(""));
+});
+
+it("streams split indented code framing as visible text", () => {
+  const accumulator = createStreamingDirectiveAccumulator();
+  const chunks = ["    <chan", "nel|>NO_", "REPLY"];
+  const streamed = chunks.map((chunk) => accumulator.consume(chunk)?.text ?? "").join("");
+  expect(streamed + (accumulator.consume("", { final: true })?.text ?? "")).toBe(chunks.join(""));
+});
+
+it("streams indented code framing after a leading marker as visible text", () => {
+  const accumulator = createStreamingDirectiveAccumulator();
+  const chunks = ["<|thought|>\n\n  ", "  <chan", "nel|>NO_", "REPLY"];
+  const streamed = chunks.map((chunk) => accumulator.consume(chunk)?.text ?? "").join("");
+  expect(streamed + (accumulator.consume("", { final: true })?.text ?? "")).toBe(chunks.join(""));
+});
+
+it("releases split model framing when visible text follows", () => {
+  const accumulator = createStreamingDirectiveAccumulator();
+  expect(accumulator.consume("<chan")).toBeNull();
+  expect(accumulator.consume("nel|>Here is your answer", { final: true })).toMatchObject({
+    text: "<channel|>Here is your answer",
+  });
 });
 
 it("streams whitespace-only chunks after visible text", () => {

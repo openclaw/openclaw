@@ -4,7 +4,10 @@ import {
   scanReasoningTags,
 } from "../../../packages/markdown-core/src/reasoning-tag-syntax.js";
 import { isSilentReplyText } from "../tokens.js";
-import { stripMixedSilentReplyTokens } from "./mixed-silent-reply-tokens.js";
+import {
+  isModelFramedSilentReplyText,
+  stripMixedSilentReplyTokens,
+} from "./mixed-silent-reply-tokens.js";
 
 export function findReplyEnvelopeStart(source: string): number | undefined {
   if (!/<final>/i.test(source)) {
@@ -45,7 +48,7 @@ export function readTaggedReplyControl(
     return undefined;
   }
   const body = source.slice(start, end);
-  if (isSilentReplyText(body)) {
+  if (isSilentReplyText(body) || isModelFramedSilentReplyText(body)) {
     return { text: undefined, start };
   }
   const suffix = stripMixedSilentReplyTokens(body);
