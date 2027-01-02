@@ -70,6 +70,47 @@ suite.define(() => {
     const picker = page.locator(".new-session-page__select--agent openclaw-agent-select");
     return { page, gateway, picker };
   }
+  it("rescales the agent arc without synchronously reading its width during model search", async () => {
+    const models = [{ id: "astr-one", name: "Astr One", provider: "example" }];
+    const { page } = await identityPage({ models, methodResponses: { "models.list": { models } } });
+    await page.addInitScript(() => {
+      const readWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth")?.get;
+      if (!readWidth) {
+        throw new Error("Missing offsetWidth getter");
+      }
+      Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+        configurable: true,
+        get(this: HTMLElement) {
+          if (this.classList.contains("agent-arc")) {
+            document.documentElement.setAttribute("data-arc-width-read", "true");
+          }
+          return readWidth.call(this);
+        },
+      });
+    });
+    await page.goto(`${suite.server.baseUrl}new?agent=main`);
+    const arc = page.locator(".agent-arc");
+    const neighbor = arc.locator('[data-off="1"]');
+    const displacement = () =>
+      neighbor.evaluate((face) => new DOMMatrix(getComputedStyle(face).transform).m41);
+    await page.locator('[data-chat-model-select="true"]').click();
+    const search = page.locator('[data-chat-model-search="true"]');
+    await search.fill("astr");
+    await page.locator('[data-chat-model-option="example/astr-one"]').first().waitFor();
+    await arc.evaluate((element) => {
+      element.style.width = "96px";
+    });
+    await expect.poll(displacement).toBe(12);
+    await arc.evaluate((element) => {
+      element.style.width = "48px";
+    });
+    await expect.poll(displacement).toBe(6);
+    await search.fill("");
+    await search.press("Escape");
+    await search.waitFor({ state: "hidden" });
+    expect(await page.locator("html").getAttribute("data-arc-width-read")).toBeNull();
+  });
+
   it("drops a pending skill completion after an agent switch", async () => {
     const { page, gateway, picker } = await identityPage({
       deferredMethods: ["commands.list"],
