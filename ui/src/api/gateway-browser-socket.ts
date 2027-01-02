@@ -4,7 +4,13 @@ import {
   type GatewayProtocolSocket,
   type GatewayProtocolSocketHandlers,
 } from "@openclaw/gateway-client/browser";
+import { isGatewayResponseFrame } from "@openclaw/gateway-protocol/frame-guards";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  MAX_SESSION_REPLY_BYTES,
+  SESSION_REPLY_PART_BYTES,
+  SESSION_REPLY_PARTS,
+} from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { beginForegroundActivity } from "../app/foreground-activity.ts";
 import { hasEmbedderTransport } from "../app/remote-ingress.ts";
 import { gatewayWebSocketTransportUrl, uiDevGatewayResourceUrl } from "../dev-gateway.ts";
@@ -102,6 +108,120 @@ export function startGatewayProbe(url: string, timeoutMs: number) {
       return controller.signal.aborted ? "unavailable" : result;
     }),
   };
+}
+
+const prefix = `["${SESSION_REPLY_PARTS}",`;
+const utf8 = new TextEncoder();
+
+export class SessionReplyParts {
+  confirmed = false;
+  readonly #requests = new Set<string>();
+  readonly #late = new Map<string, { next: number; total?: number }>();
+  #current?: { id: string; total: number; next: number; text: string };
+
+  constructor(private readonly onLatePart?: () => void) {}
+
+  receivingId() {
+    return this.#current?.id;
+  }
+
+  track(id: string) {
+    this.#requests.add(id);
+    this.#late.delete(id);
+  }
+
+  dispose() {
+    this.#requests.clear();
+    this.#late.clear();
+    this.#current = undefined;
+  }
+
+  retire(id: string, drain = false) {
+    const tracked = this.#requests.delete(id);
+    if (drain && tracked) {
+      const part = this.#current?.id === id ? this.#current : undefined;
+      this.#late.set(id, { next: part?.next ?? 0, total: part?.total });
+      if (this.#late.size > 32) {
+        this.#late.delete(this.#late.keys().next().value!);
+      }
+    } else {
+      this.#late.delete(id);
+    }
+    if (this.#current?.id === id) {
+      this.#current = undefined;
+    }
+  }
+
+  receive(raw: string): string | false | undefined {
+    if (!raw.startsWith(prefix)) {
+      return raw;
+    }
+    if (!this.confirmed || raw.length > 2 * SESSION_REPLY_PART_BYTES + 1024) {
+      return undefined;
+    }
+    try {
+      const entry: unknown = JSON.parse(raw);
+      if (!Array.isArray(entry) || entry.length !== 5) {
+        return undefined;
+      }
+      const [, id, start, total, data]: unknown[] = entry;
+      const current = this.#current;
+      const active = typeof id === "string" && this.#requests.has(id);
+      if (
+        typeof id !== "string" ||
+        typeof start !== "number" ||
+        !Number.isSafeInteger(start) ||
+        start < 0 ||
+        typeof total !== "number" ||
+        !Number.isSafeInteger(total) ||
+        total <= SESSION_REPLY_PART_BYTES ||
+        total > MAX_SESSION_REPLY_BYTES ||
+        (active && start !== (current?.next ?? 0)) ||
+        (active && current && (current.id !== id || current.total !== total)) ||
+        typeof data !== "string" ||
+        !data ||
+        (!start && !data.startsWith("{")) ||
+        !data.isWellFormed()
+      ) {
+        return undefined;
+      }
+      const size = utf8.encode(data).length;
+      const next = start + size;
+      if (size > SESSION_REPLY_PART_BYTES || next > total) {
+        return undefined;
+      }
+      if (!active) {
+        const cursor = this.#late.get(id);
+        if (
+          cursor?.next === start &&
+          (cursor.total ?? total) === total &&
+          (next === total || size >= SESSION_REPLY_PART_BYTES - 3)
+        ) {
+          if (next === total) {
+            this.#late.delete(id);
+          } else {
+            this.#late.set(id, { next, total });
+          }
+          this.onLatePart?.();
+        }
+        return undefined;
+      }
+      const text = (current?.text ?? "") + data;
+      if (next === total) {
+        const reply: unknown = JSON.parse(text);
+        if (isGatewayResponseFrame(reply) && reply.id === id && reply.ok) {
+          this.retire(id);
+          return text;
+        }
+      } else if (size >= SESSION_REPLY_PART_BYTES - 3) {
+        this.#current = { id, total, next, text };
+        return false;
+      }
+      return undefined;
+    } catch {
+      return undefined;
+    }
+  }
 }
 
 export function createBrowserGatewaySocket(

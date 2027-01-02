@@ -70,7 +70,12 @@ export type MemoryPublicationOperations = {
   "database.stage.start": { input: undefined; output: MemoryPublicationResult<void> };
   "database.stage.discard": { input: { stageId: string }; output: void };
   "database.stage.publish": {
-    input: { stageId?: string; expectedRevision: number; vectorIndexComplete: boolean };
+    input: {
+      stageId?: string;
+      expectedRevision: number;
+      vectorIndexComplete: boolean;
+      preserveSessions?: boolean;
+    };
     output: MemoryPublicationResult<void>;
   };
   "connection.inspect": { input: undefined; output: MemoryShadowConnection };
@@ -207,6 +212,7 @@ export type MemoryPublicationOperations = {
       expectedRevision: number;
       sourceSchema: MemoryPublicationSchema;
       vectorIndexComplete: boolean;
+      preserveSessions?: boolean;
       state: MemoryPublicationState;
     };
     output: MemoryPublicationResult<void>;

@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   parseSkillFrontmatter,
@@ -14,6 +16,21 @@ description: Working skill
 : *missing
 ---`),
   ).toThrow(/invalid frontmatter.*YAML_EXCEPTION: Unresolved alias/);
+});
+
+it("accepts only the literal bundled sandbox runtime requirement", () => {
+  for (const sandboxRuntime of [
+    "node",
+    "/usr/bin/node",
+    "https://example.com/node",
+    { path: "node" },
+    true,
+  ]) {
+    expect(
+      resolveSkillManifestMetadata({ metadata: JSON.stringify({ openclaw: { sandboxRuntime } }) })
+        ?.sandboxRuntime,
+    ).toBe(sandboxRuntime === "node" ? "node" : undefined);
+  }
 });
 
 describe("resolveSkillManifestMetadata install validation", () => {
@@ -38,6 +55,30 @@ describe("resolveSkillManifestMetadata install validation", () => {
     const specs = targets.map(([kind, field, safe]) => ({ kind, [field]: safe }));
     expect(resolveInstall(...specs)).toEqual(specs);
   });
+
+  it.each<[bin: string, skillPath: string, expectedSources: string[]]>([
+    ["spogo", "skills/spotify-player/SKILL.md", ["steipete/tap/spogo"]],
+    [
+      "goplaces",
+      "skills/goplaces/SKILL.md",
+      ["openclaw/tap/goplaces", "github.com/steipete/goplaces/cmd/goplaces@latest"],
+    ],
+    [
+      "wacli",
+      "extensions/whatsapp/skills/wacli/SKILL.md",
+      ["openclaw/tap/wacli", "github.com/openclaw/wacli/cmd/wacli@latest"],
+    ],
+  ])("resolves the install sources for %s", (bin, skillPath, expectedSources) => {
+    const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
+    const frontmatter = parseSkillFrontmatter(
+      fs.readFileSync(path.join(repoRoot, skillPath), "utf8"),
+    );
+    const sources = resolveSkillManifestMetadata(frontmatter)
+      ?.install?.filter((spec) => spec.bins?.includes(bin))
+      .map((spec) => spec.formula ?? spec.module);
+    expect(sources).toEqual(expectedSources);
+  });
+
   it.each(targets.filter((target) => target[3]))(
     "rejects unsafe %s targets",
     (kind, field, _safe, unsafe) => {

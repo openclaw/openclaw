@@ -140,14 +140,18 @@ export function registerAgentRunContext(
     existing.verboseLevel = context.verboseLevel;
   }
   existing.completionSource ??= context.completionSource;
+  existing.subagentCompletionRunIds ??= context.subagentCompletionRunIds;
   existing.execSourceRunId ??= context.execSourceRunId;
   existing.resumesRunId ??= context.resumesRunId;
+  existing.wakeSource ??= context.wakeSource;
   existing.replyOrigin ??= context.replyOrigin;
   existing.iosCompletion ??= context.iosCompletion;
   existing.onRestartResumeSaved ??= context.onRestartResumeSaved;
+  existing.restartTraceparent ??= context.restartTraceparent;
   if (context.sessionEventDelivery === false) {
     existing.sessionEventDelivery = false;
   }
+  existing.privateParentCompletion ??= context.privateParentCompletion;
   existing.sessionEventScheduledOrigin ??= context.sessionEventScheduledOrigin;
   if (!existing.sessionEventRequesterOrigin) {
     existing.sessionEventRequesterOrigin = context.sessionEventRequesterOrigin;
@@ -165,6 +169,7 @@ export function registerAgentRunContext(
     "projectNodePermissionNotices",
     "replyOwnedByPeerSession",
     "peerRunJoinable",
+    "hiddenHelper",
   ] as const) {
     if (context[key] !== undefined) {
       existing[key] = context[key];

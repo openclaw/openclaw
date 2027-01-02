@@ -190,6 +190,7 @@ async function settleConfigHealthTransition(
     if (result.status !== "conflict") {
       return result.status === "applied";
     }
+    store.forgetSnapshot();
   }
   return false;
 }

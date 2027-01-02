@@ -1,5 +1,3 @@
-import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
-import { CHAT_SEND_REQUIRE_IDLE } from "../../../../packages/gateway-protocol/src/server-capabilities.ts";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { pendingReconnectDispatch } from "../../app/connection-bootstrap.ts";
@@ -16,27 +14,26 @@ import {
 } from "../../lib/chat/outbox-store-projection.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
+import { recordingTarget } from "../../lib/chat/recording-target.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
-import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { isSessionTurnOpen } from "../../lib/session-run-state.ts";
 import {
   visibleSessionMatches,
   visibleStoredSessionMatches,
   visibleDeliverySessionMatches,
 } from "../../lib/sessions/navigation.ts";
 import {
-  areUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
+  resolveStoredUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
-import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
 import type { ChatCommandTarget } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { type ChatRefreshSendTarget, getChatHistoryLoadState } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import {
   consumeChatOutboxRetry,
+  hasPendingChatOutboxRetry,
   type RetryGuard,
-  releaseIdleChatOutboxRetry,
   scheduleChatOutboxRetry,
   settleChatOutboxRetry,
 } from "./chat-outbox-retry.ts";
@@ -54,7 +51,8 @@ import {
   holdProviderReviewQueuedInputs,
 } from "./chat-provider-review.ts";
 import { chatOutboxHead, chatOutboxRequiresIdle } from "./chat-queue-pause.ts";
-import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
+import { readQueuedMessageById, removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
+import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { PendingComposerSnapshot } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
@@ -66,7 +64,7 @@ import {
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
-import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
+import { hasOpenSessionTurn, isChatBusy } from "./run-lifecycle.ts";
 
 export type StoredChatOutboxReadiness =
   | "stop"
@@ -75,25 +73,23 @@ export type StoredChatOutboxReadiness =
   | {
       status: "send";
       item: ChatQueueItem;
-      admission?: "described" | "guarded";
       backgroundRetryLeaf?: string | null;
+      backgroundRevision?: string | null;
     };
 
 export type QueuedChatSendResult = "sent" | "pending" | "failed" | "storage-failed";
 export type QueuedChatStorageMode = "durable" | "memory";
 export type QueuedChatSendOptions = PendingComposerSnapshot & {
   allowActiveRunSend?: boolean;
+  idleConfirmed?: boolean;
   userInitiated?: boolean;
   refreshTarget?: ChatRefreshSendTarget;
   queueModePendingHistory?: boolean;
   canDispatch?: () => boolean;
-  retryAbortedAttempt?: string;
   retryGuard?: RetryGuard;
-  offlineAdmission?: {
-    mode: "history" | "described" | "guarded";
-    isCurrent: () => boolean;
-  };
+  offlineAdmission?: { isCurrent: () => boolean };
   expectedLeafEntryId?: string | null;
+  backgroundRevision?: string | null;
   verifyBackgroundRetry?: (item: ChatQueueItem) => Promise<StoredChatOutboxReadiness>;
   pendingSettings?: Promise<boolean>;
   restoreOnTerminalFailure?: boolean;
@@ -201,7 +197,7 @@ async function reconcileStoredChatOutboxHead(
     return "blocked";
   }
   const requiresIdle = chatOutboxRequiresIdle(item);
-  if (!requiresIdle && !verifyRetry) {
+  if (!requiresIdle && !verifyRetry && !recordingTarget(item.attachments)) {
     return { status: "send", item };
   }
   if (requiresIdle && !reconcileActiveRun) {
@@ -209,40 +205,10 @@ async function reconcileStoredChatOutboxHead(
       !isUiGlobalSessionKey(outbox.sessionKey) || host.sessions.state.agentId === outbox.agentId
         ? host.sessions.state.result?.sessions.find((session) => keysMatch(session.key, route))
         : undefined;
-    if (row && isSessionRunStateActive(row)) {
+    if (row && isSessionTurnOpen(row)) {
       return "blocked";
     }
   }
-  // An anchored offline send carries its saved conversation and branch for the Gateway to check.
-  const anchored = Boolean(
-    !verifyRetry &&
-    item.offlineTarget &&
-    item.sessionId &&
-    item.expectedLeafEntryId?.trim() &&
-    item.sendRunId &&
-    item.sendAttempts === 0 &&
-    (item.sendState === "waiting-reconnect" || item.sendState === "waiting-idle") &&
-    !item.intent &&
-    !item.localCommandName &&
-    !/^\s*[!/]/u.test(item.text) &&
-    !host.chatRunId &&
-    visibleDeliverySessionMatches(host, outbox, routingSessionKey),
-  );
-  if (anchored && isGatewayCapabilityAdvertised(host, CHAT_SEND_REQUIRE_IDLE)) {
-    return isChatBusy(host) ? "blocked" : { status: "send", item, admission: "guarded" };
-  }
-  const description = anchored
-    ? client
-        .request<{ session?: GatewaySessionRow }>(
-          "sessions.describe",
-          { key: route, ...(outbox.agentId ? { agentId: outbox.agentId } : {}) },
-          { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
-        )
-        .then(
-          (reply) => reply?.session,
-          () => undefined,
-        )
-    : undefined;
   let recovery: typeof import("./chat-outbox-readiness.ts");
   try {
     recovery = await import("./chat-outbox-readiness.ts");
@@ -265,8 +231,73 @@ async function reconcileStoredChatOutboxHead(
     isCurrent,
     (delayMs: number) => scheduleStoredChatOutboxRetry(host, outbox, delayMs, dependencies),
     ownsOfflineDelivery,
-    description,
   );
+}
+
+function chatOutboxHeadBlocker(
+  host: ChatHost,
+  scope: StoredChatOutboxScope,
+  item: ChatQueueItem,
+  lane: StoredChatOutboxDrainLane | undefined,
+  retryPending: (freshId?: string) => boolean,
+): GatewaySessionRow | "hold" | "retry" | "sync" | undefined {
+  const { id, sendState, routingSessionKey } = item;
+  const route = routingSessionKey ?? scope.sessionKey;
+  const stored = routingSessionKey === undefined;
+  const readReview = stored ? storedChatProviderReviewRow : chatProviderReviewRow;
+  const review = readReview(host, route, scope.agentId);
+  if (review?.providerReview) {
+    return review;
+  }
+  const holdReason = stored ? storedChatSendHoldReason : chatSendHoldReason;
+  if (holdReason(host, route, false, scope.agentId)) {
+    return "hold";
+  }
+  const fresh = lane?.freshAdmissions.has(id);
+  if (retryPending(fresh ? id : undefined)) {
+    return "retry";
+  }
+  if (sendState === "failed" && !fresh) {
+    return "hold";
+  }
+  if (
+    sendState === "held" ||
+    sendState === "executing-command" ||
+    (sendState === "waiting-model" && !lane?.pendingOptions.has(id)) ||
+    isQueuedMessageBeingEdited(host, id)
+  ) {
+    return "sync";
+  }
+  return undefined;
+}
+
+export function findAdvancingChatInput(host: ChatHost): ChatQueueItem | undefined {
+  const client = host.client;
+  const blocked = new Set<string>();
+  return chatOutboxHead(host, host.chatQueue, (item) => {
+    const { sendState: state, sessionKey = host.sessionKey, agentId } = item;
+    if (
+      state === "submitting" ||
+      state === "waiting-model" ||
+      state === "sending" ||
+      state === "executing-command"
+    ) {
+      return true;
+    }
+    const scope = resolveStoredUiConversationIdentity(host, sessionKey, agentId);
+    const key = chatOutboxConversationKey(host, scope, item);
+    if (!client || key === undefined || blocked.has(key)) {
+      return false;
+    }
+    const scopeKey = storedChatOutboxScopeKey(scope);
+    const lane = storedChatOutboxLanes.get(client)?.get(scopeKey);
+    const pending = (freshId?: string) => !freshId && hasPendingChatOutboxRetry(client, scopeKey);
+    if (chatOutboxHeadBlocker(host, scope, item, lane, pending)) {
+      blocked.add(key);
+      return false;
+    }
+    return true;
+  });
 }
 
 export function chatOutboxItemWaits(
@@ -281,7 +312,7 @@ export function chatOutboxItemWaits(
   if (item.queueMode === "steer" || item.queueMode === "interrupt") {
     return false;
   }
-  if (!joinsActiveRun && (isChatBusy(host) || hasDirectSessionRun(host))) {
+  if (!joinsActiveRun && (isChatBusy(host) || hasOpenSessionTurn(host))) {
     return true;
   }
   const outbox = readChatOutboxLane(host, scope);
@@ -343,7 +374,9 @@ async function drainStoredChatOutbox(
     const priorityItem = outbox.queue.find(
       (entry) =>
         lane.freshAdmissions.has(entry.id) &&
-        (entry.queueMode === "steer" || entry.queueMode === "interrupt") &&
+        (entry.queueMode === "steer" ||
+          entry.queueMode === "interrupt" ||
+          (entry.intent && lane.pendingOptions.get(entry.id)?.allowActiveRunSend)) &&
         eligible(entry),
     );
     const dispatch = pendingReconnectDispatch(host.client);
@@ -388,16 +421,18 @@ async function drainStoredChatOutbox(
     }
     const routingSessionKey = item.routingSessionKey;
     const { route, reviewedRetry, matches } = chatOutboxDeliveryTarget(outbox, item);
-    const holdReason =
-      routingSessionKey === undefined ? storedChatSendHoldReason : chatSendHoldReason;
-    const readReview =
-      routingSessionKey === undefined ? storedChatProviderReviewRow : chatProviderReviewRow;
     const blockRoute = () => {
       blockedRoutes.add(routeKey);
     };
-    const review = readReview(host, route, outbox.agentId);
-    if (review?.providerReview) {
-      if (!holdProviderReviewQueuedInputs(host, review.key, review.agentId ?? outbox.agentId)) {
+    const visible = matches(host, route, outbox.agentId);
+    const consumeRetry = (freshId?: string) =>
+      !(freshId && retryDeferred) && consumeChatOutboxRetry(host, scopeKey, visible, freshId);
+    const blocker = chatOutboxHeadBlocker(host, outbox, item, lane, consumeRetry);
+    if (blocker) {
+      if (
+        typeof blocker === "object" &&
+        !holdProviderReviewQueuedInputs(host, blocker.key, blocker.agentId ?? outbox.agentId)
+      ) {
         surfaceChatDeliveryFailure(
           host,
           outbox.sessionKey,
@@ -407,43 +442,37 @@ async function drainStoredChatOutbox(
         );
         return stop();
       }
+      if (blocker === "sync") {
+        chatOutboxOwner(host).syncHost(host);
+      }
+      retryDeferred ||= blocker === "retry";
       blockRoute();
       continue;
     }
-    if (holdReason(host, route, false, outbox.agentId)) {
-      blockRoute();
-      continue;
-    }
-    const visible = matches(host, route, outbox.agentId);
-    // A pending retry keeps its head waiting; only that input's own admission replaces the timer.
+    const holds = chatOutboxOwner(host).savedInputs;
+    const proof = holds.get(item.id);
+    const saved = proof?.item.sendRunId === item.sendRunId && proof;
+    const savedAttempt =
+      saved && item.sendState === "waiting-idle"
+        ? { ...saved.item, sendState: item.sendState }
+        : saved && saved.item;
     if (
-      !(freshItem && retryDeferred) &&
-      consumeChatOutboxRetry(host, scopeKey, visible, freshItem ? item.id : undefined)
-    ) {
-      retryDeferred = true;
-      blockRoute();
-      continue;
-    }
-    if (item.sendState === "failed" && !freshItem) {
-      blockRoute();
-      continue;
-    }
-    if (
-      (!freshItem && chatOutboxOwner(host).hasPendingSubmission(outbox, storedItem)) ||
-      (item.sendState === "held" &&
-        !(
-          freshItem &&
-          item.retryAbortedAttempt &&
-          lane.pendingOptions.get(item.id)?.retryAbortedAttempt === item.retryAbortedAttempt
-        )) ||
-      item.sendState === "executing-command" ||
-      (item.sendState === "waiting-model" && !lane.pendingOptions.has(item.id)) ||
-      isQueuedMessageBeingEdited(host, item.id)
+      (savedAttempt && !sameQueuedDeliveryVersion(item, savedAttempt)) ||
+      (!freshItem && chatOutboxOwner(host).hasPendingSubmission(outbox, storedItem))
     ) {
       chatOutboxOwner(host).syncHost(host);
       blockRoute();
       continue;
     }
+    if (saved && (!visible || saved.current?.() !== false)) {
+      retainReconnectReply(host, item.sendRunId, scope, routingSessionKey, item.sessionId);
+      if (removeQueuedMessage(host, item.id) !== "removed") {
+        surfaceChatDeliveryFailure(host, route, scope.agentId, t("chat.queue.cleanupFailed"), item);
+        return stop();
+      }
+      continue;
+    }
+    holds.delete(item.id);
     if (item.localCommandName) {
       // Commands execute against the current pane, including a legacy row's stored destination.
       const commandVisible = visibleSessionMatches(host, route, outbox.agentId);
@@ -580,6 +609,8 @@ async function drainStoredChatOutbox(
       return stop();
     }
     let acceptedItem = item;
+    let backgroundRevision: string | null | undefined;
+    let idleConfirmed = false;
     let offlineAdmission: QueuedChatSendOptions["offlineAdmission"];
     const backgroundRetry = !visible && reviewedRetry;
     const retryPane =
@@ -611,11 +642,10 @@ async function drainStoredChatOutbox(
         continue;
       }
       acceptedItem = reconciled.item;
+      backgroundRevision = reconciled.backgroundRevision;
+      idleConfirmed = true;
       if (offline) {
-        offlineAdmission = {
-          mode: reconciled.admission ?? "history",
-          isCurrent: offline.isCurrent,
-        };
+        offlineAdmission = { isCurrent: offline.isCurrent };
         if (!offline.isCurrent()) {
           if (transferOfflineHead()) {
             continue;
@@ -651,14 +681,14 @@ async function drainStoredChatOutbox(
               )
             : Promise.resolve("stop" as const)
       : undefined;
-    const retryGuard: RetryGuard = {
-      matchesSession: (sessionKey) => areUiSessionKeysEquivalent(sessionKey, route),
-    };
+    const retryGuard: RetryGuard = {};
     const result = await dependencies.sendQueuedChatMessage(
       host,
       item.id,
       {
         ...pendingOptions,
+        backgroundRevision,
+        idleConfirmed,
         retryGuard,
         ...(offlineAdmission ? { offlineAdmission, routingSessionKey: host.sessionKey } : {}),
         ...(retryPane ? { routingSessionKey: retryPane } : {}),
@@ -695,7 +725,7 @@ async function drainStoredChatOutbox(
     if (result === "pending") {
       const current = readChatOutboxLane(host, scope)?.queue.find((entry) => entry.id === item.id);
       if (
-        offlineAdmission?.mode === "guarded" &&
+        offlineAdmission &&
         current?.sendAttempts === 0 &&
         offline &&
         host.client === sendingClient
@@ -880,7 +910,6 @@ export async function resumeStoredChatOutboxes(
   if (event && outboxes.length > 0) {
     observed.add(event);
   }
-  const session = changed ? readSessionChangedEvent(event?.payload) : null;
   await Promise.allSettled(
     outboxes
       .filter(
@@ -889,20 +918,9 @@ export async function resumeStoredChatOutboxes(
           changed ||
           storedChatOutboxLanes.get(client)?.has(storedChatOutboxScopeKey(outbox)),
       )
-      .map((outbox) => {
-        const owner =
-          session?.hasActiveRun === false
-            ? releaseIdleChatOutboxRetry(client, storedChatOutboxScopeKey(outbox), session.key)
-            : undefined;
-        return scheduleStoredChatOutboxDrain(
-          owner ?? host,
-          outbox,
-          dependencies,
-          undefined,
-          undefined,
-          changed,
-        );
-      }),
+      .map((outbox) =>
+        scheduleStoredChatOutboxDrain(host, outbox, dependencies, undefined, undefined, changed),
+      ),
   );
 }
 

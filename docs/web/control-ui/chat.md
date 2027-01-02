@@ -41,7 +41,7 @@ and continue**, then retry each held message. See
 
 ### Send shortcuts
 
-Choose **Settings → Appearance → Chat → Send shortcut** to control desktop submission (Windows, macOS, Linux):
+Desktop: **Settings → Appearance → Chat → Send shortcut**.
 
 | Send shortcut      | Submit a message                                | Add a line break     |
 | ------------------ | ----------------------------------------------- | -------------------- |
@@ -49,33 +49,34 @@ Choose **Settings → Appearance → Chat → Send shortcut** to control desktop
 | **Cmd/Ctrl+Enter** | Cmd+Enter on macOS; Ctrl+Enter on Windows/Linux | Enter or Shift+Enter |
 
 - While the agent works, **Cmd/Ctrl+Enter** with **Enter** selected does the opposite follow-up action for that message. See [Follow-ups while the agent is working](#follow-ups-while-the-agent-is-working).
-- With a Chinese, Japanese, or Korean input method, the Enter that confirms your text does not send.
-- On phones and tablets, Return adds a line break. Use the **Send** button.
-- With the caret at the start, ArrowUp recalls earlier prompts and ArrowDown returns to your draft.
+- Enter confirms Chinese, Japanese, or Korean composition without sending.
+- On phones and tablets, Return inserts a newline. Tap **Send**.
+- At the start, ArrowUp recalls prompts; ArrowDown restores your draft.
 
 ### Slash commands
 
 Type `/` to open the command menu. `/help` lists **Available commands**.
 
-| Command                           | Effect                                                                                                                                                         |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/steer <message>`                | Guides the current reply. An idle session starts a normal turn. See [Steer](/tools/steer).                                                                     |
-| `/redirect <message>`             | Restarts the reply with a new message.                                                                                                                         |
-| `/followup <message>`             | Requests a separate turn, for example when a shared chat rejects a steer.                                                                                      |
-| `/clear`                          | Clears the conversation.                                                                                                                                       |
-| `/new`                            | Opens a separate chat, even from the main session, and sends text after it. If you confirm **Reset conversation?**, this chat resets and keeps your dashboard. |
-| `/reset`                          | Resets the current session in place.                                                                                                                           |
-| `/stop`                           | Stops the current run (see [Stop and abort](#stop-and-abort)).                                                                                                 |
-| `/btw`, `/side`                   | Opens [Side chat](#side-chat); add a question to send it there.                                                                                                |
-| `/subagents list\|info\|log <id>` | Inspects child runs. See [Sub-agent slash command](/tools/subagents/slash-command).                                                                            |
+| Command                           | Effect                                                                                                                                                                   |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `/steer <message>`                | Guides the current reply. An idle session starts a normal turn. See [Steer](/tools/steer).                                                                               |
+| `/redirect <message>`             | Restarts the reply with a new message.                                                                                                                                   |
+| `/followup <message>`             | Requests a separate turn, for example when a shared chat rejects a steer.                                                                                                |
+| `/clear`                          | Clears the conversation.                                                                                                                                                 |
+| `/new`                            | Opens a new chat, even from the main session. Sends your message with any quote and files. Confirming **Reset conversation?** resets this chat and keeps your dashboard. |
+| `/reset`                          | Resets the current session in place.                                                                                                                                     |
+| `/stop`                           | Stops the current run (see [Stop and abort](#stop-and-abort)).                                                                                                           |
+| `/btw`, `/side`                   | Opens [Side chat](#side-chat); add a question to send it there.                                                                                                          |
+| `/subagents list\|info\|log <id>` | Inspects child runs. See [Sub-agent slash command](/tools/subagents/slash-command).                                                                                      |
 
 ### Attachments and media
 
-Select **+** beside the composer to attach images, videos, and other files.
+Select **+** to attach images, videos, or files.
 
-- **Camera** takes a photo, directly on Android or with a preview on desktop.
-- Pastes over 1,000 characters replace mid-draft selections in place. Otherwise, if draft text remains, the paste becomes a card. **Send** appends its text. **Show in text field** expands it. **X** discards it.
-- Drag a session from the sidebar into the composer to reference it as a [session link](#session-links-in-messages). This does not grant access: the agent can read it only if its session tools already allow it.
+- **Camera** captures directly on Android and previews on desktop.
+- Pastes over 1,000 characters stay inline over selections or before trailing text. Otherwise, non-empty drafts get cards. **Send** appends their text; **Show in text field** expands it; **X** discards it.
+- Paste a URL or type one followed by a space. Select the globe to edit. Copy and send preserve the full URL.
+- Drag a sidebar [session link](#session-links-in-messages) into your draft. Existing session tool permissions still apply.
 
 #### Compress to fit
 
@@ -348,12 +349,13 @@ Select **Play** to watch a video in chat. **Open in new tab** opens the playable
 | AVIF, GIF, JPEG, PNG, WebP files   | Inline image                                                                  | 256 KiB                     |
 | External PDF, Office, other binary | Download only                                                                 | —                           |
 
-**View raw text** shows the original source.
+**View raw text** shows source. Enabled [viewer plugins](/plugins/feature-plugins)
+preview matching managed attachments inline; **Download** and **Open** remain.
 
-HTML previews run isolated from your agent and the dashboard. `gateway.controlUi.embedSandbox`
-controls whether scripts run (see [Hosted embeds](#hosted-embeds)). An HTML file can load
-images, media, stylesheets, and scripts from its own folder: at most 64 references, 1 MiB
-per file, and 4 MiB in total. Fonts, CSS `@import`, and JavaScript modules do not load.
+HTML previews are isolated from the agent and dashboard. `gateway.controlUi.embedSandbox`
+controls scripts ([Hosted embeds](#hosted-embeds)). Images, media, stylesheets, and scripts
+from the same folder: 64 references, 1 MiB per file, 4 MiB total.
+Fonts, CSS `@import`, and JavaScript modules do not load.
 
 If the file has its own Content Security Policy, the preview works only with this one
 (`img-src` and `media-src` may be added as `'none'`, `'self'`, or `'self' data:`):
@@ -392,11 +394,13 @@ Omit `channel` and `target` to reply to the current conversation.
 
 ## Side chat
 
-Side chat lets you ask a question beside the conversation without interrupting it. Open it from **Panels**, with Shift-Command-S (Apple) or Ctrl-Shift-S, or by typing `/btw` or `/side`. Add a question to send it in Side chat.
+Open with **Panels**, Shift-Command-S (Apple), or Ctrl-Shift-S. `/btw` and `/side` send questions, quotes, and files. Recordings require main chat.
 
-Side chat copies the agent's current context, through the last completed reply if it is busy, as background for your question. Messages that a compaction or reset dropped [usually stay](/reference/session-management-compaction/schema#forks) in the original chat, which keeps its draft and never sees the side exchange. Select **Show context** to read the copy.
+Skill warning? Choose **Cancel reply** and resend. Failed file sends keep your draft in main chat. Edit rejected text in Side chat if it opened.
 
-Sent side chats stay in the sidebar after closing. Empty ones from wide, non-incognito chats start on first send.
+**Show context** displays the copy. Only busy chats stop at the last completed reply. [Compacted or reset messages](/reference/session-management-compaction/schema#forks) usually stay in the original chat, which keeps its draft and excludes the side exchange.
+
+Sent chats stay in the sidebar. The latest reopens; switch or archive in its header. Empty ones from wide, non-incognito chats start on first send.
 
 ### Session headline
 
@@ -528,19 +532,23 @@ Widgets from the [`show_widget`](/tools/show-widget) tool follow the same settin
 
 The Control UI shows a thumbnail and **Play** button; the player loads only after you press **Play**. **Open on YouTube** stays available. Supported links include `youtube.com/watch?v=...`, `youtu.be/...`, `shorts`, `live`, and `embed` URLs, and `youtube-nocookie.com/embed/...`.
 
-YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. With `embedSandbox: "strict"`, the card offers only the watch link. Thumbnails load from `i.ytimg.com` and the player from `www.youtube-nocookie.com`, which receives only the Control UI origin as referrer. [Public conversation links](/web/urls#public-session-transcripts) show a plain link.
+YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. With `embedSandbox: "strict"`, the card offers only the watch link. Thumbnails load from `i.ytimg.com` and the player from `www.youtube-nocookie.com`, which receives only the Control UI origin as referrer.
+
+The Android app shows the same card. If the video cannot load, **Retry** tries again without reloading the chat, and a long press on **Open on YouTube** copies the link.
+
+[Public conversation links](/web/urls#public-session-transcripts) show a plain link.
 
 ## Stop and abort
 
 - **Stop** and `/stop` end the current turn and its sub-agents. Your draft and queued messages are kept. Plain text `stop` is a normal message.
 - You can stop your own work from any browser or device. Owning or joining a conversation does not let you stop another person's work.
-- **Queue paused** covers this pane’s unsent queue (**Resume** or **Clear paused**). Messages the Gateway accepted can run next.
+- **Queue paused** keeps queued messages waiting on every device until **Resume** or **Clear paused**. Saved edits to paused messages send immediately.
 - If Stop could not end every sub-agent, check `/subagents list`. See [Sub-agent stopping](/tools/subagents#stopping).
 
 ### Follow-ups while the agent is working
 
-- **Queue** waits until the reply ends. If you use Queue, a message you type while a [question](/tools/ask-user) from the current reply is open is sent as **Steer** instead.
-- **Steer** gives the agent your message after its current step. The message shows **Steering…** until it enters the conversation.
+- **Queue** waits for the agent's final message, sub-agent and command results included. With Queue, a message you type while a [question](/tools/ask-user) from the current reply is open is sent as **Steer** instead.
+- **Steer** gives the agent your message after its current step. Until then, it waits above the composer as **Steering…**.
 
 Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is
 working**. You can steer, edit, or reorder queued messages above the composer. With a **Can
@@ -550,7 +558,7 @@ send** invitation, your messages always wait their turn.
 
 ## Delivery and Gateway API
 
-- A dimmed message has not reached the agent yet. **Waiting for reconnect** means you’re offline. For **Not sent**, choose **Retry** or **Discard**. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
+- Messages above the composer haven’t reached the agent. **Waiting for reconnect** means you’re [offline](/web/control-ui/offline-and-reconnect). **Failed** or **Not sent**: choose **Retry** or **Discard**. **Not sent** may offer **Edit**.
 - `chat.send` is non-blocking: it returns `{ runId, status: "started" }` and streams through `chat` events. Re-sending with the same `idempotencyKey` returns the cached acknowledgment, `{ runId, status: "in_flight" }`, or `{ runId, status: "ok" }`; reusing it with different content returns `chat-request-conflict`.
 - `chat.history` strips directive tags (such as `[[reply_to_*]]`), plain-text tool-call XML, model control tokens, and `NO_REPLY`-only answers. See [WebChat](/web/webchat).
 - `chat.message.get` fetches a full transcript entry by `sessionKey`, `agentId`, and `messageId`.

@@ -37,7 +37,7 @@ import { handleSendChat } from "./chat-send-submit.ts";
 import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
 import { getChatSessionProjection } from "./history-merge.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
-import { prepareOutboxPayload } from "./outbox-payloads.ts";
+import * as outboxPayloads from "./outbox-payloads.ts";
 import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 
 const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
@@ -57,6 +57,7 @@ describe("attachment frame admission", () => {
   it.each([
     { message: "@Alex review these", chatRunId: null },
     { message: "/approve approval-1 allow-once", chatRunId: "active-run" },
+    { message: "/new Review these", chatRunId: null },
   ])(
     "retains the complete oversized $message draft before transmission",
     async ({ message, chatRunId }) => {
@@ -73,12 +74,14 @@ describe("attachment frame admission", () => {
         chatMentions: mentions,
         chatReplyTarget: replyTarget,
         chatAttachments: attachments,
+        createChatSession: vi.fn(async () => true),
         requestHandlers: { "chat.send": { status: "started" } },
       });
 
       expect(await handleSendChat(host)).toBeUndefined();
 
       expectRequestCounts(host.request, { "chat.send": 0 });
+      expect(host.createChatSession).not.toHaveBeenCalled();
       expect(host.chatMessage).toBe(message);
       expect(host.chatMentions).toEqual(mentions);
       expect(host.chatReplyTarget).toEqual(replyTarget);
@@ -136,7 +139,7 @@ describe("attachment frame admission", () => {
     expectRequestCounts(source.request, { "chat.send": 0 });
     const failed = queuedAttachmentBatch(restored);
     expect(failed).toMatchObject(expectedRow);
-    const hydrated = await prepareOutboxPayload(restored, failed);
+    const hydrated = await outboxPayloads.prepareOutboxPayload(restored, failed);
     expect(
       hydrated.status === "ready" ? hydrated.update.attachments?.map(getChatAttachmentDataUrl) : [],
     ).toEqual(dataUrls);
@@ -222,7 +225,9 @@ describe("structured Goal admission", () => {
         "chat.send": { status: "started", runId: "queued-run" },
       },
     });
+    host.connected = false;
     await handleSendChat(host, "older queued input", { followUpMode: "queue" });
+    host.connected = true;
     host.chatRunId = null;
 
     await handleSendChat(host, undefined, { intent });
@@ -276,7 +281,64 @@ describe("structured Goal admission", () => {
     },
   );
 
-  it.each(["busy", "offline", "annotation"])(
+  it("sends a Goal during a reply even when normal follow-ups are queued", async () => {
+    const host = makeChatHost({
+      chatMessage: "Verify the release checklist",
+      chatRunId: "active-run",
+      currentSessionId: "incarnation-a",
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    await handleSendChat(host, "Keep this follow-up queued", { followUpMode: "queue" });
+
+    await handleSendChat(host, undefined, { intent, followUpMode: "queue" }, new Event("click"));
+
+    expectRequestCounts(host.request, { "chat.send": 2, "chat.abort": 0 });
+    const [followUp, request] = host.request.mock.calls
+      .filter(([method]) => method === "chat.send")
+      .map(([, params]) => params);
+    expect(followUp).toMatchObject({
+      message: "Keep this follow-up queued",
+      queueMode: "followup",
+    });
+    expect(request).toMatchObject({
+      message: "Verify the release checklist",
+      sessionId: "incarnation-a",
+      intent,
+    });
+    expect(request).not.toHaveProperty("queueMode");
+    expect(host.chatMessage).toBe("");
+  });
+
+  it("sends a Goal when a reply starts during attachment preparation", async () => {
+    const host = makeChatHost({
+      chatMessage: "Verify the attached checklist",
+      chatAttachments: [createStagedAttachment("goal-checklist")],
+      currentSessionId: "incarnation-a",
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    const prepare = outboxPayloads.prepareOutboxPayload;
+    const prepareDuringTurnStart = vi
+      .spyOn(outboxPayloads, "prepareOutboxPayload")
+      .mockImplementationOnce(async (...args) => {
+        const result = await prepare(...args);
+        host.chatRunId = "active-run";
+        return result;
+      });
+    try {
+      await handleSendChat(host, undefined, { intent });
+    } finally {
+      prepareDuringTurnStart.mockRestore();
+    }
+
+    expectRequestCounts(host.request, { "chat.send": 1, "chat.abort": 0 });
+    expect(findChatSendPayload(host)).toMatchObject({
+      message: "Verify the attached checklist",
+      intent,
+      attachments: [expect.objectContaining({ mimeType: "application/pdf" })],
+    });
+  });
+
+  it.each(["offline", "annotation"])(
     "preserves the complete draft when %s prevents Goal admission",
     async (reason) => {
       const attachment =
@@ -290,7 +352,6 @@ describe("structured Goal admission", () => {
         chatMessage: "Keep this objective",
         chatAttachments: [attachment],
         connected: reason !== "offline",
-        chatRunId: reason === "busy" ? "existing-run" : null,
         requestHandlers: {},
       });
       await handleSendChat(host, undefined, { intent });
@@ -505,6 +566,7 @@ describe("failure recovery submission", () => {
       );
 
       actions.onRetryRun?.("failed-run");
+      actions.onRetryRun?.("failed-run");
       expect(submit).toHaveBeenCalledOnce();
       await submit.mock.results[0]?.value;
 
@@ -717,6 +779,7 @@ describe("handleSendChat immediate local commands", () => {
       const forkChatSession = vi.fn(async () => result);
       const host = makeChatHost({
         chatMessage: "/fork Release plan",
+        chatReplyTarget: { messageId: "plan", text: "Release dates" },
         chatRunId: "active-source-run",
         chatAttachments: [attachment],
         forkChatSession,
@@ -725,6 +788,7 @@ describe("handleSendChat immediate local commands", () => {
       await handleSendChat(host);
       expect(forkChatSession).toHaveBeenCalledExactlyOnceWith("Release plan");
       expect(host.chatMessage).toBe(result === "completed" ? "" : "/fork Release plan");
+      expect(host.chatReplyTarget?.messageId).toBe("plan");
       expect(host.chatAttachments).toHaveLength(1);
       expect(host.chatAttachments[0]).toMatchObject(attachment);
       expect(getChatAttachmentDataUrl(host.chatAttachments[0]!)).toBe(attachmentDataUrl);
@@ -808,11 +872,17 @@ describe("handleSendChat immediate local commands", () => {
     async ({ command, result }) => {
       const draft = `${command} reports/conversation.html`;
       const attachment = createStagedAttachment("export-att");
+      const paste: ChatAttachment = {
+        id: "notes",
+        origin: "paste",
+        mimeType: "text/plain",
+        dataUrl: "data:,Budget notes",
+      };
       const exportCurrentChat = vi.fn(() => result);
       const afterCommit = vi.fn(() => () => undefined);
       const host = makeChatHost({
         chatMessage: draft,
-        chatAttachments: [attachment],
+        chatAttachments: [attachment, paste],
         exportCurrentChat,
         renderLifecycle: { afterCommit },
         requestHandlers: {},
@@ -824,7 +894,7 @@ describe("handleSendChat immediate local commands", () => {
         "The Control UI downloads Markdown through your browser. Run /export without a file path.",
       );
       expect(host.chatMessage).toBe(draft);
-      expect(host.chatAttachments).toEqual([attachment]);
+      expect(host.chatAttachments).toEqual([attachment, paste]);
       expect(getChatAttachmentDataUrl(attachment)).toBe(attachmentDataUrl);
       expect(host.chatQueue).toEqual([]);
 
@@ -846,19 +916,25 @@ describe("handleSendChat immediate local commands", () => {
       );
       expect(afterCommit).toHaveBeenCalledTimes(result === "empty" ? 1 : 0);
       expect(host.chatMessage).toBe("");
-      expect(host.chatAttachments).toEqual([attachment]);
+      expect(host.chatAttachments).toEqual([attachment, paste]);
       expect(getChatAttachmentDataUrl(attachment)).toBe(attachmentDataUrl);
       expect(host.chatQueue).toStrictEqual([]);
     },
   );
 
-  it.each([true, false])(
-    "settles staged attachments when session creation succeeds: %s",
-    async (created) => {
+  it.each(
+    ["/new", "/new Describe this file", "/new /help"].flatMap((command) =>
+      [true, false].map((created) => ({ command, created })),
+    ),
+  )(
+    "settles staged attachments for $command when session creation succeeds: $created",
+    async ({ command, created }) => {
       const attachment = createStagedAttachment("new-session-att");
       let attachmentsAtCreation: ChatAttachment[] | undefined;
-      const replyTarget = { messageId: "quoted-before-new", text: "Keep this quote" };
-      const host = createImmediateCommandHost("/new", attachment, { chatReplyTarget: replyTarget });
+      const replyTarget = { messageId: "quoted", sourceMessageId: "old", text: "Keep this quote" };
+      const host = createImmediateCommandHost(command, attachment, {
+        chatReplyTarget: replyTarget,
+      });
       host.createChatSession = vi.fn(async () => {
         if (created) {
           attachmentsAtCreation = [...host.chatAttachments];
@@ -869,10 +945,24 @@ describe("handleSendChat immediate local commands", () => {
       await handleSendChat(host);
       expect(host.createChatSession).toHaveBeenCalledOnce();
       if (created) {
+        const [text, sentFiles] = vi.mocked(host.createChatSession).mock.calls[0]!;
         expect(attachmentsAtCreation).toStrictEqual([]);
         expect(host.chatAttachments).toStrictEqual([]);
+        if (command === "/new") {
+          expect([text, sentFiles]).toStrictEqual([undefined, undefined]);
+        } else {
+          expect(text).toBe(
+            command === "/new /help"
+              ? "/help"
+              : "> **User:** Keep this quote\n\nDescribe this file",
+          );
+          expect(host.chatReplyTarget).toBeNull();
+          expect(sentFiles).toHaveLength(1);
+          expect(sentFiles?.[0]).toMatchObject(attachment);
+          expect(getChatAttachmentDataUrl(sentFiles![0]!)).toBe(attachmentDataUrl);
+        }
       } else {
-        expect(host.chatMessage).toBe("/new");
+        expect(host.chatMessage).toBe(command);
         expect(host.chatReplyTarget).toEqual(replyTarget);
         expect(host.chatAttachments).toHaveLength(1);
         expect(host.chatAttachments[0]).toMatchObject(attachment);

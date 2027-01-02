@@ -216,7 +216,7 @@ export async function withPreparedQuestionSessions<T>(
               }
               read.assertCurrent();
               const identity = read.result.databaseIdentity;
-              if (identity) {
+              if (identity && !isIncognitoSessionKey(selection.sessionKey)) {
                 assertExistingDatabaseIdentity(read.database.path, `file:${identity.identity}`);
               }
               const currentCfg = options.context.getRuntimeConfig();

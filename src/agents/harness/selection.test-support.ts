@@ -97,7 +97,9 @@ export const privateHarnessParamCases = [
   { field: "preparedSessionTarget", value: { target: {}, assertCurrent: () => undefined } },
   { field: "bindWatchdogAttempt", value: () => undefined },
   { field: "onMemoryFlushModelProgress", value: () => undefined },
+  { field: "onReplyUsage", value: () => undefined },
   { field: "onContextAccountingEvent", value: () => undefined },
   { field: "onCompactionRequestBudget", value: () => undefined },
   { field: "prepareContinuationRetryCount", value: () => undefined },
+  { field: "exchangedKeyHash", value: "host-only-fingerprint" },
 ] as const;

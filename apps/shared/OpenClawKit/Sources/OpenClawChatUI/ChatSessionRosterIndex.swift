@@ -90,7 +90,9 @@ struct ChatSessionRosterIndex {
 }
 
 extension OpenClawChatViewModel {
-    func indexedSessionRoster() -> (rows: [OpenClawChatSessionEntry], index: ChatSessionRosterIndex) {
+    func indexedSessionRoster(
+        observesRows: Bool = true) -> (rows: [OpenClawChatSessionEntry], index: ChatSessionRosterIndex)
+    {
         let sidebar = self.sidebarData
         let agent = sidebar == nil ? nil : self.currentSessionSnapshot().deliveryAgentID
         let source = ChatSessionRosterIndex.Source(
@@ -98,11 +100,30 @@ extension OpenClawChatViewModel {
             sidebarAgentID: agent,
             routingContract: self.agentCatalog?.sessionRoutingContract ?? self.sessionRoutingContract)
         // Read the owner even on hits so SwiftUI keeps observing roster changes.
-        let rows = sidebar?.conversationRows(agentID: agent) ?? self.legacySessions
+        let rows = sidebar?.conversationRows(agentID: agent) ??
+            (observesRows ? self.legacySessions : self.unobservedLegacySessions)
         if let index = self.sessionRosterIndex, index.source == source { return (rows, index) }
         let index = ChatSessionRosterIndex(rows: rows, source: source)
         self.sessionRosterIndex = index
         return (rows, index)
+    }
+
+    func updateLegacySessions(_ update: () -> Void) {
+        let openRow = self.currentSessionEntry()
+        update()
+        if self.currentSessionEntry() != openRow { self.openSessionRowRevision &+= 1 }
+        if self.observedLegacyAddressedNamesOverflowed || !self.observedLegacyAddressedNames.isEmpty {
+            let rows = self.unobservedLegacySessions
+            let namesChanged = self.observedLegacyAddressedNamesOverflowed ||
+                self.observedLegacyAddressedNames.contains { key, cached in
+                    ChatSessionSidebarModel.addressedChatName(for: key, in: rows) != cached
+                }
+            if namesChanged {
+                self.observedLegacyAddressedNames.removeAll(keepingCapacity: true)
+                self.observedLegacyAddressedNamesOverflowed = false
+                self.sessionDisplayNamesRevision &+= 1
+            }
+        }
     }
 
     func aliasIndex(for key: String, in index: ChatSessionRosterIndex) -> Int? {

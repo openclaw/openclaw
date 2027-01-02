@@ -9,6 +9,7 @@ import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-stat
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { sessionLog } from "../session-log.js";
 import { FEATURES, preparedHarness } from "./placement-dispatch-prepared.test-support.js";
+import { PLACEMENT_CREATED_AT_MS } from "./placement-dispatch-test-fixtures.js";
 import { createWorkerPreparationIdentity } from "./preparation-identity.js";
 import type { WorkerProjectPreparationIdentity } from "./preparation-identity.schema.js";
 import { preparedRepositoryArtifactPath } from "./prepared-repository-checkpoint.js";
@@ -241,7 +242,7 @@ describe("ready reserve refresh during dispatch", () => {
 
     const placement = await harness.service.dispatch({
       ...request,
-      idempotencyKey: `session-dispatch:${request.sessionId}:1`,
+      idempotencyKey: `session-dispatch:${request.sessionId}:${PLACEMENT_CREATED_AT_MS}:1`,
     });
 
     expect(placement.state).toBe("active");
@@ -454,7 +455,7 @@ describe("ready reserve refresh during dispatch", () => {
     const warn = vi.spyOn(sessionLog, "warn").mockImplementation(() => {});
     const placement = await f.harness.service.dispatch({
       ...f.request,
-      idempotencyKey: `session-dispatch:${f.request.sessionId}:1`,
+      idempotencyKey: `session-dispatch:${f.request.sessionId}:${PLACEMENT_CREATED_AT_MS}:1`,
     });
 
     expect(placement.state).toBe("active");

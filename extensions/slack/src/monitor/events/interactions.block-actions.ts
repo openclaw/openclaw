@@ -27,6 +27,7 @@ import {
 import { isSlackExecApprovalAuthorizedSender } from "../../exec-approvals.js";
 import {
   dispatchSlackPluginInteractiveHandler,
+  hasSlackPluginInteractiveHandler,
   type SlackInteractiveHandlerContext,
 } from "../../interactive-dispatch.js";
 import { decodeSlackQuestionAction, resolveSlackQuestionAction } from "../../question-actions.js";
@@ -127,20 +128,35 @@ function removeSlackApprovalControls(blocks: unknown[]): (Block | KnownBlock)[] 
 
 type SlackBlockActionAuthorization = Awaited<ReturnType<typeof authorizeSlackSystemEventSender>>;
 
+function isConversationUnverified(auth: SlackBlockActionAuthorization): boolean {
+  return !auth.allowed && auth.reason === "channel-metadata-unavailable";
+}
+
+function refusalText(auth: SlackBlockActionAuthorization): string {
+  return isConversationUnverified(auth)
+    ? "Couldn't verify this conversation right now. Try again."
+    : "You are not authorized to use this control.";
+}
+
 async function authorizeSlackBlockAction(
   params: SlackBlockActionContext,
   senderAuthentication?: "verified" | "asserted",
 ): Promise<SlackBlockActionAuthorization> {
-  const auth = await authorizeSlackSystemEventSender({
-    ctx: params.ctx,
-    senderAuthentication,
-    eventScope: params.eventScope,
-    senderId: params.parsed.userId,
-    channelId: params.parsed.channelId,
-    channelType: params.parsed.channelId ? undefined : "im",
-    expectedSenderId: params.parsed.userId,
-    interactiveEvent: true,
-  });
+  const authorize = () =>
+    authorizeSlackSystemEventSender({
+      ctx: params.ctx,
+      senderAuthentication,
+      eventScope: params.eventScope,
+      senderId: params.parsed.userId,
+      channelId: params.parsed.channelId,
+      channelType: params.parsed.channelId ? undefined : "im",
+      expectedSenderId: params.parsed.userId,
+      interactiveEvent: true,
+    });
+  let auth = await authorize();
+  if (isConversationUnverified(auth)) {
+    auth = await authorize();
+  }
   if (!auth.allowed) {
     params.ctx.runtime.log?.(
       `slack:interaction drop action=${params.parsed.actionId} user=${params.parsed.userId} channel=${params.parsed.channelId ?? "unknown"} reason=${auth.reason ?? "unauthorized"}`,
@@ -495,7 +511,7 @@ export function registerSlackBlockActionHandler(params: {
       }
       const auth = await authorizeSlackBlockAction(actionContext);
       if (!auth.allowed) {
-        await respondEphemeral(respond, "You are not authorized to use this control.");
+        await respondEphemeral(respond, refusalText(auth));
         return;
       }
       await resolveSlackQuestionAction({
@@ -538,7 +554,7 @@ export function registerSlackBlockActionHandler(params: {
       if (refusedSilently === undefined) {
         await respondEphemeral(respond, "This button didn't reach the agent. Try again.");
       } else if (refusedSilently) {
-        await respondEphemeral(respond, "You are not authorized to use this control.");
+        await respondEphemeral(respond, refusalText(auth));
       }
     };
     const auth = await authorizeSlackBlockAction(
@@ -546,11 +562,15 @@ export function registerSlackBlockActionHandler(params: {
       agentText === undefined ? senderAuthentication : undefined,
     );
     if (!auth.allowed) {
-      if (agentText !== undefined) {
+      const awaitsPlugin =
+        isConversationUnverified(auth) &&
+        !isSlackReplyActionId(parsed.actionId) &&
+        (await hasSlackPluginInteractiveHandler(pluginInteractionData ?? ""));
+      if (agentText !== undefined && !awaitsPlugin) {
         await runAgentTap(auth, agentText);
         return;
       }
-      await respondEphemeral(respond, "You are not authorized to use this control.");
+      await respondEphemeral(respond, refusalText(auth));
       return;
     }
     const hasPrivateResponse =

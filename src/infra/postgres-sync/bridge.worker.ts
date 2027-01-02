@@ -52,6 +52,22 @@ function attachHost(host: MessagePort) {
 const STATEMENT_LIMIT = 256;
 const CACHED_PLAN_RESULT_CHANGED = "0A000";
 const TRANSPORT_TIMEOUT_MS = 10_000;
+const BUSY_SERVER_EXTENSION_MS = 30_000;
+// Lets the server end sessions of a vanished Gateway in about 3 minutes. A server
+// reports 0 for an option its platform cannot set and logs an error when asked to
+// set it, so such options stay 0.
+const SERVER_KEEPALIVES = (
+  [
+    ["tcp_keepalives_idle", 60],
+    ["tcp_keepalives_interval", 30],
+    ["tcp_keepalives_count", 4],
+  ] as const
+)
+  .map(
+    ([name, value]) =>
+      `set_config('${name}', CASE current_setting('${name}') WHEN '0' THEN '0' ELSE '${value}' END, false)`,
+  )
+  .join(", ");
 
 const storeFamilies = new Set<string>(
   listDatabaseEngineStores()
@@ -190,6 +206,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
   let schema = data.schema;
   let store = "other";
   let generatedName: string | null = null;
+  let backendPid: number | undefined;
   const control = new Int32Array(signal);
   let client: pg.Client;
   let statements: ReturnType<typeof createStatementCache>;
@@ -214,9 +231,11 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       text:
         "SELECT set_config('search_path', $1, false), " +
         "CASE WHEN current_setting('application_name') = $2 " +
-        "THEN set_config('application_name', $3, false) END AS generated_name" +
+        "THEN set_config('application_name', $3, false) END AS generated_name, " +
+        "pg_backend_pid() AS backend_pid" +
         (initial
-          ? ", set_config('lock_timeout', $4, false), set_config('statement_timeout', $5, false)"
+          ? ", set_config('lock_timeout', $4, false), set_config('statement_timeout', $5, false), " +
+            SERVER_KEEPALIVES
           : ""),
       values: [
         `"${namespace.replaceAll('"', '""')}"`,
@@ -226,7 +245,9 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       ],
       query_timeout: TRANSPORT_TIMEOUT_MS,
     };
-    const result = await client.query<{ generated_name: string | null }>(settings);
+    const result = await client.query<{ generated_name: string | null; backend_pid: number }>(
+      settings,
+    );
     if (initial && data.readOnly) {
       const readOnly = {
         text: "SET default_transaction_read_only = on",
@@ -235,6 +256,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       await client.query(readOnly);
     }
     generatedName = result.rows[0]?.generated_name ?? null;
+    backendPid = result.rows[0]?.backend_pid;
     schema = namespace;
     store = identity.family;
   }
@@ -244,6 +266,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       await client.end().catch(() => {});
     }
     connectionError = undefined;
+    backendPid = undefined;
     ({ client, startupName } = createNamedPostgresClient(pg.Client, {
       connectionString: url,
       connectionTimeoutMillis: connectTimeoutMs,
@@ -403,13 +426,75 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     }
   }
 
+  async function isBackendWorking(pid: number) {
+    let probe: pg.Client;
+    try {
+      probe = new pg.Client({ connectionString: url });
+    } catch {
+      return false;
+    }
+    probe.on("error", () => {});
+    let answered = false;
+    const check = async () => {
+      await probe.connect();
+      const { rows } = await probe.query<{ working: boolean }>(
+        "SELECT state = 'active' AND wait_event_type IS DISTINCT FROM 'Client' AS working " +
+          "FROM pg_stat_activity WHERE pid = $1",
+        [pid],
+      );
+      answered = true;
+      return rows[0]?.working === true;
+    };
+    let bound: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        check().catch(() => false),
+        new Promise<false>((resolve) => {
+          bound = setTimeout(() => resolve(false), TRANSPORT_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      clearTimeout(bound);
+      if (answered) {
+        void probe.end().catch(() => {});
+      } else {
+        probe.connection.stream.destroy();
+      }
+    }
+  }
+
   async function handleRequest(request: BridgeRequest) {
     let reply: BridgeReply;
     let batch: PostgresStatementBatch | undefined;
-    const cutoff =
-      request.operation === "query" || request.operation === "recovery-generation"
-        ? setTimeout(() => void client.end().catch(() => {}), request.deadlineMs - 20_000)
-        : undefined;
+    let cutoff: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    if (request.operation === "query" || request.operation === "recovery-generation") {
+      const cutoffAt = performance.now() + request.deadlineMs - 20_000;
+      let extendedMs = 0;
+      const arm = () => {
+        cutoff = setTimeout(
+          () => void expire(),
+          Math.max(0, cutoffAt + extendedMs - performance.now()),
+        );
+      };
+      const expire = async () => {
+        const pid = backendPid;
+        if (
+          pid !== undefined &&
+          extendedMs < (request.busyServerGraceMs ?? 0) &&
+          (await isBackendWorking(pid))
+        ) {
+          if (!settled) {
+            extendedMs += BUSY_SERVER_EXTENSION_MS;
+            Atomics.store(control, 1, extendedMs);
+            arm();
+          }
+        } else if (!settled) {
+          await client.end().catch(() => {});
+        }
+      };
+      arm();
+    }
     try {
       if (request.operation === "connect") {
         await connect(request.schema);
@@ -522,6 +607,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       }
       reply = { id: request.id, error: details };
     }
+    settled = true;
     clearTimeout(cutoff);
     if (batch) {
       reply.batch = batch;

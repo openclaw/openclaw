@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { readRootJsonObjectSync } from "../infra/json-files.js";
 import type { PluginDiagnostic } from "./manifest-types.js";
 import { isPathInside, safeRealpathSync } from "./path-safety.js";
@@ -229,10 +230,11 @@ export function pluginInstallIncompleteDiagnostic(
   pluginId: string,
   detail: string,
   installId: string | null = pluginId,
+  env: NodeJS.ProcessEnv = process.env,
 ): PluginDiagnostic {
   const fixHint =
     installId === null
-      ? "Restore the plugin at its configured local path, then run `openclaw doctor --fix`."
+      ? `Restore the plugin at its configured local path, then run \`${formatRecoveryCommand("openclaw doctor --fix", env)}\`.`
       : `Run \`openclaw plugins install ${installId} --force\` to reinstall the plugin.`;
   return {
     level: "error",

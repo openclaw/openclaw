@@ -22,6 +22,8 @@ How Discord messages are routed, formatted, threaded, and acknowledged, plus com
 - A send that returns no Discord message ID is not reported as delivered. Inspect delivery warnings with `openclaw health --verbose`.
 
 Messages that arrive while the agent is busy wait in the [reply queue](/concepts/queue). On Discord, `collect` mode answers each queued message separately, like `followup`.
+If you edit a single text DM before its queued turn starts, the reply uses the updated text. Edits do not change turns that have already started.
+If Discord cannot refresh the message, the queued turn keeps the text that was originally accepted.
 
 If the bot creates a thread on the message it answers, its automatic reply goes into that thread.
 
@@ -157,6 +159,8 @@ If the bot creates a thread on the message it answers, its automatic reply goes 
     | `"group-all"`                | Every group message except ambient room events; no DMs       |
     | `"group-mentions"` (default) | Group messages that mention the bot; no DMs                  |
     | `"off"` / `"none"`           | Nothing                                                      |
+
+    With the default scope, a message that joins a running task gets 👍 if it has no other reaction from the bot. This includes DMs. When several messages are [batched into one turn](/concepts/messages#inbound-debouncing), only the last one gets it. With an empty `ackReaction`, any other scope, or replies sent only through the message tool, it does not appear.
 
     <Note>
     To get ack reactions on Discord DMs and quiet room events, set `messages.ackReactionScope` to `"all"`.

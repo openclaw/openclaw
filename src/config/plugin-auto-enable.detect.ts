@@ -21,6 +21,7 @@ export function detectPluginAutoEnableCandidatesWithRegistry(params: {
   manifestRegistry?: PluginManifestRegistry;
   discovery?: PluginDiscoveryResult;
   ambientEnvTriggers?: AmbientEnvTriggerPolicy;
+  scopedAllowlist?: boolean;
 }): { candidates: PluginAutoEnableCandidate[]; manifestRegistry?: PluginManifestRegistry } {
   const env = params.env ?? process.env;
   const config = params.config ?? {};
@@ -44,6 +45,7 @@ export function detectPluginAutoEnableCandidatesWithRegistry(params: {
       env,
       registry,
       configuredChannelIds: readiness.configuredChannelIds,
+      scopedAllowlist: params.scopedAllowlist,
     }),
     manifestRegistry: registry,
   };

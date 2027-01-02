@@ -15,7 +15,10 @@ import { delimiter, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
-import { createToolingDependencyFixture } from "./tooling-dependencies.test-support.mts";
+import {
+  createToolingDependencyFixture,
+  mockDependencyInstallCapacity,
+} from "./tooling-dependencies.test-support.mts";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const staleSource = 'throw new Error("STALE PACKAGE EXECUTED");';
@@ -93,6 +96,7 @@ it.skipIf(process.platform === "win32").each([
   ({ selection, origin }) => {
     const root = tempDirs.make("openclaw-tooling-refresh-");
     const fixture = createToolingDependencyFixture(root);
+    fixture.env.NODE_OPTIONS = mockDependencyInstallCapacity(root);
     isolateGitConfig(fixture, root);
     copyFileSync(
       "scripts/lib/pnpm-lockfile-documents.mjs",

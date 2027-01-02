@@ -20,7 +20,10 @@ import {
   finalizeReplyMessageInjectionAttempt,
   type ReplyOperation,
 } from "../../sessions/session-controller.js";
-import { markSessionControllerInputQueuedBehindStuckRun } from "../../sessions/session-controller.mailbox-source.js";
+import {
+  markSessionControllerInputQueuedBehindStuckRun,
+  resolveSessionControllerInjectionSignal,
+} from "../../sessions/session-controller.mailbox-source.js";
 import { canInjectReplyMessageTarget } from "../../sessions/session-controller.message-injection.js";
 import {
   hasReplySteeringRequesterMismatch,
@@ -118,6 +121,7 @@ export function yieldPlanFollowupToQueuedInput(
 ): boolean {
   return (
     activeReplyOperation !== undefined &&
+    !followupRun.controllerInput?.withdrawalHolds &&
     followupRun.currentInboundEventKind !== "room_event" &&
     (!followupRun.run.inputProvenance ||
       followupRun.run.inputProvenance.kind === "external_user") &&
@@ -148,8 +152,9 @@ export async function runActiveReplySteer(
   const activeController = activeReplyOperation
     ? getSessionControllerEntryForOperation(activeReplyOperation)
     : undefined;
-  const backendAtArrival = activeController?.attachment?.backend;
-  let injectionTarget = captureReplyMessageInjectionTarget(activeReplyOperation);
+  let injectionTarget = activeReplyOperation?.backendReadinessHeld
+    ? undefined
+    : captureReplyMessageInjectionTarget(activeReplyOperation);
   const isCurrentOwner = () =>
     activeReplyOperation !== undefined &&
     activeReplyOperation.key === activeReplyKey &&
@@ -268,7 +273,7 @@ export async function runActiveReplySteer(
       return await fallback("reply-owner-ended");
     }
     const steerSessionId = activeReplyOperation.sessionId;
-    if (!backendAtArrival) {
+    if (!injectionTarget) {
       injectionTarget = captureReplyMessageInjectionTarget(activeReplyOperation);
     }
     if (!injectionTarget) {
@@ -429,7 +434,9 @@ export async function runActiveReplySteer(
       steeringMode: "all",
       steeringTiming: followupRun.controllerInput?.steer?.timing,
       isInboundUserMessage,
-      allowPendingUserInputAnswer: steeringAuthority.allowPendingUserInputAnswer,
+      allowPendingUserInputAnswer:
+        followupRun.controllerInput?.steer?.allowPendingUserInputAnswer ??
+        steeringAuthority.allowPendingUserInputAnswer,
       terminalReplyExpectation: followupRun.run.terminalReplyExpectation,
       toolAuthorityFingerprint: steeringAuthority.toolAuthorityFingerprint,
       ...(steeringAuthority.collaborativeCaller
@@ -456,7 +463,12 @@ export async function runActiveReplySteer(
       ...(followupRun.media?.length ? { media: followupRun.media } : {}),
       waitForTranscriptCommit: true,
       queueIdentity,
-      abortSignal: resolveFollowupAbortSignal(followupRun),
+      abortSignal: followupRun.controllerInput
+        ? resolveSessionControllerInjectionSignal(
+            followupRun.controllerInput,
+            resolveFollowupAbortSignal(followupRun),
+          )
+        : resolveFollowupAbortSignal(followupRun),
       onInputSubmitted: () => parked.submitted(),
       onQueueAccepted: (accepted) => parked.accepted(accepted, steerNow),
       ...(resolvedQueue.debounceMs !== undefined ? { debounceMs: resolvedQueue.debounceMs } : {}),
@@ -504,7 +516,9 @@ export async function runActiveReplySteer(
         error: finalization.outcome.errorMessage.slice(0, 512),
       });
       return markReplyPayloadForSourceSuppressionDelivery({
-        text: AGENT_INPUT_UNCONFIRMED_MESSAGE,
+        text: finalization.outcome.diskFull
+          ? "The disk is full, so OpenClaw could not confirm your last message. Free up space on the computer running OpenClaw, then check the conversation before sending it again."
+          : AGENT_INPUT_UNCONFIRMED_MESSAGE,
         isError: true,
       });
     }

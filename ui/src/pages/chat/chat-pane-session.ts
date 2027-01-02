@@ -355,12 +355,7 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
 
   protected markSessionRead(row: GatewaySessionRow | undefined) {
     const state = this.state;
-    if (
-      !state ||
-      !row ||
-      !this.secondarySessionReadsReady() ||
-      (state.client && pendingReconnectReply(state.client))
-    ) {
+    if (!state || !row) {
       return;
     }
     const failureAt = row.endedAt ?? row.updatedAt ?? 0;
@@ -368,9 +363,15 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
       (row.status === "failed" || row.status === "timeout") &&
       (row.lastReadAt == null || failureAt > row.lastReadAt);
     const agentStatusActive = Boolean(row.agentStatus && row.agentStatus.expiresAt > Date.now());
-    const unread = row.unread === true || unreadFailure || agentStatusActive;
-    if (!unread) {
+    const neverRead = row.lastActivityAt != null && row.createdAt == null && row.lastReadAt == null;
+    const unread = row.unread === true || unreadFailure || agentStatusActive || neverRead;
+    const ready =
+      this.secondarySessionReadsReady() && !(state.client && pendingReconnectReply(state.client));
+    if (!unread && (ready || this.unreadPatchGuard.hasPendingPatch(state.sessionKey))) {
       this.unreadPatchGuard.shouldPatch(state.sessionKey, false, row.markedUnreadAt);
+    }
+    if (!ready) {
+      return;
     }
     const agentId = parseAgentSessionKey(row.key)?.agentId ?? resolveChatAgentId(state);
     const access = readSessionMethodAccess(this.context.gateway.snapshot, {

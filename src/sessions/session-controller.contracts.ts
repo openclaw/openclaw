@@ -21,6 +21,7 @@ import type { SessionAdmissionTransition } from "../config/sessions/session-admi
 import type { SessionEntryCohortReader } from "../config/sessions/session-entry-read-runtime.types.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-authority.types.js";
 import type { DiagnosticEmbeddedRunOwner } from "../infra/diagnostic-model-request-provenance.js";
+import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import type { Deferred, createDeferredCore } from "../shared/deferred.js";
 import type { OpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
@@ -175,6 +176,8 @@ export type ReplyOperation = {
   captureOwnedSessionIds(): Set<string>;
   recordActivity(): void;
   setPhase(next: ReplyOperationActivePhase): void;
+  readonly backendReadinessHeld: boolean;
+  holdBackendReadiness(): () => void;
   markWaitingForDeferredMaintenance(): void;
   markDeferredMaintenanceWaitEnded(): void;
   markWaitingForGlobalLane(): void;
@@ -183,11 +186,11 @@ export type ReplyOperation = {
   markSteeredInputAccepted(params: { inboundAudio: boolean }): void;
   markSourceReplyDelivered(): void;
   onSourceReplyDelivered(listener: () => void): () => void;
-  /** @deprecated Use bindToolAuthoritySnapshotAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use bindToolAuthoritySnapshotAsync. Removal is pending until published plugins have migrated. */
   bindToolAuthoritySnapshot(snapshot: ReplyToolAuthoritySnapshot): void;
   bindToolAuthoritySnapshotAsync(snapshot: ReplyToolAuthoritySnapshot): Promise<void>;
   setAutomaticFallbackRoute(route: ReplyToolAuthorityRoute | undefined): void;
-  /** @deprecated Use projectToolAuthorityFingerprintAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use projectToolAuthorityFingerprintAsync. Removal is pending until published plugins have migrated. */
   projectToolAuthorityFingerprint(overlay: ReplyToolAuthorityOverlay): string | undefined;
   projectToolAuthorityFingerprintAsync(
     this: void,
@@ -200,7 +203,7 @@ export type ReplyOperation = {
     this: void,
     requester: ReplyToolAuthorityRequester,
   ): Promise<string | undefined>;
-  /** @deprecated Use bindToolAuthorityRouteAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use bindToolAuthorityRouteAsync. Removal is pending until published plugins have migrated. */
   bindToolAuthorityRoute(route: ReplyToolAuthorityRoute): string;
   bindToolAuthorityRouteAsync(route: ReplyToolAuthorityRoute): Promise<string>;
   updateSessionId(nextSessionId: string): void;
@@ -301,8 +304,18 @@ export type SessionControllerOperation = ReplyOperation & {
 };
 
 export type LiveSessionControllerOperation = SessionControllerOperation & {
-  readonly [sessionControllerOperationState]: { readonly sourceReplyProgress: ProgressPost[] };
+  readonly [sessionControllerOperationState]: {
+    readonly sourceReplyProgress: ProgressPost[];
+    defersImplicitReset(sessionId: string): boolean;
+  };
 };
+
+export function operationDefersImplicitReset(
+  operation: Partial<LiveSessionControllerOperation>,
+  sessionId: string,
+): boolean {
+  return operation[sessionControllerOperationState]?.defersImplicitReset(sessionId) ?? false;
+}
 
 export function readSourceReplyProgress(operation?: Partial<LiveSessionControllerOperation>) {
   return operation?.[sessionControllerOperationState]?.sourceReplyProgress;
@@ -454,6 +467,7 @@ export type Mutation = {
   targets: SessionTarget[];
   kind?: SessionMutationKind;
   phase: "queued" | "active" | "released";
+  pendingInputBarrier?: Deferred;
   operations: Set<ReplyOperation>;
   ready: Deferred;
 };
@@ -487,6 +501,7 @@ export type SessionControllerSourceCustody = {
   releaseAuthority?: () => void;
   releaseCallbacks?: () => void;
   failure?: unknown;
+  retryFailure?: unknown;
   accessCheckRetries?: number;
   disposeSource?: () => void;
   rpcAdopted?: boolean;
@@ -495,6 +510,7 @@ export type SessionControllerSourceCustody = {
 
 export type SessionControllerInput = {
   readonly [inputCancellation]: AbortController;
+  readonly diagnosticTrace?: DiagnosticTraceContext;
   readonly abortSignal: AbortSignal;
   readonly instance: Readonly<{ id: string }>;
   sequence: number;
@@ -513,6 +529,13 @@ export type SessionControllerInput = {
   sourceAdapter?: SessionControllerSourceAdapter;
   /** A person wrote this input, so it runs before waiting results and automation. */
   fromPerson?: boolean;
+  /** Also true for a person's /followup, which keeps its place in the queue. */
+  writtenByPerson?: boolean;
+  sentByChat?: boolean;
+  /** The chat still waits for a result of its own, so its last message has not come yet. */
+  chatAwaitsResult?: () => boolean;
+  /** Stop held it back until someone resumes the queue. */
+  paused?: boolean;
   /** Its turn was already put back once before it started. */
   putBack?: boolean;
   readonly continuationCaller?: Readonly<{
@@ -529,20 +552,25 @@ export type SessionControllerInput = {
     submit(): void;
   };
   injectionAttempted?: true;
+  injectionWithdrawn?: true;
   injection?: {
     predecessor: Promise<boolean>;
     settled: Promise<boolean>;
     settle(accepted: boolean): void;
+    readonly withdrawal: AbortController;
     admitted?: boolean;
+    submitted?: boolean;
     accepted?: boolean;
   };
   steerOutcome?: Extract<ChatSteerResult, { status: "queued" }>;
   /** Queued behind an operation whose cleanup is exhausted; shown on its pending input. */
   queuedBehindStuckRun?: true;
   scheduledAtAdmission?: true;
+  progressCardRefresh?: true;
   steer?: {
     timing?: ReplyBackendQueueMessageOptions["steeringTiming"];
     requestedAtSequence?: number;
+    allowPendingUserInputAnswer?: false;
     waitsForAutomation?: () => boolean;
     retry: (
       target: ReplyMessageInjectionTarget,
@@ -574,8 +602,34 @@ export type SessionControllerInput = {
   payload: "unbound" | "ready" | "summary";
 };
 
+export function isWaitingForegroundDirectTurn(input: SessionControllerInput): boolean {
+  return (
+    input.taskTurnKind === "direct" &&
+    input.phase === "waiting" &&
+    input.task !== undefined &&
+    !input.claim &&
+    !input.retirementRequested &&
+    !input.abortSignal.aborted &&
+    input.sourceAdapter?.projectSessionActive !== false
+  );
+}
+
+export function waitsForChatResult(input: SessionControllerInput): boolean {
+  return (
+    input.paused === true ||
+    ((input.policy.mode === "followup" || input.policy.mode === "collect") &&
+      input.steer?.requestedAtSequence === undefined &&
+      input.chatAwaitsResult?.() === true)
+  );
+}
+
+/** A held message lets others pass, the awaited result above all. */
 export function holdsSessionControllerTurnOrder(input: SessionControllerInput): boolean {
   return (
+    !(
+      input.phase === "waiting" &&
+      (input.paused || (input.custody.enqueued && waitsForChatResult(input)))
+    ) &&
     (input.phase !== "replying" || input.retirementRequested === true) &&
     !input.claim?.operation?.admissionRetired
   );
@@ -592,16 +646,34 @@ export type SessionControllerMailboxClaim = {
   operation?: ReplyOperation;
   released: boolean;
   releaseRequested?: boolean;
+  pendingReplyTakeovers?: Set<(event: ReplyTakeover) => void>;
   retryBeforeExecution?: boolean;
+  failedBeforeExecution?: true;
   /** The mailbox's `personStreak` before this claim, restored when its turn is first put back. */
   personStreakBefore?: number;
 };
+
+export function isProgressCardRefreshOnlyClaim(
+  claim: SessionControllerMailboxClaim | undefined,
+): boolean {
+  return (
+    claim !== undefined &&
+    claim.inputs.length > 0 &&
+    claim.inputs.every((input) => input.progressCardRefresh === true)
+  );
+}
+
+export type ReplyTakeover =
+  | { replaced: SessionControllerInput; replacement: SessionControllerInput }
+  | readonly SessionControllerInput[]
+  | undefined;
 
 export type SessionControllerMailbox = {
   readonly key: string;
   readonly owner: SessionControllerEntry;
   clearing?: boolean;
   nextSequence: number;
+  replyTakeovers?: Set<(event: ReplyTakeover) => void>;
   entries: SessionControllerInput[];
   claim?: SessionControllerMailboxClaim;
   priority?: SessionControllerInput;
@@ -639,14 +711,20 @@ export type SessionControllerSourceAdapter = {
   admittedOperatorAuthority?: AdmittedRunOperatorAuthority;
   /** Sender ceiling of the admitted run, kept for restart recovery. */
   permissionCeiling?: SessionPermissionMode;
+  toolsAllow?: string[];
   initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
   readonly scope?: string;
   readonly authority?: { assertCurrent?(): void; signal?: AbortSignal };
   readonly signal?: AbortSignal;
   readonly requester?: Readonly<{ deviceId?: string; connectionId?: string; clientId?: string }>;
-  readonly preparation?: Readonly<{ agentId?: string }>;
+  readonly preparation?: Readonly<{
+    agentId?: string;
+    replayTarget?: Readonly<{ agentId: string; sessionKey: string; sessionId: string }>;
+  }>;
+  stopQueuedInput?: (assertCurrent: () => void) => Promise<boolean>;
   readonly controlUiVisible?: boolean;
   readonly projectSessionActive?: boolean;
+  readonly optionalMaintenance?: true;
   readonly turnKind?: "main" | "btw";
   cancel?(reason?: unknown): void;
   cancellationAcknowledgment?(): Promise<void>;
@@ -661,7 +739,7 @@ export type SessionControllerSourceInjection = {
 };
 
 export type SessionControllerWithdrawalHold = (() => void) & {
-  release(): void;
+  release(wake?: boolean): void;
   commit(reason?: unknown): boolean;
   cancel(assertCurrent: () => void, reason?: unknown): boolean;
 };
@@ -719,6 +797,8 @@ export type ReplyOperationRunState = {
   replyCompletion?: ReplyCompletion;
   sessionEventDelivery?: false;
   admission?: ReplyOperationAdmissionSnapshot;
+  settleCollaborativeSteeringRefusal?: () => Promise<string>;
+  collaborativeSteeringRefusalNotice?: string;
   followupQueueDisposition?: FollowupQueueDisposition;
   /** Queued behind an operation the watchdog stopped, with no forced cleanup left to retire it. */
   queuedBehindStuckRun?: true;
