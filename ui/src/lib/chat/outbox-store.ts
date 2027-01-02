@@ -37,7 +37,7 @@ import {
 export type { StoredComposerRecovery } from "./outbox-store-codec.ts";
 export type StoredComposerState = StoredComposerRecord & {
   recoveryBlocked?: true;
-  protectionPending?: true;
+  protectionPending?: "interrupt" | "move";
   protectionRetryAt?: number;
 };
 export { storedChatOutboxScopeKey } from "./outbox-store-scope.ts";
@@ -240,7 +240,7 @@ export function resolvePendingComposerSessions(
   store: StoredComposerState,
   state: ChatComposerScope,
 ): boolean {
-  if (store.protectionPending) {
+  if (store.protectionPending === "move") {
     return false;
   }
   const next = planPendingComposerSessions(store, state);
@@ -274,6 +274,10 @@ export function planPendingComposerSessions(
     // A prior merge may have updated or resolved this destination already.
     const pending = next.sessions[key];
     if (!pending?.awaitingDefaults) {
+      continue;
+    }
+    if (store.protectionPending && pending.queue?.some(isCapturedInterrupt)) {
+      next.recoveryBlocked = true;
       continue;
     }
     const source = parseStoredChatOutboxScope(key);
@@ -515,7 +519,7 @@ export function readStoredOutboxStore(
           item[savedSendState] = item.sendState;
           item.sendState = "held";
         }
-        store.protectionPending = true;
+        store.protectionPending = "interrupt";
         store.recoveryBlocked = true;
         return store;
       }
@@ -536,7 +540,7 @@ export function isOutboxQuotaError(error: unknown): boolean {
 }
 
 export function deferPendingOutboxMove(storage: Storage, key: string, store: StoredComposerState) {
-  store.protectionPending = true;
+  store.protectionPending = "move";
   store.protectionRetryAt = nextProtectionRetry();
   projectedStoreByStorage.get(storage)?.set(key, store);
 }
@@ -708,7 +712,12 @@ export function writeStoredOutboxStore(
     recovery: store.recovery,
     ...(hasRetiredFailureRuns ? { retiredFailureRuns } : {}),
   };
-  const payload = JSON.stringify(retainedStore);
+  const payload = JSON.stringify(
+    retainedStore,
+    store.protectionPending &&
+      ((_, row: unknown) =>
+        isRecord(row) && savedSendState in row ? { ...row, sendState: row[savedSendState] } : row),
+  );
   options.beforeCommit?.();
   storage.setItem(target.key, payload);
   options.afterCommit?.();

@@ -416,6 +416,56 @@ it("groups recovery only on the selected case-sensitive Interrupt route", () => 
   expect(choices(route)).toHaveLength(1);
 });
 
+it.each(["resolve agent", "same key"])(
+  "commits an ordinary pending queue while another chat's Interrupt stays held (%s)",
+  (operation) => {
+    const host = {
+      ...state(),
+      assistantAgentId: "main",
+      agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender" },
+    };
+    const route = operation === "same key" ? key("main:thread:$Ab") : "global";
+    const sessionKey = route.toLowerCase();
+    const source = storedChatOutboxScopeKey({ sessionKey });
+    const destination = storedChatOutboxScopeKey({ sessionKey, agentId: "main" });
+    const captured = {
+      ...interrupt,
+      sessionKey: key("a"),
+      routingSessionKey: key("a"),
+      agentId: "main",
+      sendState: "waiting-idle" as const,
+      sendAttempts: 0,
+    };
+    const message = {
+      ...ordinary,
+      sessionKey,
+      agentId: "main",
+      routingSessionKey: route,
+      sendRunId: "ordinary-send",
+      sendState: "failed" as const,
+      sendAttempts: 0,
+    };
+    const saved = { updatedAt: 1, queue: [captured] };
+    const pending = { updatedAt: 2, queue: [message] };
+    writeStoredOutboxStore(sessionStorage, accountStore, {
+      ...base,
+      sessions: { [storedKey("a")]: saved, [source]: { ...pending, awaitingDefaults: true } },
+    });
+    const writes = rejectGrowth(accountStore);
+    const visible = listStoredChatOutboxes(host);
+    expect(visible).toMatchObject([
+      { sessionKey: key("a"), queue: [{ ...captured, sendState: "held" }] },
+      { sessionKey, agentId: "main", queue: [message] },
+    ]);
+    expect(writes.mock.results.map(({ type }) => type)).toEqual(["throw", "return"]);
+    expect(readStoredOutboxStore(sessionStorage, accountStore).sessions).toEqual({
+      [storedKey("a")]: saved,
+      [destination]: pending,
+    });
+    expect(listStoredChatOutboxes(host)).toEqual(visible);
+  },
+);
+
 it("keeps the queue readable and holds an Interrupt until its v4 protection persists", () => {
   const clock = vi.spyOn(performance, "now").mockReturnValue(10);
   const pending = { ...interrupt, sendState: "waiting-idle" as const, sendAttempts: 0 };
