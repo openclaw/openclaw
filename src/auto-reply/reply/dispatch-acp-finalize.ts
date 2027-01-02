@@ -63,6 +63,7 @@ export async function finalizeAcpTurnOutput(params: {
     !speechSkipped &&
     (ttsMode === "final" ||
       Boolean(
+        !params.delivery.hasHiddenSpeechBesideContent() &&
         !params.delivery.getAccumulatedVisibleBlockText().trim() &&
         extractTtsDirectiveFacts(accumulatedBlockTtsText).facts,
       ));
@@ -134,7 +135,7 @@ export async function finalizeAcpTurnOutput(params: {
     }
   }
 
-  if (speechSkipped) {
+  if (speechSkipped && !params.delivery.hasHiddenSpeechBesideContent()) {
     const { text } = renderReplyWithoutSpeech(ttsInput, params.ttsChannel);
     if (needsTtsFallback(accumulatedVisibleBlockText, text)) {
       const delivered = await params.delivery.deliver(

@@ -105,6 +105,7 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     startedReplyLifecycle: false,
     blockTexts: [],
     accumulatedBlockTtsText: "",
+    hiddenSpeechBesideContent: false,
     accumulatedFinalText: "",
     accumulatedDeliveredFinalText: "",
     pendingTranscriptOutcomes: [],
@@ -311,6 +312,8 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
         text: text.trim() ? text : undefined,
       });
       setReplyPayloadMetadata(visiblePayload, { ttsDirectivesParsed: true });
+      state.hiddenSpeechBesideContent ||=
+        !text.trim() && hasOutboundReplyContent(visiblePayload, { trimText: true });
     }
     const rawFinalText =
       kind === "final" && !isStatusNotice
@@ -688,6 +691,7 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     },
     getAccumulatedBlockTtsText: () => state.accumulatedBlockTtsText,
     getResponsePrefix: () => state.responsePrefix,
+    hasHiddenSpeechBesideContent: () => state.hiddenSpeechBesideContent,
     getAccumulatedTranscriptText: () =>
       state.accumulatedFinalText || getAcpBlockTranscriptText(state.blockTexts, pendingBlockSource),
     resolveAccumulatedDeliveredTranscriptText: async () => {

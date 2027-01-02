@@ -208,7 +208,11 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       payload,
     );
   };
-  type BlockDelivery = { outcome: ReplyDispatchDeliveryOutcome; pending?: boolean };
+  type BlockDelivery = {
+    outcome: ReplyDispatchDeliveryOutcome;
+    pending?: boolean;
+    contentKey?: string;
+  };
   const blockDeliveryOutcomes = new Map<string, Array<Promise<BlockDelivery>>>();
   const recordBlockOutcome = (payload: ReplyPayload, outcome: Promise<BlockDelivery>) => {
     setBlockReplyDelivery(outcome, payload);
@@ -274,21 +278,24 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     payload: ReplyPayload,
     abortSignal?: AbortSignal,
   ): Promise<BlockDelivery | undefined> => {
-    const visibleText = cleanDeferredFinalText(payload.text);
-    const outcomes =
-      blockDeliveryOutcomes.get(createBlockReplyContentKey(payload)) ??
-      (visibleText.trim()
-        ? blockDeliveryOutcomes.get(createBlockReplyContentKey({ ...payload, text: visibleText }))
-        : undefined);
+    const visiblePayload = { ...payload, text: cleanDeferredFinalText(payload.text) };
+    let contentKey = createBlockReplyContentKey(payload);
+    if (
+      !blockDeliveryOutcomes.has(contentKey) &&
+      hasOutboundReplyContent(visiblePayload, { trimText: true })
+    ) {
+      contentKey = createBlockReplyContentKey(visiblePayload);
+    }
+    const outcomes = blockDeliveryOutcomes.get(contentKey);
     if (!outcomes || abortSignal?.aborted) {
       return undefined;
     }
     const settled = await runWithDispatchAbortSignal(abortSignal, () => Promise.all(outcomes));
-    return (
+    const delivery =
       settled.find(({ outcome }) => outcome === "delivered") ??
       settled.find(({ outcome, pending }) => pending || !shouldRetryReplyDispatch(outcome)) ??
-      settled[0]
-    );
+      settled[0];
+    return delivery && { ...delivery, contentKey };
   };
   const sendFinalPayload = async (
     inputPayload: ReplyPayload,
@@ -363,15 +370,15 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     const deferredRawText = shouldAttachDeferredText
       ? mergeDeferredFinalText(options.deferredTtsText ?? "", payload.text)
       : undefined;
-    const ttsInputPayload = shouldAttachDeferredText
-      ? copyReplyPayloadMetadata(payload, {
-          ...payload,
-          text: deferredRawText,
-        })
-      : payload;
     const deferredVisibleText = shouldAttachDeferredText
       ? cleanDeferredFinalText(deferredRawText)
       : undefined;
+    const ttsInputPayload = shouldAttachDeferredText
+      ? copyReplyPayloadMetadata(payload, {
+          ...payload,
+          text: payloadMetadata?.tts ? deferredVisibleText : deferredRawText,
+        })
+      : payload;
     let appliedTtsPayload = payload;
     if (!options.skipTts && payload.isReasoning !== true && payload.isCommentary !== true) {
       try {
@@ -394,7 +401,11 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
             : dropBareResponsePrefix(
                 deferredVisibleText ?? "",
                 getReplyPayloadMetadata(ttsInputPayload)?.responsePrefix,
-              ) || renderReplyWithoutSpeech(ttsInputPayload, deliveryChannel).text,
+              ) ||
+              (appliedTtsPayload === payload
+                ? renderReplyWithoutSpeech(ttsInputPayload, deliveryChannel)
+                : appliedTtsPayload
+              ).text,
         })
       : appliedTtsPayload;
     throwIfFinalDeliveryAborted();
@@ -427,7 +438,9 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       if (
         blockDeliveryOutcome === "channel-transform" ||
         (blockDeliveryOutcome === "failed-deliver" && !pendingBlock && !sourceRecovery) ||
-        createBlockReplyContentKey(normalizedPayload) === createBlockReplyContentKey(payload)
+        [createBlockReplyContentKey(payload), block?.contentKey].includes(
+          createBlockReplyContentKey(normalizedPayload),
+        )
       ) {
         return { blockDeliveryOutcome, pendingBlock, queuedFinal: false, routedFinalCount: 0 };
       }

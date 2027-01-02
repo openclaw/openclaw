@@ -2071,6 +2071,40 @@ describe("tryDispatchAcpReplyCore", () => {
     ]);
   });
 
+  it.each([
+    { autoMode: "tagged", mode: "all" },
+    { autoMode: "off", mode: "final" },
+    { autoMode: "off", mode: "all" },
+  ] as const)(
+    "sends only the image when an ACP block hides speech beside it: $autoMode $mode",
+    async ({ autoMode, mode }) => {
+      ttsCapabilityMocks.autoMode = autoMode;
+      mockVisibleTextTurn("[[tts:text]]Private.[[/tts:text]]");
+      const mediaUrl = "https://example.test/chart.png";
+      const attempted: Array<{ text?: string; mediaUrl?: string }> = [];
+      const dispatcher = createReplyDispatcher({
+        transformReplyPayload: (payload) => ({ ...payload, mediaUrl }),
+        deliver: async (payload) => {
+          attempted.push({ text: payload.text, mediaUrl: payload.mediaUrl });
+        },
+      });
+      await runDispatch({
+        bodyForAgent: "reply",
+        cfg: liveConfig({ auto: autoMode, mode }),
+        dispatcher,
+        ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+      });
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+      expect(
+        ttsMocks.maybeApplyTtsToPayload.mock.calls.filter(
+          ([params]) => (params as { kind?: string }).kind === "final",
+        ),
+      ).toEqual([]);
+      expect(attempted).toEqual([{ text: undefined, mediaUrl }]);
+    },
+  );
+
   it("puts the response prefix before the words of a speech-only ACP reply", async () => {
     ttsCapabilityMocks.autoMode = "off";
     mockVisibleTextTurn("[[tts:text]]Private.[[/tts:text]]");

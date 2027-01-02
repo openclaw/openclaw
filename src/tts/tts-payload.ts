@@ -99,8 +99,12 @@ export async function maybeApplyTtsToPayloadCore(
   },
   persistTtsAudio: TtsAudioPersistence,
 ): Promise<ReplyPayload> {
+  const renderWithoutSpeech = () =>
+    params.kind === "tool"
+      ? params.payload
+      : renderReplyWithoutSpeech(params.payload, params.channel);
   if (!isSpeechRuntimeAvailable()) {
-    return renderReplyWithoutSpeech(params.payload, params.channel);
+    return renderWithoutSpeech();
   }
   if (params.payload.isCompactionNotice) {
     return params.payload;
@@ -123,12 +127,10 @@ export async function maybeApplyTtsToPayloadCore(
   const ttsMetadata = getReplyPayloadMetadata(params.payload);
   const explicitTts = ttsMetadata?.ttsExplicit === true;
   if (!explicitTts && (autoMode === "off" || ttsMetadata?.commandReply)) {
-    return renderReplyWithoutSpeech(params.payload, params.channel);
+    return renderWithoutSpeech();
   }
   const payload =
-    explicitTts || config.modelOverrides.enabled
-      ? params.payload
-      : renderReplyWithoutSpeech(params.payload, params.channel);
+    explicitTts || config.modelOverrides.enabled ? params.payload : renderWithoutSpeech();
   const activeProvider = await resolveTtsProviderAsync(config, prefsPath);
 
   const reply = resolveSendableOutboundReplyParts(payload);

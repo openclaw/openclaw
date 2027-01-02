@@ -371,7 +371,8 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         } else if (
           ttsSyntheticReply.mediaUrl ||
           (deferFinalTtsText && ttsSyntheticReply.text?.trim()) ||
-          needsTtsFallback(visibleBlockText, ttsSyntheticReply.text)
+          (!(speechSkipped && hiddenSpeechBesideContent) &&
+            needsTtsFallback(visibleBlockText, ttsSyntheticReply.text))
         ) {
           await sendTtsFinal(ttsSyntheticReply);
         }

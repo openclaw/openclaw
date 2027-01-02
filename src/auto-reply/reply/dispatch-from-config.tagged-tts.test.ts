@@ -277,23 +277,34 @@ it.each([
   },
 );
 
-it("keeps the words when captioned speech fails after the reply streamed", async () => {
-  installCaptionedVoiceTestPlugin("telegram");
-  vi.mocked(ttsSynthesis.textToSpeechCore).mockResolvedValue({ success: false, error: "offline" });
-  await dispatchReplyFromConfig({
-    ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
-    cfg: { tts: { auto: "always" } },
-    dispatcher,
-    replyResolver: async (_ctx, opts) => {
-      await opts?.onBlockReply?.({ text: speechOnly });
-      return setReplyPayloadMetadata({ text: "" }, { tts: { tagged: true, text: spoken } });
-    },
-  });
-  dispatcher.markComplete();
-  await dispatcher.waitForIdle();
+it.each([
+  { allowText: true, expected: [spoken] },
+  { allowText: false, expected: [] },
+])(
+  "handles failed captioned speech after the reply streamed (allowText: $allowText)",
+  async ({ allowText, expected }) => {
+    installCaptionedVoiceTestPlugin("telegram");
+    vi.mocked(ttsSynthesis.textToSpeechCore).mockResolvedValue({
+      success: false,
+      error: "offline",
+    });
+    await dispatchReplyFromConfig({
+      ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+      cfg: { tts: { auto: "always", modelOverrides: { allowText } } },
+      dispatcher,
+      replyResolver: async (_ctx, opts) => {
+        await opts?.onBlockReply?.({ text: speechOnly });
+        return setReplyPayloadMetadata({ text: "" }, { tts: { tagged: true, text: spoken } });
+      },
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
 
-  expect(delivered.map((payload) => payload.text)).toEqual([spoken]);
-});
+    expect(
+      delivered.map((payload) => payload.text).filter((text) => text?.includes("orders")),
+    ).toEqual(expected);
+  },
+);
 
 it("speaks a speech-only block in all mode when overrides are disabled", async () => {
   await dispatchReplyFromConfig({
@@ -370,12 +381,17 @@ it.each(["final", "block"] as const)(
   },
 );
 
-it.each(["always", "off"] as const)(
-  "sends only the image when a streamed block hides speech beside it (auto: %s)",
-  async (auto) => {
+it.each([
+  { auto: "always", mode: "all" },
+  { auto: "off", mode: "all" },
+  { auto: "off", mode: "final" },
+  { auto: "inbound", mode: "final" },
+] as const)(
+  "sends only the image when a streamed block hides speech beside it (auto: $auto, mode: $mode)",
+  async ({ auto, mode }) => {
     await dispatchReplyFromConfig({
       ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
-      cfg: { tts: { auto, mode: "all" } },
+      cfg: { tts: { auto, mode } },
       dispatcher,
       replyResolver: async (_ctx, opts) => {
         await opts?.onBlockReply?.({
@@ -391,5 +407,68 @@ it.each(["always", "off"] as const)(
     expect(delivered.map(({ text, mediaUrl }) => ({ text, mediaUrl }))).toEqual([
       { text: undefined, mediaUrl: "https://example.com/chart.png" },
     ]);
+  },
+);
+
+it.each([
+  { text: mixed, visible: "All done for now." },
+  { text: speechOnly, visible: undefined },
+])(
+  "sends an image once when its block is repeated as the final: $text",
+  async ({ text, visible }) => {
+    const payload = { text, mediaUrl: "https://example.com/chart.png" };
+    await dispatchReplyFromConfig({
+      ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+      cfg: { tts: { auto: "off" } },
+      dispatcher,
+      replyResolver: async (_ctx, opts) => {
+        await opts?.onBlockReply?.({ ...payload });
+        return { ...payload };
+      },
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+
+    expect(
+      delivered.map((reply) => ({ text: reply.text?.trim(), mediaUrl: reply.mediaUrl })),
+    ).toEqual([{ text: visible, mediaUrl: payload.mediaUrl }]);
+  },
+);
+
+it.each([
+  { text: mixed, expected: ["All done for now."] },
+  { text: speechOnly, expected: [] },
+])("keeps declined speech text out of a captioned reply: $text", async ({ text, expected }) => {
+  installCaptionedVoiceTestPlugin("telegram");
+  vi.mocked(ttsSynthesis.textToSpeechCore).mockResolvedValue({ success: false, error: "offline" });
+  await dispatchReplyFromConfig({
+    ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+    cfg: { tts: { auto: "always", modelOverrides: { allowText: false } } },
+    dispatcher,
+    replyResolver: async () => ({ text }),
+  });
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+
+  const sent = delivered.flatMap((reply) => (reply.text?.trim() ? [reply.text.trim()] : []));
+  expect(sent.filter((line) => line.includes("orders") || line.includes("All done"))).toEqual(
+    expected,
+  );
+});
+
+it.each(["final", "all"] as const)(
+  "leaves tool output as written when overrides are disabled (mode: %s)",
+  async (mode) => {
+    const text = `Found ${speechOnly} in the source.`;
+    const result = await maybeApplyTtsToPayloadCore(
+      {
+        payload: { text },
+        cfg: { tts: { auto: "always", mode, modelOverrides: { enabled: false } } },
+        channel: "telegram",
+        kind: "tool",
+      },
+      async () => audioPath,
+    );
+    expect(result.text).toBe(text);
   },
 );
