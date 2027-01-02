@@ -35,7 +35,8 @@ const INLINE_STYLE_TAGS: Record<
 type RichTextDateTimeFormat = Extract<RichText, { type: "date_time" }>["date_time_format"];
 const MAX_TELEGRAM_UNIX_TIME = 2 ** 31 - 1;
 
-const HTML_ATTR_RE = /([a-zA-Z][a-zA-Z0-9-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+const HTML_ATTR_RE =
+  /([a-zA-Z_:][a-zA-Z0-9:._-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
 
 export function parseHtmlAttrs(raw: string): Map<string, string> {
   const attrs = new Map<string, string>();

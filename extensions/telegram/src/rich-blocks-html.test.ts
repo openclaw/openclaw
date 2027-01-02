@@ -109,6 +109,35 @@ describe("block HTML islands", () => {
     expect(blocksFor(markdown).map((block) => block.type)).toEqual(types);
   });
 
+  it("does not interpret an attribute suffix as compact", () => {
+    const table = single(
+      '<table data-not_compact="1" x:compact x.compact><tr><td>A</td></tr></table>',
+    );
+    expect(table.type).toBe("table");
+    expect(table).not.toHaveProperty("is_compact");
+  });
+
+  it("marks only authored <table compact> tables as compact, across split pieces", () => {
+    const [compact, plain, markdown] = blocksFor(
+      "<table compact><tr><td>aaaa</td></tr><tr><td>bbbb</td></tr></table>\n\n<table><tr><td>c</td></tr></table>\n\n| d |\n| --- |\n| e |",
+    );
+    expect(compact).toMatchObject({
+      type: "table",
+      is_compact: true,
+      is_bordered: true,
+      is_striped: true,
+    });
+    assert(plain?.type === "table" && markdown?.type === "table");
+    expect(plain).not.toHaveProperty("is_compact");
+    expect(markdown).not.toHaveProperty("is_compact");
+    assert(compact);
+    const pieces = splitTelegramRichBlocks([compact], { textLimit: 5 }).flat();
+    expect(pieces).toMatchObject([
+      { type: "table", is_compact: true, cells: [[{ text: "aaaa" }]] },
+      { type: "table", is_compact: true, cells: [[{ text: "bbbb" }]] },
+    ]);
+  });
+
   it.each([
     ["malformed suffix", "2x", "3y"],
     ["unsafe integer", "9007199254740993", "9007199254740993"],

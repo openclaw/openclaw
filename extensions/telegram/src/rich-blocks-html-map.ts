@@ -275,6 +275,7 @@ function tableToBlock(node: Extract<HtmlNode, { kind: "element" }>): InputRichBl
     cells,
     is_bordered: true,
     is_striped: true,
+    ...(parseHtmlAttrs(node.raw).has("compact") ? { is_compact: true as const } : {}),
     ...(caption !== undefined ? { caption } : {}),
   };
 }
