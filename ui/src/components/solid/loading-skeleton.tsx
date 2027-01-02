@@ -103,7 +103,7 @@ export function ConnectingSplash(props: {
   const pathname = location.pathname.slice(basePath.length) || "/";
   const route = /^\/new\/?$/.test(pathname)
     ? "new"
-    : /^\/(?:(?:settings\/)?sessions|systems)\/?$/.test(pathname)
+    : /^\/(?:(?:settings\/)?sessions|systems|projects|worktrees|activity)\/?$/.test(pathname)
       ? "sessions"
       : /^\/(?:automations|cron)\/?$/.test(pathname)
         ? "cron"

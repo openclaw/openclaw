@@ -61,7 +61,7 @@
         var bootPath = location.pathname.slice(bootBase.length) || "/";
         var bootRoute = /^\/new\/?$/.test(bootPath)
           ? "new"
-          : /^\/(?:(?:settings\/)?sessions|systems)\/?$/.test(bootPath)
+          : /^\/(?:(?:settings\/)?sessions|systems|projects|worktrees|activity)\/?$/.test(bootPath)
             ? "sessions"
             : /^\/(?:automations|cron)\/?$/.test(bootPath)
               ? "cron"
@@ -847,7 +847,7 @@
         :is(
             html[data-openclaw-boot-route="sessions"] #openclaw-boot-shell,
             .connect-splash[data-route="sessions"],
-            .content--systems .lazy-view-state--route
+            :is(.content--systems, .content--session-hub) .lazy-view-state--route
           )
           .loading-skeleton__header {
           box-sizing: border-box;

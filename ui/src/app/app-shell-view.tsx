@@ -1,6 +1,7 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import "../lib/toast-host.tsx";
 import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
+import { isSessionsHubRoute } from "../app-navigation.ts";
 import { registerModalSurface } from "../components/overlay-registry.ts";
 import { LazySettingsFeedback, LazySettingsSidebar } from "../components/settings-sidebar-lazy.tsx";
 import { GatewayConnectionView } from "../components/solid/gateway-connection-view.tsx";
@@ -484,6 +485,8 @@ export function ApplicationShell(props: {
               "content--new-session": view().activeRoute === "new-session",
               "content--connecting": view().initialGatewayConnection,
               "content--systems": view().activeRoute === "systems",
+              "content--session-hub":
+                isSessionsHubRoute(view().activeRoute) || view().activeRoute === "activity",
               "content--custodian": view().activeRoute === "custodian",
               "content--workboard": view().workboardLayout,
               "content--refresh-notice": view().floatingUpdateCard.refreshRequired,
