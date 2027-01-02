@@ -5,6 +5,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { prepareResolvedToolCall } from "../../../packages/agent-core/src/agent-loop-tool-execution.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { AssistantMessage } from "../../llm/types.js";
 import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { bindAgentToolListingScope, bindAgentToolNodeInvocation } from "../agent-tool-metadata.js";
 import type { CodeModeConfig } from "../code-mode-config.types.js";
@@ -18,6 +19,7 @@ import { canonicalizeSessionEntry } from "../sessions/session-manager-persistenc
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import * as promptPool from "../sessions/system-prompt-pool.js";
+import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import type { ToolSearchCatalogRef } from "../tool-search-types.js";
 import type { AnyAgentTool } from "../tools/common.js";
@@ -34,6 +36,7 @@ import {
   hasSessionToolPin,
   parseSystemPromptRouteKey,
   beginSessionSystemPrompt,
+  prepareAnsweredSystemPrompt,
   prepareEmbeddedSessionActiveProjectKeys,
   prepareSessionSystemPrompt,
   prepareSessionPublicationToolListing,
@@ -161,6 +164,105 @@ it("restores sent tools only on the original wire model", () => {
   expect(readSessionSentTools(entries, active("alias"))).toHaveLength(1);
   expect(readSessionSentTools(entries, active("wire-a"))).toBeUndefined();
 });
+
+it.each([
+  { after: "its model's answer", replies: ["saved stop"], kept: true },
+  { after: "both models' answers", replies: ["other stop", "saved stop"], kept: true },
+  {
+    after: "refused and stopped tries",
+    replies: ["saved toolUse", "other error", "other aborted"],
+    kept: true,
+  },
+  { after: "an answer that was stopped", replies: ["saved stop", "saved aborted"], kept: true },
+  { after: "a third model's answer", replies: ["saved stop", "third stop"], kept: true },
+  { after: "a notice from OpenClaw", replies: ["saved stop", "openclaw stop"], kept: true },
+  { after: "its model's failure", replies: ["saved stop", "saved error"], kept: false },
+  { after: "the other model's answer", replies: ["saved stop", "other toolUse"], kept: false },
+  { after: "no answer", replies: [], kept: false },
+  {
+    after: "its model's answer, until a half answer with a size",
+    replies: ["saved stop"],
+    kept: true,
+    answer: "error text size",
+  },
+])(
+  "keeps the saved prompt when another model is asked after $after: $kept",
+  async ({ replies, kept, answer = "toolUse" }) => {
+    using lease = retainEmbeddedSessionPromptState("another-model");
+    const { state } = lease;
+    const entries: SessionEntry[] = [];
+    const write = checkpointWriter(entries);
+    const route = (provider: string, model: string, wireModel: string, api = "test") =>
+      buildSystemPromptRouteKey({
+        provider,
+        model,
+        wireModel,
+        api,
+        baseUrl: "https://one.example",
+      });
+    const [saved, other] = [route("saved", "chat", "upstream"), route("other", "alias", "chat")];
+    write("openclaw.system-prompt", {
+      prefix: "Base.",
+      hash: sha256Hex("Base."),
+      renderedPrefix: "Base.",
+      routeKey: saved,
+      historyId: null,
+      restart: true,
+    });
+    const record = async (reply: string) => {
+      const [provider, stopReason] = reply.split(" ") as [string, AssistantMessage["stopReason"]];
+      const message = makeAssistantMessageFixture({ provider, model: "chat", stopReason });
+      if (stopReason === "error") {
+        message.content = reply.includes("text") ? [{ type: "text", text: "Half an" }] : [];
+      }
+      const size = { size: 9, zero: 0 }[reply.split(" ").at(-1)!];
+      if (size !== undefined) {
+        message.usage.contextUsage = { state: "available", promptTokens: size, totalTokens: size };
+      }
+      const before = await prepareAnsweredSystemPrompt(state, () => ({ entries }), message);
+      before?.leading.forEach(({ customType, data }) => write(customType, data));
+      entries.push({ ...entryMetadata, type: "message", id: `reply-${entries.length}`, message });
+      before?.commit();
+    };
+    for (const reply of replies) {
+      await record(reply);
+    }
+    const prepareOn = (routeKey: string, systemPrompt = "Next.") =>
+      prepareSessionSystemPrompt({ state, routeKey, entries, systemPrompt });
+    expect(prepareOn(route("saved", "chat", "upstream", "another"))).toMatchObject({
+      seriesStatus: "restarted:route:api",
+      provisional: false,
+    });
+    const ask = async () => {
+      const count = entries.length;
+      const prepared = prepareOn(other);
+      prepared.commit();
+      await persistSessionSystemPrompt(state, write);
+      return { ...prepared, rows: entries.slice(count) };
+    };
+    const row = { data: { routeKey: other, prefix: "Next." } };
+    expect(await ask()).toMatchObject({
+      restart: true,
+      provisional: kept,
+      rows: kept ? [] : [row],
+    });
+    for (const refusal of ["error", "error text", "error size", "error text zero"]) {
+      await record(`other ${refusal}`);
+      expect(await ask()).toMatchObject({ restart: kept, provisional: kept, rows: [] });
+    }
+    await record("third stop");
+    expect(await ask()).toMatchObject({ restart: kept, provisional: kept, rows: [] });
+    expect(prepareOn(saved, "Base.")).toMatchObject({ restart: !kept });
+    const count = entries.length;
+    await record(`other ${answer}`);
+    await record(`other ${answer}`);
+    expect(entries.slice(count, -2)).toMatchObject(
+      kept ? [{ data: { routeKey: other, restart: true } }, row] : [],
+    );
+    expect(await ask()).toMatchObject({ restart: false, rows: [] });
+    expect(prepareOn(saved).provisional).toBe(answer === "toolUse");
+  },
+);
 
 function historyEntry(type: "compaction" | "reset", id: string = type): SessionEntry {
   return type === "reset"

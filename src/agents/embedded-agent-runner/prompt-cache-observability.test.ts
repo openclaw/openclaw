@@ -393,6 +393,24 @@ describe("prompt cache observability", () => {
     expect(beginOpenAIObservation(retained).previousCacheRead).toBeNull();
   });
 
+  it.each([{ modelId: "other-model" }, { provider: "other-provider" }])(
+    "names a switch to %j and compares a returning model with its own last request",
+    (other) => {
+      const chat = observation(
+        `returning-model-${Object.keys(other)[0]}`,
+        beginAnthropicObservation,
+      );
+      chat.begin();
+      chat.complete(8_000);
+      expect(chat.begin(other).changes).toMatchObject([{ code: "model" }]);
+      expect(chat.begin()).toMatchObject({
+        prefixUnchanged: true,
+        previousCacheRead: 8_000,
+        changes: null,
+      });
+    },
+  );
+
   it("enforces only the immediate prefix change after an unmeasured rebuild", () => {
     vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "1");
     const identity = { sessionId: scopedKey("rebuild-unmeasured") };

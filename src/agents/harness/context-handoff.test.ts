@@ -6,12 +6,14 @@ import { estimateLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/p
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
   type ContextHandoffRecord,
+  mayHoldPartialMeasurement,
   mayUseSwitchView,
   nextRequestView,
   resolveHandoffMaxBytes,
   selectNativeSwitchHistory,
   selectSwitchView as selectView,
   withContextHandoff,
+  withShortenedRequest,
 } from "./context-handoff.js";
 
 // A request served a switch view records it on its replies, as the prompt phase stamps them: each
@@ -791,6 +793,26 @@ it("repeats a returning model's view after later text measured a larger cap", ()
   expect(again?.messages.slice(0, opening.length)).toEqual(opening);
   expect(measuredForSwitch).toBe(1);
 });
+
+it.each([
+  { by: "another provider", stopReason: "error", text: [], partial: false },
+  { by: "another provider", stopReason: "aborted", text: [], partial: false },
+  { by: "another provider", stopReason: "error", text: ["Half"], partial: true },
+  { by: "the same model", stopReason: "aborted", text: [], partial: true },
+] as const)(
+  "counts a shortened request of $by that ended with $stopReason after $text: $partial",
+  ({ by, stopReason, text, partial }) => {
+    const model = { provider: "openai", id: "gpt-answers", api: "openai-responses" as const };
+    const failed = makeAssistantMessageFixture({
+      provider: by === "the same model" ? model.provider : "gateway",
+      model: model.id,
+      stopReason,
+      content: text.map((half) => ({ type: "text", text: half })),
+    });
+    const messages = [userTurn("Hi"), withShortenedRequest(failed)];
+    expect(mayHoldPartialMeasurement(messages, model)).toBe(partial);
+  },
+);
 
 describe("idle return", () => {
   const MINUTE = 60_000;

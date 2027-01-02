@@ -144,10 +144,7 @@ export function applySessionActorAppend(
     return { ...bound, ...initialEntry?.fence };
   };
   const initializationBatch =
-    append.header &&
-    append.kind === "metadata" &&
-    append.input.initialModel &&
-    state.transcript.complete
+    append.header && append.kind === "metadata" && append.input.leading && state.transcript.complete
       ? createTranscriptAppendBatch(
           database,
           resolveSqliteTranscriptScope(scopeForAppend(append.input.scope)),
@@ -196,7 +193,7 @@ export function applySessionActorAppend(
           persistActorMutation,
           initializationBatch?.cursor,
         );
-        if (initializationBatch && input.initialModel) {
+        if (initializationBatch && input.leading) {
           initializationBatch.settle(
             true,
             initializationBatch.cursor.batch.events.length,
@@ -241,7 +238,7 @@ export function applySessionActorAppend(
     header = metadata(
       append.header,
       undefined,
-      !(append.kind === "metadata" && append.input.initialModel),
+      !(append.kind === "metadata" && append.input.leading),
     );
     if (!header.snapshot.ok) {
       throw new Error("Session actor header was refused");

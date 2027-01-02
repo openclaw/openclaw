@@ -2,6 +2,7 @@ import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isCompletedModelReply } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import { normalizeTranscriptJsonValue } from "../../config/sessions/transcript-json-normalize.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import type { ToolResultMessage } from "../../llm/types.js";
@@ -24,6 +25,7 @@ import {
   getAgentToolNodeInvocation,
 } from "../agent-tool-metadata.js";
 import type { ClientToolDefinition } from "../command/shared-types.js";
+import type { AgentMessage } from "../runtime/index.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import { shareSystemPromptPrefix } from "../sessions/system-prompt-pool.js";
 import { createMcpServerToolDenyMatcher, createToolPolicyMatcher } from "../tool-policy-match.js";
@@ -40,6 +42,7 @@ import {
   type CacheTtlProjectionInput,
 } from "./cache-ttl-checkpoint.js";
 import { log } from "./logger.js";
+import { createReplayAnswerPredicate } from "./replay-history-sanitization.js";
 import { buildSystemUpdateMessage } from "./run/runtime-context-prompt.js";
 import { promptDelta } from "./session-prompt-delta.js";
 import { resolvePromptHistoryId } from "./session-prompt-history-id.js";
@@ -96,6 +99,7 @@ type SystemPromptSeries = {
   permissionNotice?: string;
   usageRanking?: ToolUsageRankingSnapshot;
   restart: boolean;
+  provisional?: { toolSurface?: ToolSurface };
 };
 
 const SYSTEM_PROMPT_ROUTE_PARTS = [
@@ -872,6 +876,47 @@ export function beginSessionSystemPrompt(state: EmbeddedSessionPromptState): voi
   state.historyBoundary = undefined;
 }
 
+function isFromPromptRoute(message: AgentMessage, routeKey: unknown): boolean {
+  const route = parseSystemPromptRouteKey(routeKey);
+  return (
+    message.role === "assistant" &&
+    route?.provider === message.provider &&
+    (route.model === message.model || route.wireModel === message.model)
+  );
+}
+
+function isAnswer(message: AgentMessage, entries: readonly SessionEntry[]): boolean {
+  const size = message.role === "assistant" ? message.usage?.contextUsage : undefined;
+  return (
+    isCompletedModelReply(message) ||
+    (size?.state === "available" &&
+      size.totalTokens > 0 &&
+      createReplayAnswerPredicate(
+        entries.flatMap((entry) => (entry.type === "message" ? [entry.message] : [])),
+      )(message))
+  );
+}
+
+function isUnansweredModelSwitch(
+  entries: readonly SessionEntry[],
+  routeKey: string,
+  savedRouteKey: unknown,
+): boolean {
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]!;
+    if (entry.type !== "message" || entry.message.role !== "assistant") {
+      continue;
+    }
+    if (entry.message.stopReason === "error" && isFromPromptRoute(entry.message, savedRouteKey)) {
+      return false;
+    }
+    if (isAnswer(entry.message, entries)) {
+      return !isFromPromptRoute(entry.message, routeKey);
+    }
+  }
+  return false;
+}
+
 type SessionPromptSeriesInput = {
   state: EmbeddedSessionPromptState;
   routeKey: string;
@@ -882,6 +927,8 @@ type SessionPromptSeriesInput = {
 
 export function resolveSessionSystemPromptSeries(params: SessionPromptSeriesInput) {
   const historyId = resolvePromptHistoryId(params);
+  const { pendingSystemPrompt } = params.state;
+  const pending = pendingSystemPrompt?.provisional ? undefined : pendingSystemPrompt;
   const markerIndex = params.entries.findLastIndex(
     (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
   );
@@ -893,14 +940,14 @@ export function resolveSessionSystemPromptSeries(params: SessionPromptSeriesInpu
       ? stripSystemPromptCacheBoundary(data.renderedPrefix)
       : undefined;
   const orphanedUpdate =
-    !params.state.pendingSystemPrompt &&
+    !pending &&
     sentPromptUpdates(afterCheckpoint).some(
       (text) => checkpointed === undefined || !promptUpdateKeeps(checkpointed, text),
     );
   if (orphanedUpdate) {
     params.state.systemPrompt = undefined;
   }
-  let series = params.state.pendingSystemPrompt ?? params.state.systemPrompt;
+  let series = pending ?? params.state.systemPrompt;
   const previous = series ?? (isRecord(data) && typeof data.prefix === "string" ? data : undefined);
   if (
     !series &&
@@ -932,7 +979,7 @@ export function resolveSessionSystemPromptSeries(params: SessionPromptSeriesInpu
     }
   }
   const previousSurface =
-    params.requesterMcpListingKey !== undefined && !params.state.pendingSystemPrompt
+    params.requesterMcpListingKey !== undefined && !pending
       ? (params.state.toolSurface ?? readToolSurfaceCheckpoint(params.entries))
       : undefined;
   const requesterMcpListingChanged =
@@ -956,7 +1003,16 @@ export function resolveSessionSystemPromptSeries(params: SessionPromptSeriesInpu
           : requesterMcpListingChanged
             ? "restarted:requester-mcp-listing"
             : `restarted:${changedPromptRoutePart(previous.routeKey, params.routeKey)}`;
-  return { series, historyId, restart, seriesStatus };
+  const switchesModel =
+    seriesStatus === "restarted:route:provider" || seriesStatus === "restarted:route:model";
+  return {
+    series,
+    historyId,
+    restart,
+    seriesStatus,
+    provisional:
+      switchesModel && isUnansweredModelSwitch(params.entries, params.routeKey, previous?.routeKey),
+  };
 }
 
 export function composeSessionPermissionNotice(
@@ -971,7 +1027,8 @@ export function composeSessionPermissionNotice(
 export function prepareSessionSystemPrompt(
   params: SessionPromptSeriesInput & { systemPrompt: string; permissionNotice?: string },
 ) {
-  const { series, historyId, restart, seriesStatus } = resolveSessionSystemPromptSeries(params);
+  const { series, historyId, restart, seriesStatus, provisional } =
+    resolveSessionSystemPromptSeries(params);
   const permissionNotice =
     params.permissionNotice ?? (restart ? undefined : series?.permissionNotice);
   const systemPrompt = composeSessionPermissionNotice(params.systemPrompt, permissionNotice);
@@ -997,6 +1054,7 @@ export function prepareSessionSystemPrompt(
         permissionNotice,
         usageRanking: params.state.usageRanking?.snapshot,
         restart: true,
+        provisional: provisional ? {} : undefined,
       }
     : {
         ...series!,
@@ -1034,6 +1092,7 @@ export function prepareSessionSystemPrompt(
           : undefined;
     },
     restart,
+    provisional,
     seriesStatus,
     commit: (restartRecorded = false) => {
       if (committed) {
@@ -1041,7 +1100,9 @@ export function prepareSessionSystemPrompt(
       }
       committed = true;
       state.pendingSystemPrompt = restartRecorded ? { ...next, restart: false } : next;
-      state.systemPromptRouteKey = routeKey;
+      if (!provisional) {
+        state.systemPromptRouteKey = routeKey;
+      }
     },
   };
 }
@@ -1067,6 +1128,10 @@ export async function persistSessionSystemPrompt(
   }
   const previous = state.systemPrompt;
   const candidate = state.pendingToolSurface ?? state.toolSurface;
+  if (snapshot.provisional) {
+    snapshot.provisional.toolSurface = candidate;
+    return;
+  }
   const toolSurface =
     candidate?.routeKey === snapshot.routeKey && candidate.historyId === snapshot.historyId
       ? candidate
@@ -1110,6 +1175,49 @@ export async function persistSessionSystemPrompt(
   state.pendingSystemPrompt = undefined;
   state.toolSurface = toolSurface;
   state.pendingToolSurface = undefined;
+}
+
+/**
+ * The rows that save a waiting prompt with the first answer to it, or nothing when `message` is no
+ * such answer. `commit` follows once they are stored.
+ */
+export async function prepareAnsweredSystemPrompt(
+  state: EmbeddedSessionPromptState,
+  readSeries: () => Pick<SessionPromptSeriesInput, "entries">,
+  message: AgentMessage,
+) {
+  const waiting = state.pendingSystemPrompt;
+  if (
+    !waiting?.provisional ||
+    !isFromPromptRoute(message, waiting.routeKey) ||
+    !isAnswer(message, readSeries().entries)
+  ) {
+    return undefined;
+  }
+  const { routeKey } = waiting;
+  const { toolSurface } = waiting.provisional;
+  const saved: EmbeddedSessionPromptState = {
+    ...state,
+    pendingSystemPrompt: { ...waiting, restart: false, provisional: undefined },
+    pendingToolSurface: toolSurface,
+  };
+  const leading: { customType: string; data: unknown }[] = [
+    { customType: "openclaw.system-prompt", data: { restart: true, routeKey } },
+  ];
+  await persistSessionSystemPrompt(saved, (customType, data) => leading.push({ customType, data }));
+  return {
+    leading,
+    commit: () => {
+      state.systemPrompt = saved.systemPrompt;
+      state.persistedUsageRanking = saved.persistedUsageRanking;
+      state.pendingSystemPrompt = undefined;
+      state.systemPromptRouteKey = routeKey;
+      state.toolSurface = saved.toolSurface;
+      if (state.pendingToolSurface === toolSurface) {
+        state.pendingToolSurface = undefined;
+      }
+    },
+  };
 }
 
 const MAX_SESSION_PROMPT_STATES = 64;

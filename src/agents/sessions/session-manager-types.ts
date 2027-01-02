@@ -98,6 +98,8 @@ export type AppendPersistenceOptions = {
   idempotencyLookup?: "scan" | "scan-assistant" | "caller-checked";
   invalidateSerializedPrefixCache?: boolean;
   idleSummary?: SessionIdleSummary;
+  /** Custom rows that belong in front of this message. One write stores them and the message. */
+  leading?: readonly Pick<CustomEntry, "customType" | "data">[];
 };
 
 export interface SessionTreeNode {

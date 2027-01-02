@@ -617,6 +617,7 @@ export function installSessionToolResultGuard(
       {
         invalidateSerializedPrefixCache:
           callerInvalidatesCache || transformedMessage !== nextMessage || finalWrite.changed,
+        leading: callerOptions?.leading,
       },
       message,
     );

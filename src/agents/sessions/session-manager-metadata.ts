@@ -66,7 +66,7 @@ export class SessionManagerMetadata extends SessionManagerEntries {
         undefined,
         true,
         assertNavigation,
-        initialModel,
+        initialModel && [initialModel],
       );
       const { result, committedVersion, viewFailure } = committed;
       const commit: SessionMetadataCommit = {
@@ -96,7 +96,12 @@ export class SessionManagerMetadata extends SessionManagerEntries {
             : rebound;
         }
         assertNavigation();
-        await this.adoptWorkerCommittedEntry(canonical, committed, admittedUserId, initialModel);
+        await this.adoptWorkerCommittedEntry(
+          canonical,
+          committed,
+          admittedUserId,
+          initialModel && [initialModel],
+        );
       } catch (cause) {
         failure = { cause };
       }

@@ -117,10 +117,12 @@ export function mayHoldPartialMeasurement(
   messages: readonly AgentMessage[],
   model: MeasuringModel,
 ) {
+  const answers = createReplayAnswerPredicate(messages);
   return messages.some(
     (message) =>
       message.role === "assistant" &&
       messageRoute(message) !== undefined &&
+      (messageRoute(message) === `${model.provider}/${model.id}` || answers(message)) &&
       (message.provider !== model.provider ||
         message.api !== model.api ||
         openclawMeta(message)?.mirrorOrigin !== undefined ||

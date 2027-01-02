@@ -163,7 +163,7 @@ describe.skipIf(!mixedAgentConnection).each(["sqlite", "postgres"] as const)(
             header: { scope: f.scope, event: JSON.stringify(events[0]), options: {} },
             input: {
               scope: f.scope,
-              initialModel: events[1],
+              leading: [events[1]],
               event: JSON.stringify(events[2]),
               options: { appendIntent: "active-branch" },
             },

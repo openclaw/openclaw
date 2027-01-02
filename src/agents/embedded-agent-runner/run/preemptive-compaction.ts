@@ -213,6 +213,13 @@ export function shouldPreemptivelyCompactBeforePrompt(params: {
     : outgoingDecision;
 }
 
+/** The reply whose recorded size the next request to `model` can build on. */
+export function findMeasuredReply(messages: AgentMessage[], model: Pick<Model, "provider" | "id">) {
+  const boundary = resolveProviderContextBoundary(messages, model);
+  const measured = boundary ? messages[boundary.index] : undefined;
+  return measured?.role === "assistant" ? measured : undefined;
+}
+
 export function resolvePersistedRequestAnchor(
   messages: AgentMessage[],
   model: Pick<Model, "provider" | "id" | "api">,

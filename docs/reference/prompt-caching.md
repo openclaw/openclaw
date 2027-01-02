@@ -37,7 +37,7 @@ OpenClaw keeps the system prompt and tools of a session unchanged, and adds late
 
 - You start a session with `/new` or `/reset`.
 - The session is compacted.
-- You switch the model, provider, API, base URL, runtime, tool mode, or personal profile.
+- Another model or provider answers, or you switch the API, base URL, runtime, tool mode, or personal profile.
 - The session moves from the default workspace into a project.
 
 Edits to skills, workspace files, or permissions reach the model as an added update; for a fully new prompt, use `/compact` or `/new`.

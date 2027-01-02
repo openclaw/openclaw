@@ -329,6 +329,10 @@ describe("SessionManager.open", () => {
     for (const append of [
       () => sessionManager.appendModelChange("openai", "gpt-5.5"),
       () => sessionManager.appendMessage(makeUserMessage("late message", 1)),
+      () =>
+        sessionManager.appendMessageAsync(rebaseAssistant("late answer"), {
+          leading: [{ customType: "leading-row", data: "prompt" }],
+        }),
     ]) {
       const error = await captureError(append);
       expect(error).toMatchObject({ cause: expectedCause });

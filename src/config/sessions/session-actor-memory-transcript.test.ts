@@ -224,7 +224,7 @@ describe("memory actor transcript", () => {
     };
     const outcome = committed(
       await metadata("initial-metadata", {
-        initialModel,
+        leading: [initialModel],
         event: JSON.stringify(thinking),
         options: { appendIntent: "active-branch", expectedMutationAt: beforePair.updatedAt },
         view: { loadedVersion: beforeSibling },
@@ -233,7 +233,7 @@ describe("memory actor transcript", () => {
     const appended = metadataResult(outcome);
     assert(appended.reload?.ok && appended.reload.value.kind === "full");
     expect(appended.snapshot).toMatchObject({ ok: true, value: { before: beforePair } });
-    expect(appended.initialModelParentId).toBe("sibling");
+    expect(appended.leadingParentId).toBe("sibling");
     expect(appended.reload.value.snapshot.events.slice(-3)).toMatchObject([
       { id: "sibling" },
       { id: "model", parentId: "sibling" },
@@ -243,11 +243,47 @@ describe("memory actor transcript", () => {
     const beforeRefusal = actor.snapshot(authority);
     expect(
       await metadata("incomplete-pair", {
-        initialModel: { ...initialModel, id: "rolled-back-model", parentId: "thinking" },
+        leading: [{ ...initialModel, id: "rolled-back-model", parentId: "thinking" }],
         event: JSON.stringify({ ...thinking, parentId: "rolled-back-model" }),
       }),
     ).toMatchObject({ kind: "rolled-back" });
     expect(actor.snapshot(authority)).toEqual(beforeRefusal);
+  });
+
+  it("stores rows in front of a reply after a sibling write, or none of them", async () => {
+    const { actor, metadata, write } = await fixture();
+    await write({ message: { role: "assistant", content: "Sibling" }, eventId: "sibling" });
+    const row = (id: string, parentId: string) => ({
+      type: "custom" as const,
+      customType: "leading-row",
+      id,
+      parentId,
+      timestamp: "1970-01-01T00:00:00.003Z",
+    });
+    const messageJson = JSON.stringify({ role: "assistant", content: "Reply", timestamp: 3 });
+    const append = (id: string, leading: ReturnType<typeof row>[]) =>
+      metadata(id, {
+        ...messageInput(id, leading.at(-1)!.id, messageJson, true),
+        leading,
+        options: { appendIntent: "active-branch" },
+        view: {},
+      });
+    const { leadingParentId, reload } = metadataResult(
+      await append("reply", [row("marker", "user-1"), row("row", "marker")]),
+    );
+    expect(leadingParentId).toBe("sibling");
+    assert(reload?.ok && reload.value.kind === "full");
+    expect(reload.value.snapshot.events.slice(-4)).toMatchObject([
+      { id: "sibling" },
+      { id: "marker", parentId: "sibling" },
+      { id: "row", parentId: "marker" },
+      { id: "reply", parentId: "row" },
+    ]);
+    const stored = actor.snapshot(authority);
+    expect(await append("refused", [row("first", "reply"), row("row", "first")])).toMatchObject({
+      kind: "rolled-back",
+    });
+    expect(actor.snapshot(authority)).toEqual(stored);
   });
 
   it("resolves prepared retries before replacement and skips a fresh suppressed message", async () => {

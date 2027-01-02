@@ -27,7 +27,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createRunToolUsageRecorder } from "../tool-usage-recorder.js";
 import { withSessionCompactionPersistenceAsync } from "./session-compaction-persistence.js";
 import * as actorAppend from "./session-manager-actor-append.js";
-import { sessionScope } from "./session-manager-fixtures.test-support.js";
+import { assistantText, sessionScope } from "./session-manager-fixtures.test-support.js";
 import * as metadataRuntime from "./session-manager-metadata-runtime.js";
 import * as persistenceReceipt from "./session-manager-persistence-error.js";
 import { withSelectedTranscriptReader } from "./session-manager-reader.test-support.js";
@@ -379,6 +379,47 @@ it.each(["actor", "worker"] as const)(
         expect(late).toHaveLength(1);
         expect(manager.getBranch().map((entry) => entry.id)).toEqual(ids);
         expect((await reopen()).getBranch().map((entry) => entry.id)).toEqual(ids);
+      };
+      await (backend === "actor" ? withSelectedTranscriptReader(target, run, true) : run());
+    });
+  },
+);
+
+it.each(["actor", "worker"] as const)(
+  "stores a message and the rows in front of it through the %s, or none of them",
+  async (backend) => {
+    await withFixture("leading-rows", async ({ target, manager, seed, reopen }) => {
+      const run = async () => {
+        const leading = ["marker", "prompt"].map((data) => ({ customType: "leading-row", data }));
+        const append = (idempotencyKey: string) => {
+          const message = { ...assistantText("Answer"), idempotencyKey };
+          return manager.appendMessageAsync(message, { leading, idempotencyLookup: "scan" });
+        };
+        await manager.branchAsync(seed);
+        await append("first");
+        expect(manager.getBranch()).toHaveLength(4);
+        await (await reopen()).appendCustomEntryAsync("late-row", "late");
+        await append("second");
+        const stored = await loadTranscriptEvents(target);
+        await expect(append("second")).rejects.toThrow("was not persisted");
+        expect(await loadTranscriptEvents(target)).toEqual(stored);
+        for (const view of [manager, await reopen()]) {
+          const branch = view.getBranch();
+          const contents = branch.map((entry) =>
+            entry.type === "message" ? Reflect.get(entry.message, "idempotencyKey") : entry,
+          );
+          expect(contents.slice(1)).toMatchObject([
+            { data: "marker" },
+            { data: "prompt" },
+            "first",
+            { data: "late" },
+            { data: "marker" },
+            { data: "prompt" },
+            "second",
+          ]);
+          const ids = branch.map(({ id }) => id);
+          expect(branch.map(({ parentId }) => parentId)).toEqual([null, ...ids.slice(0, -1)]);
+        }
       };
       await (backend === "actor" ? withSelectedTranscriptReader(target, run, true) : run());
     });

@@ -219,6 +219,23 @@ describe("provider count at the start of a turn", () => {
     ...createAssistant(model, "measured", "stop", 22000),
     timestamp: 2,
   });
+  const largerReply = {
+    ...createAssistant(officialSibling, "measured", "stop", 30000),
+    timestamp: 2,
+  };
+  const withUnknownSize = {
+    ...reply(officialSibling),
+    usage: { ...reply().usage, contextUsage: { state: "unavailable" as const } },
+  };
+  const withoutSize = (timestamp: number) => ({
+    ...reply(officialSibling),
+    usage: {
+      ...reply().usage,
+      totalTokens: 0,
+      contextUsage: { state: "available" as const, promptTokens: 0, totalTokens: 0 },
+    },
+    timestamp,
+  });
   const recorded = reply();
   const { contextUsage: _measured, ...unmeasured } = recorded.usage;
   const replayed = { ...recorded, usage: unmeasured };
@@ -231,6 +248,8 @@ describe("provider count at the start of a turn", () => {
     change: {
       model?: typeof testModel;
       earlier?: Context;
+      earlierModel?: typeof testModel;
+      refused?: boolean;
       compacted?: boolean;
       measured?: boolean;
       context?: Partial<Context>;
@@ -246,24 +265,51 @@ describe("provider count at the start of a turn", () => {
       source: "transcript_estimate",
     });
   };
+  const savePrompt = async (
+    { manager }: Fixture,
+    model: typeof official,
+    saved: { toolPolicy?: string; size?: number } = {},
+  ) => {
+    const routeKey = buildSystemPromptRouteKey({ ...model, model: model.id });
+    const save = (data: object) =>
+      manager.appendCustomEntryAsync("openclaw.system-prompt", { ...data, routeKey });
+    await save({ restart: true });
+    await save({
+      restart: false,
+      prefix: "",
+      toolPolicy: saved.toolPolicy ?? "same",
+      tools: [{ ...tool("read"), description: `read${"x".repeat(saved.size ?? 0)}` }],
+    });
+  };
+  const switchModel = ({ input }: Fixture) =>
+    Object.assign(input.prepared.sessionRuntime.state, {
+      restoredTools: undefined,
+      systemPromptSeries: "restarted:route:model",
+      toolPolicy: "same",
+    });
   const switched =
     (source: Partial<typeof official> = {}, toolPolicy = "same") =>
-    async ({ input, manager }: Fixture) => {
-      const { state } = input.prepared.sessionRuntime;
-      state.restoredTools = undefined;
-      state.systemPromptSeries = "restarted:route:model";
-      state.toolPolicy = "same";
-      const save = (model: typeof official, description: string) =>
-        manager.appendCustomEntryAsync("openclaw.system-prompt", {
-          prefix: "",
-          toolPolicy,
-          routeKey: buildSystemPromptRouteKey({ ...model, model: model.id }),
-          tools: [{ ...tool("read"), description }],
-        });
-      await save({ ...officialSibling, ...source }, "read");
-      await manager.appendMessageAsync(reply(officialSibling));
-      await save(official, "x".repeat(8_000));
+    async (fixture: Fixture) => {
+      switchModel(fixture);
+      await savePrompt(fixture, { ...officialSibling, ...source }, { toolPolicy });
+      await fixture.manager.appendMessageAsync(reply(officialSibling));
+      await savePrompt(fixture, official, { size: 8_000 });
     };
+  const restored =
+    (savedAt: number, hadThem: boolean) =>
+    async ({ input, manager }: Fixture) => {
+      await manager.appendMessageAsync(reply());
+      input.prepared.sessionRuntime.state.restoredTools = {
+        names: new Set(["read"]),
+        savedAt: new Date(savedAt).toISOString(),
+        firstReply: manager.getBranch().length - (hadThem ? 1 : 0),
+      };
+    };
+  const endHistory = async ({ manager }: Fixture, boundary: string) => {
+    await (boundary === "reset"
+      ? manager.appendResetBoundaryAsync("idle", manager.getLeafId()!)
+      : manager.appendCompactionAsync(boundary, manager.getLeafId()!, 1));
+  };
   const restart = (fixture: Fixture) => {
     fixture.input.prepared.sessionRuntime.state.systemPromptSeries = "restarted:model-change";
   };
@@ -273,6 +319,19 @@ describe("provider count at the start of a turn", () => {
     row("reused with an unchanged prefix", {
       earlier: { ...base, messages: [user] },
       context: { messages: [user, reply(), user] },
+      reused: 22001,
+    }),
+    row("reused after a request to another model", {
+      earlier: base,
+      earlierModel: otherModel,
+      reused: 22001,
+    }),
+    row("reused after another model was refused in a chat it once answered", {
+      earlier: { ...base, messages: [user] },
+      refused: true,
+      arrange: async ({ manager }) => {
+        await manager.appendMessageAsync(createAssistant(otherModel, "other"));
+      },
       reused: 22001,
     }),
     row("reused inside a view that dropped the count", {
@@ -297,6 +356,10 @@ describe("provider count at the start of a turn", () => {
     }),
     row("changed:tools", { earlier: { ...base, tools: [tool("write")] } }),
     row("changed:compaction", { earlier: base, compacted: true }),
+    row("changed:history", {
+      earlier: { ...base, messages: [{ ...user, content: "before it was shortened" }] },
+      refused: true,
+    }),
     row("changed:tools", {
       earlier: base,
       compacted: true,
@@ -367,6 +430,106 @@ describe("provider count at the start of a turn", () => {
       arrange: switched(),
       reused: 23201,
     }),
+    row("reused from a sibling model in front of this model's reply that is not sent", {
+      model: official,
+      context: { messages: [user, reply(officialSibling), user] },
+      arrange: async (fixture) => {
+        switchModel(fixture);
+        await savePrompt(fixture, officialSibling);
+        await fixture.manager.appendMessageAsync(reply(officialSibling));
+        await savePrompt(fixture, official, { size: 8_000 });
+        await fixture.manager.appendMessageAsync({ ...reply(official), timestamp: 3 });
+        fixture.input.prepared.sessionRuntime.state.restoredTools = {
+          names: new Set(["read"]),
+          savedAt: new Date(3).toISOString(),
+        };
+      },
+      reused: 22001,
+    }),
+    row("reused from a sibling model whose later reply, asked with more, is not sent", {
+      model: official,
+      context: {
+        messages: [user, reply(officialSibling), { ...user, timestamp: 3 }],
+        tools: [{ ...tool("read"), description: `read${"x".repeat(4_000)}` }],
+      },
+      arrange: async (fixture) => {
+        await switched()(fixture);
+        await savePrompt(fixture, officialSibling, { size: 4_000 });
+        await fixture.manager.appendMessageAsync({ ...reply(officialSibling), timestamp: 3 });
+      },
+      reused: 23201,
+    }),
+    row("reused from a sibling model that answered after this model's own prefix", {
+      model: official,
+      earlier: { ...base, messages: [user] },
+      earlierModel: official,
+      context: { messages: [user, reply(official), user, reply(officialSibling), user] },
+      arrange: switched(),
+      reused: 22001,
+    }),
+    ...[3, 2].map((timestamp) =>
+      row("reused from a sibling model whose later reply, asked with more, reported zero", {
+        model: official,
+        context: {
+          messages: [user, reply(officialSibling), user, withoutSize(timestamp), user],
+          tools: [{ ...tool("read"), description: `read${"x".repeat(4_000)}` }],
+        },
+        arrange: async (fixture) => {
+          await switched()(fixture);
+          await savePrompt(fixture, officialSibling, { size: 4_000 });
+          await fixture.manager.appendMessageAsync(withoutSize(timestamp));
+        },
+        reused: 23201,
+      }),
+    ),
+    row("reused from the later of a sibling model's two replies that carry one rounded time", {
+      model: official,
+      context: { messages: [user, reply(officialSibling), user, largerReply, user] },
+      arrange: async (fixture) => {
+        await switched()(fixture);
+        await savePrompt(fixture, officialSibling);
+        await fixture.manager.appendMessageAsync(largerReply);
+      },
+      reused: 30001,
+    }),
+    ...["summary", "reset"].map((boundary) =>
+      row("tools-not-restored", {
+        model: official,
+        context: { messages: [user, reply(officialSibling), user] },
+        arrange: async (fixture) => {
+          await switched()(fixture);
+          await endHistory(fixture, boundary);
+        },
+        counted: "none",
+      }),
+    ),
+    row("reused from a sibling model whose later reply looks the same but reported no size", {
+      model: official,
+      context: {
+        messages: [user, reply(officialSibling), user, withUnknownSize, user],
+        tools: [{ ...tool("read"), description: `read${"x".repeat(4_000)}` }],
+      },
+      arrange: async (fixture) => {
+        await switched()(fixture);
+        await savePrompt(fixture, officialSibling, { size: 4_000 });
+        await fixture.manager.appendMessageAsync(withUnknownSize);
+      },
+      reused: 23201,
+    }),
+    ...[reply(officialSibling), { ...withUnknownSize, timestamp: 10 }].map((later) =>
+      row("tools-not-restored", {
+        model: official,
+        context: {
+          messages: [user, { ...reply(officialSibling), timestamp: later.timestamp }, user, later],
+        },
+        arrange: async (fixture) => {
+          await switched()(fixture);
+          await savePrompt(fixture, officialSibling, { size: 4_000 });
+          await fixture.manager.appendMessageAsync(later);
+        },
+        counted: "none",
+      }),
+    ),
     row("tools-not-restored", {
       model: official,
       context: { messages: [user, reply(officialSibling), user] },
@@ -404,6 +567,26 @@ describe("provider count at the start of a turn", () => {
         };
       },
     }),
+    row("reused from a reply that had the saved tools", {
+      arrange: restored(3, true),
+      reused: 22001,
+    }),
+    row("no-usable-reply-from:3", { arrange: restored(1, false) }),
+    ...["summary", "reset"].map((boundary) =>
+      row("no-usable-reply-from:3", {
+        arrange: async (fixture) => {
+          await restored(0, true)(fixture);
+          await endHistory(fixture, boundary);
+        },
+      }),
+    ),
+    row("no-usable-reply-from:3", {
+      context: { messages: [user, { ...reply(), timestamp: 4 }, user] },
+      arrange: async (fixture) => {
+        await restored(5, false)(fixture);
+        await fixture.manager.appendMessageAsync({ ...reply(otherModel), timestamp: 4 });
+      },
+    }),
     row("no-usable-reply-from:0", {
       context: {
         messages: [user, reply(), user, reply(otherModel), user],
@@ -428,7 +611,12 @@ describe("provider count at the start of a turn", () => {
     try {
       if (change.earlier) {
         const earlier = await createFixture(provider);
-        await earlier.streamGuards.onModelRequest(testModel, change.earlier);
+        const model = change.earlierModel ?? testModel;
+        await earlier.streamGuards.onModelRequest(model, change.earlier);
+        if (change.refused) {
+          const refused = await createFixture(provider);
+          await refused.streamGuards.onModelRequest(otherModel, base);
+        }
       }
       if (change.compacted) {
         declarePromptHistoryRewrite({ sessionId, sessionKey, reason: "compaction" });
