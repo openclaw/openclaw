@@ -1,4 +1,3 @@
-// Memory Host SDK tests cover read file shared behavior.
 import { describe, expect, it } from "vitest";
 import { buildMemoryReadResult, buildMemoryReadResultFromSlice } from "./read-file-shared.js";
 
@@ -137,5 +136,20 @@ describe("memory read result slicing", () => {
       lines: 1,
       truncated: true,
     });
+  });
+
+  it("keeps the continuation notice for truncated blank lines", () => {
+    const relPath = "memory/test.md";
+    const notice = "\n\n[More content available. Use from=2 to continue.]";
+    const base = { status: "ok", path: relPath, from: 1, truncated: true };
+    const blank = { ...base, text: notice, lines: 1, nextFrom: 2 };
+    const cases = [
+      { content: "\nline 2\n", relPath, from: 1, lines: 1 },
+      { content: `\n${"x".repeat(12_001)}\n`, relPath },
+    ];
+    expect(cases.map((params) => buildMemoryReadResult(params))).toEqual([blank, blank]);
+    const empty = { selectedLines: [], relPath, startLine: 1, moreSourceLinesRemain: true };
+    const emptyResult = buildMemoryReadResultFromSlice(empty);
+    expect(emptyResult).toEqual({ ...base, text: "", lines: 0, nextFrom: 1 });
   });
 });

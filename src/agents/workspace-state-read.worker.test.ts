@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { useWorkspaceFilesystemBlock } from "../../test/helpers/workspace-filesystem-block.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
@@ -21,6 +21,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { DuplicateAgentError } from "./agent-create-error.js";
 import { resolveBootstrapFilesForPreparation as bootstrap } from "./bootstrap-files.js";
+import { waitForGate } from "./entered-gate.test-support.js";
 import { assertConfiguredWorkspaceStateReady as assertReady } from "./workspace-state-dirs.js";
 import * as workspaceGuard from "./workspace-state-guard.js";
 import { WorkspaceAliasRepointedError } from "./workspace-state-identity.js";
@@ -217,7 +218,6 @@ it("refuses commit when its owner retires during the worker filesystem observati
   const initial = await seed();
   const refusal = new Error("workspace owner retired during filesystem lookup");
   let current = true;
-  // The transaction observation runs first; hold the committing observation.
   const blocked = filesystemBlock.arm(dir, 2);
   const pending = merge(dir, milestone, 2_000, {
     assertCurrent: () => {
@@ -227,12 +227,10 @@ it("refuses commit when its owner retires during the worker filesystem observati
     },
   });
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(
-        blocked,
-        pending,
-        "Workspace worker did not reach its committing filesystem observation",
-      ),
+    await waitForGate(
+      blocked,
+      pending,
+      "Workspace worker did not reach its committing filesystem observation",
       signal,
     );
     current = false;
@@ -294,7 +292,6 @@ it("keeps captured first-writer setup milestones across queued merges and reopen
   next.setupCompletedAt = "2026-07-17T02:00:00.000Z";
   const second = merge(dir, next, 3_000);
   try {
-    // Release the slow observation once its follower is queued or has already overtaken it.
     await withinTest(release.promise, signal);
     expect((await first).setupCompletedAt).toBe(completedAt);
     expect((await second).setupCompletedAt).toBe(completedAt);
@@ -395,7 +392,6 @@ it.each([false, true])("prepares bootstrap without SQL: completed=%s", async (co
   expect(files.find((file) => file.name === "AGENTS.md")?.content).toContain(
     "Synthetic agent instructions.",
   );
-  // Preparation treats read errors as incomplete setup, so success alone is insufficient.
   expect(files.some((file) => file.name === "BOOTSTRAP.md")).toBe(!completed);
 });
 

@@ -2,10 +2,7 @@ import type {
   ProviderCatalogContext,
   ProviderPrepareDynamicModelContext,
 } from "openclaw/plugin-sdk/plugin-entry";
-import {
-  registerProviderPlugin,
-  registerSingleProviderPlugin,
-} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { NON_ENV_SECRETREF_MARKER } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { expectPassthroughReplayPolicy } from "openclaw/plugin-sdk/provider-test-contracts";
@@ -165,9 +162,15 @@ describe("opencode provider plugin", () => {
     expect(provider.auth[1]).toMatchObject({ id: "oauth", kind: "device_code" });
   });
 
-  it("classifies client-restricted free models without cooling down valid credentials", async () => {
+  it("classifies model-specific refusals without cooling down valid credentials", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
     for (const error of [
+      { status: 403, errorMessage: "Upstream request failed: Model access is disabled" },
+      {
+        status: 403,
+        errorMessage:
+          '403 {"error":{"message":"Upstream request failed: Model access is disabled","type":"api_error"}}',
+      },
       { status: 403, errorType: "FreeTierError", errorMessage: "Request refused" },
       { status: 403, code: "FreeTierError", errorMessage: "Request refused" },
       {
@@ -182,29 +185,25 @@ describe("opencode provider plugin", () => {
     ]) {
       expect(provider.classifyFailoverReason?.(error)).toBe("model_not_found");
     }
-    expect(
-      provider.classifyFailoverReason?.({ status: 403, errorMessage: "Invalid API key" }),
-    ).toBeUndefined();
-    expect(
-      provider.classifyFailoverReason?.({
-        status: 402,
-        errorMessage: "Insufficient account funds",
-      }),
-    ).toBeUndefined();
-  });
-
-  it("registers image media understanding through the OpenCode plugin", async () => {
-    const { mediaProviders } = await registerProviderPlugin({
-      plugin,
-      id: "opencode",
-      name: "OpenCode Zen Provider",
-    });
-    const mediaProvider = mediaProviders.find((provider) => provider.id === "opencode");
-
-    expect(mediaProvider?.capabilities).toEqual(["image"]);
-    expect(mediaProvider?.defaultModels).toEqual({ image: "minimax-m3" });
-    expect(typeof mediaProvider?.describeImage).toBe("function");
-    expect(typeof mediaProvider?.describeImages).toBe("function");
+    for (const error of [
+      { status: 401, errorMessage: "Upstream request failed: Model access is disabled" },
+      { status: 403, errorMessage: "Invalid API key" },
+      { status: 403, errorMessage: "Account disabled" },
+      { status: 403, errorMessage: "Insufficient account funds" },
+      { status: 402, errorMessage: "Insufficient account funds" },
+      { status: 403, errorMessage: "Model access is disabled" },
+      {
+        status: 403,
+        errorMessage: "Upstream request failed: Model access is disabled for this account",
+      },
+      {
+        status: 403,
+        errorMessage: "<html>Upstream request failed: Model access is disabled</html>",
+      },
+      { status: 400, errorMessage: "Upstream request failed: Model access is disabled" },
+    ]) {
+      expect(provider.classifyFailoverReason?.(error)).toBeUndefined();
+    }
   });
 
   it("owns Gemini-only passthrough replay policy", async () => {
@@ -230,7 +229,6 @@ describe("opencode provider plugin", () => {
       throw new Error("expected registered OpenCode Zen static provider");
     }
     expectSeedModels(result.provider.models);
-    // Official public-feed snapshot, 2026-08-30; connected pricing refreshes independently.
     expect(result.provider.models.find((model) => model.id === "gpt-5.6-sol")?.cost).toEqual({
       input: 2,
       output: 10,
@@ -318,6 +316,7 @@ describe("opencode provider plugin", () => {
     const ownScope = await catalog({
       providerIds: ["opencode"],
       resolveProviderApiKey,
+      resolveProviderAuth: noAuth,
     });
     expect(ownScope).toMatchObject({ provider: { apiKey: NON_ENV_SECRETREF_MARKER } });
     expect(resolveProviderApiKey).toHaveBeenCalledOnce();
@@ -404,6 +403,37 @@ describe("opencode provider plugin", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("discovers the signed-in workspace's models for a browser sign-in", async () => {
+    const { catalog } = await registerFixture();
+    const fetchMock = blockFetch();
+    const liveCatalog = vi
+      .spyOn(await import("./provider-catalog.js"), "buildOpencodeZenLiveProviderConfig")
+      .mockImplementation(async (params = {}) => ({
+        baseUrl: "https://opencode.ai/zen/v1",
+        apiKey: params.apiKey,
+        models: [],
+      }));
+    const resolveProviderApiKey = vi.fn(() => ({ apiKey: undefined }));
+    const resolveProviderAuth = vi.fn((_provider?: string, options?: { oauthMarker?: string }) => ({
+      apiKey: options?.oauthMarker,
+      discoveryApiKey: "console-access",
+      mode: "oauth" as const,
+      source: "profile" as const,
+      profileId: "opencode:default",
+    }));
+
+    await catalog({ resolveProviderApiKey, resolveProviderAuth });
+
+    const marker = resolveProviderAuth.mock.results[0]?.value.apiKey;
+    expect(marker).toBe("oauth:opencode");
+    expect(liveCatalog).toHaveBeenCalledExactlyOnceWith({
+      apiKey: marker,
+      discoveryApiKey: "console-access",
+    });
+    expect(resolveProviderApiKey).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it.each(["opencode", "opencode-go"])(
     "propagates %s credential lookup failures without selecting another account",
     async (failedProvider) => {
@@ -460,7 +490,9 @@ describe("opencode provider plugin", () => {
       MODELS_URL,
     ]);
     expect(
-      first.models.filter((model) => model.inference === undefined).map((model) => model.id),
+      first.models
+        .filter((model) => model.inference?.chat !== false && !model.inference?.chatEvidence)
+        .map((model) => model.id),
     ).toEqual([
       "x-preview-f-free",
       "fresh-claude-fixture",

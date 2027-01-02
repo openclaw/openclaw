@@ -6,7 +6,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { uploadEmojiDiscord, uploadStickerDiscord } from "./send.emojis-stickers.js";
 import { makeDiscordRest, requestBody, type MockCallSource } from "./send.test-harness.js";
 
-// 1x1 PNG so the real media loader sniffs an upload-eligible content type.
 const PNG_BYTES = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6nKsAAAAASUVORK5CYII=",
   "base64",
@@ -31,8 +30,6 @@ describe("guild asset uploads enforce the sender-scoped media policy", () => {
   const sticker = (mediaUrl: string) => ({ ...asset(mediaUrl), description: "sticker", tags: "x" });
 
   beforeAll(async () => {
-    // The denied source lives under a default media root, so only the sender-scoped
-    // policy can keep it out of the outbound upload.
     const defaultRoot = resolvePreferredOpenClawTmpDir();
     await fs.mkdir(defaultRoot, { recursive: true });
     tmpDir = await fs.realpath(await fs.mkdtemp(path.join(defaultRoot, "discord-media-policy-")));

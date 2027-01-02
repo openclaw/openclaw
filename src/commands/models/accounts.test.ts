@@ -320,6 +320,40 @@ describe("personal model account CLI over an identified Gateway connection", () 
     );
   });
 
+  it("keeps the local Gateway in next-page advice without printing a custom URL", async () => {
+    const page = {
+      profileId: PROFILE_ID,
+      accounts: [
+        {
+          authProfileId: ACCOUNT_ID,
+          provider: "openai",
+          label: "Work",
+          authType: "oauth",
+          selected: true,
+        },
+      ],
+      nextCursor: ACCOUNT_ID,
+      links: connected.links,
+    };
+    await withGateway(
+      ({ method }) => (method === "users.listModelAccounts" ? page : undefined),
+      async ({ port, url }) => {
+        const local = runtime();
+        await modelsAccountsListCommand({ port }, local);
+        expect(local.log).toHaveBeenCalledWith(
+          `Next page: openclaw --profile default models accounts list --port ${port} --cursor ${ACCOUNT_ID}`,
+        );
+        const remote = runtime();
+        await modelsAccountsListCommand({ url }, remote);
+        expect(remote.log).toHaveBeenCalledWith(
+          `Next page: repeat the same command with --cursor ${ACCOUNT_ID} instead of any previous cursor.`,
+        );
+        expect(remote.log.mock.calls.flat().join(" ")).not.toContain(url);
+      },
+      { env: { OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: undefined } },
+    );
+  });
+
   it("uses a credential-free explicit URL without leaking ambient, configured, or other-edge auth", async () => {
     const page = {
       profileId: PROFILE_ID,
@@ -467,6 +501,19 @@ describe("personal model account CLI over an identified Gateway connection", () 
         expectNoPrompt();
       },
     );
+  });
+
+  it("forwards the shipped --method device-code alias for the Gateway to resolve", async () => {
+    await withAuthGateway({ status: () => connected }, async ({ port, requests }) => {
+      await modelsAccountsLoginCommand(
+        { port, provider: "openai", method: "device-code" },
+        runtime(),
+      );
+      expect(requestData(requests)).toContainEqual(
+        authRpc("start", { profileId: PROFILE_ID, provider: "openai", method: "device-code" }),
+      );
+      expectNoPrompt();
+    });
   });
 
   it("rejects non-TTY sign-in without consuming input", async () => {

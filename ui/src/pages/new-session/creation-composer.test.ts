@@ -22,7 +22,11 @@ import {
 import { retainCreatedComposer, takeCreatedComposer } from "./creation-composer-registry.ts";
 import { CreationComposer as CreationComposerView } from "./creation-composer-render.tsx";
 import { CreationComposer } from "./creation-composer.ts";
-import { createDraftFixture, registerTextPayload } from "./draft-submission-flow.test-support.ts";
+import {
+  createDraftFixture,
+  registerTextPayload,
+  resetSubmissionMocks,
+} from "./draft-submission-flow.test-support.ts";
 import { StartedSessionNavigation } from "./started-session-navigation.ts";
 
 const sessionKey = "agent:main:canonical";
@@ -40,11 +44,7 @@ function fixture(incognito = false) {
   return { context, request, composer };
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  localStorage.clear();
-  sessionStorage.clear();
-});
+afterEach(resetSubmissionMocks);
 
 describe("creation-owned follow-up input", () => {
   it("replaces the input owner and keeps its background fade through replacement and removal", async () => {

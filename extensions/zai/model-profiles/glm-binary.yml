@@ -1,0 +1,17 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: zai-glm-binary
+extends: openclaw/base
+appliesTo:
+  providers: [zai]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: "off"

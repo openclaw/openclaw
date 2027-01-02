@@ -2,12 +2,42 @@ import { createMemo, createSignal, type Accessor } from "solid-js";
 import {
   currentConfigConnectionEpoch,
   currentConfigRead,
+  currentSavedConfig,
   type RuntimeConfigState,
 } from "../../lib/config/config-state-model.ts";
 import type { DevicesPageDataState } from "../../lib/nodes/page-operations.ts";
 import type { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 
 export type DevicePolicyRead = { scope: Accessor<unknown>; value: Accessor<void> };
+
+export function savedDeviceConfig(config: RuntimeConfigState) {
+  return config.configSnapshot?.valid &&
+    !config.configReadFailed &&
+    !config.configRecoveryError &&
+    !config.configNeedsApply
+    ? currentSavedConfig(config)
+    : null;
+}
+
+export function devicePolicyViewProps(
+  devices: DevicesPageDataState,
+  config: RuntimeConfigState,
+  connectedWithRead: boolean,
+) {
+  return {
+    savedConfig: connectedWithRead ? savedDeviceConfig(config) : null,
+    configLoading: config.configLoading,
+    configSaving: config.configSaving,
+    configFormMode: config.configFormMode,
+    execApprovalsLoading: devices.execApprovalsLoading,
+    execApprovalsSaving: devices.execApprovalsSaving,
+    execApprovalsDirty: devices.execApprovalsDirty,
+    gatewayHostDefaults: devices.gatewayHostDefaults,
+    execApprovalsForm: devices.execApprovalsForm,
+    execApprovalsError: devices.execApprovalsError,
+    execApprovalsSavedNotice: devices.execApprovalsSavedNotice,
+  };
+}
 
 export function createDevicePolicyReads(options: {
   state: Accessor<DevicesPageDataState>;
@@ -76,7 +106,6 @@ export function createDevicePolicyReads(options: {
       return Promise.resolve();
     }
     return read.settled.then((result) => {
-      // A failed reload must preserve the editable last-good bindings and draft.
       if (!result.ok && currentConfigRead(current.state) === read && !options.hasConfig()) {
         throw new Error(result.error);
       }

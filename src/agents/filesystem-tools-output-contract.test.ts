@@ -283,7 +283,7 @@ it("validates edit changed and no-op results", async () => {
   await expectResult(tool, edit("before"), { changed: true });
   await expectResult(tool, edit("after"), { changed: false }, true);
   expect(compactToolOutputHint(tool.outputSchema)).toBe(
-    "{ changed: false } | { changed: true; diff: string; patch: string; firstChangedLine?: number }",
+    "{ changed: false } | { changed: true; diff: string; firstChangedLine?: number }",
   );
 });
 
@@ -297,10 +297,27 @@ it("validates write created, overwrite, unknown-state, and no-op results", async
   const large = "x".repeat(1024 * 1024 + 1);
   await write("large.txt", large);
   await check("large.txt", "replacement\n", { changed: true, created: false }, true);
-  await check("large-created.txt", large, { changed: true, created: true }, true);
+  await check(
+    "large-created.txt",
+    large,
+    { changed: true, created: true, whitespaceWordCount: 1 },
+    true,
+  );
+  await check(
+    "draft.md",
+    "Hello world",
+    { changed: true, created: true, whitespaceWordCount: 2 },
+    true,
+  );
+  await check("draft.md", "Hello world", { changed: false, whitespaceWordCount: 2 }, true);
+  await check("draft.md", "Hello again world", {
+    changed: true,
+    created: false,
+    whitespaceWordCount: 3,
+  });
   expectContract(tool, { changed: true });
   expect(compactToolOutputHint(tool.outputSchema)).toBe(
-    "{ changed: false } | { changed: true; created: true; diff: string; patch: string; firstChangedLine?: number } | { changed: true; created: false; diff: string; patch: string; firstChangedLine?: number } | { changed: true; created?: boolean }",
+    "{ changed: false; whitespaceWordCount?: number } | { changed: true; created: false; diff: string; firstChangedLine?: number; whitespaceWordCount?: number } | { changed: true; created?: boolean; whitespaceWordCount?: number }",
   );
 });
 

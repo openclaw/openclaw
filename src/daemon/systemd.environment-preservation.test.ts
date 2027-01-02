@@ -22,7 +22,6 @@ import {
 import { buildSystemdUnit, parseSystemdInlineEnvironment } from "./systemd-unit.js";
 
 vi.mock("./exec-file.js", () => ({ execFileUtf8: vi.fn() }));
-// Native responses are fixtures; no host service manager or runtime probe is contacted.
 vi.mock("./systemd-user-transport.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./systemd-user-transport.js")>()),
   resolveSystemdUserTransport: vi.fn(async () => undefined),
@@ -112,6 +111,79 @@ it.skipIf(process.platform === "win32").each(["api_key", "token"] as const)(
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "repairs persisted secret references across an audited reinstall and keeps operator settings",
+  async () => {
+    const home = await fs.realpath(tempDirs.make("systemd-stale-secret-sentinel-"));
+    const stateDir = path.join(home, "state");
+    const env = { HOME: home, OPENCLAW_STATE_DIR: stateDir };
+    const unitPath = resolveSystemdUnitPath(env);
+    const envFilePath = resolveSystemdEnvironmentFilePath({ stateDir });
+    const wrapperPath = path.join(home, "openclaw-wrapper");
+    await fs.writeFile(wrapperPath, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const programArguments = [wrapperPath, "gateway", "--port", "18789"];
+    await fs.mkdir(path.dirname(unitPath), { recursive: true, mode: 0o700 });
+    await fs.mkdir(stateDir, { mode: 0o700 });
+    await fs.writeFile(
+      unitPath,
+      buildSystemdUnit({ programArguments, environmentFiles: [envFilePath] }),
+      { mode: 0o600 },
+    );
+    await fs.writeFile(
+      envFilePath,
+      [
+        "OPENAI_API_KEY=oc-sent-v2.fixture.end",
+        "REQUESTS_CA_BUNDLE=/state/secret-egress-proxy/gateway-expired/trust-bundle.pem",
+        "OPERATOR_VALUE=keep",
+        "",
+      ].join("\n"),
+      { mode: 0o600 },
+    );
+    mockSystemdManagerSnapshot({
+      programArguments,
+      fragmentPath: unitPath,
+      environment: [],
+      environmentFiles: [[envFilePath, false]],
+    });
+
+    const command = expectDefined(await readSystemdServiceExecStart(env), "installed service");
+    expect(command.environment?.OPENAI_API_KEY).toBe("oc-sent-v2.fixture.end");
+    const plan = await buildGatewayInstallPlan({
+      env,
+      port: 18789,
+      runtime: "node",
+      runtimePath: "/usr/bin/node",
+      platform: "linux",
+      wrapperPath,
+      authStore: { version: 1, profiles: {} },
+      existingEnvironment: command.environment,
+      existingEnvironmentValueSources: command.environmentValueSources,
+    });
+    const audit = await auditGatewayServiceConfig({
+      env,
+      command,
+      expectedCommand: plan,
+      expectedServicePath: plan.environment.PATH,
+      platform: "linux",
+    });
+    expect(audit.definitionDrift).toContainEqual(
+      expect.objectContaining({ kind: "outdated", key: "Environment.OPENAI_API_KEY" }),
+    );
+    expect(audit.definitionDrift).not.toContainEqual(
+      expect.objectContaining({ kind: "unknown-edit", key: "Environment.OPENAI_API_KEY" }),
+    );
+    expect(JSON.stringify(audit)).not.toContain("oc-sent-v2.fixture.end");
+    await stageSystemdService({ env, stdout: new PassThrough(), ...plan });
+    expect(await fs.readFile(envFilePath, "utf8")).toBe("OPERATOR_VALUE=keep\n");
+    expect((await fs.stat(envFilePath)).mode & 0o777).toBe(0o600);
+    expect(await fs.readFile(unitPath, "utf8")).not.toContain("OPENAI_API_KEY");
+    const repaired = expectDefined(await readSystemdServiceExecStart(env), "reinstalled service");
+    expect(repaired.environment?.OPENAI_API_KEY).toBeUndefined();
+    expect(repaired.environment?.REQUESTS_CA_BUNDLE).toBeUndefined();
+    expect(repaired.environment?.OPERATOR_VALUE).toBe("keep");
+  },
+);
+
 function mockSystemdManagerSnapshot(
   snapshot: SystemdManagerSnapshotFixture & { fragmentPath: string },
 ) {
@@ -130,7 +202,11 @@ function mockSystemdManagerSnapshot(
     } else if (command === "systemctl" && args[0] === "--user" && args[1] === "show") {
       stdout =
         "After=network-online.target\nWants=network-online.target\nRestartUSec=5s\nKillMode=mixed\nLoadState=loaded\nTimeoutStopUSec=330s\nDelegate=yes\nDelegateSubgroup=gateway\n";
-    } else if (command === "systemctl" && args[0] === "--user" && args[1] === "status") {
+    } else if (
+      command === "systemctl" &&
+      args[0] === "--user" &&
+      (args[1] === "status" || args[1] === "daemon-reload")
+    ) {
       stdout = "";
     } else {
       throw new Error(`Unexpected native fixture request: ${command} ${args.join(" ")}`);
@@ -138,6 +214,39 @@ function mockSystemdManagerSnapshot(
     return { code: 0, termination: "exit", stdout, stderr: "" };
   });
 }
+
+it.skipIf(process.platform === "win32").each(["LoadUnit", "drop-in"])(
+  "stops command inspection when %s spends the remaining budget",
+  async (stage) => {
+    const env = { HOME: tempDirs.make("systemd-deadline-") };
+    const unit = resolveSystemdUnitPath(env);
+    const dropIn = `${unit}.d/first.conf`;
+    const file = path.join(env.HOME, "override.env");
+    await fs.mkdir(path.dirname(dropIn), { recursive: true });
+    await fs.writeFile(unit, "[Service]\nExecStart=node gateway\n");
+    await fs.writeFile(dropIn, `[Service]\nEnvironmentFile=${file}\n`);
+    await fs.writeFile(file, "PORT=1234\n");
+    mockSystemdManagerSnapshot({
+      programArguments: ["node", "gateway"],
+      fragmentPath: unit,
+      dropInPaths: [dropIn, `${unit}.d/next.conf`],
+      environmentFiles: [[file, false]],
+    });
+    const reads = vi.spyOn(fs, "readFile");
+    const queries = vi.mocked(execFileUtf8).mock.calls;
+    const checkDeadline = () => {
+      if (stage === "LoadUnit" ? queries.length : reads.mock.calls.some(([p]) => p === dropIn)) {
+        throw new Error("expired");
+      }
+      return 5000;
+    };
+    await readSystemdServiceExecStart(env, { checkDeadline });
+    expect(queries).toHaveLength(stage === "LoadUnit" ? 1 : 3);
+    expect(reads.mock.calls.map(([p]) => p)).toEqual(
+      stage === "LoadUnit" ? [unit] : [unit, dropIn],
+    );
+  },
+);
 
 it.skipIf(process.platform === "win32").each([
   {

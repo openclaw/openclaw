@@ -14,6 +14,7 @@ import { createMethodRequest, createStateWithRequest } from "./cron.test-support
 import { loadCronStatus, retireCronStatusFeedback } from "./editor-status.ts";
 import {
   addCronJob,
+  getCronFeedback,
   cancelCronEdit,
   toggleCronJob,
   invalidateCronRefresh,
@@ -21,6 +22,7 @@ import {
   runCronJob,
   startCronEdit,
 } from "./index.ts";
+import { receiveCronInventoryEvent } from "./inventory-connection.ts";
 import { loadCronRuns, updateCronRunsFilter } from "./runs.ts";
 
 const requireRecord = createRequireRecord("record", "expected-label-record");
@@ -30,6 +32,7 @@ function runEntry(jobId: string, ts: number) {
 }
 
 describe("cron controller", () => {
+  const nextPage = { cronJobsTotal: 2, cronJobsHasMore: true, cronJobsNextOffset: 1 };
   it("retains the accepted page when the latest queued search fails", async () => {
     const retained = createCronJob("retained", "Retained");
     const superseded = createDeferred<CronJobsListResult>();
@@ -41,9 +44,7 @@ describe("cron controller", () => {
     const state = createStateWithRequest(request, {
       cronJobs: [retained],
       cronJobsSnapshotRevision: "accepted",
-      cronJobsTotal: 2,
-      cronJobsHasMore: true,
-      cronJobsNextOffset: 1,
+      ...nextPage,
       cronJobsQuery: "old",
     });
     const pending = loadCronJobsPage(state, { tableFilters: true });
@@ -75,9 +76,7 @@ describe("cron controller", () => {
     const state = createStateWithRequest(request, {
       cronJobs: [createCronJob("private-job", "Private job")],
       cronJobsSnapshotRevision: "private-snapshot",
-      cronJobsTotal: 2,
-      cronJobsHasMore: true,
-      cronJobsNextOffset: 1,
+      ...nextPage,
     });
     const read = loadCronJobsPage(state, { append: true });
     await loadCronJobsPage(state);
@@ -95,17 +94,14 @@ describe("cron controller", () => {
   });
 
   it.each([false, true])("appends from the accepted snapshot (changed=%s)", async (changed) => {
-    const stale = createCronJob("stale", "Stale");
-    const stable = createCronJob("stable", "Stable");
-    const current = createCronJob("current", "Current");
+    const stale = createCronJob("stale", "A Stale");
+    const stable = createCronJob("stable", "B Stable");
+    const current = createCronJob("current", "C Current");
     const page = (jobs: CronJob[], revision: string, overrides: Partial<CronJobsListResult> = {}) =>
       cronJobsListResponse(jobs, { snapshotRevision: revision, limit: 2, ...overrides });
     const responses = [
       page([stale, stable], "revision-a", { total: 3, hasMore: true, nextOffset: 2 }),
-      page(changed ? [] : [current], changed ? "revision-b" : "revision-a", {
-        total: changed ? 2 : 3,
-        offset: 2,
-      }),
+      page([current], "revision-a", { total: 3, offset: 2 }),
       ...(changed ? [page([stable, current], "revision-b")] : []),
     ];
     const offsets: number[] = [];
@@ -117,8 +113,12 @@ describe("cron controller", () => {
       }
       return response;
     });
-    const state = createStateWithRequest(request, { cronJobsLimit: 2 });
+    const state = createStateWithRequest(request, { cronJobsLimit: 2, cronJobsSortBy: "name" });
     await loadCronJobsPage(state);
+    expect(state.cronJobs.map((job) => job.id)).toEqual(["stale", "stable"]);
+    if (changed) {
+      receiveCronInventoryEvent(state.client!, { type: "event", event: "cron.inventory.changed" });
+    }
     await loadCronJobsPage(state, { append: true });
     expect(offsets).toEqual(changed ? [0, 2, 0] : [0, 2]);
     expect(state.cronJobs.map((job) => job.id)).toEqual(
@@ -152,22 +152,16 @@ describe("cron controller", () => {
 
   it.each([true, false])("reloads with the latest table-filter mode %s", async (tableFilters) => {
     const first = createDeferred<CronJobsListResult>();
-    const payloads: unknown[] = [];
-    const request = vi.fn(async (method: string, payload?: unknown) => {
-      if (method !== "cron.list") {
-        return {};
-      }
-      payloads.push(payload);
-      return payloads.length === 1 ? first.promise : cronJobsListResponse();
-    });
+    const list = vi
+      .fn(async (_payload?: unknown) => cronJobsListResponse())
+      .mockReturnValueOnce(first.promise);
+    const request = createMethodRequest({}, { "cron.list": list });
     const state = createStateWithRequest(
       request,
       tableFilters
         ? {
             cronJobsSnapshotRevision: "revision-a",
-            cronJobsTotal: 2,
-            cronJobsHasMore: true,
-            cronJobsNextOffset: 1,
+            ...nextPage,
           }
         : { cronJobsScheduleKindFilter: "cron", cronJobsLastStatusFilter: "unknown" },
     );
@@ -178,23 +172,21 @@ describe("cron controller", () => {
     if (!tableFilters) {
       await loadCronJobsPage(state);
     }
-    first.resolve(
-      cronJobsListResponse(
-        [],
-        tableFilters ? { snapshotRevision: "revision-b", total: 1, offset: 1 } : {},
-      ),
-    );
+    first.resolve(cronJobsListResponse());
     await pending;
-    expect(payloads[0]).toMatchObject({ offset: tableFilters ? 1 : 0 });
-    expect(payloads[1]).toMatchObject({ offset: 0 });
+    expect(list.mock.calls[0]?.[0]).toMatchObject({
+      offset: 0,
+      scheduleKind: "all",
+      lastRunStatus: "all",
+    });
     if (tableFilters) {
-      expect(payloads[1]).toMatchObject({ scheduleKind: "cron", lastRunStatus: "unknown" });
-    } else {
-      for (const field of ["scheduleKind", "lastRunStatus", "trigger"]) {
-        expect(payloads[1]).not.toHaveProperty(field);
-      }
+      expect(list.mock.calls[1]?.[0]).toMatchObject({
+        offset: 0,
+        scheduleKind: "cron",
+        lastRunStatus: "all",
+      });
     }
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(tableFilters ? 2 : 1);
     expect(state).toMatchObject({
       cronJobsReloadPending: false,
       cronJobsReloadPendingTableFilters: false,
@@ -317,7 +309,10 @@ describe("selected automation runtime refresh", () => {
         pending.reject(new Error("Reconciliation unavailable"));
         expect(await mutation).toBe(true);
         await queued;
-        expect(state.cronError).toBe("Reconciliation unavailable");
+        expect(state.cronError).toBe(
+          readMethod === "cron.get" ? "Reconciliation unavailable" : null,
+        );
+        expect(state.cronStatusError).toBeNull();
         return;
       }
       const activeRead = read ?? refresh();
@@ -339,12 +334,17 @@ describe("selected automation runtime refresh", () => {
       await mutation;
       const expectedFeedback =
         operation === "run" ? "Run queued. Run ID: queued-run" : "Update rejected by Gateway";
-      expect(state[operation === "run" ? "cronNotice" : "cronError"]).toBe(expectedFeedback);
+      expect(getCronFeedback(state, operation === "run" ? "cronNotice" : "cronError")).toBe(
+        expectedFeedback,
+      );
       if (!failWhileBusy) {
         pending.reject(new Error("Older refresh failed"));
       }
       await Promise.all([activeRead, queued]);
-      expect(state[operation === "run" ? "cronNotice" : "cronError"]).toBe(expectedFeedback);
+      expect(getCronFeedback(state, operation === "run" ? "cronNotice" : "cronError")).toBe(
+        expectedFeedback,
+      );
+      expect(state.cronStatusError).toBeNull();
       expect(state.cronEditingJob).toBe(job);
     },
   );

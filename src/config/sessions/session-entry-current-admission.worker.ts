@@ -39,14 +39,13 @@ import { captureSessionExecutionPolicy } from "./session-entry-execution-policy.
 import { captureSessionEntryReadSource } from "./session-entry-read-source.js";
 import { assertSessionStoreReadCandidate } from "./session-store-read-candidates.js";
 
-// One last-key/read-policy projection per native handle; the revision owner invalidates its facts.
 const currentEntryReads = new WeakMap<
   EngineConnection,
   {
     sessionKey: string;
     lookup: "exact" | "logical";
     sessionIdLookup?: string;
-    projection?: "capability";
+    projection?: SessionEntryCurrentSource["projection"];
     read: () => SessionEntryCurrentFacts | undefined;
   }
 >();
@@ -77,6 +76,10 @@ function createCurrentEntryRead(
             : readExactSessionEntryRow(database, sessionKey, "list", "canonical")?.entry;
       if (!current || options.projection === "capability") {
         entry = current ? projectSessionEntryCapabilityFacts(current) : undefined;
+        return true;
+      }
+      if (options.projection === "lineage") {
+        entry = { sessionId: current.sessionId, previousSessionId: current.previousSessionId };
         return true;
       }
       entry = {
@@ -159,7 +162,6 @@ function assertSessionEntryCurrentNativeSource(
   }
 }
 
-/** Native facts constrain the existing synchronous grant; no read snapshot outlives the request. */
 export function requestSessionEntryCurrentAdmission(
   source: SessionEntryCurrentSource | undefined,
   request: SqliteWorkerAdmissionRequest,
@@ -187,7 +189,6 @@ export function requestSessionEntryCurrentAdmission(
     };
     requestAdmission({ ...request, facts });
     assertSessionEntryCurrentNativeSource(source, database);
-    // A writer receipt invalidates cached facts, not necessarily this session's ownership.
     if (
       !isDeepStrictEqual(
         entry,
@@ -211,7 +212,6 @@ export function requestSessionEntryCurrentAdmission(
   }
 }
 
-/** Keep every original source live through the common grant and recheck each after it settles. */
 export function requestSessionEntriesCurrentAdmission(
   sources: readonly SessionEntryCurrentSource[] | undefined,
   request: SqliteWorkerAdmissionRequest,
@@ -227,7 +227,6 @@ export function requestSessionEntriesCurrentAdmission(
   enter(0, request);
 }
 
-/** Canonical entry currency reuses parsed facts only at the same native connection revision. */
 export function readSessionEntryCurrentFacts(request: {
   database: { agentId: string; path: string };
   scope: { agentId?: string; sessionKey: string; env?: NodeJS.ProcessEnv };

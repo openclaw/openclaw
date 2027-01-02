@@ -1,15 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/responses-reasoning-state.ts
- *   --baseline packages/ai/src/transports/.reasoning-state-baseline.ts [--rounds 20]
- * Preserve the original reasoning-state module beside its owner before editing.
- * Five counterbalanced A/B/A/A samples; timing and GC-inclusive allocation are separate.
- * 48 nested tool schemas, four interleaved sessions, five growing continued turns,
- * 200/2,000 starting history items. Both arms use identical prepared object identities;
- * warm fixtures and shared SHA checkpoints precede sampling.
- * Accept identical persisted state and continuation decisions, >=10% lower owner
- * allocation and no CPU regression. Composed turns include continuation resolution;
- * neither measurement includes network, Gateway, request encoding or commit accounting.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";

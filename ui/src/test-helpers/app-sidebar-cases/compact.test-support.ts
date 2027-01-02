@@ -35,6 +35,7 @@ export async function startCatalog(sidebar: SidebarLifecycleState) {
 
 export async function settleCatalog(sidebar: SidebarLifecycleState, elapsedMs = 0) {
   await vi.advanceTimersByTimeAsync(elapsedMs);
+  await vi.dynamicImportSettled();
   await sidebar.updateComplete;
 }
 

@@ -15,7 +15,6 @@ const check = (source: string, extra: { state?: string | null; nextState?: strin
     wasm,
   );
 
-// Each case reproduces a widget a real model sent that Telegram showed broken (live E2E, 2026-11-10).
 describe("Telegram widget trial run", () => {
   it("passes a working widget with taps, timers, Intl and state", async () => {
     const source = `<div id=n></div><div class=row><button id=b onclick="vote()">Vote</button></div>
@@ -78,10 +77,8 @@ TelegramWidget.onEvent('chatDataChanged',draw);draw();</script>`;
       errors: [],
     });
     const spans = Array.from({ length: 17 }, () => `<span class=cell>1</span>`).join("");
-    // A wide-screen media rule never applies in the bubble.
     const media = `<style>@media(min-width:700px){span{opacity:.5}}</style>${spans}`;
     expect(await check(media)).toEqual({ errors: [], warnings: [] });
-    // A more specific opaque rule overrides the translucent one, as in CSS.
     expect(await check(`<style>.cell{opacity:1} span{opacity:.5}</style>${spans}`)).toMatchObject({
       errors: [],
     });

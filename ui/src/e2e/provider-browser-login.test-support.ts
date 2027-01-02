@@ -4,6 +4,8 @@ import { createServer } from "node:https";
 import { createServer as createTcpServer } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Page } from "playwright";
+import { expect } from "vitest";
 import type { OpenClawConfig } from "../../../src/config/types.openclaw.ts";
 import {
   PROXY_FIXTURE_CERTIFICATE,
@@ -15,6 +17,7 @@ import {
   type OpenClawTestInstance,
 } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
+import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 
 export const loginProvider = "browser-login-fixture";
 const loginCredential = "synthetic-browser-login-key";
@@ -33,7 +36,12 @@ export type ProviderBrowserLoginOptions = {
   cwd?: string;
   entrypoint?: string[];
   bootstrap?: ProviderBrowserLoginBootstrap;
+  firstRun?: boolean;
+  beforeModelListing?: () => Promise<void>;
+  agents?: OpenClawConfig["agents"];
 };
+
+export const localModelName = "Local fixture model";
 
 export async function startProviderBrowserLoginFixture(options: ProviderBrowserLoginOptions = {}) {
   const instance = await createOpenClawTestInstance({
@@ -56,6 +64,7 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
   const authorizations: Array<{ state: string; redirect: string }> = [];
   const codes = new Map<string, string>();
   const requests: string[] = [];
+  const loginAgents: string[] = [];
   let edgeReservation: Awaited<ReturnType<typeof reserveTestPortListener>> | undefined;
   const provider = createServer(
     { key: PROXY_FIXTURE_KEY, cert: PROXY_FIXTURE_CERTIFICATE },
@@ -75,6 +84,7 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
               return response.writeHead(400).end("Unexpected callback origin");
             }
             authorizations.push({ state, redirect });
+            loginAgents.push(url.searchParams.get("agent") ?? "");
             response.setHeader("Content-Type", "text/html; charset=utf-8");
             return response.end(
               `<!doctype html><title>Fixture provider</title><h1>Authorize fixture account</h1><form action="/complete"><input type="hidden" name="state" value="${state}"><button>Approve sign-in</button></form>`,
@@ -113,6 +123,7 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
             return response.writeHead(401).end();
           }
           if (url.pathname === "/models") {
+            await options.beforeModelListing?.();
             json([
               {
                 id: "ready",
@@ -231,12 +242,39 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
         agents: {
           ownership: "explicit",
           entries: { main: {} },
-          defaults: {
-            model: `${loginProvider}/ready`,
-            modelPolicy: { allow: [`${loginProvider}/*`] },
-          },
+          defaults: options.firstRun
+            ? {}
+            : {
+                model: `${loginProvider}/ready`,
+                modelPolicy: { allow: [`${loginProvider}/*`] },
+              },
+          ...options.agents,
         },
-        models: { catalogRefresh: { enabled: false } },
+        models: {
+          catalogRefresh: { enabled: false },
+          ...(options.firstRun
+            ? {
+                providers: {
+                  "local-fixture": {
+                    baseUrl: providerOrigin,
+                    api: "openai-completions",
+                    apiKey: "local-fixture-key",
+                    models: [
+                      {
+                        id: "local",
+                        name: localModelName,
+                        reasoning: false,
+                        input: ["text"],
+                        contextWindow: 32768,
+                        maxTokens: 4096,
+                        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                      },
+                    ],
+                  },
+                },
+              }
+            : {}),
+        },
         cron: { enabled: false },
         logging: { file: path.join(root, "gateway-file.log") },
         plugins: {
@@ -246,7 +284,6 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
           slots: { memory: "none" },
         },
       });
-      // Hand off the socket while retaining its safe-port claim across Gateway restarts.
       if (reservation.listener.listening) {
         await reservation.releaseListener();
       }
@@ -285,10 +322,29 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
       baseUrl: `${loginOrigin}/`,
       edgePort,
       requests,
+      loginAgents,
       close,
     };
   } catch (error) {
     await close();
     throw error;
   }
+}
+
+export async function connectPairedGateway(
+  page: Page,
+  instance: OpenClawTestInstance,
+): Promise<void> {
+  const secret = page.getByLabel("Gateway secret", { exact: true });
+  await secret.waitFor();
+  await secret.fill(instance.gatewayToken);
+  await page.locator(".login-gate__connect").click();
+  await page.locator('[data-kind="pairing-required"]').waitFor();
+  const devices = await instance.cli(["devices", "list", "--json"]);
+  expect(devices.code, devices.stderr).toBe(0);
+  const pending = JSON.parse(devices.stdout).pending;
+  expect(pending).toHaveLength(1);
+  const approved = await instance.cli(["devices", "approve", pending[0].requestId]);
+  expect(approved.code, approved.stderr).toBe(0);
+  await waitForControlUiGatewayReady(page);
 }

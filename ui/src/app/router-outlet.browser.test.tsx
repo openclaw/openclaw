@@ -10,7 +10,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** The page throws from its body while `failing` holds, as a real render failure does. */
 function throwingRouter(options: { retainOnNavigate?: boolean; sharedOwner?: boolean } = {}) {
   const state = { failing: true };
   const FailingPage = () => {

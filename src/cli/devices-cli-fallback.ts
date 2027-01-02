@@ -7,35 +7,36 @@ import {
   readConnectPairingRequiredMessage,
   type ConnectPairingRequiredDetails,
 } from "../../packages/gateway-protocol/src/connect-error-details.js";
-import { buildGatewayConnectionDetails } from "../gateway/call.js";
+import {
+  buildGatewayConnectionDetails,
+  isGatewayCredentialsRequiredError,
+} from "../gateway/call.js";
 import type { DevicePairingList } from "../gateway/device-pairing-list.types.js";
 import { isLoopbackHost } from "../gateway/net.js";
 import { isGatewayTransportError } from "../gateway/transport-error.js";
+import { probePortUsage } from "../infra/ports-probe.js";
 import { formatPairingApproveCommand } from "./pairing-command-format.js";
 
 const FALLBACK_STATE_MISMATCH_MESSAGE =
   "Gateway requires device pairing, but local fallback pairing state does not contain the gateway request.";
 
-export function resolveLocalPairingFallback(
+export async function resolveLocalPairingFallback(
   opts: { url?: string },
   error: unknown,
-): { details: ConnectPairingRequiredDetails } | null {
-  // Local fallback is only safe for implicit loopback gateway URLs.
+  signal?: AbortSignal,
+): Promise<{ details: ConnectPairingRequiredDetails; notice: string } | null> {
   const message = normalizeLowercaseStringOrEmpty(normalizeErrorMessage(error));
   const details = readConnectPairingRequiredMessage(message);
-  // Socket-connect failures have no close code: the transport never dispatched
-  // a request. Unknown outcomes and protocol/auth failures cannot replay locally.
   const unreachable =
     isGatewayTransportError(error) &&
     error.kind === "closed" &&
     error.code === undefined &&
     error.requestDispatched !== true;
-  if (!details && !unreachable) {
+  const missingCredentials = isGatewayCredentialsRequiredError(error);
+  if (!details && !unreachable && !missingCredentials) {
     return null;
   }
   if (typeof opts.url === "string" && opts.url.trim().length > 0) {
-    // Explicit --url might point at a remote/tunneled gateway; never silently
-    // switch to local pairing files in that case.
     return null;
   }
   const connection = buildGatewayConnectionDetails();
@@ -43,7 +44,26 @@ export function resolveLocalPairingFallback(
     return null;
   }
   try {
-    return isLoopbackHost(new URL(connection.url).hostname) ? { details: details ?? {} } : null;
+    const url = new URL(connection.url);
+    if (!isLoopbackHost(url.hostname)) {
+      return null;
+    }
+    if (missingCredentials) {
+      const port = Number(url.port || (url.protocol === "wss:" ? 443 : 80));
+      if ((await probePortUsage(port, undefined, signal)) !== "free") {
+        return null;
+      }
+      const { readActiveGatewayLockIdentity } = await import("../infra/gateway-lock.js");
+      if (await readActiveGatewayLockIdentity({ requireInspection: true, signal })) {
+        return null;
+      }
+    }
+    return {
+      details: details ?? {},
+      notice: details
+        ? "Direct scope access failed; using local fallback."
+        : "Could not reach the Gateway; using local pairing state.",
+    };
   } catch {
     return null;
   }
@@ -56,10 +76,6 @@ export function buildFallbackStateMismatchError(
   const heading = details.requestId
     ? `${FALLBACK_STATE_MISMATCH_MESSAGE} Missing requestId: ${details.requestId}.`
     : FALLBACK_STATE_MISMATCH_MESSAGE;
-  // A populated local pending list means the CLI and gateway share this store:
-  // each rejected connect re-mints the request, so the held id is stale rather
-  // than foreign. Only an empty list suggests a genuinely different store, and
-  // shared-auth flags are only a fix when the gateway actually uses shared auth.
   const currentRequestId = pendingRequestIds[0];
   const guidance = currentRequestId
     ? [

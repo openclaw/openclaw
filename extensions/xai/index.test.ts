@@ -19,7 +19,8 @@ vi.mock("openclaw/plugin-sdk/provider-auth-runtime", () => providerAuthRuntimeMo
 
 import plugin from "./index.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
-import { buildLiveXaiProvider } from "./provider-catalog.js";
+import { buildLiveXaiOAuthProvider, buildLiveXaiProvider } from "./provider-catalog.js";
+import { applyXaiRuntimeModelCompat } from "./runtime-model-compat.js";
 import setupPlugin from "./setup-api.js";
 import { captureXaiRequest } from "./test-helpers.js";
 
@@ -221,6 +222,22 @@ describe("xai provider plugin", () => {
     expect(registeredProvider.fetchUsageSnapshot).toEqual(expect.any(Function));
   });
 
+  it.each(["", "oauth:xai"])(
+    "ignores anonymous and marker-only beta listings (%s)",
+    async (key) => {
+      const fetchGuard: LiveModelCatalogFetchGuard = async () => ({
+        response: Response.json({ data: [{ id: "grok-4.7" }, { id: "grok-5-beta" }] }),
+        finalUrl: "https://api.x.ai/v1/models",
+        release: async () => undefined,
+      });
+      const api = await buildLiveXaiProvider({ apiKey: key, fetchGuard });
+      const subscription = await buildLiveXaiOAuthProvider({ discoveryApiKey: key, fetchGuard });
+      for (const provider of [api, subscription]) {
+        expect(provider.models.map(({ id }) => id)).toEqual(["grok-4.7"]);
+      }
+    },
+  );
+
   it("shows every chat model the xAI API-key listing returns", async () => {
     const chatModels = ["grok-4.7", "grok-5-preview"];
     const release = vi.fn(async () => undefined);
@@ -300,6 +317,209 @@ describe("xai provider plugin", () => {
       }
     },
   );
+
+  const sourceSymbol = Symbol("profile");
+  const profileDefaults = {
+    models: [
+      { id: "grok-4.3", compat: { defaultThinkingLevel: "high", [sourceSymbol]: true } },
+      { id: "grok-4.7", compat: { defaultThinkingLevel: "low", [sourceSymbol]: true } },
+      { id: "absent", compat: { defaultThinkingLevel: "low", [sourceSymbol]: true } },
+    ],
+  } as const;
+
+  it.each(["api_key", "oauth", "token"] as const)(
+    "applies exact admitted defaults outside the %s catalog cache",
+    async (mode) => {
+      const subscription = mode !== "api_key";
+      if (mode === "oauth") {
+        mockXaiRuntimeOAuth();
+      }
+      const baseUrl = subscription ? proxyUrl : apiUrl;
+      const ctx = catalogContext(
+        { apiKey: "catalog-fixture", discoveryApiKey: "catalog-fixture", mode, source: "profile" },
+        { models: { providers: { xai: { baseUrl, models: [] } } } },
+      );
+      const fetchMock = stubXaiModels(
+        { id: "grok-4.3", api_backend: "responses" },
+        { id: "grok-4.3-preview", api_backend: "responses" },
+        {
+          id: "grok-4.7",
+          api_backend: "responses",
+          supports_reasoning_effort: true,
+          reasoning_efforts: ["low", "medium", "high", "xhigh"],
+        },
+      );
+      for (const enabled of [true, false]) {
+        const request = { ...ctx, manifestModelDefaults: enabled ? profileDefaults : undefined };
+        for (const hook of [registeredProvider.staticCatalog, registeredProvider.catalog]) {
+          const result = await hook?.run(request);
+          assert(result && "provider" in result);
+          const { provider } = result;
+          expect(provider.baseUrl).toBe(baseUrl);
+          const live = hook === registeredProvider.catalog;
+          const account = live && subscription;
+          const ids = provider.models.map((row) => row.id);
+          expect(ids).not.toContain("absent");
+          if (live) {
+            expect(ids).toContain("grok-4.3-preview");
+          }
+          const marked = provider.models.filter((row) =>
+            Reflect.has(row.compat ?? {}, sourceSymbol),
+          );
+          expect(marked.map((row) => row.id).toSorted()).toEqual(
+            !enabled ? [] : account ? ["grok-4.3"] : ["grok-4.3", "grok-4.7"],
+          );
+          const compat = (id: string) => provider.models.find((row) => row.id === id)?.compat;
+          expect(compat("grok-4.3")?.defaultThinkingLevel).toBe(enabled ? "high" : "low");
+          const frontier = compat("grok-4.7");
+          if (account) {
+            expect(frontier?.supportedReasoningEfforts).toEqual(["low", "medium", "high", "xhigh"]);
+            expect(frontier).not.toHaveProperty("defaultThinkingLevel");
+            expect(frontier).not.toHaveProperty("thinkingLevels");
+          } else {
+            expect(frontier?.defaultThinkingLevel).toBe(enabled ? "low" : "high");
+          }
+        }
+      }
+      expect(fetchMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    { supported: true, efforts: ["none", "low", "medium", "high"], account: true },
+    { supported: true, efforts: ["none", "high"], account: true },
+    { supported: true, efforts: ["unknown"], account: false },
+    { supported: false, efforts: ["high"], account: false },
+    { supported: undefined, efforts: ["high"], account: false },
+  ])(
+    "applies the Grok 4.3 default only outside a validated subscription list ($supported, $efforts)",
+    async ({ supported, efforts, account }) => {
+      mockXaiRuntimeOAuth();
+      const fetchMock = stubXaiModels({
+        id: "grok-4.3",
+        api_backend: "responses",
+        supports_reasoning_effort: supported,
+        reasoning_efforts: efforts,
+      });
+      for (const enabled of [true, false]) {
+        const result = await registeredProvider.catalog?.run({
+          ...catalogContext({ apiKey: undefined, mode: "oauth", source: "profile" }),
+          manifestModelDefaults: enabled ? profileDefaults : undefined,
+        });
+        assert(result && "provider" in result);
+        expect(result.provider.models.map((row) => row.id)).toEqual(["grok-4.3"]);
+        const compat = result.provider.models[0]?.compat;
+        expect(Reflect.has(compat ?? {}, sourceSymbol)).toBe(enabled && !account);
+        if (account) {
+          expect(compat?.supportedReasoningEfforts).toEqual(efforts);
+          expect(compat).not.toHaveProperty("thinkingLevels");
+          expect(compat).not.toHaveProperty("defaultThinkingLevel");
+        } else {
+          expect(compat?.defaultThinkingLevel).toBe(enabled ? "high" : "low");
+        }
+      }
+      expect(fetchMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    ["grok-4.7", "high", false],
+    ["grok-4.7", "high", true],
+    ["grok-4.3", "low", false],
+    ["grok-4.3", "low", true],
+  ] as const)(
+    "keeps ambiguous %s subscription rows unmarked (default %s, listed first %s)",
+    async (id, level, first) => {
+      mockXaiRuntimeOAuth();
+      const model = { id, api_backend: "responses" };
+      const listed = {
+        ...model,
+        supports_reasoning_effort: true,
+        reasoning_efforts: ["low", "medium"],
+      };
+      stubXaiModels(...(first ? [listed, model] : [model, listed]));
+      const result = await registeredProvider.catalog?.run({
+        ...catalogContext({ apiKey: undefined, mode: "oauth", source: "profile" }),
+        manifestModelDefaults: profileDefaults,
+      });
+      assert(result && "provider" in result);
+      const levels = result.provider.models.map(({ compat }) => {
+        expect(Reflect.has(compat ?? {}, sourceSymbol)).toBe(false);
+        return compat?.defaultThinkingLevel;
+      });
+      expect(levels).toStrictEqual(first ? [undefined, level] : [level, undefined]);
+    },
+  );
+
+  it.each([
+    { window: 256000, efforts: ["low", "medium", "high"] },
+    { window: 576000, efforts: ["low", "medium", "high", "max"] },
+  ])(
+    "respects the subscription's Grok 5 Beta window ($window) and listed efforts",
+    async ({ window, efforts }) => {
+      mockXaiRuntimeOAuth();
+      stubXaiModels({
+        id: "grok-5-beta",
+        api_backend: "responses",
+        context_window: window,
+        supports_reasoning_effort: true,
+        reasoning_efforts: efforts,
+      });
+      const { result } = await runXaiCatalog();
+      expect(result.models).toMatchObject([
+        {
+          id: "grok-5-beta",
+          contextWindow: window,
+          maxTokens: 128000,
+          compat: { supportedReasoningEfforts: efforts },
+        },
+      ]);
+      expect(result.models[0]?.compat).not.toHaveProperty("thinkingLevels");
+    },
+  );
+
+  it.each([
+    { row: {}, expected: ["low", "medium", "high"] },
+    { row: { context_window: 256000, supports_reasoning_effort: false }, expected: [] },
+    { row: { supports_reasoning_effort: true, reasoning_efforts: [] }, expected: [] },
+    {
+      row: { supports_reasoning_effort: true, reasoning_efforts: ["high", "max"] },
+      expected: ["high"],
+    },
+    {
+      row: { context_window: 576000, supports_reasoning_effort: true },
+      expected: ["low", "medium", "high"],
+    },
+    {
+      row: {
+        context_window: 576000,
+        supports_reasoning_effort: true,
+        reasoning_efforts: ["medium", "max"],
+      },
+      expected: ["medium", "max"],
+    },
+  ])("bounds Grok 5 Beta OAuth efforts for $row", async ({ row, expected }) => {
+    mockXaiRuntimeOAuth();
+    stubXaiModels({ id: "grok-5-beta", api_backend: "responses", ...row });
+    const { provider, result } = await runXaiCatalog();
+    const model = result.models[0];
+    assert(model);
+    expect(model.contextWindow).toBe(row.context_window ?? 256000);
+    const runtime = applyXaiRuntimeModelCompat(model);
+    for (const { compat } of [model, runtime]) {
+      expect(compat?.thinkingLevels).toBeUndefined();
+      expect(compat?.supportedReasoningEfforts).toEqual(expected);
+      expect(compat?.supportsReasoningEffort).toBe(expected.length > 0);
+      const profile = provider.resolveThinkingProfile?.({
+        provider: "xai",
+        modelId: model.id,
+        reasoning: model.reasoning,
+        compat,
+      });
+      expect(profile?.levels.map(({ id }) => id)).toEqual(expected.length ? expected : ["off"]);
+    }
+    expect(runtime.thinkingLevelMap.max === "max").toBe(expected.includes("max"));
+  });
 
   it("lets a known subscription model's listed efforts replace its bundled profile", async () => {
     mockXaiRuntimeOAuth();
@@ -570,14 +790,77 @@ describe("xai provider plugin", () => {
     expect(probe({ config: {}, env: {} })).toBeNull();
   });
 
-  function resolveModel(modelId: string, api = "openai-responses") {
+  function resolveModel(modelId: string, api = "openai-responses", baseUrl = apiUrl) {
     return registeredProvider.resolveDynamicModel?.({
       provider: "xai",
       modelId,
       modelRegistry: { find: () => null } as never,
-      providerConfig: { api, baseUrl: "https://api.x.ai/v1" },
+      providerConfig: { api, baseUrl },
     } as never);
   }
+
+  it.each([
+    { baseUrl: apiUrl, window: 576000, efforts: ["low", "medium", "high", "max"] },
+    { baseUrl: proxyUrl, window: 256000, efforts: ["low", "medium", "high"] },
+    { baseUrl: `${proxyUrl}/`, window: 256000, efforts: ["low", "medium", "high"] },
+  ])(
+    "uses route defaults on a Grok 5 Beta registry miss at $baseUrl",
+    ({ baseUrl, window, efforts }) => {
+      const model = resolveModel("xai/GROK-5-BETA", "openai-responses", baseUrl);
+      expect(model).toMatchObject({
+        id: "grok-5-beta",
+        baseUrl,
+        contextWindow: window,
+        maxTokens: 128000,
+        compat: { supportedReasoningEfforts: efforts },
+      });
+    },
+  );
+
+  it.each(["api_key", "oauth", "token", "none"] as const)(
+    "never advertises Grok 5 Beta in the %s starter catalog",
+    async (mode) => {
+      const result = await registeredProvider.staticCatalog?.run(
+        catalogContext(
+          { apiKey: undefined, mode, source: "profile" },
+          { models: { providers: { xai: { baseUrl: proxyUrl, models: [] } } } },
+        ),
+      );
+      assert(result && "provider" in result);
+      expect(result.provider.models.map(({ id }) => id)).not.toContain("grok-5-beta");
+    },
+  );
+
+  it.each(["api_key", "token"] as const)("rechecks %s beta access on rediscovery", async (mode) => {
+    const ctx = catalogContext(
+      {
+        mode,
+        source: "profile",
+        profileId: "xai:one",
+        apiKey: "fixture",
+        discoveryApiKey: "fixture",
+      },
+      {
+        models: {
+          providers: { xai: { baseUrl: mode === "token" ? proxyUrl : apiUrl, models: [] } },
+        },
+      },
+    );
+    const fetch = stubXaiModels({ id: "grok-4.7" });
+    fetch.mockResolvedValueOnce(Response.json({ data: [{ id: "grok-5-beta" }] }));
+    for (const [id, contextWindow] of [
+      ["grok-5-beta", mode === "token" ? 256000 : 576000],
+      ["grok-4.7", 500000],
+    ] as const) {
+      const result = await registeredProvider.catalog?.run(ctx);
+      assert(result && "provider" in result);
+      expect(result.provider.models).toMatchObject([{ id, contextWindow }]);
+      expect(result.outcomes?.[0]?.listingValidUntil !== undefined).toBe(id === "grok-5-beta");
+      expect(result.outcomes).toMatchObject([
+        { provider: "xai", status: "ready", profileId: "xai:one", listedModelIds: [id] },
+      ]);
+    }
+  });
 
   it("registers model resolution with normalized IDs and configured transport", () => {
     expect(resolveModel("xai/GROK-4.3", "openai-completions")).toMatchObject({
@@ -588,6 +871,23 @@ describe("xai provider plugin", () => {
     });
   });
 
+  it("resolves the beta's multimodal Responses limits and introductory rates", () => {
+    expect(resolveModel("grok-5-beta")).toMatchObject({
+      id: "grok-5-beta",
+      api: "openai-responses",
+      input: ["text", "image"],
+      contextWindow: 576000,
+      maxTokens: 128000,
+      cost: {
+        tieredPricing: [
+          { range: [0, 256000], input: 1, output: 3, cacheRead: 0.1 },
+          { range: [256000], input: 2, output: 6, cacheRead: 0.2 },
+        ],
+      },
+      compat: { supportedReasoningEfforts: ["low", "medium", "high", "max"] },
+    });
+  });
+
   it("refuses the unsupported multi-agent endpoint ids", () => {
     expect(resolveModel("grok-4.20-multi-agent-experimental-beta-0304")).toBeUndefined();
   });
@@ -595,7 +895,7 @@ describe("xai provider plugin", () => {
   it("marks modern Grok refs without accepting multi-agent ids", () => {
     const modern = (modelId: string) =>
       registeredProvider.isModernModelRef?.({ provider: "xai", modelId } as never);
-    expect(["grok-4.6", "grok-4.3"].map(modern)).toEqual([true, true]);
+    expect(["grok-5-beta", "grok-4.6", "grok-4.3"].map(modern)).toEqual([true, true, true]);
     expect(
       ["grok-4.20-multi-agent-experimental-beta-0304", "grok-3-mini-fast"].map(modern),
     ).toEqual([false, false]);

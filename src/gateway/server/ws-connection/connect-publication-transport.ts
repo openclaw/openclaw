@@ -1,9 +1,11 @@
 import { ErrorCodes, PROTOCOL_VERSION } from "../../../../packages/gateway-protocol/src/index.js";
 import { resolveRuntimeServiceVersion } from "../../../version.js";
+import { PUBLICATION_READ_SCOPE } from "../../operator-scopes.js";
 import { MAX_PAYLOAD_BYTES } from "../../payload-limits.js";
 import {
   isPublicationTransportMethod,
   isPublicationTransportCurrent,
+  PublicationTransportAdmissionError,
 } from "../../publication-reader.js";
 import { MAX_BUFFERED_BYTES, TICK_INTERVAL_MS } from "../../server-constants.js";
 import type { GatewayWsClient } from "../ws-types.js";
@@ -14,7 +16,29 @@ import type {
   GatewayConnectPhaseContext,
 } from "./message-handler-types.js";
 
-/** Closed device lane: no human fallback, presence, UI capabilities, or session snapshot. */
+export function rejectPublicationTransportAdmission(
+  context: GatewayConnectPhaseContext,
+  error: unknown,
+): void {
+  const disabled =
+    error instanceof PublicationTransportAdmissionError &&
+    error.failure.reason === "purpose-disabled"
+      ? error.failure
+      : undefined;
+  const message = disabled
+    ? `publication transport is disabled; enable gateway.sessionControl.${
+        disabled.scope === PUBLICATION_READ_SCOPE
+          ? "publicationReadEnabled"
+          : "publicationWriteEnabled"
+      }`
+    : "publication transport requires an exact singleton paired device token";
+  context.markHandshakeFailure(
+    disabled ? "publication-transport-purpose-disabled" : "publication-transport-denied",
+  );
+  context.sendHandshakeErrorResponse(ErrorCodes.FORBIDDEN, message);
+  context.handler.close(1008, message);
+}
+
 export async function attachPublicationTransport(
   context: GatewayConnectPhaseContext,
   state: DeviceAuthorizedGatewayConnect,
@@ -34,9 +58,9 @@ export async function attachPublicationTransport(
     context.markHandshakeFailure("publication-transport-authority-changed");
     context.sendHandshakeErrorResponse(
       ErrorCodes.FORBIDDEN,
-      "publication transport authority changed",
+      "Publication transport admission failed. Reconnect and try again.",
     );
-    handler.close(1008, "publication transport authority changed");
+    handler.close(1008, "Publication transport admission failed. Reconnect and try again.");
     return;
   }
   const receiver = handler.prepareAuthenticatedReceive("operator");

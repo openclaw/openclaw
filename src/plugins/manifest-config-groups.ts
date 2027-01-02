@@ -1,7 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ConfigUiGroup } from "../shared/config-ui-hints-types.js";
 
-/** Invalid presentation metadata leaves the plugin's complete flat settings form available. */
 export function normalizeConfigGroups(
   raw: unknown,
   schema: Record<string, unknown>,

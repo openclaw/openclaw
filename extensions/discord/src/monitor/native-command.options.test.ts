@@ -15,7 +15,7 @@ import {
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { installDiscordIngressTestRuntime } from "../test-support/ingress-runtime.js";
 import { createDiscordLivePolicyReader } from "./live-policy.js";
-import type { DiscordLivePolicy, DiscordLivePolicyReader } from "./live-policy.js";
+import type { DiscordLivePolicyReader } from "./live-policy.js";
 
 const { loadModelCatalogMock } = vi.hoisted(() => ({ loadModelCatalogMock: vi.fn() }));
 
@@ -207,6 +207,32 @@ it("uses autocomplete for /acp action so inline action values are accepted", asy
   expect(respond).toHaveBeenCalledWith(expectedChoices("steer", "status", "install"));
 });
 
+it("uses the routed agent cutoff in fast mode autocomplete", async () => {
+  const { findCommandByNativeName } = await import("openclaw/plugin-sdk/native-command-registry");
+  const command = findCommandByNativeName("fast", "discord");
+  if (!command) {
+    throw new Error("missing fast command");
+  }
+  const options = buildDiscordCommandOptions({
+    command,
+    cfg: {
+      agents: {
+        ownership: "explicit",
+        entries: {
+          main: {},
+          alpha: { models: { "fixture/chat": { params: { fastAutoOnSeconds: 15 } } } },
+        },
+      },
+    },
+    authorizeChoiceContext: async () => true,
+    resolveChoiceContext: async () => ({ provider: "fixture", model: "chat", agentId: "alpha" }),
+  });
+  const respond = await runAutocomplete(autocompleteFor({ options }, "mode"), {
+    focusedValue: "auto",
+  });
+  expect(respond).toHaveBeenCalledWith([{ name: "auto (15 sec)", value: "auto" }]);
+});
+
 it("passes the effective agent runtime into dynamic /think choices", async () => {
   let agentRuntime = "codex";
   const options = buildDiscordCommandOptions({
@@ -251,7 +277,7 @@ it("passes the effective agent runtime into dynamic /think choices", async () =>
 it("returns empty autocomplete before its deadline when policy later rejects", async () => {
   vi.useFakeTimers();
   try {
-    const pendingPolicy = createDeferred<DiscordLivePolicy>();
+    const pendingPolicy = createDeferred<Awaited<ReturnType<DiscordLivePolicyReader>>>();
     const autocomplete = autocompleteFor(
       createNativeCommand("think", { readPolicy: () => pendingPolicy.promise }),
     );

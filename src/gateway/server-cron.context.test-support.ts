@@ -2,12 +2,16 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {
-  captureGatewayToolCallerAssertion,
+  getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "../agents/tools/gateway-caller-context.js";
 import { getInProcessGatewayToolContext } from "../agents/tools/in-process-gateway.js";
 import { setRuntimeConfigSnapshot, type OpenClawConfig } from "../config/config.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  composePreparedOnlySessionSource,
+  type SessionSourceAssertion,
+} from "../config/sessions/session-source-authority.js";
 import { refreshCronScheduler } from "../cron/service/scheduler-actor.js";
 import type { CronServiceState } from "../cron/service/state.js";
 import type { CronJobCreate } from "../cron/types.js";
@@ -18,6 +22,12 @@ import {
 import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import { useSpawnBrokerTestFixture } from "../process/spawn-broker/host.test-support.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
+import {
+  preparePendingAgentDatabase,
+  recordAgentDatabaseAdmissions,
+  type AgentDatabaseAdmissionRefusal,
+} from "../state/agent-database-admission.js";
+import * as stateDatabasePaths from "../state/openclaw-state-db.paths.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -122,17 +132,21 @@ export function registerGatewayCronContextTests({
   ) {
     const caller = {
       active: true,
-      assertCurrent: captureGatewayToolCallerAssertion(),
+      assertCurrent: composePreparedOnlySessionSource(getGatewayToolCallerIdentity()),
       run<T>(run: () => T) {
         return withGatewayToolCallerIdentity(
           {
             agentId: "main",
             sessionKey: `agent:main:${name}`,
             operationalRunInstance: { runId: name, instanceId: `${name}-instance` },
-            receiptAuthority: () => caller.active,
+            receiptAuthority: () => {
+              if (!caller.active) {
+                throw new Error("agent tool caller authority is no longer active");
+              }
+            },
           },
           () => {
-            caller.assertCurrent = captureGatewayToolCallerAssertion();
+            caller.assertCurrent = composePreparedOnlySessionSource(getGatewayToolCallerIdentity());
             return withPluginRuntimeGatewayRequestScope(scope, run);
           },
         );
@@ -140,6 +154,35 @@ export function registerGatewayCronContextTests({
     };
     return caller;
   }
+  it("checks live agent admission without resolving the Gateway state path again", async () => {
+    const cfg = createMultiAgentConfig("cron-availability-state");
+    using resolveStatePath = vi.spyOn(stateDatabasePaths, "resolveOpenClawStateSqlitePath");
+    await withCronService(cfg, async (service) => {
+      const { env, isAgentAvailable } = getCronState(service).deps;
+      const check = (agentId: string) => isAgentAvailable?.(agentId, { deletionBlocked: false });
+      resolveStatePath.mockClear();
+      for (let i = 0; i < 20; i++) {
+        expect(check("primary")).toBe(true);
+        expect(check("ops")).toBe(true);
+      }
+      expect(resolveStatePath).not.toHaveBeenCalled();
+
+      const pending: AgentDatabaseAdmissionRefusal = {
+        agentId: "ops",
+        code: "agent-database-inspection-pending",
+        paths: [],
+        reason: "Synthetic inspection",
+        repairHint: "Wait for preparation",
+      };
+      recordAgentDatabaseAdmissions([pending], { env });
+      expect(check("ops")).toBe(false);
+      await preparePendingAgentDatabase(pending, { env, assertCurrent() {} }, async () => {
+        expect(check("ops")).toBe(true);
+      });
+      expect(check("ops")).toBe(true);
+    });
+  });
+
   it.each(["next-heartbeat", "now"] as const)(
     "routes global-scope main Cron jobs through ordinary sessions (%s)",
     async (wakeMode) => {
@@ -268,7 +311,7 @@ export function registerGatewayCronContextTests({
     let observedBroker: unknown = "never-ran";
     const settled = createDeferred();
     let settlementContext: unknown = "never-settled";
-    let assertScheduledCaller: ReturnType<typeof captureGatewayToolCallerAssertion>;
+    let assertScheduledCaller: SessionSourceAssertion | undefined;
     const ran = createDeferred();
     runCronIsolatedAgentTurnMock.mockImplementationOnce(async () => {
       observed = getInProcessGatewayToolContext();
@@ -276,7 +319,7 @@ export function registerGatewayCronContextTests({
       observedCreator = creatorContext.getStore();
       observedBroker = getSpawnBroker();
       observedWork = await trackAsyncWork(() => "completed").catch((error: unknown) => error);
-      assertScheduledCaller = captureGatewayToolCallerAssertion();
+      assertScheduledCaller = composePreparedOnlySessionSource(getGatewayToolCallerIdentity());
       ran.resolve();
       return { status: "ok", text: "done" } as never;
     });
@@ -319,10 +362,7 @@ export function registerGatewayCronContextTests({
     expect(settlementContext).toBe(context);
     expect(observed).toBe(context);
     expect(observedBroker).toBe(broker);
-    expect(() => assertScheduledCaller?.("chat.history")).not.toThrow();
-    expect(() => caller.assertCurrent?.("chat.history")).toThrow(
-      "agent tool caller authority is no longer active",
-    );
+    expect(() => assertScheduledCaller?.()).not.toThrow();
   });
 
   it.each(["absent", "retired", "session"] as const)(
@@ -385,14 +425,14 @@ export function registerGatewayCronContextTests({
     const schedulerContext = gatewayContext();
     const resolveGatewayContext = vi.fn(() => schedulerContext);
     let observed: unknown = "never-ran";
-    let assertCaller: ReturnType<typeof captureGatewayToolCallerAssertion>;
+    let assertCaller: SessionSourceAssertion | undefined;
     const caller = callerFixture("manual-run", {
       context: rpcContext,
       isWebchatConnect: () => false,
     } as never);
     runCronIsolatedAgentTurnMock.mockImplementationOnce(async () => {
       observed = getInProcessGatewayToolContext();
-      assertCaller = captureGatewayToolCallerAssertion();
+      assertCaller = composePreparedOnlySessionSource(getGatewayToolCallerIdentity());
       return { status: "ok", text: "done" } as never;
     });
 
@@ -406,10 +446,6 @@ export function registerGatewayCronContextTests({
     expect(observed).toBe(schedulerContext);
     expect(assertCaller).toBeUndefined();
     expect(caller.assertCurrent).toBeTypeOf("function");
-    expect(() => caller.assertCurrent?.("chat.history")).not.toThrow();
-    caller.active = false;
-    expect(() => caller.assertCurrent?.("chat.history")).toThrow(
-      "agent tool caller authority is no longer active",
-    );
+    expect(() => caller.assertCurrent?.()).not.toThrow();
   });
 }

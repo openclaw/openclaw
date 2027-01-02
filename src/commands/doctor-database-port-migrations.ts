@@ -14,9 +14,9 @@ import { statePortProvider } from "../infra/database-engine/state-port.js";
 import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
 import { createPluginDoctorStateMigrationInput } from "../infra/state-migrations.plugin-doctor.js";
-import { preparePluginDoctorContractModules } from "../plugins/doctor-contract-preparation.js";
+import type { PluginDoctorStateMigrationEntry } from "../plugins/doctor-contract-module.js";
 import {
-  listPluginDoctorStateMigrationEntries,
+  readPluginDoctorContracts,
   PluginDoctorStateMigrationDeclarationError,
 } from "../plugins/doctor-contract-registry.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
@@ -40,7 +40,6 @@ class DatabasePortReservedIncognitoKeysError extends DatabasePortError {
   }
 }
 
-/** The global rename must finish on SQLite before any selected agent leaves that repair owner. */
 function assertDatabasePortReservedIncognitoKeysRepaired(params: {
   paths: readonly string[];
   includeAgents: boolean;
@@ -65,7 +64,6 @@ function assertDatabasePortReservedIncognitoKeysRepaired(params: {
   }
 }
 
-/** Metadata discovery can open shared state too; preserve sources before the repair gate. */
 export function inspectDatabasePortSources(
   ctx: Context,
   config: OpenClawConfig,
@@ -105,7 +103,6 @@ export function inspectDatabasePortSources(
   );
 }
 
-/** Legacy imports must finish while their destination family still accepts SQLite writes. */
 export async function assertDatabasePortPluginMigrationsComplete(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -134,15 +131,11 @@ export async function assertDatabasePortPluginMigrationsComplete(params: {
   }
   await withArtifactPreservingStateReads(
     async () => {
-      let entries: ReturnType<typeof listPluginDoctorStateMigrationEntries>;
+      let entries: PluginDoctorStateMigrationEntry[];
       const unavailable: string[] = [];
       try {
-        await preparePluginDoctorContractModules({
-          ...params,
-          includeDisabled: true,
-          surfaces: ["stateMigrations"],
-        });
-        entries = listPluginDoctorStateMigrationEntries({
+        entries = await readPluginDoctorContracts({
+          surface: "stateMigrations",
           ...params,
           includeDisabled: true,
           onUnavailablePlugin: (pluginId, reason) => {

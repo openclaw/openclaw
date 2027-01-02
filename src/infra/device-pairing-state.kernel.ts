@@ -1,4 +1,3 @@
-// Shared snapshot, lock, and normalization owner for device pairing domain modules.
 import { normalizeUniqueSingleOrTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { mergeDevicePairingRoles } from "./device-pairing-roles.js";
 import {
@@ -9,13 +8,11 @@ import { pruneExpiredPending } from "./pairing-files.js";
 
 const DEVICE_PAIRING_PENDING_TTL_MS = 5 * 60 * 1000;
 
-/** Read authoritative rows inside the worker transaction or an admitted migration. */
 export function loadDevicePairingStateForMutation(
   nowMs: number,
   baseDir?: string,
 ): DevicePairingStoreState {
   const state = loadDevicePairingStoreState(baseDir);
-  // Node capability requests remain until their approval or reconnect lifecycle resolves them.
   pruneExpiredPending(state.pendingById, nowMs, DEVICE_PAIRING_PENDING_TTL_MS);
   return state;
 }
@@ -24,7 +21,6 @@ export function resolvePairingRequestExpiry(timestampMs: number): number {
   return timestampMs + DEVICE_PAIRING_PENDING_TTL_MS;
 }
 
-/** Merge pairing scopes while preserving first-seen order and explicit emptiness. */
 export function mergeDevicePairingScopes(
   ...items: Array<string[] | undefined>
 ): string[] | undefined {
@@ -34,7 +30,6 @@ export function mergeDevicePairingScopes(
     : undefined;
 }
 
-/** Preserve only approval scopes owned by one pairing role. */
 export function preserveDeviceRoleScopes(role: string, scopes: string[] | undefined): string[] {
   return normalizeUniqueSingleOrTrimmedStringList(scopes).filter((scope) =>
     role === "operator" ? scope.startsWith("operator.") : !scope.startsWith("operator."),

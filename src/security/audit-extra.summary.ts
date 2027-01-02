@@ -33,7 +33,7 @@ const SMALL_MODEL_PARAM_B_MAX = 300;
 
 function summarizeGroupPolicy(
   cfg: OpenClawConfig,
-  openInboundPolicies: string[],
+  openInboundPolicies: ReturnType<typeof listConfiguredOpenInboundPolicyPaths>,
 ): {
   open: number;
   allowlist: number;
@@ -55,9 +55,9 @@ function summarizeGroupPolicy(
     }
   }
   return {
-    open: openInboundPolicies.filter((path) => path.endsWith(".groupPolicy")).length,
+    open: openInboundPolicies.filter((policy) => policy.kind === "group").length,
     allowlist,
-    openDm: openInboundPolicies.filter((path) => !path.endsWith(".groupPolicy")).length,
+    openDm: openInboundPolicies.filter((policy) => policy.kind === "dm").length,
   };
 }
 
@@ -114,7 +114,6 @@ function isBrowserEnabled(cfg: OpenClawConfig): boolean {
       cfg.plugins,
       (pluginId) => normalizeOptionalLowercaseString(pluginId) ?? "",
     ),
-    // Browser config selects behavior; it must not weaken global plugin policy.
   });
 }
 
@@ -169,7 +168,6 @@ export async function collectAttackSurfaceSummaryFindings(
   return findings;
 }
 
-/** Surface default cross-agent session access, escalating when trust boundaries may differ. */
 export function collectCrossAgentSessionAccessFindings(
   cfg: OpenClawConfig,
   openInboundPolicies = listConfiguredOpenInboundPolicyPaths(cfg),
@@ -178,7 +176,6 @@ export function collectCrossAgentSessionAccessFindings(
   if (agentIds.length < 2 || resolveSessionToolsVisibility(cfg) !== "all") {
     return [];
   }
-  // Even blank allow entries are a configured restriction: the runtime denies them.
   if (!createAgentToAgentPolicy(cfg).enabled || cfg.tools?.agentToAgent?.allow?.length) {
     return [];
   }
@@ -255,7 +252,6 @@ export function collectCrossAgentSessionAccessFindings(
   ];
 }
 
-/** Flag small-parameter models when they retain web/browser tool exposure. */
 export function collectSmallModelRiskFindings(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -283,8 +279,6 @@ export function collectSmallModelRiskFindings(params: {
   const exposureSet = new Set<string>();
   for (const entry of smallModels) {
     const agentId = extractAgentIdFromSource(entry.source);
-    // Evaluate each model in its agent context because sandbox/tool policy can
-    // differ per agent and provider override.
     const modelRef = parseModelRef(entry.id, "openai", {
       allowPluginNormalization: false,
     });

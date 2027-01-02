@@ -1,7 +1,10 @@
 import { isPassThroughRemoteMediaSource } from "@openclaw/media-core/media-source-url";
 import { isAudioFileName } from "@openclaw/media-core/mime";
 import { isCloudWorkerPlacementState } from "../../../packages/gateway-protocol/src/schema/session-placement-state.js";
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
+import { participationAllowsTool } from "../../agents/participation-ceiling.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionPermissionCoreToolPolicy } from "../../agents/session-permission-exec-mode.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../../agents/tool-fs-policy.js";
 import {
@@ -60,9 +63,15 @@ export type WebchatReplyMediaRequesterContext = Pick<
   | "GroupSpace"
   | "Provider"
   | "Surface"
->;
+> &
+  Pick<Partial<AdmittedRunOperatorAuthority>, "participationCeiling"> & {
+    ownerOrigin?: RequesterOrigin;
+    workerPermissions?: Pick<SessionEntry, "permissionMode">;
+    startConfig?: OpenClawConfig;
+  };
 
 type WebchatReplyMediaScope = {
+  workerPermissions?: Pick<SessionEntry, "permissionMode">;
   cfg: OpenClawConfig;
   agentId: string;
   sessionEntry: SessionEntry | undefined;
@@ -75,6 +84,8 @@ type WebchatReplyMediaScope = {
 
 function resolveRequesterPolicyContext(requester?: WebchatReplyMediaRequesterContext) {
   return {
+    requesterOrigin: requester?.ownerOrigin,
+    requesterIsOwner: requester?.ownerOrigin !== undefined,
     requesterSenderId: requester?.SenderId,
     requesterSenderName: requester?.SenderName,
     requesterSenderUsername: requester?.SenderUsername,
@@ -96,17 +107,17 @@ function webchatReplyMediaAuthority(
     key: JSON.stringify([
       entry?.sessionId,
       entry?.lifecycleRevision,
-      entry?.permissionMode,
       entry?.execNode,
       entry?.repositoryWorkspaceId,
-      workspace.remote,
+      workspace.managedOnly,
       workspace.workspaceDir,
-      resolveWebchatReplyWorkspaceOnly(scope),
+      ...(scope.workerPermissions
+        ? []
+        : [entry?.permissionMode, resolveWebchatReplyWorkspaceOnly(scope)]),
     ]),
   };
 }
 
-/** Retain one policy snapshot for both prepared reads and their live custody checks. */
 export function captureWebchatReplyMediaAuthority(
   scope: WebchatReplyMediaScope,
   placement: WorkerSessionPlacementRecord | undefined,
@@ -124,13 +135,14 @@ export function captureWebchatReplyMediaAuthority(
   };
 }
 
-/** Keep the selected media policy current through the session writer's receipts. */
 export async function captureWebchatReplyMediaScope(
-  params: Omit<WebchatReplyMediaScope, "sessionEntry"> & {
+  request: Omit<WebchatReplyMediaScope, "sessionEntry"> & {
     sessionKey: string;
     sessionLoadOptions?: Parameters<typeof loadIncognitoGatewaySessionEntryReadOnly>[1];
   },
 ) {
+  const params = { ...request, cfg: request.requesterContext?.startConfig ?? request.cfg };
+  const workerPermissions = params.workerPermissions ?? params.requesterContext?.workerPermissions;
   const readPlacement = (entry: SessionEntry | undefined) =>
     entry?.sessionId && !entry.execNode && !entry.repositoryWorkspaceId
       ? resolveSessionWorkerPlacementContext()
@@ -153,7 +165,7 @@ export async function captureWebchatReplyMediaScope(
         const entry = findCanonicalStoreMatch(target.store, target.storeKeys)?.entry;
         retained?.release();
         const selectedAuthority = captureWebchatReplyMediaAuthority(
-          { ...params, sessionEntry: entry },
+          { ...params, workerPermissions, sessionEntry: entry },
           undefined,
         );
         const source = target.capturedReadSource;
@@ -167,8 +179,14 @@ export async function captureWebchatReplyMediaScope(
         }
       },
     });
-    const sessionEntry = loaded.entry;
-    const scope = { ...params, sessionEntry, readSource: loaded.capturedReadSource };
+    const sessionEntry =
+      loaded.entry && workerPermissions ? { ...loaded.entry, ...workerPermissions } : loaded.entry;
+    const scope = {
+      ...params,
+      workerPermissions,
+      sessionEntry,
+      readSource: loaded.capturedReadSource,
+    };
     const placement =
       sessionEntry?.sessionId && !sessionEntry.execNode && !sessionEntry.repositoryWorkspaceId
         ? await readSessionWorkerPlacementAsync({
@@ -225,7 +243,6 @@ type WebchatReplyContent = Awaited<ReturnType<typeof buildAssistantReplyContentF
   managedMediaPrepareFailed: boolean;
 };
 
-/** Keep normalization and grouped content preparation inside one media custody scope. */
 export async function withPreparedWebchatReplyMedia<T>(
   params: WebchatReplyMediaPreparationParams,
   prepare: (media: {
@@ -239,7 +256,6 @@ export async function withPreparedWebchatReplyMedia<T>(
   const hasMedia = sourcePayloads.some(
     (payload) => resolveSendableOutboundReplyParts(payload).mediaUrls.length > 0,
   );
-  // Finalization can await transcript reads after capture while a writer publishes.
   const publication = scope.prepareRead();
   if (publication) {
     await publication;
@@ -323,36 +339,40 @@ function resolveWebchatReplyWorkspace(
   placement: WorkerSessionPlacementRecord | undefined,
 ) {
   const entry = params.sessionEntry;
-  // Placement can be remote before any workspace metadata has been published.
-  const remote = Boolean(
+  const participation = params.requesterContext?.participationCeiling;
+  const managedOnly = Boolean(
+    (participation && !participationAllowsTool(participation, "read")) ||
     entry?.execNode ||
     entry?.deviceFolder ||
     entry?.repositoryWorkspaceId ||
     isCloudWorkerPlacementState(placement?.state),
   );
   return {
-    remote,
+    managedOnly,
     workspaceDir:
-      !remote && entry
-        ? (entry.sessionRoot ??
+      !managedOnly && entry
+        ? (participation?.source?.root ??
+          entry.sessionRoot ??
           resolveSessionWorkspaceRoots(params.cfg, params.agentId, entry).root)
         : resolveAgentWorkspaceDir(params.cfg, params.agentId),
   };
 }
 
 function resolveWebchatReplyWorkspaceOnly(params: WebchatReplyMediaScope): boolean {
+  if (params.requesterContext?.participationCeiling) {
+    return true;
+  }
   const mode = params.sessionEntry?.permissionMode;
   return mode
     ? resolveSessionPermissionCoreToolPolicy({ mode }).workspaceOnly
     : resolveEffectiveToolFsWorkspaceOnly(params);
 }
 
-/** Trusted audio bypasses staging, but its reader must use the same session workspace. */
 export function getWebchatReplyMediaLocalRoots(
   params: Awaited<ReturnType<typeof captureWebchatReplyMediaScope>> & { storePath?: string },
 ): readonly string[] {
-  const { remote, workspaceDir } = params.workspace;
-  if (remote) {
+  const { managedOnly, workspaceDir } = params.workspace;
+  if (managedOnly) {
     return [getMediaDir()];
   }
   const workspaceRoots = getAgentScopedMediaLocalRoots(params.cfg, params.agentId, workspaceDir);
@@ -372,19 +392,16 @@ export function getWebchatReplyMediaLocalRoots(
       accountId: params.accountId,
       workspaceDir,
       workspaceOnly: resolveWebchatReplyWorkspaceOnly(params),
-      mediaAccess: {
-        localRoots: appendLocalMediaParentRoots(
-          roots,
-          params.storePath ? [params.storePath] : undefined,
-        ),
-      },
+      localRoots: appendLocalMediaParentRoots(
+        roots,
+        params.storePath ? [params.storePath] : undefined,
+      ),
       ...resolveRequesterPolicyContext(params.requesterContext),
     }).localRoots ?? []
   );
 }
 
 function shouldPreserveDisplayMediaUrl(payload: ReplyPayload, mediaUrl: string): boolean {
-  // Trusted audio keeps its playback path and size cap; the reader still enforces local roots.
   return (
     mediaUrl.trim().toLowerCase().startsWith("data:") ||
     (isAudioFileName(mediaUrl) &&
@@ -392,7 +409,6 @@ function shouldPreserveDisplayMediaUrl(payload: ReplyPayload, mediaUrl: string):
   );
 }
 
-/** Normalize reply media paths for webchat display without leaking sensitive media. */
 export async function normalizeWebchatReplyMediaPathsForDisplay(
   params: Awaited<ReturnType<typeof captureWebchatReplyMediaScope>> & {
     payloads: ReplyPayload[];
@@ -410,34 +426,53 @@ export async function normalizeWebchatReplyMediaPathsForDisplay(
     ) {
       return params.payloads;
     }
-    const { remote, workspaceDir } = params.workspace;
+    const { managedOnly, workspaceDir } = params.workspace;
     if (!workspaceDir) {
       return params.payloads;
     }
     const assertCurrent = captureChannelReadAuthority();
-    const { createReplyMediaPathNormalizer } =
+    const { applyPreparedReplyMedia, createReplyMediaSourcePreparer } =
       await import("../../auto-reply/reply/reply-media-paths.js");
     assertCurrent?.();
     const workspaceOnly = resolveWebchatReplyWorkspaceOnly(params);
-    const normalizeMediaPaths = createReplyMediaPathNormalizer(
-      {
-        cfg: params.cfg,
-        sessionKey: params.sessionKey,
-        agentId: params.agentId,
-        workspaceDir,
-        sessionWorkspaceDir: workspaceOnly && !remote ? workspaceDir : undefined,
-        workspaceOnly,
-        allowHostWorkspace: !remote,
-        accountId: params.accountId,
-        ...resolveRequesterPolicyContext(params.requesterContext),
-        localMediaMaxBytes: WEBCHAT_LOCAL_MEDIA_MAX_BYTES,
-      },
-      params.readSource,
-    );
+    const createPreparer = (sourceRoot?: string) =>
+      createReplyMediaSourcePreparer(
+        {
+          sourceRoot,
+          cfg: params.cfg,
+          sessionKey: params.sessionKey,
+          agentId: params.agentId,
+          workspaceDir,
+          sessionWorkspaceDir: workspaceOnly && !managedOnly ? workspaceDir : undefined,
+          workspaceOnly,
+          allowHostWorkspace: !managedOnly,
+          accountId: params.accountId,
+          ...resolveRequesterPolicyContext(params.requesterContext),
+          localMediaMaxBytes: WEBCHAT_LOCAL_MEDIA_MAX_BYTES,
+        },
+        params.readSource,
+      );
+    const prepareCreated = createPreparer();
+    const prepareNamed = params.requesterContext?.participationCeiling
+      ? createPreparer(workspaceDir)
+      : undefined;
+    const normalizeMediaPaths = async (payload: ReplyPayload) => {
+      const urls = resolveSendableOutboundReplyParts(payload).mediaUrls;
+      const created = getReplyPayloadMetadata(payload)?.toolCreatedMediaUrls;
+      const named =
+        prepareNamed && !payload.trustedLocalMedia
+          ? collectReplyMediaEntries(payload, urls).flatMap(({ url, attachment }) =>
+              attachment?.trustedLocalMedia || created?.includes(url) ? [] : [url],
+            )
+          : [];
+      return applyPreparedReplyMedia(payload, [
+        ...(await prepareCreated(urls.filter((url) => !named.includes(url)))),
+        ...((await prepareNamed?.(named)) ?? []),
+      ]);
+    };
     const normalized: ReplyPayload[] = [];
     for (const payload of params.payloads) {
       if (payload.sensitiveMedia === true) {
-        // Suppressed media must not be copied into managed outbound storage for display.
         normalized.push(payload);
         continue;
       }
@@ -455,6 +490,9 @@ export async function normalizeWebchatReplyMediaPathsForDisplay(
       const sourceUrls = new Map(getReplyPayloadMetadata(payload)?.replyMediaSourceUrls);
       const previousMediaFailures = getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? [];
       const mediaFailures: ReplyMediaFailure[] = [...previousMediaFailures];
+      const failureSources = new Map(
+        getReplyPayloadMetadata(payload)?.assistantMediaFailureSources,
+      );
       let text = payload.text;
       for (const { url: mediaUrl, attachment } of collectReplyMediaEntries(payload, mediaUrls)) {
         if (shouldPreserveDisplayMediaUrl(payload, mediaUrl)) {
@@ -481,6 +519,10 @@ export async function normalizeWebchatReplyMediaPathsForDisplay(
             previousMediaFailures.length,
           ),
         );
+        for (const [failure, source] of getReplyPayloadMetadata(normalizedPayload)
+          ?.assistantMediaFailureSources ?? []) {
+          failureSources.set(failure, source);
+        }
         text = normalizedPayload.text;
         if (normalizedMediaUrls.length === 0) {
           continue;
@@ -500,7 +542,12 @@ export async function normalizeWebchatReplyMediaPathsForDisplay(
       normalized.push(
         setReplyPayloadMetadata(merged, {
           replyMediaSourceUrls: sourceUrls,
-          ...(mediaFailures.length > 0 ? { assistantMediaFailures: mediaFailures } : {}),
+          ...(mediaFailures.length > 0
+            ? {
+                assistantMediaFailures: mediaFailures,
+                assistantMediaFailureSources: failureSources,
+              }
+            : {}),
         }),
       );
     }

@@ -12,7 +12,6 @@ type PersonPresenceData = Pick<SessionDataOwner, "presencePayload">;
 export type PersonActivityData = Readonly<PersonPresenceData & { sessions: SessionPreview }>;
 const sources = new WeakMap<ApplicationContext, PersonPresenceData>();
 
-/** Late-open cards read the current owner's snapshot, not the initial hello. */
 export function registerPersonActivityData(context: ApplicationContext, data: PersonPresenceData) {
   sources.set(context, data);
   return () => {
@@ -62,6 +61,7 @@ export function observePersonActivityData(context: ApplicationContext, changed: 
     ? sessions.observeList(
         {
           source: "activity",
+          excludeSystem: true,
           limit: SIDEBAR_SESSION_ROSTER_LIMIT,
           rowMode: "compact",
           includeDerivedTitles: true,
@@ -79,10 +79,6 @@ export function observePersonActivityData(context: ApplicationContext, changed: 
     initialReadSettled = true;
     notify();
   };
-  // Do not freeze Recent sessions from a retained snapshot before this open's
-  // access-scoped refresh completes. The managed owner also handles live events.
-  // A resolved refresh may only report temporary Gateway unavailability.
-  // Admit membership from the owner's successful-read receipt, not settlement.
   void observation?.refresh().then(settled, () => {
     snapshot = undefined;
     settled();
@@ -92,7 +88,6 @@ export function observePersonActivityData(context: ApplicationContext, changed: 
       if (!current()) {
         return undefined;
       }
-      // Keep accepted links during refresh. No accepted result is not an empty result.
       return {
         presencePayload,
         sessions: acceptedResult

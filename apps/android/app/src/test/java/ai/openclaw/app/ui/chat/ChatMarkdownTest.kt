@@ -48,7 +48,7 @@ class ChatMarkdownTest {
     assertTrue((collapsed.blocks.single() as ChatMarkdownRenderBlock.CommonMark).node is Paragraph)
     val renderedSummary = buildChatInlineMarkdown(checkNotNull(collapsed.summary))
     assertEquals("Why", renderedSummary.text)
-    assertTrue(renderedSummary.spanStyles.any { it.item.fontWeight == FontWeight.SemiBold })
+    assertTrue(renderedSummary.spanStyles.any { it.item.fontWeight == FontWeight.Bold })
     assertEquals("More", expanded.summary)
     assertEquals(true, expanded.isExpanded)
   }
@@ -273,6 +273,22 @@ class ChatMarkdownTest {
   }
 
   @Test
+  fun displayMathRecognizesBareCarriageReturnsBetweenProseAndEquation() {
+    for ((open, close) in listOf("$$" to "$$", "\\[" to "\\]")) {
+      val source = "First note.\r\r$open\ra^2\r+b^2\r$close\r\rResult follows."
+
+      assertEquals(
+        listOf(
+          ChatMarkdownSourceBlock.Markdown("First note."),
+          ChatMarkdownSourceBlock.Math("a^2\n+b^2"),
+          ChatMarkdownSourceBlock.Markdown("Result follows."),
+        ),
+        segmentChatMarkdown(source, isStreaming = false),
+      )
+    }
+  }
+
+  @Test
   fun displayMathIgnoresFencedAndInlineCode() {
     val fenced = "```tex\n$$\nx + y\n$$\n```"
     val inline = "`$$ x + y $$`"
@@ -323,7 +339,8 @@ class ChatMarkdownTest {
 
   @Test
   fun oversizedDisplayMathUsesCodeFallback() {
-    val latex = "é".repeat(CHAT_MATH_MAX_BYTES / 2 + 1)
+    // The authored CRLF puts the payload one UTF-8 byte over the limit.
+    val latex = "é".repeat(CHAT_MATH_MAX_BYTES / 2 - 1) + "\r\nx"
 
     assertEquals(
       listOf(ChatMarkdownSourceBlock.MathFallback(latex)),
@@ -374,6 +391,19 @@ class ChatMarkdownTest {
   }
 
   @Test
+  fun linksToFilesNameAPathAndWebAddressesDoNot() {
+    mapOf(
+      "Launch%20notes.md" to "Launch notes.md",
+      "notes/launch.md:42" to "notes/launch.md",
+      "../build/report.pdf" to "../build/report.pdf",
+      "/home/molty/app/Main.kt" to "/home/molty/app/Main.kt",
+    ).forEach { (destination, path) -> assertEquals(path, chatFileLinkPath(destination)) }
+    listOf("example.com", "example.com/guide.html", "//example.com/guide.md", "file:///sdcard/x.md", "content://downloads/1.md", "#notes.md", "notes/").forEach { destination ->
+      assertNull(destination, chatFileLinkPath(destination))
+    }
+  }
+
+  @Test
   fun plainTextDoesNotAddLinkAnnotations() {
     val annotated = buildChatInlineMarkdown("No link here")
 
@@ -403,6 +433,23 @@ class ChatMarkdownTest {
       FontStyle.Italic,
       emphasis.fontStyle,
     )
+  }
+
+  @Test
+  fun imageAltTextKeepsInlineCodeLiteral() {
+    val annotated =
+      buildChatInlineMarkdown(
+        "![Open **`setup.json`** now](https://example.com/diagram.png)",
+      )
+
+    assertEquals("Open setup.json now", annotated.text)
+  }
+
+  @Test
+  fun imageAltTextKeepsCodeOnlyFallback() {
+    val annotated = buildChatInlineMarkdown("![`setup.json`](https://example.com/diagram.png)")
+
+    assertEquals("setup.json", annotated.text)
   }
 
   @Test

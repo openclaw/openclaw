@@ -29,17 +29,32 @@ const owner = resolveGlobalSingleton(
   },
 );
 
-/** Resolve once at Gateway startup; readers never inspect config or host files. */
+function resolveProfile(
+  configured: GatewayResourceProfile["configured"],
+  memoryLimitBytes: number,
+): Pick<GatewayResourceProfile, "profile" | "reason"> {
+  if (configured !== "auto") {
+    return { profile: configured, reason: "explicit" };
+  }
+  return memoryLimitBytes < LEAN_PROFILE_MEMORY_THRESHOLD_BYTES
+    ? { profile: "lean", reason: "memory" }
+    : { profile: "standard", reason: "capacity" };
+}
+
+export function predictGatewayResourceProfile(
+  configured: GatewayResourceProfile["configured"] | undefined,
+): ResourceProfile {
+  return resolveProfile(configured ?? "auto", readEffectiveMemoryLimit().memoryLimitBytes).profile;
+}
+
 export function initializeGatewayResourceProfile(resources: GatewayConfig["resources"]) {
   const previous = getResourceProfile();
   const configured = resources?.profile ?? "auto";
   const memory = readEffectiveMemoryLimit();
   const cpus = os.availableParallelism();
-  const smallMemory = memory.memoryLimitBytes < LEAN_PROFILE_MEMORY_THRESHOLD_BYTES;
   owner.current = Object.freeze({
     configured,
-    profile: configured === "auto" ? (smallMemory ? "lean" : "standard") : configured,
-    reason: configured !== "auto" ? "explicit" : smallMemory ? "memory" : "capacity",
+    ...resolveProfile(configured, memory.memoryLimitBytes),
     ...memory,
     cpus,
   });
@@ -49,17 +64,14 @@ export function initializeGatewayResourceProfile(resources: GatewayConfig["resou
   return owner.current;
 }
 
-/** Resolved host policy; standalone callers retain standard behavior. No host I/O. */
 export function getResourceProfile(): ResourceProfile {
   return owner.current?.profile ?? "standard";
 }
 
-/** Observe future changes, not an initial snapshot. Unsubscribe when the plugin disposes. */
 export function onResourceProfileChange(listener: (profile: ResourceProfile) => void): () => void {
   return registerListener(owner.listeners, listener);
 }
 
-/** Undefined outside a running Gateway; do not substitute a CLI process's host facts. */
 export function getGatewayResourceProfile(): Readonly<GatewayResourceProfile> | undefined {
   return owner.current;
 }

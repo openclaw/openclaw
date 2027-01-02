@@ -118,6 +118,5 @@ it("keeps approved opaque targets and persistent grants usable across restart", 
   await closeState();
   expect(service.resolveByConversation(workConversation)).toBeNull();
   expect(service.listBySession(workRecord.targetSessionKey)).toEqual([]);
-  // The grant survived the same restart; rebinding needs no new approval.
   await expect(request(input)).resolves.toMatchObject({ status: "bound" });
 });

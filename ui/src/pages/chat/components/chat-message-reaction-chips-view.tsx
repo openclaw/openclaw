@@ -13,7 +13,6 @@ registerEnglishCatalog(registerChatSessionEnglish);
 
 const FACE_LIMIT = 3;
 const NAME_LIMIT = 3;
-// Past this many kinds the hover list would outgrow short viewports; the picker lists them all.
 const DETAIL_LIMIT = 8;
 const compactCount = new Intl.NumberFormat(undefined, {
   notation: "compact",
@@ -26,7 +25,6 @@ function reactorNames(reaction: MessageReactionSummary, userId: string | null | 
     .map((identity) => (identity.id === userId ? you : (identity.label ?? identity.id)))
     .toSorted((a, b) => Number(b === you) - Number(a === you));
   const shown = names.slice(0, NAME_LIMIT).join(", ");
-  // A channel can report more reactors than it names; the remainder reads as "others".
   const hidden = Math.max(reaction.count, names.length) - Math.min(names.length, NAME_LIMIT);
   if (hidden === 1) {
     return t("chat.reactions.andOneOther", { names: shown });
@@ -38,7 +36,6 @@ function reactorNames(reaction: MessageReactionSummary, userId: string | null | 
 
 type ReactionGroup = Parameters<typeof messageReactionOptions>[0];
 
-/** One tab on the bubble's outer corner: leading emoji, a total past one, names on hover. */
 export function GroupMessageReactions(props: {
   group: ReactionGroup;
   actionDetails: { reactionMessageId?: string } | null | undefined;
@@ -52,9 +49,18 @@ export function GroupMessageReactions(props: {
     return id ? options().messageReactions?.get(id) : undefined;
   };
   const own = () => ownReactionEmoji(reactions(), options().userId);
-  // A stable sort keeps arrival order among equal counts, so the faces do not reshuffle on ties.
   const ranked = createMemo(() => (reactions() ?? []).toSorted((a, b) => b.count - a.count));
-  const total = () => ranked().reduce((sum, reaction) => sum + reaction.count, 0);
+  const peopleCount = createMemo(() => {
+    const people = new Set<string>();
+    for (const { identities } of ranked()) {
+      for (const { id } of identities) {
+        if (!id.startsWith("agent:")) {
+          people.add(id);
+        }
+      }
+    }
+    return people.size;
+  });
   return (
     <Show when={ranked().length}>
       <div
@@ -77,8 +83,8 @@ export function GroupMessageReactions(props: {
               <For each={ranked().slice(0, FACE_LIMIT)} keyed={(reaction) => reaction.emoji}>
                 {(reaction) => <span class="chat-reaction-tab__emoji">{reaction().emoji}</span>}
               </For>
-              <Show when={total() > 1}>
-                <span class="chat-reaction-tab__count">{compactCount.format(total())}</span>
+              <Show when={peopleCount() > 1}>
+                <span class="chat-reaction-tab__count">{compactCount.format(peopleCount())}</span>
               </Show>
             </>
           }

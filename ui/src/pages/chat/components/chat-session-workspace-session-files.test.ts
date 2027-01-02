@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { normalizeSessionFilesDisplay } from "../../../app/settings-contract.ts";
-import type { WorkspaceCatalogFile } from "./chat-session-workspace-catalog.ts";
+import {
+  type WorkspaceCatalogFile,
+  workspaceFolderTrail,
+} from "./chat-session-workspace-catalog.ts";
 import { orderSessionFiles } from "./chat-session-workspace-session-files.ts";
 import type { TranscriptAttachmentEntry } from "./chat-sidebar-content-types.ts";
 
@@ -25,13 +28,25 @@ function names(entries: ReturnType<typeof orderSessionFiles>) {
 }
 
 describe("orderSessionFiles", () => {
-  // The Gateway lists modified files before read files by path, never by time.
   const files = [
     file("zeta.txt", 3_000),
     file("report-10.pdf", 1_000),
     file("report-2.pdf", 5_000),
   ];
   const attachments = [image("Image", 2_000), image("alpha.png", 4_000)];
+
+  it("shows the native thumbnail instead of the same artifact twice, not homonymous files", () => {
+    const preview = {
+      ...image("Image"),
+      kind: "image" as const,
+      image: { artifactId: "stored-1" },
+    };
+    const generic = { ...file("image 1"), artifactId: "stored-1" };
+    expect(names(orderSessionFiles([generic, file("Image")], [preview], "default"))).toEqual([
+      "Image",
+      "Image",
+    ]);
+  });
 
   it("dates by modification or message time across sources, undated last", () => {
     expect(names(orderSessionFiles([...files, file("artifact.zip")], attachments, "date"))).toEqual(
@@ -60,5 +75,28 @@ describe("normalizeSessionFilesDisplay", () => {
       view: "grid",
       sort: "default",
     });
+  });
+});
+
+it("navigates escaped top-level folders back to the Files root", () => {
+  for (const name of ["@team", "~"]) {
+    expect(workspaceFolderTrail(`./${name}`)).toEqual({
+      parent: "",
+      folders: [{ path: `./${name}`, label: name }],
+    });
+    expect(workspaceFolderTrail(`./${name}/docs`)).toEqual({
+      parent: `./${name}`,
+      folders: [
+        { path: `./${name}`, label: name },
+        { path: `./${name}/docs`, label: "docs" },
+      ],
+    });
+  }
+  expect(workspaceFolderTrail("docs/api")).toEqual({
+    parent: "docs",
+    folders: [
+      { path: "docs", label: "docs" },
+      { path: "docs/api", label: "api" },
+    ],
   });
 });

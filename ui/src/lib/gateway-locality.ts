@@ -1,4 +1,3 @@
-// Credential-retry trust intentionally excludes .localhost origins.
 export function isLoopbackHostname(hostname: string): boolean {
   const host = hostname.trim().toLowerCase();
   return (
@@ -7,7 +6,6 @@ export function isLoopbackHostname(hostname: string): boolean {
   );
 }
 
-// RFC 6761 loopback delivery only; this must not widen credential-retry trust.
 export function isLocalPortalHostname(hostname: string): boolean {
   return isLoopbackHostname(hostname) || hostname.trim().toLowerCase().endsWith(".localhost");
 }

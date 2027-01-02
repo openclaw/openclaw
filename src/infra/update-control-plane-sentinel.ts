@@ -7,6 +7,7 @@ import {
   writeRestartSentinel,
   type RestartSentinelPayload,
 } from "./restart-sentinel.js";
+import { isFullGitObjectId, type HistoricalDevTarget } from "./update-dev-target.js";
 import {
   resolveUpdateRestartNoticeMeta,
   shouldPublishUpdateRestartNotice,
@@ -20,13 +21,10 @@ import { getUpdateRun } from "./update-run-ledger.js";
 import type { UpdateRunResult } from "./update-run-result.js";
 
 export const CONTROL_PLANE_UPDATE_SENTINEL_META_ENV = "OPENCLAW_CONTROL_PLANE_UPDATE_SENTINEL_META";
-// Internal helper/orchestrator correlation; never persisted as an operator setting.
 export const UPDATE_RUN_ID_ENV = "OPENCLAW_UPDATE_RUN_ID";
 export const CONTROL_PLANE_UPDATE_HANDOFF_STARTED_REASON = "managed-service-handoff-started";
 const CONTROL_PLANE_UPDATE_RESTART_HEALTH_PENDING_REASON = "restart-health-pending";
 
-// The detached helper must retain an explicit unsafe verdict without relying on
-// a notification that another process may consume. Ordinary CLI failures stay 1.
 export const MANAGED_SERVICE_UPDATE_UNSAFE_EXIT_CODE = 79;
 
 export function resolveManagedServiceUpdateFailureExitCode(result: UpdateRunResult): number {
@@ -43,7 +41,10 @@ const CONTROL_PLANE_UPDATE_PENDING_REASONS = new Set<string>([
 
 export type ControlPlaneUpdateSentinelMetaFile = {
   version: 1;
-  meta: UpdateRestartSentinelMeta & { triageContextPath?: string };
+  meta: UpdateRestartSentinelMeta & {
+    triageContextPath?: string;
+    historicalDev?: HistoricalDevTarget;
+  };
 };
 
 export function buildControlPlaneUpdateRestartHealthPendingResult(
@@ -77,6 +78,24 @@ export function isPendingControlPlaneUpdateRestartSentinel(
 function normalizeMeta(value: unknown): ControlPlaneUpdateSentinelMetaFile["meta"] | null {
   if (!isRecord(value)) {
     return null;
+  }
+  let historicalDev: HistoricalDevTarget | undefined;
+  if (value.historicalDev !== undefined) {
+    if (!isRecord(value.historicalDev) || !isRecord(value.historicalDev.cursor)) {
+      return null;
+    }
+    const { sha } = value.historicalDev;
+    const { tip, at, replayFrom } = value.historicalDev.cursor;
+    const isOid = (v: unknown): v is string => typeof v === "string" && isFullGitObjectId(v);
+    if (
+      !isOid(sha) ||
+      !isOid(tip) ||
+      !isOid(at) ||
+      (replayFrom !== undefined && !isOid(replayFrom))
+    ) {
+      return null;
+    }
+    historicalDev = { sha, cursor: { tip, at, replayFrom } };
   }
   const sessionKey = readNonBlankString(value.sessionKey);
   const runId = readNonBlankString(value.runId);
@@ -135,6 +154,7 @@ function normalizeMeta(value: unknown): ControlPlaneUpdateSentinelMetaFile["meta
       : undefined;
   return {
     ...(runId ? { runId } : {}),
+    ...(historicalDev ? { historicalDev } : {}),
     ...(foregroundOrigin ? { foregroundOrigin } : {}),
     ...(value.completionOwner === "gateway-restart"
       ? { completionOwner: "gateway-restart" as const }

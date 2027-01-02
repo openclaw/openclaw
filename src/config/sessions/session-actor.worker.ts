@@ -27,7 +27,7 @@ import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-ope
 import { readStagedConversationPublications } from "./session-accessor.sqlite-conversation-publication.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
 import { captureSessionEntrySnapshot } from "./session-accessor.sqlite-entry-snapshot.js";
-import { projectSessionActorAuthority } from "./session-actor-command.js";
+import { projectSessionActorAuthority, sessionActorCommandKeys } from "./session-actor-command.js";
 import { initializeSessionActorContextStats } from "./session-actor-context-stats.worker.js";
 import type {
   SessionActorAuthorityFacts,
@@ -47,6 +47,7 @@ import {
   projectSessionActorHotState,
 } from "./session-actor-hydration.worker.js";
 import { replaceSessionActorParticipants } from "./session-actor-participants.js";
+import { transcriptPayloadBytes } from "./session-actor-payload-bytes.js";
 import {
   applySessionActorPhase,
   applyPreparedSessionActorAdoption,
@@ -68,46 +69,15 @@ import { registerSessionActorTranscriptRewriteOwner } from "./session-actor-tran
 import { captureSessionEntryMetadataReceipts } from "./session-entry-metadata-receipt.js";
 import { readSessionEntryPatchPredicate } from "./session-entry-patch-guard.js";
 import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
+import { sessionMemberAccessFacts } from "./session-member-access-facts.js";
 import type { SessionParticipantRecord } from "./session-membership-facts.types.js";
 import { readStagedSessionTranscriptAuthority } from "./session-transcript-authority.js";
-import { prepareSessionTurnRoutingDependencies } from "./session-turn-predicate.js";
+import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import type { SessionTurnPlan } from "./session-turn.types.js";
 import { prepareSessionTurn, prepareVoiceTranscriptCommit } from "./session-turn.worker.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
 
 type Command = SqliteWorkerCommand<SessionActorOperations>;
-
-function transcriptPayloadBytes(command: Command): number | undefined {
-  if (
-    command.type !== "session.actor.appendTranscriptEvent" &&
-    command.type !== "session.actor.appendToolResult"
-  ) {
-    return undefined;
-  }
-  const input = command.input;
-  if (input.append) {
-    const append = input.append;
-    if (append.kind === "message") {
-      return Buffer.byteLength(append.input.messageJson);
-    }
-    return (
-      Buffer.byteLength(
-        typeof append.input.event === "string"
-          ? append.input.event
-          : JSON.stringify(append.input.event),
-      ) +
-      Buffer.byteLength(append.input.message?.messageJson ?? "") +
-      (append.input.initialModel ? Buffer.byteLength(JSON.stringify(append.input.initialModel)) : 0)
-    );
-  }
-  if ("eventJson" in input) {
-    return Buffer.byteLength(input.eventJson);
-  }
-  return input.turn.options.messages.reduce(
-    (bytes, row) => bytes + Buffer.byteLength(JSON.stringify(row.message)),
-    0,
-  );
-}
 
 function errorFacts(error: unknown) {
   return error instanceof Error
@@ -115,7 +85,6 @@ function errorFacts(error: unknown) {
     : { name: "Error", message: "Session actor command failed" };
 }
 
-/** One instance belongs to the already serialized physical agent execution worker. */
 export function createSessionActorWorker(
   context: AgentWorkerOperationContext,
   physicalIdentity: () => SessionActorTarget["database"],
@@ -172,7 +141,7 @@ export function createSessionActorWorker(
         }
       },
       commit() {
-        residents.remember(working);
+        residents.rememberCommitted(working);
         pendingStates.delete(sessionKey);
       },
       invalidate() {
@@ -218,7 +187,7 @@ export function createSessionActorWorker(
                 throw new Error("Session actor lost its committed participant revision");
               }
               working.hot.writeToken = committedToken;
-              residents.remember(working);
+              residents.rememberCommitted(working);
             },
             invalidate: () => residents.drop(sessionKey),
           });
@@ -266,6 +235,7 @@ export function createSessionActorWorker(
         row: {
           ...postimage.row,
           member_ids_json: postimage.sideTables.memberIdsJson,
+          member_access_json: postimage.sideTables.memberAccessJson,
           board_present: postimage.sideTables.hasBoard ? 1 : 0,
         },
         window: postimage.window,
@@ -281,7 +251,6 @@ export function createSessionActorWorker(
       }
       working.hot.writeToken = pendingToken;
       if (stageResidentState(database, working)) {
-        // The synchronous transfer shares the publication's canonical entry, including snapshots.
         publication.actorPostimages = new Map([
           [sessionKey, { ...working.hot, entry: postimage.entry }],
         ]);
@@ -295,6 +264,7 @@ export function createSessionActorWorker(
             ...selected.row,
             window: before.window ? structuredClone(before.window) : null,
             member_ids_json: JSON.stringify(before.hot.members.map((member) => member.identityId)),
+            member_access_json: JSON.stringify(sessionMemberAccessFacts(before.hot.members)),
             board_present: before.hasBoard ? 1 : 0,
             transcriptWatermark: {
               sessionId: previousEntry.sessionId,
@@ -315,7 +285,6 @@ export function createSessionActorWorker(
   const registerTranscriptRewriteOwner = (database: OpenClawAgentDatabase) =>
     registerSessionActorTranscriptRewriteOwner(database, {
       read(opened, scope) {
-        // Active actor mutations consume their working facts through the transaction kernels.
         if (readSessionActorTransactionState(opened)) {
           return undefined;
         }
@@ -352,9 +321,8 @@ export function createSessionActorWorker(
           if (
             !stageSqliteTransactionState(sqlPublicationAnchor(opened.db), {
               commit() {
-                // A later nested writer must not install this intermediate transcript.
                 if (readSqliteNativeMutationRevision(opened.db) === mutationRevision) {
-                  residents.remember(working);
+                  residents.rememberCommitted(working);
                 } else {
                   residents.drop(rewrite.sessionKey);
                 }
@@ -390,12 +358,11 @@ export function createSessionActorWorker(
   };
   const read = (
     database: OpenClawAgentDatabase,
-    target: SessionActorTarget,
+    { target, handoff }: SessionActorOperations["session.actor.read"]["input"],
   ): SessionActorStoredState => {
     const resident = residents.get(target.sessionKey);
     const currentToken = token(database, target, resident?.hot.dependencySessionIds);
     if (!currentToken) {
-      // The shared fence can belong to another session; retain this preimage privately.
       throw new Error("Session actor has an unsettled database writer");
     }
     if (resident?.hot.writeToken === currentToken) {
@@ -406,13 +373,24 @@ export function createSessionActorWorker(
     const hydrated = hydrateSessionActorState(
       database,
       target,
-      { epoch: randomUUID(), sequence: 0 },
+      {
+        epoch: randomUUID(),
+        sequence: 0,
+        ...(context.postgresWriter !== undefined && { postgresWriter: context.postgresWriter }),
+      },
       currentToken,
       resident,
     );
     const hydratedToken = token(database, target, hydrated.hot.dependencySessionIds);
-    // Hydration is synchronous in the serialized execution owner.
     hydrated.hot.writeToken = hydratedToken!;
+    if (
+      context.postgresWriter !== undefined &&
+      handoff?.version.postgresWriter === context.postgresWriter &&
+      handoff.writeToken === hydratedToken &&
+      isDeepStrictEqual(hydrated.hot.target, target)
+    ) {
+      hydrated.hot.version = handoff.version;
+    }
     residents.remember(hydrated);
     return hydrated;
   };
@@ -420,11 +398,8 @@ export function createSessionActorWorker(
     prepareTurn(input: SessionTurnPlan) {
       const database = context.open();
       const resident = retainedState(database, input.sessionKey);
-      // Only the exact current window proves runtime selection. Moved, cold, or
-      // evicted sessions retain canonical preparation, without hydrating an actor.
       const reusable =
         input.options.resolveRuntimeTarget &&
-        !input.options.sessionTurnMutation &&
         resident?.hot.entry?.sessionId === input.options.expectedSessionId &&
         resident.window?.session_id === input.options.expectedSessionId &&
         resident.window.session_key === input.sessionKey &&
@@ -437,9 +412,6 @@ export function createSessionActorWorker(
         return;
       }
       if ("turn" in command.input && command.input.turn) {
-        await prepareSessionTurnRoutingDependencies(
-          command.input.turn.options.sessionTurnMutation?.routingPredicate,
-        );
         if (command.input.turn.options.voiceTranscript) {
           await prepareVoiceTranscriptCommit();
         }
@@ -455,15 +427,18 @@ export function createSessionActorWorker(
       let stale: Extract<SessionActorOutcome<never>, { kind: "stale-version" }> | undefined;
       try {
         requireTarget(target);
+        if (context.postgresWriter !== undefined && !command.input.handoff) {
+          residents.drop(target.sessionKey);
+        }
         if (command.type === "session.actor.read") {
           database = context.open();
           registerSessionActorEntryPatchOwner(database, prepareEntryPatch);
           registerParticipantOwner(database);
           registerTranscriptRewriteOwner(database);
-          const before = read(database, target);
+          const before = read(database, command.input);
           context.admit("transaction", {
             kind: "session-actor-admission",
-            snapshot: projectSessionActorAuthority(before.hot),
+            snapshot: { target: before.hot.target, entry: before.hot.entry },
           });
           observed.settled("read");
           return structuredClone(before.hot);
@@ -475,24 +450,9 @@ export function createSessionActorWorker(
           registerSessionActorEntryPatchOwner(opened, prepareEntryPatch);
           registerParticipantOwner(opened);
           registerTranscriptRewriteOwner(opened);
-          if (
-            !opened.db.isTransaction &&
-            (!retainedState(opened, target.sessionKey) ||
-              !residents.get(target.sessionKey)?.transcript.contextStats)
-          ) {
+          if (!opened.db.isTransaction && !retainedState(opened, target.sessionKey)) {
             return runSqliteImmediateTransactionSync(opened.db, () => apply(opened));
           }
-          const admit: AgentWorkerOperationContext["admit"] = (
-            stage,
-            publication,
-            transferList,
-          ) => {
-            withoutSqliteDatabaseWriteScope(opened.db, () =>
-              context.admit(stage, publication, transferList),
-            );
-          };
-          // The writer owns both hydration and version validation. A replica miss
-          // never requires a separate read command before this transaction.
           let phaseStarted = performance.now();
           const recordPhase = (label: string) => {
             const now = performance.now();
@@ -500,38 +460,76 @@ export function createSessionActorWorker(
             phaseStarted = now;
           };
           const resident = residents.get(target.sessionKey);
-          const before = read(opened, target);
+          const before = read(opened, command.input);
           const preimage = before.hot;
+          const { target: preimageTarget, entry, writeToken } = preimage;
           const projectAuthority = (state: SessionActorAuthorityFacts) =>
             projectSessionActorAuthority(state, preimage);
           recordPhase("actorReadMs");
           diagnosticContext.actorResident = before === resident;
           diagnosticContext.actorTranscriptEvents = before.transcript.identities.size;
           diagnosticContext.actorActiveEvents = before.transcript.active.size;
-          admit("transaction", {
-            kind: "session-actor-admission",
-            // Reuse the admitted preimage at settlement even after replica eviction.
-            snapshot:
-              command.input.entryReference === before.hot.writeToken
-                ? projectAuthority(before.hot)
-                : { ...projectSessionActorAuthority(preimage), writeToken: preimage.writeToken },
-          });
+          const preimageSnapshot =
+            command.input.entryReference === writeToken && isDeepStrictEqual(target, preimageTarget)
+              ? true
+              : { target: preimageTarget, entry: structuredClone(entry), writeToken };
+          let preimagePending = true;
+          const admit: AgentWorkerOperationContext["admit"] = (
+            stage,
+            publication,
+            transferList,
+          ) => {
+            const facts =
+              preimagePending &&
+              isRecord(publication) &&
+              publication.kind === "session-actor-admission"
+                ? { ...publication, preimage: preimageSnapshot }
+                : publication;
+            withoutSqliteDatabaseWriteScope(opened.db, () =>
+              context.admit(stage, facts, transferList),
+            );
+            if (facts !== publication) {
+              preimagePending = false;
+            }
+          };
+          const { expected, handoff } = command.input;
           if (
-            command.input.expected !== undefined &&
-            !isDeepStrictEqual(before.hot.version, command.input.expected)
+            expected !== undefined &&
+            (!isDeepStrictEqual(before.hot.version, expected) ||
+              (handoff !== undefined &&
+                (handoff.writeToken !== writeToken ||
+                  !isDeepStrictEqual(handoff.version, expected))))
           ) {
             const error = new Error("Session actor version changed before command admission");
             error.name = "SessionActorStaleVersionError";
             stale = {
               kind: "stale-version",
-              expected: command.input.expected,
+              expected,
               postimage: structuredClone(before.hot),
               error: errorFacts(error),
             };
             throw error;
           }
+          const beforeVersion =
+            context.postgresWriter !== undefined &&
+            expected === undefined &&
+            handoff?.writeToken === writeToken &&
+            handoff.version.postgresWriter !== context.postgresWriter &&
+            isDeepStrictEqual(target, preimageTarget)
+              ? handoff.version
+              : before.hot.version;
           const working = forkSessionActorStoredState(before);
-          let commitPublication: unknown;
+          const seed = command.input.accountingSeed;
+          if (
+            seed &&
+            preimageSnapshot === true &&
+            !working.transcript.contextStats &&
+            seed.sessionId === entry?.sessionId &&
+            sameSessionTranscriptContextVersion(seed.version, preimage.transcript.version)
+          ) {
+            working.transcript.contextStats = seed.stats;
+          }
+          let commitFacts: unknown;
           const borrowed: AgentWorkerOperationContext = {
             ...context,
             open: () => opened,
@@ -543,9 +541,21 @@ export function createSessionActorWorker(
             },
             admit(stage, publication, transferList) {
               if (stage === "commit") {
-                commitPublication = publication;
-                // An append shares this transaction and message owner. Its final
-                // custody check joins the actor's grant immediately before COMMIT.
+                commitFacts =
+                  isRecord(publication) &&
+                  publication.kind === "session-message" &&
+                  isRecord(commitFacts) &&
+                  Array.isArray(commitFacts.deferredChecks)
+                    ? {
+                        ...publication,
+                        deferredChecks: [
+                          ...commitFacts.deferredChecks,
+                          ...(Array.isArray(publication.deferredChecks)
+                            ? publication.deferredChecks
+                            : []),
+                        ],
+                      }
+                    : publication;
                 if (isRecord(publication) && publication.kind === "session-message") {
                   return;
                 }
@@ -572,8 +582,11 @@ export function createSessionActorWorker(
             const applied = changes.result;
             const { value } = applied;
             state.hot.version = {
-              epoch: before.hot.version.epoch,
-              sequence: before.hot.version.sequence + 1,
+              ...beforeVersion,
+              sequence: beforeVersion.sequence + 1,
+              ...(context.postgresWriter !== undefined && {
+                postgresWriter: context.postgresWriter,
+              }),
             };
             initializeSessionActorContextStats(opened, state);
             state.hot = projectSessionActorHotState(state);
@@ -590,7 +603,10 @@ export function createSessionActorWorker(
               // SAFETY: The read command returned before entering this write transaction.
               phase: phase as SessionActorPhase,
               command: command.input,
-              before: before.hot,
+              before:
+                beforeVersion === before.hot.version
+                  ? before.hot
+                  : { ...before.hot, version: beforeVersion },
               after: state.hot,
               payloads: state.transcript.payloads,
               transcriptAuthority: readStagedSessionTranscriptAuthority(opened),
@@ -602,7 +618,7 @@ export function createSessionActorWorker(
               !stageSqliteTransactionState(sqlPublicationAnchor(opened.db), {
                 commit() {
                   committed = true;
-                  residents.remember(state);
+                  residents.rememberCommitted(state);
                 },
                 invalidate() {
                   residents.drop(target.sessionKey);
@@ -617,12 +633,22 @@ export function createSessionActorWorker(
                 : value && "turn" in value
                   ? value.turn
                   : undefined;
+            if (turn && isRecord(commitFacts) && commitFacts.deferredChecks !== undefined) {
+              throw new Error("Session actor turn cannot carry deferred message checks");
+            }
             deferSessionActorOutcome({
               database: opened,
-              outcome: projectSessionActorCommittedOutcome(accepted, preimage),
+              outcome: projectSessionActorCommittedOutcome(
+                accepted,
+                preimage,
+                command.input.reusePreparedAppendMessage,
+                command.input.hotStateReference === true && preimageSnapshot === true
+                  ? true
+                  : undefined,
+              ),
               state,
               projectAuthority,
-              publication: turn ?? commitPublication,
+              publication: turn ? { kind: turn.kind, authority: turn.authority } : commitFacts,
               admit,
               diagnosticContext,
               recordReceipt: () => recordPhase("actorReceiptMs"),
@@ -657,6 +683,7 @@ export function createSessionActorWorker(
           apply,
           diagnosticContext,
           command.type === "session.actor.adoptRun" && !command.input.turn,
+          sessionActorCommandKeys(target.sessionKey, command.input),
         );
         observed.settled(outcome.kind);
         return outcome;
@@ -672,7 +699,6 @@ export function createSessionActorWorker(
         let unsettled = hasSqliteWorkerOutcomeUnknown(error);
         if (database) {
           try {
-            // The transaction owner retires the handle if rollback cannot establish settlement.
             assertTransactionUsable(database.db);
             unsettled ||= database.db.isTransaction || !database.db.isOpen;
           } catch {
@@ -711,8 +737,6 @@ export function createSessionActorWorker(
       }
     },
     close() {
-      // Commands are synchronous. The execution owner drains accepted requests before close;
-      // staged reducers remain with retained host phases and must settle before their release.
       closed = true;
       residents.clear();
       pendingStates.clear();

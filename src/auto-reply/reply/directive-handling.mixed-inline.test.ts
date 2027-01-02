@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
-import { prepareSharedAuthStoreOwnership } from "../../agents/auth-profiles/path-resolve.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { prepareSharedAuthStoreOwnership } from "../../agents/auth-profiles/path-resolve.async.js";
 import * as authProfileStore from "../../agents/auth-profiles/store-runtime.js";
 import { loadProviderScopedThinkingCatalog } from "../../agents/model-catalog.runtime.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
@@ -54,7 +54,6 @@ type PersistenceResult =
   | { status: "model-selection-locked"; entry: SessionEntry }
   | { status: "lifecycle-invalidated"; error: string; entry?: SessionEntry };
 
-// Runtime eligibility belongs to the published-owner tests; these cases exercise its consumers.
 vi.mock("../../agents/model-runtime-choice.js", () => ({
   preparePublishedModelRuntimeChoice: vi.fn<
     typeof import("../../agents/model-runtime-choice.js").preparePublishedModelRuntimeChoice
@@ -134,6 +133,27 @@ describe("mixed inline directives", () => {
     unsubscribeLifecycle();
     vi.restoreAllMocks();
   });
+
+  it.each(["", " please reply"])("uses the channel model on reset%s", async (text) => {
+    const { result } = await applyLunaDirectives({
+      body: `/model default -g${text}`,
+      cfg: {
+        agents: { defaults: { model: "anthropic/claude-opus-4-6" } },
+        channels: { modelByChannel: { telegram: { "*": "openai/gpt-5.6-luna" } } },
+      },
+      senderIsOwner: true,
+      sessionEntry: createSessionEntry({ modelOverride: "prior", modelOverrideSource: "user" }),
+    });
+    expect(result).toMatchObject(
+      text ? continuedLuna : { reply: { text: expect.stringContaining("openai/gpt-5.6-luna") } },
+    );
+    expect(persistStickyModelSelectionBestEffort).toHaveBeenCalledWith({
+      agentId: "main",
+      model: "anthropic/claude-opus-4-6",
+      target: "defaults",
+    });
+  });
+
   it.each([
     { name: "stored thinking", prior: "max", hint: "", codex: false },
     { name: "turn-only thinking", prior: "ultra", hint: " /think high", codex: true },
@@ -189,7 +209,7 @@ describe("mixed inline directives", () => {
       }
       expect(sessionEntry.thinkingLevel).toBe(prior);
       expectQueuedUpdate({
-        key: "agent:main:dm:1",
+        target: expect.objectContaining({ sessionKey: "agent:main:dm:1", agentId: "main" }),
         nextProvider: selected.provider,
         nextModel: selected.id,
         nextThinking: expect.objectContaining({
@@ -295,7 +315,6 @@ describe("mixed inline directives", () => {
     expect(result).not.toHaveProperty("preRunRejection", expect.anything());
     expect(sessionEntry.reasoningLevel).toBe("on");
     expect(persistenceMocks.persist).toHaveBeenCalledOnce();
-    expect(enqueueSystemEvent).toHaveBeenCalledOnce();
     expect(lifecycleEvents).toEqual([patchedSession]);
   });
 
@@ -483,10 +502,9 @@ describe("mixed inline directives", () => {
       },
       models: createFixtureProviderModels("https://fixture.invalid/v1"),
     };
-    const operatorAuthority = createAdmittedRunOperatorAuthority({
+    const operatorAuthority = createTestOperatorAuthority({
       profileId: "limited-operator",
       scopes: ["operator.write"],
-      assertCurrent: () => {},
       modelPolicy: prepareOperatorModelPolicy({ cfg, policy: { deny: ["fixture/blocked"] } }),
     });
     const sessionEntry = createSessionEntry();

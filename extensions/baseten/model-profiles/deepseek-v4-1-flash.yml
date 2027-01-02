@@ -1,0 +1,18 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: baseten-deepseek-v4-1-flash
+extends: openclaw/base
+appliesTo:
+  providers: [baseten]
+  runtimes: [embedded]
+  tasks: [chat]
+  classes: ["openclaw:baseten-deepseek-v4-1-flash"]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: high

@@ -120,7 +120,6 @@ function inspectTlsCertificateErrorInternal(
   return messageKind && message ? { kind: messageKind, message } : null;
 }
 
-/** Classify deterministic Node/OpenSSL certificate validation failures. */
 export function inspectTlsCertificateError(error: unknown): TlsCertificateErrorDetails | null {
   return inspectTlsCertificateErrorInternal(error, new Set<object>(), 0);
 }

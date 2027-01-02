@@ -1,7 +1,6 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { resolveApiKeyForProfile } from "../../agents/auth-profiles/oauth.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { clearSecretsRuntimeSnapshotState } from "../../secrets/runtime-state.js";
 import { activateSecretsRuntimeSnapshot } from "../../secrets/runtime.js";
 import {
   loadAuthStoreWithProfiles,
@@ -10,10 +9,6 @@ import {
 
 const EMPTY_LOADABLE_PLUGIN_ORIGINS = new Map();
 const { prepareSecretsRuntimeSnapshot } = setupSecretsRuntimeSnapshotTestHooks();
-
-afterEach(() => {
-  clearSecretsRuntimeSnapshotState();
-});
 
 describe("local model account secret isolation contract", () => {
   it("keeps a healthy selected profile usable while a sibling SecretRef is unavailable", async () => {

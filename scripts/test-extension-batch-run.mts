@@ -32,6 +32,7 @@ import { prepareVitestRuntime } from "./lib/vitest-build-prerequisites.mts";
 import { resolveVitestCacheRoot, resolveVitestCacheSlotPath } from "./lib/vitest-cache-slots.mts";
 import { collectVitestFileFilters, resolveExplicitVitestMode } from "./lib/vitest-cli-mode.mts";
 import { resolveVitestHomeSelection } from "./lib/vitest-home-selection.mts";
+import { isCiLikeEnv, shouldContinueVitestFailures } from "./lib/vitest-local-scheduling.mts";
 import { mergeVitestExitCodes, vitestInfrastructureExitCode } from "./lib/vitest-outcome.mts";
 import { runVitestPlans } from "./lib/vitest-plan-scheduling.mts";
 import {
@@ -140,9 +141,6 @@ function addExactExcludePath(excludePaths: Set<string>, value: string) {
   }
 }
 
-/**
- * Collects exact --exclude paths so empty groups can be reported accurately.
- */
 export function parseExactVitestExcludePaths(vitestArgs: string[]) {
   const excludePaths = new Set<string>();
   for (const value of collectVitestExcludePatterns(vitestArgs)) {
@@ -197,7 +195,6 @@ function preparePlanGroup(
       }),
       targets: chunk.map((target) => {
         const relative = relativizeExtensionVitestPath(target);
-        // Bound default discovery without widening an explicit CLI file selection.
         return !hasFileFilters && group.extensionIds.includes(relative) ? `${relative}/` : relative;
       }),
     }),
@@ -306,13 +303,11 @@ export async function runExtensionBatchPlan(
   const runtimePolicy = resolveCiTestRuntimePolicy(suppliedEnv);
   const allRuntimes = runtimePolicy === "bun-all" || runtimePolicy === "dual-all";
   const selectedRuntime = suppliedEnv.OPENCLAW_CI_TEST_RUNTIME?.trim();
-  // Validate the internal job selector even when this plan has no invocations.
   filterCiTestRuntimeSelections([], suppliedEnv);
   const env = allRuntimes
     ? { ...suppliedEnv, OPENCLAW_VITEST_RUNTIME: selectedRuntime || "node" }
     : suppliedEnv;
   const vitestArgs = params.vitestArgs ?? [];
-  // Single-plugin CLI historically leaves exact exclusions to Vitest.
   const exactExcludePaths =
     params.expandExactExcludes === false
       ? new Set<string>()
@@ -339,7 +334,6 @@ export async function runExtensionBatchPlan(
       }),
     ),
   );
-  // Admit the whole selection before report or runtime preparation can import code.
   assertTestHomeSelection(env, homeMode);
   if (allRuntimes || selectedRuntime) {
     for (const leaf of leafGroups) {
@@ -386,7 +380,6 @@ export async function runExtensionBatchPlan(
       );
     }
   }
-  // Prepare filtered leaf selections before single-plugin aggregation loses their exact targets.
   const preparationInvocations = leafGroups.flatMap((group) => [
     ...group.invocations,
     ...group.bunInvocations,
@@ -394,8 +387,7 @@ export async function runExtensionBatchPlan(
   const preparedGroups =
     batchPlan.extensionCount === 1 && !allRuntimes && !selectedRuntime
       ? combineSinglePluginGroups(leafGroups, vitestArgs, env, homeMode)
-      : // Skip absent runtime members, but keep genuinely empty exclusions for their normal outcome.
-        leafGroups.filter(
+      : leafGroups.filter(
           (group) =>
             !selectedRuntime ||
             group.invocations.length > 0 ||
@@ -429,10 +421,16 @@ export async function runExtensionBatchPlan(
     cwd,
   );
   const termination: { signal: NodeJS.Signals | null } = { signal: null };
+  const watchMode = resolveExplicitVitestMode(["run", ...vitestArgs]) === "watch";
+  const nativeEvidence = isCiLikeEnv(env) && !params.runGroup && !reports && !watchMode;
   const parentWorkers = getVitestWorkerDescriptor();
-  // One upstream loan serves every group and the final report replay.
+  const shareNativeNodeWorkers =
+    nativeEvidence &&
+    runtimePolicy === "dual-all" &&
+    selectedRuntime === "node" &&
+    invocations.length > 1;
   const workers =
-    parentWorkers && resolveExplicitVitestMode(["run", ...vitestArgs]) !== "watch"
+    !watchMode && (parentWorkers || shareNativeNodeWorkers)
       ? createVitestWorkerRun(env, parentWorkers)
       : undefined;
   const onSignal = (value: NodeJS.Signals) => {
@@ -442,6 +440,8 @@ export async function runExtensionBatchPlan(
     process.on("SIGTERM", onSignal);
     process.on("SIGINT", onSignal);
   }
+  let completedInvocations = 0;
+  let failedInvocations = 0;
   let reportFailure: string | undefined;
   let exitCode = 0;
   let stopScheduling = false;
@@ -455,10 +455,17 @@ export async function runExtensionBatchPlan(
         const code = await runGroup({
           ...invocation,
           workerRun: workers,
-          ...(workers
+          ...(nativeEvidence
+            ? { evidenceLabel: `extension:${invocations.indexOf(invocation)}` }
+            : {}),
+          ...(workers || nativeEvidence
             ? {
                 onComplete: (value: VitestReportOutcome) => {
                   termination.signal ??= value.signal;
+                  if (!value.signal && (value.code === 0 || value.code === 1)) {
+                    completedInvocations++;
+                    failedInvocations += Number(value.code === 1);
+                  }
                 },
               }
             : {}),
@@ -490,8 +497,6 @@ export async function runExtensionBatchPlan(
     }
   };
   try {
-    // No reader may start while a shared generation is being replaced. Select
-    // from the exact emitted chunks, including existing exact-exclude expansion.
     const preparationCode = await prepareVitestRuntime(
       preparationInvocations.flatMap(({ config, args, targets, env: invocationEnv }) =>
         resolveVitestRuntimeCliSelections(config, [...args, ...targets], invocationEnv),
@@ -508,7 +513,10 @@ export async function runExtensionBatchPlan(
         concurrency: parallelism,
         shouldStop: () =>
           stopScheduling ||
-          (exitCode !== 0 && batchPlan.extensionCount > 1 && runtimePolicy !== "dual-all") ||
+          (exitCode !== 0 &&
+            batchPlan.extensionCount > 1 &&
+            runtimePolicy !== "dual-all" &&
+            !shouldContinueVitestFailures(env)) ||
           termination.signal !== null,
         run: async (group) => {
           const code = await runPlanGroup(
@@ -523,7 +531,6 @@ export async function runExtensionBatchPlan(
     }
   } catch (error) {
     reportFailure = String(error);
-    // The CLI catch must retain settled native results when a peer rejects.
     process.exitCode = mergeVitestExitCodes(
       Number(process.exitCode ?? 0),
       vitestInfrastructureExitCode(exitCode),
@@ -564,17 +571,37 @@ export async function runExtensionBatchPlan(
     } finally {
       try {
         await workers?.dispose({ interrupted: Boolean(termination.signal) });
+      } catch (error) {
+        // Keep the recorded native outcome when inherited worker cleanup also fails.
+        exitCode = vitestInfrastructureExitCode(exitCode);
+        console.error(error);
       } finally {
         process.off("SIGTERM", onSignal);
         process.off("SIGINT", onSignal);
         if (termination.signal) {
           process.kill(process.pid, termination.signal);
-          // Keep the loop alive for dependency signal handlers to finish cleanup
-          // and re-raise; a numeric return can win the race with signal delivery.
           await waitForever();
         }
       }
     }
+  }
+  if (
+    nativeEvidence &&
+    !termination.signal &&
+    !reportFailure &&
+    completedInvocations === invocations.length &&
+    completedInvocations > 0 &&
+    (exitCode === 0 || exitCode === 1)
+  ) {
+    console.log(
+      `[shard:completion] ${JSON.stringify({
+        version: 1,
+        planned: invocations.length,
+        completed: completedInvocations,
+        invocations: invocations.length,
+        failedInvocations,
+      })}`,
+    );
   }
   return exitCode;
 }

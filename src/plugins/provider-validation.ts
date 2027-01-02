@@ -1,4 +1,3 @@
-/** Validates and normalizes provider plugin definitions before registry registration. */
 import { omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
@@ -100,7 +99,6 @@ function buildNormalizedWizardSetup(
   });
 }
 
-/** Normalizes provider plugin metadata and emits diagnostics for invalid public fields. */
 export function normalizeRegisteredProvider(params: {
   pluginId: string;
   source: string;

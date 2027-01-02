@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { createSignal } from "solid-js";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import type { ToolCardOutput } from "../../../lib/chat/tool-cards.ts";
@@ -43,12 +43,38 @@ it("unwraps provider output in the compact trail without reformatting captured J
       }}
     />
   ));
-  onTestFinished(view.unmount);
   await waitForSolid(() =>
     expect(view.container.querySelector(".chat-command-trail__preview pre")?.textContent).toBe(
       `Exit code 1\n${text}`,
     ),
   );
+});
+
+it("names the timed-out review and its reviewer in tool details", () => {
+  const view = mountSolid(() => (
+    <ChatToolCard
+      card={{
+        id: "recorded-review",
+        name: "exec",
+        completed: true,
+        details: {
+          approvalReviews: [
+            {
+              id: "review",
+              label: "Guardian",
+              status: "timed_out",
+              rationale: "The automatic review did not finish before its deadline.",
+            },
+          ],
+        },
+      }}
+      options={{ messageKey: "recorded-review", expanded: true, onToggleExpanded: vi.fn() }}
+    />
+  ));
+  expect(view.getByText("Review by Guardian timed out", { exact: true })).toBeTruthy();
+  expect(
+    view.getByText("The automatic review did not finish before its deadline.", { exact: true }),
+  ).toBeTruthy();
 });
 
 it.each(["command", "generic"] as const)(
@@ -84,7 +110,6 @@ it.each(["command", "generic"] as const)(
         />
       );
     });
-    onTestFinished(view.unmount);
     await waitForSolid(() => expect(view.container.textContent).toContain("First output"));
     expect(view.container.textContent).toContain("Retain this input");
     const before = reads;
@@ -177,13 +202,12 @@ it("keeps keyed bubble rows while forwarding replaced options and live disclosur
     ...card,
     live: true,
     outputText: `${card.id} output`,
-    details: { approvalReviews: [{ id: "review", label: "Reviewer", status: "approved" }] },
+    details: { approvalReviews: [{ id: "review", label: "Reviewer", status: "timed_out" }] },
   }));
   const [state, setState] = createSignal(prepared);
   const view = mountSolid(() => (
     <BubbleToolCards state={state} options={options} messageKey="bubble-options" />
   ));
-  onTestFinished(view.unmount);
   await waitForSolid(() =>
     expect(view.container.querySelectorAll(".chat-tool-row:not([aria-busy])")).toHaveLength(2),
   );
@@ -193,20 +217,28 @@ it("keeps keyed bubble rows while forwarding replaced options and live disclosur
     "printf second",
   ]);
   expect(view.container.querySelectorAll(".chat-command-trail__preview")).toHaveLength(2);
-  expect(view.container.querySelectorAll(".chat-tool-review")).toHaveLength(2);
+  expect(
+    Array.from(
+      view.container.querySelectorAll(".chat-tool-review__label"),
+      (label) => label.textContent,
+    ),
+  ).toEqual(["Review by Reviewer timed out", "Review by Reviewer timed out"]);
   rows[0]!.click();
   expect(initialToggle).toHaveBeenLastCalledWith("bubble-options:toolcard:0", false);
 
-  setState((current) => ({
-    ...current,
-    isStandaloneToolMessage: true,
-    toolRenderOptions: {
-      ...current.toolRenderOptions,
-      inlineCommands: undefined,
-      runActive: false,
-      onToggleToolExpanded: latestToggle,
-    },
-  }));
+  type ToolOptions = typeof prepared.toolRenderOptions;
+  function replaceOptions(standalone: boolean, overrides: Partial<ToolOptions>) {
+    setState((current) => ({
+      ...current,
+      isStandaloneToolMessage: standalone,
+      toolRenderOptions: { ...current.toolRenderOptions, ...overrides },
+    }));
+  }
+  replaceOptions(true, {
+    inlineCommands: undefined,
+    runActive: false,
+    onToggleToolExpanded: latestToggle,
+  });
   await waitForSolid(() =>
     expect(view.container.querySelectorAll(".chat-command-trail__preview")).toHaveLength(0),
   );
@@ -216,16 +248,7 @@ it("keeps keyed bubble rows while forwarding replaced options and live disclosur
   rows[1]!.click();
   expect(latestToggle).toHaveBeenLastCalledWith("bubble-options:toolcard:1", false);
 
-  setState((current) => ({
-    ...current,
-    isStandaloneToolMessage: false,
-    toolRenderOptions: {
-      ...current.toolRenderOptions,
-      inlineCommands,
-      runActive: true,
-      isToolExpanded: () => true,
-    },
-  }));
+  replaceOptions(false, { inlineCommands, runActive: true, isToolExpanded: () => true });
   await waitForSolid(() =>
     expect(view.container.querySelectorAll(".chat-tool-term__out code")).toHaveLength(2),
   );

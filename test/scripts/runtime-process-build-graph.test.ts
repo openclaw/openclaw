@@ -1,12 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { build, type Metafile } from "esbuild";
 import { describe, expect, it } from "vitest";
 import {
   getStandaloneRuntimeProcessOutputOptions,
   sharedRuntimeProcessBuildEntries,
   standaloneRuntimeProcessBuildEntries,
+  standaloneRuntimeProcessBuildGroups,
 } from "../../scripts/lib/runtime-process-core-build-entries.mts";
 import { createScriptTestHarness } from "./test-helpers.js";
 
@@ -21,40 +22,52 @@ const forbiddenInputs = [
   /^src\/infra\/update-run-write\.ts$/u,
   /^src\/infra\/update-failure-facts\.ts$/u,
 ];
-// The transcript reader constructs SessionManagerCore to plan compaction. Host hydration layered
-// on that class restores cold storage, which reaches the session controller and plugin loader.
 const readerHostHydrationInputs = new Set([
   "src/agents/sessions/session-manager-hydration.ts",
   "src/config/sessions/session-transcript-hydration.ts",
   "src/config/sessions/session-cold-storage.ts",
 ]);
-// Every private chunk is one installed file, and published updaters refuse installed trees over
-// 50,000 entries. This is a tripwire for a worker re-emitting the application graph, not the
-// release budget: the transcript reader emitted about 5,800 chunks when it reached cold-storage
-// restoration, and the largest private graph is otherwise under 400.
 const PRIVATE_CHUNK_LIMIT = 1_000;
-// Plugin-owned workers are packaged by their plugin build, outside the core configs.
-const codeSplitWorkers = Object.keys(standaloneRuntimeProcessBuildEntries).filter(
-  (name) =>
-    !name.startsWith("extensions/") && getStandaloneRuntimeProcessOutputOptions(name).codeSplitting,
+const codeSplitWorkers = new Set(
+  Object.keys(standaloneRuntimeProcessBuildEntries).filter(
+    (name) =>
+      !name.startsWith("extensions/") &&
+      getStandaloneRuntimeProcessOutputOptions(name).codeSplitting,
+  ),
 );
 
-/** Build one standalone worker exactly as packaged, without its declarations or maps. */
-async function buildStandaloneRuntimeProcess(name: string) {
+let runtimeInputGraph: Promise<Metafile["inputs"]> | undefined;
+function readRuntimeInputGraph() {
+  return (runtimeInputGraph ??= build({
+    absWorkingDir: repoRoot,
+    entryPoints: Object.values(standaloneRuntimeProcessBuildEntries),
+    outdir: path.join(repoRoot, ".artifacts/runtime-process-graph"),
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    packages: "external",
+    write: false,
+    metafile: true,
+  }).then((result) => result.metafile.inputs));
+}
+
+async function buildStandaloneRuntimeProcesses(names: readonly string[]) {
   const [{ build: buildRuntime }, { default: buildConfigs }] = await Promise.all([
     import("tsdown"),
     import("../../tsdown.config.ts"),
   ]);
   const configs = Array.isArray(buildConfigs) ? buildConfigs : [buildConfigs];
-  const selected = configs.find(
-    (config) =>
-      config.entry &&
-      typeof config.entry === "object" &&
-      !Array.isArray(config.entry) &&
-      Object.hasOwn(config.entry, name),
-  );
+  const selected = configs.find((config) => {
+    const entry = config.entry;
+    return (
+      entry &&
+      typeof entry === "object" &&
+      !Array.isArray(entry) &&
+      names.every((name) => Object.hasOwn(entry, name))
+    );
+  });
   if (!selected) {
-    throw new Error(`Missing runtime build config: ${name}`);
+    throw new Error(`Missing runtime build config: ${names.join(", ")}`);
   }
   const { bundles } = await buildRuntime({
     ...selected,
@@ -135,72 +148,99 @@ describe("standalone runtime process build graph", () => {
       optional: ["src/node-host/node-worker-lineage-completion.ts"],
     },
   ];
-  it.each(lazyWorkers)(
-    "keeps optional handlers outside $name static imports",
-    async ({ name, optional }) => {
-      const { chunks, dispose } = await buildStandaloneRuntimeProcess(name);
-      try {
-        const byName = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
-        const entry = chunks.find((chunk) => chunk.isEntry);
-        expect(entry).toBeDefined();
-        const closure = (includeDynamic: boolean) => {
-          const reached = new Set<string>();
-          const visit = (fileName: string) => {
-            if (reached.has(fileName)) {
-              return;
-            }
-            const chunk = byName.get(fileName);
-            if (!chunk) {
-              throw new Error(`Missing emitted chunk: ${fileName}`);
-            }
-            reached.add(fileName);
-            const imports = includeDynamic
-              ? [...chunk.imports, ...chunk.dynamicImports]
-              : chunk.imports;
-            for (const imported of imports) {
-              if (byName.has(imported)) {
-                visit(imported);
-              } else if (imported.startsWith(".")) {
-                visit(path.posix.join(path.posix.dirname(fileName), imported));
-              }
-            }
-          };
-          visit(entry!.fileName);
-          return reached;
-        };
-        const eager = closure(false);
-        const reachable = closure(true);
-        for (const source of optional) {
-          const owners = chunks.filter((chunk) =>
-            Object.entries(chunk.modules).some(
-              ([id, module]) =>
-                module.renderedLength > 0 && id.replaceAll("\\", "/").endsWith(`/${source}`),
-            ),
-          );
-          expect(owners.length, `packaged ${source}`).toBeGreaterThan(0);
-          expect(
-            owners.every((chunk) => reachable.has(chunk.fileName)),
-            `reachable ${source}`,
-          ).toBe(true);
-          expect(
-            owners.filter((chunk) => eager.has(chunk.fileName)).map((chunk) => chunk.fileName),
-            `${name} eagerly loads ${source}`,
-          ).toEqual([]);
-        }
-      } finally {
-        await dispose();
-      }
-    },
-    60_000,
-  );
+  const sharedTaskWorkers = [
+    ["gateway/cron-stream-matcher.worker", "media/image-processor.worker"],
+    ["cron/store/read-only.worker", "config/sessions/session-transcript-reconcile.worker"],
+    ["config/sessions/disk-budget.worker", "infra/fs-safe-copy.worker"],
+  ];
+  const buildGroups = standaloneRuntimeProcessBuildGroups(standaloneRuntimeProcessBuildEntries)
+    .map((entries) => Object.keys(entries))
+    .filter((names) =>
+      names.some(
+        (name) => codeSplitWorkers.has(name) || lazyWorkers.some((worker) => worker.name === name),
+      ),
+    )
+    .map((names) => ({ name: names.join(", "), names }));
 
-  it.each(codeSplitWorkers)(
-    "keeps %s from re-emitting the application graph as private chunks",
-    async (name) => {
-      const { chunks, dispose } = await buildStandaloneRuntimeProcess(name);
+  it.each(buildGroups)(
+    "keeps $name within its packaged graph boundaries",
+    async ({ names }) => {
+      const { chunks, dispose } = await buildStandaloneRuntimeProcesses(names);
       try {
-        expect(chunks.length).toBeLessThanOrEqual(PRIVATE_CHUNK_LIMIT);
-        expect(chunks.some((chunk) => chunk.isEntry)).toBe(true);
+        if (names.some((name) => codeSplitWorkers.has(name))) {
+          expect(chunks.length).toBeLessThanOrEqual(PRIVATE_CHUNK_LIMIT);
+        }
+        const byName = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
+        for (const name of names) {
+          const entrySource = path.resolve(standaloneRuntimeProcessBuildEntries[name]!);
+          const entry = chunks.find(
+            (chunk) =>
+              chunk.isEntry &&
+              chunk.facadeModuleId &&
+              path.resolve(chunk.facadeModuleId) === entrySource,
+          );
+          expect(entry, `packaged entry ${name}`).toBeDefined();
+          const optional = lazyWorkers.find((worker) => worker.name === name)?.optional;
+          const peers = sharedTaskWorkers.find((pair) => pair.includes(name));
+          if (!optional && !peers) {
+            continue;
+          }
+          const closure = (includeDynamic: boolean) => {
+            const reached = new Set<string>();
+            const visit = (fileName: string) => {
+              if (reached.has(fileName)) {
+                return;
+              }
+              const chunk = byName.get(fileName);
+              if (!chunk) {
+                throw new Error(`Missing emitted chunk: ${fileName}`);
+              }
+              reached.add(fileName);
+              const imports = includeDynamic
+                ? [...chunk.imports, ...chunk.dynamicImports]
+                : chunk.imports;
+              for (const imported of imports) {
+                if (byName.has(imported)) {
+                  visit(imported);
+                } else if (imported.startsWith(".")) {
+                  visit(path.posix.join(path.posix.dirname(fileName), imported));
+                }
+              }
+            };
+            visit(entry!.fileName);
+            return reached;
+          };
+          const eager = closure(false);
+          const reachable = closure(true);
+          if (peers) {
+            expect(names).toEqual(expect.arrayContaining(peers));
+            expect(names.filter((other) => reachable.has(`${other}.js`))).toEqual([name]);
+            const servers = chunks.filter((chunk) =>
+              Object.keys(chunk.modules).some((id) =>
+                id.replaceAll("\\", "/").endsWith("/src/infra/worker-task-server.ts"),
+              ),
+            );
+            expect(servers).toHaveLength(1);
+            expect(reachable.has(servers[0]!.fileName)).toBe(true);
+          }
+          for (const source of optional ?? []) {
+            const owners = chunks.filter((chunk) =>
+              Object.entries(chunk.modules).some(
+                ([id, module]) =>
+                  module.renderedLength > 0 && id.replaceAll("\\", "/").endsWith(`/${source}`),
+              ),
+            );
+            expect(owners.length, `packaged ${source}`).toBeGreaterThan(0);
+            expect(
+              owners.every((chunk) => reachable.has(chunk.fileName)),
+              `reachable ${source}`,
+            ).toBe(true);
+            expect(
+              owners.filter((chunk) => eager.has(chunk.fileName)).map((chunk) => chunk.fileName),
+              `${name} eagerly loads ${source}`,
+            ).toEqual([]);
+          }
+        }
       } finally {
         await dispose();
       }
@@ -211,19 +251,25 @@ describe("standalone runtime process build graph", () => {
   it.each(Object.entries(standaloneRuntimeProcessBuildEntries))(
     "keeps %s out of the Gateway server graph",
     async (name, entry) => {
-      const result = await build({
-        absWorkingDir: repoRoot,
-        entryPoints: [entry],
-        bundle: true,
-        platform: "node",
-        format: "esm",
-        packages: "external",
-        write: false,
-        metafile: true,
-      });
-      const inputs = Object.keys(result.metafile.inputs).map((input) =>
-        input.replaceAll("\\", "/"),
-      );
+      const graph = await readRuntimeInputGraph();
+      const reached = new Set<string>();
+      const visit = (input: string) => {
+        if (reached.has(input)) {
+          return;
+        }
+        const source = graph[input];
+        if (!source) {
+          throw new Error(`Missing standalone runtime input: ${input}`);
+        }
+        reached.add(input);
+        for (const imported of source.imports) {
+          if (!imported.external) {
+            visit(imported.path);
+          }
+        }
+      };
+      visit(path.relative(repoRoot, entry).replaceAll("\\", "/"));
+      const inputs = [...reached].map((input) => input.replaceAll("\\", "/"));
       expect(
         inputs.filter((input) => forbiddenInputs.some((pattern) => pattern.test(input))),
       ).toEqual([]);

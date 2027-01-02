@@ -1,17 +1,19 @@
-// Document-owned selection toolbar and annotation editor. The transcript owner
-// tears both down together when its session or presentation changes.
 import { lazyModule } from "solid-js";
+import type { ApplicationContext } from "../../../app/context.ts";
 import type { ChatSelectionSource } from "../../../lib/chat/chat-types.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
 } from "../../../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { ownTranscriptScrolls } from "./chat-transcript-scroll-events.ts";
 
 export type ChatSelectionPopupActions = {
   paneId: string;
+  applicationContext?: ApplicationContext;
   onAddToChat?: (selection: ChatSelectionSource, anchorRect: DOMRect) => void;
-  onAskSideChat: (selection: ChatSelectionSource, anchorRect: DOMRect) => void;
+  onAddToHomeAgent?: (selection: ChatSelectionSource, anchorRect: DOMRect) => void;
+  onAskSideChat?: (selection: ChatSelectionSource, anchorRect: DOMRect) => void;
   onAskNewSession: (selection: ChatSelectionSource) => void;
 };
 
@@ -26,7 +28,6 @@ let pendingEditor: { paneId: string; listeners: AbortController } | null = null;
 const annotationEditor = lazyModule(() => import("./chat-annotation-editor.tsx"));
 const selectionToolbar = lazyModule(() => import("./chat-selection-popup-view.tsx"));
 
-/** A dismissed or replaced selection must not reopen when its editor import settles. */
 export async function showChatAnnotationEditor(
   options: Parameters<
     (typeof import("./chat-annotation-editor.tsx"))["showChatAnnotationEditor"]
@@ -53,11 +54,16 @@ export async function showChatAnnotationEditor(
     );
   }
   listen(document, "pointerdown", () => removeChatSelectionPopup(), { capture: true, signal });
-  listen(document, "scroll", () => removeChatSelectionPopup(), {
-    capture: true,
-    passive: true,
-    signal,
-  });
+  listen(
+    document,
+    "scroll",
+    ({ target }) => {
+      if (!target || !ownTranscriptScrolls.get(target)?.()) {
+        removeChatSelectionPopup();
+      }
+    },
+    { capture: true, passive: true, signal },
+  );
   listen(
     document,
     "keydown",
@@ -175,7 +181,7 @@ export function handleChatSelectionPointerUp(
             current.getRangeAt(0) === range &&
             current.toString() === text
           ) {
-            showChatSelectionToolbar(threadRoot, range, text, actions);
+            showChatSelectionToolbar(threadRoot, current, actions);
           }
         })
         .catch((error: unknown) => {

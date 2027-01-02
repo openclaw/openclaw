@@ -4,7 +4,7 @@ import {
   type ChatProjection,
   type TurnInsertionBounds,
 } from "./chat-thread-items.ts";
-import { optionalBoundaryIdentity, optionalRunIdentity } from "./chat-thread-run-identity.ts";
+import { optionalRunIdentity } from "./chat-thread-run-identity.ts";
 import { buildToolStreamIdentity, extractToolMessageRefs } from "./tool-stream-identity.ts";
 
 export function createStreamSegmentProjector(
@@ -24,7 +24,6 @@ export function createStreamSegmentProjector(
     if (beforeKey) {
       const { minimum, maximum } = insertionIndexesForBounds(items, bounds);
       const beforeIndex = items.findIndex((item) => item.key === beforeKey);
-      // A call anchor may tighten its input interval, never escape it.
       if (beforeIndex < minimum || beforeIndex >= maximum) {
         anchorKey = undefined;
       }
@@ -38,7 +37,6 @@ export function createStreamSegmentProjector(
         startedAt: segment.ts,
         isStreaming: false,
         ...optionalRunIdentity(segment.runId),
-        ...optionalBoundaryIdentity(segment.runId),
       },
       bounds: anchorKey ? { ...bounds, beforeKey: anchorKey } : bounds,
     });
@@ -47,7 +45,6 @@ export function createStreamSegmentProjector(
 
 export function createRecordedToolKeyLookup(items: Extract<ChatItem, { kind: "message" }>[]) {
   const keys = new Map<string, string>();
-  // The invocation, not its later result, is the commentary's causal anchor.
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i];
     if (!item) {

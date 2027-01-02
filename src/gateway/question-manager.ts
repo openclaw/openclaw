@@ -1,4 +1,3 @@
-// Tracks transient operator questions and short-lived terminal records in memory.
 import { randomUUID } from "node:crypto";
 import {
   resolveExpiresAtMsFromDurationMs,
@@ -26,7 +25,6 @@ import type {
   QuestionSessionAccess,
 } from "./question-session-access.types.js";
 
-/** Grace period for late question.waitAnswer and question.get calls. */
 const QUESTION_RESOLVED_ENTRY_GRACE_MS = 15_000;
 
 export const QuestionManagerErrorCodes = {
@@ -52,6 +50,7 @@ export class QuestionManagerError extends Error {
 
 type QuestionManagerRequest = {
   id?: string;
+  message?: string;
   questions: Question[];
   agentId?: string;
   sessionKey?: string;
@@ -60,14 +59,11 @@ type QuestionManagerRequest = {
   onResolved?:
     | ((event: QuestionResolvedEvent, observation: QuestionObservation) => void)
     | ((event: QuestionResolvedEvent, observation: QuestionObservation) => Promise<void>);
-  /** Host-owned human decision boundary; never accepted from wire data. */
   authorizeClient?: QuestionClientAuthorization;
   sessionAccess?: QuestionSessionAccess;
   isRequesterActive?: () => boolean;
-  /** Producer authority is independent of optional ordinary-session disclosure access. */
   requesterLifetime?: { signal?: AbortSignal; release: () => void };
   requesterRun?: OperationalRunInstanceRef;
-  /** Trusted handler binds the run; the manager owns expiry and terminal release. */
   registerHumanInputWait?: (isPending: () => boolean) => ((resolved: boolean) => void) | undefined;
 };
 
@@ -80,7 +76,6 @@ type QuestionEntry = {
   job: GatewayScheduledJob;
   waiters: Set<Waiter>;
   onResolved?: QuestionManagerRequest["onResolved"];
-  /** Host-owned human decision boundary; never accepted from wire data. */
   authorizeClient?: QuestionClientAuthorization;
   sessionAccess?: QuestionSessionAccess;
   isRequesterActive?: () => boolean;
@@ -94,10 +89,10 @@ type QuestionEntry = {
   retired?: boolean;
 };
 
-/** Private entry identity. Never reselect a successor by its public question id. */
 export type QuestionObservation = {
   readonly record: QuestionRecord;
   readonly ordinary: boolean;
+  readonly requesterRun?: OperationalRunInstanceRef;
   readonly sessionAccess?: QuestionSessionAccess;
   readonly authorizeClient?: QuestionClientAuthorization;
   isCurrent: () => boolean;
@@ -109,8 +104,6 @@ function waitResult(entry: QuestionEntry, includeResolutionId: boolean): Questio
   if (record.status !== "answered") {
     return { status: record.status };
   }
-  // Legacy native decoders reject extra fields. Correlation is opt-in per
-  // waiter, never exposed on records/events or used as resolution authority.
   return {
     status: "answered",
     answers: record.answers ?? { answers: {} },
@@ -131,7 +124,6 @@ function canonicalizeQuestionAnswer(question: Question, value: string): string {
   return matched ? (matched.value ?? matched.label) : candidate;
 }
 
-/** Process-local lifecycle owner for pending questions. */
 export class QuestionManager {
   private readonly entries = new Map<string, QuestionEntry>();
   private closed = false;
@@ -182,6 +174,7 @@ export class QuestionManager {
     }
     const record: QuestionRecord = {
       id,
+      ...(params.message ? { message: params.message } : {}),
       questions: params.questions,
       ...(params.agentId ? { agentId: params.agentId } : {}),
       ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
@@ -245,7 +238,14 @@ export class QuestionManager {
     return this.entries.get(id) === entry ? entry.record : null;
   }
 
-  /** Observation only: unlike get(), this cannot expire or cancel and recursively broadcast. */
+  isPending(record: QuestionRecord): boolean {
+    return (
+      this.entries.get(record.id)?.record === record &&
+      record.status === "pending" &&
+      record.expiresAtMs > this.scheduler.now()
+    );
+  }
+
   observe(id: string, expectedRecord?: QuestionRecord): QuestionObservation | null {
     const entry = this.entries.get(id);
     if (!entry || (expectedRecord && entry.record !== expectedRecord)) {
@@ -260,6 +260,7 @@ export class QuestionManager {
         return entry.record;
       },
       ordinary: entry.ordinary,
+      requesterRun: entry.requesterRun,
       sessionAccess: entry.sessionAccess,
       authorizeClient: entry.authorizeClient,
       isCurrent: () => this.entries.get(entry.record.id) === entry,
@@ -276,8 +277,6 @@ export class QuestionManager {
       return;
     }
     const active = entry.requesterLifetime?.signal?.aborted ? false : entry.isRequesterActive?.();
-    // Liveness can reset/reuse the public id or settle the captured entry reentrantly.
-    // A worker-confirmed source loss must retire only this still-pending observation.
     if (
       active === false &&
       this.entries.get(entry.record.id) === entry &&
@@ -287,7 +286,6 @@ export class QuestionManager {
     }
   }
 
-  /** Called by the Gateway's existing authority-close observer. */
   cancelClosedAuthorities(closedRun?: { runId: string; instanceId?: string }): void {
     for (const [id, entry] of this.entries) {
       if (
@@ -319,7 +317,6 @@ export class QuestionManager {
     );
   }
 
-  /** Re-enters only the still-pending question's original admitted root. */
   runPendingContinuation<T>(id: string, run: () => Promise<T>): Promise<T> | null {
     const record = this.get(id);
     const entry = this.entries.get(id);
@@ -352,8 +349,6 @@ export class QuestionManager {
         }
         clearTimeout(timer);
         signal?.removeEventListener("abort", waiter);
-        // finish() may close this observer after recording an answer. Read that
-        // fact directly; get() could expire/cancel the question during retirement.
         resolve(waitResult(entry, includeResolutionId));
       };
       entry.waiters.add(waiter);
@@ -376,8 +371,6 @@ export class QuestionManager {
   ): QuestionResolveResult {
     const entry = this.requirePendingEntry(id);
     const canonical = this.validateAnswers(entry.record.questions, answers);
-    // The commit, receipt, and answered transition are synchronous. Failed
-    // validation/writes must not publish a receipt; lost ACKs must not erase it.
     options?.commit?.();
     entry.resolutionId = options?.resolutionId;
     entry.record = {
@@ -390,7 +383,6 @@ export class QuestionManager {
     return { status: "answered", answers: canonical };
   }
 
-  /** Async persistence keeps the v2026.8.1 SDK's ordinary resolve() synchronous. */
   resolveWithCommit(
     id: string,
     answers: QuestionAnswers,
@@ -412,7 +404,7 @@ export class QuestionManager {
       ) {
         throw new QuestionManagerError(
           QuestionManagerErrorCodes.REQUESTER_INACTIVE,
-          "the question's resolution authority is no longer active",
+          "The question ended or changed. Request a new question.",
         );
       }
     };
@@ -420,7 +412,6 @@ export class QuestionManager {
       try {
         assertCurrent();
         await options.commit(assertCurrent);
-        // A known commit owns the terminal fact even if authority retires before its ACK arrives.
         entry.resolutionId = options.resolutionId;
         entry.record = {
           ...entry.record,
@@ -459,7 +450,6 @@ export class QuestionManager {
     return { status: "cancelled" };
   }
 
-  /** Retires this Gateway's owner only after received mutations have joined. */
   close(): void {
     if (this.closed) {
       return;
@@ -469,7 +459,6 @@ export class QuestionManager {
     this.reset();
   }
 
-  /** Reusable on open owners (v2026.8.1 SDK context); never reopens a closed owner. */
   reset(): void {
     const entries = [...this.entries.values()];
     this.entries.clear();
@@ -506,7 +495,6 @@ export class QuestionManager {
   }
 
   private requireEntry(id: string): QuestionEntry {
-    // get() settles expiry/requester loss; its callbacks can replace the entry.
     const record = this.get(id);
     const entry = this.entries.get(id);
     if (!record || !entry || entry.record !== record) {
@@ -533,7 +521,6 @@ export class QuestionManager {
     return entry;
   }
 
-  /** Validates answers against stored questions and returns them in canonical form. */
   private validateAnswers(questions: Question[], answers: QuestionAnswers): QuestionAnswers {
     const submittedIds = Object.keys(answers.answers);
     const questionsById = new Map(questions.map((question) => [question.questionId, question]));
@@ -541,12 +528,8 @@ export class QuestionManager {
     if (unknownId) {
       throw this.invalidAnswer(unknownId, "is not part of this request");
     }
-    // Canonical rebuilds every key as an own property, so downstream readers of
-    // resolved answers can index the record directly without prototype checks.
     const canonical: QuestionAnswers = { answers: {} };
     for (const question of questions) {
-      // Object.hasOwn: the id grammar admits "constructor"; a plain index read
-      // would return the inherited prototype member instead of undefined.
       const values = Object.hasOwn(answers.answers, question.questionId)
         ? answers.answers[question.questionId]
         : undefined;
@@ -569,8 +552,6 @@ export class QuestionManager {
       if (!question.multiSelect && values.length > 1) {
         throw this.invalidAnswer(question.questionId, "does not allow multiple answers");
       }
-      // Store the option's canonical value (value ?? label) so installed clients
-      // sending labels and clients sending values converge on the same answer.
       const canonicalValues = values.map((value) => canonicalizeQuestionAnswer(question, value));
       if (
         question.options.length > 0 &&
@@ -627,22 +608,22 @@ export class QuestionManager {
     };
     const publish = async () => {
       try {
-        // Enter the original continuation before these callbacks can release its last parked root.
         settle();
-        const { id, status, answers } = entry.record;
+        const { id, status, answers, resolvedBy } = entry.record;
         if (status !== "pending" && this.entries.get(id) === entry) {
           const event: QuestionResolvedEvent =
             status === "answered"
               ? { id, status, answers: answers ?? { answers: {} } }
               : { id, status };
-          await entry.onResolved?.(event, this.observeEntry(entry));
+          await entry.onResolved?.(
+            { ...event, ...(resolvedBy ? { resolvedBy } : {}) },
+            this.observeEntry(entry),
+          );
         }
       } finally {
         continuation?.release();
       }
     };
-    // Track before invoking: synchronous truth and callbacks retain their ordering,
-    // while worker preparation and rejected publication are joined by Gateway shutdown.
     return this.publications
       .track(async () => {
         try {
@@ -650,14 +631,10 @@ export class QuestionManager {
           try {
             publication = continuation ? continuation.run(publish) : publish();
           } finally {
-            // Root reset can refuse entry before publish starts. Local waiters still
-            // observe the committed terminal fact without admitting another root.
             settle();
           }
           await publication;
         } finally {
-          // Worker preparation still needs this entry. Start grace only after
-          // publication settles, and never resurrect an entry retired by a callback.
           if (this.entries.get(entry.record.id) === entry) {
             entry.job = this.scheduler.schedule({
               id: `${this.scheduleId}:${entry.record.id}`,

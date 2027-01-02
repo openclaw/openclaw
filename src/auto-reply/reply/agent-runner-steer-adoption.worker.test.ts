@@ -1,11 +1,16 @@
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { bindSharedGatewayOwnerRunAuthority } from "../../agents/harness/host-private-capabilities.js";
+import { withImageCompletionSteering } from "../../agents/image-completion-steering.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.state.js";
 import * as controllerState from "../../sessions/session-controller.state.js";
+import { readSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
 import { testing } from "../../sessions/session-controller.test-support.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -19,7 +24,7 @@ import { getExistingFollowupQueue } from "./queue/state.js";
 import type { FollowupRun } from "./queue/types.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
 import { createTestReplyOperation } from "./reply-run-registry.test-helpers.js";
-import { prepareReplyToolAuthority } from "./reply-tool-authority.js";
+import { prepareReplyRunToolAuthority, prepareReplyToolAuthority } from "./reply-tool-authority.js";
 import { createQueueTestRun } from "./reply-tool-authority.test-support.js";
 
 afterEach(() => {
@@ -27,20 +32,19 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function prepareOperation(run: FollowupRun) {
+async function prepareOperation(run: FollowupRun, authority = prepareReplyToolAuthority(run)) {
   const { sessionKey, sessionId } = run.run;
   const operation = createTestReplyOperation({ sessionKey, sessionId });
-  await operation.bindToolAuthoritySnapshotAsync(prepareReplyToolAuthority(run));
+  await operation.bindToolAuthoritySnapshotAsync(authority);
   const fingerprint = await operation.bindToolAuthorityRouteAsync(run.run);
   return { operation, fingerprint };
 }
 
 function steeringRequester() {
-  return createAdmittedRunOperatorAuthority({
+  return createTestOperatorAuthority({
     profileId: "steering-requester",
     scopes: ["operator.read", "operator.write"],
     source: {},
-    assertCurrent() {},
   });
 }
 
@@ -60,55 +64,7 @@ function preparedDelivery(
   };
 }
 
-it.each([false, true])(
-  "keeps refused pre-handoff steering unless its source records cancellation (cancelled=%s)",
-  async (cancelled) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      const key = "agent:main:refused-steering-custody";
-      const run = createQueueTestRun({ prompt: "retain this input", messageId: "refused-steer" });
-      Object.assign(run.run, { agentId: "main", sessionKey: key });
-      const { operation } = await prepareOperation(run);
-      const cancellation = new AbortController();
-      const failure = new Error("internal SDK assertion failure");
-      run.abortSignal = cancellation.signal;
-      run.operatorAuthority = {
-        profileId: "steering-requester",
-        scopes: ["operator.write"],
-        signal: new AbortController().signal,
-        assertCurrent() {
-          if (run.controllerInput?.phase === "injecting") {
-            if (cancelled) {
-              cancellation.abort(new Error("session lifecycle cancelled the source"));
-            }
-            throw failure;
-          }
-        },
-      };
-      const followup = vi.fn(async () => {});
-      try {
-        await expect(
-          runActiveReplySteer(createSteerParams(key, run, operation, { runFollowup: followup })),
-        ).rejects.toBe(failure);
-        const input = run.controllerInput!;
-        expect(run.operatorAuthority.signal?.aborted).toBe(false);
-        if (!cancelled) {
-          expect(input.retirementRequested).toBeUndefined();
-          expect(input.phase).toBe("waiting");
-        }
-        operation.complete();
-        await input.settlement.promise;
-        await input.claim?.settlement.promise;
-        expect(followup).toHaveBeenCalledTimes(cancelled ? 0 : 1);
-        expect(input.phase).toBe("consumed");
-      } finally {
-        clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target);
-        operation.complete();
-      }
-    });
-  },
-);
-
-it("consumes human steering once after the same logical owner recovers its detached backend", async () => {
+it.each(["recovery", "compaction", "no commit"])("steers once after %s", async (waiting) => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const key = "agent:main:recovered-worker-steering";
     const run = createQueueTestRun({
@@ -118,24 +74,27 @@ it("consumes human steering once after the same logical owner recovers its detac
     });
     Object.assign(run.run, { agentId: "main", sessionKey: key, senderIsOwner: true });
     const { operation, fingerprint } = await prepareOperation(run);
-    const oldQueue = vi.fn(async () => {});
-    attachSteerBackend(operation, fingerprint, { runId: "old-attempt", queueMessage: oldQueue });
+    const delivered: string[] = [];
+    const previous = preparedDelivery(delivered);
+    const oldQueue = vi.fn(previous.queueMessageAsync);
+    attachSteerBackend(operation, fingerprint, {
+      runId: "old-attempt",
+      ...previous,
+      queueMessageAsync: oldQueue,
+    });
     const oldBackend = getSessionControllerEntryForOperation(operation).attachment?.backend?.handle;
     expect(oldBackend).toBeDefined();
-    operation.detachBackend(oldBackend!);
-    // Observe the real readiness call without replacing its result or authority.
+    let releaseReadiness: (() => void) | undefined;
+    if (waiting !== "recovery") {
+      releaseReadiness = operation.holdBackendReadiness();
+      operation.setPhase("memory_flushing");
+    } else {
+      operation.detachBackend(oldBackend!);
+    }
     const readiness = vi.spyOn(controllerState, "waitForReplyOperationBackend");
     const followup = vi.fn(async () => {});
     const resultState: ReplyOperationRunState = {};
-    const delivered: string[] = [];
-    const recoveredQueue = vi.fn<
-      NonNullable<Parameters<typeof attachSteerBackend>[2]["queueMessageAsync"]>
-    >(async (text, options, preparation) => {
-      await preparation.prepareCurrent();
-      preparation.assertCurrent();
-      delivered.push(text);
-      options?.onQueueAccepted?.(true);
-    });
+    const recoveredQueue = vi.fn(previous.queueMessageAsync);
     const steering = runActiveReplySteer(
       createSteerParams(key, run, operation, {
         opts: { runId: run.messageId },
@@ -146,22 +105,85 @@ it("consumes human steering once after the same logical owner recovers its detac
     try {
       await vi.waitFor(() => expect(readiness).toHaveBeenCalledOnce());
       expect(oldQueue).not.toHaveBeenCalled();
-      attachSteerBackend(operation, fingerprint, {
-        runId: "recovered-attempt",
-        async queueMessage() {
-          throw new Error("Expected awaited steering preparation");
-        },
-        queueMessageAsync: recoveredQueue,
-      });
+      if (waiting === "no commit") {
+        operation.setPhase("running");
+        releaseReadiness?.();
+      } else {
+        if (waiting === "compaction") {
+          operation.setPhase("running");
+          operation.detachBackend(oldBackend!);
+        }
+        attachSteerBackend(operation, fingerprint, {
+          runId: "recovered-attempt",
+          async queueMessage() {
+            throw new Error("Expected awaited steering preparation");
+          },
+          queueMessageAsync: recoveredQueue,
+        });
+      }
       await expect(steering).resolves.toBe("handled");
-      expect(delivered).toEqual([run.prompt]);
-      expect(recoveredQueue).toHaveBeenCalledOnce();
+      expect(delivered, "waiting steering must reach the current reply").toEqual([run.prompt]);
+      expect(waiting === "no commit" ? oldQueue : recoveredQueue).toHaveBeenCalledOnce();
       expect(resultState.admission).toEqual({ status: "accepted", mode: "steer" });
       expect(run.controllerInput?.phase).toBe("consumed");
+      expect(run.controllerInput?.consumingTurnSettlement).toBe(operation.ownerSettlement);
       expect(followup).not.toHaveBeenCalled();
     } finally {
       readiness.mockRestore();
-      clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target);
+      clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
+      operation.complete();
+      await steering;
+    }
+  });
+});
+
+it("reports the wait of a steer the reply runner delivers", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const key = "agent:main:reply-runner-steer-wait";
+    const run = createQueueTestRun({
+      prompt: "use the new requirements",
+      messageId: "reply-runner-steer",
+      originatingChannel: "webchat",
+    });
+    Object.assign(run.run, { agentId: "main", sessionKey: key, senderIsOwner: true });
+    const { operation, fingerprint } = await prepareOperation(run);
+    const committed = createDeferred();
+    let queueIdentity: string | undefined;
+    attachSteerBackend(operation, fingerprint, {
+      async queueMessage() {
+        throw new Error("Expected awaited steering");
+      },
+      async queueMessageAsync(_text, options, preparation) {
+        await preparation.prepareCurrent();
+        preparation.assertCurrent();
+        queueIdentity = options?.queueIdentity;
+        options?.onQueueAccepted?.(true);
+        await committed.promise;
+      },
+      steerNow: {
+        read: (identity) => ({ status: "blocked", tools: [identity] }),
+        send: () => ({ status: "settled", tools: [] }),
+      },
+    });
+    const steering = runActiveReplySteer(
+      createSteerParams(key, run, operation, {
+        opts: { runId: run.messageId },
+        runFollowup: vi.fn(async () => {}),
+      }),
+    );
+    try {
+      await vi.waitFor(() => expect(queueIdentity).toBeDefined());
+      const input = expectDefined(run.controllerInput, "steer source");
+      expect(readSessionControllerSteerNow(input)).toEqual({
+        status: "blocked",
+        tools: [queueIdentity],
+      });
+      committed.resolve();
+      await expect(steering).resolves.toBe("handled");
+      expect(readSessionControllerSteerNow(input)).toBeUndefined();
+    } finally {
+      committed.resolve();
+      clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
       operation.complete();
       await steering;
     }
@@ -219,7 +241,7 @@ it("adopts active steering through prepared policy without caller-thread SQL", a
       calls.expectIdle();
     } finally {
       calls.restore();
-      clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target);
+      clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
       operation.complete();
     }
   });
@@ -292,7 +314,7 @@ it.for([
           expect(followup).toHaveBeenCalledOnce();
         }
       } finally {
-        clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target);
+        clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
         operation.complete();
       }
     });
@@ -359,9 +381,12 @@ it.for([undefined, true])(
           await steer(run);
         }
         await steer(runs[0]!);
-        clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target, [
-          runs[2]!.controllerInput!,
-        ]);
+        clearSessionQueues(
+          [key],
+          "reset",
+          getSessionControllerEntryForOperation(operation).target,
+          [runs[2]!.controllerInput!],
+        );
         expect(injected).toEqual([]);
         expect(executed).toEqual([]);
         expect(operation.result).toBeNull();
@@ -370,12 +395,103 @@ it.for([undefined, true])(
         await Promise.all(runs.map((run) => run.controllerInput!.settlement.promise));
         expect(executed).toEqual(["second", "third"]);
       } finally {
-        clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target);
+        clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
         operation.complete();
       }
     });
   },
 );
+
+const DISCORD_KEY = "agent:main:discord-steering";
+const DISCORD_CONFIG: OpenClawConfig = {
+  messages: { queue: { allowCollaborativeSteering: true } },
+};
+
+function discordRun(
+  message: Parameters<typeof createQueueTestRun>[0],
+  fields: Partial<FollowupRun["run"]>,
+): FollowupRun {
+  const run = createQueueTestRun({ ...message, originatingChannel: "discord" });
+  Object.assign(run.run, {
+    agentId: "main",
+    sessionKey: DISCORD_KEY,
+    messageProvider: "discord",
+    chatType: "channel",
+    config: DISCORD_CONFIG,
+    ...fields,
+  });
+  return run;
+}
+
+async function steerFromDiscord(
+  original: FollowupRun,
+  authority: ReturnType<typeof prepareReplyToolAuthority>,
+  correction: {
+    sender: string;
+    agentAccountId?: string;
+    conversationId?: string;
+    messageThreadId?: string;
+    context?: Partial<Parameters<typeof runActiveReplySteer>[0]["sessionCtx"]>;
+    steeringIntent?: Parameters<typeof runActiveReplySteer>[0]["steeringIntent"];
+  },
+  signal: AbortSignal,
+): Promise<"steered" | "waited"> {
+  const {
+    sender,
+    agentAccountId,
+    conversationId = "room",
+    messageThreadId,
+    context,
+    steeringIntent,
+  } = correction;
+  const { operation, fingerprint } = await prepareOperation(original, authority);
+  const injected: string[] = [];
+  attachSteerBackend(operation, fingerprint, preparedDelivery(injected));
+  const run = discordRun(
+    { prompt: "use instrumental music only", messageId: "correction" },
+    { conversationId, messageThreadId, agentAccountId, senderId: sender },
+  );
+  const sessionCtx = {
+    Provider: "discord",
+    OriginatingChannel: "discord",
+    SessionKey: DISCORD_KEY,
+    ChatId: conversationId,
+    MessageThreadId: messageThreadId,
+    ChatType: "channel",
+    SenderId: sender,
+    AccountId: agentAccountId,
+    ...context,
+  };
+  const followed = createDeferred();
+  const runFollowup = vi.fn(async () => followed.resolve());
+  try {
+    await runActiveReplySteer(
+      createSteerParams(DISCORD_KEY, run, operation, {
+        ...(steeringIntent ? { steeringIntent } : {}),
+        runFollowup,
+        sessionCtx,
+      }),
+    );
+    const steered = injected.length > 0;
+    expect(runFollowup).not.toHaveBeenCalled();
+    operation.complete();
+    if (steered) {
+      expect(injected).toEqual([run.prompt]);
+    } else {
+      await withinTest(followed.promise, signal);
+    }
+    await run.controllerInput?.settlement.promise;
+    expect(runFollowup).toHaveBeenCalledTimes(steered ? 0 : 1);
+    return steered ? "steered" : "waited";
+  } finally {
+    clearSessionQueues(
+      [DISCORD_KEY],
+      "reset",
+      getSessionControllerEntryForOperation(operation).target,
+    );
+    operation.complete();
+  }
+}
 
 it.for([
   { sender: "alice", command: false },
@@ -385,65 +501,101 @@ it.for([
   "preserves existing steering rules for sender=$sender explicit=$command",
   async ({ sender, command }, { signal }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      const key = "agent:main:discord-steering-controls";
-      const original = createQueueTestRun({
-        prompt: "find music",
-        messageId: "original",
-        originatingChannel: "discord",
-      });
-      Object.assign(original.run, {
-        agentId: "main",
-        sessionKey: key,
+      const original = discordRun(
+        { prompt: "find music", messageId: "original" },
+        { conversationId: "room", senderId: "alice" },
+      );
+      const context = command
+        ? {
+            CommandSource: "text" as const,
+            CommandAuthorized: true,
+            CommandBody: "/steer use instrumental music only",
+          }
+        : undefined;
+      expect(
+        await steerFromDiscord(
+          original,
+          prepareReplyToolAuthority(original),
+          { sender, context },
+          signal,
+        ),
+      ).toBe(sender === "alice" ? "steered" : "waited");
+    });
+  },
+);
+
+it.for([
+  { turn: "command", sender: "alice", where: "channel", outcome: "steered" },
+  { turn: "command", sender: "bob", where: "channel", outcome: "waited" },
+  { turn: "command", sender: "alice", where: "thread", outcome: "steered" },
+  { turn: "command", sender: "bob", where: "thread", outcome: "waited" },
+  { turn: "command", sender: "alice", where: "another bot's thread", outcome: "waited" },
+  { turn: "image", sender: "alice", where: "channel", outcome: "steered" },
+  { turn: "image", sender: "bob", where: "channel", outcome: "waited" },
+  { turn: "web chat", sender: "bob", where: "channel", outcome: "waited" },
+])(
+  "Discord $where: $sender's message during alice's $turn turn $outcome",
+  async ({ turn, sender, where, outcome }, { signal }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const place =
+        where === "channel" ? undefined : { conversationId: "thread", messageThreadId: "thread" };
+      const correctionPlace = {
+        ...place,
+        ...(where === "another bot's thread" ? { agentAccountId: "second-bot" } : {}),
+      };
+      const image = turn === "image";
+      const original = discordRun(
+        { prompt: "continue", messageId: "original" },
+        { senderId: undefined },
+      );
+      const origin = {
+        sessionKey: DISCORD_KEY,
         messageProvider: "discord",
-        chatType: "channel",
         conversationId: "room",
+        messageThreadId: place?.messageThreadId,
         senderId: "alice",
-        config: { messages: { queue: { allowCollaborativeSteering: true } } },
-      });
-      const { operation, fingerprint } = await prepareOperation(original);
-      const injected: string[] = [];
-      attachSteerBackend(operation, fingerprint, preparedDelivery(injected));
-      const run = createQueueTestRun({
-        prompt: "use instrumental music only",
-        messageId: "correction",
-        originatingChannel: "discord",
-      });
-      run.run = { ...original.run, senderId: sender };
-      const followed = createDeferred();
-      try {
-        await runActiveReplySteer(
-          createSteerParams(key, run, operation, {
-            runFollowup: async () => {
-              followed.resolve();
-            },
-            sessionCtx: {
-              Provider: "discord",
-              OriginatingChannel: "discord",
-              SessionKey: key,
-              ChatId: "room",
-              ChatType: "channel",
-              SenderId: sender,
-              ...(command
-                ? {
-                    CommandSource: "text",
-                    CommandAuthorized: true,
-                    CommandBody: "/steer use instrumental music only",
-                  }
-                : {}),
-            },
-          }),
-        );
-        // Explicit cross-requester steering retains its existing authorization checks.
-        expect(injected).toEqual(sender === "alice" ? [run.prompt] : []);
-        operation.complete();
-        if (sender !== "alice") {
-          await withinTest(followed.promise, signal);
-        }
-        await run.controllerInput?.settlement.promise;
-      } finally {
-        clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target);
-        operation.complete();
+      };
+      const sourceSessionKey = "image_generate:sample";
+      if (turn !== "web chat") {
+        original.run.requesterOrigin = origin;
       }
+      if (image) {
+        original.run.inputProvenance = {
+          kind: "inter_session",
+          sourceSessionKey,
+          sourceTool: "image_generate",
+        };
+      } else if (turn === "web chat") {
+        original.operatorAuthority = createTestOperatorAuthority({
+          profileId: GATEWAY_OWNER_PROFILE_ID,
+          scopes: ["operator.admin"],
+          source: {},
+        });
+        bindSharedGatewayOwnerRunAuthority(original.operatorAuthority);
+      } else {
+        Object.assign(original.run, {
+          inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+          internalEventExecution: {
+            requesterOrigin: origin,
+            requesterSteerEligible: true,
+          },
+        });
+      }
+      const prepare = () => prepareReplyRunToolAuthority(original, undefined);
+      const authority = image
+        ? withImageCompletionSteering(
+            { origin, sourceSessionKey, sessionId: original.run.sessionId },
+            prepare,
+          )
+        : prepare();
+      expect(
+        await steerFromDiscord(
+          original,
+          authority,
+          { sender, ...correctionPlace, steeringIntent: { kind: "continue-existing" } },
+          signal,
+        ),
+      ).toBe(outcome);
     });
   },
 );

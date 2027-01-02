@@ -40,7 +40,6 @@ type ErrorNode = ErrorIdentity & {
   errors?: ErrorValue[];
 };
 
-/** A closed error graph; references preserve shared causes and cyclic aggregates. */
 export type OpenClawStateWorkerErrorPayload = {
   version: 1;
   root: number;
@@ -79,7 +78,6 @@ export function encodeOpenClawStateWorkerError(
   let canonical = false;
   const encodeValue = (value: unknown): ErrorValue => {
     if (!(value instanceof Error)) {
-      // Arbitrary thrown objects may contain credentials or unrelated runtime state.
       return isScalar(value) ? { value } : { undefined: true };
     }
     const known = references.get(value);
@@ -99,8 +97,6 @@ export function encodeOpenClawStateWorkerError(
         return undefined;
       }
       const identity = identifyError(current);
-      // Only the typed identity's known nested fields may carry objects. Keep
-      // hostile diagnostic values and JSON hooks out of the transport at its source.
       if (
         Object.entries(identity).some(([key, value]) => {
           const fields =
@@ -135,7 +131,6 @@ export function encodeOpenClawStateWorkerError(
       const errno = "errno" in current ? current.errno : undefined;
       nodes.push({
         ...identity,
-        // The reserved pair may only originate from the canonical worker error.
         name: workerOutcome
           ? "SqliteWorkerError"
           : name === "SqliteWorkerError" && isWorkerOutcomeCode(code)
@@ -237,7 +232,6 @@ const retainedPayloads = resolveGlobalSingleton(
   () => new WeakMap<Error, OpenClawStateWorkerErrorPayload>(),
 );
 
-/** Keep the closed wire graph until the receiving caller hydrates it. */
 export function retainOpenClawStateWorkerErrorPayload(
   error: Error,
   payload: OpenClawStateWorkerErrorPayload | undefined,
@@ -247,7 +241,6 @@ export function retainOpenClawStateWorkerErrorPayload(
   }
 }
 
-/** Hydrate each caller independently; never rewrite a cached opening rejection. */
 export function hydrateOpenClawStateWorkerError(value: Error, options?: ErrorGraphOptions): Error;
 export function hydrateOpenClawStateWorkerError(
   value: unknown,
@@ -271,7 +264,6 @@ export function hydrateOpenClawStateWorkerError(
       if (replacements.has(error)) {
         continue;
       }
-      // A circular local cause stays on its original object; wire graphs keep their aliases.
       replacements.set(error, error);
       const payload = retainedPayloads.get(error);
       const graph = payload === undefined ? undefined : decodeErrorGraph(payload, options);

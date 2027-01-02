@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Runs only in the trusted, network-disabled observer container.
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -13,8 +12,6 @@ import {
   createControlUiMockSameOriginGatewayScript,
 } from "../../ui/src/test-helpers/control-ui-e2e.ts";
 
-// A loopback origin preserves the browser secure-context contract without
-// starting a server: the driver fulfills every HTTP request in this namespace.
 const origin = "http://127.0.0.1:4173";
 const socketUrl = "ws://127.0.0.1:4173/";
 const [bundleArg, outputArg] = process.argv.slice(2);
@@ -29,8 +26,6 @@ const sessionKey = "agent:main:main";
 const scenario = {
   historyMessages: [{ role: "assistant", content: [{ type: "text", text: "Mantis ready." }] }],
 };
-// This realm never loads candidate HTML or scripts. The existing mock protocol
-// stays reusable, but its request inventory is no longer in the candidate page.
 const mock = new JSDOM("", { url: `${origin}/`, runScripts: "outside-only" });
 new Script(createControlUiMockGatewayInitScript(scenario)).runInContext(
   mock.getInternalVMContext(),
@@ -87,8 +82,6 @@ try {
       await route.abort();
       return;
     }
-    // Only immutable exported regular files enter the browser; never execute
-    // candidate server/config code in the observer or expose the harness tree.
     if (!relative || relative === "chat" || relative.startsWith("chat/")) {
       relative = "index.html";
     }
@@ -212,8 +205,6 @@ try {
   ) {
     throw new Error("Incomplete request observation");
   }
-  // Route.send belongs to the driver, not a candidate-page global. The reply
-  // is freshly chosen here and cannot be known before this observed request.
   const frame = JSON.stringify({
     type: "event",
     event: "chat",
@@ -240,7 +231,6 @@ try {
   if (actualText !== reply) {
     throw new Error("Final reply does not match the observed response");
   }
-  // Capture after the final assertion, unlike the legacy working-state image.
   await page.screenshot({ path: path.join(output, "final-reply.png"), fullPage: true });
   const records = {
     "chat-send.json": {

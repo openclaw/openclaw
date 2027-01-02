@@ -21,7 +21,6 @@ import {
 async function prepareMessageReadPlugin(root: string): Promise<string> {
   const bundledDir = path.join(root, "extensions");
   const pluginDir = path.join(bundledDir, "discord");
-  // Exercise discovery and Gateway routing without requiring built plugin SDK artifacts.
   await writeCliPluginFixture(
     pluginDir,
     "@openclaw/discord",

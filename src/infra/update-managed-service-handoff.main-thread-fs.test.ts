@@ -3,7 +3,6 @@ import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-sup
 import { installDatabaseEngineSelection } from "./database-engine/context.js";
 import { resetDatabaseEngineSelectionForTest } from "./database-engine/context.test-support.js";
 import { resolveDatabaseFamilyEngines } from "./database-engine/registry.js";
-// Register the synthetic coordinator before importing the real handoff owner.
 import { useManagedServiceHandoffLifecycleFixture } from "./update-managed-service-handoff-fixture.test-support.js";
 import { startManagedServiceUpdateHandoff } from "./update-managed-service-handoff.js";
 
