@@ -224,6 +224,36 @@ describe("toStreamingMarkdownParts", () => {
     });
   });
 
+  it.each([
+    ["two-space code", "```\n  code\n```\n\n", true],
+    ["four-space code", "```\n    code\n```\n\n", true],
+    ["tabbed code", "```\n\tcode\n```\n\n", true],
+    ["diff markers", "```diff\n-\n+\n```\n\n", true],
+    ["fence after a list", "- item\n\nNext\n\n  ~~~\n    code\n  ~~~\n\n", true],
+    ["nested fence", "- item\n\n  ```\n    code\n  ```\n\n", false],
+    ["indented code after a fence", "```\n    code\n```\n\n    more code\n\n", false],
+    ["blockquote", "> Quoted line\n\n", false],
+  ] as const)("keeps the expected prefix rendering cost for %s", (name, block, reusesPrefix) => {
+    const key = `fenced-prefix-${name}`;
+    const padding = Array.from(
+      { length: 20 },
+      (_, index) => `Paragraph ${index} has **formatted** text.\n\n`,
+    ).join("");
+    const prefix = block + padding;
+    const paragraph = "One more **formatted** paragraph.\n\n";
+    const expected = toSanitizedMarkdownHtml(prefix + paragraph);
+    streamHtml(prefix, {}, key);
+
+    withSanitizerBudget(() => {
+      expect(streamHtml(prefix + paragraph, {}, key)).toBe(expected);
+      if (reusesPrefix) {
+        expect(sanitizedChars()).toBeLessThan(paragraph.length * 2);
+      } else {
+        expect(sanitizedChars()).toBeGreaterThan(padding.length);
+      }
+    });
+  });
+
   it("retires rendered prefixes when display options, locale, or source change", async () => {
     const key = "rendered-prefix-ownership";
     const source = "![Diagram](https://example.com/image.png)\n\n";
@@ -332,6 +362,9 @@ describe("toStreamingMarkdownParts", () => {
       "- first\n\n  continuation\n\n# Done\n\n- next\n\n+ changed marker\n\nAfter\n\n",
       "1. one\n\n    - nested\n\n        code\n\n# Done\n\nAfter\n\n",
       "- before\n\n~~~\n- ~~~\n*literal\n~~~\n\nAfter\n\n",
+      "- item\n\n  ~~~diff\n  -old\n  +new\n  ~~~\n\nAfter\n\n",
+      "- item\n\nNext\n\n  ~~~\n    code\n  ~~~\n\n    indented text\n\nAfter\n\n",
+      "\t~~~\n    indented text\n\t~~~\n\nAfter\n\n",
       "- [x] Safe\n\nDone\n\n- [evil](javascript:alert(1))\n\n<script>alert(1)</script>\n\nAfter\n\n",
       "- one\n\n  - nested\n\n[Docs][ref\\]]\n\n[ref\\]]: /docs",
       "`` multiline\n<details> remains code\n``\n\n<details>\n<summary>Real</summary>",

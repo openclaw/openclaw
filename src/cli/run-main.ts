@@ -28,6 +28,7 @@ import {
   resolveCliArgvInvocation,
 } from "./argv-invocation.js";
 import {
+  getCommandPositionalsWithRootOptions,
   hasFlag,
   normalizeRootLogLevelArgv,
   normalizeRootNoColorArgv,
@@ -682,6 +683,13 @@ async function runCliWithPreparedOutputMode(
     applyCliProfileEnv({ profile: earlyProfile.profile });
   }
   const originalInvocation = resolveCliArgvInvocation(originalArgv);
+  const isBarePromosHelp =
+    originalInvocation.primary === "promos" &&
+    getCommandPositionalsWithRootOptions(originalArgv, {
+      commandPath: ["promos"],
+      mode: "command-path",
+      maxPositionals: 1,
+    })?.length === 0;
   let consoleCaptureInstalled = false;
   const installConsoleCapture = async () => {
     if (consoleCaptureInstalled) {
@@ -713,7 +721,7 @@ async function runCliWithPreparedOutputMode(
   const hasPreHelpValidationError =
     !parsedProfile.ok || (containerTargetName !== null && parsedProfile.profile !== null);
   if (
-    !originalInvocation.hasHelpOrVersion ||
+    (!originalInvocation.hasHelpOrVersion && !isBarePromosHelp) ||
     containerTargetName !== null ||
     hasPreHelpValidationError
   ) {
@@ -751,7 +759,7 @@ async function runCliWithPreparedOutputMode(
     normalizeRootHelpTargetArgv(normalizeRootNoColorArgv(parsedProfile.argv)),
   );
   const normalizedInvocation = resolveCliArgvInvocation(normalizedArgv);
-  const isHelpOrVersionInvocation = normalizedInvocation.hasHelpOrVersion;
+  const isHelpOrVersionInvocation = normalizedInvocation.hasHelpOrVersion || isBarePromosHelp;
   const isGatewayRunInvocation = isGatewayRunInvocationArgv(normalizedArgv);
   const isDatabaseInvocation = normalizedInvocation.commandPath[0] === "database";
   const offlineSetup = await isOfflineSetupExplanation(normalizedInvocation);
@@ -798,7 +806,7 @@ async function runCliWithPreparedOutputMode(
       loadCliStartupDotEnv(normalizedInvocation, loadGlobalEnv),
     );
   }
-  if (!offlineSetup) {
+  if (!offlineSetup && !isBarePromosHelp) {
     if (!isHelpOrVersionInvocation) {
       const deferServiceInspection =
         normalizedInvocation.primary === "tui" && !hasFlag(normalizedArgv, "--local");

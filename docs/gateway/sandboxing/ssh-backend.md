@@ -50,6 +50,9 @@ Keys under `agents.defaults.sandbox.ssh`:
 
 - OpenClaw copies the local workspace to the remote machine once, on first use. After that, tools and reply attachments use the remote copy.
 - Changes are not copied back to the Gateway. Later local edits are not visible on the remote machine.
+- With `workspaceAccess: "rw"`, OpenClaw refreshes managed skills separately. OpenClaw prepares the remote workspace first, then checks for Node or Bun (1.3.3 or later) from that directory through non-interactive SSH. The [runtime timeout](/gateway/sandboxing/images-and-setup#bundled-javascript-helpers-in-existing-sandboxes) starts after the initial workspace copy. The check does not upload skills. If neither works, OpenClaw keeps an earlier bundled helper available only after verifying its files and checking that Python 3.9 or later still runs in the guest. Otherwise the skill stays pending. Put Node or Bun on the remote PATH and retry. You can keep the workspace.
+- When a helper or its interpreter path changes, an active command can still use the old copy. A later turn checks the replacement again and drops unused copies from the next skills upload.
+- The [operation timeout](/gateway/configuration-reference#operation-timeouts) `sandbox.remote-stage-control` defaults to 5,000 ms per staging directory creation or cleanup command. After cancellation, OpenClaw waits for creation to settle and gives cleanup its own deadline. File uploads follow the caller’s cancellation signal. The SSH connection timeout is five seconds.
 - By default, the automatic clean-up **deletes the remote workspace** after 24 hours without use or at 7 days of age. The chat does not tell you, and the next message starts in a new copy.
 - Setting both [`prune` limits](/gateway/config-agents/sandbox) to `0` turns the automatic clean-up off. OpenClaw then deletes a remote workspace only when you run [`openclaw sandbox recreate`](/cli/sandbox#openclaw-sandbox-recreate). Until then:
   - Each sandbox leaves its own copy of the workspace on the remote machine. With scope `session`, that is one for every chat.
@@ -60,4 +63,4 @@ Keys under `agents.defaults.sandbox.ssh`:
 - `openclaw sandbox recreate` **deletes the remote workspace** and copies the local one again on the next use. Save remote changes first.
 - The default `workspaceRoot` is below `/tmp`, which the remote machine may empty itself. For files that must last, choose another directory before the first use. OpenClaw does not move or delete files in the old directory.
 - `unsafe remote sandbox workspace path` means other users can change a directory in the path. The workspace root and its parents must belong to root or the SSH user, and must not be writable by others, except for sticky directories such as `/tmp`. Fix the directory in the error or choose another `workspaceRoot`.
-- The sandboxed browser and `sandbox.docker.*` settings do not work with this backend.
+- The sandboxed browser and Docker container settings do not apply. SSH commands and interpreter checks use `sandbox.docker.env`, including `PATH`.

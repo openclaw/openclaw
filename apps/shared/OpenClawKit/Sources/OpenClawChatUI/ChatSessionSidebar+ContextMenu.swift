@@ -95,14 +95,14 @@ private struct ChatSessionSidebarRowMenu: View {
             }
             self.button(String(localized: "Rename…"), "pencil", key: "r", action: self.rename)
             self.button(
-                self.session.unread == true ? String(localized: "Mark Read") : String(localized: "Mark Unread"),
+                self.session.canMarkRead ? String(localized: "Mark Read") : String(localized: "Mark Unread"),
                 "envelope",
                 key: "u")
             {
-                self.viewModel.setSessionUnread(
-                    key: self.session.key,
-                    unread: self.session.unread != true,
-                    agentID: self.session.agentId)
+                let marksRead = self.session.canMarkRead
+                for chat in [self.session] + (marksRead ? self.session.unreadSideChats : []) {
+                    self.viewModel.setSessionUnread(key: chat.key, unread: !marksRead, agentID: chat.agentId)
+                }
             }
             if self.actions.connection?.hello.policy["hasMultipleSessionSharingIdentities"]?.value as? Bool == true,
                let hidden = self.session.hiddenFromInvolvingMe
@@ -146,14 +146,14 @@ private struct ChatSessionSidebarRowMenu: View {
             self.ownerMenu
             Divider()
             self.button(
-                self.session.hasActiveRun == true ? String(localized: "Fork from last completed message") :
+                self.session.hasOwnActiveRun ? String(localized: "Fork from last completed message") :
                     String(localized: "Fork conversation"),
                 "arrow.triangle.branch",
                 key: "f")
             {
                 Task { await self.viewModel.forkSession(
                     key: self.session.key,
-                    fromLastCompleted: self.session.hasActiveRun == true,
+                    fromLastCompleted: self.session.hasOwnActiveRun,
                     agentID: self.session.agentId) }
             }
             self.copyMenu

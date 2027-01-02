@@ -1006,47 +1006,10 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   gap: 6px;
   text-transform: capitalize;
 }
-.plugin-catalog-detail__security-heading {
-  display: flex;
-  align-items: center;
-  margin-bottom: var(--space-1);
-}
-.plugin-catalog-detail__security .oc-icon-button {
-  --icon-button-glyph: var(--control-ui-text-xs);
-  --icon-button-color: var(--muted-strong);
-  margin-block: -7px;
-}
 .plugin-catalog-detail__security-score {
-  display: grid;
-  grid-template-columns: 1fr repeat(3, 26px);
-  align-items: center;
-  gap: 6px;
-  margin-inline: -8px;
-  padding: 6px 8px;
   border-radius: var(--radius-md);
   color: inherit;
   text-decoration: none;
-}
-.plugin-catalog-detail__security-score strong {
-  font-size: var(--control-ui-text-sm);
-  text-transform: capitalize;
-}
-.plugin-catalog-detail__security-score span {
-  height: 6px;
-  border-radius: 999px;
-  background: var(--border);
-}
-.plugin-catalog-detail__security--pass .is-filled {
-  background: var(--ok);
-}
-.plugin-catalog-detail__security--warning .is-filled {
-  background: var(--warn);
-}
-.plugin-catalog-detail__security--danger .is-filled {
-  background: var(--danger);
-}
-.plugin-catalog-detail__security-score[href]:hover {
-  background: var(--bg-elevated);
 }
 
 .plugin-capabilities {

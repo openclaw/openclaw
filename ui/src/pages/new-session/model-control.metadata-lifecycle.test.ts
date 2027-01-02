@@ -1,5 +1,5 @@
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { GatewayAgentRow, ModelCatalogEntry, ModelCatalogResult } from "../../api/types.ts";
 import { createGatewayMetadataObserver } from "../../app/gateway-observers.ts";
@@ -26,6 +26,10 @@ import type { NewSessionModelControl } from "./model-control.ts";
 import { loadNewSessionPreference } from "./preferences.ts";
 
 const managed = managedModelControls();
+beforeAll(async () => {
+  await import("../chat/components/chat-model-picker-panel.tsx");
+});
+
 afterEach(() => {
   managed.reset();
   resetWorktreeMocks();

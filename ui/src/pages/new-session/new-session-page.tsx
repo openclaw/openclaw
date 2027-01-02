@@ -17,10 +17,8 @@ import {
   mergeNewSessionPageChrome,
 } from "../../app/mobile-nav-layout.ts";
 import {
-  cancelStaleChunkRecovery,
   isStaleChunkImportError,
   reloadAfterRenderErrorOnce,
-  retryStaleChunkReloadWhenReachable,
 } from "../../app/stale-chunk-reload.ts";
 import { ImageLightboxItemView } from "../../components/image-lightbox.tsx";
 import {
@@ -54,6 +52,7 @@ import { installChatComposerPickerDismissal } from "../chat/components/chat-pick
 import { ComposerDictationStatus } from "../chat/components/chat-voice-activity.tsx";
 import { resolveAssistantDisplayAvatar } from "../chat/components/chat-welcome.ts";
 import { DirectDictationView } from "../chat/components/direct-dictation-view.tsx";
+import { createLazyPanelRetry } from "../lazy-panel-retry.ts";
 import { CatalogBar } from "./catalog-target-view.tsx";
 import * as catalog from "./catalog-target.ts";
 import type { NewSessionComposerOptions } from "./composer-options.ts";
@@ -694,39 +693,20 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
                   <aside class="new-session-attachment-panel">
                     <Errored
                       fallback={(error, reset) => {
-                        let active = true;
                         const [retrying, setRetrying] = createSignal(false);
                         const stale = isStaleChunkImportError(error());
-                        const canRetry = () =>
-                          active && owner.isConnected && owner.attachmentPanel !== null;
-                        onSettled(() => () => {
-                          active = false;
-                          if (stale) {
-                            cancelStaleChunkRecovery();
-                          }
+                        const onRetry = createLazyPanelRetry({
+                          shouldLoad: () => owner.isConnected && owner.attachmentPanel !== null,
+                          isStale: () => stale,
+                          reset,
+                          setRetrying,
                         });
-                        const retry = async () => {
-                          if (!canRetry()) {
-                            return;
-                          }
-                          setRetrying(true);
-                          if (
-                            stale &&
-                            (await retryStaleChunkReloadWhenReachable({ canReload: canRetry }))
-                          ) {
-                            return;
-                          }
-                          if (canRetry()) {
-                            setRetrying(false);
-                            reset();
-                          }
-                        };
                         return (
                           <Show when={!retrying() && !isPending(content)} fallback={loading()}>
                             <LazyViewError
                               error={error()}
                               stale={stale}
-                              onRetry={() => void retry()}
+                              onRetry={onRetry}
                               onClose={owner.closeAttachmentPanel}
                             />
                           </Show>

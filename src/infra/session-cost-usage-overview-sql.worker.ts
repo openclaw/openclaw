@@ -50,6 +50,15 @@ import {
   type UsageOverviewBatch,
 } from "./session-cost-usage-overview-batch.js";
 import {
+  readCreatorsOnlyOverviewSqlInDatabase,
+  type UsageOverviewSqlCreator,
+  type UsageOverviewSqlFile,
+  type UsageOverviewSqlIncremental,
+  type UsageOverviewSqlRefusal,
+  type UsageOverviewSqlReport,
+  type UsageOverviewSqlViewer,
+} from "./session-cost-usage-overview-creators.worker.js";
+import {
   readSessionUsageArchiveUpdatesInDatabase,
   readSessionUsageGroupedRowsInDatabase,
   readSessionUsageSourceCheckpointsInDatabase,
@@ -77,27 +86,10 @@ import type { UsageCostTranscriptFile, UsageDailyBucket } from "./session-cost-u
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 
+export type { UsageOverviewSqlCreator, UsageOverviewSqlFile, UsageOverviewSqlViewer };
+
 type OverviewDatabase = UsageTablesDatabase &
   Pick<DB, "session_windows" | "session_nodes" | "session_entry_snapshots">;
-
-export type UsageOverviewSqlCreator = {
-  actor: string | null;
-  channel: string | null;
-  accountId: string | null;
-};
-
-export type UsageOverviewSqlFile = {
-  rollupKey: string;
-  sessionFile: string;
-  sessionId?: string;
-  mtimeMs: number;
-  observed?: UsageCostTranscriptFile;
-};
-
-export type UsageOverviewSqlViewer = {
-  creatorIds: string[];
-  sessionCap: "write" | "suggest" | "view" | "invited" | "none";
-};
 
 type KeptFacts = {
   created_actor_type: string | null;
@@ -114,74 +106,6 @@ function keptActor(facts: KeptFacts): SessionEntry["createdActor"] {
       ? { type, ...(id ? { id } : {}) }
       : undefined;
 }
-
-type UsageOverviewSqlReport = {
-  creatorScoped?: boolean;
-  creatorModelTokens?: Array<UsageOverviewSqlCreator & { tokens: number }>;
-  population: number;
-  instances: number;
-  pending: number;
-  refreshedAt: number;
-  counted: number;
-  longestDurationMs: number;
-  durationMs: number;
-  durationCount: number;
-  tableTotals: { tokens: number; cost: number; errors: number };
-  channels: Array<{
-    channel: string;
-    sessions: number;
-    latest: number;
-    totals: UsageTotalsColumns | null;
-    missing?: Record<string, number>;
-  }>;
-  creators: Array<
-    UsageOverviewSqlCreator & {
-      counted: number;
-      latest: number;
-      totals: UsageTotalsColumns | null;
-      missing?: Record<string, number>;
-    }
-  >;
-  creatorOptions: Array<UsageOverviewSqlCreator & { sessions: number; latest: number }>;
-  creatorDays: Array<
-    UsageOverviewSqlCreator & {
-      day: number;
-      totals: UsageTotalsColumns;
-      missing?: Record<string, number>;
-    }
-  >;
-  creatorActivity: Array<UsageOverviewSqlCreator & { days: string; sessions: number }>;
-  filters: Record<"provider" | "model" | "tool", Array<{ value: string; sessions: number }>>;
-  page: UsageOverviewSqlPageRow[];
-  matched?: UsageOverviewSqlMatched;
-  entries: Record<string, { entry: SessionEntry; sessionFile: string; hasContext: boolean }>;
-  families?: Record<string, string[]>;
-  rangeKeys: string[];
-  refresh: string[];
-  refreshFiles: string[];
-};
-
-type UsageOverviewSqlMatched = Pick<
-  UsageOverviewSqlReport,
-  | "population"
-  | "counted"
-  | "longestDurationMs"
-  | "durationMs"
-  | "durationCount"
-  | "tableTotals"
-  | "channels"
-  | "creators"
-  | "creatorDays"
-  | "creatorActivity"
->;
-
-type UsageOverviewSqlRefusal =
-  | "unsupported-engine"
-  | "no-fact-columns"
-  | "foreign-keys"
-  | "split-quarters"
-  | "busy"
-  | "private-sessions";
 
 type ReportRow = {
   kind: string;
@@ -538,6 +462,7 @@ function readUsageOverviewSqlInDatabase(
     viewer?: UsageOverviewSqlViewer;
     creatorKeys?: readonly string[];
     includeUntimestamped?: boolean;
+    incremental?: UsageOverviewSqlIncremental;
     isCacheStore: (marker: SqliteSessionFileMarker) => boolean | undefined;
     sessionFileOf: (sessionId: string) => string;
   },
@@ -549,6 +474,42 @@ function readUsageOverviewSqlInDatabase(
       selection?: { sources: SessionUsageSourceSelection; tools: SessionUsageGroupedRows["tools"] };
     }
   | UsageOverviewSqlRefusal {
+  if (
+    params.page.creatorsOnly &&
+    params.grouping === "instance" &&
+    !params.selectedDays &&
+    !params.page.creatorModel
+  ) {
+    const result = readCreatorsOnlyOverviewSqlInDatabase(
+      db,
+      {
+        agentId: params.agentId,
+        startMs: params.startMs,
+        endMs: params.endMs,
+        dayStarts: params.dayStarts,
+        grouping: params.grouping,
+        files: params.files,
+        viewer: params.viewer,
+        creatorKeys: params.creatorKeys,
+        includeUntimestamped: params.includeUntimestamped,
+        incremental: params.incremental,
+        isCacheStore: params.isCacheStore,
+        sessionFileOf: params.sessionFileOf,
+      },
+      {
+        countedRules: COUNTED_RULES,
+        internalKey,
+        runStatement,
+        iterateStatement,
+        readOverviewEntries,
+        readVisibleOverviewKeys,
+        overviewOwnerKeys,
+        readKeptUsageSourcesInDatabase,
+        readUsageFileChanges,
+      },
+    );
+    return typeof result === "string" ? result : { report: result.report, tools: [] };
+  }
   const hasRows = hasSessionUsageTables(db);
   if (hasRows && !tableHasColumn(db, "session_usage_sources", "applied_seq")) {
     return "no-fact-columns";
@@ -976,14 +937,14 @@ UNION ALL SELECT ${columns({
   const modelGroup =
     pair && hasExactCreatorModelSelection(pair)
       ? sql`
-UNION ALL SELECT ${columns({ kind: "creator-model", k1: sql`a.creator_id`, num: sql`sum(m.total_tokens)` })}
+UNION ALL SELECT ${columns({ kind: "creator-model", k1: sql`a.creator_id`, k2: sql`m.provider`, num: sql`sum(m.total_tokens)` })}
   FROM pop JOIN rowattr a ON a.row_id = pop.row_id
   CROSS JOIN session_usage_models m ON m.source_id = pop.source_id
   WHERE pop.state < 2 AND ${reported(sql`m.quarter_time`)}
     ${pair.provider !== undefined ? sql`AND m.provider = ${pair.provider ?? ""}` : sql``}
     ${pair.model !== undefined ? sql`AND m.model = ${pair.model ?? ""}` : sql``}
     ${selectedDays ? sql`AND pop.row_id < ${keptStart} AND ${timedDay(sql`m.quarter_time`)} IN ${selectedDays}` : sql``}
-  GROUP BY a.creator_id`
+  GROUP BY a.creator_id, m.provider`
       : sql``;
   const attributionGroups = sql`${creatorTotals}${modelGroup}
 UNION ALL SELECT ${columns({
@@ -1398,7 +1359,10 @@ UNION ALL SELECT ${columns({
     ...(pair
       ? {
           creatorModelTokens: of("creator-model").map((row) =>
-            Object.assign({}, creatorOf(row), { tokens: Number(row.num) }),
+            Object.assign({}, creatorOf(row), {
+              provider: row.k2 ?? undefined,
+              tokens: Number(row.num),
+            }),
           ),
         }
       : {}),
@@ -1543,6 +1507,7 @@ export function readKeptUsageSourcesInDatabase(
       session_id: string;
       rollup_key: string;
       rollup_updated_at: number;
+      scanned_at: number;
     }
   >;
   foreignKeys: string[];
@@ -1563,9 +1528,11 @@ export function readKeptUsageSourcesInDatabase(
         session_id: string;
         rollup_key: string;
         rollup_updated_at: number;
+        scanned_at: number;
         family_key: string | null;
       }
     >`SELECT s.source_id, s.session_id, s.rollup_key, s.rollup_updated_at,
+        coalesce(s.scanned_at, 0) AS scanned_at,
         s.created_actor_type, s.created_actor_id, s.private, s.family_key
       FROM (SELECT DISTINCT q.source_id FROM session_usage_quarters q
         WHERE q.quarter_time > ${range.startMs - QUARTER_MS} AND q.quarter_time <= ${range.endMs}) r
@@ -1633,16 +1600,6 @@ export type UsageOverviewSqlPageOrder = {
   hydrate?: { offset: number; limit: number };
 };
 
-type UsageOverviewSqlPageRow = {
-  sessionId: string;
-  sessionKey: string;
-  mtimeMs: number;
-  sessionFile: string;
-  historyOwnerKey?: string;
-  metric: number;
-  updatedAt: number;
-};
-
 function wholeQuarterDayStarts(range: UsageQuarterRange, startMs: number, endMs: number) {
   if (
     startMs % QUARTER_MS !== 0 ||
@@ -1694,6 +1651,7 @@ export type UsageOverviewSqlOperation = {
   viewer?: UsageOverviewSqlViewer;
   creatorKeys?: string[];
   includeUntimestamped?: boolean;
+  incremental?: UsageOverviewSqlIncremental;
 };
 
 export type UsageOverviewSqlResult =
@@ -1756,6 +1714,7 @@ export async function readUsageOverviewSqlInWorker(params: {
           ...(operation.viewer ? { viewer: operation.viewer } : {}),
           ...(operation.creatorKeys ? { creatorKeys: operation.creatorKeys } : {}),
           ...(operation.includeUntimestamped ? { includeUntimestamped: true } : {}),
+          ...(operation.incremental ? { incremental: operation.incremental } : {}),
           isCacheStore: params.isCacheStore,
           sessionFileOf: params.sessionFileOf,
         });

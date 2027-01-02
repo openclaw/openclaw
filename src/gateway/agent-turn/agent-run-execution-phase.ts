@@ -53,7 +53,6 @@ import { discardPreparedInboundMedia } from "../chat-attachments.js";
 import { errorShapeFromError } from "../error-shape.js";
 import { createAgentRunModelSelectionHandler } from "../server-methods/agent-run-model-selection.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
-import { isDirectGatewayUserClient } from "../server-methods/cron-creator-authority-admission.js";
 import { resolveChatSendCallerContext } from "../server-methods/gateway-client-identity.js";
 import { emitSessionsChanged } from "../server-methods/session-change-event.js";
 import { prepareSessionWorkspaceForRun } from "../server-methods/session-create-project.js";
@@ -79,6 +78,7 @@ import {
 import {
   annotateAgentRunUserTurnPrompt,
   finalizePreparedAgentRunUserTurn,
+  isDirectAgentUserRequest,
   releasePreparedAgentRunUserTurn,
 } from "./agent-run-user-turn.js";
 
@@ -464,13 +464,7 @@ async function executeAgentRun(
         if (prepared.activeRunAbort.entry) {
           prepared.activeRunAbort.entry.adapter.toolsAllow = pluginSubagentToolsAllow;
         }
-        const directUserRequest =
-          isDirectGatewayUserClient(params.client) &&
-          !params.client?.internal?.agentToolCaller &&
-          !params.inputProvenance &&
-          !params.suppressVisibleSessionEffects &&
-          !params.request.swarmCollector &&
-          !params.request.internalEvents?.length;
+        const directUserRequest = isDirectAgentUserRequest(params);
         const runContext = {
           ...(directUserRequest ? { currentInboundEventKind: "user_request" as const } : {}),
           messageChannel: params.delivery.originMessageChannel,

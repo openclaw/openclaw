@@ -24,6 +24,7 @@ import { emitCodexAppServerEvent } from "./run-attempt-lifecycle.js";
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import { toTranscriptToolResult } from "./run-attempt-tools.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
+import { waitForPromiseOrAbort } from "./timeout.js";
 import {
   isCodexCommandBearingToolCall,
   resolveCodexToolProgressDetailMode,
@@ -36,6 +37,8 @@ const DYNAMIC_TOOL_TERMINAL_DIAGNOSTIC_TYPES = [
   "tool.execution.error",
   "tool.execution.blocked",
 ] as const;
+
+const PROCESS_TOOL_NAMES = new Set(["process", "gateway_process", "sandbox_process"]);
 
 export function createCodexAttemptServerRequestController(
   resources: StartedCodexAttemptResources,
@@ -69,6 +72,7 @@ export function createCodexAttemptServerRequestController(
     scheduleTerminalDynamicToolReleaseCheck,
     settlePluginRuntimeRefresh,
   } = lifecycle;
+  const unawaitedCallIds = new Set<string>();
   const handleServerRequest = async (
     request: CodexAppServerServerRequest,
     scope: CodexThreadRouteScope,
@@ -141,6 +145,13 @@ export function createCodexAttemptServerRequestController(
       const call = readCodexDynamicToolCallParams(request.params);
       if (!call || call.threadId !== resourceState.thread.threadId || call.turnId !== turnId) {
         return undefined;
+      }
+      const pauses = call.tool === "sessions_yield";
+      if (pauses || PROCESS_TOOL_NAMES.has(call.tool)) {
+        unawaitedCallIds.add(call.callId);
+      }
+      if (pauses) {
+        setExecutionTimeoutMs?.(null);
       }
       const replayedExecution = openClawDynamicToolExecutions.get(call);
       if (replayedExecution) {
@@ -216,7 +227,9 @@ export function createCodexAttemptServerRequestController(
         toolBridge,
         parentTimeoutMs: params.timeoutMs,
       });
-      setExecutionTimeoutMs?.(dynamicToolTimeoutMs);
+      if (!pauses) {
+        setExecutionTimeoutMs?.(dynamicToolTimeoutMs);
+      }
       const toolStartedAt = Date.now();
       const diagnostics = createCodexDynamicToolDiagnostics({
         call,
@@ -237,8 +250,12 @@ export function createCodexAttemptServerRequestController(
       try {
         const { execution } = openClawDynamicToolExecutions.claim(call, async () => {
           await projector?.transcriptCheckpoint.flush();
-          if (call.tool === "sessions_yield") {
+          if (pauses) {
             await lifecycle.observeTerminalToolInput(call, signal);
+            const others = [...pendingOpenClawDynamicToolCompletionIds]
+              .filter((callId) => !unawaitedCallIds.has(callId))
+              .flatMap((callId) => openClawDynamicToolExecutions.get({ ...call, callId }) ?? []);
+            await waitForPromiseOrAbort(Promise.allSettled(others), signal);
           }
           diagnostics.started();
           const response = await handleDynamicToolCallWithTimeout({

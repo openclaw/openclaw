@@ -55,10 +55,14 @@ import {
 } from "../chat-attachments.js";
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import { decodeQueuedOperatorRecoverySource } from "../operator-run-recovery-source.codec.js";
-import { captureOrdinaryOperatorRecoverySource } from "../operator-run-recovery-source.js";
+import {
+  captureOrdinaryOperatorRecoverySource,
+  captureOwnerRelaySource,
+} from "../operator-run-recovery-source.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
+import { isDirectGatewayUserClient } from "../server-methods/cron-creator-authority-admission.js";
 import { gatewayClientSenderFields } from "../server-methods/gateway-client-identity.js";
 import { isAttendedSessionCreator } from "../server-methods/gateway-personal-caller.js";
 import { resolveGatewayInputParticipant } from "../session-input-participant.js";
@@ -70,6 +74,61 @@ import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-
 import { formatForLog } from "../ws-log.js";
 import type { RequesterSettleWakeReplay } from "./internal-facade.types.js";
 import type { AgentTurnContext, AgentTurnIo, AgentTurnPrincipal } from "./types.js";
+
+function captureOwnerAgentSource(
+  params: Parameters<typeof prepareAgentRunUserTurn>[0],
+  caller: NonNullable<NonNullable<typeof params.client>["internal"]>["agentToolCaller"],
+) {
+  if (!caller?.workerMessageOwner) {
+    return undefined;
+  }
+  const source = captureOwnerRelaySource(params.admittedOperatorAuthority, caller);
+  if (source.kind !== "gateway" && source.kind !== "local-owner") {
+    return source;
+  }
+  if (
+    params.images.length ||
+    params.offloadedRefs.length ||
+    params.request.extraSystemPrompt ||
+    params.request.cwd
+  ) {
+    return {
+      kind: "unavailable" as const,
+      reason: "no-source" as const,
+      ownerRelay: source.ownerRelay,
+    };
+  }
+  const { provider, model, thinking, timeout, lane } = params.request;
+  return decodeQueuedOperatorRecoverySource({
+    ...source,
+    agentRequest: {
+      idempotencyKey: params.runId,
+      provider,
+      model,
+      thinking,
+      timeout,
+      lane,
+      toolsAllow: params.client?.internal?.pluginSubagentToolsAllow,
+      deliver: false,
+    },
+  });
+}
+
+export function isDirectAgentUserRequest(
+  params: Pick<
+    Parameters<typeof prepareAgentRunUserTurn>[0],
+    "client" | "inputProvenance" | "suppressVisibleSessionEffects" | "request"
+  >,
+): boolean {
+  return (
+    isDirectGatewayUserClient(params.client) &&
+    !params.client?.internal?.agentToolCaller &&
+    !params.inputProvenance &&
+    !params.suppressVisibleSessionEffects &&
+    !params.request.swarmCollector &&
+    !params.request.internalEvents?.length
+  );
+}
 
 function captureQueuedAgentSource(params: Parameters<typeof prepareAgentRunUserTurn>[0]) {
   if (
@@ -439,6 +498,7 @@ export async function prepareAgentRunUserTurn(params: {
       };
       recorder = createUserTurnTranscriptRecorder({
         trackInputCompletion: trackRequesterCompletion || peerDelivery !== undefined,
+        awaitsCommittedReply: isDirectAgentUserRequest(params),
         pendingInputReplaySourceSessionKeys: settleWakeReplay?.sourceSessionKeys,
         input,
         target: trackRequesterCompletion
@@ -473,9 +533,17 @@ export async function prepareAgentRunUserTurn(params: {
           ? params.sessionEntry
           : undefined;
       const recoverySource =
-        recoveryEntry && !restartResumeSkipReason(params.resolvedSessionKey, recoveryEntry)
-          ? captureOrdinaryOperatorRecoverySource(params.admittedOperatorAuthority)
-          : captureQueuedAgentSource(params);
+        caller?.workerMessageOwner &&
+        params.inputProvenance?.kind === "external_user" &&
+        params.inputProvenance.sourceTool === "sessions_send" &&
+        !params.request.deliver &&
+        params.sessionEntry &&
+        params.resolvedSessionKey &&
+        !restartResumeSkipReason(params.resolvedSessionKey, params.sessionEntry)
+          ? captureOwnerAgentSource(params, caller)
+          : recoveryEntry && !restartResumeSkipReason(params.resolvedSessionKey, recoveryEntry)
+            ? captureOrdinaryOperatorRecoverySource(params.admittedOperatorAuthority)
+            : captureQueuedAgentSource(params);
       if (
         !(await recorder.stageApproved!({
           runId: failedInput?.run_id ?? params.runId,

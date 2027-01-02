@@ -53,6 +53,23 @@ it("hydrates display-visible assistant content without tool payloads", async () 
   expect(fields.ReplyToBody).not.toContain("tool_call");
 });
 
+it("marks a reply to a question the agent did not wait for", async () => {
+  expect(
+    await resolveMessage({
+      role: "assistant",
+      content: "Which audience?",
+      openclawAsyncDelivery: { itemId: "audience", questions: [{ title: "Which audience?" }] },
+    }),
+  ).toMatchObject({ ReplyToBody: "Which audience?", answersAsyncQuestion: true });
+  expect(
+    await resolveMessage({
+      role: "assistant",
+      content: "Tests are running.",
+      openclawAsyncDelivery: { itemId: "progress" },
+    }),
+  ).not.toHaveProperty("answersAsyncQuestion");
+});
+
 it("keeps the visible quote after hidden reasoning within the display window", async () => {
   expect(
     await resolveMessage({

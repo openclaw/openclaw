@@ -46,19 +46,40 @@ describe("runCronIsolatedAgentTurn watchdog cause", () => {
     },
   );
 
+  it("keeps the caller abort reason in diagnostics when the agent throws during cleanup", async () => {
+    const controller = new AbortController();
+    const reason = "Stopped by the caller";
+    harness.runWithModelFallbackMock.mockImplementationOnce(async () => {
+      controller.abort(reason);
+      throw new Error("Late cleanup failure");
+    });
+
+    const result = await runCron({
+      ...makeIsolatedAgentParamsFixture(),
+      abortSignal: controller.signal,
+    });
+
+    expect(result).toMatchObject({
+      status: "error",
+      error: reason,
+      diagnostics: { summary: reason, entries: [{ source: "cron-setup", message: reason }] },
+    });
+  });
+
   it.each([false, true])(
     "preserves a nested-lane timeout without caller abort (user stop=%s)",
     async (userStop) => {
+      const timeout = new CommandLaneTaskTimeoutError(CommandLane.CronNested, {
+        cause: "owner-deadline",
+        elapsedMs: 1000,
+        taskBudgetMs: 1000,
+      });
       harness.mockRunCronFallbackPassthrough();
       harness.runEmbeddedAgentMock.mockImplementationOnce(async () => {
         if (userStop) {
           getCurrentSessionControllerOwner()!.abortByUser();
         }
-        throw new CommandLaneTaskTimeoutError(CommandLane.CronNested, {
-          cause: "owner-deadline",
-          elapsedMs: 1000,
-          taskBudgetMs: 1000,
-        });
+        throw timeout;
       });
       const signal = new AbortController().signal;
       const result = await runCron({ ...makeIsolatedAgentParamsFixture(), abortSignal: signal });
@@ -66,6 +87,7 @@ describe("runCronIsolatedAgentTurn watchdog cause", () => {
       expect(result).toMatchObject({
         status: "error",
         errorClassification: userStop ? { kind: "aborted" } : { kind: "reason", reason: "timeout" },
+        diagnostics: { summary: userStop ? result.error : timeout.message },
       });
       expect(
         resolveTransientCronRetryDecision({ ...result, error: result.error, consecutiveErrors: 1 })

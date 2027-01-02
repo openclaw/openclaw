@@ -470,7 +470,7 @@ export async function steerActiveSessionWithOptionalDeliveryWait(
     );
   } catch (error) {
     if (error instanceof EmbeddedSteeringAcceptedUnconfirmedError) {
-      return { transcriptCommit: "unconfirmed", errorMessage: error.message };
+      return { transcriptCommit: "unconfirmed", errorMessage: error.message, cause: error };
     }
     throw error;
   }

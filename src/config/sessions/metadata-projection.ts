@@ -92,6 +92,8 @@ export const mergeSessionOrigin = (
     delete merged.avatar;
     delete merged.accountId;
     delete merged.threadId;
+    delete merged.threadParentId;
+    delete merged.policyChannel;
   }
   if (
     existing &&
@@ -143,7 +145,15 @@ export const mergeSessionOrigin = (
     mergeField(field, next?.[field]);
   }
   if (next?.threadId != null && next.threadId !== "") {
+    if (String(merged.threadId) !== String(next.threadId)) {
+      delete merged.threadParentId;
+      delete merged.policyChannel;
+    }
     merged.threadId = next.threadId;
+    mergeField("threadParentId", next.threadParentId);
+  }
+  if (next?.policyChannel !== undefined) {
+    merged.policyChannel = next.policyChannel;
   }
   return Object.keys(merged).length > 0 ? merged : undefined;
 };

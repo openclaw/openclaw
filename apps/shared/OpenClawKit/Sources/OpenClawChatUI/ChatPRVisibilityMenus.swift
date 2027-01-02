@@ -28,11 +28,15 @@ struct ChatPRHideActions: View {
     }
 }
 
-struct ChatPRMoreMenu: View {
+struct ChatPRMoreMenu: View, @MainActor Equatable {
     let viewModel: OpenClawChatViewModel
     let id: String
     let url: URL
     let didHide: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.viewModel === rhs.viewModel && lhs.id == rhs.id && lhs.url == rhs.url
+    }
 
     var body: some View {
         let linked = self.viewModel.linkedPullRequests

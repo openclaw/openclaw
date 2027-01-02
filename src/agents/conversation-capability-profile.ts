@@ -13,7 +13,11 @@ import { resolveEffectiveToolPolicy } from "./agent-tools.policy.js";
 import type { DelegatedToolDenyFloor } from "./delegated-tool-policy.js";
 import { normalizeInheritedToolDenylist } from "./inherited-tool-deny.js";
 import { captureRequesterOrigin, type RequesterOrigin } from "./requester-origin.js";
-import { isInternalOwnerRequester, resolveRequesterToolPolicies } from "./requester-tool-policy.js";
+import {
+  isInternalOwnerRequester,
+  isOwnerWebChatTurn,
+  resolveRequesterToolPolicies,
+} from "./requester-tool-policy.js";
 import { pickSandboxToolPolicy } from "./sandbox-tool-policy.js";
 import type { SandboxToolPolicy } from "./sandbox/types.js";
 import {
@@ -149,6 +153,7 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
       : callerContext.channel,
     accountId: params.scheduledToolPolicy?.ownerAccountId ?? params.agentAccountId,
     senderPolicyMode: params.scheduledToolPolicy || isOwnerInternalSession ? "never" : "always",
+    requesterIsOwner: isOwnerWebChatTurn(params),
     groupPolicySessionKey: params.scheduledToolPolicy?.ownerSessionKey,
     requireConfiguredGroupAccount: params.scheduledToolPolicy?.mode === "account",
     conversationPolicy: pickSandboxToolPolicy(params.conversationToolPolicy),

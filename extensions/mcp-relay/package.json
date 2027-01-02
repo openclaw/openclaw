@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/mcp-relay",
-  "version": "2026.12.26",
+  "version": "2026.12.27",
   "private": true,
   "description": "OpenClaw outbound MCP relay plugin",
   "type": "module",

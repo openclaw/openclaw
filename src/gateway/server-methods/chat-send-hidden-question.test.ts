@@ -27,13 +27,16 @@ type Injection = Parameters<typeof attachSteerBackend>[2];
 
 it.each([
   ...(["compatible", "restricted", "different profile"] as const).flatMap((caller) =>
-    [false, true].map((image) => ({ caller, image, replacement: false })),
+    [false, true].map((image) => ({ caller, image, replacement: false, asyncAnswer: false })),
   ),
-  { caller: "compatible", image: false, replacement: true },
+  { caller: "compatible", image: false, replacement: true, asyncAnswer: false },
+  { caller: "compatible", image: false, replacement: false, asyncAnswer: true },
+  { caller: "compatible", image: false, replacement: true, asyncAnswer: true },
 ])(
-  "projects Gateway caller authority before question settlement (caller=$caller, image=$image, replacement=$replacement)",
-  async ({ caller, image, replacement }) => {
+  "projects Gateway caller authority before question settlement (caller=$caller, image=$image, replacement=$replacement, asyncAnswer=$asyncAnswer)",
+  async ({ caller, image, replacement, asyncAnswer }) => {
     const compatible = caller === "compatible";
+    const visible = replacement || asyncAnswer;
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const sessionKey = "agent:main:gateway-hidden-question";
       const sessionId = "gateway-hidden-question-session";
@@ -82,13 +85,11 @@ it.each([
               profileId: "question-participant",
             })
           : owner.operatorAuthority;
-      if (replacement) {
+      if (visible) {
         owner.run.inputProvenance = undefined;
       }
       await operation.bindToolAuthoritySnapshotAsync(
-        replacement
-          ? prepareReplyRunToolAuthority(owner, undefined)
-          : prepareReplyToolAuthority(owner),
+        visible ? prepareReplyRunToolAuthority(owner, undefined) : prepareReplyToolAuthority(owner),
       );
       const fingerprint = await operation.bindToolAuthorityRouteAsync({
         provider: owner.run.provider,
@@ -126,8 +127,8 @@ it.each([
         cancelPendingUserInput: cancel,
       });
       registerAgentRunContext(runId, {
-        isControlUiVisible: replacement,
-        projectSessionMessages: replacement,
+        isControlUiVisible: visible,
+        projectSessionMessages: visible,
       });
       try {
         const target = captureCurrentReplyMessageInjectionTarget(sessionKey);
@@ -142,7 +143,7 @@ it.each([
             incarnation: sessionId,
           }),
         });
-        const start = createChatSendMessageInjectionStarter({
+        const injection: Parameters<typeof createChatSendMessageInjectionStarter>[0] = {
           sourceRef: { input, adapter },
           target,
           abortSignal: operation.abortSignal,
@@ -184,18 +185,27 @@ it.each([
           }),
           logGateway: createSubsystemLogger("gateway/question-test"),
           ...(replacement ? { replaceQuestion } : {}),
-        });
-        const attempt = await start();
+          replyContext: Promise.resolve(asyncAnswer ? { answersAsyncQuestion: true as const } : {}),
+        };
+        if (asyncAnswer) {
+          const startUntargeted = createChatSendMessageInjectionStarter({
+            ...injection,
+            target: undefined,
+          });
+          expect(await startUntargeted()).toBeUndefined();
+          expect(input.steer?.allowPendingUserInputAnswer).toBe(false);
+        }
+        const attempt = await createChatSendMessageInjectionStarter(injection)();
         expect(attempt).toBeDefined();
         await expect(attempt!.outcome).resolves.toMatchObject(
           compatible && !image
             ? { status: "accepted" }
             : { status: "rejected", reason: "input_visibility_mismatch" },
         );
-        expect(claim).toHaveBeenCalledTimes(compatible && !image && !replacement ? 1 : 0);
+        expect(claim).toHaveBeenCalledTimes(compatible && !image && !visible ? 1 : 0);
         expect(cancel).toHaveBeenCalledTimes(compatible && image ? 1 : 0);
-        expect(queueMessage).toHaveBeenCalledTimes(replacement ? 1 : 0);
-        expect(replaceQuestion).toHaveBeenCalledTimes(replacement ? 1 : 0);
+        expect(queueMessage).toHaveBeenCalledTimes(visible ? 1 : 0);
+        expect(replaceQuestion).toHaveBeenCalledTimes(replacement && !asyncAnswer ? 1 : 0);
         retireSessionControllerInput(input);
       } finally {
         clearAgentRunContext(runId);

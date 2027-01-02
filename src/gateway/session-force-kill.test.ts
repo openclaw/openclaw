@@ -121,16 +121,19 @@ function stallSessionRead() {
     read.mockRestore();
     vi.useRealTimers();
   });
+  return read;
 }
 
 it("acts on the running turn when the session store doesn't answer", async () => {
-  stallSessionRead();
+  const read = stallSessionRead();
   const { sessionKey, operation } = stuckSession("force-kill-hung-store");
 
   const killed = forceKillSession({ context: forceKillTestContext(), sessionKey, agentId: "main" });
   await vi.advanceTimersByTimeAsync(2_000);
   const { receipt } = await killed;
 
+  expect(read).toHaveBeenCalledOnce();
+  expect(read.mock.calls[0]?.[0].pointRead).toBeUndefined();
   expect(operation.abortSignal.aborted).toBe(true);
   expect(receipt).toMatchObject({
     found: true,

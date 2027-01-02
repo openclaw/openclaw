@@ -44,12 +44,11 @@ import { captureWaitingRestartTurns } from "../../sessions/session-restart-waiti
 import { resolveStateContentionPresentation } from "../../sessions/session-run-error-presentation.js";
 import {
   waitForChatAbortAcknowledgment,
-  waitForChatAbortTerminalPersistence,
+  waitForUserStopPersistence,
 } from "../chat-abort-lifecycle-internal.js";
 import { captureWorkerInferenceForSession, createChatAbortOps } from "../chat-abort-ops.js";
 import { createChatAbortSignalReason } from "../chat-abort.js";
 import { formatStopRequest } from "../control-plane-audit.js";
-import { isBrowserSessionStop } from "../session-method-policy.js";
 import {
   resolveRequestedSessionAgentId,
   tryResolveSessionCompatibilityOwnerAgentId,
@@ -161,23 +160,14 @@ export async function handleChatAbortRequestWithLifecycle(
   const { requiredSessionId } = restriction;
   const ops = createChatAbortOps(context);
 
-  const abortPointRead = (agentId: string): true | undefined =>
-    lifecycle.pointRead ??
-    (isBrowserSessionStop(options.req.method, params, options.client) &&
-    isConfiguredSessionStoreAgentId(abortCfg, agentId)
-      ? true
-      : undefined);
-  const prepareAbortSession = (key = canonicalAbortSessionKey, agentId = abortAgentId) => {
-    const pointRead = abortPointRead(agentId);
-    return prepareChatAbortSessionSnapshot({
+  const prepareAbortSession = (key = canonicalAbortSessionKey, agentId = abortAgentId) =>
+    prepareChatAbortSessionSnapshot({
       excludeInternalEffects: true,
-      pointRead,
-      reuseAdmittedStore: pointRead,
+      pointRead: true,
       cfg: abortCfg,
       key,
       agentId,
     });
-  };
   const stopHookContext = lifecycle.hookContext ?? {
     sessionKey: canonicalAbortSessionKey,
     sessionId: requiredSessionId,
@@ -466,7 +456,7 @@ export async function handleChatAbortRequestWithLifecycle(
             throw new Error("Run changed before input removal; refresh and retry.");
           }
         },
-        abortPointRead(captured.agentId),
+        isConfiguredSessionStoreAgentId(abortCfg, captured.agentId) ? true : undefined,
       );
       if (inputWithdrawn) {
         active.adapter.abortStopReason ??= "rpc";
@@ -612,11 +602,12 @@ export async function handleChatAbortRequestWithLifecycle(
         hookContext: stopHookContext,
         afterParent: cancelWorker,
         persist: createSessionAbortPersistence({
+          chatRunState: context.chatRunState,
+          stopRequested: true,
           sessionKey: canonicalAbortSessionKey,
           agentId: abortAgentId,
           lifecycleRevision: abortSessionEntry?.lifecycleRevision,
           lifecycleGeneration: getAgentEventLifecycleGeneration(),
-          startedAt: abortSessionEntry?.startedAt,
         }),
       });
       if (aborted) {
@@ -739,7 +730,7 @@ export async function handleChatAbortRequestWithLifecycle(
     lifecycle.markPhase?.("terminalPersistence");
     try {
       await waitForChatAbortAcknowledgment(
-        waitForChatAbortTerminalPersistence(active).catch((error: unknown) => {
+        waitForUserStopPersistence(active).catch((error: unknown) => {
           errors.push(error);
         }),
       );
