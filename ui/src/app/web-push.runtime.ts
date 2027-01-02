@@ -1,4 +1,3 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { raceWithTimeout } from "@openclaw/retry";
 import type {
   WebPushDevicePreferences,
@@ -7,7 +6,6 @@ import type {
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { readErrorDisplayOverride, UserFacingError } from "../lib/connection-error.ts";
 import { t } from "../lib/local-error-catalog.ts";
-import { listen } from "../lib/reactive/listener.ts";
 import { showToast } from "../lib/toast.ts";
 import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import type { ApplicationGateway } from "./gateway.ts";
@@ -27,7 +25,6 @@ export type WebPushSubscriptionState = WebPushReconcileResult["state"] | "unknow
 
 export type WebPushPreferencesResult = {
   durableIdentity: boolean;
-  gatewayId?: string;
   user: WebPushNotificationPreferences;
   device: WebPushDevicePreferences;
   effective: WebPushNotificationPreferences & { enabled: boolean; label: string };
@@ -216,44 +213,6 @@ export function createWebPushCapabilityRuntime(params: {
   let pendingRead: PromiseWithResolvers<void> | undefined;
   let scope = Promise.withResolvers<void>();
   let agentSelections: WebPushCapabilityPatch["agentSelections"];
-  const reconcileQuestionNotifications = (resolvedId?: string) => {
-    const client = connectedClient;
-    if (!client) {
-      return;
-    }
-    const admitted = scope;
-    void (async () => {
-      const registration = await navigator.serviceWorker.getRegistration();
-      const notifications = (await registration?.getNotifications()) ?? [];
-      if (
-        !notifications.some(
-          (notification) =>
-            isRecord(notification.data) && notification.data.ordinaryQuestion === true,
-        )
-      ) {
-        return;
-      }
-      const { reconcileQuestionAlerts } = await import("./web-push-question-notifications.ts");
-      await reconcileQuestionAlerts({
-        client,
-        registration,
-        notifications,
-        resolvedId,
-        readPreferences: (subscription) => getWebPushPreferences(client, subscription),
-        isCurrent: () => !disposed && admitted === scope,
-      });
-    })().catch(() => {});
-  };
-  const onQuestionNotification = (event: MessageEvent<unknown>) => {
-    if (isRecord(event.data) && event.data.type === "openclaw:question-notification") {
-      reconcileQuestionNotifications();
-    }
-  };
-  const stopQuestionNotifications = listen(
-    navigator.serviceWorker,
-    "message",
-    onQuestionNotification,
-  );
   const retire = () => {
     pendingRead?.resolve();
     pendingRead = undefined;
@@ -312,7 +271,6 @@ export function createWebPushCapabilityRuntime(params: {
       read: undefined,
     });
     if (client) {
-      reconcileQuestionNotifications();
       reconcile(client, clientChanged);
     }
   };
@@ -320,14 +278,6 @@ export function createWebPushCapabilityRuntime(params: {
   const stopEvents = params.gateway.subscribeEvents((event) => {
     const payload = event.payload;
     const client = params.gateway.snapshot.client;
-    if (
-      event.event === "question.resolved" &&
-      isRecord(payload) &&
-      typeof payload.id === "string"
-    ) {
-      reconcileQuestionNotifications(payload.id);
-      return;
-    }
     if (
       event.event !== "users.prefs.changed" ||
       !client ||
@@ -436,7 +386,6 @@ export function createWebPushCapabilityRuntime(params: {
       retire();
       stopGateway();
       stopEvents();
-      stopQuestionNotifications();
     },
   };
 }
@@ -505,7 +454,7 @@ export async function unsubscribeFromWebPush(
 }
 
 function getWebPushPreferences(
-  client: Pick<WebPushClient, "request">,
+  client: WebPushClient,
   subscription: PushSubscription,
 ): Promise<WebPushPreferencesResult> {
   return client.request<WebPushPreferencesResult>("push.web.preferences.get", {

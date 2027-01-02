@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import * as deviceIdentity from "../../infra/device-identity-async.js";
 import { normalizeWebPushNotificationPreferences } from "../../infra/push-web-preferences.js";
 import { registerWebPushSubscription } from "../../infra/push-web.js";
@@ -20,7 +20,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-it("loads preferences off-thread without holding storage for optional identity", async () => {
+it("loads preferences off-thread without waiting for identity work", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-push-preferences-"));
   const profileId = ensureProfileForEmail("push-owner@example.test").id;
   const endpoint = new URL("/preferences", "https://push.example.test").href;
@@ -52,6 +52,7 @@ it("loads preferences off-thread without holding storage for optional identity",
     isWebchatConnect: () => false,
     context: createDirectChatContext({
       getRuntimeConfig: () => ({}),
+      gatewayDeviceId: gatewayId,
       broadcastToConnIds: vi.fn(),
     }),
   };
@@ -110,44 +111,27 @@ it("loads preferences off-thread without holding storage for optional identity",
     },
     undefined,
   ]);
-  vi.spyOn(deviceIdentity, "loadDeviceIdentityIfPresentAsync").mockRejectedValueOnce(
-    new Error("Synthetic identity lookup failure"),
-  );
+  const identityWork = createDeferred<typeof identity | null>();
+  const lookup = vi
+    .spyOn(deviceIdentity, "loadDeviceIdentityIfPresentAsync")
+    .mockReturnValue(identityWork.promise);
+  respond.mockClear();
+  const reading = Promise.resolve(pushHandlers["push.web.preferences.get"](readOptions));
+  try {
+    await vi.waitFor(() =>
+      expect(respond).toHaveBeenCalledWith(true, expect.objectContaining({ gatewayId }), undefined),
+    );
+  } finally {
+    identityWork.resolve(identity);
+    await reading;
+    lookup.mockRestore();
+  }
+  readOptions.context.gatewayDeviceId = undefined;
   await pushHandlers["push.web.preferences.get"](readOptions);
   expect(respond.mock.calls.at(-1)).toMatchObject([
     true,
     { gatewayId: undefined, user: { detailLevel: "detailed" } },
     undefined,
   ]);
-  const gate = createEnteredGate();
-  vi.spyOn(deviceIdentity, "loadDeviceIdentityIfPresentAsync").mockImplementationOnce(async () => {
-    await gate.hold();
-    return identity;
-  });
-  respond.mockClear();
-  const reading = Promise.resolve(
-    pushHandlers["push.web.preferences.get"]({
-      ...readOptions,
-      req: { ...readOptions.req, id: "pending-identity" },
-    }),
-  );
-  let writing: Promise<void> | undefined;
-  let written = false;
-  try {
-    await gate.waitForEntry(reading, "identity preparation not reached");
-    writing = registerWebPushSubscription({
-      endpoint: "https://push.example.test/independent",
-      keys: { p256dh: "synthetic-p256dh", auth: "synthetic-auth" },
-      binding: { deviceId: "other-browser", userProfileId: profileId },
-    }).then(() => {
-      written = true;
-    });
-    await vi.waitFor(() => expect(written).toBe(true));
-    expect(respond).not.toHaveBeenCalled();
-  } finally {
-    gate.release();
-    await Promise.all([reading, writing]);
-  }
-  expect(respond.mock.calls.at(-1)).toMatchObject([true, { gatewayId }, undefined]);
   expect(native).not.toHaveBeenCalled();
 });

@@ -47,6 +47,7 @@ type GatewayCoreRuntime = Awaited<ReturnType<typeof startGatewayCoreRuntime>>;
 type GatewayRequestContextRuntime = Pick<
   GatewayRequestContext,
   | "deps"
+  | "gatewayDeviceId"
   | "mentionInbox"
   | "execApprovalManager"
   | "questionManager"
@@ -287,6 +288,7 @@ export function createGatewayRequestContext(
     trackExecution: (run) =>
       isInsideGatewayShutdownCleanupChain() ? trackAsyncWork(run) : connectionWork.track(run),
     deps: runtime.deps,
+    gatewayDeviceId: runtime.gatewayDeviceId,
     configRevisionProjector: params.configRevisionProjector,
     get cron() {
       return runtimeState.cronState.cron;

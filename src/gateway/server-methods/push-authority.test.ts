@@ -1,7 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import * as deviceIdentity from "../../infra/device-identity-async.js";
 import type { WebPushMutationGuard } from "../../infra/push-web-store.records.js";
 import {
   clearBoundWebPushSubscription,
@@ -171,41 +170,6 @@ describe("Web Push request authority across asynchronous storage", () => {
   afterEach(() => {
     setDeviceTokenBindingOwner(undefined);
     setOpenClawIdTunnelPrincipalLookup(undefined);
-  });
-
-  it("keeps the original requester while preparing optional preference identity", async () => {
-    const invocation = createInvocation("push.web.preferences.get");
-    const storage = holdPushStorage();
-    const identity = vi
-      .spyOn(deviceIdentity, "loadDeviceIdentityIfPresentAsync")
-      .mockImplementationOnce(async () => {
-        await storage.wait();
-        return null;
-      });
-    try {
-      const pending = invocation.invoke();
-      await expect(
-        storage.settle(pending, () => {
-          invocation.client.authenticatedUserProfile = {
-            ...expectDefined(invocation.client.authenticatedUserProfile, "fixture profile"),
-            profileId: "replacement-owner",
-          };
-          findBoundWebPushSubscriptionByEndpoint.mockResolvedValue(
-            subscription("replacement-owner"),
-          );
-          vi.mocked(getCanonicalUserPreferences).mockResolvedValue({
-            profileId: "replacement-owner",
-            entries: {},
-          });
-        }),
-      ).rejects.toThrow("Web Push requester profile changed");
-      expectUnpublished(invocation);
-      expect(vi.mocked(getCanonicalUserPreferences).mock.calls.map(([id]) => id)).not.toContain(
-        "replacement-owner",
-      );
-    } finally {
-      identity.mockRestore();
-    }
   });
 
   it.each(["bound", "unbound", "changed before commit"] as const)(

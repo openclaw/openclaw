@@ -154,8 +154,8 @@ export async function prepareGatewayKernelState(params: {
     getPluginRegistry: () => pluginRuntime.registry,
     hostDesktopService,
   });
-  await startupTrace.measure("device-identity", () =>
-    loadOrCreateProcessDeviceIdentityAsync().catch(() => {}),
+  const gatewayIdentity = await startupTrace.measure("device-identity", () =>
+    loadOrCreateProcessDeviceIdentityAsync().catch(() => undefined),
   );
   if (gatewaySubsystems.nodes) {
     await startupTrace.measure("device-pairing", () => readDevicePairingNodeSnapshot());
@@ -628,6 +628,7 @@ export async function prepareGatewayKernelState(params: {
     ...bootstrap,
     scheduler,
     bootId,
+    gatewayDeviceId: gatewayIdentity?.deviceId,
     pluginRuntime,
     workerEnvironmentService,
     workerLiveEvents,

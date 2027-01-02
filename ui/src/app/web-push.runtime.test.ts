@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import {
@@ -11,6 +12,7 @@ import { gatewayEventFrame } from "../test-helpers/gateway-frames.test-support.t
 import { restorePropertyDescriptor } from "../test-helpers/property-descriptor.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { promptOnForegroundSend } from "./notifications-auto-prompt.test-support.ts";
+import { connectWebPushQuestionNotifications } from "./web-push-question-notifications.ts";
 import {
   createWebPushCapabilityRuntime,
   getExistingSubscription,
@@ -124,7 +126,7 @@ it("dismisses settled question alerts on reconnect, resolution and late delivery
   const { gateway, publishEvent } = createApplicationGateway(
     createApplicationGatewaySnapshot({ phase: "connected", client }),
   );
-  const runtime = createWebPushCapabilityRuntime({ gateway, publish: () => {} });
+  const stop = connectWebPushQuestionNotifications(gateway);
   try {
     await vi.waitFor(() => expect(answered.close).toHaveBeenCalledOnce());
     expect(missing.close).toHaveBeenCalledOnce();
@@ -145,15 +147,37 @@ it("dismisses settled question alerts on reconnect, resolution and late delivery
     expect(unmarked.close).not.toHaveBeenCalled();
     expect(finished.close).not.toHaveBeenCalled();
     expect(inaccessible.close).not.toHaveBeenCalled();
+    const delayed = notification("delayed");
+    notifications.push(delayed);
+    const entered = createDeferred();
+    const answer = createDeferred<{ question: { status: string } }>();
+    request.mockImplementation(async (method) => {
+      if (method === "push.web.preferences.get") {
+        return { gatewayId: "gateway-a" };
+      }
+      entered.resolve();
+      return answer.promise;
+    });
+    navigator.serviceWorker.dispatchEvent(
+      new MessageEvent("message", { data: { type: "openclaw:question-notification" } }),
+    );
+    await entered.promise;
+    stop();
+    answer.resolve({ question: { status: "answered" } });
+    await nextEventLoopTurn();
+    expect(delayed.close).not.toHaveBeenCalled();
   } finally {
-    runtime.dispose();
+    stop();
   }
 });
 
 it.each([
-  { name: "sanitized ID", id: "backup\ncount", tag: "backup\\u{A}count", gatewayId: "gateway-a" },
-  { name: "truncated ID", id: "q".repeat(81), tag: "q".repeat(80), gatewayId: "gateway-a" },
-  { name: "padded ID", id: " backup count ", tag: "backup count", gatewayId: "gateway-a" },
+  {
+    name: "a sanitized, truncated and trimmed tag",
+    id: " backup\n" + "q".repeat(81) + " ",
+    tag: "backup\\u{A}" + "q".repeat(68),
+    gatewayId: "gateway-a",
+  },
   { name: "Gateway switch", id: "foreign", tag: "foreign", gatewayId: "gateway-b" },
 ])("preserves a pending question alert across $name", async ({ id, tag, gatewayId }) => {
   vi.stubGlobal("Notification", { permission: "granted" });
@@ -182,10 +206,9 @@ it.each([
     });
   });
   const previous = gatewayClient();
+  const previousAnswer = createDeferred<{ question: { status: string } }>();
   previous.request.mockImplementation(async (method) =>
-    method === "push.web.preferences.get"
-      ? { gatewayId: "gateway-b" }
-      : { question: { status: "pending" } },
+    method === "push.web.preferences.get" ? { gatewayId: "gateway-b" } : previousAnswer.promise,
   );
   const fixture = createApplicationGateway(
     createApplicationGatewaySnapshot({
@@ -193,7 +216,7 @@ it.each([
       client: gatewayId === "gateway-a" ? current.client : previous.client,
     }),
   );
-  const runtime = createWebPushCapabilityRuntime({ gateway: fixture.gateway, publish: () => {} });
+  const stop = connectWebPushQuestionNotifications(fixture.gateway);
   try {
     if (gatewayId !== "gateway-a") {
       await vi.waitFor(() => expect(questionRequests(previous.request)).toContainEqual({ id }));
@@ -202,6 +225,8 @@ it.each([
       fixture.publish(
         createApplicationGatewaySnapshot({ phase: "connected", client: current.client }),
       );
+      previousAnswer.resolve({ question: { status: "answered" } });
+      await nextEventLoopTurn();
     }
     await vi.waitFor(() => expect(settled.close).toHaveBeenCalledOnce());
     expect(pending.close).not.toHaveBeenCalled();
@@ -220,7 +245,7 @@ it.each([
       expect(pending.close).not.toHaveBeenCalled();
     }
   } finally {
-    runtime.dispose();
+    stop();
   }
 });
 
