@@ -4,6 +4,15 @@ Read this file only for a non-default backend, manual driver operation, event
 interpretation, persistent fixtures, forum topics, or a failed run. The primary proof sequence stays in
 [`SKILL.md`](../SKILL.md).
 
+## Release candidates
+
+Run `scripts/user-driver.mjs` with Node. The dedicated release workflow runs
+the frozen candidate's CLI against the trusted checkout's skill. Candidates
+such as `v2026.12.27` check for `scripts/user-driver.py` and start it with
+`python3`. That entry point replaces itself with the adjacent Node driver.
+Only those frozen callers need Python. Remove the launcher and its workflow
+test once every supported candidate selects the Node driver directly.
+
 ## Published-driver topic-binding upgrade
 
 The npm Telegram lane's standalone `telegram-published-upgrade-bindings` selector

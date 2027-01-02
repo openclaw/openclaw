@@ -18,6 +18,7 @@ import {
   leasedTester,
   localTelegramLibrary,
   ownerLogin,
+  privateChatUserId,
   resolveTelegramChat,
   restoredTelegramUser,
   telegramChats,
@@ -35,6 +36,20 @@ function positive(value, name) {
     throw new Error("Invalid " + name);
   }
   return n;
+}
+
+async function replySender(request, user, selector) {
+  if (selector === undefined) {
+    return positive(user.sutUserId, "SUT user id");
+  }
+  const from = selector.replace(/^@+/u, "");
+  if (/^\d+$/u.test(from)) {
+    return positive(from, "bot user id");
+  }
+  if (from && user.sutUserId && from.toLowerCase() === user.sutUsername.toLowerCase()) {
+    return positive(user.sutUserId, "SUT user id");
+  }
+  return positive(await privateChatUserId(request, from), "bot user id");
 }
 
 function argumentsFor(command, args) {
@@ -350,19 +365,8 @@ export async function runTelegramUserCommand(
       });
     }
     check();
-    const configured = values["sut-user-id"] ?? user.sutUserId;
-    const passive = command === "record" && !initial && !actions;
-    const sutUserId =
-      passive && configured === undefined ? undefined : positive(configured, "SUT user id");
     if (deliver || command === "wait") {
-      const from = values["from-bot"]?.replace(/^@+/u, "");
-      const sender =
-        !from || from.toLowerCase() === user.sutUsername.toLowerCase()
-          ? sutUserId
-          : positive(
-              /^\d+$/u.test(from) ? from : await resolveTelegramChat(request, "@" + from),
-              "bot user id",
-            );
+      const sender = await replySender(request, user, values["from-bot"]);
       const target = { chatId, sutUserId: sender, probe, replyTo, threadId, signal: stop };
       if (waiting) {
         return finish(await waitForReply({ ...target, updates: waiting, afterId }));
@@ -379,6 +383,10 @@ export async function runTelegramUserCommand(
       });
       return finish(result);
     }
+    const configured = values["sut-user-id"] ?? user.sutUserId;
+    const passive = command === "record" && !initial && !actions;
+    const sutUserId =
+      passive && configured === undefined ? undefined : positive(configured, "SUT user id");
     const forward = actions?.some((action) => action?.type === "forwardBurst");
     if (
       forward &&

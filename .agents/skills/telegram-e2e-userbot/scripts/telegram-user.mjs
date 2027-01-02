@@ -432,6 +432,23 @@ function missingChat(error) {
   return error.code === 400 && error.message === "Chat not found";
 }
 
+// A sender is a single account. A public group or an invite link is never a sender.
+export async function privateChatUserId(request, username) {
+  if (!/^[a-zA-Z0-9_]+$/u.test(username)) {
+    return undefined;
+  }
+  const chat = await request({ _: "searchPublicChat", username });
+  if (
+    chat.type?._ === "chatTypePrivate" &&
+    chat.type.user_id === chat.id &&
+    Number.isSafeInteger(chat.id) &&
+    chat.id > 0
+  ) {
+    return chat.id;
+  }
+  return undefined;
+}
+
 export async function resolveTelegramChat(
   request,
   selector,

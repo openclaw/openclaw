@@ -418,6 +418,44 @@ describe("release Telegram QA workflow", () => {
     expect(steps.findIndex((entry) => entry.name === boundary)).toBeGreaterThan(index);
   });
 
+  it("runs a frozen candidate CLI against the trusted skill for both driver generations", () => {
+    const lane = step("run_telegram", "Run Telegram live lane");
+    const skill = ".agents/skills/telegram-e2e-userbot";
+    expect(lane.env?.TELEGRAM_E2E_SKILL_DIR).toBe("${{ github.workspace }}/" + skill);
+    expect(lane.env?.CANDIDATE_ROOT).toBe("${{ steps.create_sut.outputs.candidate_root }}");
+    const run = requireRun("run_telegram", "Run Telegram live lane");
+    const launch = run.match(/^run_candidate_telegram_qa\(\) \(\n[\s\S]*?^\)$/mu)?.[0];
+    expect(launch).toBeTruthy();
+    expect(run.match(/^\s+run_candidate_telegram_qa \\$/gmu)).toHaveLength(2);
+    const root = tempDirs.make("openclaw-telegram-candidate-");
+    mkdirSync(join(root, "dist"));
+    // v2026.12.27 checks the trusted skill for all three files before taking a lease.
+    // Keep the fixture free of any skill so falling back to the candidate cannot pass.
+    writeFileSync(
+      join(root, "dist", "index.js"),
+      `
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const dir = path.join(process.env.TELEGRAM_E2E_SKILL_DIR, "scripts");
+      for (const file of ["telegram-test-credential.mjs", "telegram-test-api-proxy.mjs",
+          "user-driver.py", "user-driver.mjs"]) {
+        if (!fs.statSync(path.join(dir, file)).isFile()) throw new Error(file);
+      }
+      console.log(process.argv.slice(2).join(" "));
+    `,
+    );
+    const result = spawnSync("bash", ["-ceu", launch + "\nrun_candidate_telegram_qa --help"], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        CANDIDATE_ROOT: root,
+        TELEGRAM_E2E_SKILL_DIR: join(process.cwd(), skill),
+      },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe("qa telegram --help");
+  });
+
   it("keeps the workflow wiring explicit and secret-scoped", () => {
     const release = workflow(RELEASE_CHECKS_PATH);
     const caller = release.jobs?.qa_live_telegram_release_checks;

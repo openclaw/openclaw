@@ -463,6 +463,25 @@ test("direct topic cleanup disables threaded mode and is idempotent", async (t) 
   assert.equal(f.count("deleteForumTopic"), 1);
 });
 
+test("a failed topic lookup still disables threaded mode and retains the pending deletion", async (t) => {
+  const f = direct(t);
+  await f.run("prepare");
+  const lookup = f.actions.searchPublicChat;
+  f.actions.searchPublicChat = () => {
+    throw new Error("lookup timed out");
+  };
+  await assert.rejects(f.run("cleanup"), /lookup timed out/u);
+  assert.deepEqual(f.modes, [true, false]);
+  assert.equal(f.read().ok, false);
+  assert.equal(f.read().status, "mode-disabled");
+  assert.equal(f.count("deleteForumTopic"), 0);
+  f.actions.searchPublicChat = lookup;
+  assert.equal((await f.run("cleanup")).status, "restored");
+  await f.run("cleanup");
+  assert.deepEqual(f.modes, [true, false, true, false]);
+  assert.equal(f.count("deleteForumTopic"), 1);
+});
+
 test("only pending deletion re-enables threaded mode during recovery", async (t) => {
   for (const failure of ["delete", "disable"]) {
     const f = direct(t);
@@ -670,6 +689,58 @@ test("a cached absence needs matching evidence from the leased bot after a lost 
   assert.deepEqual(actions, Array.from({ length: 4 }, () => ["getMe", "getChatMember"]).flat());
 });
 
+test("a released failed invitation preserves an independent membership after both accounts agree", async (t) => {
+  const f = lease(t);
+  const member_id = { _: "messageSenderUser", user_id: 42 };
+  f.save({
+    status: "membership-add-failed",
+    groupId: "-71",
+    chatType: { "@type": "chatTypeBasicGroup", basic_group_id: 71 },
+    previousMembership: {
+      "@type": "chatMember",
+      member_id: { "@type": "messageSenderUser", user_id: 42 },
+      status: { "@type": "chatMemberStatusLeft" },
+    },
+  });
+  f.actions.getChat = () => basic;
+  let inviter = 0;
+  f.actions.getChatMember = () => ({
+    _: "chatMember",
+    member_id,
+    status: { _: "chatMemberStatusMember" },
+    inviter_user_id: inviter,
+    joined_chat_date: Math.floor(Date.now() / 1000),
+  });
+  writeFileSync(
+    join(f.root, "credentials.local.json"),
+    JSON.stringify({ sutBotToken: "synthetic" }),
+    { mode: 0o600 },
+  );
+  const methods = [];
+  let current = "left";
+  f.actions.fetch = async (url) => {
+    const name = url.split("/").at(-1);
+    methods.push(name);
+    if (name === "getMe") {
+      return Response.json({ ok: true, result: { id: 42 } });
+    }
+    assert.equal(name, "getChatMember");
+    return Response.json({ ok: true, result: { status: current, user: { id: 42 } } });
+  };
+  for (inviter of [0, 42, 100, 99]) {
+    await assert.rejects(f.run("cleanup"), /unconfirmed/u);
+    assert.equal(f.read().removal, undefined);
+  }
+  current = "member";
+  const result = await f.run("cleanup");
+  assert.equal(result.ok, true);
+  assert.equal(result.removal, false);
+  assert.equal(result.additionReadback.inviter_user_id, 99);
+  assert.equal((await f.run("cleanup")).removal, false);
+  assert.deepEqual(methods, ["getMe", "getChatMember", "getMe", "getChatMember"]);
+  assert.equal(f.count("addChatMember"), 0);
+});
+
 test("an interrupted add needs an attributable join or confirmed absence", async (t) => {
   for (const legacy of [false, true]) {
     const f = lease(t);
@@ -696,12 +767,13 @@ test("an interrupted add needs an attributable join or confirmed absence", async
     const now = Math.floor(Date.now() / 1000);
     for (const cmp of [
       membership("Administrator", 100, now),
-      membership("Member", 99, now),
+      membership("Member", legacy ? 0 : 99, now),
       membership("Member", 100, 1),
     ]) {
       live = cmp;
       await assert.rejects(f.run("cleanup"), /unconfirmed/u);
     }
+    let lostLeaveReply = true;
     const methods = [];
     writeFileSync(
       join(f.root, "credentials.local.json"),
@@ -711,6 +783,10 @@ test("an interrupted add needs an attributable join or confirmed absence", async
     f.actions.fetch = async (url) => {
       const name = url.split("/").at(-1);
       methods.push(name);
+      if (name === "leaveChat" && lostLeaveReply) {
+        lostLeaveReply = false;
+        throw new Error("reply lost");
+      }
       if (name === "getChatMember") {
         return Response.json({
           ok: true,
@@ -723,12 +799,20 @@ test("an interrupted add needs an attributable join or confirmed absence", async
     if (legacy) {
       await assert.rejects(f.run("cleanup"), /unconfirmed/u);
       live = membership("Left");
+    } else {
+      await assert.rejects(f.run("cleanup"), /leaveChat failed/u);
+      assert.equal(f.read().status, "adding-member");
+      live = membership("Member", 99, now);
+      await assert.rejects(f.run("cleanup"), /unconfirmed/u);
+      live = membership("Member", 100, now);
     }
     assert.equal((await f.run("cleanup")).status, "membership-removed");
     assert.equal((await f.run("cleanup")).status, "membership-removed");
     assert.deepEqual(
       methods,
-      legacy ? ["getMe", "getChatMember"] : ["getMe", "getChatMember", "leaveChat"],
+      legacy
+        ? ["getMe", "getChatMember"]
+        : ["getMe", "getChatMember", "leaveChat", "getMe", "getChatMember", "leaveChat"],
     );
     assert.equal(f.count("addChatMember"), 1);
   }

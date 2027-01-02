@@ -18,6 +18,7 @@ import { sendFailure } from "./telegram-delivery.mjs";
 import { toTdJson } from "./telegram-message.mjs";
 import { publishState } from "./telegram-recorder.mjs";
 import { leasedBot } from "./telegram-test-bot.mjs";
+import { privateChatUserId } from "./telegram-user.mjs";
 
 // TDLib retries rate-limited creation internally for up to a minute. Never
 // reissue an uncertain request, even if the caller's deadline expires.
@@ -259,16 +260,23 @@ async function reconcileMembership(ctx) {
     throw new Error("The selected Telegram member changed");
   }
   const absent = live.status._ === "chatMemberStatusLeft";
-  // Only the tester's own invitation since the recorded intent can be undone.
-  if (
-    !absent &&
-    (live.status._ !== "chatMemberStatusMember" ||
-      String(live.inviter_user_id) !== identity.testerUserId ||
-      !Number.isSafeInteger(record.addStartedAt) ||
-      record.addStartedAt <= 0 ||
-      !Number.isSafeInteger(live.joined_chat_date) ||
-      live.joined_chat_date < record.addStartedAt)
-  ) {
+  // Older failed invitations have no timestamp. Another inviter can settle the
+  // lease, but only the tester's own join after our recorded intent can be undone.
+  const memberNow = live.status._ === "chatMemberStatusMember";
+  const invitedByTester = String(live.inviter_user_id) === identity.testerUserId;
+  const sinceIntent =
+    Number.isSafeInteger(record.addStartedAt) &&
+    record.addStartedAt > 0 &&
+    Number.isSafeInteger(live.joined_chat_date) &&
+    live.joined_chat_date >= record.addStartedAt;
+  const independent =
+    record.status === "membership-add-failed" &&
+    Number.isSafeInteger(live.inviter_user_id) &&
+    live.inviter_user_id > 0 &&
+    live.inviter_user_id !== bot &&
+    !invitedByTester &&
+    (record.addStartedAt === undefined || sinceIntent);
+  if (!absent && (!memberNow || !(independent || (invitedByTester && sinceIntent)))) {
     throw new Error("Temporary membership is unconfirmed. Preserve the lease for reconciliation.");
   }
   // TDLib may serve the tester's persisted member list during a refresh.
@@ -278,11 +286,18 @@ async function reconcileMembership(ctx) {
   if (current?.user?.id !== bot || current.status !== (absent ? "left" : "member")) {
     throw new Error("Bot membership is unconfirmed. Preserve the lease for reconciliation.");
   }
-  if (absent) {
-    save({ status: "membership-removed", removal: false });
+  const additionReadback = toTdJson(live);
+  if (absent || independent) {
+    save({
+      status: absent ? "membership-removed" : "membership-add-failed",
+      removal: false,
+      additionReadback,
+    });
     return undefined;
   }
-  save({ status: "membership-added", additionReadback: toTdJson(live) });
+  // Keep the original intent until leaveChat succeeds so a lost response
+  // cannot authorize removing a later invitation on retry.
+  save({ additionReadback });
   return call;
 }
 
@@ -302,11 +317,13 @@ async function cleanupGroup(ctx) {
   let call;
   if (
     record.status === "adding-member" ||
-    (record.status === "membership-add-failed" && !record.addition?.failed_to_add_members?.length)
+    (record.status === "membership-add-failed" &&
+      record.removal !== false &&
+      !record.addition?.failed_to_add_members?.length)
   ) {
     call = await reconcileMembership(ctx);
   }
-  if (record.status === "membership-added") {
+  if (call || record.status === "membership-added") {
     groupId(record.groupId);
     await removeMembership(call ?? (await leasedBot(ctx)), record.groupId);
     save({ status: "membership-removed", removal: true });
@@ -571,14 +588,14 @@ async function cleanupForum(ctx) {
 }
 
 async function setMode({ request, env, signal, username, enabled }) {
-  const bot = await request({ _: "searchPublicChat", username: "BotFather" });
-  if (bot.type?._ !== "chatTypePrivate" || bot.id !== bot.type.user_id) {
+  const botId = await privateChatUserId(request, "BotFather");
+  if (botId === undefined) {
     throw new Error("BotFather chat was not resolved");
   }
   const app = await request({
     _: "getMainWebApp",
-    chat_id: bot.id,
-    bot_user_id: bot.type.user_id,
+    chat_id: botId,
+    bot_user_id: botId,
     start_parameter: "",
     parameters: {
       _: "webAppOpenParameters",
@@ -643,15 +660,11 @@ async function changeMode(ctx, enabled) {
 }
 
 export async function selectedBot({ request, identity }) {
-  const target = await request({ _: "searchPublicChat", username: identity.sutUsername });
-  if (
-    target.type?._ !== "chatTypePrivate" ||
-    target.type.user_id !== target.id ||
-    String(target.id) !== identity.sutBotId
-  ) {
+  const id = await privateChatUserId(request, identity.sutUsername);
+  if (id === undefined || String(id) !== identity.sutBotId) {
     throw new Error("Selected bot is not the leased SUT");
   }
-  return target.id;
+  return id;
 }
 
 function directReceipt(record) {
@@ -756,11 +769,11 @@ async function cleanupDirect(ctx) {
     throw new Error("DM topic target changed during the lease");
   }
   const pending = record.chatId && !record.topicDeleted && !record.creationRejected;
-  const chatId = pending ? await selectedBot(ctx) : undefined;
   const resuming = ["restoring", "mode-disabled"].includes(record.status);
   save({ ok: false, status: "restoring" });
   try {
-    if (chatId !== undefined) {
+    if (pending) {
+      const chatId = await selectedBot(ctx);
       if (resuming) {
         save({ threadedMode: await changeMode(ctx, true) });
       }

@@ -880,6 +880,66 @@ test("wait discards queued replies on a tester identity mismatch", async (t) => 
   assert.equal(client.closed, 1);
 });
 
+test("wait and probe accept an explicit sender without a saved bot id", async (t) => {
+  for (const [command, from] of [
+    ["wait", "42"],
+    ["wait", "@TARGET"],
+    ["probe", "alternate"],
+  ]) {
+    const f = deliveryFixture(t, (_, emit) => {
+      emit({ _: "updateNewMessage", message: delivered(11, "ready", 99) });
+      emit({ _: "updateNewMessage", message: delivered(12, "ready") });
+      return delivered(10, "question", 43, null);
+    });
+    f.save({ sutId: undefined, sutUsername: "target" });
+    const filter = ["--from-bot", from, "--expect", "ready", "--timeout-ms", "500"];
+    if (command === "wait") {
+      const pending = f.run("wait", "--chat", "-71", ...filter);
+      const [result] = await Promise.all([
+        pending,
+        setImmediate().then(() => {
+          for (const [id, sender] of [
+            [11, 99],
+            [12, 42],
+          ]) {
+            f.emit({
+              _: "updateNewMessage",
+              message: { ...delivered(id, "ready", sender, null), chat_id: -71 },
+            });
+          }
+        }),
+      ]);
+      assert.equal(result.message.messageId, 12);
+      assert.ok(!f.calls.some((q) => q._ === "sendMessage"));
+    } else {
+      const result = await f.run("probe", "--chat", "42", "--text", "question", ...filter);
+      assert.equal(result.reply.messageId, 12);
+    }
+    assert.deepEqual(
+      f.calls.filter((q) => q._ === "searchPublicChat").map((q) => q.username),
+      from === "42" ? [] : [from.replace(/^@/u, "")],
+    );
+  }
+});
+
+test("a sender selector cannot join a chat or send to an unverified target", async (t) => {
+  const f = deliveryFixture(t, () => assert.fail("unexpected send"));
+  f.save({ sutId: undefined, defaultChatId: "42" });
+  const invoke = f.client.invoke.bind(f.client);
+  f.client.invoke = (q) =>
+    q._ === "searchPublicChat"
+      ? Promise.resolve({
+          _: "chat",
+          id: -71,
+          type: { _: "chatTypeBasicGroup", basic_group_id: 71 },
+        })
+      : invoke(q);
+  for (const from of ["group", "https://t.me/+invite", "0"]) {
+    await assert.rejects(f.run("probe", "--text", "hi", "--from-bot", from), /bot user id/u);
+  }
+  assert.ok(!f.calls.some((q) => q._ === "joinChatByInviteLink" || q._ === "sendMessage"));
+});
+
 test("wait filters a native reply by sender, thread and lower bound without sending", async (t) => {
   const { run, emit } = deliveryFixture(t, () => assert.fail("unexpected send"));
   const pending = run(
