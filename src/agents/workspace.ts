@@ -453,6 +453,7 @@ export async function ensureSandboxWorkspace(
   skipBootstrap?: boolean,
   skipOptionalBootstrapFiles?: OptionalBootstrapFileName[],
   guard?: WorkspaceStateGuard,
+  sharedNativeBackend?: "docker" | "podman",
 ): Promise<void> {
   const dir = resolveUserPath(workspaceDir);
   const seed = seedFrom ? resolveUserPath(seedFrom) : undefined;
@@ -470,7 +471,7 @@ export async function ensureSandboxWorkspace(
     };
     capturedGuard?.assertHost?.();
     await runWorkspaceFilesystemOperation(
-      { kind: "copy", dir, seed },
+      { kind: "copy", dir, seed, sharedNativeBackend },
       { ...preparationGuard, assertHost: assertCallerCurrent },
     );
     await ensureAgentWorkspaceOwned({

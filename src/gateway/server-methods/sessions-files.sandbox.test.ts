@@ -20,6 +20,7 @@ import {
   addSessionMember,
   removeSessionMember,
 } from "../../config/sessions/session-sharing-store.native.js";
+import * as transcriptAnchors from "../../config/sessions/session-transcript-anchor-read.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as checkoutDiff from "../../sessions/session-diff.js";
@@ -248,6 +249,61 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         await fs.writeFile(saved, "parent only");
         await error("get", { sessionKey: adminKey, path: saved }, admin);
         await write(shared.root, "team.txt", "team work");
+        {
+          const movedKey = "agent:main:dashboard:moved-files";
+          const sessionId = "moved-files";
+          const move = (fileRoot: string) =>
+            save(movedKey, {
+              sessionId,
+              updatedAt: 1,
+              createdActor: createdBy(admin),
+              worktree: { id: "checkout", branch: "project", repoRoot: state.workspaceDir },
+              priorWorkspace: {
+                worktreeId: "checkout",
+                workspaceDir: state.workspaceDir,
+                sessionId,
+                fileRoot,
+                through: { generation: "before", maxSeq: 1 },
+              },
+            });
+          using anchors = vi.spyOn(transcriptAnchors, "readSessionTranscriptAnchorsAsync");
+          anchors.mockResolvedValue({
+            anchors: [
+              {
+                agentId: "main",
+                sessionKey: movedKey,
+                sessionId,
+                storePath: state.path("sessions.json"),
+                entryId: "old",
+                generation: "before",
+                rawSeq: 1,
+                effectiveParentId: null,
+                activeMessagePosition: 0,
+              },
+            ],
+          });
+          const previous = { sessionKey: movedKey, path: saved, messageEntryId: "old" };
+          await move(layout.workspaceDir);
+          await expect(error("get", previous, admin)).resolves.toMatchObject({ code: "FORBIDDEN" });
+          await move(path.dirname(saved));
+          const nested = path.join(shared.root, "sandboxes");
+          await fs.mkdir(nested);
+          await write(nested, "team.txt", "different file");
+          const docker = sandbox.docker;
+          sandbox.docker = { ...docker, workdir: state.path(".") };
+          try {
+            await expectContent(saved, "team work", admin, adminKey);
+            const restored = await ok("get", previous, admin);
+            expect(restored.file.content).toBe("team work");
+            await error(
+              "get",
+              { ...previous, path: path.join(layout.workspaceDir, "guest.txt") },
+              admin,
+            );
+          } finally {
+            sandbox.docker = docker;
+          }
+        }
         await expectContent(saved, "team work", admin, adminKey);
         expect(
           await ok("stat", { sessionKey: adminKey, files: [{ path: saved }] }, admin),

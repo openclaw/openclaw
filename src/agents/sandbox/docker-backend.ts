@@ -574,13 +574,23 @@ function createContainerSandboxBackendManager(
     prepareCurrent?: () => Promise<void>,
   ): Promise<void>;
 } {
-  const inspectShared = (entry: SandboxRegistryEntry, signal?: AbortSignal) =>
-    engine.id === "docker" && entry.sessionKey === "shared"
-      ? inspectSharedDockerRuntime(entry, {
-          signal,
-          browser: entry.configLabelKind === "BrowserImage",
-        })
-      : undefined;
+  const inspectShared = async (entry: SandboxRegistryEntry, signal?: AbortSignal) => {
+    if (engine.id !== "docker" || entry.sessionKey !== "shared") {
+      return undefined;
+    }
+    const inspection = signal ?? sandboxInspectionSignal();
+    try {
+      return await inspectSharedDockerRuntime(entry, {
+        signal: inspection,
+        browser: entry.configLabelKind === "BrowserImage",
+      });
+    } catch (error) {
+      if (!signal && inspection.aborted && isAbortError(error)) {
+        throw new Error("Shared Docker inspection timed out", { cause: error });
+      }
+      throw error;
+    }
+  };
   const resolveEngine = async (entry: SandboxRegistryEntry, signal?: AbortSignal) => {
     if (entry.backendTarget) {
       if (engine.id === "podman") {

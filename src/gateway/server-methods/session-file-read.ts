@@ -37,13 +37,8 @@ export async function prepareSessionFileReadPath(
     params.filePath && params.root
       ? resolveToCwd(params.filePath, params.fileRoot ?? params.root)
       : undefined;
-  const mapped =
-    absolute && params.root && sandbox && !isPathInside(params.root, absolute)
-      ? resolveSandboxPathMapping([sandbox], absolute)
-      : null;
   const legacy = sandbox?.legacyHostRoot;
   if (
-    !mapped &&
     legacy &&
     absolute &&
     params.root === sandbox.hostRoot &&
@@ -58,6 +53,10 @@ export async function prepareSessionFileReadPath(
       assertCurrent: params.assertReadCurrent,
     };
   }
+  const mapped =
+    absolute && params.root && sandbox && !isPathInside(params.root, absolute)
+      ? resolveSandboxPathMapping([sandbox], absolute)
+      : null;
   let assertWorkspaceCurrent: (() => void) | undefined;
   const assertCurrent = () => {
     assertWorkspaceCurrent?.();

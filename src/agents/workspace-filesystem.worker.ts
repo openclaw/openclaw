@@ -1,4 +1,4 @@
-import { closeSync, lstatSync } from "node:fs";
+import { closeSync, constants, lstatSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { openRootFile } from "../infra/boundary-file-read.js";
@@ -35,6 +35,42 @@ import { WorkspaceAliasRepointedError } from "./workspace-state-identity.js";
 import { resolveHostWorkspaceRoot } from "./workspace-write-scope.js";
 
 const log = createSubsystemLogger("sandbox-workspace");
+
+async function preserveSharedWorkspaceGroup(
+  dir: string,
+  backend: "docker" | "podman",
+  assertOwner: () => void,
+) {
+  const parent = await fs.stat(path.dirname(dir));
+  const uid = process.geteuid?.();
+  if (
+    parent.uid === uid ||
+    (parent.mode & 0o330) !== 0o330 ||
+    (backend === "podman" && (!parent.uid || !parent.gid))
+  ) {
+    return;
+  }
+  await using folder = await fs.open(dir, constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  const child = await folder.stat();
+  const assertTarget = () => {
+    const current = lstatSync(dir);
+    if (child.uid !== uid || current.dev !== child.dev || current.ino !== child.ino) {
+      throw new Error("Shared workspace changed during creation");
+    }
+    assertOwner();
+  };
+  if (child.gid !== parent.gid) {
+    if (!process.getgroups?.().includes(parent.gid)) {
+      return;
+    }
+    assertTarget();
+    await folder.chown(child.uid, parent.gid);
+  }
+  assertTarget();
+  await folder.chmod(
+    (child.mode & 0o7700) | (parent.mode & 0o070) | (child.mode & parent.mode & 0o007),
+  );
+}
 
 async function removeLegacyState(
   operation: WorkspaceLegacyResetOperation,
@@ -124,14 +160,17 @@ export async function executeWorkspaceFilesystemOperation(
     if (!original) {
       throw new Error("Workspace filesystem effect has no original target");
     }
-    const assertCurrent = () => {
-      for (const evidence of filesystem) {
-        assertWorkspaceFilesystemEvidence(evidence);
-      }
+    const assertOwner = () => {
       if (command.stateOwnerPath) {
         assertSandboxStateOwnerPathCurrent(command.stateOwnerPath);
       }
       grant();
+    };
+    const assertCurrent = () => {
+      for (const evidence of filesystem) {
+        assertWorkspaceFilesystemEvidence(evidence);
+      }
+      assertOwner();
     };
     const dir = original.canonical;
     let created = false;
@@ -308,7 +347,10 @@ export async function executeWorkspaceFilesystemOperation(
       }
       case "copy": {
         assertCurrent();
-        await fs.mkdir(dir, { recursive: true });
+        const made = await fs.mkdir(dir, { recursive: true });
+        if (made === dir && operation.sharedNativeBackend && process.geteuid) {
+          await preserveSharedWorkspaceGroup(dir, operation.sharedNativeBackend, assertOwner);
+        }
         for (const evidence of filesystem) {
           assertWorkspaceFilesystemEvidence(evidence);
         }

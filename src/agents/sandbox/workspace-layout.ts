@@ -314,6 +314,11 @@ export async function ensureSandboxWorkspaceLayout(
       params.config?.agents?.defaults?.skipBootstrap,
       params.config?.agents?.defaults?.skipOptionalBootstrapFiles,
       guard,
+      scopeKey === "shared" &&
+        !cfg.docker.user?.trim() &&
+        (cfg.backend === "docker" || cfg.backend === "podman")
+        ? cfg.backend
+        : undefined,
     );
   } else {
     await runWorkspaceFilesystemOperation({ kind: "mkdir", dir: workspaceDir }, guard);

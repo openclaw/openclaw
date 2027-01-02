@@ -66,6 +66,48 @@ async function workspaceFixture(files: Record<string, string> = {}) {
   };
 }
 
+it.skipIf(process.platform === "win32")(
+  "preserves the shared native group only on creation",
+  async () => {
+    const { executeWorkspaceFilesystemOperation } =
+      await import("../workspace-filesystem.worker.js");
+    const { captureWorkspaceFilesystemEvidence } = await import("../workspace-state-guard.js");
+    const { root, sandbox: dir } = await workspaceFixture();
+    await fs.chmod(root, 0o775);
+    const canonical = await fs.realpath(root);
+    const parent = await fs.stat(canonical);
+    const stat = fs.stat.bind(fs);
+    using _ = vi.spyOn(fs, "stat").mockImplementation(async (target, options) => {
+      const info = await stat(target, options);
+      if (target === canonical && info && typeof info.uid === "number") {
+        Object.assign(info, { uid: parent.uid + 1 });
+      }
+      return info;
+    });
+    const prepare = async () => {
+      const result = await executeWorkspaceFilesystemOperation(
+        {
+          type: "workspace",
+          nativeMode: "off",
+          operation: { kind: "copy", dir, sharedNativeBackend: "docker" },
+          filesystem: [await captureWorkspaceFilesystemEvidence(dir)],
+          decision: new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
+        },
+        () => {},
+      );
+      expect(result.type).toBe("workspace");
+    };
+    await prepare();
+    const child = await stat(dir);
+    expect(child.gid).toBe(parent.gid);
+    expect(child.mode & 0o072).toBe(0o070);
+    await fs.chmod(dir, 0o700);
+    await prepare();
+    expect((await stat(dir)).mode & 0o777).toBe(0o700);
+    expect((await stat(root)).mode).toBe(parent.mode);
+  },
+);
+
 function waitForGate(
   gate: Promise<void>,
   task: Promise<unknown>,

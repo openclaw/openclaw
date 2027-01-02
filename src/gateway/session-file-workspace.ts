@@ -185,11 +185,6 @@ export async function prepareSessionFileWorkspace(
     }
     roots = { ...roots, root, spawnedCwd: undefined, diffCwd: undefined, readScope: "root" };
   }
-  if (historical && roots.root !== prior?.fileRoot) {
-    throw sessionMutationForbiddenError(
-      "The original file source is no longer admitted by this conversation's policy.",
-    );
-  }
   let sandboxWorkspace: SessionFileSandboxWorkspace | undefined;
   if (localSandbox && roots.root) {
     if (selectedEntry.worktree?.id) {
@@ -202,14 +197,23 @@ export async function prepareSessionFileWorkspace(
       const readOnlyAgent = sandbox.cfg.workspaceAccess === "ro";
       sandboxWorkspace = {
         legacyHostRoot:
-          readOnlyAgent || historical
-            ? undefined
-            : legacySharedWorkspaceRoot(sandbox.cfg, layout.scopeKey),
+          sandbox.cfg.workspaceAccess === "none" && roots.root === layout.workspaceDir
+            ? legacySharedWorkspaceRoot(sandbox.cfg, layout.scopeKey)
+            : undefined,
         hostRoot: readOnlyAgent ? layout.agentWorkspaceDir : layout.workspaceDir,
         containerRoot: readOnlyAgent ? SANDBOX_AGENT_WORKSPACE_MOUNT : sandbox.cfg.docker.workdir,
         runtimeWorkspaceDir: layout.workspaceDir,
       };
     }
+  }
+  if (
+    historical &&
+    roots.root !== prior?.fileRoot &&
+    (!sandboxWorkspace?.legacyHostRoot || sandboxWorkspace.legacyHostRoot !== prior?.fileRoot)
+  ) {
+    throw sessionMutationForbiddenError(
+      "The original file source is no longer admitted by this conversation's policy.",
+    );
   }
   return {
     ...roots,

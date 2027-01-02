@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { waitForAbortSignal } from "../infra/abort-signal.js";
 
 const { spawnCommand } = vi.hoisted(() => ({ spawnCommand: vi.fn() }));
 vi.mock("../process/exec.js", async (importOriginal) => ({
@@ -98,7 +99,11 @@ it.each(["container", "browser"] as const)(
       {
         label: "shared-live",
         layout: "state-only",
-        env: { OPENCLAW_SHELL: undefined, DOCKER_HOST: "unix:///tmp/fixture.sock" },
+        env: {
+          OPENCLAW_SHELL: undefined,
+          DOCKER_HOST: "unix:///tmp/fixture.sock",
+          OPENCLAW_TIMEOUTS: JSON.stringify({ "sandbox.inspect": 90 }),
+        },
       },
       async (state) => {
         const browser = kind === "browser";
@@ -140,15 +145,22 @@ it.each(["container", "browser"] as const)(
           .spyOn(namespace, "resolveDockerSourceNamespace")
           .mockResolvedValue(undefined);
         let daemonId = "original";
-        let failInspection = false;
+        let failInspection: "inspect" | "timeout" | undefined;
         using engine = vi
           .spyOn(commands, "execContainer")
-          .mockImplementation(async (_engine, args) => {
+          .mockImplementation(async (_engine, args, options) => {
             if (args[0] === "rm" && args.at(-1) === "neighbor") {
               return { code: 0, stdout: "", stderr: "" };
             }
             if (failInspection && args[0] === "inspect" && args.at(-1) === entry.containerName) {
-              failInspection = false;
+              const failure = failInspection;
+              failInspection = undefined;
+              if (failure === "timeout") {
+                await waitForAbortSignal(
+                  expectDefined(options?.signal, "shared inspection signal"),
+                );
+                throw new DOMException("Aborted", "AbortError");
+              }
               return { code: 1, stdout: "", stderr: "transport unavailable" };
             }
             if (args[0] !== "info" && args[0] !== "inspect") {
@@ -228,6 +240,7 @@ it.each(["container", "browser"] as const)(
           ["instance", /old-shared.*identity changed/i],
           ["daemon", /old-shared.*original Docker daemon/i],
           ["inspect", /old-shared.*transport unavailable/i],
+          ["timeout", /old-shared.*timed out/i],
         ] as const) {
           live.Id = failure === "instance" ? "b".repeat(64) : instance;
           daemonId = failure === "daemon" ? "replacement" : "original";
@@ -239,13 +252,13 @@ it.each(["container", "browser"] as const)(
           } else {
             await updateRegistry(neighbor);
           }
-          if (failure === "inspect") {
+          if (failure === "inspect" || failure === "timeout") {
             const cancel = new DOMException("canceled", "AbortError");
             engine.mockRejectedValueOnce(cancel);
             await expect(
               sandboxRecreateCommand({ browser, all: true, force: true }, runtime),
             ).rejects.toBe(cancel);
-            failInspection = true;
+            failInspection = failure;
           } else {
             await sandboxListCommand({ browser, json: false }, runtime);
             expect(runtime.log).toHaveBeenCalledWith(
