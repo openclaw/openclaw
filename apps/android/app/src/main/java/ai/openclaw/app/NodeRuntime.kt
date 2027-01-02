@@ -1487,6 +1487,7 @@ class NodeRuntime internal constructor(
         _gatewayVersion.value = hello.serverVersion
         _gatewayUpdateAvailable.value = hello.updateAvailable
         chat.onOperatorHello(hello)
+        plugins.onConnected(hello.bootId)
         val operatorScopes = normalizeOperatorScopes(hello.authScopes)
         _operatorScopes.value = operatorScopes
         _operatorRoleAllowsAdmin.value = hello.authRoleAllowsAdmin
@@ -1929,7 +1930,7 @@ class NodeRuntime internal constructor(
     skillsSummary.reset()
     _skillsAgentId.value = null
     _gatewayHostPlatform.value = null
-    plugins.reset()
+    plugins.reset(leavingGateway = retirePendingCronRuns)
     synchronized(gatewayDataScopeLock) {
       chatSelectionSeq.incrementAndGet()
       sessionCatalogRefreshSeq.incrementAndGet()
@@ -2822,6 +2823,10 @@ class NodeRuntime internal constructor(
   ) = plugins.setEnabled(pluginId, enabled)
 
   fun dismissPluginChange(pluginId: String) = plugins.dismissChange(pluginId)
+
+  fun installPlugin(catalogId: String) = plugins.install(catalogId)
+
+  fun dismissPluginInstall(catalogId: String) = plugins.dismissInstall(catalogId)
 
   fun refreshSessionCatalog(agentId: String?) = launchGatewayRefresh { refreshSessionCatalogFromGateway(agentId) }
 

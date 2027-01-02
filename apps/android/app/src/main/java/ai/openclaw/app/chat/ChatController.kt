@@ -11029,6 +11029,10 @@ internal fun parseChatMessageContent(el: JsonElement): ChatMessageContent? {
       parsePluginRecommendation(obj)?.let { ChatMessageContent(type = "clawhub", pluginRecommendation = it) }
     }
 
+    "template_plugin_install" -> {
+      parsePluginInstallReceipt(obj)?.let { ChatMessageContent(type = rawType, pluginInstall = it) }
+    }
+
     else -> {
       null
     }
@@ -11042,6 +11046,31 @@ private fun parsePluginRecommendation(obj: JsonObject): ChatPluginRecommendation
   val id = obj["id"].asJsonStringOrNull()?.takeIf(pluginCatalogIdPattern::matches) ?: return null
   val name = obj["name"].asJsonStringOrNull()?.trim()?.takeIf { it.length in 1..120 } ?: return null
   return ChatPluginRecommendation(id = id, name = name, official = obj.boolean("official"), pluginId = obj.nonBlankString("pluginId"))
+}
+
+private fun parsePluginInstallReceipt(obj: JsonObject): ChatPluginInstallReceipt? {
+  val status = obj["status"].asJsonStringOrNull()
+  if (status != "installed" && status != "error") return null
+  return ChatPluginInstallReceipt(
+    pluginId = obj.nonBlankString("pluginId") ?: return null,
+    name = obj.nonBlankString("displayName") ?: return null,
+    installed = status == "installed",
+    error = obj.nonBlankString("error"),
+  )
+}
+
+private fun parseChatPluginResult(
+  details: JsonElement?,
+  toolCallId: String?,
+  toolName: String,
+): ChatPluginResult? {
+  val view = details.asObjectOrNull()?.get("pluginView").asObjectOrNull() ?: return null
+  if (view["type"].asJsonStringOrNull() != "plugin_view" || "payload" !in view) return null
+  if (toolCallId == null || view["toolCallId"].asJsonStringOrNull() != toolCallId || view["toolName"].asJsonStringOrNull() != toolName) return null
+  return ChatPluginResult(
+    pluginId = view.nonBlankString("pluginId") ?: return null,
+    summary = boundedToolText(view.nonBlankString("summary"), CHAT_TOOL_RESULT_MAX_CHARS) ?: return null,
+  )
 }
 
 private fun parseChatAssistantPhase(obj: JsonObject): String? {
@@ -11184,6 +11213,7 @@ private fun parseToolActivityContent(
         arguments = toolPresentationArguments(displayCall.args),
         exitCode = listOfNotNull(obj.takeIf { resultBlock }, details).firstNotNullOfOrNull { (it["exitCode"] ?: it["exit_code"]).asLongOrNull() }?.toInt(),
         durationMs = details?.get("durationMs").asLongOrNull(),
+        pluginResult = if (resultBlock && !isChatToolError(obj)) parseChatPluginResult(obj["details"], id, name) else null,
         browserTab = if (resultBlock && name == "browser" && !isChatToolError(obj)) parseChatBrowserTab(obj["details"]) else null,
         connectorSignIn = if (resultBlock) parseChatConnectorSignIn(obj["details"]) else null,
         nodePermission = if (resultBlock) parseChatNodePermission(obj["details"]) else null,

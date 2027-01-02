@@ -40,6 +40,7 @@ private data class CachedMessageContent(
   val transcribed: Boolean = false,
   val toolActivity: ChatToolActivity? = null,
   val pluginRecommendation: ChatPluginRecommendation? = null,
+  val pluginInstall: ChatPluginInstallReceipt? = null,
 )
 
 @Serializable
@@ -370,6 +371,7 @@ class RoomChatTranscriptCache internal constructor(
               transcribed = part.transcribed,
               toolActivity = part.toolActivity,
               pluginRecommendation = part.pluginRecommendation,
+              pluginInstall = part.pluginInstall,
             )
           },
         timestampMs = row.timestampMs,
@@ -466,8 +468,8 @@ class RoomChatTranscriptCache internal constructor(
                   CachedMessageContent(type = part.type, toolActivity = part.toolActivity)
                 }
 
-                part.pluginRecommendation != null -> {
-                  CachedMessageContent(type = part.type, pluginRecommendation = part.pluginRecommendation)
+                part.pluginRecommendation != null || part.pluginInstall != null -> {
+                  CachedMessageContent(type = part.type, pluginRecommendation = part.pluginRecommendation, pluginInstall = part.pluginInstall)
                 }
 
                 (isImage && part.imageLoadKey() != null && !part.url.isNullOrBlank()) ||

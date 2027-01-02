@@ -343,8 +343,8 @@ internal fun ChatMessageList(
             )
           },
         ) { openFullMessage, loadedMessage ->
-          // Only replies already behind the newest one at opening fold, so nothing collapses while it is being read.
-          val foldBefore = remember(fullMessageOwner, messages.any { it.role == "assistant" }) { messages.lastOrNull { it.role == "assistant" }?.timestampMs }
+          // Decided once at opening, so nothing collapses while it is being read, not even the first reply of a new chat.
+          val newestAtOpening = remember(fullMessageOwner, messages.isNotEmpty()) { messages.lastOrNull { it.role == "assistant" }?.timestampMs }
           val messageBubble: @Composable (ChatTimelineItem.Message) -> Unit = { item ->
             val longReply = item.message.role == "assistant" && isLongChatReply(item.message.content)
             val bubble: @Composable () -> Unit = {
@@ -383,7 +383,8 @@ internal fun ChatMessageList(
                 onReadFull = { openFullMessage(item.message) }.takeIf { item.message.canReadFullMessage || longReply },
                 fullContent = if (item.message.canReadFullMessage) loadedMessage(item.message) else item.message.content,
                 truncated = item.message.canReadFullMessage,
-                folded = (item.message.canReadFullMessage || longReply) && (item.message.timestampMs ?: Long.MAX_VALUE) < (foldBefore ?: Long.MIN_VALUE),
+                pluginResults = remember(messages, item.message) { chatPluginResults(messages, item.message) },
+                folded = isFoldedReply(item.message, longReply, newestAtOpening),
               )
             }
             val browserTab = browserTabs[item.message.id]
