@@ -36,8 +36,7 @@ forward the separate Gateway authentication header. See
 [HTTP authentication behind a proxy](https://docs.openclaw.ai/gateway/config-gateway#http-authentication-behind-a-proxy).
 
 Newer Gateways advertise support for independent HTTP credentials. Android then
-retains the proxy login while authenticating image and source-preview requests
-to the Gateway. Older Gateways keep their existing behavior. If chat connects
+retains the proxy login while authenticating image requests to the Gateway. Older Gateways keep their existing behavior. If chat connects
 but images fail, update the Gateway and check that the proxy forwards
 `X-OpenClaw-Gateway-Authorization` unchanged on every Gateway-owned route.
 
@@ -317,9 +316,9 @@ cd apps/android
 ## Mermaid diagrams
 
 Chat renders completed `mermaid` code blocks inline. Tap a diagram for a
-full-screen view with pinch-to-zoom and panning. The corner menu switches to
-source or retries a temporary failure, and the copy button copies the original
-Mermaid source. Incomplete streaming blocks remain readable code.
+reader with pinch-to-zoom and panning. **Source** shows the original Mermaid
+text, which the copy button always copies. **Retry** appears after a temporary
+failure. Incomplete streaming blocks remain readable code.
 
 The renderer shares its pinned Mermaid version, sandbox, and SVG sanitizer with
 the Control UI. Android keeps bounded bitmap previews in memory and retains the

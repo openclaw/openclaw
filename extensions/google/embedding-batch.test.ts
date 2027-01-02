@@ -83,21 +83,12 @@ function operation(state: string, extra: Record<string, unknown> = {}) {
   return { name: "batches/b-0", done: true, metadata: { state }, ...extra };
 }
 
-function defaultBatchResponse(stage: BatchStage): Response {
-  switch (stage) {
-    case "upload":
-      return Response.json({ file: { name: "files/f-ok" } });
-    case "create":
-      return Response.json(operation("BATCH_STATE_PENDING", { done: false }));
-    case "status":
-      return Response.json(operation("BATCH_STATE_SUCCEEDED", outputFile));
-    case "download":
-      return jsonl({ key: "r0", response: { embedding: { values: [1, 0, 0] } } });
-  }
-  throw new Error("Unexpected batch stage");
-}
-
 const outputFile = { response: { responsesFile: "files/out-0" } };
+const batchJson = {
+  upload: { file: { name: "files/f-ok" } },
+  create: operation("BATCH_STATE_PENDING", { done: false }),
+  status: operation("BATCH_STATE_SUCCEEDED", outputFile),
+};
 const batchOptions = {
   agentId: "main",
   wait: true,
@@ -110,7 +101,12 @@ function stubStage(stage?: BatchStage, response?: Response | Record<string, unkn
   const override = response instanceof Response ? response : response && Response.json(response);
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const candidate = batchStageForUrl(fetchInputUrl(input));
-    return candidate === stage && override ? override : defaultBatchResponse(candidate);
+    if (candidate === stage && override) {
+      return override;
+    }
+    return candidate === "download"
+      ? jsonl({ key: "r0", response: { embedding: { values: [1, 0, 0] } } })
+      : Response.json(batchJson[candidate]);
   });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
@@ -337,7 +333,8 @@ describe("Google embedding-batch bounded JSON reads", () => {
       let immediateBody: unknown;
       let createBody: unknown;
       let uploadBody = "";
-      const observedUrls: string[] = [];
+      const routes: string[] = [];
+      const expectedQuery = new URLSearchParams(query);
       const headers: unknown[] = [];
       const stableEmbedding2 = model === "gemini-embedding-2";
       const dimensions = taskType ? 768 : stableEmbedding2 ? 128 : undefined;
@@ -352,9 +349,9 @@ describe("Google embedding-batch bounded JSON reads", () => {
         (request, response) => {
           void (async () => {
             const url = new URL(request.url ?? "/", "http://127.0.0.1");
-            observedUrls.push(`${request.method} ${url.pathname}${url.search}`);
+            routes.push(`${request.method} ${url.pathname}`);
             headers.push([request.headers["x-goog-api-key"], request.headers["x-proof-tenant"]]);
-            for (const [name, value] of new URLSearchParams(query)) {
+            for (const [name, value] of expectedQuery) {
               expect(url.searchParams.get(name)).toBe(value);
             }
             let body = "";
@@ -393,7 +390,7 @@ describe("Google embedding-batch bounded JSON reads", () => {
               response.end(line.slice(17));
             } else {
               response.setHeader("content-type", "application/json");
-              response.end(await defaultBatchResponse(stage).text());
+              response.end(JSON.stringify(batchJson[stage]));
             }
           })().catch((error: unknown) => {
             response.writeHead(500).end(String(error));
@@ -450,7 +447,7 @@ describe("Google embedding-batch bounded JSON reads", () => {
             batch: { inputConfig: { file_name: "files/f-ok" } },
           });
           expect(headers).toEqual(Array.from({ length: 6 }, () => ["test-key", "remote"]));
-          expect(observedUrls.map((value) => value.split("?")[0])).toEqual([
+          expect(routes).toEqual([
             `POST /gateway/v1beta/models/${model}:embedContent`,
             `POST /gateway/v1beta/models/${model}:batchEmbedContents`,
             "POST /gateway/upload/v1beta/files",

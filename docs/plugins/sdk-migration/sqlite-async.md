@@ -1,5 +1,5 @@
 ---
-summary: "Replace deprecated synchronous SQLite SDK calls before the December 31, 2026 compatibility cutoff"
+summary: "Replace deprecated synchronous SQLite SDK calls with their async forms"
 title: "Migrate synchronous SQLite APIs"
 sidebarTitle: "Async SQLite migration"
 read_when:
@@ -8,7 +8,7 @@ read_when:
   - You need the complete synchronous-to-async SDK method mapping
 ---
 
-This page maps every synchronous SQLite SDK method to its async replacement. **The final compatibility day is December 31, 2026 (`2026-12-31`).** Removal ships in the **first January 2027 stable release**, without a Plugin SDK major version. For behavior and examples, follow the links in each section to [How to migrate](/plugins/sdk-migration/how-to-migrate).
+This page maps every synchronous SQLite SDK method to its async replacement. **The synchronous methods still work after their December 31, 2026 (`2026-12-31`) review date.** Removal is pending until published plugins have migrated. For behavior and examples, follow the links in each section to [How to migrate](/plugins/sdk-migration/how-to-migrate).
 
 - For direct `Async` replacements, keep the arguments and await the result.
 - Factories that return adapters or prepared readers can stay synchronous; await the operations on the returned object.
@@ -142,12 +142,12 @@ Provider readiness hooks add an awaited callback:
 // Before
 isConfigured: (context) => isProviderApiKeyConfigured(context),
 // After
-// Preserve synchronous SDK callers through 2026-12-31.
+// Preserve synchronous SDK callers while removal is pending.
 isConfigured: (context) => isProviderApiKeyConfigured(context),
 isConfiguredAsync: async (context) => await isProviderApiKeyConfiguredAsync(context),
 ```
 
-The host prefers the async hook and does not fall back to the synchronous one when it fails. Keep the synchronous hooks the provider type requires through 2026-12-31.
+The host prefers the async hook and does not fall back to the synchronous one when it fails. Keep the synchronous hooks the provider type requires while removal is pending.
 
 ## Approval routing and command authorization
 
@@ -282,7 +282,7 @@ V1 callbacks still run inside a host transaction. Do not replace an atomic updat
 
 Use `agent-sessions` for manager APIs.
 
-In the Gateway, synchronous calls that read or change a chat's history already fail for chats that use [`session.transcriptStorage: "v2"`](/gateway/config-agents/sessions). The error code is `SHARED_TRANSCRIPT_SYNC_ACCESS`, and the message usually names the method to await instead. Chats in the default `v1` format are not affected.
+In the Gateway, synchronous calls that read or change a chat's history already fail for chats that use [`session.transcriptStorage: "v2"`](/gateway/config-agents/sessions), including older chats once they are forked. The error code is `SHARED_TRANSCRIPT_SYNC_ACCESS`, and the message usually names the method to await instead. Chats in the default `v1` format are not affected.
 
 | Before                                                               | After                                                                                                            |
 | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
@@ -351,7 +351,7 @@ const readContext = createCodexSessionContextReader(owner);
 const context = await readContext(target, projectContext);
 ```
 
-Memory manager implementations should provide `statusAsync` (optional on the legacy interface). `readMemorySearchManagerStatus(manager)` uses `statusAsync` when present, otherwise `status`. The `status` fallback is removed in the first January 2027 stable release.
+Memory manager implementations should provide `statusAsync` (optional on the legacy interface). `readMemorySearchManagerStatus(manager)` uses `statusAsync` when present, otherwise `status`. Removal of the `status` fallback is pending.
 
 ## Reply, observer, and harness preparation
 

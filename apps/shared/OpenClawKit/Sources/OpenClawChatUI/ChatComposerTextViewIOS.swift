@@ -288,7 +288,11 @@ final class ChatComposerUITextView: UITextView {
                     font: OpenClawChatTypography.bodyUIFont,
                     dark: dark,
                     accent: accent)
-                attributed.replaceCharacters(in: range, with: NSAttributedString(attachment: attachment))
+                attributed.replaceCharacters(in: range, with: "\u{FFFC}")
+                attributed.addAttribute(
+                    .attachment,
+                    value: attachment,
+                    range: NSRange(location: pick.start, length: 1))
             }
             self.attributedText = attributed
             self.typingAttributes = draftAttributes

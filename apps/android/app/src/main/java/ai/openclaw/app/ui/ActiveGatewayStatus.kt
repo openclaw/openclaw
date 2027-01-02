@@ -25,11 +25,11 @@ internal fun rememberActiveGatewayName(viewModel: MainViewModel): String {
 internal fun GatewayOfflineStrip(
   gatewayName: String,
   onRetry: () -> Unit,
-  modifier: Modifier = Modifier.settingsPageStrip(),
+  inGroup: Boolean = false,
 ) {
   ClawStatusStrip(
     text = nativeString("\$gatewayName is offline", gatewayName),
-    modifier = modifier,
+    modifier = if (inGroup) Modifier.settingsGroupStrip() else Modifier.settingsPageStrip(),
     icon = ImageVector.vectorResource(R.drawable.ic_symbol_cloud_off),
     actionLabel = nativeString("Retry"),
     onAction = onRetry,

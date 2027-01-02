@@ -17,7 +17,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import java.util.Locale
@@ -89,7 +88,10 @@ internal fun NotificationDestinationRow(
   val isConnected by viewModel.isConnected.collectAsState()
   val savedKey = remember(gatewayId) { viewModel.notificationForwardingSessionKey() }
   val destinations = rememberNotificationDestinations(viewModel, savedKey)
-  if (isConnected) {
+  if (!isConnected) {
+    GatewayOfflineStrip(gatewayName, onRetry = viewModel::refreshGatewayConnection, inGroup = true)
+  }
+  if (isConnected || savedKey != null) {
     SettingsRow(
       title = nativeString("Send alerts to"),
       icon = ImageVector.vectorResource(R.drawable.ic_symbol_chat),
@@ -97,8 +99,6 @@ internal fun NotificationDestinationRow(
       value = destinations.first { it.sessionKey == savedKey }.title,
       onClick = onClick,
     )
-  } else {
-    GatewayOfflineStrip(gatewayName, onRetry = viewModel::refreshGatewayConnection, modifier = Modifier.settingsGroupStrip())
   }
 }
 
@@ -113,7 +113,7 @@ internal fun NotificationDestinationPage(
     val gatewayName = rememberActiveGatewayName(viewModel)
     val isConnected by viewModel.isConnected.collectAsState()
     val savedKey = remember { viewModel.notificationForwardingSessionKey() }
-    var selectedKey by rememberSaveable(gatewayId) { mutableStateOf(savedKey) }
+    var selectedKey by rememberSaveable(gatewayId, isConnected) { mutableStateOf(savedKey) }
     val destinations = rememberNotificationDestinations(viewModel, savedKey)
     SettingsPage(
       title = nativeString("Send alerts to"),
@@ -125,7 +125,7 @@ internal fun NotificationDestinationPage(
           onClick = { viewModel.refreshChatSessions() },
           enabled = isConnected,
         )
-        if (isConnected) {
+        if (isConnected || savedKey != null) {
           ClawTextButton(
             text = nativeString("Done"),
             onClick = {
@@ -136,11 +136,8 @@ internal fun NotificationDestinationPage(
         }
       },
     ) {
+      if (!isConnected) GatewayOfflineStrip(gatewayName, onRetry = viewModel::refreshGatewayConnection)
       when {
-        !isConnected -> {
-          GatewayOfflineStrip(gatewayName, onRetry = viewModel::refreshGatewayConnection)
-        }
-
         destinations.size == 1 -> {
           ClawEmptyState(title = nativeString("No chats available"))
         }
@@ -148,6 +145,7 @@ internal fun NotificationDestinationPage(
         else -> {
           SettingsGroup(gatewayName, exclusive = true) {
             destinations.forEach { destination ->
+              if (!isConnected && destination.sessionKey != null && destination.sessionKey != savedKey) return@forEach
               key(destination.sessionKey) {
                 SettingsRadioRow(
                   title = destination.title,
