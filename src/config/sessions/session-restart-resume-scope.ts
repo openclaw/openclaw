@@ -223,6 +223,7 @@ export function createLiveRestartResumeMarker(
       ...marker,
       ...(traceparent && { traceparent }),
       ...(exact?.memoryImport && { memoryImport: exact.memoryImport }),
+      ...(exact?.route && { route: exact.route }),
       ...(sourceRunId ? { sourceRunId } : {}),
       directChat:
         marker.directChat ??

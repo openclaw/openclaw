@@ -5,7 +5,7 @@ import {
   type BrowserSessionTabAuthority,
 } from "../browser-runtime-state.js";
 import { BROWSER_TAB_UNREACHABLE_RETIRE_MS } from "./constants.js";
-import { BrowserControlUnavailableError } from "./errors.js";
+import { BrowserControlUnavailableError, isBrowserAttachUnavailableError } from "./errors.js";
 import {
   type CleanupKind,
   type CloseParams,
@@ -30,7 +30,6 @@ import {
 import {
   readBrowserDashboardStopIntents,
   withBrowserSessionTabOperation,
-  type BrowserSessionTabRecord,
 } from "./session-tab-store.js";
 import { readDurableTabs, resolveVolatile, type DurableTab } from "./session-tab-tracking.js";
 
@@ -246,21 +245,19 @@ async function performVolatileCleanup(
         return outcome.status === "closed" ? 1 : 0;
       }
     } catch (error) {
+      const attachUnavailable = isBrowserAttachUnavailableError(error);
       if (
         tab.route.kind === "browser-control" &&
-        tab.route.baseUrl &&
-        error instanceof BrowserControlUnavailableError
+        (attachUnavailable ||
+          (tab.route.baseUrl && error instanceof BrowserControlUnavailableError))
       ) {
+        const reason = attachUnavailable ? error.message : "browser control unavailable";
         const current = resolveCurrent();
         if (current && now - current.lastUsedAt >= BROWSER_TAB_UNREACHABLE_RETIRE_MS) {
           deleteVolatileRegistrations([current]);
-          params.onWarn?.(
-            `retired unreachable tracked browser tab ${tab.targetId}: browser control unavailable`,
-          );
+          params.onWarn?.(`retired unreachable tracked browser tab ${tab.targetId}: ${reason}`);
         } else if (current) {
-          params.onWarn?.(
-            `deferred tracked browser tab ${tab.targetId}: browser control unavailable`,
-          );
+          params.onWarn?.(`deferred tracked browser tab ${tab.targetId}: ${reason}`);
         }
         return 0;
       }
@@ -421,23 +418,4 @@ export async function sweepTrackedBrowserTabs(
       }))
     );
   });
-}
-
-export async function closeBrowserDashboardTabs(
-  tabs: Array<BrowserSessionTabRecord & { storageKey: string }>,
-  params: CloseParams = {},
-): Promise<number> {
-  return await closeTrackedTabs(
-    tabs.map((tab) => ({ ...tab, kind: "durable" as const })),
-    {
-      ...params,
-      getResolvedBrowserConfig:
-        params.getResolvedBrowserConfig ??
-        (async () => {
-          const { getBrowserControlState } = await import("../browser-control-state.js");
-          return getBrowserControlState()?.resolved ?? null;
-        }),
-      cleanupKind: "lifecycle",
-    },
-  );
 }

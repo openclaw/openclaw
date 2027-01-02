@@ -921,6 +921,9 @@ describe("queued runtime diagnostic phases", () => {
     const copy = vi.fn(() => "SELECT");
     const overflow = {
       ...full,
+      bridgeMs: 1200.5,
+      roundTrips: 1025,
+      statementMs: 1027,
       statements: Array.from({ length: 1024 }, () => ({
         ...statement,
         get operation() {
@@ -943,6 +946,9 @@ describe("queued runtime diagnostic phases", () => {
       expect(batch).toMatchObject({
         omitted: true,
         dropped: 1027,
+        bridgeMs: 1200.5,
+        roundTrips: 1025,
+        statementMs: 1027,
         failed: true,
         traceparent: full.traceparent,
       });

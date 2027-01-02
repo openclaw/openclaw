@@ -1,21 +1,28 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.R
+import ai.openclaw.app.SessionPageAccess
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPlainIconButton
+import ai.openclaw.app.ui.design.ClawSecondaryButton
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Dashboard
-import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.core.net.toUri
 import java.util.Locale
 
@@ -26,9 +33,12 @@ internal fun SessionDashboardScreen(
   sessionKey: String,
   onBack: () -> Unit,
 ) {
-  val isConnected by viewModel.isConnected.collectAsState()
+  val connection by viewModel.gatewayConnectionDisplay.collectAsState()
+  val gatewayName by viewModel.serverName.collectAsState()
+  val mainSessionKey by viewModel.mainSessionKey.collectAsState()
   val controlPage by viewModel.gatewayControlPage.collectAsState()
   val desktopObserveAvailable by viewModel.desktopObserveAvailable.collectAsState()
+  val isAdmin by viewModel.operatorAdminScopeAvailable.collectAsState()
   val sessionOwnerAgentId by viewModel.chatSessionOwnerAgentId.collectAsState()
   val gatewayDefaultAgentId by viewModel.gatewayDefaultAgentId.collectAsState()
   val dashboardUrl =
@@ -40,52 +50,75 @@ internal fun SessionDashboardScreen(
       )
     }
   var showingDesktop by rememberSaveable(sessionKey) { mutableStateOf(false) }
-  if (showingDesktop) {
-    // The viewer replaces this screen in place rather than pushing a shell tab, so it must
-    // claim System Back itself; the shell handler would otherwise pop the whole dashboard.
-    BackHandler { showingDesktop = false }
-    DesktopScreen(viewModel = viewModel, session = sessionKey, onBack = { showingDesktop = false })
-    return
-  }
-  ControlUiScreenFrame(
-    title = nativeString("Dashboard"),
-    icon = Icons.Outlined.Dashboard,
-    onBack = onBack,
-    headerActions = {
-      if (desktopObserveAvailable && dashboardUrl != null) {
-        ClawPlainIconButton(
-          icon = Icons.Outlined.DesktopWindows,
-          contentDescription = nativeString("Open desktop"),
-          onClick = { showingDesktop = true },
-        )
+  val exits = LocalHostedPageExits.current
+  val name = nativeString("Dashboard")
+  Box(Modifier.fillMaxSize()) {
+    // The dashboard stays loaded behind the viewer, so Back returns to the same tab and position.
+    ControlUiScreenFrame(
+      title = name,
+      modifier = if (showingDesktop) Modifier.clearAndSetSemantics {} else Modifier,
+      onBack = onBack,
+      headerActions = {
+        if (desktopObserveAvailable && isAdmin && dashboardUrl != null) {
+          ClawPlainIconButton(
+            icon = ImageVector.vectorResource(R.drawable.ic_symbol_desktop_windows),
+            contentDescription = nativeString("Open desktop"),
+            onClick = { showingDesktop = true },
+          )
+        }
+      },
+    ) {
+      HostedPage(
+        name = name,
+        page = controlPage,
+        isConnected = connection.isConnected,
+        gatewayName = gatewayName,
+        onBack = onBack,
+        isReconnecting = connection.isConnecting,
+      ) { page, onAuthRefused ->
+        var access by remember(page, sessionKey) { mutableStateOf(SessionPageAccess.Open) }
+        LaunchedEffect(page, sessionKey) {
+          val answer = viewModel.readSessionPageAccess(sessionKey, sessionOwnerAgentId ?: gatewayDefaultAgentId)
+          // The main chat has no record until its first message, and its dashboard still opens.
+          val isMain = sessionKey == mainSessionKey || sessionKey.lowercase() in setOf("main", "global")
+          access = if (answer == SessionPageAccess.Missing && isMain) SessionPageAccess.Open else answer
+        }
+        when {
+          access == SessionPageAccess.Denied -> {
+            WorkspaceMessage(title = nativeString("No access to this dashboard"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_lock)) {
+              ClawSecondaryButton(nativeString("Back to chat"), onBack)
+            }
+          }
+
+          access == SessionPageAccess.Missing || dashboardUrl == null -> {
+            WorkspaceMessage(title = nativeString("Chat not found"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_forum)) {
+              exits?.let { ClawSecondaryButton(nativeString("Open Sessions"), it.openSessions) }
+            }
+          }
+
+          else -> {
+            key(page, dashboardUrl) {
+              ControlUiWebView(
+                page = page,
+                url = dashboardUrl,
+                modifier = Modifier.fillMaxSize(),
+                interactive = !showingDesktop,
+                onUnhandledBack = onBack,
+                pageName = name,
+                onAuthRefused = onAuthRefused,
+              )
+            }
+          }
+        }
       }
-    },
-  ) {
-    val page = controlPage
-    if (isConnected && page != null && dashboardUrl != null) {
-      key(page, dashboardUrl) {
-        ControlUiWebView(
-          page = page,
-          url = dashboardUrl,
-          modifier = Modifier.fillMaxSize(),
-          onUnhandledBack = onBack,
-        )
+    }
+    if (showingDesktop) {
+      // The viewer covers this screen rather than pushing a shell tab, so it must
+      // claim System Back itself; the shell handler would otherwise pop the whole dashboard.
+      BackHandler { showingDesktop = false }
+      Box(Modifier.fillMaxSize().pointerInput(Unit) {}) {
+        DesktopScreen(viewModel = viewModel, session = sessionKey, onBack = { showingDesktop = false })
       }
-    } else {
-      ControlUiUnavailable(
-        title =
-          if (isConnected && page != null) {
-            nativeString("Session dashboard unavailable")
-          } else {
-            nativeString("Dashboard needs a connected gateway")
-          },
-        detail =
-          if (isConnected && page != null) {
-            nativeString("Go back and select a session to open its dashboard.")
-          } else {
-            nativeString("Connect to your gateway to open this session dashboard.")
-          },
-      )
     }
   }
 }

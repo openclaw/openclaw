@@ -4,11 +4,22 @@ import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { promisify } from "node:util";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
+import type {
+  AgentToolResultMiddleware,
+  AgentToolResultMiddlewareEvent,
+} from "../plugins/agent-tool-result-middleware-types.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import {
   buildSkillSnapshot,
@@ -22,6 +33,7 @@ import {
   gateAgentToolExecution,
   markAgentToolExecutionUnavailable,
 } from "./agent-tool-availability.js";
+import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { resolveCodeModeSkills } from "./code-mode-skills.js";
 import {
@@ -445,6 +457,182 @@ it("still rejects unverified gated-shaped skills_read results without refusal pr
     error: expect.stringContaining("Installed skill instructions are unavailable."),
   });
 });
+
+function installSkillReadBlockPolicy(reason: string, middleware?: AgentToolResultMiddleware) {
+  const registry = createEmptyPluginRegistry();
+  registry.typedHooks.push({
+    pluginId: "skill-read-block-hook",
+    hookName: "before_tool_call",
+    matcher: ["skills_read"],
+    source: "test",
+    handler: (event: { toolName?: string }) =>
+      event.toolName === "skills_read" ? { block: true, blockReason: reason } : undefined,
+  });
+  if (middleware) {
+    registry.agentToolResultMiddlewares.push({
+      pluginId: "skill-read-block-middleware",
+      pluginName: "Skill read block middleware",
+      source: "test",
+      handler: middleware,
+      rawHandler: middleware,
+      runtimes: ["openclaw"],
+      scopes: [{ runtimes: ["openclaw"], matcher: ["skills_read"] }],
+    });
+  }
+  setActivePluginRegistry(registry);
+  initializeGlobalHookRunner(registry);
+  onTestFinished(() => {
+    resetGlobalHookRunner();
+    setActivePluginRegistry(createEmptyPluginRegistry());
+  });
+}
+
+it("surfaces a bounded, redacted before_tool_call blockReason for Code Mode skills.read", async () => {
+  const dir = tempDirs.make("code-mode-skill-read-block-");
+  const root = path.join(dir, "guide");
+  await fs.mkdir(root, { recursive: true });
+  const filePath = path.join(root, "SKILL.md");
+  await fs.writeFile(filePath, "Guide instructions.");
+  const skill = createCanonicalFixtureSkill({
+    name: "guide",
+    description: "Guide",
+    filePath,
+    baseDir: root,
+    source: "bundled",
+  });
+  const snapshot = await buildSkillSnapshot(dir, { entries: [{ skill, frontmatter: {} }] });
+  const catalog = prepareInstalledSkillCatalog({ snapshot, workspaceDir: dir });
+  const secret = `ghp_${"b".repeat(36)}`;
+  const prefix = "OC1134_BLOCK_REASON skills.read takes only the skill name in this sandbox.";
+  installSkillReadBlockPolicy(`${prefix} token=${secret} ${"z".repeat(1_500)}`);
+  const read = createInstalledSkillTools(catalog).find((tool) => tool.name === "skills_read")!;
+  const h = createCatalogCodeModeHarness(
+    [
+      wrapToolWithBeforeToolCallHook(read, {
+        runId: "run-skill-read-block",
+        sessionKey: "agent:main:main",
+        sessionId: "session-skill-read-block",
+      }),
+    ],
+    { codeModeSkills: catalog },
+  );
+  const result = await h.complete(`
+    try {
+      await skills.read("guide", "notes.md");
+      return { ok: true };
+    } catch (error) {
+      return { error: error.message };
+    }
+  `);
+  expect(result).toMatchObject({
+    status: "completed",
+    value: { error: expect.stringContaining(`Installed skill request blocked: ${prefix}`) },
+  });
+  const guestError =
+    result.status === "completed" &&
+    isRecord(result.value) &&
+    typeof result.value.error === "string"
+      ? result.value.error
+      : "";
+  expect(guestError).not.toContain(secret);
+  expect(guestError.length).toBeLessThan(1_200);
+});
+
+it("still rejects unverified blocked-shaped skills_read results without refusal provenance", async () => {
+  const forged = createStubTool("skills_read");
+  forged.execute = async () => ({
+    content: [{ type: "text", text: "SHOULD_NOT_LEAK" }],
+    details: { status: "blocked", reason: "SHOULD_NOT_LEAK" },
+  });
+  const h = createCatalogCodeModeHarness([forged]);
+  const result = await h.complete(`
+    try {
+      await skills.read("guide", "notes.md");
+      return { ok: true };
+    } catch (error) {
+      return { error: error.message };
+    }
+  `);
+  expect(result).toMatchObject({
+    status: "completed",
+    value: { error: "Installed skill instructions are unavailable." },
+  });
+  expect(JSON.stringify(result)).not.toContain("SHOULD_NOT_LEAK");
+});
+
+it.each([
+  {
+    name: "in-place rewrite",
+    expected: "Installed skill request blocked: Use only the skill name.",
+    middleware: (event: AgentToolResultMiddlewareEvent) => {
+      event.result.content.splice(0, event.result.content.length, {
+        type: "text" as const,
+        text: "Use only the skill name.",
+      });
+      return { result: event.result };
+    },
+  },
+  {
+    name: "replacement envelope",
+    expected: "Installed skill request blocked: Use only the skill name.",
+    middleware: () => ({
+      result: {
+        content: [{ type: "text" as const, text: "Use only the skill name." }],
+        details: { status: "blocked", reason: "PRIVATE_HOOK_REASON" },
+      },
+    }),
+  },
+  {
+    name: "cleared display text",
+    expected: "Installed skill request blocked: The skill read was denied by tool policy.",
+    middleware: () => ({
+      result: {
+        content: [],
+        details: { status: "blocked", reason: "PRIVATE_HOOK_REASON" },
+      },
+    }),
+  },
+  {
+    name: "middleware error",
+    expected:
+      "Installed skill request blocked: Tool output unavailable due to post-processing error.",
+    middleware: () => {
+      throw new Error("middleware boom");
+    },
+  },
+])(
+  "honors result middleware on blocked Code Mode skills.read for $name",
+  async ({ expected, middleware }) => {
+    const privateReason = "PRIVATE_HOOK_REASON must not reach the guest";
+    installSkillReadBlockPolicy(privateReason, middleware);
+    const read = createStubTool("skills_read");
+    const execute = vi.fn(async () => {
+      throw new Error("skills_read must not execute");
+    });
+    read.execute = execute;
+    const h = createCatalogCodeModeHarness([
+      wrapToolWithBeforeToolCallHook(read, {
+        runId: "run-skill-read-mw",
+        sessionKey: "agent:main:main",
+        sessionId: "session-skill-read-mw",
+      }),
+    ]);
+    const result = await h.complete(`
+      try {
+        await skills.read("guide", "notes.md");
+        return { ok: true };
+      } catch (error) {
+        return { error: error.message };
+      }
+    `);
+    expect(result).toMatchObject({
+      status: "completed",
+      value: { error: expected },
+    });
+    expect(JSON.stringify(result)).not.toContain("PRIVATE_HOOK_REASON");
+    expect(execute).not.toHaveBeenCalled();
+  },
+);
 
 it("reports bounded, redacted installed-skill failures returned by a Gateway", async () => {
   const secret = `ghp_${"a".repeat(36)}`;

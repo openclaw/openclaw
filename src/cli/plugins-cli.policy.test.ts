@@ -275,6 +275,39 @@ it("names only applied plugins when a busy target was skipped", async () => {
   expect(logs.at(-1)).toBe('Reloaded plugin "beta" (generation 3).');
 });
 
+const base = { ok: true, pluginIds: ["alpha"], restartRequired: false, runtime: { generation: 2 } };
+it.each<[unknown, boolean]>([
+  [null, false],
+  [{}, true],
+  [{ ...base, ok: false }, true],
+  [{ ...base, pluginIds: "alpha", warnings: ["partial"] }, false],
+  [{ ...base, pluginIds: [] }, true],
+  [{ ...base, pluginIds: [""] }, false],
+  [{ ...base, restartRequired: "false" }, false],
+  [{ ...base, runtime: { generation: "2" } }, false],
+  [{ ...base, runtime: { generation: -1 } }, true],
+  [{ ...base, runtime: { generation: 1.5 } }, false],
+  [{ ...base, warnings: 123 }, false],
+  [{ ...base, warnings: [12] }, true],
+  [{ ...base, runtime: { generation: 2, selectedEntries: { alpha: "" } } }, false],
+  [{ ...base, runtime: { generation: 2, selectedEntries: { " ": "/entry.js" } } }, false],
+])("rejects malformed plugin reload reply %j (json=%s) before output", async (reply, json) => {
+  resolveGateway.mockResolvedValue(gateway);
+  gateway.mockResolvedValue(reply);
+  await withEnvAsync(
+    { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined },
+    async () => {
+      await expect(
+        runPluginCli("reload", "alpha", ...(json ? ["--json"] : [])),
+      ).rejects.toMatchObject({
+        name: "ExpectedCliError",
+        humanOutput: "Couldn’t confirm the reload. Run `openclaw plugins list` before retrying.",
+      });
+    },
+  );
+  expect(logs).toEqual([]);
+});
+
 it("refuses offline reload without modifying config or dispatching a mutation", async () => {
   resolveGateway.mockResolvedValue(null);
   await expect(runPluginCli("reload", "alpha")).rejects.toMatchObject({

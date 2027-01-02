@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { parseAgentProfileV2Yaml } from "agentprofiles";
+import { transform } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   generateModelProfileModules,
@@ -241,69 +242,109 @@ it("validates selector-only chat routes against their complete ancestry scope", 
   }
 });
 
-it("generates config-only cache policy without adding a selectable model profile", async () => {
-  put(cacheSource, leaf("synthetic-cache", cacheClass, { cache: { retention: "none" } }));
-  const outputs = await generateModelProfileModules([
-    [cache[0], cacheSource, { ...cache[2], pluginOnly: true }],
-  ]);
-  expect(outputs.get("extensions/synthetic/model-profiles/cache.generated.ts")).toContain(
-    'export const FAST_CACHE_RETENTION = "none" as const;',
-  );
-  expect(outputs.has("src/agents/model-profiles/synthetic-cache.generated.ts")).toBe(false);
-  expect(outputs.get("src/plugins/provider-manifest-defaults.generated.ts")).toContain(
-    "export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [] as const;",
-  );
-});
+const anthropicConfigProfile = [
+  "ANTHROPIC_API_KEY",
+  "extensions/anthropic/model-profiles/api-key-cache.yml",
+  { consumer: "anthropic-api-key-config" },
+] as const satisfies ProfileSource;
+const anthropicCatalogProfile = [
+  "ANTHROPIC_MODERN",
+  "extensions/anthropic/model-profiles/modern-output-limit.yml",
+  { consumer: "anthropic-modern-catalog" },
+] as const satisfies ProfileSource;
 
-it("generates a catalog-only model output limit without publishing a chat binding", async () => {
-  const path = "extensions/synthetic/model-profiles/output-limit.yml";
-  const classId = "openclaw:synthetic-output-limit";
-  const source = [
-    "OUTPUT",
-    path,
-    { provider, classId, fallback: "defaultMaxOutputTokens", pluginOnly: true },
-  ] as const satisfies ProfileSource;
-  put(path, leaf("synthetic-output-limit", classId, { generation: { maxOutputTokens: 32_000 } }));
-  const outputs = await generateModelProfileModules([source]);
-  expect(outputs.get("extensions/synthetic/model-profiles/output-limit.generated.ts")).toContain(
-    "export const OUTPUT_MAX_OUTPUT_TOKENS = 32000 as const;",
+it.each([
+  {
+    recipe: anthropicConfigProfile,
+    classId: "openclaw:anthropic-api-key-config",
+    supported: { cache: { retention: "none" } },
+    unsupported: { cache: { retention: "none" }, tools: { parallelCalls: false } },
+  },
+  {
+    recipe: anthropicCatalogProfile,
+    classId: "openclaw:anthropic-modern-output-limit",
+    supported: { generation: { maxOutputTokens: 32_000 } },
+    unsupported: { generation: { maxOutputTokens: 32_000, temperature: 1 } },
+  },
+])("validates the dedicated bootstrap fields for $recipe.0", async (scenario) => {
+  const { recipe, classId, supported, unsupported } = scenario;
+  const setDefaults = (defaults: Record<string, unknown>) => {
+    const profile = leaf("anthropic-fixture", classId, defaults);
+    put(recipe[1], { ...profile, appliesTo: { ...profile.appliesTo, providers: ["anthropic"] } });
+  };
+  const target = recipe[1].replace(/\.yml$/u, ".generated.ts");
+  setDefaults(supported);
+  const outputs = await generateModelProfileModules([recipe]);
+  expect([...outputs.keys()].toSorted()).toEqual(
+    [
+      target,
+      "src/agents/model-profiles/base.generated.ts",
+      "src/plugins/provider-manifest-defaults.generated.ts",
+    ].toSorted(),
   );
-  expect(outputs.has("src/agents/model-profiles/synthetic-output-limit.generated.ts")).toBe(false);
-
-  put(path, {
-    ...leaf("synthetic-output-limit", classId, {
-      generation: { maxOutputTokens: 32_000, temperature: 1 },
-    }),
+  const { code } = await transform(expectDefined(outputs.get(target), target), {
+    loader: "ts",
+    format: "esm",
   });
-  await expect(generateModelProfileModules([source])).rejects.toThrow(
+  const specifier = "data:text/javascript;base64," + Buffer.from(code).toString("base64");
+  const compiled = (await import(/* @vite-ignore */ specifier)) as Record<string, unknown>;
+  expect({ ...compiled }).toEqual({
+    [recipe[0] + "_PROFILE_DEFAULTS"]: supported,
+  });
+
+  setDefaults(unsupported);
+  await expect(generateModelProfileModules([recipe])).rejects.toThrow(
     "Unsupported profile fallback or non-leaf origin",
   );
 });
 
-it("checks transport-only effort without installing a host binding", async () => {
+it("requires a single owner source for a pre-selection consumer", async () => {
+  const profile = leaf("anthropic-config", "openclaw:anthropic-api-key-config", {
+    cache: { retention: "short" },
+  });
+  const owned = {
+    ...profile,
+    appliesTo: { ...profile.appliesTo, providers: ["anthropic"] },
+  };
+  const duplicatePath = "extensions/anthropic/model-profiles/second-config.yml";
+  put(anthropicConfigProfile[1], owned);
+  put(duplicatePath, { ...owned, ...resource("second-config") });
+  await expect(
+    generateModelProfileModules([
+      anthropicConfigProfile,
+      ["SECOND_CONFIG", duplicatePath, anthropicConfigProfile[2]],
+    ]),
+  ).rejects.toThrow("Duplicate pre-selection profile consumer");
+
+  put(manifestSource, { id: "synthetic", providers: ["anthropic"] });
+  put(cacheSource, owned);
+  await expect(
+    generateModelProfileModules([["FOREIGN_CONFIG", cacheSource, anthropicConfigProfile[2]]]),
+  ).rejects.toThrow("Invalid plugin profile fallback owner");
+});
+
+it("keeps the standalone Mantle transport effort outside the host registry", async () => {
+  const path = "extensions/amazon-bedrock-mantle/model-profiles/claude-effort.yml";
   const source = [
-    thinking[0],
-    thinkingSource,
-    {
-      provider,
-      classId: thinkingClass,
-      defaultThinkingLevels: ["low", "medium", "high"],
-      pluginOnly: true,
-    },
+    "MANTLE_CLAUDE",
+    path,
+    { consumer: "mantle-claude-transport" },
   ] as const satisfies ProfileSource;
-  put(
-    thinkingSource,
-    leaf("synthetic-thinking", thinkingClass, { reasoning: { level: "medium" } }),
-  );
+  const profile = leaf("mantle-claude-effort", "openclaw:mantle-claude-effort", {
+    reasoning: { level: "medium" },
+  });
+  const appliesTo = { ...profile.appliesTo, providers: ["amazon-bedrock-mantle"] };
+  put(path, { ...profile, appliesTo });
   const outputs = await generateModelProfileModules([source]);
-  expect(outputs.get("extensions/synthetic/model-profiles/thinking.generated.ts")).toContain(
-    'export const DEEP_DEFAULT_THINKING_LEVEL = "medium" as const;',
+  expect(outputs.get(path.replace(/\.yml$/u, ".generated.ts"))).toContain(
+    'export const MANTLE_CLAUDE_DEFAULT_THINKING_LEVEL = "medium" as const;',
   );
-  expect(outputs.has("src/agents/model-profiles/synthetic-thinking.generated.ts")).toBe(false);
+  expect(outputs.has("src/agents/model-profiles/mantle-claude-effort.generated.ts")).toBe(false);
   expect(outputs.get("src/plugins/provider-manifest-defaults.generated.ts")).toContain(
     "export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [] as const;",
   );
-  put(thinkingSource, leaf("synthetic-thinking", thinkingClass, { reasoning: { level: "max" } }));
+
+  put(path, { ...profile, appliesTo, spec: { common: common({ reasoning: { level: "max" } }) } });
   await expect(generateModelProfileModules([source])).rejects.toThrow(
     "Unsupported default thinking level",
   );
@@ -718,6 +759,195 @@ describe("the emitted Astra binding", () => {
 
   beforeEach(() => {
     files.delete(new URL(baseSource, root).href);
+  });
+
+  const astraId = "openclaw/openai-gpt-6-astra";
+  const astraPath = inventory[1][1];
+  const layerPath = "extensions/openai/model-profiles/astra-test-layer.yml";
+  const layerId = "openclaw/astra-test-layer";
+  const layer = {
+    ...resource("astra-test-layer"),
+    extends: "openclaw/openai",
+    spec: { common: common({ generation: { verbosity: "medium" } }) },
+  };
+  const authored = parseAgentProfileV2Yaml(readFileSync(new URL(astraPath, root), "utf8"));
+
+  function putAstraLayer() {
+    put(astraPath, {
+      ...authored,
+      extends: layerId,
+      appliesTo: {
+        ...authored.appliesTo,
+        modelIds: ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra"].map((exact) => ({ exact })),
+      },
+    });
+    put(layerPath, layer);
+  }
+
+  it("loads inherited Astra verbosity from the emitted private profile through the built-in registry", async () => {
+    const baselineIds = await generateModelProfileModules(inventory, host);
+    putAstraLayer();
+    const outputs = await generateModelProfileModules(
+      [...inventory, ["ASTRA_TEST_LAYER", layerPath]],
+      host,
+    );
+    const idsTarget = "src/agents/model-profiles/public-ids.generated.ts";
+    expect(outputs.get(idsTarget)).toBe(expectDefined(baselineIds.get(idsTarget), "public IDs"));
+
+    const generated = expectDefined(
+      outputs.get("src/agents/model-profiles/plugin-bindings.generated.ts"),
+      "compiled Astra bindings",
+    );
+    const { code } = await transform(generated, { loader: "ts", format: "esm" });
+    const specifier = "data:text/javascript;base64," + Buffer.from(code).toString("base64");
+    const bindings: typeof import("../../src/agents/model-profiles/plugin-bindings.generated.js") =
+      await import(specifier);
+    vi.doMock(
+      "../../src/agents/model-profiles/plugin-bindings.generated.js",
+      async (importOriginal) => {
+        const actual =
+          await importOriginal<
+            typeof import("../../src/agents/model-profiles/plugin-bindings.generated.js")
+          >();
+        return {
+          ...actual,
+          PLUGIN_MODEL_PROFILE_ANCESTORS: bindings.PLUGIN_MODEL_PROFILE_ANCESTORS,
+          PLUGIN_MODEL_PROFILE_BINDINGS: bindings.PLUGIN_MODEL_PROFILE_BINDINGS,
+        };
+      },
+    );
+    try {
+      const { resolvePreparedBuiltInProfile: resolve } =
+        await import("../../src/agents/model-profiles/built-in-registry.js");
+      const { buildModelProfileReport } =
+        await import("../../src/agents/system-prompt-profile-report.js");
+      for (const runtime of ["embedded", "codex"] as const) {
+        const context = {
+          task: "chat" as const,
+          runtime,
+          providerId: "openai",
+          canonicalModelId: "gpt-6.2-astra",
+          wireModelId: "gpt-6.2-astra",
+          classes: [astraClass],
+        };
+        for (const [selection, source] of [
+          [{ defaults: astraId }, "defaults-explicit"],
+          [{ agent: astraId, defaults: layerId }, "agent-explicit"],
+          [{ agent: "auto", defaults: layerId }, "class"],
+        ] as const) {
+          expect(resolve(context, selection).resolved).toMatchObject({
+            profileId: astraId,
+            selection: { source },
+            common: {
+              behavior: {
+                chat: {
+                  defaults: {
+                    generation: { verbosity: "medium" },
+                    tools: { parallelCalls: true },
+                  },
+                },
+              },
+            },
+          });
+        }
+        const report = buildModelProfileReport(resolve(context, { agent: astraId }));
+        expect(report.profileId).toBe(astraId);
+        expect(JSON.stringify(report)).not.toContain(layerId);
+        for (const selection of [{ agent: layerId }, { defaults: layerId }]) {
+          expect(() => resolve(context, selection)).toThrow("Unknown profile: " + layerId);
+        }
+        expect(() =>
+          resolve({ ...context, wireModelId: "other-wire" }, { agent: astraId }),
+        ).toThrow("Explicit profile does not apply");
+        expect(
+          resolve({
+            ...context,
+            wireModelId: "gpt-6.2-sol",
+            canonicalModelId: "gpt-6.2-sol",
+            classes: ["openclaw:openai-gpt-6-sol"],
+          }).resolved.common?.behavior?.chat?.defaults,
+        ).toMatchObject({
+          generation: { verbosity: "low" },
+          tools: { parallelCalls: true },
+        });
+      }
+    } finally {
+      vi.doUnmock("../../src/agents/model-profiles/plugin-bindings.generated.js");
+      vi.resetModules();
+    }
+  });
+
+  it.each([
+    {
+      description: "route scope",
+      override: { appliesTo: { runtimes: ["embedded"] } },
+      message: "private, unscoped ancestry",
+    },
+    {
+      description: "no defaults",
+      override: { spec: {} },
+      message: "Astra ancestor must override verbosity",
+    },
+    {
+      description: "unsupported tools",
+      override: { spec: { common: common({ tools: { parallelCalls: false } }) } },
+      message: "Astra ancestor must override verbosity",
+    },
+  ])("rejects an Astra ancestor with $description", async ({ override, message }) => {
+    putAstraLayer();
+    put(layerPath, { ...layer, ...override });
+    await expect(
+      generateModelProfileModules([...inventory, ["ASTRA_TEST_LAYER", layerPath]], host),
+    ).rejects.toThrow(message);
+  });
+
+  it("rejects an Astra ancestor bound as a separate profile", async () => {
+    putAstraLayer();
+    await expect(
+      generateModelProfileModules(
+        [
+          ...inventory,
+          ["ASTRA_TEST_LAYER", layerPath, { selector: { classId: "openclaw:astra-test-layer" } }],
+        ],
+        host,
+      ),
+    ).rejects.toThrow("private, unscoped ancestry");
+  });
+
+  it.each([
+    ["GPT5", "private, unscoped ancestry"],
+    ["SMALL", "private, unscoped ancestry"],
+    ["OPENAI", "Duplicate built-in model profile export stem"],
+  ])(
+    "rejects an Astra ancestor using occupied host export stem %s",
+    async (exportStem, message) => {
+      putAstraLayer();
+      await expect(
+        generateModelProfileModules([...inventory, [exportStem, layerPath]], host),
+      ).rejects.toThrow(message);
+    },
+  );
+
+  it("rejects an authored exact Astra wire filter missing a catalog model", async () => {
+    putAstraLayer();
+    put(astraPath, {
+      ...authored,
+      extends: layerId,
+      appliesTo: { ...authored.appliesTo, modelIds: [{ exact: "gpt-6.2-astra" }] },
+    });
+    await expect(
+      generateModelProfileModules([...inventory, ["ASTRA_TEST_LAYER", layerPath]], host),
+    ).rejects.toThrow("Astra wire predicates must cover the exact catalog models");
+  });
+
+  it("rejects a private ancestor shared by Sol", async () => {
+    putAstraLayer();
+    const solPath = inventory[2][1];
+    const sol = parseAgentProfileV2Yaml(readFileSync(new URL(solPath, root), "utf8"));
+    put(solPath, { ...sol, extends: layerId });
+    await expect(
+      generateModelProfileModules([...inventory, ["ASTRA_TEST_LAYER", layerPath]], host),
+    ).rejects.toThrow("private, unscoped ancestry");
   });
 
   it("keeps the Astra and Sol class routes with the same shared provider set in either order", async () => {

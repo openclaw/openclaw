@@ -7,6 +7,7 @@ import {
 import type { ApplicationContext } from "../../../app/context.ts";
 import { mountSolid as mountStatefulSolid } from "../../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { projectChatFailureRetirements } from "../chat-failure-retirement.ts";
 import { createChatPaneRunRecoveryActions } from "../chat-pane-run-recovery.ts";
 import { createHarnessUpdateSession } from "../chat-pane-session-operations.runtime.ts";
 import { projectChatSystemNotice } from "../chat-system-notice.ts";
@@ -30,6 +31,16 @@ const failure = (summary: string) => ({
   runError: { runId: "run-a", summary },
 });
 type NoticeError = NonNullable<Parameters<typeof ChatNotice>[0]["item"]["runError"]>;
+function failureFrame(runError: NoticeError) {
+  return {
+    connected: true,
+    sessionKey: "s",
+    historyState: { sessionKey: "s", hello: null, chatQueue: [] },
+    selectedSession: undefined,
+    messages: [{ openclawRunError: runError }],
+    runError,
+  };
+}
 function failureWith(summary: string, fields: Pick<NoticeError, "cause" | "presentation">) {
   const item = failure(summary);
   return { ...item, runError: { ...item.runError, ...fields } };
@@ -130,6 +141,17 @@ it("offers the existing model picker for the provider-app-only free tier only wh
   expect(retryRun).not.toHaveBeenCalled();
   drawNotice(item, { ...recovery, onChooseRunFailureModel: choose, failureActionsRunId: "stale" });
   expect(part("action")).toBeNull();
+  const props = { ...failureFrame(item.runError), hasFreeTierFailureRecovery: () => true };
+  projectChatFailureRetirements(props, [
+    { id: "next", text: "Next", createdAt: 1, sendState: "sending" },
+  ]);
+  drawNotice(item, {
+    failureRetirement: projectChatFailureRetirements(
+      { ...props, messages: [...props.messages, { role: "user", content: "Next" }] },
+      [],
+    ),
+  });
+  expect(part("title")?.textContent).toContain("only in the model provider’s own app");
 });
 
 it("preserves a saved rate-limit model name before the catalog is available", () => {
@@ -563,6 +585,46 @@ it.each<{
     { ...retirement, failureActionsRunId: "run-b", ...action },
   );
   expect(query(".chat-run-failure--card")).not.toBeNull();
+});
+
+it("keeps the failure readable without flashing recovery actions as the queue advances", () => {
+  const item = failureWith("Provider rejected the request", {
+    cause: { provider: "acme", failoverReason: "format" },
+  });
+  const props = failureFrame(item.runError);
+  const recovery = { failureActionsRunId: "run-a", onChooseRunFailureModel: vi.fn() };
+  const next = { id: "next", text: "Follow up", createdAt: 1, sendRunId: "run-b" };
+  for (const sendState of ["waiting-idle", "sending"] as const) {
+    drawNotice(item, {
+      ...recovery,
+      failureRetirement: projectChatFailureRetirements(props, [
+        { id: "old", text: "Earlier", createdAt: 0, sendState: "failed" },
+        { ...next, sendState },
+      ]),
+    });
+    expect(part("title")?.textContent).toBe("Request not accepted");
+    expect(query(".chat-run-failure--card, button")).toBeNull();
+  }
+  drawNotice(item, {
+    runActive: true,
+    failureRetirement: projectChatFailureRetirements(
+      { ...props, runActive: true, runError: null },
+      [],
+    ),
+  });
+  expect(part("title")?.textContent).toBe("Request not accepted");
+  expect(query(".chat-run-failure--card")).toBeNull();
+  drawNotice(item, { ...recovery, failureRetirement: projectChatFailureRetirements(props, []) });
+  expect(part("action")?.textContent).toBe("Choose another model");
+  part("action")?.click();
+  expect(recovery.onChooseRunFailureModel).toHaveBeenCalledWith("run-a");
+  const accepted = failureFrame(item.runError);
+  projectChatFailureRetirements({ ...accepted, messages: [] }, [], true);
+  const messages = [...accepted.messages, { role: "user", content: next.text }];
+  drawNotice(item, {
+    failureRetirement: projectChatFailureRetirements({ ...accepted, messages, runError: null }, []),
+  });
+  expect(part("title")?.textContent).toBe("Request not accepted");
 });
 
 it("keeps explicitly text-only notices and non-retryable streaks in history", () => {

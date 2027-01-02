@@ -13,6 +13,7 @@ import { SessionManager } from "../agents/sessions/session-manager.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import * as providerRuntime from "../plugins/provider-runtime.js";
 import {
   OTHER_MODEL,
   OTHER_PROVIDER,
@@ -319,7 +320,15 @@ describe("shared gateway", () => {
     180_000,
   );
 
-  it.each(["known", "unknown", "added later", "plain key replaced", "saved key replaced"])(
+  it.each([
+    "known",
+    "unknown",
+    "added later",
+    "plain key replaced",
+    "plain key kept and exchanged",
+    "plain key replaced and exchanged",
+    "saved key replaced",
+  ])(
     "asks the previous provider for a summary only on the account that served the chat (%s)",
     async (account) => {
       fx.contextWindow = 1_000_000;
@@ -327,6 +336,17 @@ describe("shared gateway", () => {
       fx.summaries = "write";
       await start();
       withModelConfig({ contextWindow: 1_000_000, otherWindow: 200_000, usesFallback: false });
+      if (account.endsWith("exchanged")) {
+        let exchanges = 0;
+        const exchange = vi
+          .spyOn(providerRuntime, "prepareProviderRuntimeAuth")
+          .mockImplementation(async ({ provider, context }) =>
+            provider === OTHER_PROVIDER
+              ? undefined
+              : { apiKey: `key-token-${(exchanges += 1)}-${context.apiKey}` },
+          );
+        onTestFinished(() => exchange.mockRestore());
+      }
       const key = `agent:main:switch-account-${account.replaceAll(" ", "-")}`;
       await send(key, "Which provider is this?", 1_000);
       const provider = stored(key)!.modelProvider!;
@@ -335,7 +355,9 @@ describe("shared gateway", () => {
         saveKey(provider, "first");
         saveKey(provider, "work");
       };
-      if (account === "plain key replaced") {
+      if (account === "plain key kept and exchanged") {
+        await fillTasks(key, 300_000);
+      } else if (account.startsWith("plain key replaced")) {
         await fillTasks(key, 300_000);
         const config = getRuntimeConfig();
         const providers = config.models!.providers!;
@@ -370,9 +392,12 @@ describe("shared gateway", () => {
 
       await send(key, "Asked on the new provider", 20_000);
       expect(summaryKeys.length).toBeGreaterThan(0);
-      expect(summaryKeys.filter((used) => String(used).startsWith("key-"))).toEqual(
-        account === "known" ? ["key-work"] : [],
-      );
+      const previousKeys = summaryKeys.filter((used) => String(used).startsWith("key-"));
+      if (account === "plain key kept and exchanged") {
+        expect(previousKeys).toHaveLength(1);
+      } else {
+        expect(previousKeys).toEqual(account === "known" ? ["key-work"] : []);
+      }
       expect(answers.at(-1)).toContain("carried-by-checkpoint");
       expect(compactions(key)).toBe(1);
     },

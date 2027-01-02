@@ -864,7 +864,7 @@ packages/ai/src/internal/anthropic-inline-images.ts	1
 packages/ai/src/internal/default-runtime.ts	2
 packages/ai/src/openai-completions-messages.ts	6
 packages/ai/src/provider-transcript-transform.ts	2
-packages/ai/src/providers/agent-tools-parameter-schema.ts	13
+packages/ai/src/providers/agent-tools-parameter-schema.ts	9
 packages/ai/src/providers/anthropic-model-contract.ts	1
 packages/ai/src/providers/anthropic-server-fallback.ts	3
 packages/ai/src/providers/anthropic-usage.ts	1
@@ -874,7 +874,7 @@ packages/ai/src/providers/clean-for-gemini.ts	4
 packages/ai/src/providers/google-shared.ts	1
 packages/ai/src/providers/mistral.ts	1
 packages/ai/src/providers/openai-chatgpt-responses-protocol.ts	1
-packages/ai/src/providers/openai-chatgpt-responses.ts	14
+packages/ai/src/providers/openai-chatgpt-responses.ts	13
 packages/ai/src/providers/openai-completions.ts	1
 packages/ai/src/providers/openai-reasoning-effort.ts	5
 packages/ai/src/providers/openai-responses-shared.ts	4
@@ -935,7 +935,6 @@ packages/media-core/src/read-byte-stream-with-limit.ts	1
 packages/memory-host-sdk/src/host/batch-error-utils.ts	1
 packages/memory-host-sdk/src/host/batch-http.ts	2
 packages/memory-host-sdk/src/host/batch-output.ts	1
-packages/memory-host-sdk/src/host/batch-upload.ts	1
 packages/memory-host-sdk/src/host/config-utils.ts	2
 packages/memory-host-sdk/src/host/memory-schema-recall.ts	1
 packages/memory-host-sdk/src/host/memory-schema.ts	7
@@ -1386,7 +1385,7 @@ src/cli/exec-policy-cli.ts	1
 src/cli/gateway-cli/dev.ts	1
 src/cli/gateway-cli/register.ts	4
 src/cli/gateway-cli/run.ts	3
-src/cli/gateway-cli/suspend-cli.ts	2
+src/cli/gateway-cli/suspend-cli.ts	1
 src/cli/logs-cli.ts	1
 src/cli/models-cli.ts	1
 src/cli/native-hook-relay-cli.ts	1
@@ -2252,7 +2251,6 @@ ui/src/lib/board/widget-sandbox-host.ts	1
 ui/src/lib/chat/message-extract.ts	5
 ui/src/lib/chat/message-normalizer.ts	2
 ui/src/lib/chat/outbox-store-codec.ts	1
-ui/src/lib/chat/outbox-store.ts	1
 ui/src/lib/chat/tool-cards.ts	1
 ui/src/lib/config/config-draft-model.ts	2
 ui/src/lib/keyboard-shortcuts.ts	1

@@ -6,6 +6,7 @@ import {
   stopSession,
   type SessionStopRequest,
 } from "../../sessions/session-controller.stop.js";
+import { waitForUserStopPersistence } from "../chat-abort-lifecycle-internal.js";
 
 export async function stopEmbeddedSessionRun(params: {
   embeddedRun: ActiveEmbeddedRunOwner;
@@ -59,7 +60,7 @@ export async function stopEmbeddedSessionRun(params: {
     continueChildStop: () => parentStatus === "aborted",
   }).completed;
   if (aborted) {
-    await params.persist(embeddedRun);
+    await waitForUserStopPersistence(params.persist(embeddedRun));
   }
   return { aborted, descendants };
 }

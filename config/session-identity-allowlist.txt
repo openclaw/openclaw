@@ -270,7 +270,7 @@ src/agents/bash-tools.exec-cron-grant.ts	2
 src/agents/bash-tools.exec-host-gateway.ts	1
 src/agents/bash-tools.exec-host-node-policy.ts	2
 src/agents/bash-tools.exec-host-shared.ts	3
-src/agents/cli-output-events.ts	4
+src/agents/cli-output-events.ts	2
 src/agents/cli-output-stream.ts	2
 src/agents/cli-runner.ts	1
 src/agents/cli-runner/cli-live-session-registry.ts	2
@@ -504,7 +504,6 @@ src/agents/tools/sessions-access.ts	3
 src/agents/tools/sessions-control-authority.ts	12
 src/agents/tools/sessions-history-tool.ts	2
 src/agents/tools/sessions-list-tool.ts	2
-src/agents/tools/sessions-resolution.ts	2
 src/agents/tools/sessions-search-tool.ts	7
 src/agents/tools/sessions-send-communication-endpoint.ts	2
 src/agents/tools/sessions-send-communication.ts	23
@@ -607,7 +606,7 @@ src/channels/turn/admitting-gateway-delivery.ts	1
 src/channels/turn/direct-delivery-custody.ts	1
 src/cli/daemon-cli/install-restore-cli.ts	1
 src/cli/daemon-cli/lifecycle-unmanaged.ts	3
-src/cli/daemon-cli/restart-health-diagnostics.ts	3
+src/cli/daemon-cli/restart-health-diagnostics.ts	2
 src/cli/devices-cli.runtime.ts	1
 src/cli/gateway-cli/run-loop-request.ts	1
 src/cli/gateway-cli/systemd-activation.ts	2
@@ -655,8 +654,6 @@ src/commands/doctor-telegram-general-topic-conversations.ts	1
 src/commands/doctor-update-rehearsal-inventory.ts	1
 src/commands/doctor-update-schema-guard.ts	9
 src/commands/doctor/auth-alias-receipt.ts	1
-src/commands/doctor/shared/legacy-cli-session-binding.ts	1
-src/commands/doctor/shared/legacy-config-migrations.qqbot.ts	1
 src/commands/doctor/shared/session-entry-rewrite.ts	2
 src/commands/doctor/shared/session-entry-shape.ts	6
 src/commands/onboard-agent.ts	1

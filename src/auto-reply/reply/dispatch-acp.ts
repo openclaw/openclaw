@@ -494,6 +494,7 @@ export async function tryDispatchAcpReplyCore(
         ctx: params.ctx,
         config: params.cfg,
         sessionKey: params.sessionKey,
+        userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
       })
     ) {
       auditTerminalOutcome = "blocked";

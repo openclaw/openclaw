@@ -584,7 +584,16 @@ Swift cache owner restores timestamps only for byte-identical current inputs;
 generated version metadata stays fresh. Successful scheduled main runs alone
 publish these archives, with a four-minute bounded optional save tail. Signing,
 test selectors, serial simulator execution, and full manual/frozen builds are unchanged.
-The standalone restart helper still builds its own products.
+The Access restart check runs the workflow revision of
+`scripts/ios-access-restart-proof.mjs` with Node and macOS `plutil` against the
+target checkout. Pass the simulator UDID as its only argument. Outside CI the
+helper builds its own products. With `IOS_TEST_BUILD_PREPARED=true`, it reuses
+the existing build. One Xcode invocation runs the same test twice with a fresh
+process each time. Both result records must identify the same two repetitions.
+After a boot wait of at most 120 seconds the verifier checks the installed app,
+test bundle and container against the Swift receipt, including the expiration
+date, integer process IDs and full 64-bit file identities. It removes the
+receipt only when all checks pass.
 The October 15 baseline took 35m51s, including 13m36s in the cold Xcode app build;
 the first natural run populates the new cache, and subsequent natural hits must
 establish the complete-job saving, including archive transfer.

@@ -91,6 +91,8 @@ export type SessionOrigin = {
   avatar?: string;
   accountId?: string;
   threadId?: string | number;
+  threadParentId?: string;
+  policyChannel?: string;
 };
 
 export type SessionDeliveryState =
@@ -271,6 +273,7 @@ type SessionEntryCore = SessionEntryProvenance &
     archivedAt?: number;
     archivedBy?: SessionActor;
     archiveReason?: SessionEntryArchiveReason;
+    $archivedWithParentAt?: number;
     pinnedAt?: number;
     sidebarRoot?: boolean;
     $sidebarParentKey?: string;
@@ -577,6 +580,7 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
     };
     operatorSource?: QueuedOperatorRecoverySource;
     sourcePolicy?: unknown;
+    route?: DeliveryContext & { replyToId?: string };
     scope?: string;
   };
   operatorSources?: Record<

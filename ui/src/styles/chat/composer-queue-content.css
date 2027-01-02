@@ -52,7 +52,7 @@
   grid-template-columns: var(--chat-stack-icon-size) [copy] minmax(0, 1fr) [actions] auto;
   align-items: center;
   column-gap: 8px;
-  min-height: 36px;
+  min-height: 37px;
   padding-block: 4px;
   padding-inline: var(--chat-stack-leading-inset) var(--chat-stack-trailing-inset);
   border-bottom: 1px solid var(--chat-queue-divider);
@@ -161,10 +161,6 @@
   .chat-queue__item:hover:not(.chat-queue__item--editing) {
     background: color-mix(in srgb, var(--text-strong) 3%, var(--chat-queue-row-surface));
   }
-}
-
-.chat-queue__item--steered {
-  --chat-queue-row-surface: var(--chat-queue-surface);
 }
 
 .chat-queue__item--editing {
@@ -431,6 +427,7 @@
 }
 
 .chat-queue__remove:disabled:not([aria-busy="true"]),
+.chat-queue__edit-submit:disabled,
 .chat-queue__more:disabled {
   color: color-mix(in srgb, var(--muted) 34%, transparent);
   cursor: default;
@@ -439,7 +436,7 @@
 .chat-queue__remove:hover:not(:disabled),
 .chat-queue__remove[aria-busy="true"]:hover,
 .chat-queue__more:hover:not(:disabled),
-.chat-queue__edit-submit:hover,
+.chat-queue__edit-submit:hover:not(:disabled),
 .chat-queue__edit-cancel:hover {
   color: var(--text);
   background: var(--surface-hover);

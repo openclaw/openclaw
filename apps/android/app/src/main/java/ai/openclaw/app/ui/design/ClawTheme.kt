@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -21,6 +22,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -32,6 +34,9 @@ internal val clawFontFamily =
     Font(resId = R.font.manrope_600_semibold, weight = FontWeight.SemiBold),
     Font(resId = R.font.manrope_700_bold, weight = FontWeight.Bold),
   )
+
+internal const val LITERAL_TEXT_FEATURES = "'liga' 0"
+internal const val TABULAR_TEXT_FEATURES = "'tnum', $LITERAL_TEXT_FEATURES"
 
 @Immutable
 internal data class ClawColors(
@@ -60,6 +65,14 @@ internal data class ClawColors(
   val codeBg: Color,
   val codeText: Color = text,
   val codeBorder: Color = border,
+  val selectedText: Color = text,
+  val selectedTextMuted: Color = textMuted,
+  val selectedAccent: Color = accent,
+  val primaryEdge: Color = Color.Transparent,
+  val dangerFill: Color = danger,
+  val onDangerFill: Color = primaryText,
+  val hairline: Color = border,
+  val block: Color = surface,
 )
 
 @Immutable
@@ -74,18 +87,24 @@ internal data class ClawSpacing(
   // describe the smaller painted geometry that sits inside it.
   val touchTarget: Dp = 48.dp,
   val control: Dp = 36.dp,
-  val row: Dp = 48.dp,
-  val iconSlot: Dp = 32.dp,
-  val icon: Dp = 18.dp,
+  val row: Dp = 56.dp,
+  val iconSlot: Dp = 36.dp,
+  val icon: Dp = 24.dp,
+  val rowIcon: Dp = 22.dp,
+  val pageGutter: Dp = 8.dp,
+  val reading: Dp = 18.dp,
 )
 
 @Immutable
 internal data class ClawRadii(
   val row: Dp = 6.dp,
-  val control: Dp = 10.dp,
-  val button: Dp = 10.dp,
-  val panel: Dp = 12.dp,
-  val sheet: Dp = 16.dp,
+  val control: Dp = 12.dp,
+  val card: Dp = 16.dp,
+  val button: Dp = 24.dp,
+  val panel: Dp = 22.dp,
+  val message: Dp = 22.dp,
+  val editor: Dp = 26.dp,
+  val sheet: Dp = 28.dp,
   // Full-round for a `control`-height capsule; larger surfaces use `panel`.
   val pill: Dp = 18.dp,
 )
@@ -98,6 +117,7 @@ internal data class ClawTypography(
   val display: TextStyle,
   val title: TextStyle,
   val section: TextStyle,
+  val groupLabel: TextStyle,
   val body: TextStyle,
   val label: TextStyle,
   val caption: TextStyle,
@@ -275,15 +295,71 @@ internal fun clawColorsForTheme(
   accentArgb: Long?,
 ): ClawColors {
   val base = familyColors(dark = dark, family = family)
-  val accent = accentArgb?.let(::Color) ?: return base
-  val accentInk = if (accent.luminance() > 0.179f) Color.Black else Color.White
-  return base.copy(
-    accent = accent,
-    accentSoft = accent.copy(alpha = if (dark) 0.25f else 0.08f).compositeOver(base.canvas),
-    accentBorder = lerp(accent, Color.Black, 0.12f),
-    userMessageSurface = accent.copy(alpha = if (dark) 0.12f else 0.15f).compositeOver(base.canvas),
-    primary = accent,
-    primaryText = accentInk,
+  val accent = accentArgb?.let(::Color) ?: return base.readable(dark)
+  return base
+    .copy(
+      accent = accent,
+      accentSoft = accent.copy(alpha = if (dark) 0.25f else 0.08f).compositeOver(base.canvas),
+      accentBorder = lerp(accent, Color.Black, 0.12f),
+      userMessageSurface = accent.copy(alpha = if (dark) 0.12f else 0.15f).compositeOver(base.canvas),
+      primary = accent,
+      primaryText = inkOn(accent),
+    ).readable(dark)
+}
+
+private const val MIN_TEXT_CONTRAST = 4.5f
+private const val MIN_SHAPE_CONTRAST = 3f
+
+private fun inkOn(fill: Color): Color = if (fill.luminance() > 0.179f) Color.Black else Color.White
+
+private fun contrast(
+  first: Color,
+  second: Color,
+): Float {
+  val a = first.luminance() + 0.05f
+  val b = second.luminance() + 0.05f
+  return maxOf(a, b) / minOf(a, b)
+}
+
+private fun readableOn(
+  surfaces: List<Color>,
+  dark: Boolean,
+  color: Color,
+): Color {
+  val target = if (dark) Color.White else Color.Black
+
+  fun fits(candidate: Color) = surfaces.all { contrast(candidate, it) >= MIN_TEXT_CONTRAST }
+  if (fits(color)) return color
+  val steps = 0..255
+  val step = steps.firstOrNull { fits(target.copy(alpha = it / 255f).compositeOver(color)) } ?: steps.last
+  return target.copy(alpha = step / 255f).compositeOver(color)
+}
+
+private fun ClawColors.readable(dark: Boolean): ClawColors {
+  val surfaces = listOf(canvas, surface, surfaceRaised, surfacePressed, codeBg)
+  val selected = surfaces.map(accentSoft::compositeOver) + userMessageSurface
+
+  fun status(
+    color: Color,
+    soft: Color,
+  ) = readableOn(surfaces.map(soft::compositeOver), dark, color)
+  val tint = readableOn(surfaces, dark, accent)
+  return copy(
+    accent = tint,
+    textMuted = readableOn(surfaces, dark, textMuted),
+    textSubtle = readableOn(surfaces, dark, textSubtle.compositeOver(canvas)),
+    selectedText = readableOn(selected, dark, text),
+    selectedTextMuted = readableOn(selected, dark, textMuted),
+    selectedAccent = readableOn(selected, dark, accent),
+    primaryText = readableOn(listOf(primary), inkOn(primary) == Color.White, primaryText),
+    primaryEdge = if (surfaces.any { contrast(primary, it) < MIN_SHAPE_CONTRAST }) tint else Color.Transparent,
+    success = status(success, successSoft),
+    warning = status(warning, warningSoft),
+    danger = status(danger, dangerSoft),
+    dangerFill = danger,
+    onDangerFill = inkOn(danger),
+    hairline = text.copy(alpha = if (dark) 0.13f else 0.09f),
+    block = text.copy(alpha = if (dark) 0.06f else 0.04f).compositeOver(canvas),
   )
 }
 
@@ -307,7 +383,7 @@ internal fun ClawDesignTheme(
   accentArgb: Long? = null,
   content: @Composable () -> Unit,
 ) {
-  val colors = clawColorsForTheme(dark = dark, family = family, accentArgb = accentArgb)
+  val colors = remember(dark, family, accentArgb) { clawColorsForTheme(dark = dark, family = family, accentArgb = accentArgb) }
 
   CompositionLocalProvider(
     LocalClawColors provides colors,
@@ -325,16 +401,24 @@ internal fun ClawDesignTheme(
 }
 
 private fun clawTypography(fontFamily: FontFamily): ClawTypography {
-  val base = TextStyle(fontFamily = fontFamily, fontWeight = FontWeight.Medium, letterSpacing = 0.sp)
+  val base =
+    TextStyle(
+      fontFamily = fontFamily,
+      fontWeight = FontWeight.Medium,
+      fontFeatureSettings = LITERAL_TEXT_FEATURES,
+      letterSpacing = 0.sp,
+      lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+    )
   return ClawTypography(
-    display = base.copy(fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 28.sp),
-    title = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 17.sp, lineHeight = 22.sp),
-    section = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 18.sp),
-    body = base.copy(fontSize = 14.sp, lineHeight = 19.sp),
-    label = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 18.sp),
-    caption = base.copy(fontSize = 12.sp, lineHeight = 16.sp),
-    captionSmall = base.copy(fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.4.sp),
-    mono = base.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 18.sp),
+    display = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 21.sp, lineHeight = 28.1.sp, letterSpacing = (-0.5).sp),
+    title = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 21.sp, lineHeight = 27.3.sp, letterSpacing = (-0.5).sp),
+    section = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 23.2.sp),
+    groupLabel = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 18.9.sp),
+    body = base.copy(fontSize = 16.sp, lineHeight = 24.sp),
+    label = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 20.sp),
+    caption = base.copy(fontWeight = FontWeight.Normal, fontSize = 13.sp, lineHeight = 18.2.sp),
+    captionSmall = base.copy(fontWeight = FontWeight.Normal, fontSize = 12.sp, lineHeight = 16.2.sp),
+    mono = base.copy(fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 22.sp),
   )
 }
 
@@ -342,12 +426,16 @@ private fun materialTypography(type: ClawTypography) =
   Typography().run {
     copy(
       displayMedium = type.display,
-      headlineSmall = headlineSmall.copy(fontSize = type.section.fontSize),
+      headlineSmall = type.title,
       titleLarge = type.title,
       titleMedium = type.section,
+      titleSmall = type.label,
       bodyLarge = type.body,
+      bodyMedium = type.label.copy(fontWeight = FontWeight.Medium),
+      bodySmall = type.caption,
       labelLarge = type.label,
-      labelSmall = type.caption,
+      labelMedium = type.captionSmall,
+      labelSmall = type.captionSmall,
     )
   }
 
@@ -378,5 +466,5 @@ private fun clawMaterialColorScheme(
     outlineVariant = colors.border,
     scrim = if (dark) Color(0xCC05070B) else Color(0x99101014),
     error = colors.danger,
-    onError = colors.primaryText,
+    onError = colors.onDangerFill,
   )

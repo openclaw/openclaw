@@ -26,7 +26,8 @@ async function readPatch(contents: string, options: Omit<ConfigPatchOptions, "fi
 }
 
 describe("readConfigPatchOperations", () => {
-  it.each(["malformed", "Unicode", "abort", "pre-aborted"])("reads stdin: %s", async (mode) => {
+  const modes = ["malformed", "Unicode", "abort", "pre-aborted", "blank file"];
+  it.each(modes)("reads stdin: %s", async (mode) => {
     const original = Object.getOwnPropertyDescriptor(process, "stdin");
     const scope = new AsyncWorkScope();
     const name = "中文 😀 \uFFFD";
@@ -40,12 +41,21 @@ describe("readConfigPatchOperations", () => {
     }
     Object.defineProperty(process, "stdin", { configurable: true, value: stdin });
     try {
-      const result = scope.run(() => readConfigPatchOperations({ stdin: true }));
-      if (mode === "Unicode") {
+      const warnings: string[] = [];
+      const file = mode === "blank file" ? "   " : undefined;
+      const result = scope.run(() =>
+        readConfigPatchOperations({ stdin: true, file }, (message) => warnings.push(message)),
+      );
+      if (mode === "Unicode" || mode === "blank file") {
         await expect(result).resolves.toMatchObject([{ setPath: ["name"], value: name }]);
       } else {
         await expect(result).rejects.toThrow(mode === "malformed" ? "valid UTF-8" : /abort/i);
       }
+      expect(warnings).toEqual(
+        mode === "blank file"
+          ? [expect.stringContaining("--file is blank. Selected --stdin instead.")]
+          : [],
+      );
       expect(getEventListeners(scope.signal, "abort")).toHaveLength(0);
     } finally {
       stdin.destroy();
