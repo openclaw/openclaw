@@ -109,7 +109,11 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
         skipMaintenance: sessionState.initialSessionEntry !== undefined,
       });
     let persistence = await persistSession(!sessionState.initialSessionEntry);
-    if (persistence.status === "lifecycle-invalidated" && persistence.entry) {
+    if (
+      persistence.status === "lifecycle-invalidated" &&
+      persistence.entry &&
+      !params.opts?.expectedExistingSessionId
+    ) {
       sessionState = await initFastReplySessionState(params);
       persistence = await persistSession(false);
     }
