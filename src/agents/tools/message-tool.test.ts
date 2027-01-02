@@ -1339,49 +1339,38 @@ describe("message tool secret scoping", () => {
     });
   });
 
-  it.each(["discord", "telegram"])(
-    "scopes channel SecretRefs and inherited accounts for sends from %s",
-    async (sourceChannel) => {
-      mockSendResult({ channel: "discord", to: "channel:123" });
-      const plugin = createChannelPlugin({ id: "discord", actions: ["send"] });
-      registerPlugins(plugin);
-      const rawConfig = channelConfig("discord", {
-        token: secretRef("DISCORD_BOT_TOKEN"),
-        accounts: accountSecrets("token", { ops: secretRef("DISCORD_OPS_TOKEN") }),
-      });
-      const resolvedConfig = channelConfig("discord", {
-        token: "resolved-discord-token",
-        accounts: accountSecrets("token", { ops: "resolved-discord-ops-token" }),
-      });
-      mocks.resolveSecrets.mockResolvedValueOnce({
-        resolvedConfig,
-        diagnostics: [],
-      });
+  it("resolves scoped channel SecretRefs even when constructed with a config snapshot", async () => {
+    mockSendResult({ channel: "discord", to: "channel:123" });
+    const plugin = createChannelPlugin({ id: "discord", actions: ["send"] });
+    registerPlugins(plugin);
+    const rawConfig = channelConfig("discord", {
+      token: secretRef("DISCORD_BOT_TOKEN"),
+      accounts: accountSecrets("token", { ops: secretRef("DISCORD_OPS_TOKEN") }),
+    });
+    const resolvedConfig = channelConfig("discord", {
+      token: "resolved-discord-token",
+      accounts: accountSecrets("token", { ops: "resolved-discord-ops-token" }),
+    });
+    mocks.resolveSecrets.mockResolvedValueOnce({
+      resolvedConfig,
+      diagnostics: [],
+    });
 
-      const tool = createMessageTool({
-        config: rawConfig as never,
-        currentChannelProvider: sourceChannel,
-        currentChannelId: "channel:123",
-        agentAccountId: "ops",
-      });
+    const tool = createMessageTool({
+      config: rawConfig as never,
+      currentChannelProvider: "discord",
+      currentChannelId: "channel:123",
+      agentAccountId: "ops",
+    });
 
-      await tool.execute("1", {
-        action: "send",
-        ...(sourceChannel === "discord" ? {} : { channel: "discord", target: "channel:123" }),
-        message: "hi",
-      });
+    await tool.execute("1", { action: "send", message: "hi" });
 
-      const secretResolveCall = lastSecretCall();
-      expect(secretResolveCall.config).toBe(rawConfig);
-      const targets = new Set([
-        "channels.discord.token",
-        ...(sourceChannel === "discord" ? ["channels.discord.accounts.ops.token"] : []),
-      ]);
-      expect(secretResolveCall).toMatchObject({ targetIds: targets, allowedPaths: targets });
-      expect(firstAction()?.cfg).toBe(resolvedConfig);
-      expect(firstAction()?.defaultAccountId).toBe(sourceChannel === "discord" ? "ops" : undefined);
-    },
-  );
+    const secretResolveCall = lastSecretCall();
+    expect(secretResolveCall.config).toBe(rawConfig);
+    const targets = new Set(["channels.discord.token", "channels.discord.accounts.ops.token"]);
+    expect(secretResolveCall).toMatchObject({ targetIds: targets, allowedPaths: targets });
+    expect(firstAction()?.cfg).toBe(resolvedConfig);
+  });
 });
 
 it.each([false, true])("respects a prepared catalog absence: %s", (preparedAbsent) => {

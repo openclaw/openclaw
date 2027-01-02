@@ -20,6 +20,7 @@ import {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import * as turnCapability from "../../gateway/message-action-turn-capability.js";
 import {
+  resolveMessageActionAccountSelection,
   resolveMessageBroadcastAccountPlan,
   validateExplicitMessageAccountSelection,
 } from "../../infra/outbound/message-account-selection.js";
@@ -456,34 +457,34 @@ function* createMessageToolSteps(
           checkResolvedAccount: false,
         }),
       );
-      const scheduledAccountId = await prepareMessageActionAccount({
+      const { scheduledAccountId, selection, accountParams } = await prepareMessageActionAccount({
         grant: scopedGrant,
         cfg: rawConfig,
         params,
         action,
         requestedChannel,
         requestedAccountId,
+        sourceAccountId: agentAccountId,
         hasChannelTurnContext,
         sessionKey: options?.runSessionKey,
         toolContext: effectiveCurrentChannel,
         agentId: resolvedAgentId,
       });
+      const inheritedAccountId =
+        action === "send" &&
+        selection &&
+        effectiveCurrentChannel.currentChannelProvider &&
+        selection.channel !== effectiveCurrentChannel.currentChannelProvider
+          ? undefined
+          : agentAccountId;
       const scope = resolveMessageSecretScope({
-        channel: params.channel,
+        channel: selection?.channel ?? params.channel,
         target: params.target,
         targets: params.targets,
         fallbackChannel: effectiveCurrentChannel.currentChannelProvider,
         accountId: requestedAccountId,
-        fallbackAccountId: scheduledAccountId,
+        fallbackAccountId: scheduledAccountId ?? inheritedAccountId,
       });
-      if (
-        !scope.accountId &&
-        (!scope.channel ||
-          !effectiveCurrentChannel.currentChannelProvider ||
-          scope.channel === effectiveCurrentChannel.currentChannelProvider)
-      ) {
-        scope.accountId = agentAccountId;
-      }
       const unscopedExplicitBroadcast =
         action === "broadcast" &&
         (!requestedChannel || requestedChannel === "all") &&
@@ -517,6 +518,19 @@ function* createMessageToolSteps(
       if (explicitAccountId) {
         scope.accountId = explicitAccountId;
         params.accountId = explicitAccountId;
+      }
+      if (action === "send" && selection) {
+        scope.accountId =
+          resolveMessageActionAccountSelection({
+            cfg: rawConfig,
+            channel: selection.channel,
+            plugin: selection.plugin,
+            action,
+            args: accountParams,
+            accountId: scope.accountId,
+            agentId: resolvedAgentId,
+            gateway,
+          }).accountId ?? undefined;
       }
       const scopedTargets = getScopedChannelsCommandSecretTargets({
         config: rawConfig,

@@ -20,25 +20,39 @@ export async function prepareMessageActionAccount(input: {
   action: ChannelMessageActionName;
   requestedChannel?: string;
   requestedAccountId?: string;
+  sourceAccountId?: string;
   hasChannelTurnContext?: boolean;
   sessionKey?: string;
   toolContext?: ChannelThreadingToolContext;
   agentId?: string;
-}): Promise<string | undefined> {
+}): Promise<{
+  scheduledAccountId?: string;
+  selection?: Awaited<ReturnType<typeof resolveMessageChannelSelection>>;
+  accountParams: Record<string, unknown>;
+}> {
   const { grant, cfg, params, action, requestedChannel, toolContext, agentId } = input;
   let accountParams = params;
+  let selection: Awaited<ReturnType<typeof resolveMessageChannelSelection>> | undefined;
   const routedRead = action === "read" && grant?.discordReadAccountFor !== undefined;
   const routedTurnAccount =
     action !== "broadcast" &&
     input.requestedAccountId &&
     input.hasChannelTurnContext &&
     hasExternalRouteParam(input, params);
+  const routedSendAccount =
+    action === "send" &&
+    input.sourceAccountId &&
+    requestedChannel &&
+    normalizeMessageChannel(requestedChannel) !==
+      normalizeMessageChannel(toolContext?.currentChannelProvider) &&
+    hasExternalRouteParam(input, params);
   if (
     routedRead ||
     routedTurnAccount ||
+    routedSendAccount ||
     (action === "broadcast" && requestedChannel && requestedChannel !== "all")
   ) {
-    const selection = await resolveMessageChannelSelection({
+    selection = await resolveMessageChannelSelection({
       cfg,
       channel: requestedChannel,
       fallbackChannel:
@@ -47,7 +61,7 @@ export async function prepareMessageActionAccount(input: {
       ...(routedRead ? { accountResolution: "read_only" as const } : {}),
     });
     params.channel = selection.channel;
-    if (routedRead && selection.channel === "discord") {
+    if ((routedRead && selection.channel === "discord") || action === "send") {
       accountParams = normalizeMessageActionInput({
         action,
         args: params,
@@ -56,10 +70,16 @@ export async function prepareMessageActionAccount(input: {
       });
     }
   }
-  return grant?.policy.mode === "account"
-    ? (scheduledDiscordReadAccount(grant, action, params.channel, accountParams) ??
-        grant.policy.ownerAccountId)
-    : undefined;
+  const scheduledAccountId =
+    grant?.policy.mode === "account"
+      ? (scheduledDiscordReadAccount(
+          grant,
+          action,
+          selection?.channel ?? params.channel,
+          accountParams,
+        ) ?? grant.policy.ownerAccountId)
+      : undefined;
+  return { scheduledAccountId, selection, accountParams };
 }
 
 export function projectScheduledMessageActionPartialResult(params: {

@@ -8,14 +8,17 @@ import { resolveChannelAccountEnabled } from "../../channels/account-summary.js"
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
-import type { ChannelId } from "../../channels/plugins/types.public.js";
+import type { ChannelId, ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import { assertSecretOwnerAvailable } from "../../secrets/runtime-degraded-state.js";
 import { isAccountEnabled } from "../../shared/account-enabled.js";
+import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { resolveOutboundChannelPlugin } from "./channel-resolution.js";
 import { isConfiguredChannel } from "./channel-selection.js";
+import type { MessageActionInput } from "./message-action-contracts.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
+import { resolveMessageAgentBinding } from "./message-agent-binding.js";
 import { listRuntimeVisibleChannelPlugins } from "./runtime-visible-channels.js";
 
 export type MessageBroadcastAccountPlan = {
@@ -23,6 +26,42 @@ export type MessageBroadcastAccountPlan = {
   candidateChannels: ChannelId[];
   secretChannels: ChannelId[];
 };
+
+export function resolveMessageActionAccountSelection(params: {
+  cfg: OpenClawConfig;
+  channel: ChannelId;
+  plugin: ChannelPlugin;
+  action: ChannelMessageActionName;
+  args: Record<string, unknown>;
+  accountId?: string | null;
+  agentId?: string;
+  gateway?: MessageActionInput["gateway"];
+  gatewayOwnedDelivery?: boolean;
+}) {
+  const { cfg, channel, plugin, action, args, agentId } = params;
+  let accountId = params.accountId;
+  if (!accountId && agentId) {
+    accountId = resolveMessageAgentBinding(
+      cfg,
+      agentId,
+      channel,
+      plugin,
+      readTrimmedStringAlias(args, ["to", "channelId"]),
+    );
+  }
+  const delegatesActionToGateway =
+    Boolean(params.gateway) &&
+    plugin.actions?.resolveExecutionMode?.({ action, args }) === "gateway";
+  if (
+    !accountId &&
+    action === "send" &&
+    !delegatesActionToGateway &&
+    (plugin.outbound?.deliveryMode !== "gateway" || params.gatewayOwnedDelivery === true)
+  ) {
+    accountId = resolveChannelDefaultAccountId({ plugin, cfg });
+  }
+  return { accountId, delegatesActionToGateway };
+}
 
 export async function validateExplicitMessageAccountSelection(params: {
   cfg: OpenClawConfig;
