@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -198,6 +199,11 @@ describe("check-workflows", () => {
       status: 7,
     },
     { store: "installed-private-empty", expected: ["probe", "retained"], status: 13 },
+    {
+      store: "installed-private-inactive-rejected",
+      expected: ["probe", "checkout", "offline"],
+      status: 7,
+    },
     { store: "installed-misplaced", expected: ["probe", "checkout", "offline"], status: 7 },
     {
       store: "npm-acquired-rejected",
@@ -310,7 +316,15 @@ describe("check-workflows", () => {
           vi.unstubAllEnvs();
         }
         const checkout = path.join(retained, "repo-private");
-        const dir = path.join(checkout, "golangenv-system");
+        const systemGo = store === "installed-private-rejected";
+        if (systemGo) {
+          writeCommand(bin, "go", ["exit 1"]);
+        }
+        const systemInstall = systemGo || store === "installed-private-inactive-rejected";
+        const dir = path.join(checkout, systemInstall ? "golangenv-system" : "golangenv-default");
+        if (!systemInstall) {
+          mkdirSync(path.join(dir, ".go/bin"), { recursive: true });
+        }
         mkdirSync(path.join(checkout, ".git"), { recursive: true });
         writeFileSync(path.join(checkout, ".git/HEAD"), rev + "\n");
         writeFileSync(path.join(checkout, ".pre-commit-hooks.yaml"), "- id: actionlint\n");
@@ -444,7 +458,8 @@ describe("check-workflows", () => {
         encoding: "utf8",
         env: {
           PATH: bin,
-          HOME: base,
+          HOME: store === "installed-private-rejected" ? path.join(base, "runner-home") : base,
+          XDG_CACHE_HOME: path.join(base, ".cache"),
           PROBED_STORE: home,
           RETAINED: retained,
           EXPECTED_STORE: rejected
@@ -2122,6 +2137,12 @@ describe("check-workflows", () => {
           expect(overrides(nodeHook)).toBe(warmed);
           expect(overrides(pinned)).toMatch(/^private /u);
           rmSync(inactive.root, { recursive: true });
+          mkdirSync(inactive.bin, { recursive: true, mode: 0o700 });
+          symlinkSync(readlinkSync(node.command), inactive.command);
+          expect(overrides(nodeHook)).toBe(warmed);
+          symlinkSync("../lib/node_modules/other", path.join(inactive.bin, "other"));
+          expect(overrides(nodeHook)).toMatch(/^private /u);
+          rmSync(inactive.root, { recursive: true });
           chmodSync(node.script, 0o770);
           expect(overrides(nodeHook)).toMatch(/^private /u);
           chmodSync(node.script, 0o700);
@@ -2145,6 +2166,10 @@ describe("check-workflows", () => {
           symlinkSync(path.join(caller, "removed"), path.join(stale, "python"));
           expect(overrides({ language_version: "python3.14" })).toBe(warmed);
           expect(overrides({ language_version: "python3.13" })).toMatch(/^private /u);
+          const unknownBin = path.join(stale, "other");
+          symlinkSync("gone", unknownBin);
+          expect(overrides({ language_version: "python3.14" })).toMatch(/^private /u);
+          rmSync(unknownBin);
           const unrelated = path.join(stale, "..", "unexpected");
           symlinkSync("gone", unrelated);
           expect(overrides({ language_version: "python3.14" })).toMatch(/^private /u);

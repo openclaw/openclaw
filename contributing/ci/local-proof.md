@@ -491,7 +491,7 @@ Python environment with a missing interpreter leaves the selected Node hook usab
 The checker inspects files tracked in the commit or the index. To skip an unused
 installation it also verifies the installation marker against the checkout's
 ordered dependencies. An interrupted installation of a different version may
-leave a dangling link in its executable directory. The checker still inspects
+leave a broken Python launcher or npm link. The checker still inspects
 the rest of that tree. Pre-commit can install missing environments in the same
 protected store.
 

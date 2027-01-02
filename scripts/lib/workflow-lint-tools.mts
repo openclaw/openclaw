@@ -1056,7 +1056,7 @@ export function isWindowsVenvLauncherLink(file: string) {
   );
 }
 
-function protectedNodeBinLink(checkout: string, file: string) {
+function protectedNodeBinLink(checkout: string, file: string, selected?: string) {
   const [name] = relative(checkout, file).split(sep);
   if (!name?.startsWith("node_env-")) {
     return false;
@@ -1088,6 +1088,14 @@ function protectedNodeBinLink(checkout: string, file: string) {
       return false;
     }
   }
+  if (selected && !lstatSync(target, { throwIfNoEntry: false })) {
+    const active = join(checkout, selected, basename(bin), basename(file));
+    return (
+      alias ||
+      (lstatSync(active, { throwIfNoEntry: false })?.isSymbolicLink() &&
+        readlinkSync(active) === link)
+    );
+  }
   if (!cachePathAllowed(target, env)) {
     return false;
   }
@@ -1095,7 +1103,7 @@ function protectedNodeBinLink(checkout: string, file: string) {
   return stat.isFile() && (windows || (stat.mode & 0o111) !== 0);
 }
 
-function protectedVenvLink(checkout: string, file: string) {
+function protectedVenvLink(checkout: string, file: string, interrupted: boolean) {
   const bin = dirname(file);
   const env = dirname(bin);
   if (dirname(env) !== checkout || !basename(env).startsWith("py_env-")) {
@@ -1108,6 +1116,13 @@ function protectedVenvLink(checkout: string, file: string) {
     return false;
   }
   const link = readlinkSync(file);
+  if (
+    interrupted &&
+    (isAbsolute(link) || link === basename(link)) &&
+    !statSync(file, { throwIfNoEntry: false })
+  ) {
+    return true;
+  }
   const target = realpathSync(file);
   const stat = lstatSync(target);
   if (!stat.isFile() || !cacheEntryAllowed(target, stat, "execute")) {
@@ -1264,14 +1279,18 @@ function protectedCacheTree(dir: string, environment?: ReturnType<typeof hookEnv
   while (pending.length > 0) {
     const file = pending.pop()!;
     const stat = lstatSync(file, { throwIfNoEntry: false });
-    if (
-      environment &&
-      stat?.isSymbolicLink() &&
-      ((interruptedBins.has(dirname(file)) && !statSync(file, { throwIfNoEntry: false })) ||
-        protectedVenvLink(dir, file) ||
-        protectedNodeBinLink(dir, file))
-    ) {
-      continue;
+    if (environment && stat?.isSymbolicLink()) {
+      const interrupted = interruptedBins.has(dirname(file));
+      if (
+        protectedVenvLink(dir, file, interrupted) ||
+        protectedNodeBinLink(
+          dir,
+          file,
+          interrupted && environment !== "all" ? environment.name : undefined,
+        )
+      ) {
+        continue;
+      }
     }
     if (!stat || !cacheEntryAllowed(file, stat, "execute")) {
       return false;
