@@ -30,6 +30,7 @@ import {
   isReplyPayloadTtsSupplement,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
+import { isSilentReplyText } from "../tokens.js";
 import type { ReplyPayload } from "../types.js";
 import { createBlockReplySource, setBlockReplyDelivery } from "./block-reply-delivery.js";
 import type { BlockReplySource } from "./block-reply-source.types.js";
@@ -248,6 +249,9 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
         block.needsFinalDelivery = false;
       }
     };
+    if (isSilentReplyText(payload.text)) {
+      setReplyPayloadMetadata(payload, { silentReply: true });
+    }
     let visiblePayload = payload;
     if (!params.suppressUserDelivery) {
       const routed = params.shouldRouteToOriginating && routedChannel !== undefined;

@@ -341,12 +341,27 @@ it("hands a helper's result to its ACP parent", { timeout: 180_000 }, async () =
   expect.soft(readByBuiltIn.native).toBe(1);
   expect.soft(readByBuiltIn.consumedPrivately).toBe(true);
 
+  const liveUntilFinal = async (sessionKey: string) => {
+    const events = () => liveEvents.filter((event) => event.includes(sessionKey));
+    await expect
+      .poll(() => events().some((event) => event.includes('"state":"final"')), { timeout: 30_000 })
+      .toBe(true);
+    return events().join("\n");
+  };
   const silent = await finishHelper("silent", "NO_REPLY");
   expect.soft(silent.turns).toHaveLength(1);
   expect.soft(JSON.parse(silent.history)).toHaveLength(1);
   expect.soft(silent.history).toContain("subagent_completion");
   expect.soft(silent.history).not.toContain("NO_REPLY");
-  expect.soft(silent.live).not.toContain("NO_REPLY");
+  expect.soft(await liveUntilFinal(silent.sessionKey)).not.toContain("NO_REPLY");
+
+  const silentPerson = await openChat("silent-person", "NO_REPLY");
+  await gateway.client.request("chat.send", {
+    sessionKey: silentPerson.sessionKey,
+    message: "Hello.",
+    idempotencyKey: "silent-person-message",
+  });
+  expect.soft(await liveUntilFinal(silentPerson.sessionKey)).not.toContain("NO_REPLY");
 
   const failed = await finishHelper("failed", "Answered after the crash.", {}, (sessionKey) =>
     agent.failing.add(sessionKey),

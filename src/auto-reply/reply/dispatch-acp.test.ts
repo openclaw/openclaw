@@ -1707,6 +1707,46 @@ describe("tryDispatchAcpReplyCore", () => {
     },
   );
 
+  it.each([
+    { deliveryMode: "live", routed: false },
+    { deliveryMode: "live", routed: true },
+    { deliveryMode: "final_only", routed: false },
+    { deliveryMode: "final_only", routed: true },
+  ] as const)(
+    "sends nothing for a silent answer ($deliveryMode, routed: $routed)",
+    async ({ deliveryMode, routed }) => {
+      managerMocks.runTurn.mockImplementation(
+        async ({ onEvent }: { onEvent: (event: unknown) => Promise<void> }) => {
+          await onEvent({ type: "text_delta", text: "NO_REPLY", tag: "agent_message_chunk" });
+          await onEvent({ type: "done", status: "completed" });
+        },
+      );
+      const sent: unknown[] = [];
+      const dispatcher = createReplyDispatcher({
+        deliver: async (payload) => {
+          sent.push(payload);
+          return { visibleReplySent: true };
+        },
+      });
+
+      await runDispatch({
+        bodyForAgent: "reply",
+        runId: "silent-run",
+        dispatcher,
+        cfg: createAcpTestConfig({ acp: { enabled: true, stream: { deliveryMode } } }),
+        ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+        shouldRouteToOriginating: routed,
+        ...(routed ? { originatingChannel: "telegram", originatingTo: "telegram:1" } : {}),
+      });
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+
+      expect(sent).toEqual([]);
+      expect(routeMocks.routeReply).not.toHaveBeenCalled();
+      expect(auditMocks.emitAcpAssistantDelta).not.toHaveBeenCalled();
+    },
+  );
+
   it("retains deferred text after media-only block suppression and TTS failure", async () => {
     ttsCapabilityMocks.captionedFinalText = true;
     const text = "Deferred answer.";
