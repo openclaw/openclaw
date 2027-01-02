@@ -18,7 +18,6 @@ import {
 import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-understanding-runtime";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import { resolveBatchedReplyThreadingPolicy } from "openclaw/plugin-sdk/reply-reference";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   getIdentityAliasIds,
   getPrimaryIdentityId,
@@ -78,6 +77,12 @@ import {
   createWhatsAppStatusReactionController,
   type StatusReactionController,
 } from "./status-reaction.js";
+
+const WHATSAPP_MESSAGE_RECEIVED_HOOK_LIMITS = {
+  maxConcurrency: 8,
+  maxQueue: 128,
+  timeoutMs: 2_000,
+};
 
 function mapWhatsAppIngressToTurnAdmission(ingress: WhatsAppInboundAdmission["ingress"]) {
   const reason = ingress.reasonCode;
@@ -380,11 +385,6 @@ export async function processMessage(params: {
     channelConfig?.pluginHooks?.messageReceived ??
     false
   ) {
-    const hookLimits = {
-      maxConcurrency: 8,
-      maxQueue: 128,
-      timeoutMs: resolveTimeoutMs("plugin.whatsapp.message-received-hook", 2_000, hookConfig),
-    };
     const canonical = deriveInboundMessageHookContext(ctxPayload);
     const hookRunner = getGlobalHookRunner();
     if (hookRunner?.hasHooks("message_received")) {
@@ -396,7 +396,7 @@ export async function processMessage(params: {
           ),
         "whatsapp: message_received plugin hook failed",
         undefined,
-        hookLimits,
+        WHATSAPP_MESSAGE_RECEIVED_HOOK_LIMITS,
       );
     }
     fireAndForgetBoundedHook(
@@ -411,7 +411,7 @@ export async function processMessage(params: {
         ),
       "whatsapp: message_received internal hook failed",
       undefined,
-      hookLimits,
+      WHATSAPP_MESSAGE_RECEIVED_HOOK_LIMITS,
     );
   }
 

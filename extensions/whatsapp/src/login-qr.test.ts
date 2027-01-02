@@ -223,7 +223,7 @@ describe("login-qr", () => {
     }
   });
 
-  it("reports the QR deadline without an unhandled rejection during socket startup", async () => {
+  it("returns at the QR deadline and discards a socket that finishes starting later", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const socketReleased = Promise.withResolvers<void>();
     const socketStarting = Promise.withResolvers<void>();
@@ -237,18 +237,29 @@ describe("login-qr", () => {
     const unhandledRejections: unknown[] = [];
     const onUnhandledRejection = (reason: unknown) => unhandledRejections.push(reason);
     process.on("unhandledRejection", onUnhandledRejection);
-    const resultPromise = startQr("qr-timeout-during-socket-startup");
+    const settled = vi.fn();
+    const resultPromise = startQr(accountId, { timeoutMs: 7500 }).then(settled);
     try {
       await socketStarting.promise;
-      await vi.advanceTimersByTimeAsync(5000);
-      await waitForNextTask();
-      socketReleased.resolve();
+      const options = createWaSocketMock.mock.calls[0]?.[2];
+      options?.onQr?.("early-qr");
+      await vi.advanceTimersByTimeAsync(7499);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledExactlyOnceWith({
+        message: "Failed to get QR: Error: Timed out waiting for WhatsApp QR",
+      });
 
-      await expectLoginFailure(
-        resultPromise,
-        "Failed to get QR: Error: Timed out waiting for WhatsApp QR",
+      options?.onQr?.("late-qr");
+      await expect(options?.beforeCredentialPersistence?.()).rejects.toThrow(
+        "WhatsApp login is no longer active.",
       );
+      socketReleased.resolve();
+      await waitForNextTask();
       expect(close).toHaveBeenCalledOnce();
+      expect(waitForWaConnectionMock).not.toHaveBeenCalled();
+      expect(renderQrPngDataUrlMock).not.toHaveBeenCalled();
+      await expect(waitForWebLogin({ accountId })).resolves.toEqual(noActiveResult);
       expect(unhandledRejections).toEqual([]);
     } finally {
       process.off("unhandledRejection", onUnhandledRejection);

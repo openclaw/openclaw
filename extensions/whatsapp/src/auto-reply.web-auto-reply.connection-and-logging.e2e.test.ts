@@ -652,10 +652,11 @@ it.each([false, true])(
 );
 
 it("reconnects on transport stall before the long app-silence window", async () => {
+  setLoadConfigMock({ timeouts: { "plugin.whatsapp.watchdog.transport": 5_000 } });
   await withWatchdog(
-    { heartbeatSeconds: 1, transportTimeoutMs: 30, messageTimeoutMs: 3_000 },
+    { messageTimeoutMs: undefined, watchdogCheckMs: undefined },
     async ({ scripted }) => {
-      await vi.advanceTimersByTimeAsync(36);
+      await vi.advanceTimersByTimeAsync(5_000);
       await Promise.resolve();
       await waitForScriptedListeners(scripted, 2, true);
     },

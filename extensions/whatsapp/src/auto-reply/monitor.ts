@@ -144,7 +144,8 @@ export async function monitorWebChannel(
     Math.max(tuning.messageTimeoutMs ?? WHATSAPP_APPEND_REPLY_MAX_AGE_MS, 60_000),
     WHATSAPP_APPEND_REPLY_MAX_AGE_MS,
   );
-  const watchdogCheckMs = tuning.watchdogCheckMs ?? 60 * 1000;
+  const watchdogCheckMs =
+    tuning.watchdogCheckMs ?? Math.min(60_000, transportTimeoutMs, messageTimeoutMs);
   const controller = new WhatsAppConnectionController({
     cfg,
     accountId: account.accountId,
@@ -277,7 +278,7 @@ export async function monitorWebChannel(
             const minutesSinceTransportActivity = Math.floor(transportSilentMs / 60000);
             const minutesSinceAppActivity = Math.floor((now - appBaselineAt) / 60000);
             const watchdogReason =
-              transportSilentMs > transportTimeoutMs ? "transport-inactive" : "app-silent";
+              transportSilentMs >= transportTimeoutMs ? "transport-inactive" : "app-silent";
             statusController.noteWatchdogStale();
             heartbeatLogger.warn(
               {

@@ -949,8 +949,8 @@ export class WhatsAppConnectionController {
         ? this.params.messageTimeoutMs
         : this.appSilenceTimeoutMs;
       if (
-        transportStaleForMs <= this.params.transportTimeoutMs &&
-        appSilentForMs <= appSilenceTimeoutMs
+        transportStaleForMs < this.params.transportTimeoutMs &&
+        appSilentForMs < appSilenceTimeoutMs
       ) {
         return;
       }

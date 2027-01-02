@@ -331,13 +331,14 @@ export async function startWebLoginWithQr(
   await resetActiveLogin(account.accountId);
 
   const qrReady = createDeferred<LoginQrRaceResult>();
-
+  const startupDeadline = createDeferred<null>();
+  const startup = new AbortController();
+  const timeoutMessage = "Failed to get QR: Error: Timed out waiting for WhatsApp QR";
   const qrTimer = setTimeout(
     () => {
-      qrReady.resolve({
-        outcome: "failed",
-        message: "Failed to get QR: Error: Timed out waiting for WhatsApp QR",
-      });
+      startup.abort(new Error("WhatsApp login is no longer active."));
+      startupDeadline.resolve(null);
+      qrReady.resolve({ outcome: "failed", message: timeoutMessage });
     },
     resolveTimerTimeoutMs(
       opts.timeoutMs,
@@ -346,14 +347,17 @@ export async function startWebLoginWithQr(
     ),
   );
 
-  let sock: WaSocket;
+  let sock: WaSocket | null;
+  let openingSocket: WaSocket | undefined;
   let pendingQr: string | null = null;
   const loginId = randomUUID();
   const operationOwner: { current?: ActiveLogin } = {};
   const beforeCredentialPersistence = async () => {
     const login = operationOwner.current;
     if (!login) {
+      startup.signal.throwIfAborted();
       await beforeBootstrapPersistence();
+      startup.signal.throwIfAborted();
       return;
     }
     opts.assertCredentialPersistenceCurrent?.();
@@ -362,25 +366,40 @@ export async function startWebLoginWithQr(
     }
   };
   try {
-    sock = await createWaSocket(false, Boolean(opts.verbose), {
+    const socketReady = createWaSocket(false, Boolean(opts.verbose), {
       authDir: account.authDir,
       cfg,
       ...socketTiming,
       beforeCredentialPersistence,
       onQr: (qr: string) => {
+        if (startup.signal.aborted) {
+          return;
+        }
         pendingQr = qr;
         const current = activeLogins.get(account.accountId);
         if (current && current.id === loginId) {
           updateLoginQrState(account.accountId, current, qr);
         }
-        clearTimeout(qrTimer);
         qrReady.resolve({ outcome: "qr", qr });
         runtime.log(info("WhatsApp QR received."));
       },
+    }).then(async (opened) => {
+      if (startup.signal.aborted) {
+        closeWaSocket(opened);
+        return null;
+      }
+      openingSocket = opened;
+      await beforeCredentialPersistence();
+      return opened;
     });
+    sock = await Promise.race([socketReady, startupDeadline.promise]);
+    if (!sock) {
+      closeWaSocket(openingSocket);
+      return { message: timeoutMessage };
+    }
   } catch (err) {
     clearTimeout(qrTimer);
-    await resetActiveLogin(account.accountId);
+    closeWaSocket(openingSocket);
     return {
       message: `Failed to start WhatsApp login: ${String(err)}`,
     };
@@ -403,15 +422,6 @@ export async function startWebLoginWithQr(
     beforeCredentialPersistence,
     assertCredentialPersistenceCurrent: opts.assertCredentialPersistenceCurrent,
   };
-  try {
-    await beforeBootstrapPersistence();
-  } catch (err) {
-    clearTimeout(qrTimer);
-    closeWaSocket(sock);
-    return {
-      message: `Failed to start WhatsApp login: ${String(err)}`,
-    };
-  }
   operationOwner.current = nextLogin;
   activeLogins.set(account.accountId, nextLogin);
   if (pendingQr) {
