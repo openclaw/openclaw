@@ -217,10 +217,17 @@ it.each([
   toggle().click();
   show();
   expect(toggle().getAttribute("aria-expanded")).toBe("true");
-  const paragraph = container.querySelector(".chat-thinking p");
+  const paragraph = container.querySelector(".chat-thinking p")!;
+  const textNode = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT).nextNode()!;
+  const range = document.createRange();
+  range.setStart(textNode, 0);
+  range.setEnd(textNode, 8);
+  window.getSelection()?.removeAllRanges();
+  window.getSelection()?.addRange(range);
   thinking(text, 1);
   show();
   expect(container.querySelector(".chat-thinking p")).toBe(paragraph);
+  expect(window.getSelection()?.toString()).toBe("Checking");
   expect(toggle().getAttribute("aria-expanded")).toBe("true");
   if (order === "before") {
     persistReasoning(text, true, { appended, displayed });
@@ -417,12 +424,24 @@ it("keeps persisted tool-step reasoning visible until its run finishes", async (
     );
   for (const index of [0, 1]) {
     agent("thinking", { itemId: `thought-${index}`, text: thoughts[index] }, 1_100 + index * 100);
+    if (index === 0) {
+      show();
+      container
+        .querySelector<HTMLButtonElement>(".chat-reasoning .chat-inline-disclosure")!
+        .click();
+      show();
+    }
     tool(index, "start", 1_150 + index * 100);
     tool(index, "result", 1_160 + index * 100);
   }
   agent("thinking", { itemId: "thought-2", text: thoughts[2] }, 1_300);
   const expectSteps = () => {
     expect(thinkingNodes()).toHaveLength(3);
+    expect(
+      [...container.querySelectorAll(".chat-reasoning .chat-inline-disclosure")].map((button) =>
+        button.getAttribute("aria-expanded"),
+      ),
+    ).toEqual(["true", "false", "false"]);
     expect(
       [...container.querySelectorAll(".chat-thinking, .chat-tool-msg-summary")].map(
         (node) => node.textContent,

@@ -35,6 +35,7 @@ import { carryMovedDisclosures } from "./chat-tool-activity-coalesce.ts";
 import { activityDisclosureCalls } from "./components/chat-activity-projection.ts";
 import { createTranscriptMemo } from "./components/chat-transcript-memo.ts";
 import { getOrCreateSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
+import type { ChatReasoning } from "./tool-stream-contract.ts";
 
 type CachedChatItems = Partial<Pick<TranscriptProjection, "facts" | "parts" | "settled">> & {
   generation: number;
@@ -96,12 +97,18 @@ const chatItemsMetadata = new WeakMap<
     parts?: readonly TranscriptPart[];
   }
 >();
+type TrackedLiveReasoning = {
+  disclosureId: string;
+  runId: string;
+  itemId: string;
+  thinking: string;
+  receipt?: { runId: string; messageId: string };
+  optimistic?: boolean;
+};
+
 const toolCardStateBySession = new Map<string, ToolCardExpansionState>();
 const expandedUserMessagesBySession = new Map<string, Map<string, boolean>>();
-const reasoningDisclosuresBySession = new Map<
-  string,
-  Map<string, { runId: string; thinking: string }>
->();
+const reasoningDisclosuresBySession = new Map<string, Map<string, TrackedLiveReasoning>>();
 const expansionMapVersions = new WeakMap<ReadonlyMap<string, unknown>, number>();
 const expansionListeners = new WeakMap<ReadonlyMap<string, unknown>, Set<() => void>>();
 const explicitToolExpansions = new WeakMap<ReadonlyMap<string, unknown>, Set<string>>();
@@ -623,70 +630,218 @@ function getReasoningDisclosures(sessionKey: string) {
   return getOrCreateSessionCacheValue(reasoningDisclosuresBySession, sessionKey, () => new Map());
 }
 
+function hasOpenReasoningDisclosure(expanded: ReadonlyMap<string, boolean>): boolean {
+  for (const [key, open] of expanded) {
+    if (open && key.startsWith("reasoning:")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function syncReasoningExpansionState(
   sessionKey: string,
   items: readonly (ChatItem | MessageGroup)[],
+  reasoning: ChatReasoning | null | undefined,
   isFilteredProjection = false,
 ): void {
   if (isFilteredProjection) {
     return;
   }
-  const previous = getReasoningDisclosures(sessionKey);
-  const current = new Map<string, { runId: string; thinking: string }>();
-  for (const item of items) {
-    if (item.kind === "stream") {
-      const thinking = item.thinking?.trim();
-      if (thinking) {
-        current.set(`reasoning:${item.key}`, { runId: item.runId ?? "", thinking });
+  const expanded = getExpandedUserMessages(sessionKey);
+  const tracked = getReasoningDisclosures(sessionKey);
+  if (tracked.size === 0 && !hasOpenReasoningDisclosure(expanded)) {
+    return;
+  }
+  const liveByItemId = new Map<string, TrackedLiveReasoning>();
+  const receiptByItemId = new Map<string, { runId: string; messageId: string }>();
+  if (reasoning) {
+    const active = activeChatReasoning(reasoning);
+    const liveIndex = active ? findLiveStreamIndex(items) : -1;
+    const liveItem = liveIndex >= 0 ? items[liveIndex] : undefined;
+    const liveStreamKey = liveItem?.kind === "stream" ? liveItem.key : undefined;
+    for (const entry of reasoning.items) {
+      if (entry.receipt) {
+        receiptByItemId.set(entry.itemId, {
+          runId: entry.receipt.runId,
+          messageId: entry.receipt.messageId,
+        });
       }
-    } else if (item.kind === "group" && item.role === "assistant") {
-      for (const entry of item.messages) {
-        const thinking = extractThinkingCached(entry.message)?.trim();
-        if (thinking) {
-          const runId = readChatThreadMessageIdentity(entry.message)?.runId ?? item.runId ?? "";
-          current.set(`reasoning:${entry.key}`, { runId, thinking });
+      const thinking = entry.text.trim();
+      if (!thinking) {
+        continue;
+      }
+      const disclosureId =
+        entry === active
+          ? liveStreamKey
+            ? `reasoning:${liveStreamKey}`
+            : undefined
+          : entry.receipt?.persisted
+            ? undefined
+            : `reasoning:reasoning:${reasoning.runId}:${entry.itemId}`;
+      if (!disclosureId) {
+        continue;
+      }
+      liveByItemId.set(entry.itemId, {
+        disclosureId,
+        runId: reasoning.runId,
+        itemId: entry.itemId,
+        thinking,
+        receipt: entry.receipt
+          ? { runId: entry.receipt.runId, messageId: entry.receipt.messageId }
+          : undefined,
+      });
+    }
+  }
+
+  const retired: TrackedLiveReasoning[] = [];
+  for (const [key, prev] of tracked) {
+    if (prev.optimistic) {
+      if (expanded.get(prev.disclosureId) !== true) {
+        tracked.delete(key);
+      } else {
+        retired.push(prev);
+      }
+      continue;
+    }
+    const current = reasoning?.runId === prev.runId ? liveByItemId.get(prev.itemId) : undefined;
+    if (current) {
+      if (current.disclosureId !== prev.disclosureId) {
+        if (expanded.get(prev.disclosureId) === true) {
+          writeExpansionState(expanded, current.disclosureId, true);
+          deleteExpansionState(expanded, prev.disclosureId);
+          tracked.set(key, current);
+        } else {
+          tracked.delete(key);
         }
+      } else if (expanded.get(prev.disclosureId) !== true) {
+        tracked.delete(key);
+      } else {
+        prev.thinking = current.thinking;
+        prev.receipt = current.receipt ?? prev.receipt;
+      }
+      continue;
+    }
+    if (reasoning?.runId === prev.runId) {
+      prev.receipt = receiptByItemId.get(prev.itemId) ?? prev.receipt;
+    }
+    if (expanded.get(prev.disclosureId) === true) {
+      retired.push(prev);
+    } else {
+      tracked.delete(key);
+    }
+  }
+
+  for (const [itemId, live] of liveByItemId) {
+    const key = `${live.runId}\u0000${itemId}`;
+    if (expanded.get(live.disclosureId) === true && !tracked.has(key)) {
+      tracked.set(key, live);
+    }
+  }
+
+  if (retired.length === 0) {
+    return;
+  }
+
+  const targetRunIds = new Set<string>();
+  for (const entry of retired) {
+    if (entry.runId) {
+      targetRunIds.add(entry.runId);
+    }
+    if (entry.receipt?.runId) {
+      targetRunIds.add(entry.receipt.runId);
+    }
+  }
+  const candidates: Array<{
+    disclosureId: string;
+    id?: string;
+    runId: string;
+    thinking: string;
+  }> = [];
+  const presentOptimistic = new Set<string>();
+  let nonMatchingGroups = 0;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!;
+    if (item.kind !== "group") {
+      continue;
+    }
+    if (item.role !== "assistant") {
+      if (candidates.length > 0 || nonMatchingGroups >= 4) {
+        break;
+      }
+      continue;
+    }
+    let matchedGroup = false;
+    for (const entry of item.messages) {
+      const disclosureId = `reasoning:${entry.key}`;
+      const identity = readChatThreadMessageIdentity(entry.message);
+      const runId = identity?.runId ?? item.runId ?? "";
+      if (runId && !targetRunIds.has(runId)) {
+        continue;
+      }
+      matchedGroup = true;
+      const thinking = extractThinkingCached(entry.message)?.trim();
+      if (!thinking) {
+        continue;
+      }
+      if (!identity?.id) {
+        presentOptimistic.add(disclosureId);
+      }
+      candidates.push({ disclosureId, id: identity?.id, runId, thinking });
+    }
+    if (!matchedGroup) {
+      if (candidates.length > 0 || ++nonMatchingGroups >= 4) {
+        break;
       }
     }
   }
-  if (previous.size > 0 && current.size > 0) {
-    const expanded = getExpandedUserMessages(sessionKey);
-    const added = [...current.entries()].filter(([id]) => !previous.has(id) && !expanded.has(id));
-    if (added.length > 0) {
-      const matchUnique = (
-        predicate: (candidate: { runId: string; thinking: string }) => boolean,
-      ) => {
-        const matches = added.filter(([, candidate]) => predicate(candidate));
-        return matches.length === 1 ? matches[0]![0] : undefined;
-      };
-      for (const [id, source] of previous) {
-        if (current.has(id) || expanded.get(id) !== true) {
-          continue;
-        }
-        const target =
-          (source.runId
-            ? matchUnique(
-                (candidate) =>
-                  candidate.runId === source.runId && candidate.thinking === source.thinking,
-              )
-            : undefined) ??
-          matchUnique((candidate) => candidate.thinking === source.thinking) ??
-          (source.runId
-            ? matchUnique(
-                (candidate) =>
-                  candidate.runId === source.runId &&
-                  candidate.thinking.startsWith(source.thinking),
-              )
-            : undefined);
-        if (target) {
-          writeExpansionState(expanded, target, true);
+
+  const claimed = new Set<string>();
+  for (const entry of retired) {
+    const trackKey = `${entry.runId}\u0000${entry.itemId}`;
+    if (entry.optimistic && presentOptimistic.has(entry.disclosureId)) {
+      continue;
+    }
+    const available = candidates.filter(
+      (candidate) =>
+        !claimed.has(candidate.disclosureId) &&
+        candidate.disclosureId !== entry.disclosureId &&
+        !expanded.has(candidate.disclosureId),
+    );
+    const receipt = entry.receipt;
+    let target = receipt
+      ? available.find(
+          (candidate) => candidate.id === receipt.messageId && candidate.runId === receipt.runId,
+        )
+      : undefined;
+    if (!target && entry.runId) {
+      const exact = available.filter(
+        (candidate) => candidate.runId === entry.runId && candidate.thinking === entry.thinking,
+      );
+      if (exact.length === 1) {
+        target = exact[0];
+      } else if (exact.length === 0) {
+        const prefixed = available.filter(
+          (candidate) =>
+            candidate.runId === entry.runId && candidate.thinking.startsWith(entry.thinking),
+        );
+        if (prefixed.length === 1) {
+          target = prefixed[0];
         }
       }
     }
-  }
-  previous.clear();
-  for (const [id, value] of current) {
-    previous.set(id, value);
+    if (target) {
+      claimed.add(target.disclosureId);
+      writeExpansionState(expanded, target.disclosureId, true);
+      if (target.id) {
+        tracked.delete(trackKey);
+      } else {
+        entry.disclosureId = target.disclosureId;
+        entry.optimistic = true;
+      }
+    } else if (reasoning?.runId !== entry.runId && !entry.optimistic) {
+      tracked.delete(trackKey);
+    }
   }
 }
 
