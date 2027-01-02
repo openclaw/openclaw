@@ -3,6 +3,7 @@ import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.j
 import { isCronWithinActiveHours, OUTSIDE_CRON_ACTIVE_HOURS } from "../active-hours.js";
 import { isCronActiveJobMarkerCurrent } from "../active-jobs.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
+import { CronDeliveryAuthorityError } from "../delivery-attempt-fence.js";
 import { cronHostRefusal } from "../host-refusal.js";
 import {
   assertCronOccurrenceHumanOwner,
@@ -324,6 +325,22 @@ export async function executeJobCore(
     let effectiveJob = job;
     let triggerEval: CronTriggerEvalOutcome | undefined;
     if (job.trigger) {
+      const fence = options?.deliveryAttemptFence;
+      const receipt = fence?.standingGrantAuthority?.handle;
+      if (
+        fence &&
+        receipt &&
+        !job.agentId?.trim() &&
+        occurrence.agentId &&
+        receipt.agentId !== tryResolveCronJobEffectiveAgentId(job, occurrence.agentId)
+      ) {
+        throw new CronDeliveryAuthorityError(
+          receipt.receiptId,
+          "cron delivery owner retired",
+          job.id,
+          fence,
+        );
+      }
       const evaluator = state.deps.evaluateCronTrigger;
       if (!evaluator) {
         return {

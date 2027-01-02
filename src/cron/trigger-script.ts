@@ -3,13 +3,11 @@ import {
   resolveAdmittedRunActiveAssertion,
   type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
-import { resolveAgentEntry } from "../agents/agent-scope-config.js";
 import {
   resolveAgentConfig,
   resolveAgentDir,
   resolveAgentWorkspaceDir,
   resolveDefaultAgentId,
-  tryResolveAmbientOwnerAgentId,
 } from "../agents/agent-scope.js";
 import { createOpenClawCodingToolsInternalAsync } from "../agents/agent-tools.async.js";
 import type { HookContext } from "../agents/agent-tools.before-tool-call.js";
@@ -62,16 +60,11 @@ import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-reque
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { isExactToolGrant, type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
-import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
-import { describeUnavailableCronAgent } from "./agent-availability.js";
-import { tryResolveCronJobEffectiveAgentId } from "./agent-id.js";
-import { CronDeliveryAuthorityError } from "./delivery-attempt-fence.js";
 import { readScheduledScriptSenderBit } from "./execution-context-registry.js";
 import { CronHostRefusalError } from "./host-refusal.js";
 import { resolveCronAgentConfig } from "./isolated-agent/run-config.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
 import { prepareCronRunAdmission } from "./run-admission.js";
-import { SCHEDULED_PARENT_UNAVAILABLE_ERROR } from "./scheduled-occurrence.js";
 import { resolveCronOwnerSender } from "./scheduled-owner-sender.js";
 import {
   cronCreatorChannelRefusal,
@@ -201,34 +194,17 @@ function resolveTriggerAgentId(
   if (job.agentId?.trim()) {
     return normalizeAgentId(job.agentId);
   }
-  const systemAgentId = job.occurrenceAgentId
-    ? normalizeAgentId(job.occurrenceAgentId)
-    : tryResolveAmbientOwnerAgentId(config);
+  const occurrenceAgentId = job.occurrenceAgentId;
   const namesAnotherAgent = [
     job.sessionKey,
     resolveCronSessionTargetSessionKey(job.sessionTarget),
   ].some((key) => {
     const agentId = parseAgentSessionKey(key)?.agentId;
-    return agentId !== undefined && normalizeAgentId(agentId) !== systemAgentId;
+    return agentId !== undefined && normalizeAgentId(agentId) !== occurrenceAgentId;
   });
-  return systemAgentId && !namesAnotherAgent ? systemAgentId : resolveDefaultAgentId(config);
-}
-
-function resolveTriggerRun(params: Parameters<PrepareTriggerRuntime>[0]) {
-  const agentId = resolveTriggerAgentId(params.runtimeConfig, params);
-  const { agentDefaults, cfgWithAgentDefaults: config } = resolveCronAgentConfig({
-    config: params.runtimeConfig,
-    agentConfigOverride: params.agentId?.trim()
-      ? resolveAgentConfig(params.runtimeConfig, agentId)
-      : undefined,
-  });
-  const sessionKey = resolveCronAgentSessionKey({
-    sessionKey: `cron:${params.jobId}:trigger`,
-    agentId,
-    mainKey: config.session?.mainKey,
-    cfg: config,
-  });
-  return { agentId, agentDefaults, config, sessionKey };
+  return occurrenceAgentId && !namesAnotherAgent
+    ? occurrenceAgentId
+    : resolveDefaultAgentId(config);
 }
 
 async function prepareTriggerRuntime(
@@ -237,7 +213,13 @@ async function prepareTriggerRuntime(
 ): Promise<PreparedTriggerRuntime> {
   const { signal: preparationSignal } = params;
   preparationSignal?.throwIfAborted();
-  const { agentId, agentDefaults, config, sessionKey } = resolveTriggerRun(params);
+  const agentId = resolveTriggerAgentId(params.runtimeConfig, params);
+  const selectedAgentConfig = resolveAgentConfig(params.runtimeConfig, agentId);
+  const agentConfigOverride = params.agentId?.trim() ? selectedAgentConfig : undefined;
+  const { agentDefaults, cfgWithAgentDefaults: config } = resolveCronAgentConfig({
+    config: params.runtimeConfig,
+    agentConfigOverride,
+  });
   const workspaceDirRaw = resolveAgentWorkspaceDir(config, agentId);
   const agentDir = resolveAgentDir(config, agentId);
   const { resolveAcpAgentWorkspaceProvisioningForTurn } =
@@ -263,6 +245,13 @@ async function prepareTriggerRuntime(
   });
 
   const prepare = async (): Promise<PreparedTriggerRuntime> => {
+    const rawSessionKey = `cron:${params.jobId}:trigger`;
+    const sessionKey = resolveCronAgentSessionKey({
+      sessionKey: rawSessionKey,
+      agentId,
+      mainKey: config.session?.mainKey,
+      cfg: config,
+    });
     const sandbox = await resolveSandboxContext({
       config,
       sessionKey,
@@ -547,13 +536,17 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
           operatorRefusalText("automation-script-source-unsupported", "authorize this script"),
         );
       }
+      const occurrenceAgentId =
+        job.payload.kind !== "script" && !job.agentId?.trim() && params.occurrence.agentId
+          ? normalizeAgentId(params.occurrence.agentId)
+          : undefined;
       const request = {
         runtimeConfig: deps.config ? selectLiveRuntimeConfig(deps.config) : readRuntimeConfig(),
         jobId: job.id,
         agentId: job.agentId,
         sessionKey: job.sessionKey,
         sessionTarget: job.sessionTarget,
-        occurrenceAgentId: params.occurrence.agentId,
+        occurrenceAgentId,
         toolsAllow,
         scheduledToolPolicy: resolveCronScheduledToolPolicy({
           toolsAllow,
@@ -567,79 +560,43 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         execTarget: job.toolsAllowExecTarget,
         callerOrigin: job.toolsAllowProvenance?.callerOrigin,
       };
-      const occurrenceAgentId =
-        request.occurrenceAgentId && !job.agentId?.trim()
-          ? normalizeAgentId(request.occurrenceAgentId)
-          : undefined;
-      if (occurrenceAgentId) {
-        const fence = params.deliveryAttemptFence;
-        const receipt = fence?.standingGrantAuthority?.handle;
-        if (
-          fence &&
-          receipt &&
-          receipt.agentId !== tryResolveCronJobEffectiveAgentId(job, occurrenceAgentId)
-        ) {
-          throw new CronDeliveryAuthorityError(
-            receipt.receiptId,
-            "cron delivery owner retired",
-            job.id,
-            fence,
-          );
-        }
-        if (
-          readAgentDatabaseAdmissionRefusal(occurrenceAgentId) ||
-          (occurrenceAgentId !== tryResolveAmbientOwnerAgentId(request.runtimeConfig) &&
-            !resolveAgentEntry(request.runtimeConfig, occurrenceAgentId))
-        ) {
-          throw new Error(describeUnavailableCronAgent(occurrenceAgentId));
-        }
-      }
-      const admitScript = async (
-        run: Pick<PreparedTriggerRuntime["context"], "agentId" | "config" | "sessionKey">,
-        beforePreparation?: true,
-      ) => {
-        const scheduledExecution = await params.occurrence.mint({
-          cfg: run.config,
-          agentId: run.agentId,
-          runId,
-          runSessionKey: run.sessionKey,
-          toolsAllow: request.toolsAllow,
-          ...(beforePreparation ? { beforePreparation } : {}),
-        });
-        const { result: minted } = scheduledExecution;
-        if (minted.status === "fail" && isOwnerAccessMissing(new Error(minted.error))) {
-          throw new CronHostRefusalError(minted.error);
-        }
-        if (
-          minted.status === "ready" &&
-          minted.facts.resources.sandbox.basis.some((basis) => basis !== "agent-config")
-        ) {
-          scheduledExecution.release();
-          throw new TypeError(
-            operatorRefusalText("automation-script-source-unsupported", "authorize this script"),
-          );
-        }
-        return scheduledExecution;
-      };
-      if (!request.agentId?.trim()) {
-        await evaluationScope.wait(async () => {
-          const checked = await admitScript(resolveTriggerRun(request), true);
-          checked.release();
-          if (checked.result.status !== "ready") {
-            throw new Error(
-              checked.result.status === "fail"
-                ? checked.result.error
-                : SCHEDULED_PARENT_UNAVAILABLE_ERROR,
-            );
-          }
-        });
+      if (
+        occurrenceAgentId &&
+        resolveTriggerAgentId(request.runtimeConfig, request) === occurrenceAgentId
+      ) {
+        await evaluationScope.wait(() =>
+          params.occurrence
+            .admitRequester({ agentId: occurrenceAgentId })
+            .catch((error: unknown) => {
+              throw isOwnerAccessMissing(error) ? new CronHostRefusalError(error) : error;
+            }),
+        );
       }
       const { runtime, release } = await resolveCachedRuntime(request, evaluationScope, {
         cancelSignal: params.abortSignal,
         wallClockMs: params.wallClockMs,
       });
       releaseRuntime = release;
-      const scheduledExecution = await admitScript(runtime.context);
+      const scheduledExecution = await params.occurrence.mint({
+        cfg: runtime.context.config,
+        agentId: runtime.context.agentId,
+        runId,
+        runSessionKey: runtime.context.sessionKey,
+        toolsAllow: request.toolsAllow,
+      });
+      const { result: minted } = scheduledExecution;
+      if (minted.status === "fail" && isOwnerAccessMissing(new Error(minted.error))) {
+        throw new CronHostRefusalError(minted.error);
+      }
+      if (
+        minted.status === "ready" &&
+        minted.facts.resources.sandbox.basis.some((basis) => basis !== "agent-config")
+      ) {
+        scheduledExecution.release();
+        throw new TypeError(
+          operatorRefusalText("automation-script-source-unsupported", "authorize this script"),
+        );
+      }
       admission = prepareCronRunAdmission({
         scheduledExecution,
         cfg: runtime.context.config,

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
@@ -178,6 +179,46 @@ describe("scheduled occurrence admission", () => {
       expect.objectContaining({ occurrence: admitted[0] }),
     );
     expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("retires an agent-less condition whose receipt names another agent than its occurrence", async () => {
+    const { state, seen } = harness();
+    state.deps.admitScheduledOccurrence = vi.fn(async () => ({
+      ...unadmittedScheduledOccurrence("matrix"),
+      agentId: "ops",
+    }));
+    const condition = {
+      ...makeCronJob({ payload: payloadFor("command") }),
+      agentId: undefined,
+      trigger: { script: "return { fire: true }" },
+    };
+    const run = (job: CronStoredJob, agentId: string) =>
+      executeJobCore(state, job, undefined, {
+        deliveryAttemptFence: {
+          assertCurrent() {},
+          beforeAttempt: async () => {},
+          standingGrantAuthority: {
+            context: captureOpenClawStateWorkerContext(),
+            handle: {
+              agentId,
+              configRevision: "r1",
+              jobId: job.id,
+              ownerPid: process.pid,
+              ownerStartTime: 0,
+              receiptId: "receipt",
+              startedAtMs: 0,
+              storeKey: "store",
+            },
+            assertCurrent() {},
+          },
+        },
+      });
+    await expect(run(condition, "main")).rejects.toThrow("cron delivery owner retired");
+    expect(seen).toEqual([]);
+    await run(condition, "ops");
+    await run({ ...condition, sessionKey: "agent:main:main" }, "main");
+    await run({ ...condition, agentId: "main" }, "main");
+    expect(seen.filter((call) => call.executor === "evaluateCronTrigger")).toHaveLength(3);
   });
 
   it.each(MATRIX)(

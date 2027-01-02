@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, afterEach, assert, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
+import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import type { CodeModeHeadlessResult } from "../agents/code-mode.js";
 import { loadPreparedInboundPluginRegistry } from "../agents/prepared-model-runtime.inbound-registry.js";
 import { prepareOwnedPluginLoadContext } from "../agents/prepared-model-runtime.plugin-context.js";
@@ -22,14 +22,8 @@ import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-l
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginRegistryOwner } from "../plugins/runtime.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
-import { recordAgentDatabaseAdmissions } from "../state/agent-database-admission.js";
-import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { failedScheduledExecution } from "./scheduled-occurrence.js";
-import {
-  TEST_SCHEDULED_EXECUTION,
-  TEST_SCHEDULED_OCCURRENCE,
-} from "./scheduled-occurrence.test-support.js";
+import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
 type HeadlessParams = Parameters<
@@ -200,12 +194,11 @@ it("borrows the current Gateway plugins for detached conditions before and after
   }
 });
 
-it("runs agent-less conditions and scripts as the system agent unless the session names another", async () => {
-  vi.useFakeTimers({ toFake: ["Date", "performance"] });
+it("evaluates an agent-less condition as the agent its occurrence was admitted for", async () => {
   const workspaces = { main: state.path("main-workspace"), other: state.path("other-workspace") };
   config.agents = {
     ownership: "explicit",
-    defaults: { ...config.agents?.defaults, systemAgent: { agentId: "other" } },
+    defaults: { ...config.agents?.defaults, systemAgent: { agentId: "main" } },
     entries: {
       main: { workspace: workspaces.main },
       other: { workspace: workspaces.other, model: "test/own" },
@@ -215,190 +208,53 @@ it("runs agent-less conditions and scripts as the system agent unless the sessio
     loadPluginMetadataSnapshot({ config, workspaceDir: state.workspaceDir }),
     { config },
   );
-  let condition = true;
   let model: unknown;
   const runtime = createCronScriptRuntime({
     config,
     runHeadless: (params) => {
       model = params.ctx.runtimeConfig?.agents?.defaults?.model;
-      return executeProbe(params, condition);
+      return executeProbe(params, true);
     },
   });
-  const job = { ...invocation("agentless"), agentId: undefined };
-  type Overrides = Partial<Parameters<Runtime["evaluateTrigger"]>[0]>;
-  const evaluate = async (overrides: Overrides) => {
-    condition = true;
-    return await runtime.evaluateTrigger({ ...job, ...overrides });
-  };
-  const run = async (overrides: Overrides) => {
-    const evaluated = await evaluate(overrides);
-    condition = false;
-    return [evaluated, await runtime.executePayload({ ...job, ...overrides })];
-  };
-  const refusal = (error: string) => ({ kind: "error", error: expect.stringContaining(error) });
-  const expectConflictsRefused = async () => {
-    const refused = refusal("AGENT_SELECTION_REQUIRED");
-    expect(await run({ sessionKey: "agent:main:main" })).toMatchObject([refused, refused]);
-    expect(await evaluate({ sessionTarget: "session:agent:main:main" })).toMatchObject(refused);
-  };
+  const admitRequester = vi.fn(TEST_SCHEDULED_OCCURRENCE.admitRequester);
+  const occurrence = { ...TEST_SCHEDULED_OCCURRENCE, agentId: "other", admitRequester };
+  const job = { ...invocation("agentless"), agentId: undefined, occurrence };
 
-  await expectConflictsRefused();
-  const ran = { agentId: "other", sessionKey: "agent:other:cron:agentless:trigger" };
-  const { result } = TEST_SCHEDULED_EXECUTION;
-  assert(result.status === "ready");
-  const { resources } = result.facts;
-  const sandbox = { required: true, basis: ["creator-role" as const] };
-  const sandboxed = { ...result.facts, resources: { ...resources, sandbox } };
-  for (const [minted, error] of [
-    [failedScheduledExecution("requester refused"), "requester refused"],
-    [
-      { ...TEST_SCHEDULED_EXECUTION, result: { ...result, facts: sandboxed } },
-      "authorize this script",
-    ],
-  ] as const) {
-    const releaseRefused = vi.fn();
-    const mint = vi.fn(async () => ({ ...minted, release: releaseRefused }));
-    const denied = refusal(error);
-    expect(await run({ occurrence: { ...TEST_SCHEDULED_OCCURRENCE, mint } })).toMatchObject([
-      denied,
-      denied,
-    ]);
-    const admittedAs = [
-      { agentId: "other", runSessionKey: ran.sessionKey, beforePreparation: true },
-    ];
-    expect(mint.mock.calls).toMatchObject([admittedAs, admittedAs]);
-    expect(releaseRefused).toHaveBeenCalledTimes(2);
-  }
-  const release = vi.fn();
-  const held = { ...TEST_SCHEDULED_EXECUTION, release };
-  const abort = new AbortController();
-  const entered = createDeferred();
-  const admission = createDeferred<typeof held>();
-  const cancelled = evaluate({
-    abortSignal: abort.signal,
-    occurrence: {
-      ...TEST_SCHEDULED_OCCURRENCE,
-      mint: async () => {
-        entered.resolve();
-        return await admission.promise;
-      },
-    },
+  admitRequester.mockRejectedValueOnce(new Error("requester refused"));
+  expect(await runtime.evaluateTrigger(job)).toMatchObject({
+    error: expect.stringContaining("requester refused"),
   });
+  const entered = createDeferred();
+  const pending = createDeferred();
+  const abort = new AbortController();
+  admitRequester.mockImplementationOnce(async () => {
+    entered.resolve();
+    await pending.promise;
+  });
+  const cancelled = runtime.evaluateTrigger({ ...job, abortSignal: abort.signal });
   await entered.promise;
   abort.abort();
   expect(await cancelled).toMatchObject({ kind: "error", code: "aborted" });
-  expect(release).not.toHaveBeenCalled();
-  admission.resolve(held);
-  await nextEventLoopTurn();
-  expect(release).toHaveBeenCalledOnce();
-  const unprepared = createCronScriptRuntime({
-    config,
-    prepareRuntime: async () => {
-      throw new Error("preparation failed");
-    },
-  });
-  expect(
-    await unprepared.evaluateTrigger({
-      ...job,
-      occurrence: { ...TEST_SCHEDULED_OCCURRENCE, mint: async () => held },
-    }),
-  ).toMatchObject(refusal("preparation failed"));
-  expect(release).toHaveBeenCalledTimes(2);
-  expect(Object.values(workspaces).filter((dir) => fs.existsSync(dir))).toEqual([]);
-  const tightened = vi
-    .fn<typeof TEST_SCHEDULED_OCCURRENCE.mint>()
-    .mockResolvedValueOnce(held)
-    .mockResolvedValueOnce({ ...held, result: { ...result, facts: sandboxed } });
-  expect(
-    await evaluate({ occurrence: { ...TEST_SCHEDULED_OCCURRENCE, mint: tightened } }),
-  ).toMatchObject(refusal("authorize this script"));
-  expect(release).toHaveBeenCalledTimes(4);
-
+  pending.resolve();
+  expect(fs.existsSync(workspaces.other)).toBe(false);
+  const ran = { agentId: "other", sessionKey: "agent:other:cron:agentless:trigger" };
   const fired = { kind: "evaluated", fire: true, state: { state: ran } };
-  for (const overrides of [{}, { sessionKey: "agent:other:main" }]) {
-    expect(await run(overrides)).toMatchObject([fired, { kind: "completed", state: ran }]);
+  for (const owned of [{}, { sessionKey: "agent:other:main" }]) {
+    expect(await runtime.evaluateTrigger({ ...job, ...owned })).toMatchObject(fired);
   }
-  expect(fs.existsSync(workspaces.other)).toBe(true);
-  const releaseRan = vi.fn();
-  const mint = vi.fn(async () => ({ ...TEST_SCHEDULED_EXECUTION, release: releaseRan }));
-  expect(
-    await evaluate({
-      sessionTarget: "session:agent:other:main",
-      occurrence: { ...TEST_SCHEDULED_OCCURRENCE, mint },
-    }),
-  ).toMatchObject(fired);
-  expect(mint).toHaveBeenCalledTimes(2);
-  expect(mint.mock.calls).toMatchObject([
-    [{ beforePreparation: true }],
-    [expect.not.objectContaining({ beforePreparation: true })],
-  ]);
-  expect(releaseRan).toHaveBeenCalledTimes(2);
-  await expectConflictsRefused();
-  expect(fs.existsSync(workspaces.main)).toBe(false);
+  expect(admitRequester).toHaveBeenLastCalledWith({ agentId: "other" });
   expect(model).toBeUndefined();
-  const own = { primary: "test/own" };
-  expect(
-    await evaluate({ agentId: "other", occurrence: { ...TEST_SCHEDULED_OCCURRENCE, mint } }),
-  ).toMatchObject(fired);
-  expect(releaseRan).toHaveBeenCalledTimes(3);
-  expect(model).toEqual(own);
-  model = undefined;
-  condition = false;
-  await expectPayload(runtime.executePayload({ ...job, agentId: "other" }), ran);
-  expect(model).toEqual(own);
-  const admitted = { agentId: "main", sessionKey: "agent:main:cron:agentless:trigger" };
-  expect(
-    await run({ occurrence: { ...TEST_SCHEDULED_OCCURRENCE, agentId: "main" } }),
-  ).toMatchObject([
-    { kind: "evaluated", state: { state: admitted } },
-    { kind: "completed", state: admitted },
-  ]);
-  const gone = refusal("cron job agent is unavailable: gone");
-  expect(
-    await run({ occurrence: { ...TEST_SCHEDULED_OCCURRENCE, agentId: "gone" } }),
-  ).toMatchObject([gone, gone]);
-  const admitRecorded = vi.fn(TEST_SCHEDULED_OCCURRENCE.mint);
-  const recorded = (agentId: string, admittedAs = "main") => ({
-    occurrence: { ...TEST_SCHEDULED_OCCURRENCE, agentId: admittedAs, mint: admitRecorded },
-    deliveryAttemptFence: {
-      assertCurrent() {},
-      beforeAttempt: async () => {},
-      standingGrantAuthority: {
-        context: captureOpenClawStateWorkerContext(),
-        handle: {
-          agentId,
-          configRevision: "r1",
-          jobId: "agentless",
-          ownerPid: process.pid,
-          ownerStartTime: 0,
-          receiptId: "receipt",
-          startedAtMs: 0,
-          storeKey: "store",
-        },
-        assertCurrent() {},
-      },
-    },
-  });
-  expect(await run(recorded("main"))).toMatchObject([
-    { kind: "evaluated", state: { state: admitted } },
-    { kind: "completed", state: admitted },
-  ]);
-  const retired = refusal("cron delivery owner retired");
-  admitRecorded.mockClear();
-  expect(await run(recorded("other"))).toMatchObject([retired, retired]);
-  expect(admitRecorded).not.toHaveBeenCalled();
-  expect(
-    await evaluate({ ...recorded("main", "other"), sessionKey: "agent:main:main" }),
-  ).toMatchObject(refusal("AGENT_SELECTION_REQUIRED"));
-  const heldDatabase = { agentId: "main", paths: [], reason: "main is held", repairHint: "wait" };
-  recordAgentDatabaseAdmissions([{ ...heldDatabase, code: "agent-database-held" }]);
-  try {
-    const refused = refusal("main is held");
-    expect(await run(recorded("main"))).toMatchObject([refused, refused]);
-    expect(admitRecorded).not.toHaveBeenCalled();
-  } finally {
-    recordAgentDatabaseAdmissions([]);
+  expect(await runtime.evaluateTrigger({ ...job, agentId: "other" })).toMatchObject(fired);
+  expect(model).toEqual({ primary: "test/own" });
+  const unselected = { kind: "error", error: expect.stringContaining("AGENT_SELECTION_REQUIRED") };
+  for (const conflict of [
+    { sessionKey: "agent:main:main" },
+    { sessionTarget: "session:agent:main:main" as const },
+  ]) {
+    expect(await runtime.evaluateTrigger({ ...job, ...conflict })).toMatchObject(unselected);
   }
+  expect(await runtime.executePayload(job)).toMatchObject(unselected);
+  expect(fs.existsSync(workspaces.main)).toBe(false);
 });
 
 it.each(["gateway", "standalone"] as const)(

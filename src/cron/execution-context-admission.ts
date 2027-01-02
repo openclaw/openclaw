@@ -319,7 +319,7 @@ export async function admitScheduledOccurrence(
             runSessionKey: run.runSessionKey,
             toolsAllow: run.toolsAllow,
             creatorActor: await resolveCronCreatorActor(run.cfg, job, cronExecutionActor(job)),
-            ...(requesterAdmission?.sandboxRequired
+            ...(requesterAdmission?.sandboxRequired && job.trigger && !job.agentId?.trim()
               ? { creatorRoleSandbox: "required" as const }
               : {}),
           },
@@ -357,7 +357,6 @@ export async function admitScheduledOccurrence(
           profileId !== undefined &&
           profileId === job.ownerProfileId;
         if (
-          !run.beforePreparation &&
           result.status === "ready" &&
           (params.trigger === "cron" ||
             result.facts.placement !== "in-session" ||

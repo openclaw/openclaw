@@ -38,7 +38,6 @@ type ScheduledOccurrenceRun = {
   executionSessionDelivery?: DeliveryContext;
   toolsAllow?: ToolGrant<readonly string[]>;
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  beforePreparation?: true;
 };
 
 export type MintedScheduledExecution = Readonly<{

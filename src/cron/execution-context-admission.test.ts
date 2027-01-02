@@ -23,13 +23,6 @@ const prepareSessionGenerationFacts = vi.fn(async (_input: unknown) => ({
   release: generationRelease,
 }));
 
-const telegramCaptures = vi.fn();
-vi.mock("../channels/telegram-posting-restrictions.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("../channels/telegram-posting-restrictions.js")>();
-  telegramCaptures.mockImplementation(actual.captureTelegramPostingRestrictions);
-  return { ...actual, captureTelegramPostingRestrictions: telegramCaptures };
-});
 vi.mock("../config/sessions/session-entry-read-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../config/sessions/session-entry-read-runtime.js")>()),
   readSessionEntryInWorker: (params: { sessionKey: string }) => readSessionEntryInWorker(params),
@@ -94,7 +87,6 @@ async function mint(stored: CronStoredJob) {
 
 beforeEach(() => {
   readSessionEntryInWorker.mockReset();
-  telegramCaptures.mockClear();
   prepareSessionGenerationFacts.mockClear();
   generationRelease.mockReset();
   generationAssert.mockReset();
@@ -162,12 +154,7 @@ describe("admitScheduledOccurrence", () => {
         trigger,
         ingressBoundary: "gateway.hooks.agent",
       });
-      const early = await occurrence.mint({ ...RUN, cfg, beforePreparation: true });
-      early.release();
-      expect(early.result.status).toBe("ready");
-      expect(telegramCaptures).not.toHaveBeenCalled();
       const run = await occurrence.mint({ ...RUN, cfg, executionSessionDelivery });
-      expect(telegramCaptures).toHaveBeenCalledTimes(blocked ? 1 : 0);
       if (sessionTarget === "current") {
         expect(run.result).toMatchObject({ status: "ready", facts: { placement: "child" } });
       }
@@ -312,37 +299,35 @@ describe("admitScheduledOccurrence", () => {
           occurrence.release();
         }
       }
-      setRuntimeConfigSnapshot(cfg);
-      const preparing = await admitScheduledOccurrence({
-        cfg,
-        job: stored,
-        agentId: "main",
-        trigger: "cron",
-      });
-      try {
-        const early = await preparing.mint({ ...RUN, cfg, beforePreparation: true });
-        early.release();
-        expect(early.result).toMatchObject({
-          status: "ready",
-          facts: { resources: { sandbox: { required: false } } },
-        });
-        setRuntimeConfigSnapshot({
-          gateway: {
-            roles: {
-              ...cfg.gateway.roles,
-              definitions: {
-                ...cfg.gateway.roles.definitions,
-                member: { ...cfg.gateway.roles.definitions.member, sandbox: "required" },
-              },
-            },
+      const member = { ...cfg.gateway.roles.definitions.member, sandbox: "required" as const };
+      setRuntimeConfigSnapshot({
+        gateway: {
+          roles: {
+            ...cfg.gateway.roles,
+            definitions: { ...cfg.gateway.roles.definitions, member },
           },
+        },
+      });
+      const condition = { ...stored, agentId: undefined, trigger: { script: "return {};" } };
+      for (const [saved, sandbox] of [
+        [condition, { required: true, basis: ["creator-role"] }],
+        [{ ...condition, agentId: "main" }, { required: false }],
+      ] as const) {
+        const occurrence = await admitScheduledOccurrence({
+          cfg,
+          job: saved,
+          agentId: "main",
+          trigger: "cron",
         });
-        expect((await preparing.mint({ ...RUN, cfg })).result).toMatchObject({
-          status: "ready",
-          facts: { resources: { sandbox: { required: true, basis: ["creator-role"] } } },
-        });
-      } finally {
-        preparing.release();
+        try {
+          expect(occurrence.agentId).toBe("main");
+          expect((await occurrence.mint({ ...RUN, cfg })).result).toMatchObject({
+            status: "ready",
+            facts: { resources: { sandbox } },
+          });
+        } finally {
+          occurrence.release();
+        }
       }
     }));
 
