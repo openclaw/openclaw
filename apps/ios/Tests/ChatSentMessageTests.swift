@@ -450,4 +450,42 @@ struct ChatSentMessageTests {
         #expect(source.sentTitle == "Sent message to Toasts board")
         #expect(source.link == OpenClawChatSessionLink.key(Self.target))
     }
+
+    @Test(.timeLimit(
+        .minutes(1))) func `Send again does nothing once the account behind the card changed`() async throws
+    {
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, sendIndex in
+            guard sendIndex > 0, let id = GatewayWebSocketTestSupport.requestID(from: message) else { return }
+            socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id, payload: "{}")))
+        })
+        let app = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        let gatewayID = "manual|send-again-\(UUID().uuidString)|1"
+        app.connectedGatewayID = gatewayID
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        options.deviceAuthGatewayID = gatewayID
+        try await app.operatorSession.connect(
+            url: #require(URL(string: "ws://send-again.invalid")),
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        let message = OpenClawSentMessageResender.Message(
+            sessionKey: Self.target, sessionID: "s9", text: "Pick the toast fix", runID: "r1:resend")
+        let resender = app.sentMessageResender
+        let before = socket.snapshotSendCount()
+        try await resender.send(message)
+        #expect(socket.snapshotSendCount() == before + 1)
+
+        app.apply(.dropped, to: .operator, route: nil)
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        let changed = socket.snapshotSendCount()
+        await #expect(throws: URLError.self) { try await resender.send(message) }
+        #expect(await resender.isAllowed() == false)
+        #expect(socket.snapshotSendCount() == changed)
+        await app.operatorSession.disconnect()
+    }
 }

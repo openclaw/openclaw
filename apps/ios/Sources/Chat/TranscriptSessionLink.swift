@@ -67,18 +67,21 @@ extension NodeAppModel {
             timeoutMs: 10000), ifCurrentRoute: route)
     }
 
+    /// Bound to the account that loaded the card: after an account change it sends nothing.
     var sentMessageResender: OpenClawSentMessageResender {
-        OpenClawSentMessageResender(
+        let gatewayID = self.chatTranscriptCacheGatewayID
+        let authority = self.operatorAuthorityGeneration
+        return OpenClawSentMessageResender(
             isAllowed: {
-                guard let gatewayID = self.chatTranscriptCacheGatewayID,
-                      let route = await self.operatorSession.currentRoute(ifGatewayID: gatewayID),
-                      let scopes = await self.operatorSession.currentOperatorScopes(ifCurrentRoute: route)
+                guard let gatewayID, let route = await self.operatorSession.currentRoute(ifGatewayID: gatewayID),
+                      let scopes = await self.operatorSession.currentOperatorScopes(ifCurrentRoute: route),
+                      authority == self.operatorAuthorityGeneration
                 else { return false }
                 return ChatSideChat.canCreate(scopes: scopes)
             },
             send: { message in
-                guard let gatewayID = self.chatTranscriptCacheGatewayID,
-                      let route = await self.operatorSession.currentRoute(ifGatewayID: gatewayID)
+                guard let gatewayID, let route = await self.operatorSession.currentRoute(ifGatewayID: gatewayID),
+                      authority == self.operatorAuthorityGeneration
                 else { throw URLError(.notConnectedToInternet) }
                 _ = try await self.operatorSession.request(.init(
                     method: "chat.send",
