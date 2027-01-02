@@ -448,11 +448,15 @@ export async function handleAgentExecutionError(params: {
     toolExecutionStarted: params.toolExecutionStarted,
     config: params.runtimeConfig,
   });
+  const selectedLoginUnavailable = failoverFacts.code === "selected_auth_profile_unavailable";
   // The last candidate's backstop still owns execution settlement. Replace its
   // observation with the same selected attempt used for the reply, never merge resets.
-  const terminalMetadata = failoverFacts.requestedAttemptObservation
-    ? { errorObservation: projectChatErrorDetail(failoverFacts.requestedAttemptObservation) }
-    : undefined;
+  // A missing saved login is a host selection error, not a provider rejection.
+  const terminalMetadata = selectedLoginUnavailable
+    ? { errorObservation: undefined }
+    : failoverFacts.requestedAttemptObservation
+      ? { errorObservation: projectChatErrorDetail(failoverFacts.requestedAttemptObservation) }
+      : undefined;
   if (sharedText) {
     defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
     const result = await settleFailure({ text: sharedText }, terminalMetadata, deferPendingExec);
@@ -469,12 +473,10 @@ export async function handleAgentExecutionError(params: {
     }
     return result;
   }
-  const selectedLoginCopy =
-    failoverFacts.code === "selected_auth_profile_unavailable"
-      ? renderFailoverCodeUserCopy(failoverFacts.code)
-      : undefined;
+  const selectedLoginCopy = selectedLoginUnavailable
+    ? renderFailoverCodeUserCopy(failoverFacts.code)
+    : undefined;
   if (selectedLoginCopy) {
-    // A missing saved login is a host selection error, not a provider rejection.
     return settleFailure({ text: selectedLoginCopy }, { errorObservation: undefined });
   }
   if (!providerRequestError) {

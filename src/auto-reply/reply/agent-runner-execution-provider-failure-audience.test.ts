@@ -675,6 +675,54 @@ describe("provider failures in rooms and direct chats", () => {
     },
   );
 
+  it.each([member, dmMember])(
+    "clears provider errorObservation in $ChatType history when the requested saved login is unavailable",
+    async (sessionCtx) => {
+      const requested = {
+        provider: "openai",
+        model: "requested",
+        reason: "auth",
+        code: "selected_auth_profile_unavailable",
+      } as const;
+      const fallback = {
+        provider: "anthropic",
+        model: "fallback",
+        reason: "server_error",
+        status: 503,
+      } as const;
+      const onTerminalEvent = vi.fn();
+      const followupRun = await admit(sessionCtx);
+      followupRun.run.internalEventExecution = {
+        onStarted: vi.fn(),
+        onTerminal: vi.fn(),
+        onTerminalEvent,
+      };
+      state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+        await params.onAgentEvent?.({
+          stream: "lifecycle",
+          data: {
+            phase: "finishing",
+            error: "503 Service Unavailable",
+            errorObservation: { ...fallback, failoverReason: "server_error" },
+          },
+        });
+        throw new FailoverError("All models failed (2)", {
+          ...fallback,
+          requested,
+          attempts: [requested, fallback],
+        });
+      });
+      const execute = await getExecuteAgentTurnForTest();
+      const result = await execute(createMinimalRunAgentTurnParams({ followupRun, sessionCtx }));
+      expect(result.kind).toBe("final");
+      if (result.kind === "final") {
+        expectMemberNotice(result.payload.text);
+        expect(result.payload.text).not.toMatch(/openclaw configure|Models/iu);
+      }
+      expect(onTerminalEvent.mock.calls.at(-1)?.[0].data.errorObservation).toBeUndefined();
+    },
+  );
+
   it("does not restart an earlier attempt’s relative wait after fallback finishes", async () => {
     const requested = {
       provider: "openai",
