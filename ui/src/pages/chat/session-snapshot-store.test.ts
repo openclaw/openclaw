@@ -270,6 +270,65 @@ describe("persistent chat session snapshots", () => {
     expect(await readSnapshot()).toEqual(queued);
   });
 
+  it("flushes readable rows on disconnect without displacing a queued complete page", async () => {
+    const memory: ChatMessageCache = new Map();
+    const store = makeStore(memory, true);
+    const entry = { id: "answer", seq: 2, transcriptPosition: { source: "history", rawSeq: 2 } };
+    const answer = untimedMessage("assistant", "Saved answer", entry);
+    const prompt = untimedMessage("user", "Readable prompt", { id: "prompt", seq: 3 });
+    const warning = untimedMessage("assistant", "Preview", {
+      ...entry,
+      truncated: true,
+      reason: "oversized",
+    });
+    const complete = { ...snapshot(answer), messages: [answer, prompt], deltaCursor: "saved" };
+    const pending = {
+      ...complete,
+      messages: [boundedHistoryRow(warning), prompt],
+      deltaCursor: "partial",
+    };
+    const earlier = untimedMessage("user", "Earlier preview", {
+      id: "earlier",
+      seq: 1,
+      truncated: true,
+      reason: "oversized",
+    });
+    const first = boundedHistoryRow(earlier);
+    const other = key("agent:main:queued");
+    await store.warm(other);
+    writeSnapshotFixture(store, other, complete);
+    cacheSnapshot(memory, other, pending);
+    cacheSnapshot(memory, sessionKey, { ...pending, messages: [first, ...pending.messages] });
+    await store.flush();
+    expect((await readSnapshot())?.messages).toEqual([earlier, warning, prompt]);
+    const restored: ChatMessageCache = new Map();
+    const reloaded = makeStore(restored, true);
+    const prior = await reloaded.read(sessionKey);
+    assert.isNotNull(prior);
+    cacheSnapshot(restored, sessionKey, prior);
+    const improve = (reply: unknown) =>
+      cacheSnapshot(restored, sessionKey, {
+        ...pending,
+        messages: [first, reply, prompt],
+        pagination: { ...pending.pagination },
+      });
+    improve(
+      untimedMessage("assistant", "Unrelated", {
+        ...entry,
+        transcriptPosition: { source: "other", rawSeq: 2 },
+      }),
+    );
+    expect(restored.get(sessionKey)?.snapshot.messages).toEqual(prior.messages);
+    improve(answer);
+    reloaded.disconnect();
+    await reloaded.whenIdle();
+    expect.soft(await readSnapshot(other)).toEqual(complete);
+    expect(store.readSavedAt(other)).not.toBeNull();
+    const reopened = await readSnapshot();
+    expect(reopened?.messages).toEqual([earlier, answer, prompt]);
+    expect(reopened?.deltaCursor).toBeUndefined();
+  });
+
   it("releases one read scope without retiring another reader or its replacement", () => {
     const first = writer.captureReadScope(sessionKey);
     const second = writer.captureReadScope(sessionKey);

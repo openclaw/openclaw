@@ -18,7 +18,7 @@ import {
   commitCurrentChatHistorySnapshot,
   type ChatHistoryResult,
 } from "./chat-history-snapshot.ts";
-import { chatHistoryRequests } from "./chat-history-state.ts";
+import { chatHistoryRequests, retireChatHistoryRead } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { ChatPaneRuntime } from "./chat-pane-render.ts";
 import {
@@ -450,15 +450,22 @@ describe("stored chat snapshot hydration", () => {
     },
   );
 
-  it.each(["absent", "empty"])(
-    "reopens a readable prompt and size warning with an %s cache",
+  it.each(["absent", "empty", "interrupted"])(
+    "reopens the readable prompt without skipping the missing answer (%s)",
     async (initial) => {
       installTranscriptDomMocks();
       vi.stubGlobal("indexedDB", new IDBFactory());
       const sessionKey = "agent:main:offline-prompt";
       const sessionId = "saved-session";
-      const prompt = { ...row(2, "Readable prompt"), role: "user" };
-      const answer = { ...row(3, "Saved answer"), role: "assistant" };
+      const interrupted = initial === "interrupted";
+      const prompt = {
+        ...row(interrupted ? 3 : 2, "Readable prompt".padEnd(4096, "p")),
+        role: "user",
+      };
+      const answer = {
+        ...row(interrupted ? 2 : 3, "Saved answer".padEnd(6144, "a")),
+        role: "assistant",
+      };
       const warning = {
         ...answer,
         content: "Too large",
@@ -471,9 +478,15 @@ describe("stored chat snapshot hydration", () => {
         nextOffset: 2,
         totalMessages: 3,
       };
+      const opening = interrupted ? [warning, prompt] : [prompt, warning];
+      const complete = interrupted ? [answer, prompt] : [prompt, answer];
+      const held = createDeferred<ChatHistoryResult>();
+      const resumed = createDeferred<ChatHistoryResult>();
+      const newest = row(4, "A newer reply");
+      let recovered = false;
+      const lookup = vi.fn(() => (recovered ? resumed.promise : held.promise));
       const unavailable = createDeferred<{ ok: false; unavailableReason: string }>();
       const exact = vi.fn(() => unavailable.promise);
-      let recovered = false;
       const cursors: unknown[] = [];
       const client = createGatewayBrowserClientFixture({
         request: (method, params) => {
@@ -481,12 +494,22 @@ describe("stored chat snapshot hydration", () => {
             return exact();
           }
           if (asOptionalRecord(params)?.messageId) {
-            return { sessionId, messages: [warning] };
+            return interrupted ? lookup() : { sessionId, messages: [warning] };
           }
           cursors.push(asOptionalRecord(params)?.cursor);
+          if (interrupted && recovered) {
+            return {
+              ...page,
+              messages: [prompt, newest],
+              totalMessages: 4,
+              olderCursor: "older-3",
+              boundedTail: true,
+              deltaCursor: "advanced",
+            };
+          }
           return {
             ...page,
-            messages: [prompt, recovered ? answer : warning],
+            messages: recovered ? complete : opening,
             boundedTail: true,
             deltaCursor: recovered ? "recovered" : "unresolved",
             stateRevision: { sessionInfo: "partial" },
@@ -497,7 +520,16 @@ describe("stored chat snapshot hydration", () => {
       const state = start();
       const store = expectDefined(pane.sessionSnapshotStore, "snapshot store");
       try {
-        await vi.waitFor(() => expect(exact).toHaveBeenCalledOnce());
+        if (interrupted) {
+          await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+          expect(state.chatMessages[1]).toEqual(prompt);
+          state.connected = false;
+          retireChatHistoryRead(state, true);
+          store.disconnect();
+          await store.whenIdle();
+        } else {
+          await vi.waitFor(() => expect(exact).toHaveBeenCalledOnce());
+        }
         if (initial === "empty") {
           cacheChatSessionSnapshot(
             state.chatMessagesBySession,
@@ -513,38 +545,62 @@ describe("stored chat snapshot hydration", () => {
         }
         unavailable.resolve({ ok: false, unavailableReason: "oversized" });
         await vi.waitUntil(() => !chatHistoryRequests(state).historyRead);
-        expect(pendingTailEntry(state.chatMessages[1])).toBe(true);
+        expect(pendingTailEntry(state.chatMessages[interrupted ? 0 : 1])).toBe(true);
         const cached = () =>
           readChatSessionSnapshot(state.chatMessagesBySession, state, { sessionKey });
-        await vi.waitFor(() => expect(cached()?.messages).toEqual([prompt, warning]));
+        if (!interrupted) {
+          await vi.waitFor(() => expect(cached()?.messages).toEqual(opening));
+          await store.flush();
+        }
+        expect.soft(cached()?.messages).toEqual(opening);
         expect(cached()?.deltaCursor).toBeUndefined();
-        await store.flush();
         const saved = await new SessionSnapshotStore().read(
           resolveChatSnapshotKey(state, { sessionKey }),
         );
         expect(saved).toMatchObject({
           sessionId,
-          messages: [prompt, warning],
+          messages: opening,
           pagination: { olderCursor: "older-2", nextOffset: 2 },
         });
         expect(saved?.deltaCursor).toBeUndefined();
         expect(saved?.historyState).toBeUndefined();
-        const offline = createMountedPane(sessionKey, new Map());
-        offline.sessionSnapshotStore = new SessionSnapshotStore(offline.chatMessagesBySession);
+        const memory: ChatMessageCache = new Map();
+        const offline = createMountedPane(sessionKey, memory);
+        const restoredStore = new SessionSnapshotStore(memory);
+        offline.sessionSnapshotStore = restoredStore;
+        observeChatCache(memory, restoredStore);
         try {
           const reopened = startPane(offline);
           await chatHistoryRequests(reopened).initialSnapshotHydration?.promise;
-          expect(reopened.chatMessages).toEqual([prompt, warning]);
+          expect(reopened.chatMessages).toEqual(opening);
           expect(readChatHistoryCursor(reopened)).toBeUndefined();
           recovered = true;
           Object.assign(reopened, { client, connected: true, connectionEpoch: 2 });
           await loadChatHistory(reopened, { startup: true, deferBranches: true });
-          expect(reopened.chatMessages).toEqual([prompt, answer]);
+          if (interrupted) {
+            await restoredStore.flush();
+            const key = resolveChatSnapshotKey(reopened, { sessionKey });
+            const read = () => new SessionSnapshotStore().read(key);
+            expect.soft((await read())?.deltaCursor).toBeUndefined();
+            await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(2));
+            resumed.resolve({ sessionId, messages: [answer] });
+            await vi.waitUntil(() => !chatHistoryRequests(reopened).historyRead);
+            await restoredStore.flush();
+            expect(await read()).toMatchObject({
+              messages: [...complete, newest],
+              deltaCursor: "advanced",
+            });
+          } else {
+            expect(reopened.chatMessages).toEqual(complete);
+          }
           expect(cursors).toEqual([undefined, undefined]);
         } finally {
+          resumed.resolve({});
           offline.disconnectedCallback();
+          await restoredStore.flush();
         }
       } finally {
+        held.resolve({ sessionId, messages: [answer] });
         await dispose();
       }
     },

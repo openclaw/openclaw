@@ -6,13 +6,21 @@ export type PendingGap = (deltaSessionId?: string | null) => HistoryGap | undefi
 
 type TailRetry = { expanded: false; retryLabel: () => string; onRetryFullMessage: () => void };
 export const tailEntryRetries = new WeakMap<object, TailRetry>();
-export const unavailableTailRows = new WeakMap<object, unknown>();
 
 const historyMetadata = (message: unknown) =>
   asNullableRecord(asNullableRecord(message)?.["__openclaw"]);
 
 export const pendingTailEntry = (row: unknown): row is object =>
   historyMetadata(row)?.boundedTail === true;
+
+export function snapshotHistoryRow(message: unknown) {
+  const meta = historyMetadata(message);
+  if (meta?.boundedTail !== true) {
+    return message;
+  }
+  const { boundedTail: _pending, ...metadata } = meta;
+  return { ...asNullableRecord(message), __openclaw: metadata };
+}
 
 export function boundedHistoryRow(message: unknown) {
   const meta = historyMetadata(message);

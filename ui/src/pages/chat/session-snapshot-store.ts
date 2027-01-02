@@ -60,7 +60,10 @@ import type { PreparedSnapshotRecord, SessionSnapshotMetadata } from "./session-
 const CHAT_SNAPSHOT_WRITE_DELAY_MS = 500;
 const CHAT_SNAPSHOT_IDLE_TIMEOUT_MS = 1000;
 
-type PendingSessionState = Parameters<typeof createSnapshotRecord>[1] & { weight: number };
+type PendingSessionState = Parameters<typeof createSnapshotRecord>[1] & {
+  weight: number;
+  ifEmpty?: () => void;
+};
 type SnapshotReadScope = {
   isCurrent: () => boolean;
   dispose: () => void;
@@ -493,19 +496,13 @@ export class SessionSnapshotStore implements ChatCacheObserver {
       return;
     }
     if (snapshot.messages.some(pendingTailEntry)) {
-      const scope = this.captureReadScope(sessionKey);
-      void this.flush()
-        .then(() => this.read(sessionKey))
-        .then((previous) => {
-          if (scope.isCurrent() && previous && previous.sessionId !== snapshot.sessionId) {
-            return this.delete(sessionKey, "cache-eviction");
-          }
-          if (!previous?.messages.length && scope.isCurrent()) {
-            ifEmpty?.();
-          }
-          return undefined;
-        })
-        .then(scope.dispose, scope.dispose);
+      const queued = this.pending.get(sessionKey);
+      const held =
+        queued?.snapshot.sessionId === snapshot.sessionId && queued.snapshot.messages.length;
+      if (!held || queued.ifEmpty) {
+        this.schedule(sessionKey, snapshot, weight, ifEmpty ?? (() => undefined));
+      }
+      void this.flush();
       return;
     }
     discardPrewarmedChatSnapshot(sessionKey);
@@ -567,6 +564,22 @@ export class SessionSnapshotStore implements ChatCacheObserver {
         let weight = 0;
         for (const [sessionKey, state] of pending) {
           pending.delete(sessionKey);
+          if (state.ifEmpty) {
+            const { isCurrent } = scopes.get(sessionKey)!;
+            const previous = await readSnapshotRecord(
+              sessionKey,
+              await readStoredChatSnapshotRecord(sessionKey),
+              isCurrent,
+            );
+            if (isCurrent() && !this.pending.has(sessionKey)) {
+              if (previous && previous.sessionId !== state.snapshot.sessionId) {
+                await this.delete(sessionKey, "cache-eviction");
+              } else if (!previous?.messages.length) {
+                state.ifEmpty();
+              }
+            }
+            continue;
+          }
           const record = await createSnapshotRecord(sessionKey, state);
           if (!record) {
             await this.delete(sessionKey, "cache-eviction");
@@ -577,6 +590,9 @@ export class SessionSnapshotStore implements ChatCacheObserver {
           while (weight > MAX_CACHED_CHAT_WEIGHT) {
             weight -= records.shift()!.metadata.weight;
           }
+        }
+        if (!records.length) {
+          continue;
         }
         const codec = await loadSnapshotRecordCodec();
         if (!codec) {
@@ -649,11 +665,17 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     } while (accepted !== this.writeChain);
   }
 
-  private schedule(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {
+  private schedule(
+    sessionKey: string,
+    snapshot: ChatSessionSnapshot,
+    weight: number,
+    ifEmpty?: () => void,
+  ): void {
     const pending = {
       savedAt: this.readSavedAt(sessionKey) ?? Date.now(),
       snapshot,
       weight,
+      ifEmpty,
     };
     this.pending.delete(sessionKey);
     this.pending.set(sessionKey, pending);
@@ -663,7 +685,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
       totalWeight -= this.pending.get(oldestKey)!.weight;
       this.pending.delete(oldestKey);
     }
-    if (this.cancelScheduledWrite) {
+    if (this.cancelScheduledWrite || this.draining || ifEmpty) {
       return;
     }
     const timer = globalThis.setTimeout(() => {

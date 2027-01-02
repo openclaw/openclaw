@@ -33,7 +33,6 @@ import {
   nativeHistoryMessagePosition,
   pendingTailEntry,
   tailEntryRetries,
-  unavailableTailRows,
   type ChatHistoryPagination,
   type HistoryGap,
   type PendingGap,
@@ -71,14 +70,18 @@ import {
 } from "./chat-history-tool-reconciliation.ts";
 import { isChatRunRecoveryStatus, reconcileChatRunStartup } from "./chat-run-startup.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
-import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 import {
   advanceProjectedInputLeaf,
   getChatSessionProjection,
   publishChatSessionProjectionMessages,
   retireChatSubmissionDisplay,
 } from "./history-merge.ts";
-import { readChatSessionSnapshot, resolveChatSnapshotKey } from "./session-message-cache.ts";
+import {
+  keepFull,
+  readChatSessionSnapshot,
+  resolveChatSnapshotKey,
+  savedEntry,
+} from "./session-message-cache.ts";
 import { lastUserMessageIndex } from "./stream-causal-boundary.ts";
 import {
   hasAssistantStreamPartReplacement,
@@ -507,24 +510,6 @@ export function compactOpeningOverlapsSavedHistory(state: ChatState, result: Cha
 
 type HeldTail = { messages: unknown[]; pagination: ChatHistoryPagination; retainedBoundary?: true };
 
-function savedEntry(row: unknown) {
-  const messageId = persistedMessageEntryId(row);
-  const at = nativeHistoryMessagePosition(row);
-  const seq = readSessionMessageSequence(row);
-  if (!messageId || !at || !seq) {
-    return undefined;
-  }
-  const key = JSON.stringify([messageId, seq, at.source, at.rawSeq, asNullableRecord(row)?.role]);
-  return { messageId, seq, key, source: at.source };
-}
-
-const keepFull = (rows: unknown[], held: unknown[]) =>
-  rows.flatMap((row) => {
-    const entry = pendingTailEntry(row) && savedEntry(row);
-    const saved = entry && held.filter((part) => savedEntry(part)?.key === entry.key);
-    return saved && saved.length && saved.every((m) => boundedHistoryRow(m) === m) ? saved : [row];
-  });
-
 const tailQueues = new WeakMap<() => boolean, object[]>();
 
 export async function recoverTailEntries(
@@ -571,8 +556,7 @@ export async function recoverTailEntries(
     }
     try {
       page = await requestOlderChatHistoryPage(client, key, agentId, query, ownsChat, signal);
-      const warning = page.messages?.find((part) => boundedHistoryRow(part) !== part);
-      if (warning) {
+      if (page.messages?.some((part) => boundedHistoryRow(part) !== part)) {
         const nextLeaf = page.sessionInfo?.activeLeafEntryId;
         if (
           !current() ||
@@ -580,7 +564,7 @@ export async function recoverTailEntries(
           page.windowReset ||
           historySessionId(page) !== sessionId ||
           (nextLeaf !== undefined && leaf !== undefined && nextLeaf !== leaf) ||
-          !page.messages?.every((part) => savedEntry(part)?.key === entry.key)
+          !page.messages.every((part) => savedEntry(part)?.key === entry.key)
         ) {
           return;
         }
@@ -602,7 +586,6 @@ export async function recoverTailEntries(
         ) {
           const oversized = !full.ok && full.unavailableReason === "oversized";
           if (oversized && current() && ownsLeaf() && state.chatMessages.includes(row)) {
-            unavailableTailRows.set(row, warning);
             commit();
           }
           continue;
@@ -679,16 +662,16 @@ export function joinPagedHistoryGap(
   pagination: ChatHistoryPagination,
 ) {
   if (!pendingHistoryGaps.has(state.chatHistoryPagination) || !state.chatMessagesBySession) {
-    return;
+    return undefined;
   }
   const prior = readChatSessionSnapshot(state.chatMessagesBySession, state, state);
   if (!prior || prior.sessionId !== state.currentSessionId || !pagination.hasMore) {
-    return;
+    return undefined;
   }
   const anchor = savedEntry(rawAt(prior.messages, -1));
   if (!anchor || !messages.some((row) => savedEntry(row)?.key === anchor.key)) {
     pendingHistoryGaps.set(pagination, manualGap);
-    return;
+    return undefined;
   }
   return reconcileHistoryTail(state, {
     sameLeaf: false,
@@ -881,9 +864,10 @@ function reconcileHistoryTail(
     previousStart !== null && typeof nextTotal === "number"
       ? nextTotal - previousStart + 1
       : undefined;
+  const resume = (row: unknown) => (pendingTailEntry(row) ? row : boundedHistoryRow(row));
   return {
     retainedBoundary: true,
-    messages: [...prefix, ...messages],
+    messages: [...(boundedTail ? prefix.map(resume) : prefix), ...messages],
     pagination: {
       ...options.previousPagination,
       ...(options.previousPagination.hasMore && boundedTail ? { boundedTail } : {}),

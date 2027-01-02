@@ -429,8 +429,19 @@ test("bounds only the opted-in browser subscription and pages back complete rows
     nextOffset: 2,
   });
   const reopened = makeChatHost({ sessionKey: key, requestHandlers: {} });
-  reopened.request.mockImplementation(read);
+  const answerRead = Promise.withResolvers<void>();
+  reopened.request.mockImplementationOnce(async (method, params) => {
+    await answerRead.promise;
+    return read(method, params);
+  });
   await hydrate(split, reopened);
+  const partial = readChatSessionSnapshot(reopened.chatMessagesBySession!, reopened, {
+    sessionKey: key,
+  });
+  expect
+    .soft([partial?.messages, partial?.deltaCursor, partial?.historyState])
+    .toEqual([split.messages, undefined, undefined]);
+  answerRead.resolve();
   await vi.waitFor(() => expect(reopened.chatMessages).toEqual(ordinary.slice(-2)));
   expect(reopened.request.mock.calls).toMatchObject([
     ["chat.history", { sessionId, messageId, limit: 1 }, expect.anything()],

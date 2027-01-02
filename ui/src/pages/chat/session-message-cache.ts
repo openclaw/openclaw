@@ -4,6 +4,7 @@ import {
   reduceSessionProjection,
 } from "@openclaw/gateway-client/browser";
 import type { MessageReactionSummary, ProgressCard } from "@openclaw/gateway-protocol";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createSignal } from "solid-js";
 import { removePrivateCommandDisplay } from "../../../../src/shared/private-command-display.js";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../../api/types.ts";
@@ -27,13 +28,16 @@ import type {
 } from "./chat-header-viewers-snapshot.ts";
 import type { ChatHistoryCursor, ChatHistoryPagination } from "./chat-history-pagination.ts";
 import {
+  boundedHistoryRow,
   chatHistoryTrimOrder,
+  nativeHistoryMessagePosition,
   pendingTailEntry,
   sameChatHistoryPagination,
+  snapshotHistoryRow,
   trimmedChatHistoryPagination,
-  unavailableTailRows,
 } from "./chat-history-pagination.ts";
 import type { ChatSessionStateSnapshot } from "./chat-session-state-snapshot.ts";
+import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 import type { ChatHistoryState, ChatTranscriptMetadata } from "./chat-transcript-metadata.ts";
 import { createTranscriptMemo } from "./components/chat-transcript-memo.ts";
 import { readChatSessionProjectionScope, reduceChatSessionProjection } from "./history-merge.ts";
@@ -516,6 +520,24 @@ export function clearChatMessagesFromCache(
   deleteChatSnapshot(cache, resolveChatSnapshotKey(host, target), reason);
 }
 
+export function savedEntry(row: unknown) {
+  const messageId = persistedMessageEntryId(row);
+  const at = nativeHistoryMessagePosition(row);
+  const seq = readSessionMessageSequence(row);
+  if (!messageId || !at || !seq) {
+    return undefined;
+  }
+  const key = JSON.stringify([messageId, seq, at.source, at.rawSeq, asNullableRecord(row)?.role]);
+  return { messageId, seq, key, source: at.source };
+}
+
+export const keepFull = (rows: unknown[], held: unknown[]) =>
+  rows.flatMap((row) => {
+    const entry = pendingTailEntry(row) && savedEntry(row);
+    const saved = entry && held.filter((part) => savedEntry(part)?.key === entry.key);
+    return saved && saved.length && saved.every((m) => boundedHistoryRow(m) === m) ? saved : [row];
+  });
+
 export function cacheChatSessionSnapshot(
   cache: ChatMessageCache,
   host: ChatMessageCacheHost,
@@ -531,9 +553,22 @@ export function cacheChatSessionSnapshot(
   const retained =
     existing?.snapshot.sessionId === incoming.sessionId ? existing.snapshot : undefined;
   if (incoming.messages.some(pendingTailEntry)) {
+    const saveRows = (page: ChatSessionSnapshot, rows: unknown[]) => {
+      const { deltaCursor: _cursor, historyState: _history, ...partial } = page;
+      const messages = rows.map(snapshotHistoryRow);
+      cacheChatSessionSnapshot(cache, host, target, { ...partial, messages });
+    };
     if (existing && !retained) {
       deleteChatSnapshot(cache, cacheKey, "cache-eviction");
-    } else if (!retained?.messages.length) {
+    } else if (retained?.messages.length) {
+      if (!retained.deltaCursor) {
+        const rows = retained.messages.map(boundedHistoryRow);
+        const messages = keepFull(rows, incoming.messages);
+        if (messages.some((row, index) => row !== rows[index])) {
+          saveRows(retained, messages);
+        }
+      }
+    } else {
       const pending = boundChatSessionSnapshot(incoming);
       if (pending) {
         const observer = chatCacheObservers.get(cache);
@@ -544,12 +579,8 @@ export function cacheChatSessionSnapshot(
           ) {
             return;
           }
-          const { deltaCursor: _cursor, historyState: _history, ...page } = incoming;
-          const messages = page.messages.map((row) =>
-            pendingTailEntry(row) ? unavailableTailRows.get(row) : row,
-          );
-          if (!messages.includes(undefined) && !page.messages.every(pendingTailEntry)) {
-            cacheChatSessionSnapshot(cache, host, target, { ...page, messages });
+          if (!incoming.messages.every(pendingTailEntry)) {
+            saveRows(incoming, incoming.messages);
           }
         };
         if (!observer) {
