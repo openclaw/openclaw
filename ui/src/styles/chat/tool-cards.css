@@ -103,6 +103,7 @@
 .chat-tool-msg-summary,
 .chat-activity-group__summary {
   font-size: var(--chat-text-size);
+  line-height: round(1.5em, 1px);
 }
 
 .chat-tool-msg-summary :where(span, code, button),
