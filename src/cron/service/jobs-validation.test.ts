@@ -81,11 +81,11 @@ describe("scheduled message edit declarations", () => {
     { ...target, target: "" },
     { ...target, accountId: " " },
     { ...target, action: "delete" },
-  ])("rejects malformed or broadened declarations %j", (target) => {
+  ])("rejects malformed or broadened declarations %j", (declaration) => {
     expect(() =>
       assertExecutionPolicy({
         payload: { kind: "agentTurn", message: "update" },
-        messageEditTargets: [target],
+        messageEditTargets: [declaration],
       }),
     ).toThrow("requires exact channel, accountId, target, and messageId strings");
   });

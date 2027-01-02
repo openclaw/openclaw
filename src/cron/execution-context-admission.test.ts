@@ -562,7 +562,9 @@ describe("admitScheduledOccurrence", () => {
         deliveryAttemptFence: {
           beforeAttempt: async () => {},
           assertCurrent: () => {
-            if (!current) throw new Error("job revision changed");
+            if (!current) {
+              throw new Error("job revision changed");
+            }
           },
         },
       });
