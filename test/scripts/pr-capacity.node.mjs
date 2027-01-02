@@ -432,10 +432,26 @@ describe("read-only maintainer queue", () => {
     const old = { actor: sweeper, label: { name: "status: ⏳ waiting on author" } };
     proof.timeline.unshift({ ...old, event: "labeled", created_at: "2026-12-10T00:00:00Z" });
     proof.timeline.push({ ...old, event: "unlabeled", created_at: "2026-12-31T00:00:00Z" });
-    assert.partialDeepStrictEqual((await scan(h, now, first.next))[0].rows[1], {
+    const approval = async () => (await scan(h, now, first.next))[0].rows[1];
+    const expected = {
       task: "authorize CI",
       since: "2026-12-12T00:00:00.000Z",
+      evidence: [
+        "https://github.com/openclaw/openclaw/actions/runs/81",
+        "https://github.com/openclaw/openclaw/pull/102#issuecomment-10200",
+      ],
+    };
+    assert.partialDeepStrictEqual(await approval(), expected);
+    const marker = proof.comments[0];
+    marker.updated_at = "2026-12-14T00:00:00Z";
+    marker.body = marker.body.replaceAll(now, marker.updated_at);
+    proof.timeline.splice(2, 0, {
+      actor: sweeper,
+      event: "unlabeled",
+      label: proof.pr.labels.pop(),
+      created_at: "2026-12-20T00:00:00Z",
     });
+    assert.partialDeepStrictEqual(await approval(), expected);
     assert.deepEqual(h.writes, []);
   });
 

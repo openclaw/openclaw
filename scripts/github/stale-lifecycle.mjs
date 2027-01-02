@@ -1240,6 +1240,7 @@ export function verifiedMaintainerWait(snapshot, now) {
   );
   const { ci, handoff, marker, task } = observed;
   let { since } = observed;
+  const reviewStart = since < ci.since ? since : handoff.since;
   if (ci.protection) {
     return { state: "unknown" };
   }
@@ -1271,7 +1272,7 @@ export function verifiedMaintainerWait(snapshot, now) {
       return { state: "unknown" };
     }
     if (authorAt) {
-      const resumed = handoff.since > authorAt ? Math.min(handoff.since, cleared) : cleared;
+      const resumed = reviewStart > authorAt ? Math.min(reviewStart, cleared) : cleared;
       since = Math.max(since, resumed);
     }
     for (const request of snapshot.changeRequests) {
@@ -1305,7 +1306,7 @@ export function verifiedMaintainerWait(snapshot, now) {
       task === "review" && marker?.hold === "maintainer_decision" ? "maintainer decision" : task,
     since,
     runId: ci.runId,
-    commentId: handoff.task && marker?.commentId,
+    commentId: reviewStart && marker?.commentId,
   };
 }
 
