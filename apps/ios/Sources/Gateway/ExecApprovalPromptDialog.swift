@@ -27,7 +27,7 @@ struct ChatSessionApproval: View {
                 isResolving: self.submitting || (isSelected && self.appModel.pendingExecApprovalPromptResolving),
                 // A failure for lack of connection is the strip's ("Can’t reach …"); the card only re-enables.
                 error: isSelected && !self.appModel.pendingExecApprovalFailedUnreachable
-                    ? self.appModel.pendingExecApprovalPromptErrorText : nil,
+                    ? self.appModel.pendingExecApprovalFailureText : nil,
                 outcome: outcome,
                 canReview: self.appModel.approvalReviewItem(for: item.prompt) != nil,
                 review: {

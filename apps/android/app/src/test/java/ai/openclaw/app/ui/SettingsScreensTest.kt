@@ -4,8 +4,6 @@ import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.GatewayConnectionProblem
 import ai.openclaw.app.GatewayCronJobSummary
 import ai.openclaw.app.GatewayNodeCapabilityApproval
-import ai.openclaw.app.GatewayUsageProviderSummary
-import ai.openclaw.app.GatewayUsageWindowSummary
 import ai.openclaw.app.LocationMode
 import ai.openclaw.app.appearanceAccentPalette
 import ai.openclaw.app.gateway.parseGatewayUpdateAvailableSummary
@@ -158,30 +156,6 @@ class SettingsScreensTest {
   }
 
   @Test
-  fun cronDetailRefreshRecoversWhenDirtyDraftHasNoLoadedJob() {
-    assertEquals(
-      true,
-      cronDetailRefreshEnabled(
-        isConnected = true,
-        loading = false,
-        hasCurrentJob = false,
-        draftRequiresResolution = true,
-        saveSucceeded = false,
-      ),
-    )
-    assertEquals(
-      false,
-      cronDetailRefreshEnabled(
-        isConnected = true,
-        loading = false,
-        hasCurrentJob = true,
-        draftRequiresResolution = true,
-        saveSucceeded = false,
-      ),
-    )
-  }
-
-  @Test
   fun cronDetailDisposalRetainsTransientStateOnlyForActivityRecreation() {
     assertEquals(false, cronDetailDisposalClearsTransientState(isChangingConfigurations = true))
     assertEquals(true, cronDetailDisposalClearsTransientState(isChangingConfigurations = false))
@@ -204,48 +178,29 @@ class SettingsScreensTest {
     assertEquals(listOf(active), filterCronJobs(listOf(active, paused), "brief", CronJobsListFilter.All))
     assertEquals(listOf(active), filterCronJobs(listOf(active, paused), "", CronJobsListFilter.Active))
     assertEquals(listOf(paused), filterCronJobs(listOf(active, paused), "", CronJobsListFilter.Paused))
-  }
-
-  @Test
-  fun cronDetailDeliveryStatusUsesLocalizedLabelsAndNullFallback() {
-    assertEquals("Delivered", cronJobDeliveryStatusText("delivered"))
-    assertEquals("future-status", cronJobDeliveryStatusText("future-status"))
-    assertEquals("None", cronJobDeliveryStatusText(null))
+    assertEquals(CronJobListState.LastRunFailed, cronJobListState(active.copy(lastRunStatus = "error")))
+    assertEquals(CronJobListState.Paused, cronJobListState(paused.copy(lastRunStatus = "error")))
+    assertEquals(CronJobListState.Running, cronJobListState(paused.copy(lastRunStatus = "error", runningAtMs = 1L)))
   }
 
   @Test
   fun cronSessionTargetsLocalizeClosedCodesAndPreserveCustomTargets() {
-    assertEquals("Main", cronSessionTargetLabel("main"))
-    assertEquals("Isolated", cronSessionTargetLabel("isolated"))
-    assertEquals("Current", cronSessionTargetLabel("current"))
-    assertEquals("session:custom", cronSessionTargetLabel("session:custom"))
+    assertEquals("Main chat", cronSessionTargetLabel("main"))
+    assertEquals("New chat each run", cronSessionTargetLabel("isolated"))
+    assertEquals("Original chat", cronSessionTargetLabel("current"))
+    assertEquals("Original chat", cronSessionTargetLabel("session:custom"))
+    assertEquals("future-target", cronSessionTargetLabel("future-target"))
   }
 
   @Test
-  fun usageAndCronSummariesLocalizeOnlyControlledWords() {
-    val provider =
-      GatewayUsageProviderSummary(
-        displayName = "Provider",
-        plan = "Team Plan",
-        error = null,
-        windows =
-          listOf(
-            GatewayUsageWindowSummary(
-              label = "Custom Window",
-              usedPercent = 25.0,
-              resetAtMs = null,
-            ),
-          ),
-      )
-
-    assertEquals("Team Plan · 75% left Custom Window", usageProviderSubtitle(provider))
-    assertEquals("provider error", usageProviderSubtitle(provider.copy(error = "provider error")))
-    assertEquals("Never", formatUsageUpdated(updatedAtMs = null, nowMs = 60_000))
-    assertEquals("Now", formatUsageUpdated(updatedAtMs = 59_999, nowMs = 60_000))
-    assertEquals("None", formatCronWake(timeMs = null, nowMs = 60_000))
-    assertEquals("Due", formatCronWake(timeMs = 60_000, nowMs = 60_000))
-    assertEquals("Soon", formatCronWake(timeMs = 60_001, nowMs = 60_000))
-    assertEquals("None", formatCronTimestamp(null))
+  fun planLimitsSeparateReachedLimitsFromMissingData() {
+    assertEquals(null, usagePercentLeft(null))
+    assertEquals(0, usagePercentLeft(100.0))
+    assertEquals(1, usagePercentLeft(99.6))
+    assertEquals("5 hours", usageWindowLabel("5h"))
+    assertEquals("Weekly", usageWindowLabel("Week"))
+    assertEquals("Custom Window", usageWindowLabel("Custom Window"))
+    assertEquals("$18.40", usageAmount(18.4, "USD"))
   }
 
   @Test

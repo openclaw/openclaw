@@ -1439,7 +1439,7 @@ it.each(["idle", "active"] as const)(
       },
     });
     admitAndSubscribe(host);
-    onTestFinished(() => setChatQueuePaused(host, false));
+    onTestFinished(() => void setChatQueuePaused(host, false));
 
     await handleAbortChat(host, { scope: "session" });
     expect(parkedChatQueueRows(host)).toEqual(new Set(["sibling", "target"]));
@@ -1481,7 +1481,7 @@ it("holds an unconfirmed follow-up after an offline Stop until Resume", async ()
     requestHandlers: { "chat.send": ack("in_flight") },
   });
   admitAndSubscribe(host);
-  onTestFinished(() => setChatQueuePaused(host, false));
+  onTestFinished(() => void setChatQueuePaused(host, false));
   setChatQueuePaused(host, true);
 
   host.connected = true;

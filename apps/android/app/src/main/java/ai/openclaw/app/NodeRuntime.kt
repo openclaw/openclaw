@@ -3,6 +3,7 @@ package ai.openclaw.app
 import ai.openclaw.app.chat.AndroidClientDatabases
 import ai.openclaw.app.chat.ChatAgentSessionSelectionOwner
 import ai.openclaw.app.chat.ChatCacheScope
+import ai.openclaw.app.chat.ChatCommandOutbox
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatFollowUpMode
@@ -28,6 +29,7 @@ import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionDiffSnapshot
 import ai.openclaw.app.chat.SessionForkResult
 import ai.openclaw.app.chat.SessionRewindResult
+import ai.openclaw.app.chat.SideChats
 import ai.openclaw.app.gateway.DeviceAuthEntry
 import ai.openclaw.app.gateway.DeviceAuthStore
 import ai.openclaw.app.gateway.DeviceIdentityStore
@@ -222,6 +224,8 @@ private const val NODE_APPROVAL_COMMAND_FRESH_MS = 30_000L
 private const val CRON_RUN_TRACKING_POLL_MS = 2_000L
 private const val MIC_LIVE_TEXT_WAIT_MS = 1_000L
 private const val CRON_JOBS_PAGE_SIZE = 200
+private const val CRON_RUNS_PAGE_SIZE = 20
+private const val USAGE_REPORT_TIMEOUT_MS = 60_000L
 private const val CRON_JOBS_MAX_PAGES = 100
 private const val CRON_JOBS_MAX_COUNT = CRON_JOBS_PAGE_SIZE * CRON_JOBS_MAX_PAGES
 private const val USAGE_INCOMPLETE_RETRY_DELAY_MS = 5_000L
@@ -932,9 +936,10 @@ class NodeRuntime internal constructor(
   }
 
   private data class CronActionResult(
-    val message: NativeText,
+    val message: NativeText?,
     val kind: GatewayCronNoticeKind,
     val refresh: Boolean,
+    val runNotStarted: Boolean = false,
   )
 
   internal constructor(
@@ -1313,6 +1318,10 @@ class NodeRuntime internal constructor(
   private val usageSummary = GatewaySummaryOwner<GatewayUsageSummary>()
   val usageState: StateFlow<GatewaySummaryState<GatewayUsageSummary>> = usageSummary.state
   private var usageIncompleteRetryJob: Job? = null
+  private val usageReportLoader = UsageReportLoader(scope, ::requestUsageReport)
+  val usageReportState: StateFlow<UsageReportState> = usageReportLoader.state
+  private val agentUsageReportLoader = UsageReportLoader(scope, ::requestUsageReport)
+  val agentUsageReportState: StateFlow<UsageReportState> = agentUsageReportLoader.state
   private val skillsSummary = GatewaySummaryOwner<List<GatewaySkillSummary>>()
   val skillsState: StateFlow<GatewaySummaryState<List<GatewaySkillSummary>>> = skillsSummary.state
   private val _skillsAgentId = MutableStateFlow<String?>(null)
@@ -1488,6 +1497,9 @@ class NodeRuntime internal constructor(
         _gatewayUpdateAvailable.value = hello.updateAvailable
         chat.onOperatorHello(hello)
         plugins.onConnected(hello.bootId)
+        sideChats.current.value
+          ?.controller
+          ?.onOperatorHello(hello)
         val operatorScopes = normalizeOperatorScopes(hello.authScopes)
         _operatorScopes.value = operatorScopes
         _operatorRoleAllowsAdmin.value = hello.authRoleAllowsAdmin
@@ -1533,6 +1545,9 @@ class NodeRuntime internal constructor(
         clearOperatorGatewayState(retirePendingCronRuns = false)
         chat.applyMainSessionKey(resolveMainSessionKey())
         chat.onDisconnected(message)
+        sideChats.current.value
+          ?.controller
+          ?.onDisconnected(message)
         val wearFailure = wearConnectionFailure(operatorConnectionProblem?.code, message)
         updateStatus {
           operatorConnected = false
@@ -1579,6 +1594,9 @@ class NodeRuntime internal constructor(
       operatorStatusText = "Connected"
     }
     publishOperatorConnection(connected = true, status = "Connected")
+    sideChats.current.value
+      ?.controller
+      ?.onGatewayConnected()
     // Bootstrap can connect the node before operator access is ready.
     refreshNodesDevices()
     scope.launch {
@@ -1926,6 +1944,8 @@ class NodeRuntime internal constructor(
       usageIncompleteRetryJob?.cancel()
       usageIncompleteRetryJob = null
       usageSummary.reset()
+      usageReportLoader.reset()
+      agentUsageReportLoader.reset()
     }
     skillsSummary.reset()
     _skillsAgentId.value = null
@@ -2124,32 +2144,39 @@ class NodeRuntime internal constructor(
     return chat.sessions.value.firstOrNull { it.key == owner.sessionKey && it.ownerAgentId == owner.agentId }
   }
 
+  private fun liveChatController(
+    chatScope: CoroutineScope,
+    transcriptCache: ChatTranscriptCache?,
+    commandOutbox: ChatCommandOutbox,
+  ): ChatController =
+    ChatController(
+      scope = chatScope,
+      session = operatorSession,
+      isGatewayReady = { operatorConnected },
+      json = json,
+      transcriptCache = transcriptCache,
+      cacheScope = ::chatCacheScope,
+      currentDefaultAgentId = { gatewayDefaultAgentId.value },
+      currentDefaultAgentRevision = gatewayDefaultAgentRevision::get,
+      gatewayAdvertisesMethod = ::gatewayAdvertisesMethod,
+      gatewayAdvertisesCapability = ::gatewayAdvertisesCapability,
+      currentGatewayCatalogRevision = { gatewayMethodsEpoch.value },
+      inboundMediaBasePath = { _gatewayMediaBasePath.value },
+      commandOutbox = commandOutbox,
+      recordModelRecent = prefs::recordModelRecent,
+      onSessionDeleted = ::publishChatSessionDeletion,
+      onOfflineDefaultAgentRestored = { prepareMainSessionKey(it, MainSessionUpdate.Sync) },
+      onAssistantReplyFinalized = { owner, runId, text ->
+        if (!_isForeground.value) {
+          ConversationReplyNotifier(appContext).show(owner, runId, text, conversationSession(owner))
+        }
+      },
+    )
+
   internal val chat: ChatController =
     when (mode) {
       NodeRuntimeMode.Live -> {
-        ChatController(
-          scope = scope,
-          session = operatorSession,
-          isGatewayReady = { operatorConnected },
-          json = json,
-          transcriptCache = chatTranscriptCache,
-          cacheScope = ::chatCacheScope,
-          currentDefaultAgentId = { gatewayDefaultAgentId.value },
-          currentDefaultAgentRevision = gatewayDefaultAgentRevision::get,
-          gatewayAdvertisesMethod = ::gatewayAdvertisesMethod,
-          gatewayAdvertisesCapability = ::gatewayAdvertisesCapability,
-          currentGatewayCatalogRevision = { gatewayMethodsEpoch.value },
-          inboundMediaBasePath = { _gatewayMediaBasePath.value },
-          commandOutbox = chatCommandOutbox,
-          recordModelRecent = prefs::recordModelRecent,
-          onSessionDeleted = ::publishChatSessionDeletion,
-          onOfflineDefaultAgentRestored = { prepareMainSessionKey(it, MainSessionUpdate.Sync) },
-          onAssistantReplyFinalized = { owner, runId, text ->
-            if (!_isForeground.value) {
-              ConversationReplyNotifier(appContext).show(owner, runId, text, conversationSession(owner))
-            }
-          },
-        )
+        liveChatController(scope, chatTranscriptCache, chatCommandOutbox)
       }
 
       NodeRuntimeMode.ScreenshotFixture -> {
@@ -2176,6 +2203,21 @@ class NodeRuntime internal constructor(
     chat.onSessionApprovalReplay = { replay -> (replay["participantApprovals"] as? JsonArray)?.let(chatPeople::replayApprovals) }
     scope.launch { chat.reactionViewerId.collect(chatPeople::setViewer) }
   }
+
+  internal val sideChats =
+    SideChats(
+      scope = scope,
+      chat = { chat },
+      allowed = {
+        operatorConnected && operatorScopesAllowWrite(_operatorScopes.value) && gatewayAdvertisesCapability("session-side-chat-v1") == true
+      },
+      createController = { childScope ->
+        // Shared recovery would park the open chat's own sends, so a side chat keeps its outbox in memory.
+        val storage = AndroidClientDatabases.inMemory(appContext)
+        checkNotNull(childScope.coroutineContext[Job]).invokeOnCompletion { storage.close() }
+        liveChatController(childScope, transcriptCache = null, commandOutbox = storage.commandOutbox())
+      },
+    )
 
   private val messageSpeechControllerLazy =
     lazy {
@@ -2637,7 +2679,7 @@ class NodeRuntime internal constructor(
     val detailRequest = cronJobDetailRequestGuard.begin(id) ?: return
     val historyRequest = cronRunHistoryRequestGuard.begin(detailRequest.id) ?: return
     _cronJobDetailState.value = GatewayCronJobDetailState.Loading(detailRequest.id)
-    _cronRunHistoryState.value = GatewayCronRunHistoryState.Loading(historyRequest.id)
+    _cronRunHistoryState.value = _cronRunHistoryState.value.loading(historyRequest.id)
     if (mode == NodeRuntimeMode.ScreenshotFixture) {
       applyScreenshotCronDetail(detailRequest = detailRequest, historyRequest = historyRequest)
       return
@@ -2646,14 +2688,28 @@ class NodeRuntime internal constructor(
     scope.launch { loadCronRunHistoryFromGateway(historyRequest) }
   }
 
+  fun refreshCronJobDetail(id: String) {
+    cronJobDetailRequestGuard.beginIfCurrent(id) {}?.let { scope.launch { loadCronJobDetailFromGateway(it) } }
+  }
+
   fun refreshCronRunHistory(id: String) {
     val request = cronRunHistoryRequestGuard.begin(id) ?: return
-    _cronRunHistoryState.value = GatewayCronRunHistoryState.Loading(request.id)
+    _cronRunHistoryState.value = _cronRunHistoryState.value.loading(request.id)
     if (mode == NodeRuntimeMode.ScreenshotFixture) {
       publishScreenshotCronHistory(request)
       return
     }
     scope.launch { loadCronRunHistoryFromGateway(request) }
+  }
+
+  fun loadOlderCronRuns(id: String) {
+    val loaded = (_cronRunHistoryState.value as? GatewayCronRunHistoryState.Loaded)?.takeIf { it.id == id && !it.busy } ?: return
+    val offset = loaded.nextOffset ?: return
+    val request =
+      cronRunHistoryRequestGuard.beginIfCurrent(id) {
+        _cronRunHistoryState.value = loaded.loading(id, older = true)
+      } ?: return
+    scope.launch { loadCronRunHistoryFromGateway(request, offset) }
   }
 
   fun clearCronJobDetail() {
@@ -2708,25 +2764,28 @@ class NodeRuntime internal constructor(
             }
           }
           CronActionResult(
-            message = if (outcome.runId == null) nativeText("Automation started.") else nativeText("Automation run queued."),
+            message = null,
             kind = GatewayCronNoticeKind.Success,
             refresh = cronRunShouldRefresh(outcome),
           )
         }
 
         is GatewayCronRunOutcome.Skipped -> {
+          val alreadyRunning = outcome.reason == GatewayCronRunSkipReason.AlreadyRunning
           CronActionResult(
-            message = outcome.reason.messageText,
+            message = if (alreadyRunning) outcome.reason.messageText else nativeText("Manual run didn’t start. \${reason}", outcome.reason.messageText),
             kind = GatewayCronNoticeKind.Warning,
             refresh = cronRunShouldRefresh(outcome),
+            runNotStarted = !alreadyRunning,
           )
         }
 
         GatewayCronRunOutcome.Rejected -> {
           CronActionResult(
-            message = nativeText("Gateway rejected the automation run."),
-            kind = GatewayCronNoticeKind.Error,
+            message = nativeText("Manual run didn’t start."),
+            kind = GatewayCronNoticeKind.Warning,
             refresh = false,
+            runNotStarted = true,
           )
         }
 
@@ -2740,6 +2799,7 @@ class NodeRuntime internal constructor(
   fun setCronJobEnabled(
     id: String,
     enabled: Boolean,
+    configRevision: String?,
   ) {
     launchCronAction(
       id = id,
@@ -2750,6 +2810,7 @@ class NodeRuntime internal constructor(
         "cron.update",
         buildJsonObject {
           put("id", JsonPrimitive(jobId))
+          configRevision?.let { put("expectedConfigRevision", JsonPrimitive(it)) }
           put(
             "patch",
             buildJsonObject {
@@ -2759,10 +2820,42 @@ class NodeRuntime internal constructor(
         }.toString(),
       )
       CronActionResult(
-        message = if (enabled) nativeText("Automation enabled.") else nativeText("Automation paused."),
+        message = null,
         kind = GatewayCronNoticeKind.Success,
         refresh = true,
       )
+    }
+  }
+
+  fun createCronJob(
+    job: CronNewJob,
+    agentId: String?,
+  ) {
+    val params = buildCronAddParams(job, agentId)
+    launchCronAction(id = NEW_CRON_JOB_ID, action = GatewayCronAction.Create) { gatewayScope, _ ->
+      requestGatewayData(gatewayScope, "cron.add", params)
+      CronActionResult(message = nativeText("Automation created"), kind = GatewayCronNoticeKind.Success, refresh = true)
+    }
+  }
+
+  suspend fun loadEffectiveToolNames(agentId: String?): List<String>? {
+    val gatewayScope = captureGatewayDataScope() ?: return null
+    val sessionKey = chat.homeSessionKey() ?: return null
+    return try {
+      parseEffectiveToolNames(
+        requestGatewayObject(
+          gatewayScope,
+          "tools.effective",
+          buildJsonObject {
+            agentId?.let { put("agentId", JsonPrimitive(it)) }
+            put("sessionKey", JsonPrimitive(sessionKey))
+          }.toString(),
+        ),
+      )
+    } catch (err: CancellationException) {
+      throw err
+    } catch (_: Throwable) {
+      null
     }
   }
 
@@ -2771,21 +2864,11 @@ class NodeRuntime internal constructor(
     edit: GatewayCronJobEdit,
   ) {
     launchCronAction(id = original.id, action = GatewayCronAction.Save) { gatewayScope, _ ->
-      try {
-        requestGatewayData(
-          gatewayScope,
-          "cron.update",
-          buildCronUpdateParams(original = original, edit = edit),
-        )
-      } catch (err: GatewayRequestRejected) {
-        if (!isCronJobRevisionConflict(err.gatewayError)) throw err
-        reloadCronJobIfSelected(original.id)
-        return@launchCronAction CronActionResult(
-          message = nativeText("This automation changed on the gateway. Review the latest version before saving again."),
-          kind = GatewayCronNoticeKind.Warning,
-          refresh = false,
-        )
-      }
+      requestGatewayData(
+        gatewayScope,
+        "cron.update",
+        buildCronUpdateParams(original = original, edit = edit),
+      )
       CronActionResult(
         message = nativeText("Automation updated."),
         kind = GatewayCronNoticeKind.Success,
@@ -2794,13 +2877,46 @@ class NodeRuntime internal constructor(
     }
   }
 
-  fun deleteCronJob(id: String) {
+  fun deleteCronJob(
+    id: String,
+    configRevision: String?,
+  ) {
     launchCronAction(id = id, action = GatewayCronAction.Delete) { gatewayScope, jobId ->
-      requestGatewayData(
-        gatewayScope,
-        "cron.remove",
-        buildJsonObject { put("id", JsonPrimitive(jobId)) }.toString(),
-      )
+      val current = parseGatewayCronJobDetail(requestGatewayObject(gatewayScope, "cron.get", cronJobGetParams(jobId)))
+      if (current?.runningAtMs != null) {
+        return@launchCronAction CronActionResult(
+          message = nativeText("Wait for the run to finish before deleting this automation."),
+          kind = GatewayCronNoticeKind.Warning,
+          refresh = true,
+        )
+      }
+      if (configRevision != null && current?.configRevision != configRevision) {
+        return@launchCronAction CronActionResult(
+          message = nativeText("This automation changed on the gateway. Review the latest version and try again."),
+          kind = GatewayCronNoticeKind.Warning,
+          refresh = true,
+        )
+      }
+
+      suspend fun remove(expectedRevision: String?) =
+        requestGatewayData(
+          gatewayScope,
+          "cron.remove",
+          buildJsonObject {
+            put("id", JsonPrimitive(jobId))
+            expectedRevision?.let { put("expectedConfigRevision", JsonPrimitive(it)) }
+          }.toString(),
+        )
+
+      try {
+        remove(configRevision)
+      } catch (err: GatewayRequestRejected) {
+        val unsupported =
+          err.gatewayError.code == "INVALID_REQUEST" &&
+            err.gatewayError.message.contains("unexpected property 'expectedConfigRevision'")
+        if (configRevision == null || !unsupported) throw err
+        remove(null)
+      }
       CronActionResult(
         message = nativeText("Automation deleted."),
         kind = GatewayCronNoticeKind.Success,
@@ -2810,6 +2926,15 @@ class NodeRuntime internal constructor(
   }
 
   fun refreshUsage() = launchGatewayRefresh { refreshUsageFromGateway() }
+
+  fun loadUsageReport(query: UsageQuery) = (if (query.agentId == null) usageReportLoader else agentUsageReportLoader).load(query)
+
+  fun clearAgentUsageReport() = agentUsageReportLoader.reset()
+
+  private suspend fun requestUsageReport(paramsJson: String): JsonObject? {
+    val gatewayScope = requireNotNull(captureGatewayDataScope())
+    return json.parseToJsonElement(requestGatewayData(gatewayScope, "sessions.usage", paramsJson, USAGE_REPORT_TIMEOUT_MS)).asObjectOrNull()
+  }
 
   fun refreshSkills() = launchGatewayRefresh { refreshSkillsFromGateway() }
 
@@ -3059,6 +3184,7 @@ class NodeRuntime internal constructor(
       drainIdleGatewaySessionTails()
       if (!isCurrent()) return false
       // A deliberate disconnect retains reconnect ownership. Authentication replacement does not.
+      sideChats.retire()
       chat.onGatewayScopeChanging(retireRunState = true)
       // Replacing authentication retires the old identity even when the endpoint is unchanged.
       // Purge only that gateway; ordinary switches retain every gateway's offline state.
@@ -3133,6 +3259,7 @@ class NodeRuntime internal constructor(
         enabled = true,
         jobs = 1,
         nextWakeAtMs = 1_783_641_600_000,
+        loaded = true,
       )
     _cronJobs.value = parseScreenshotCronJobs()
     _operatorScopes.value = listOf(OperatorAdminScope)
@@ -3185,7 +3312,7 @@ class NodeRuntime internal constructor(
     cronJobDetailRequestGuard.publishIfCurrent(detailRequest) {
       _cronJobDetailState.value =
         detail?.let(GatewayCronJobDetailState::Loaded)
-          ?: GatewayCronJobDetailState.Error(detailRequest.id, nativeText("Gateway returned an invalid automation."))
+          ?: GatewayCronJobDetailState.Error(detailRequest.id, GatewayCronJobDetailFailure.Failed)
     }
     publishScreenshotCronHistory(historyRequest)
   }
@@ -3195,9 +3322,8 @@ class NodeRuntime internal constructor(
       json
         .parseToJsonElement(screenshotRequester("cron.runs", cronJobGetParams(request.id)))
         .asObjectOrNull()
-    val runs = parseGatewayCronRunHistory(history?.get("entries") as? JsonArray)
     cronRunHistoryRequestGuard.publishIfCurrent(request) {
-      _cronRunHistoryState.value = GatewayCronRunHistoryState.Loaded(id = request.id, runs = runs)
+      _cronRunHistoryState.value = _cronRunHistoryState.value.withPage(request.id, parseGatewayCronRunPage(history))
     }
   }
 
@@ -4065,17 +4191,22 @@ class NodeRuntime internal constructor(
 
   fun setTalkModeEnabled(value: Boolean): Unit = setVoiceCaptureMode(if (value) VoiceCaptureMode.TalkMode else VoiceCaptureMode.Off, userEndedTalk = !value)
 
+  /** The side chat while its sheet is open, otherwise the open chat. */
+  internal val frontChat: ChatController get() = sideChats.current.value?.controller ?: chat
+
+  internal fun selectedTalkTarget(): SelectedTalkTarget = frontChat.selectedTalkTarget()
+
   internal fun startTalkAfterPermission(target: SelectedTalkTarget): Unit = setVoiceCaptureMode(VoiceCaptureMode.TalkMode, expectedTalkTarget = target)
 
   private var liveCameraSession: ai.openclaw.app.voice.LiveCameraSession? = null
 
   internal suspend fun shouldStartWebRtcTalk(target: SelectedTalkTarget): Boolean {
-    check(_isForeground.value && chat.selectedTalkTarget() == target) { "Select the conversation before starting Talk." }
+    check(_isForeground.value && selectedTalkTarget() == target) { "Select the conversation before starting Talk." }
     val lease = checkNotNull(operatorSession.captureRequestLease(target.gatewayId)) { "Connect the Gateway before starting Talk." }
     if (!lease.supportsMethod("talk.config")) return false
     val readiness = _talkSetupReadiness.value.takeIf { it.webRtcCallConfigured != null } ?: refreshTalkSetupReadinessFromGateway()
     currentCoroutineContext().ensureActive()
-    check(lease.isCurrent() && _isForeground.value && chat.selectedTalkTarget() == target) { "Talk conversation changed." }
+    check(lease.isCurrent() && _isForeground.value && selectedTalkTarget() == target) { "Talk conversation changed." }
     if (readiness.webRtcCallConfigured != true || !lease.supportsMethod("talk.client.create")) return false
     return try {
       lease.requireRealtimeOfferTransport()
@@ -4086,7 +4217,7 @@ class NodeRuntime internal constructor(
   }
 
   internal fun requireLiveCameraTransport(target: SelectedTalkTarget): GatewaySession.RequestLease {
-    check(_isForeground.value && chat.selectedTalkTarget() == target) { "Select a conversation before starting live camera." }
+    check(_isForeground.value && selectedTalkTarget() == target) { "Select a conversation before starting live camera." }
     val lease = checkNotNull(operatorSession.captureRequestLease(target.gatewayId)) { "Connect the Gateway before starting live camera." }
     check(lease.supportsMethod("talk.client.create")) { "Update the Gateway to use live camera." }
     lease.requireRealtimeOfferTransport()
@@ -4104,7 +4235,7 @@ class NodeRuntime internal constructor(
       ai.openclaw.app.voice.LiveCameraSession(
         lease = lease,
         target = target,
-        isSelected = { _isForeground.value && chat.selectedTalkTarget() == target },
+        isSelected = { _isForeground.value && selectedTalkTarget() == target },
         releaseMicrophone = {
           if (liveCameraSession === owner) {
             liveCameraSession = null
@@ -4577,7 +4708,7 @@ class NodeRuntime internal constructor(
     expectedTalkTarget: SelectedTalkTarget? = null,
   ) {
     // Microphone handoff can suspend while the user switches chats.
-    val target = if (mode == VoiceCaptureMode.TalkMode) chat.selectedTalkTarget() else null
+    val target = if (mode == VoiceCaptureMode.TalkMode) selectedTalkTarget() else null
     if (expectedTalkTarget != null && expectedTalkTarget != target) return
     val talkSessionKey = target?.callKey
     if (talkSessionKey.equals("unknown", true) || talkSessionKey.equals("global", true)) {
@@ -5190,6 +5321,7 @@ class NodeRuntime internal constructor(
     invalidateNodeCapabilityApprovalState()
     val connectAttemptId = beginConnectAttempt(endpoint, intent)
     connectingEndpoint = endpoint
+    sideChats.retire()
     chat.onGatewayScopeChanging()
     val attempt = checkNotNull(acceptedConnectAttempt.value)
     val restoration = scope.launch(start = CoroutineStart.LAZY) { chat.restoreSelectedGatewayOfflineState() }
@@ -6052,6 +6184,7 @@ class NodeRuntime internal constructor(
     }
     if (retireRunState) updateGatewayDefaultAgentId(null)
     invalidateVoiceWakeWordsForGateway()
+    sideChats.retire()
     chat.onGatewayScopeChanging(retireRunState)
     stopMessageSpeech()
     micCapture.onGatewayScopeChanging()
@@ -6200,6 +6333,11 @@ class NodeRuntime internal constructor(
     return chat.startNewChat(worktree = worktree)
   }
 
+  suspend fun startNewChatAwait(onSelected: () -> Unit): Boolean {
+    retirePendingChatSelection()
+    return chat.startNewChatAwait(onSelected = onSelected)
+  }
+
   fun toggleMessageSpeech(
     messageId: String,
     text: String,
@@ -6234,7 +6372,7 @@ class NodeRuntime internal constructor(
     replyToId: String? = null,
     onSaved: () -> Unit = {},
   ): Boolean =
-    chat.sendMessageAwaitAcceptance(
+    (sideChats.controllerFor(owner) ?: chat).sendMessageAwaitAcceptance(
       message = message,
       thinkingLevel = thinking,
       attachments = attachments,
@@ -6478,6 +6616,9 @@ class NodeRuntime internal constructor(
       chatPeople.handleEvent(event, it)
       chatPullRequests.handleEvent(event, it)
     }
+    sideChats.current.value
+      ?.controller
+      ?.handleGatewayEvent(event, payloadJson)
     if (event == "chat" && !payloadJson.isNullOrBlank()) {
       runCatching { json.parseToJsonElement(payloadJson) }
         .getOrNull()
@@ -7865,6 +8006,7 @@ class NodeRuntime internal constructor(
           enabled = statusRoot.boolean("enabled"),
           jobs = statusRoot.long("jobs")?.toInt() ?: 0,
           nextWakeAtMs = statusRoot.long("nextWakeAtMs"),
+          loaded = true,
         )
 
       val jobs = requestCronJobsSnapshot(gatewayScope)
@@ -7947,7 +8089,7 @@ class NodeRuntime internal constructor(
     val gatewayScope = captureGatewayDataScope() ?: return
     if (!operatorConnected) {
       cronJobDetailRequestGuard.publishIfCurrent(request) {
-        _cronJobDetailState.value = GatewayCronJobDetailState.Error(request.id, nativeText("Connect the gateway to inspect automations."))
+        _cronJobDetailState.value = GatewayCronJobDetailState.Error(request.id, GatewayCronJobDetailFailure.Offline)
       }
       return
     }
@@ -7956,43 +8098,45 @@ class NodeRuntime internal constructor(
       cronJobDetailRequestGuard.publishIfCurrent(request) {
         _cronJobDetailState.value =
           parseGatewayCronJobDetail(root)?.let(GatewayCronJobDetailState::Loaded)
-            ?: GatewayCronJobDetailState.Error(request.id, nativeText("Gateway returned an invalid automation."))
+            ?: GatewayCronJobDetailState.Error(request.id, GatewayCronJobDetailFailure.Failed)
       }
-    } catch (_: Throwable) {
+    } catch (err: CancellationException) {
+      throw err
+    } catch (err: Throwable) {
       cronJobDetailRequestGuard.publishIfCurrent(request) {
-        _cronJobDetailState.value = GatewayCronJobDetailState.Error(request.id, nativeText("Could not load automation."))
+        _cronJobDetailState.value = GatewayCronJobDetailState.Error(request.id, cronJobDetailFailure(err))
       }
     }
   }
 
-  private suspend fun loadCronRunHistoryFromGateway(request: CronJobDetailRequest) {
+  private suspend fun loadCronRunHistoryFromGateway(
+    request: CronJobDetailRequest,
+    olderOffset: Int? = null,
+  ) {
+    val older = olderOffset != null
     val gatewayScope = captureGatewayDataScope() ?: return
     if (!operatorConnected) {
       cronRunHistoryRequestGuard.publishIfCurrent(request) {
-        _cronRunHistoryState.value =
-          GatewayCronRunHistoryState.Error(
-            id = request.id,
-            message = nativeString("Connect the gateway to inspect automation run history."),
-          )
+        _cronRunHistoryState.value = _cronRunHistoryState.value.failed(request.id, older)
       }
       return
     }
     try {
-      val response =
-        requestGatewayData(
+      val root =
+        requestGatewayObject(
           gatewayScope,
           "cron.runs",
           buildJsonObject {
             put("id", JsonPrimitive(request.id))
-            put("limit", JsonPrimitive(20))
+            put("limit", JsonPrimitive(CRON_RUNS_PAGE_SIZE))
+            olderOffset?.let { put("offset", JsonPrimitive(it)) }
             put("sortDir", JsonPrimitive("desc"))
           }.toString(),
         )
-      val root = json.parseToJsonElement(response).asObjectOrNull()
-      val runs = parseGatewayCronRunHistory(root?.get("entries") as? JsonArray)
+      val page = parseGatewayCronRunPage(root)
       publishGatewayData(gatewayScope) {
         cronRunHistoryRequestGuard.publishIfCurrent(request) {
-          _cronRunHistoryState.value = GatewayCronRunHistoryState.Loaded(id = request.id, runs = runs)
+          _cronRunHistoryState.value = _cronRunHistoryState.value.withPage(request.id, page, older)
         }
       }
     } catch (err: CancellationException) {
@@ -8000,11 +8144,7 @@ class NodeRuntime internal constructor(
     } catch (_: Throwable) {
       publishGatewayData(gatewayScope) {
         cronRunHistoryRequestGuard.publishIfCurrent(request) {
-          _cronRunHistoryState.value =
-            GatewayCronRunHistoryState.Error(
-              id = request.id,
-              message = nativeString("Could not load automation run history."),
-            )
+          _cronRunHistoryState.value = _cronRunHistoryState.value.failed(request.id, older)
         }
       }
     }
@@ -8063,10 +8203,10 @@ class NodeRuntime internal constructor(
       return
     }
     scope.launch {
-      var completionState: GatewayCronActionState.Notice? = null
+      var completionState: GatewayCronActionState? = null
       try {
         val result = perform(actionScope, jobId)
-        val deleted = action == GatewayCronAction.Delete
+        val deleted = action == GatewayCronAction.Delete && result.kind == GatewayCronNoticeKind.Success
         if (deleted) {
           clearDeletedCronSelection(jobId)
         }
@@ -8075,27 +8215,23 @@ class NodeRuntime internal constructor(
           if (!deleted) reloadCronJobIfSelected(jobId)
         }
         completionState =
-          GatewayCronActionState.Notice(
-            id = jobId,
-            message = result.message,
-            kind = result.kind,
-            deleted = deleted,
-          )
+          result.message?.let { message ->
+            GatewayCronActionState.Notice(
+              id = jobId,
+              message = message,
+              kind = result.kind,
+              deleted = deleted,
+              runNotStarted = result.runNotStarted,
+            )
+          } ?: GatewayCronActionState.Idle
       } catch (err: CancellationException) {
         throw err
       } catch (err: Throwable) {
-        val message =
-          err.message
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?.let(::verbatimText)
-            ?: nativeText("Cron action failed.")
-        completionState =
-          GatewayCronActionState.Notice(
-            id = jobId,
-            message = message,
-            kind = GatewayCronNoticeKind.Error,
-          )
+        if (isCronJobRevisionConflict(err) || (action == GatewayCronAction.Run && err !is GatewayRequestDefinitiveFailure)) {
+          reloadCronJobIfSelected(jobId)
+        }
+        if (action == GatewayCronAction.Create && err !is GatewayRequestDefinitiveFailure) refreshCronFromGateway()
+        completionState = cronActionFailureNotice(jobId, action, err).copy(action = action)
       } finally {
         cronActionMutex.unlock()
         val notice = completionState
@@ -8117,7 +8253,7 @@ class NodeRuntime internal constructor(
       }
     val historyRequest =
       cronRunHistoryRequestGuard.beginIfCurrent(jobId) { request ->
-        _cronRunHistoryState.value = GatewayCronRunHistoryState.Loading(request.id)
+        _cronRunHistoryState.value = _cronRunHistoryState.value.loading(request.id)
       }
     detailRequest?.let { scope.launch { loadCronJobDetailFromGateway(it) } }
     historyRequest?.let { scope.launch { loadCronRunHistoryFromGateway(it) } }
@@ -8165,10 +8301,12 @@ class NodeRuntime internal constructor(
             if (!isGatewayDataScopeCurrent(gatewayScope)) return@launch
             null
           }
-        if (completedRun == null) delay(CRON_RUN_TRACKING_POLL_MS)
+        if (completedRun == null) {
+          cronJobDetailRequestGuard.beginIfCurrent(jobId) {}?.let { loadCronJobDetailFromGateway(it) }
+          delay(CRON_RUN_TRACKING_POLL_MS)
+        }
       }
       if (!isGatewayDataScopeCurrent(gatewayScope)) return@launch
-      val terminalRun = completedRun ?: return@launch
 
       val pendingCleared =
         withCurrentGatewayData(gatewayScope) {
@@ -8180,15 +8318,6 @@ class NodeRuntime internal constructor(
 
       refreshCronFromGateway()
       reloadCronJobIfSelected(jobId)
-      publishGatewayData(gatewayScope) {
-        val currentAction = _cronActionState.value
-        val canPublish =
-          currentAction == GatewayCronActionState.Idle ||
-            (currentAction is GatewayCronActionState.Notice && currentAction.id == jobId)
-        if (canPublish) {
-          _cronActionState.value = cronRunCompletionNotice(jobId, terminalRun.status)
-        }
-      }
     }
   }
 
@@ -9456,10 +9585,13 @@ class NodeRuntime internal constructor(
       .mapObjects { obj ->
         val displayName = obj.nonBlankString("displayName") ?: return@mapObjects null
         GatewayUsageProviderSummary(
+          provider = obj.nonBlankString("provider") ?: displayName,
           displayName = displayName,
           plan = obj.nonBlankString("plan"),
           error = obj.nonBlankString("error"),
           windows = parseUsageWindows(obj["windows"] as? JsonArray),
+          billing = parseUsageBilling(obj["billing"] as? JsonArray),
+          account = obj.nonBlankString("accountEmail"),
         )
       }
 
@@ -9469,7 +9601,7 @@ class NodeRuntime internal constructor(
         val label = obj.nonBlankString("label") ?: return@mapObjects null
         GatewayUsageWindowSummary(
           label = label,
-          usedPercent = obj.double("usedPercent") ?: 0.0,
+          usedPercent = obj.double("usedPercent"),
           resetAtMs = obj.long("resetAt"),
         )
       }
@@ -9717,15 +9849,18 @@ data class GatewayUsageSummary(
 )
 
 data class GatewayUsageProviderSummary(
+  val provider: String,
   val displayName: String,
   val plan: String?,
   val error: String?,
   val windows: List<GatewayUsageWindowSummary>,
+  val billing: List<GatewayUsageBilling> = emptyList(),
+  val account: String? = null,
 )
 
 data class GatewayUsageWindowSummary(
   val label: String,
-  val usedPercent: Double,
+  val usedPercent: Double?,
   val resetAtMs: Long?,
 )
 
@@ -9926,8 +10061,6 @@ internal fun sanitizeGatewayLogText(value: String): String =
     .replace(gatewayAnsiControlPattern, "")
     .replace(gatewayEscapedAnsiControlPattern, "")
     .replace(gatewayVisibleSgrPattern, "")
-
-private fun JsonObject?.double(key: String): Double? = (this?.get(key) as? JsonPrimitive)?.content?.trim()?.toDoubleOrNull()
 
 private fun parseGatewayStringArray(items: JsonArray?): List<String> =
   items
