@@ -349,7 +349,11 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
           )
         : filteredBundledTools
     ).map((tool) => wrapToolWithBeforeToolCallHook(tool, params.preparedToolBase.toolHookContext));
-    const mcpToolNames = new Set(bundleMcpRuntime?.tools.map((tool) => tool.name));
+    const bundledToolNames = new Set(
+      [bundleMcpRuntime, bundleLspRuntime].flatMap(
+        (runtime) => runtime?.tools.map((tool) => tool.name) ?? [],
+      ),
+    );
     const signIn = bundleMcpAcquisition?.runtime.requesterConnect;
     const signInTools = signIn
       ? applyBundlePolicy(
@@ -454,16 +458,29 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
               !absentPluginNodeOffers.has(tool.name),
           );
     };
-    let settledNames: string[] = [];
+    const readCoreGrant = () =>
+      sessionEventToolNamesRef.map((name) => ({
+        name,
+        source: toolsRaw.find((tool) => toolPolicyNames(tool).includes(name)),
+      }));
+    let coreGrant = readCoreGrant();
     const settleSessionEventTools = (callable: typeof toolsRaw, toolsAllow?: string[]) => {
-      const coreNames = sessionEventToolNamesRef.filter((name) => !settledNames.includes(name));
-      settledNames = [
+      const callableNames = new Set(callable.flatMap(toolPolicyNames));
+      const allowed = new Set(
+        applyEmbeddedToolGrant(coreGrant, toolsAllow, {
+          toolMeta: ({ source }) => source && getPluginToolMeta(source),
+        }).map(({ name }) => name),
+      );
+      const coreNames = coreGrant
+        .map(({ name }) => name)
+        .filter((name) => allowed.has(name) || callableNames.has(name));
+      const bundledNames = [
         ...callable.filter(
-          (tool) => mcpToolNames.has(tool.name) && isAgentToolExecutionAvailable(tool),
+          (tool) => bundledToolNames.has(tool.name) && isAgentToolExecutionAvailable(tool),
         ),
         ...applyEmbeddedToolGrant(signInTools, toolsAllow, { toolMeta: getPluginToolMeta }),
       ].flatMap(toolPolicyNames);
-      sessionEventToolNamesRef.splice(0, Infinity, ...coreNames, ...settledNames);
+      sessionEventToolNamesRef.splice(0, Infinity, ...coreNames, ...bundledNames);
     };
     phases.mark("attempt.bundle-tools.project");
     const uncompactedEffectiveTools = await withRuntimeToolSchemaQuarantine((record) =>
@@ -480,6 +497,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       uncompactedEffectiveTools,
       settleSessionEventTools,
       refreshTools: (recordQuarantine: RuntimeToolSchemaQuarantineRecorder) => {
+        coreGrant = readCoreGrant();
         const nextTools = normalizeTools(toolsEnabled ? toolsRaw : [], recordQuarantine);
         tools.splice(0, tools.length, ...nextTools);
         const nextEffectiveTools = projectTools(tools, recordQuarantine);

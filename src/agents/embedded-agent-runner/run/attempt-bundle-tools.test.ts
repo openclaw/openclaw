@@ -674,6 +674,68 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
   });
 
   it.each([
+    ["no limit", undefined, [], ["exec", "message", "write", "notes", "web_search"]],
+    ["a limit", ["exec"], ["exec"], ["exec"]],
+    ["a limit with a forced reply tool", ["exec"], ["exec", "message"], ["exec", "message"]],
+    ["a limit to a plugin", ["notebook"], ["notes"], ["notes"]],
+    ["a limit that keeps web search", ["web_search"], [], ["web_search"]],
+  ])("keeps built-in tools for the next turn within %s", async (_case, hook, live, expected) => {
+    const core = [
+      ...["exec", "message", "write"].map((name) => createStubTool(name)),
+      pluginTool("notes", "notebook"),
+    ];
+    const input = createInput([], core);
+    const names = input.preparedToolBase.sessionEventToolNamesRef as string[];
+    names.push("exec", "message", "write", "notes", "web_search");
+    const result = await prepare(input);
+    for (let call = 0; call < 2; call += 1) {
+      result.settleSessionEventTools(
+        result.uncompactedEffectiveTools.filter((tool) => !hook || live.includes(tool.name)),
+        hook,
+      );
+      expect(names).toEqual(expected);
+    }
+    result.settleSessionEventTools(result.uncompactedEffectiveTools);
+    expect(names).toEqual(["exec", "message", "write", "notes", "web_search"]);
+  });
+
+  it("keeps language server tools for the next turn within its limit", async () => {
+    mocks.createBundleLspToolRuntime.mockResolvedValue({
+      tools: [createStubTool("lsp_hover")],
+      sessions: [],
+      dispose: async () => {},
+    });
+    const input = createInput([], [createStubTool("exec")]);
+    const names = input.preparedToolBase.sessionEventToolNamesRef as string[];
+    names.push("exec");
+    const result = await prepare(input);
+    result.settleSessionEventTools(result.uncompactedEffectiveTools);
+    expect(names).toEqual(["exec", "lsp_hover"]);
+    result.settleSessionEventTools(
+      result.uncompactedEffectiveTools.filter((tool) => tool.name === "exec"),
+      ["exec"],
+    );
+    expect(names).toEqual(["exec"]);
+  });
+
+  it("uses the tools rebuilt after a permission change for the next turn", async () => {
+    const core = [createStubTool("exec"), createStubTool("read")];
+    const input = createInput([], core);
+    const names = input.preparedToolBase.sessionEventToolNamesRef as string[];
+    names.push("exec", "read");
+    mockMcp([createMcpStubTool("server", "read")]);
+    const result = await prepare(input);
+    result.settleSessionEventTools(result.uncompactedEffectiveTools);
+    core.push(createStubTool("write"));
+    names.splice(0, names.length, "exec", "read", "write");
+    result.refreshTools(() => {});
+    result.settleSessionEventTools(result.uncompactedEffectiveTools);
+    expect(names).toEqual(["exec", "read", "write", "server__read"]);
+    result.settleSessionEventTools([], ["exec", "write"]);
+    expect(names).toEqual(["exec", "write"]);
+  });
+
+  it.each([
     ["a shared server", ["team__crm"]],
     ["another connected personal server", ["team", "team__crm"]],
   ])("names sign-in like the next turn when %s has that name", async (_case, personal) => {
