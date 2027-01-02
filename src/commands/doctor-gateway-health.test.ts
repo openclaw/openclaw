@@ -152,7 +152,12 @@ describe("checkGatewayHealth", () => {
     expect(readServiceCommand).not.toHaveBeenCalled();
   });
 
-  it("reports the offline service state directory", async () => {
+  it.each([
+    ["work", "openclaw --profile work"],
+    ["default", "openclaw"],
+    [undefined, "openclaw"],
+  ])("reports the offline service state directory for profile %s", async (profile, command) => {
+    vi.stubEnv("OPENCLAW_PROFILE", profile);
     vi.stubEnv("OPENCLAW_STATE_DIR", "/tmp/doctor-cli-state");
     vi.stubEnv("OPENCLAW_CONFIG_PATH", "/tmp/doctor-cli-state/openclaw.json");
     vi.stubEnv("OPENCLAW_HOME", "/tmp/doctor-cli-home");
@@ -170,7 +175,9 @@ describe("checkGatewayHealth", () => {
     expect(warning).toContain("CLI and installed Gateway service use different");
     expect(warning).toContain("doctor-cli-state");
     expect(warning).toContain("doctor-service-state");
-    expect(warning).toContain("openclaw gateway install --force");
+    expect(warning).toContain(`${command} gateway restart`);
+    expect(warning).toContain(`${command} doctor`);
+    expect(warning).toContain(`${command} gateway install --force`);
   });
 
   it.each(["connection details", "service environment"] as const)(
