@@ -24,14 +24,19 @@ export async function guardedJsonApiRequest<T = unknown>(params: {
   allowedHostnames: string[];
   auditContext: string;
   errorPrefix: string;
+  trackDispatch?: boolean;
   malformedJsonMessage?: string;
   createError?: (status: number, text: string) => Error;
 }): Promise<T> {
   let dispatched = false;
   const { response, release } = await fetchWithSsrFGuard({
-    onDispatch: () => {
-      dispatched = true;
-    },
+    ...(params.trackDispatch
+      ? {
+          onDispatch: () => {
+            dispatched = true;
+          },
+        }
+      : {}),
     url: params.url,
     init: {
       method: params.method,
@@ -47,7 +52,7 @@ export async function guardedJsonApiRequest<T = unknown>(params: {
     auditContext: params.auditContext,
     timeoutMs: params.timeoutMs ?? VOICE_CALL_PROVIDER_API_TIMEOUT_MS,
   }).catch((error: unknown) => {
-    if (!dispatched && error instanceof Error) {
+    if (params.trackDispatch && !dispatched && error instanceof Error) {
       rejectedRequests.add(error);
     }
     throw error;

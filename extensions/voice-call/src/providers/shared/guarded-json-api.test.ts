@@ -71,7 +71,9 @@ describe("guardedJsonApiRequest", () => {
         }
         throw failure;
       });
-      await expect(guardedJsonApiRequest(DEFAULT_REQUEST)).rejects.toBe(failure);
+      await expect(
+        guardedJsonApiRequest({ ...DEFAULT_REQUEST, method: "POST", trackDispatch: true }),
+      ).rejects.toBe(failure);
       expect(isRejectedCarrierRequest(failure)).toBe(!dispatched);
     },
   );
