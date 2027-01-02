@@ -94,7 +94,7 @@ export function createPluginGenerationArtifact(
 }
 
 export function* createPluginGenerationArtifactSteps(
-  rootDir: string,
+  origin: string | { rootDir: string; pluginId?: string },
   entryFile?: string | readonly string[],
   execute?: <T>(run: () => T) => T,
   moduleSource?: (filename: string) => string,
@@ -108,6 +108,7 @@ export function* createPluginGenerationArtifactSteps(
   resolveFrozenInput?: (filename: string) => string,
   registerFailureCleanup?: (releaseAdmission: () => Promise<void>) => void,
 ): Generator<void, PluginGenerationArtifact, void> {
+  const { rootDir, pluginId } = typeof origin === "string" ? { rootDir: origin } : origin;
   const metrics = getPluginGenerationMetrics();
   if (metrics) {
     metrics.captures++;
@@ -137,6 +138,7 @@ export function* createPluginGenerationArtifactSteps(
     entryFiles,
     nativeRecovery ?? retained?.source.native,
     sourceCapture.outputRoot,
+    pluginId,
   );
   registerFailureCleanup?.(() => nativeAdmission.disposeAsync());
   const metadataCapture = createPluginPackageMetadataCapture({

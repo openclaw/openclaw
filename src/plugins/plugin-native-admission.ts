@@ -253,6 +253,7 @@ export function createPluginNativeAdmission(
   entryFiles?: readonly string[],
   recovery?: PluginNativeRecovery,
   outputRoot?: string,
+  pluginId?: string,
 ) {
   recovery?.retain(getPluginCache());
   const state = nativeAdmissionStateFor();
@@ -439,11 +440,16 @@ export function createPluginNativeAdmission(
     for (const id of used) {
       state.namespaces.set(id, namespaceById(id)!);
     }
-    const next = updatePluginNativeAdmissionReceipt(state, key, {
-      ...finalReceipt,
-      nativeArtifacts: Object.fromEntries(files),
-      nativeNamespaces: Object.fromEntries([...used].map((id) => [id, namespaceById(id)!])),
-    });
+    const next = updatePluginNativeAdmissionReceipt(
+      state,
+      key,
+      {
+        ...finalReceipt,
+        nativeArtifacts: Object.fromEntries(files),
+        nativeNamespaces: Object.fromEntries([...used].map((id) => [id, namespaceById(id)!])),
+      },
+      owner ? undefined : pluginId,
+    );
     if (!owner || !publishAdmission) {
       return;
     }

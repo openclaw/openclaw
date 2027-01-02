@@ -963,12 +963,12 @@ it("bounds unindexed admission state across distinct plugin roots while preservi
     await using resources = captureResources();
     const cache = resources.cache();
     const siblingFixture = createFixture(state.path("sibling"), false);
-    const sibling = resources.capture(cache, siblingFixture.root);
+    const sibling = resources.capture(cache, siblingFixture.admission);
 
     let lastFilename = "";
     for (let release = 1; release <= 4; release += 1) {
       const next = createFixture(state.path(`release-${release}`), false);
-      const generation = resources.capture(cache, next.root);
+      const generation = resources.capture(cache, next.admission);
       await generation.disposeAsync();
       lastFilename = next.filename;
     }
@@ -1000,14 +1000,17 @@ it.each(["async", "sync"])(
     await withOpenClawTestState({ label: "native-eviction-in-flight" }, async (state) => {
       await using resources = captureResources();
       const cache = resources.cache();
-      const previous = resources.capture(cache, createFixture(state.path("first"), false).root);
+      const previous = resources.capture(
+        cache,
+        createFixture(state.path("first"), false).admission,
+      );
       const view = nativeAdmissionStateFor(cache);
       const [root] = view.roots;
       if (!root) {
         throw new Error("Expected a live native capture");
       }
       await resources
-        .capture(cache, createFixture(state.path("second"), false).root)
+        .capture(cache, createFixture(state.path("second"), false).admission)
         .disposeAsync();
 
       const started = Promise.withResolvers<void>();
@@ -1055,10 +1058,12 @@ it("settles detached directories in an invalidated view without waiting for a li
   await withOpenClawTestState({ label: "native-held-retirement" }, async (state) => {
     await using resources = captureResources();
     const cache = resources.cache();
-    const first = resources.capture(cache, createFixture(state.path("first"), false).root);
+    const first = resources.capture(cache, createFixture(state.path("first"), false).admission);
     const view = nativeAdmissionStateFor(cache);
     const old = [...view.roots][0]!;
-    await resources.capture(cache, createFixture(state.path("second"), false).root).disposeAsync();
+    await resources
+      .capture(cache, createFixture(state.path("second"), false).admission)
+      .disposeAsync();
     const fixture = createFixture(state.path("live"), false);
     const started = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
@@ -1070,7 +1075,7 @@ it("settles detached directories in an invalidated view without waiting for a li
     };
     const release = first.disposeAsync();
     await started.promise;
-    const live = resources.capture(cache, fixture.root);
+    const live = resources.capture(cache, fixture.admission);
     const borrower = resources.cache();
     inheritPluginNativeAdmissions(cache, borrower);
     const released = vi.fn();
@@ -1105,7 +1110,9 @@ it("unregisters the last preparation client when native eviction rejects", async
   await withOpenClawTestState({ label: "native-eviction-error" }, async (state) => {
     await using resources = captureResources();
     const cache = resources.cache();
-    await resources.capture(cache, createFixture(state.path("first"), false).root).disposeAsync();
+    await resources
+      .capture(cache, createFixture(state.path("first"), false).admission)
+      .disposeAsync();
     const old = [...nativeAdmissionStateFor(cache).roots][0]!;
     const fixture = createFixture(state.path("second"), false);
     await withPluginCache(cache, async () => {
@@ -1117,7 +1124,7 @@ it("unregisters the last preparation client when native eviction rejects", async
       await expect(
         withPluginGenerationSourceCustody(async () => {
           const { artifact } = await preparePluginGenerationArtifact({
-            rootDir: fixture.root,
+            ...fixture.admission,
             source: fixture.entry,
           });
           expectBytes(artifact.resolve(fixture.filename), fs.readFileSync(fixture.filename));
@@ -1144,13 +1151,15 @@ it("prepares another plugin while a detached native directory is retiring", asyn
   await withOpenClawTestState({ label: "native-preparation-in-flight" }, async (state) => {
     await using resources = captureResources();
     const cache = resources.cache();
-    const previous = resources.capture(cache, createFixture(state.path("first"), false).root);
+    const previous = resources.capture(cache, createFixture(state.path("first"), false).admission);
     const view = nativeAdmissionStateFor(cache);
     const [root] = view.roots;
     if (!root) {
       throw new Error("Expected a live native capture");
     }
-    await resources.capture(cache, createFixture(state.path("second"), false).root).disposeAsync();
+    await resources
+      .capture(cache, createFixture(state.path("second"), false).admission)
+      .disposeAsync();
     const started = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
     const dispose = root.disposeAsync.bind(root);
@@ -1165,7 +1174,7 @@ it("prepares another plugin while a detached native directory is retiring", asyn
     const preparation = withPluginCache(cache, () =>
       withPluginGenerationSourceCustody(async () => {
         const { artifact } = await preparePluginGenerationArtifact({
-          rootDir: next.root,
+          ...next.admission,
           source: next.entry,
           standalone: true,
         });
@@ -1197,10 +1206,10 @@ it("evicts edited dependency captures while a sibling still reads the original",
     const cache = resources.cache();
     const dependency = createFixture(state.path("shared"), false);
     const capture = (name: string) => {
-      const { root } = createFixture(state.path(name), false);
+      const { admission } = createFixture(state.path(name), false);
       return resources.keep(
         withPluginCache(cache, () =>
-          capturePluginGenerationArtifact(root, undefined, (run) => run()),
+          capturePluginGenerationArtifact(admission, undefined, (run) => run()),
         ),
       );
     };
@@ -1292,7 +1301,7 @@ it.each(["dispose", "disposeAsync"] as const)(
       const dependency = createFixture(state.path("dependency"), false);
       const previous = resources.keep(
         withPluginCache(cache, () =>
-          capturePluginGenerationArtifact(old.root, undefined, (run) => run()),
+          capturePluginGenerationArtifact(old.admission, undefined, (run) => run()),
         ),
       );
       expectBytes(previous.captureResolvedModule(dependency.filename)!, dependency.bytes);
@@ -1303,7 +1312,10 @@ it.each(["dispose", "disposeAsync"] as const)(
         throw new Error("Expected native captures for both packages");
       }
       expect(fs.existsSync(sibling.directory)).toBe(true);
-      const current = resources.capture(cache, createFixture(state.path("current"), false).root);
+      const current = resources.capture(
+        cache,
+        createFixture(state.path("current"), false).admission,
+      );
       invalidatePluginCacheMetadata(cache);
 
       const failure = new Error("eviction failed");

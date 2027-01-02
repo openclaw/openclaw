@@ -322,6 +322,7 @@ export function createPluginModuleLoader(options: {
           : undefined;
         const input = capture && {
           ...capture,
+          pluginId: owner.record.id,
           hostRoot:
             preparePluginLoaderAliases({
               modulePath,

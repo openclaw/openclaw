@@ -338,11 +338,13 @@ function* bindPluginInstanceModuleLoaderSteps(
   });
   try {
     params.preparedArtifact?.attachModuleSource(moduleSource);
+    const [rootDir, entries] = bundledPluginCaptureInputs(params);
     artifact =
       reusedArtifact ??
       params.preparedArtifact?.artifact ??
       (yield* capturePluginGenerationArtifactSteps(
-        ...bundledPluginCaptureInputs(params),
+        { rootDir, pluginId: params.instance.pluginId },
+        entries,
         retained ? retainedNativeEsmExecution(retained) : (run) => params.instance.run(run),
         moduleSource,
         params.nativeRecovery,

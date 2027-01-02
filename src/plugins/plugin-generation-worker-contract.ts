@@ -22,6 +22,7 @@ export type GenerationWorkerInput = (
   | {
       operation: "capture";
       captureId: number;
+      pluginId?: string;
       rootDir: string;
       entryFile?: string | readonly string[];
       hostRoot?: string;

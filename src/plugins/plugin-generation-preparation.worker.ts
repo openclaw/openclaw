@@ -397,7 +397,7 @@ function createPreparationSession(
                         undefined,
                       )
                     : createPluginGenerationArtifact(
-                        command.rootDir,
+                        { rootDir: command.rootDir, pluginId: command.pluginId },
                         command.entryFile,
                         (run) => run(),
                         undefined,

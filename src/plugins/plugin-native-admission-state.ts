@@ -9,7 +9,6 @@ import { resolveActivePluginInstallRoots } from "./install-root-context.js";
 import { resolveInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
 import type { InstalledPluginIndex } from "./installed-plugin-index-types.js";
 import { resolveRetainedManagedNpmInstallPackageInfo } from "./managed-npm-retention.js";
-import { loadPluginManifest } from "./manifest.js";
 import { safeRealpathSync } from "./path-safety.js";
 import type { InspectionNativeEsmPolicy } from "./plugin-cache-artifacts.js";
 import {
@@ -41,6 +40,7 @@ export type PluginNativeAdmissionConsumer = {
   trackPath(filename: string): void;
   trackRoot(root: NativeSnapshot): void;
   release(): void;
+  releaseInBackground(): void;
   releaseAsync(): Promise<void>;
 };
 
@@ -170,6 +170,12 @@ export function acquirePluginNativeAdmissionConsumer(
         void retireInvalidatedScopesIfIdle(state);
       }
     },
+    releaseInBackground() {
+      if (!released) {
+        retireNativeRootsInBackground(state, detachAndPrune());
+        void retireInvalidatedScopesIfIdle(state);
+      }
+    },
     async releaseAsync() {
       if (released) {
         return;
@@ -246,8 +252,13 @@ export function updatePluginNativeAdmissionReceipt(
   state: AdmissionState,
   key: string,
   proposed: PluginSourceAdmissionReceipt,
+  pluginId?: string,
 ): PluginSourceAdmissionReceipt | undefined {
   const replaced = state.receipts.get(key);
+  const identity = pluginId ?? (replaced && state.unindexedPluginIds.get(replaced));
+  if (replaced && pluginId) {
+    state.unindexedPluginIds.set(replaced, pluginId);
+  }
   if (
     replaced &&
     state.publications.get(key)?.data.receipt === replaced &&
@@ -259,12 +270,8 @@ export function updatePluginNativeAdmissionReceipt(
   if (isDeepStrictEqual(replaced, next)) {
     return undefined;
   }
-  const root = receiptRootDir(key);
-  if (!state.owners.has(root)) {
-    const loaded = loadPluginManifest(root);
-    if (loaded.ok) {
-      state.unindexedPluginIds.set(next, loaded.manifest.id);
-    }
+  if (identity) {
+    state.unindexedPluginIds.set(next, identity);
   }
   state.receipts.delete(key);
   state.receipts.set(key, next);

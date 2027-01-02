@@ -73,6 +73,7 @@ export type PreparedPluginGenerationArtifact = {
   hostRoot?: string;
 };
 type PreparationParameters = {
+  pluginId?: string;
   rootDir: string;
   source: string | readonly string[];
   hostRoot?: string;
@@ -114,6 +115,7 @@ export async function preparePluginGenerationArtifact(
         owner,
         JSON.stringify([
           rootDir,
+          params.pluginId,
           params.standalone ? params.source : undefined,
           params.bundledReload,
           params.hostRoot,
@@ -169,7 +171,7 @@ export async function preparePluginGenerationArtifact(
   let releaseAdmission: (() => Promise<void>) | undefined;
   const create = (resolveInput?: (filename: string) => string) =>
     createPluginGenerationArtifactSteps(
-      custody.source.frozenSource?.rootDir ?? captureRoot,
+      { rootDir: custody.source.frozenSource?.rootDir ?? captureRoot, pluginId: params.pluginId },
       custody.source.frozenSource ? undefined : entryFile,
       (run) => run(),
       (filename) => moduleSource?.(filename) ?? filename,
@@ -325,7 +327,11 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
           shared.captures.releaseSource(captureId),
         ]);
       } finally {
-        await admissionConsumer.releaseAsync();
+        if (params.inspection?.kind === "sources") {
+          admissionConsumer.releaseInBackground();
+        } else {
+          await admissionConsumer.releaseAsync();
+        }
       }
     })());
   const { port1, port2 } = new MessageChannel();
@@ -615,6 +621,7 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
       captureId,
       progressSignal: waitSignal,
       rootDir: captureRoot,
+      pluginId: params.pluginId,
       entryFile,
       hostRoot: params.hostRoot,
       bundledReloadSource,

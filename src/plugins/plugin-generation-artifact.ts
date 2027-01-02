@@ -20,8 +20,9 @@ export function* capturePluginGenerationArtifactSteps(
   ...args: Parameters<typeof createPluginGenerationArtifactSteps>
 ): Generator<undefined, PluginGenerationArtifact, void> {
   const state = nativeAdmissionStateFor();
+  const rootDir = typeof args[0] === "string" ? args[0] : args[0].rootDir;
   const publisher =
-    state.owners.has(path.resolve(args[0])) && !state.artifactPreservingReadOnly
+    state.owners.has(path.resolve(rootDir)) && !state.artifactPreservingReadOnly
       ? createPluginSourceAdmissionPublisher({ stateDir: state.publicationStateDir })
       : undefined;
   const steps = createPluginGenerationArtifactSteps(...args);
