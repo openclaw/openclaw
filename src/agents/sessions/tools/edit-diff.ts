@@ -159,8 +159,47 @@ interface FuzzyNormalizedFile {
 
 const fuzzyGraphemeSegmenter = new Intl.Segmenter("en", { granularity: "grapheme" });
 const NON_ASCII_RE = /[\u0080-\uFFFF]/;
-const TRAILING_LINE_WHITESPACE_ALL_RE = /[^\S\n]+(?=\n|$)/g;
-const TRAILING_LINE_WHITESPACE_INTERNAL_RE = /[^\S\n]+(?=\n)/g;
+
+function isAsciiLineWhitespace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0d || code === 0x0b || code === 0x0c;
+}
+
+function findTrimmedLineEnd(text: string, lineStart: number, lineEnd: number): number {
+  let end = lineEnd;
+  while (end > lineStart) {
+    const code = text.charCodeAt(end - 1);
+    if (code >= 0x80) {
+      return lineStart + text.slice(lineStart, end).trimEnd().length;
+    }
+    if (!isAsciiLineWhitespace(code)) {
+      return end;
+    }
+    end -= 1;
+  }
+  return end;
+}
+
+function trimTrailingLineWhitespace(text: string, trimFinalLine: boolean): string {
+  let result = "";
+  let segmentStart = 0;
+  let lineStart = 0;
+  while (lineStart <= text.length) {
+    const newlineIndex = text.indexOf("\n", lineStart);
+    const lineEnd = newlineIndex === -1 ? text.length : newlineIndex;
+    if (trimFinalLine || newlineIndex !== -1) {
+      const trimmedEnd = findTrimmedLineEnd(text, lineStart, lineEnd);
+      if (trimmedEnd < lineEnd) {
+        result += text.slice(segmentStart, trimmedEnd);
+        segmentStart = lineEnd;
+      }
+    }
+    if (newlineIndex === -1) {
+      break;
+    }
+    lineStart = newlineIndex + 1;
+  }
+  return segmentStart === 0 ? text : result + text.slice(segmentStart);
+}
 
 function foldFuzzyCharacters(text: string): string {
   return text
@@ -171,13 +210,10 @@ function foldFuzzyCharacters(text: string): string {
 }
 
 function normalizeForFuzzyMatch(text: string, trimFinalLine = true): string {
-  const trimPattern = trimFinalLine
-    ? TRAILING_LINE_WHITESPACE_ALL_RE
-    : TRAILING_LINE_WHITESPACE_INTERNAL_RE;
   if (!NON_ASCII_RE.test(text)) {
-    return text.replace(trimPattern, "");
+    return trimTrailingLineWhitespace(text, trimFinalLine);
   }
-  return foldFuzzyCharacters(text.normalize("NFKC").replace(trimPattern, ""));
+  return foldFuzzyCharacters(trimTrailingLineWhitespace(text.normalize("NFKC"), trimFinalLine));
 }
 
 function buildNfkcBoundaries(
@@ -281,6 +317,18 @@ function buildLineBoundaryLookup(
   if (sourceLine.length === 0) {
     return (localOffset) =>
       localOffset === 0 ? { start: sourceStart, end: sourceStart } : undefined;
+  }
+  if (lineNfkc === sourceLine && keptLength === sourceLine.length) {
+    const segments = fuzzyGraphemeSegmenter.segment(sourceLine);
+    return (localOffset) => {
+      if (localOffset < 0 || localOffset > sourceLine.length) {
+        return undefined;
+      }
+      return localOffset === sourceLine.length ||
+        segments.containing(localOffset)?.index === localOffset
+        ? { start: sourceStart + localOffset, end: sourceStart + localOffset }
+        : undefined;
+    };
   }
   const nfkcBoundaries = buildNfkcBoundaries(sourceLine, lineNfkc);
   if (!nfkcBoundaries) {

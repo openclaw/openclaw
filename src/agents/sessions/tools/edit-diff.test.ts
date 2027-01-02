@@ -219,7 +219,7 @@ describe("fuzzy edit source-span mapping", () => {
       "const tail = cafe\u0301;",
     ].join("\n");
     const result = prepareChangedEdit(content, [
-      { oldText: "const target = 1;", newText: "const target = 2;" },
+      { oldText: "const target = 1;   ", newText: "const target = 2;" },
       { oldText: "const tail = café;", newText: "const tail = tea;" },
     ]);
     expect(result.content).toBe(
