@@ -5,6 +5,7 @@ import { Foundation } from "../../scripts/lib/macos-mlx-native/foundation.mts";
 import * as platform from "../../scripts/lib/macos-mlx-native/platform.mts";
 import { NativeChild } from "../../scripts/lib/macos-mlx-native/process.mts";
 import { CaptureCustodyError } from "../../scripts/lib/macos-mlx-native/run.mts";
+import { withMockedPlatform } from "../../src/test-utils/vitest-spies.js";
 import { nativeRun, nodeCommand } from "./macos-mlx-native.test-support.js";
 
 vi.mock(import("../../scripts/lib/macos-mlx-native/artifacts.mts"), async (original) => {
@@ -45,19 +46,27 @@ describe.skipIf(process.platform === "win32")("Foundation staging admission", ()
       GITHUB_EVENT_NAME: "workflow_dispatch",
       RUNNER_ENVIRONMENT: "github-hosted",
     };
-    for (const patch of [
-      { RUNNER_ENVIRONMENT: "" },
-      { RUNNER_ENVIRONMENT: "self-hosted" },
-      { GITHUB_REPOSITORY: "another/project" },
-      { GITHUB_EVENT_NAME: "pull_request" },
-      { GITHUB_ACTIONS: "false" },
-    ]) {
+    const apply = (patch: Record<string, string>) => {
       for (const [key, value] of Object.entries({ ...env, ...patch })) {
         vi.stubEnv(key, value);
       }
-      await expect(probe.admit()).rejects.toThrow("github-hosted");
-      expect(() => probe.sandbox(["helper"], true)).toThrow("github-hosted");
-    }
+    };
+    apply({});
+    withMockedPlatform("linux", () => expect(platform.requireHostedCI).toThrow("github-hosted"));
+    await withMockedPlatform("darwin", async () => {
+      expect(platform.requireHostedCI).not.toThrow();
+      for (const patch of [
+        { RUNNER_ENVIRONMENT: "" },
+        { RUNNER_ENVIRONMENT: "self-hosted" },
+        { GITHUB_REPOSITORY: "another/project" },
+        { GITHUB_EVENT_NAME: "pull_request" },
+        { GITHUB_ACTIONS: "false" },
+      ]) {
+        apply(patch);
+        await expect(probe.admit()).rejects.toThrow("github-hosted");
+        expect(() => probe.sandbox(["helper"], true)).toThrow("github-hosted");
+      }
+    });
     expect(capture).not.toHaveBeenCalled();
     expect(run.result.phases).toHaveLength(0);
   });
