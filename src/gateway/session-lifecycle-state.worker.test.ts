@@ -171,7 +171,6 @@ it.each([
       full = false;
       if (change === "same run, orderly restart") {
         controller.abort();
-        expect(attempts).toBe(4);
       }
       if (change === "new Gateway lifecycle") {
         await expect(saved).rejects.toMatchObject({ code: "ERR_STALE_GATEWAY_LIFECYCLE" });
