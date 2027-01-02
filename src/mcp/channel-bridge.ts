@@ -454,9 +454,16 @@ export class OpenClawChannelBridge {
           "Review the full request with permissions_list_open before approving login startup.",
         );
       }
-      const pending = { ...entry, review: undefined };
+      const pending: PendingApprovalEntry = { ...entry, review: undefined };
       this.pendingApprovals.set(id, pending);
-      const current = await this.requestGateway<ExecApprovalLookup>("exec.approval.get", { id });
+      const current = await this.requestGateway<ExecApprovalLookup>("exec.approval.get", {
+        id,
+      }).catch((error: unknown) => {
+        if (error instanceof GatewayClientRequestTimeoutError) {
+          pending.review ??= review;
+        }
+        throw error;
+      });
       if (
         this.pendingApprovals.get(id) !== pending ||
         !isDeepStrictEqual(current, review) ||

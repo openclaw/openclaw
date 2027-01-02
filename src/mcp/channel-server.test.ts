@@ -476,6 +476,13 @@ describe("openclaw channel mcp server", () => {
     await receive();
     const choice = { id, kind: "exec", decision: "allow-once", reviewedOperation: "dynamic-login" };
     const respond = () => mcp.call("permissions_respond", choice);
+    const timeout = (method: string) =>
+      new GatewayClientRequestTimeoutError({ method, timeoutMs: 1000, requestSent: true });
+    const expectReadOnlyFailure = async () => {
+      const before = gatewayRequest.mock.calls.length;
+      expect((await respond()).isError).toBe(true);
+      expect(gatewayRequest.mock.calls.slice(before)).toEqual([["exec.approval.get", { id }]]);
+    };
     expect((await respond()).isError).toBe(true);
     const listed = await mcp.call("permissions_list_open");
     expect(listed.structuredContent).toMatchObject({
@@ -499,8 +506,10 @@ describe("openclaw channel mcp server", () => {
     ]) {
       expect((await mcp.call("permissions_respond", args)).isError).toBe(true);
     }
+    gatewayRequest.mockRejectedValueOnce(timeout("exec.approval.get"));
+    await expectReadOnlyFailure();
     details.runId = "replacement";
-    expect((await respond()).isError).toBe(true);
+    await expectReadOnlyFailure();
     details.runId = "run";
     await mcp.call("permissions_list_open");
     await receive();
@@ -527,12 +536,7 @@ describe("openclaw channel mcp server", () => {
 
     await receive();
     await mcp.call("permissions_list_open");
-    const timeout = new GatewayClientRequestTimeoutError({
-      method: "exec.approval.get",
-      timeoutMs: 1000,
-      requestSent: true,
-    });
-    gatewayRequest.mockRejectedValueOnce(timeout);
+    gatewayRequest.mockRejectedValueOnce(timeout("exec.approval.get"));
     const interrupted = await mcp.call("permissions_list_open");
     expect(interrupted.structuredContent).toMatchObject({
       approvals: [{ request: { allowedDecisions: ["deny"] } }],
@@ -550,15 +554,30 @@ describe("openclaw channel mcp server", () => {
     });
     const refresh = mcp.call("permissions_list_open");
     await refreshing.promise;
+    gatewayRequest.mockRejectedValueOnce(timeout("exec.approval.get"));
+    await expectReadOnlyFailure();
     const approved = await respond();
     lookup.resolve({ ...details });
     expect((await refresh).isError).not.toBe(true);
     expect(approved.structuredContent).toEqual({ result: { ok: true } });
     expect((await respond()).isError).toBe(true);
+
+    await receive();
+    await mcp.call("permissions_list_open");
+    gatewayRequest
+      .mockResolvedValueOnce({ ...details })
+      .mockRejectedValueOnce(timeout("exec.approval.resolve"));
+    expect((await respond()).isError).toBe(true);
+    expect((await respond()).isError).toBe(true);
+    const resolution = [
+      "exec.approval.resolve",
+      { id, decision: "allow-once", reviewedOperation: "dynamic-login" },
+    ];
     expect(gatewayRequest.mock.calls.filter(([method]) => method.endsWith(".resolve"))).toEqual([
       ["exec.approval.resolve", { id, decision: "deny" }],
-      ["exec.approval.resolve", { id, decision: "allow-once", reviewedOperation: "dynamic-login" }],
-      ["exec.approval.resolve", { id, decision: "allow-once", reviewedOperation: "dynamic-login" }],
+      resolution,
+      resolution,
+      resolution,
     ]);
   });
 
