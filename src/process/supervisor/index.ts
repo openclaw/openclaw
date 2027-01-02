@@ -15,17 +15,14 @@ const holder = resolveGlobalSingleton(
   },
 );
 
-/** Return the process-wide supervisor used by runtime code that does not inject one. */
 export function getProcessSupervisor(): ProcessSupervisor {
   return (holder.current ??= createProcessSupervisor());
 }
 
-/** Process shutdown owns idle background commands even when another runtime stays retained. */
 export async function shutdownProcessSupervisor(): Promise<void> {
   try {
     await holder.current?.shutdown();
   } catch (error) {
-    // Failed extinction fences runtime reuse, but does not fail an external stop.
     throw new PluginRuntimeCloseRetainedError(error);
   }
 }

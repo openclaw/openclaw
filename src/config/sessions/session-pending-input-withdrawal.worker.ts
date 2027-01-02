@@ -26,9 +26,11 @@ import type {
   PendingInputOrphansWorkerInput,
   PendingInputOrphanTarget,
 } from "./session-pending-input-history.types.js";
-import { parseSessionPendingInputMessage } from "./session-pending-input-value.js";
+import {
+  parseSessionPendingInputMessage,
+  pendingInputWithdrawal,
+} from "./session-pending-input-value.js";
 
-/** Read the pending-input index once per store, never once per session. */
 export function readOrphanedSessionPendingInputTargetsInWorker(
   request: PendingInputOrphansWorkerInput,
 ): PendingInputOrphanTarget[] {
@@ -73,7 +75,6 @@ export type RetiredPendingInputDismissalOutcome =
 
 export type SessionPendingInputWithdrawalResult = boolean | RetiredPendingInputDismissalOutcome;
 
-/** Retain accepted receipts while hiding only inputs the agent has not consumed. */
 export function discardSessionPendingInputInWorker(
   database: OpenClawAgentDatabase,
   options: OpenClawAgentDatabaseOptions,
@@ -154,7 +155,6 @@ export function discardSessionPendingInputInWorker(
         admit("transaction");
         return commitResult({ kind: "active", inputIds: active.map((row) => row.input_id) });
       }
-      // The host owns run liveness; authorize these exact rows before changing them.
       admit("transaction", {
         kind: "pending-input-withdrawal-candidates",
         inputIds: rows.map((row) => row.input_id),
@@ -168,12 +168,7 @@ export function discardSessionPendingInputInWorker(
           current.db,
           db
             .updateTable("session_pending_inputs")
-            .set({
-              state: "cancelled",
-              end_cause: input.endCause,
-              origin_source_json: null,
-              message_json: JSON.stringify({ ...message, display: false }),
-            })
+            .set(pendingInputWithdrawal(message, input.endCause))
             .where("input_id", "=", row.input_id)
             .where("session_key", "=", input.sessionKey)
             .where("session_id", "=", input.sessionId)

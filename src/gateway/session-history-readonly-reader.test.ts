@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
-import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import {
   isSessionNodePayloadSelect,
@@ -7,12 +8,18 @@ import {
 } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   appendTranscriptMessage,
+  appendTranscriptMessageSync,
   readLatestSessionTranscriptMessageEvent,
   replaceSessionEntry,
   waitForSessionTranscriptProjection,
 } from "../config/sessions/session-accessor.js";
+import * as projectionRead from "../config/sessions/session-accessor.sqlite-projection-read.js";
 import { readActiveTranscriptEntryAnchor } from "../config/sessions/session-accessor.sqlite-transcript-admitted-read.js";
-import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import {
+  appendTranscriptEventSync,
+  replaceTranscriptEvents,
+  replaceTranscriptEventsSync,
+} from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { captureDurableSessionActor } from "../config/sessions/session-actor-durable.js";
 import { readSessionActorProjectionReceipt } from "../config/sessions/session-actor-replica.js";
 import {
@@ -44,10 +51,20 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { expectMessageIds, messageEvent } from "./session-history-events.test-support.js";
+import { readChatHistoryPageKernel } from "./chat-history-page-kernel.js";
+import {
+  applyArtifactSummaryWorkerSync,
+  isCacheableArtifactSummaryListQuery,
+  prepareArtifactSummaryWorkerSeed,
+} from "./session-artifact-read.js";
+import {
+  expectMessageIds,
+  historyParams,
+  messageEvent,
+} from "./session-history-events.test-support.js";
 import type { PreparedSessionHistoryReadTarget } from "./session-history-read.types.js";
 import { createReadonlySessionHistoryReader } from "./session-history-readonly-reader.js";
-import { readChatHistoryAnchorPage } from "./session-history-tail.js";
+import { readChatHistoryAnchorPage, readChatHistoryMessageId } from "./session-history-tail.js";
 import { readSessionHistoryRequest } from "./session-history-worker-reader.js";
 
 type HistoryTarget = PreparedSessionHistoryReadTarget & { transcript: { sessionKey: string } };
@@ -113,7 +130,13 @@ it("pages retained cold branches and resets without changing cursor identity or 
       messageEvent("off-path", { role: "assistant", content: "Other branch" }, "old-user"),
       messageEvent("kept-user", { role: "user", content: "Keep this" }, "old-answer"),
       messageEvent("kept-answer", { role: "assistant", content: "雪🦞".repeat(2048) }, "kept-user"),
-      { type: "reset", id: "reset", parentId: "kept-answer", firstKeptEntryId: "kept-user" },
+      {
+        type: "reset",
+        id: "reset",
+        parentId: "kept-answer",
+        firstKeptEntryId: "kept-user",
+        timestamp: "2026-10-11T00:00:00.000Z",
+      },
       messageEvent("new-user", { role: "user", content: "New question" }, "reset"),
       messageEvent("new-answer", { role: "assistant", content: "New answer" }, "new-user"),
       messageEvent(
@@ -212,6 +235,33 @@ it("pages retained cold branches and resets without changing cursor identity or 
     expect(await reader.readSessionMessageByIdAsync(transcript, "off-path")).toMatchObject({
       found: false,
     });
+    const messageIds = [
+      "human-answer",
+      "old-answer",
+      "off-path",
+      "kept-user",
+      "reset",
+      "worker-answer",
+      "missing",
+    ];
+    const lookupOptions = { historyVisibility: { requireVisible: true } };
+    const expected = await Promise.all(
+      messageIds.map((id) => reader.readSessionMessageByIdAsync(transcript, id, lookupOptions)),
+    );
+    const batch = await reader.readSessionMessagesByIdsAsync(transcript, {
+      messageIds,
+      options: lookupOptions,
+    });
+    expect(batch).toEqual(expected);
+    expect(batch).toMatchObject([
+      { found: true, seq: 9 },
+      { found: true, seq: 2 },
+      { found: false },
+      { found: true, seq: 1 },
+      { found: true, seq: 3 },
+      { found: false, historyHidden: true },
+      { found: false },
+    ]);
     expect(readSessionColdTranscript(database.db, transcript.sessionId)).toEqual(archive);
     const chunk = readSessionColdChunks(database.db, archive!)[0] ?? archive!;
     const archivePath = resolveSessionColdArchivePath(database.path, chunk.archive_name);
@@ -380,19 +430,30 @@ it.each([
         content: [{ type: "file", title, ...source, mimeType: "text/plain" }],
       });
       const read = async (assistantOnly = false, includeDownloadData = false) => {
+        const query = {
+          kind: "list" as const,
+          sessionKey: transcript.sessionKey,
+          includeDownloadData,
+          includeAttachments: true,
+          ...(assistantOnly ? { messageRole: "assistant" as const } : {}),
+        };
+        const cacheScope = {
+          databasePath: target.database.path,
+          agentId: transcript.agentId,
+          sessionId: transcript.sessionId,
+        };
+        const prepared = isCacheableArtifactSummaryListQuery(query)
+          ? prepareArtifactSummaryWorkerSeed(cacheScope, query)
+          : undefined;
         const result = await owner.run(target.database, () =>
           readSessionHistoryRequest(
             {
               kind: "artifacts",
               params: {
                 target: transcript,
-                query: {
-                  kind: "list",
-                  sessionKey: transcript.sessionKey,
-                  includeDownloadData,
-                  includeAttachments: true,
-                  ...(assistantOnly ? { messageRole: "assistant" as const } : {}),
-                },
+                query: prepared?.workerQuery ?? query,
+                ...(prepared?.seed ? { summarySeed: prepared.seed } : {}),
+                ...(prepared?.derivedFromFiles ? { assistantFallback: true } : {}),
               },
             },
             target,
@@ -401,7 +462,15 @@ it.each([
         if (result.kind !== "artifacts" || result.result.kind !== "list") {
           throw new Error("expected artifact list");
         }
-        return result.result;
+        return prepared && result.summarySync
+          ? applyArtifactSummaryWorkerSync(
+              cacheScope,
+              query,
+              result.result,
+              result.summarySync,
+              prepared,
+            )
+          : result.result;
       };
       const readArtifacts = async (assistantOnly = false) => (await read(assistantOnly)).artifacts;
       const replace = async (title: string) => {
@@ -430,25 +499,13 @@ it.each([
         ]);
         await waitForSessionTranscriptProjection(transcript);
       };
-      const prototype: StatementSync = Object.getPrototypeOf(database.db.prepare("SELECT 1"));
-      const payloadReads: string[] = [];
-      // oxlint-disable-next-line typescript/unbound-method -- Forward with the native statement receiver.
-      const iterate = prototype.iterate;
-      const observer = vi.spyOn(prototype, "iterate").mockImplementation(function (
-        this: StatementSync,
-        ...args
-      ) {
-        if (
-          this.sourceSQL.includes("event_json") &&
-          this.sourceSQL.includes("session_transcript_active_events")
-        ) {
-          payloadReads.push(this.sourceSQL);
-        }
-        return iterate.apply(this, args);
-      });
+      const observed = observeSqliteReadSql(Object.getPrototypeOf(database.db.prepare("SELECT 1")));
+      const payloadReads = () =>
+        observed.queries.filter(
+          (sql) => sql.includes("event_json") && sql.includes("session_transcript_active_events"),
+        );
       try {
         await replace("first.txt");
-        // Cold canonical admission uses a publication scope, which cannot populate derived caches.
         await owner.run(target.database, () =>
           createReadonlySessionHistoryReader(target).readSessionMessageCountAsync(transcript),
         );
@@ -458,10 +515,10 @@ it.each([
         ]);
         expect(first.artifacts[0]).not.toHaveProperty("data");
         expect(first.artifacts[0]).not.toHaveProperty("url");
-        expect(payloadReads.length).toBeGreaterThan(0);
-        payloadReads.length = 0;
+        expect(payloadReads().length).toBeGreaterThan(0);
+        observed.queries.length = 0;
         expect(await read()).toEqual(first);
-        expect(payloadReads).toEqual([]);
+        expect(payloadReads()).toEqual([]);
         const withDownload = await read(false, true);
         expect(withDownload.artifacts[0]).toMatchObject(source);
         expect(first.attachments?.messages).toMatchObject([
@@ -486,7 +543,7 @@ it.each([
         ]);
         expect(await readArtifacts()).toEqual([]);
       } finally {
-        observer.mockRestore();
+        observed.restore();
         owner.close();
       }
     });
@@ -510,11 +567,9 @@ it.each(["cold", "warm", "policy", "receipt"] as const)(
       const selectedConnections: DatabaseSync[] = [];
       try {
         if (admission === "cold") {
-          // The host fixture writer can already have published canonical admission.
           markCanonicalSessionValidationPending(database);
         } else {
           expectMessageIds((await read()).messages, ["requested-message"]);
-          // The race must reach SQLite while canonical admission stays warm.
           const missingEntryReader = createReadonlySessionHistoryReader({
             ...target,
             entryValidationKey: "agent:main:missing-row",
@@ -549,8 +604,6 @@ it.each(["cold", "warm", "policy", "receipt"] as const)(
           ) {
             selectedConnections.push(this);
             selectedInTransaction = this.isTransaction;
-            // Commit after admission but before the exact row read. The same snapshot
-            // must protect both row validation and the history payload returned to callers.
             runSqliteImmediateTransactionSync(external, () => {
               external
                 .prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = ?")
@@ -781,7 +834,6 @@ it("keeps display history separate from the current-turn context cutoff", async 
         await readRecent();
         const admission = { ...anchor, logicalTurnId: "read-fence", role: "user" as const };
         const page = await runWithSessionTranscriptReadFence(admission, () => {
-          // Context excludes the admitted turn; display history retains it and validates its identity.
           expect(
             readLatestSessionTranscriptMessageEvent({
               ...target.transcript,
@@ -802,5 +854,202 @@ it("keeps display history separate from the current-turn context cutoff", async 
     } finally {
       retained.close();
     }
+  });
+});
+
+const replyTargetIds = Array.from({ length: 40 }, (_, index) => `target-${index}`);
+
+function replyTargetEvents(
+  sessionId: string,
+  originals: Record<string, unknown> = {},
+  ids = replyTargetIds,
+) {
+  return [
+    { type: "session", version: 3, id: sessionId },
+    ...ids.map((id, index) =>
+      messageEvent(
+        id,
+        originals[id] ?? { role: "user", content: `Original ${id}`, timestamp: 1000 },
+        ids[index - 1] ?? null,
+      ),
+    ),
+  ];
+}
+
+function beforeHistorySnapshots(
+  write: (previous: unknown) => void,
+  readSnapshot = projectionRead.readCurrentProjectionSnapshot,
+) {
+  let previous: unknown;
+  return vi
+    .spyOn(projectionRead, "readCurrentProjectionSnapshot")
+    .mockImplementation((database, resolved, read, prepared, options) => {
+      write(previous);
+      const result = readSnapshot(database, resolved, read, prepared, options);
+      previous = result.kind === "value" ? result.value : undefined;
+      return result;
+    });
+}
+
+it("keeps a reply-heavy history page when a message arrives between original reads", async () => {
+  await withHistory(async ({ target, reader }) => {
+    const { transcript } = target;
+    const originals = replyTargetIds.slice(0, 12);
+    let parentId = replyTargetIds.at(-1)!;
+    const replies = originals.map((replyToId) => {
+      const event = messageEvent(
+        `reply-${replyToId}`,
+        { role: "user", content: "Reply", timestamp: 1000, __openclaw: { replyToId } },
+        parentId,
+      );
+      parentId = event.id;
+      return event;
+    });
+    await replaceTranscriptEvents(transcript, [
+      ...replyTargetEvents(transcript.sessionId),
+      ...replies,
+    ]);
+    await waitForSessionTranscriptProjection(transcript);
+    let arrived = false;
+    using _ = beforeHistorySnapshots((previous) => {
+      const readEighth = [previous]
+        .flat()
+        .some((value) => readChatHistoryMessageId(asOptionalRecord(value)?.message) === "target-7");
+      if (!readEighth || arrived) {
+        return;
+      }
+      arrived = true;
+      const append = appendTranscriptMessageSync(transcript, {
+        eventId: "arrived",
+        parentId,
+        message: { role: "assistant", content: "Arrived during the read" },
+      });
+      expect(append.ok).toBe(true);
+    });
+    const page = await readChatHistoryPageKernel(
+      {
+        ...historyParams(transcript, {
+          sessionId: transcript.sessionId,
+          updatedAt: 1,
+          sessionStartedAt: 500,
+        }),
+        max: replies.length,
+      },
+      { readers: reader, readOnly: true },
+    );
+    expect(arrived).toBe(true);
+    expect(page.messages).toMatchObject(
+      originals.map((id) => ({
+        __openclaw: {
+          id: `reply-${id}`,
+          replyToMessage: { ok: true, message: { content: `Original ${id}` } },
+        },
+      })),
+    );
+  });
+});
+
+it.each([
+  {
+    change: "edited",
+    write: (sessionId: string) =>
+      replyTargetEvents(sessionId, {
+        "target-9": { role: "user", content: "Edited original", timestamp: 1000 },
+      }),
+    expected: { found: true, message: { content: "Edited original" } },
+  },
+  {
+    change: "deleted",
+    write: (sessionId: string) =>
+      replyTargetEvents(
+        sessionId,
+        {},
+        replyTargetIds.filter((id) => id !== "target-9"),
+      ),
+    expected: { found: false, oversized: false },
+  },
+  {
+    change: "hidden",
+    write: (sessionId: string) =>
+      replyTargetEvents(sessionId, {
+        "target-9": {
+          role: "user",
+          content: "Internal completion",
+          timestamp: 100,
+          provenance: { kind: "inter_session", sourceTool: "subagent_announce" },
+        },
+      }),
+    expected: { found: false, oversized: false, historyHidden: true },
+  },
+])("returns current originals when one is $change between reads", async ({ write, expected }) => {
+  await withHistory(async ({ target, reader }) => {
+    const { transcript } = target;
+    await replaceTranscriptEvents(transcript, replyTargetEvents(transcript.sessionId));
+    await waitForSessionTranscriptProjection(transcript);
+    const messageIds = replyTargetIds.slice(0, 12);
+    const options = { historyVisibility: { sessionStartedAt: 500 } };
+    let snapshots = 0;
+    const observed = beforeHistorySnapshots(() => {
+      if (++snapshots === 2) {
+        expect(replaceTranscriptEventsSync(transcript, write(transcript.sessionId))).toBe(true);
+      }
+    });
+    const results = await reader
+      .readSessionMessagesByIdsAsync(transcript, { messageIds, options })
+      .finally(() => observed.mockRestore());
+    expect(results).toMatchObject(
+      messageIds.map((id) =>
+        id === "target-9" ? expected : { found: true, message: { content: `Original ${id}` } },
+      ),
+    );
+    const current = await Promise.all(
+      messageIds.map((id) => reader.readSessionMessageByIdAsync(transcript, id, options)),
+    );
+    expect(results.slice(8)).toEqual(current.slice(8));
+  });
+});
+
+it("finishes reply originals in one pass while the conversation changes before every read", async () => {
+  await withHistory(async ({ target, reader }) => {
+    const { transcript } = target;
+    await replaceTranscriptEvents(transcript, [
+      ...replyTargetEvents(transcript.sessionId),
+      {
+        type: "compaction",
+        id: "summary-0",
+        parentId: replyTargetIds.at(-1)!,
+        summary: "Summary",
+        tokensBefore: 10,
+        firstKeptEntryId: "target-0",
+      },
+    ]);
+    await waitForSessionTranscriptProjection(transcript);
+    let snapshots = 0;
+    using _ = beforeHistorySnapshots(() => {
+      const append = appendTranscriptEventSync(transcript, {
+        type: "compaction",
+        id: `summary-${snapshots + 1}`,
+        parentId: `summary-${snapshots}`,
+        summary: "Summary",
+        tokensBefore: 10,
+        firstKeptEntryId: "target-0",
+      });
+      expect(append).toMatchObject({ ok: true, value: true });
+      snapshots++;
+    });
+    const messageIds = [...replyTargetIds.slice(0, 39), "summary-4"];
+    const results = await reader.readSessionMessagesByIdsAsync(transcript, {
+      messageIds,
+      options: { historyVisibility: { sessionStartedAt: 500 } },
+    });
+    expect(results).toMatchObject([
+      ...messageIds.slice(0, 39).map((id, index) => ({
+        found: true,
+        seq: index + 1,
+        message: { content: `Original ${id}` },
+      })),
+      { found: true, seq: 45, message: { __openclaw: { id: "summary-4" } } },
+    ]);
+    expect(snapshots).toBe(5);
   });
 });

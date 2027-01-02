@@ -239,6 +239,7 @@ function mountSkillsPage(
     gateway: context.gateway,
     gatewaySnapshot,
     agents: context.agents,
+    requestedAgentId: null,
     selectedAgentId: context.settingsAgentSelection.state.selectedId,
     selectionIntentRevision: context.settingsAgentSelection.intentRevision,
     error: null,
@@ -483,6 +484,8 @@ it("loads skills from cloned route scope and retires verdicts across disconnect 
   await waitForSolid(() =>
     expect(mounted.find(".plugins-item")?.textContent).toContain("Refreshing"),
   );
+  // Keep cold module loading outside the wait for the rendered provider card.
+  await import("./skills/skill-detail.tsx");
   mounted.find('[aria-label="Open Repo Skill details"]')!.click();
   await waitForSolid(() =>
     expect(mounted.find(".skill-page .sidebar-markdown")?.textContent).toContain(

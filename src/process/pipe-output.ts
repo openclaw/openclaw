@@ -1,6 +1,5 @@
 import type { Readable, Writable } from "node:stream";
 
-/** Keep native backpressure while leaving the caller's diagnostic destination open. */
 export function pipeProcessOutput(
   source: Readable,
   destination: Writable,
@@ -15,7 +14,6 @@ export function pipeProcessOutput(
   };
   const onUnpipe = (stream: Readable) => {
     if (stream === source) {
-      // Node's pipe error handler still needs our error listener after unpipe.
       queueMicrotask(cleanup);
     }
   };

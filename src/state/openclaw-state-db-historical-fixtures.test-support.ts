@@ -132,7 +132,6 @@ export function materializeV2026_7_1_2StateDatabase(stateDir: string) {
   };
 }
 
-// Synthetic pre-v8 databases must not retain the current placement-only index.
 export function markStateDatabaseVersion(database: DatabaseSync, version: number): void {
   if (version < 36) {
     restorePreTemplateStateIdentifiersForTest(database);
@@ -149,7 +148,6 @@ export function markStateDatabaseVersion(database: DatabaseSync, version: number
   `);
 }
 
-/** Shared expected tail for historical fixtures; independent of production migration discovery. */
 export function expectedStateMigrationsFromV27(pathname: string) {
   return [
     "state-write-indexes-v27",

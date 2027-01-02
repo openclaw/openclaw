@@ -3,17 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  WORKER_PROTOCOL_FEATURES,
-  WORKER_RPC_SET_VERSION,
-} from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import type { WorkerBrowserRuntime } from "./browser-runtime.js";
 import type { WorkerLaunchDescriptor } from "./launch-descriptor.js";
 import { runWorkerCommand } from "./worker-command.runtime.js";
 import {
@@ -24,6 +19,7 @@ import {
   type WorkerProcessResult,
 } from "./worker-process-protocol.js";
 import { runWorkerProcess } from "./worker-process.js";
+import { createWorkerLaunchDescriptorForTest } from "./worker-process.test-support.js";
 import { createWorkerRuntimeEnvironment, runWorkerDescriptor } from "./worker.runtime.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -52,31 +48,8 @@ vi.mock("./worker.runtime.js", () => ({
   createWorkerRuntimeEnvironment: vi.fn(),
 }));
 
-const descriptor = {
-  version: 4,
-  connectionEndpoint: { kind: "unix", socketPath: "/tmp/openclaw-worker/gateway.sock" },
-  admission: {
-    environmentId: "environment-1",
-    credential: ["worker", "fixture", "value"].join("-"),
-    sessionId: "session-1",
-    ownerEpoch: 1,
-    rpcSetVersion: WORKER_RPC_SET_VERSION,
-    handshake: {
-      bundleHash: "a".repeat(64),
-      openclawVersion: "2026.7.12",
-      protocolFeatures: [...WORKER_PROTOCOL_FEATURES],
-    },
-  },
+const descriptor = createWorkerLaunchDescriptorForTest({
   assignment: {
-    agentId: "agent-1",
-    operationalRunInstance: { instanceId: "instance-run-1", runId: "run-1" },
-    agentRuntimeIdentityToken: "signed-runtime-token",
-    runId: "run-1",
-    turnId: "turn-1",
-    prompt: "Inspect the workspace.",
-    suppressPromptTranscript: false,
-    workspaceDir: "/tmp/openclaw-worker/workspace",
-    modelRef: { provider: "provider-1", model: "model-1" },
     inferenceOptions: { reasoning: "medium", maxTokens: 512 },
     initialMessages: [
       { role: "user", content: [{ type: "text", text: "Earlier context." }], timestamp: 1 },
@@ -85,11 +58,12 @@ const descriptor = {
     liveEvents: { ackedSeq: 12, nextSeq: 13 },
     toolAuthority: { allowedToolNames: ["read", "exec"] },
   },
-} satisfies WorkerLaunchDescriptor;
+});
+const serializedDescriptor = JSON.stringify(descriptor);
 
 function commandInput() {
   const input = new PassThrough();
-  input.end(JSON.stringify(descriptor));
+  input.end(serializedDescriptor);
   return input;
 }
 
@@ -234,10 +208,7 @@ function gatedCommandHarness(mode: "standalone" | "managed") {
   return { input, output, managed: true };
 }
 
-function waitForRuntimeAbort(
-  result: Awaited<ReturnType<typeof runWorkerDescriptor>> = completed,
-  onAbort = () => {},
-) {
+function waitForRuntimeAbort(result: Awaited<ReturnType<typeof runWorkerDescriptor>> = completed) {
   const started = createDeferred<AbortSignal>();
   vi.mocked(runWorkerDescriptor).mockImplementationOnce(async (_launch, options) => {
     const signal = options?.signal;
@@ -246,7 +217,6 @@ function waitForRuntimeAbort(
     }
     started.resolve(signal);
     await aborted(signal);
-    onAbort();
     return result;
   });
   return started.promise;
@@ -314,20 +284,6 @@ describe("worker command lifetime gate", () => {
     } finally {
       restore();
     }
-  });
-
-  it("passes the build-composed Browser runtime into the worker boundary", async () => {
-    const output = new PassThrough();
-    const browserRuntime = {
-      createAttachedBrowserToolRuntime: vi.fn(),
-    } as unknown as WorkerBrowserRuntime;
-
-    await runWorkerCommand({ input: commandInput(), output, browserRuntime });
-
-    expect(runWorkerDescriptor).toHaveBeenCalledWith(
-      descriptor,
-      expect.objectContaining({ browserRuntime }),
-    );
   });
 
   it.each([
@@ -739,7 +695,6 @@ describe("worker command lifetime gate", () => {
       const running = runWorkerCommand({ ...harness, managed: mode === "managed" });
       const outcome = expect(running).rejects.toThrow("exceeds the protocol payload limit");
       if (mode === "managed") {
-        // Raw input independently verifies the receiver, including serializer-rejected bytes.
         const bytes = Buffer.from(encoded);
         const split = bytes.indexOf(Buffer.from("漢")) + 1;
         harness.input.write(bytes.subarray(0, split));

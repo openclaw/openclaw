@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import { resolveMcpBearerBundleConfig } from "./mcp-auth-profile.js";
 import * as mcpHttpFetch from "./mcp-http-fetch.js";
 
-// Profile refresh/projection and origin isolation use real owners in mcp-auth-profile.integration.test.ts.
 const authMocks = vi.hoisted(() => ({
   resolveMcpOAuthAccessToken: vi.fn(),
 }));
@@ -50,23 +50,19 @@ describe("mcp auth profile bearer projection", () => {
     expect(resolved.config.mcpServers.docs?.auth).toBeUndefined();
     expect(resolved.config.mcpServers.docs?.oauth).toBeUndefined();
     expect(Object.values(resolved.env ?? {})).toEqual(["native-access-token"]);
-    expect(buildMcpOAuthAuthorizationFetch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        url,
-        requestTimeoutMs: 25,
-        headers: undefined,
+    expectPartialCall(buildMcpOAuthAuthorizationFetch, {
+      url,
+      requestTimeoutMs: 25,
+      headers: undefined,
+    });
+    expectPartialCall(authMocks.resolveMcpOAuthAccessToken, {
+      identity: expect.objectContaining({
+        serverName: "docs",
+        serverUrl: url,
       }),
-    );
-    expect(authMocks.resolveMcpOAuthAccessToken).toHaveBeenCalledWith(
-      expect.objectContaining({
-        identity: expect.objectContaining({
-          serverName: "docs",
-          serverUrl: url,
-        }),
-        config: { scope: "docs.read" },
-        fetchFn: expect.any(Function),
-      }),
-    );
+      config: { scope: "docs.read" },
+      fetchFn: expect.any(Function),
+    });
   });
 
   it("omits unavailable OAuth servers when graceful degradation is requested", async () => {

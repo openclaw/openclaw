@@ -7,12 +7,13 @@ import { authorizeControlUiReadRequestOrReply } from "./http-auth-utils.js";
 import { sendJson, sendMethodNotAllowed } from "./http-common.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
 
-/** Private bytes are never authorized by an asset ID, avatar visibility, or a query token. */
 export async function handleUserBackgroundHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
   pathname: string,
-  options: GatewayHttpRequestAuthOptions & { basePath?: string },
+  options: GatewayHttpRequestAuthOptions & {
+    basePath?: string;
+  },
 ): Promise<boolean> {
   const parsed = parseControlUiUserBackgroundPath(pathname, options.basePath);
   if (!parsed.matched) {
@@ -31,7 +32,10 @@ export async function handleUserBackgroundHttpRequest(
       return true;
     }
     res.setHeader("Access-Control-Allow-Methods", "GET, HEAD");
-    res.setHeader("Access-Control-Allow-Headers", "Authorization");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Authorization, X-OpenClaw-Gateway-Authorization",
+    );
     res.setHeader("Access-Control-Max-Age", "600");
     res.writeHead(204);
     res.end();
@@ -46,13 +50,12 @@ export async function handleUserBackgroundHttpRequest(
     res,
     ...options,
     requiredOperatorMethod: "users.background.get",
+    allowTailscalePresentationRead: true,
     allowQueryToken: false,
   });
   if (!auth) {
     return true;
   }
-  // CORS is separate from explicit-credential authorization. Reapply the live
-  // origin grant after attribution; revoked browser origins must not inherit ACAO.
   setControlUiImageCorsHeaders(req, res, options.getRuntimeConfig?.() ?? getRuntimeConfig());
   const profileId = auth.authenticatedUserProfile?.profileId;
   if (!profileId || !parsed.assetId) {
@@ -63,7 +66,6 @@ export async function handleUserBackgroundHttpRequest(
     const prepared = await getUserBackgroundImage(profileId, parsed.assetId, {
       includeBytes: req.method !== "HEAD",
     });
-    // The image may be replaced or removed while the read yields.
     if (!prepared.isCurrent()) {
       continue;
     }

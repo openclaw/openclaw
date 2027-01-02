@@ -13,12 +13,10 @@ export const PLUGIN_METADATA_CONTRIBUTION_KEYS = [
 
 export type PluginMetadataContributionKey = (typeof PLUGIN_METADATA_CONTRIBUTION_KEYS)[number];
 
-/** Raw declarations retain their order and spelling; owner indexes add normalization and aliases. */
 export function listPluginManifestContributionIds(
   plugin: PluginManifestRecord,
   contribution: PluginMetadataContributionKey,
 ): readonly string[] {
-  // Retain snapshot projection defaults when contribution arrays are omitted.
   switch (contribution) {
     case "providers":
       return plugin.providers ?? [];

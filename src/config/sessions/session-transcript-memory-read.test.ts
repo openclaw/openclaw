@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
+import { SYSTEM_PROMPT_UPDATE_HEADER } from "../../../packages/agent-core/src/operator-messages.js";
 import { readRecentSessionConversationTextAsync } from "../../gateway/session-transcript-readers.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { contextBudgetStatusFixture } from "./context-budget.test-support.js";
@@ -14,6 +15,7 @@ import {
 import { trimSessionTranscriptForManualCompact } from "./session-accessor.transcript.js";
 import type { TranscriptEvent } from "./session-accessor.types.js";
 import type { SessionActorAuthority } from "./session-actor-contract.js";
+import * as historyNavigation from "./session-actor-memory-history-navigation.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { runWithSessionActorStorage } from "./session-actor-storage-binding.js";
 import type { SessionActorStorageOutcome } from "./session-actor-storage-contract.js";
@@ -32,18 +34,11 @@ import { readSessionTranscriptWatermarkAsync } from "./session-transcript-waterm
 import { readRecentUserAssistantTextForSession as recentText } from "./transcript.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type InternalSessionEntry } from "./types.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory transcript read opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory transcript read allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory transcript read opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory transcript read allocated a worker"));
 
 const env = { OPENCLAW_STATE_DIR: "/synthetic/memory-transcript-read" };
 const authority: SessionActorAuthority = { assertCurrent() {}, authorize() {} };
@@ -158,7 +153,9 @@ describe("memory transcript read adapters", () => {
     );
     expect(result).toMatchObject([
       { entryId: "root", message: { content: "Root" }, carriers: [{ content: "Root facts" }] },
+      { entryId: "current", message: { content: "Current input" }, carriers: [] },
     ]);
+    expect(result).toHaveLength(2);
     await expect(
       runWithSessionTranscriptReadFence({ ...receipt, generation: "stale" }, read),
     ).rejects.toThrow("anchor changed");
@@ -252,6 +249,7 @@ describe("memory transcript read adapters", () => {
   it.each(["restart", "compaction", "reset"] as const)(
     "does not revive prompt updates retired by %s while retaining runtime facts",
     async (boundary) => {
+      const carriedUpdate = `${SYSTEM_PROMPT_UPDATE_HEADER}\n\nRetired carried rule`;
       const { scope } = await fixture("retired-update", "main", [
         message("user", null, "user", "Retained input"),
         control("custom_message", "update", "user", {
@@ -266,10 +264,23 @@ describe("memory transcript read adapters", () => {
           details: { kind: "runtime-context", turnScoped: true },
           display: false,
         }),
+        control("custom_message", "carrier", "runtime", {
+          customType: "openclaw.runtime-context",
+          content: `Carrier facts\n\n${carriedUpdate}`,
+          details: {
+            source: "openclaw-runtime-context",
+            runtimeContextCarrier: true,
+            fragments: [
+              { kind: "conversation-data", text: "Carrier facts" },
+              { kind: "runtime-instruction", text: carriedUpdate },
+            ],
+          },
+          display: false,
+        }),
         control(
           boundary === "restart" ? "custom" : boundary,
           "boundary",
-          "runtime",
+          "carrier",
           boundary === "restart"
             ? {
                 customType: "openclaw.system-prompt",
@@ -279,13 +290,16 @@ describe("memory transcript read adapters", () => {
         ),
       ]);
       const context = await readSessionTranscriptModelContextAsync(scope, (value) => value);
-      expect(
+      const modelContext = JSON.stringify(
         buildSessionContext(context.events.filter(isIndexedSessionEntry)).messages,
-      ).not.toContainEqual(expect.objectContaining({ content: "Retired override" }));
+      );
+      expect(modelContext).not.toContain("Retired override");
+      expect(modelContext).not.toContain("Retired carried rule");
       await withSessionTranscriptDeltaReader(scope, async (reader) => {
         const groups = await reader.replayGroups({ entryIds: ["user"] });
         expect(groups[0]?.carriers).toEqual([
           expect.objectContaining({ role: "custom", content: "Retained facts" }),
+          expect.objectContaining({ role: "custom", content: "Carrier facts" }),
         ]);
       });
     },
@@ -320,6 +334,89 @@ describe("memory transcript read adapters", () => {
       ]);
       expect(await latestAssistant(scope)).toMatchObject({ text: "Concurrent reply" });
     });
+  });
+
+  it("pages Files by matching edits and builds navigation once per unchanged reader", async () => {
+    const events = Array.from({ length: 32 }, (_, index) => {
+      const id = `row-${index}`;
+      const parent = `row-${index - 1}`;
+      return index === 8 || index === 24
+        ? control("message", id, parent, {
+            message: {
+              role: "assistant",
+              content: [{ type: "toolCall", name: "write", arguments: { path: `${id}.ts` } }],
+            },
+          })
+        : message(id, index === 0 ? null : parent, "toolResult", "x".repeat(6_000));
+    });
+    const { scope, append } = await fixture("files", "main", events);
+    const other = await fixture("files-other", "main", [
+      message("o-0", null, "toolResult", "y".repeat(6_000)),
+      control("message", "o-1", "o-0", {
+        message: {
+          role: "assistant",
+          content: [{ type: "toolCall", name: "edit", arguments: { path: "o-1.ts" } }],
+        },
+      }),
+    ]);
+    const build = vi.spyOn(historyNavigation, "createSessionActorMemoryHistoryNavigation");
+    try {
+      await withSessionTranscriptDeltaReader(scope, async (reader) => {
+        await withSessionTranscriptDeltaReader(other.scope, async (otherReader) => {
+          const limits = { projection: "touched-files", maxBytes: 8_192, maxMessages: 16 } as const;
+          const empty = await reader.visible({ ...limits, maxMessages: 4 });
+          assert(empty.kind === "page");
+          expect(empty.events).toEqual([]);
+          expect(empty.hasMore).toBe(true);
+          const otherFirst = await otherReader.visible(limits);
+          assert(otherFirst.kind === "page");
+          expect(otherFirst.events.map((row) => row.seq)).toEqual([2]);
+          expect(otherFirst.hasMore).toBe(false);
+          const first = await reader.visible({ ...limits, cursor: empty.cursor });
+          assert(first.kind === "page");
+          expect(first.events.map((row) => row.seq)).toEqual([9]);
+          expect(first.hasMore).toBe(true);
+          const second = await reader.visible({ ...limits, cursor: first.cursor });
+          assert(second.kind === "page");
+          expect(second.events.map((row) => row.seq)).toEqual([25]);
+          expect(second.hasMore).toBe(false);
+          expect(await reader.visible({ cursor: second.cursor })).toMatchObject({
+            events: [],
+            cursor: second.cursor,
+            hasMore: false,
+          });
+          const all = await reader.visible({ ...limits, maxMessages: 32 });
+          assert(all.kind === "page");
+          expect(all.events.map((row) => row.seq)).toEqual([9, 25]);
+          expect(all.cursor).toBe(second.cursor);
+          expect(all.hasMore).toBe(false);
+          expect(await otherReader.visible({ ...limits, cursor: otherFirst.cursor })).toMatchObject(
+            {
+              events: [],
+              cursor: otherFirst.cursor,
+              hasMore: false,
+            },
+          );
+          expect(build).toHaveBeenCalledTimes(2);
+          await append(message("next", "row-31", "user", "New turn"));
+          build.mockClear();
+          expect(await reader.visible({ cursor: second.cursor })).toMatchObject({
+            events: [{ seq: 33 }],
+          });
+          expect(build).toHaveBeenCalledTimes(1);
+          expect(await otherReader.visible({ ...limits, cursor: otherFirst.cursor })).toMatchObject(
+            {
+              events: [],
+              cursor: otherFirst.cursor,
+              hasMore: false,
+            },
+          );
+          expect(build).toHaveBeenCalledTimes(1);
+        });
+      });
+    } finally {
+      build.mockRestore();
+    }
   });
 
   it("reads unbound actor writes through bounded generic readers without SQLite", async () => {
@@ -513,8 +610,19 @@ describe("memory transcript read adapters", () => {
           const visible = await reader.visible({});
           assert(visible.kind === "page");
           expect(ids(visible.events.map((row) => row.event))).toEqual(["user", "answer"]);
-          expect(await reader.replayGroups({ entryIds: ["user", "current-user"] })).toMatchObject([
-            { entryId: "user", message: { role: "user", content: "Question" }, carriers: [] },
+          expect(
+            await reader.replayGroups({ entryIds: ["user", "current-user", "future"] }),
+          ).toEqual([
+            expect.objectContaining({
+              entryId: "user",
+              message: expect.objectContaining({ role: "user", content: "Question" }),
+              carriers: [],
+            }),
+            expect.objectContaining({
+              entryId: "current-user",
+              message: expect.objectContaining({ role: "user", content: "Current input" }),
+              carriers: [],
+            }),
           ]);
         });
       }),
@@ -540,7 +648,6 @@ it("preflights incognito compaction through the explicit memory adapter without 
       entry,
     });
     expect(prepared.reason).toBeUndefined();
-    expect(prepared.preparedSession?.source).toBeUndefined();
     const memory = prepared.preparedSession?.memoryTranscript;
     expect(memory?.sessionManager.getBranch().map((row) => row.id)).toEqual(["first", "last"]);
     expect(memory?.sessionTarget).toMatchObject({

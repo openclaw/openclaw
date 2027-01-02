@@ -1,4 +1,14 @@
 import { stat as fsStat } from "node:fs/promises";
+import { AsyncContext } from "../../../shared/async-context.js";
+
+type FileWriteObserver = {
+  readBefore: () => Promise<string | undefined>;
+  record: (before: string | undefined, content: string) => void;
+};
+
+export const fileWriteObserver = new AsyncContext<
+  (filePath: string) => FileWriteObserver | undefined
+>(Symbol("fileWriteObserver"));
 
 export type PersistedFileStat = {
   type: "file" | "directory" | "other";
@@ -36,8 +46,6 @@ export async function verifyPersistedUtf8File(
   operations: PersistedUtf8FileOperations,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  // Success receipts must prove the same regular-file bytes across local and delegated writes.
-  // Compare encoded bytes because UTF-8 writes normalize invalid surrogate code units.
   const expectedContent = Buffer.from(content, "utf8");
   const stat = await operations.statFile(absolutePath, signal).catch(() => null);
   if (!stat || stat.type !== "file" || stat.size !== expectedContent.byteLength) {

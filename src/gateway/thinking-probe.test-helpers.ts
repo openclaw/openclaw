@@ -1,4 +1,3 @@
-// Live thinking-probe records: raw facts about what one provider route accepts per thinking level.
 import { readdirSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -9,7 +8,6 @@ import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types
 import { redactSensitiveText } from "../logging/redact.js";
 
 const ERROR_TEXT_LIMIT = 4_000;
-// Conversation content is not a route fact; keep every other top-level request param.
 const CONTENT_KEYS = new Set([
   "contents",
   "input",
@@ -20,7 +18,6 @@ const CONTENT_KEYS = new Set([
   "tools",
 ]);
 
-// Manifest rows are schema-validated in the repo; they carry config-row fields plus catalog extras.
 type ManifestCatalogProvider = {
   api?: ModelApi;
   baseUrl?: string;
@@ -57,12 +54,10 @@ export type ThinkingProbeRecord = {
   provider: string;
   model: string;
   envVar: string;
-  /** The config-only provider row the turns ran on (key as an env reference). */
   row: unknown;
   turns: ThinkingProbeTurn[];
 };
 
-/** Finds the plugin that owns a provider route and its manifest key env var names. */
 export function resolveThinkingProbeRoute(rootDir: string, provider: string): ThinkingProbeRoute {
   const extensionsDir = path.join(rootDir, "extensions");
   for (const plugin of readdirSync(extensionsDir)) {
@@ -92,11 +87,6 @@ export function resolveThinkingProbeRoute(rootDir: string, provider: string): Th
 
 const PROBE_EFFORTS = MODEL_DATA_THINKING_LEVELS.filter((level) => level !== "off");
 
-/**
- * A config-only copy of the route's shipped row that offers every level. Provider
- * plugin hooks can narrow shipped rows; a config-only row reaches the wire with
- * each level's own value, so the record shows what the route accepts.
- */
 export function buildThinkingProbeProviderConfig(params: {
   route: ThinkingProbeRoute;
   model: string;
@@ -134,12 +124,10 @@ export function buildThinkingProbeProviderConfig(params: {
   };
 }
 
-// Probe files are committed: provider errors also echo account, org and key ids.
 const ACCOUNT_ID_RE = /\b[A-Za-z]{2,8}[-_][A-Za-z0-9]{16,}\b/gu;
 
 export function redactThinkingProbeError(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
-  // Decode JSON \u00XX escapes first so an escaped `<` cannot hide an id's word boundary.
   const decoded = text.replace(/\\u00([0-9a-f]{2})/giu, (_, hex: string) =>
     String.fromCharCode(Number.parseInt(hex, 16)),
   );
@@ -171,7 +159,6 @@ async function readRequestParams(
   }
 }
 
-/** Observes every model HTTP request through the transport host without changing its bytes. */
 export function startThinkingProbeWireCapture() {
   const host = getAiTransportHost();
   let requests: ThinkingProbeRequest[] = [];
@@ -184,7 +171,6 @@ export function startThinkingProbeWireCapture() {
           typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
         );
         const params = await readRequestParams(init?.body);
-        // Drop the query: some routes carry keys there.
         const entry: ThinkingProbeRequest = {
           url: `${url.origin}${url.pathname}`,
           ...(params ? { params } : {}),
@@ -216,7 +202,6 @@ export function startThinkingProbeWireCapture() {
   };
 }
 
-/** Writes `extensions/<plugin>/probes/<model>.<provider>.<YYYY-MM-DD>.json` and returns its path. */
 export async function writeThinkingProbeRecord(params: {
   rootDir: string;
   plugin: string;
@@ -228,7 +213,6 @@ export async function writeThinkingProbeRecord(params: {
   if (params.secretValues.some((value) => value && text.includes(value))) {
     throw new Error("thinking probe record contains a credential value");
   }
-  // One plugin can own several routes; the route provider keeps their records apart.
   const fileName = [params.record.model, params.record.provider, date, "json"]
     .map((part) => part.replace(/[^A-Za-z0-9._-]/gu, "_"))
     .join(".");

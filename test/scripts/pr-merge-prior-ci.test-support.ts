@@ -147,8 +147,9 @@ const securityStatuses=()=>{
     created_at:"2026-09-20T00:00:30Z",updated_at:"2026-09-20T00:00:30Z"};
   const statuses=[combined,
     {...common,id:802,context:"openclaw/dependency-review",state:"success",description:"PR #123: "+(config.dependencyApproval?"Dependency review requirements satisfied.":"No dependency changes require review.")},
-    {...common,id:803,context:"openclaw/security-sensitive-review",state:config.fault==="failed-guard"?"failure":"success",description:"PR #123: "+(config.approval?"Sensitive changes have maintainer authority":"No sensitive product changes")}];
-  if(config.fault==="missing-guard") statuses.pop();
+    {...common,id:803,context:"openclaw/security-sensitive-review",state:config.fault==="failed-guard"?"failure":"success",description:"PR #123: "+(config.approval?"Sensitive changes have maintainer authority":"No sensitive product changes")},
+    {...common,id:805,context:"openclaw/schema-floor-review",state:"success",description:"PR #123: No schema floor change requires review"}];
+  if(config.fault==="missing-guard") statuses.splice(2,1);
   if(config.fault==="missing-status") statuses.shift();
   if(config.fault==="foreign-publisher") combined.creator={id:999,login:"another-bot",type:"Bot"};
   if(config.fault==="stale-status") combined.created_at=combined.updated_at="2026-09-19T00:00:30Z";
@@ -197,8 +198,6 @@ const securityResponse=()=>{
       content:config.fault==="changed-workflow-bytes"?Buffer.from("different bytes").toString("base64"):bytes.toString("base64")});
   } else if(endpoint.startsWith("repos/fixture/repo/compare/")) {
     reply({base_commit:{sha:source},merge_base_commit:{sha:config.fault==="untrusted-publisher-source"?"0".repeat(40):source},status:endpoint.includes("..."+source+"?")?"identical":"ahead"});
-  } else if(endpoint==="repos/fixture/repo/pulls/152415") {
-    reply({number:152415,base:{ref:"main",repo:{full_name:s.repo.nameWithOwner}},state:"closed",merged:true,merged_at:"2026-09-01T00:00:00Z",merge_commit_sha:source});
   } else if(endpoint.startsWith("repos/fixture/repo/pulls/123/files?")) {
     reply(securityFiles());
   } else if(endpoint.includes("/collaborators/")) {
@@ -243,8 +242,6 @@ export function createPriorCiCandidateFactory(
     state.pr.mergeStateStatus = "BEHIND";
     f.save(state);
     writePendingGates(f);
-    // The fixture git helper trims output; this raw form terminates with NUL, so
-    // no bytes belonging to the delta are removed.
     const evidence = {
       version: 1,
       changeKind: "conflict-resolution",
@@ -298,7 +295,6 @@ export function createPriorCiCandidateFactory(
       steps: [],
     }));
     state.priorCi.jobs[1]!.check_run_url = "https://api.github.com/repos/fixture/repo/check-runs/1";
-    // Retained receipts still use the retired workflow's cancellation step.
     state.priorCi.jobs[2]!.steps = [
       {
         number: 2,

@@ -24,7 +24,6 @@ it("C1: exposes Workshop settings with labels and help in the common settings ti
     expect(uiHints[key(setting)]).toMatchObject(described);
     expect(uiHints[key(setting)]?.advanced).not.toBe(true);
   }
-  // Settings users read the help to discover each mode.
   for (const mode of ['"auto"', '"propose"', '"off"']) {
     expect(uiHints[key("autonomous.mode")]?.help).toContain(mode);
   }

@@ -18,9 +18,9 @@ install_archive() {
   local archive="$temp_dir/$name.zip"
   local extract_dir="$temp_dir/$name"
 
-  # Immutable GETs can retry transport errors too; curl resets --output on retry.
-  # Bound individual transfers and the retry window. curl resets --max-time for
-  # each retry, while a started retry can outlive --retry-max-time.
+
+
+
   curl --fail --location --no-progress-meter --show-error \
     --connect-timeout 10 --max-time 120 \
     --retry 3 --retry-all-errors --retry-max-time 120 \
@@ -46,5 +46,5 @@ install_archive \
   "https://github.com/realm/SwiftLint/releases/download/0.65.1/portable_swiftlint.zip" \
   "c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0"
 
-[[ "$($install_dir/swiftformat --version)" == "0.63.1" ]]
-[[ "$($install_dir/swiftlint version)" == "0.65.1" ]]
+[[ "$("$install_dir/swiftformat" --version)" == "0.63.1" ]]
+[[ "$("$install_dir/swiftlint" version)" == "0.65.1" ]]

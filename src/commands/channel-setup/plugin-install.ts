@@ -15,7 +15,6 @@ import { getTrustedChannelPluginCatalogEntry } from "./trusted-catalog.js";
 
 type OnboardingInstallResult = Awaited<ReturnType<typeof ensureOnboardingPluginInstalled>>;
 
-/** Install or reuse the plugin package required by a trusted channel catalog entry. */
 export async function ensureChannelSetupPluginInstalled(
   params: Omit<
     Parameters<typeof ensureOnboardingPluginInstalled>[0],
@@ -42,6 +41,7 @@ export async function ensureChannelSetupPluginInstalled(
     runtime: params.runtime,
     workspaceDir: params.workspaceDir,
     ...(params.promptInstall !== undefined ? { promptInstall: params.promptInstall } : {}),
+    promptLocalFallback: params.promptLocalFallback,
     ...(params.failureOutput ? { failureOutput: params.failureOutput } : {}),
     ...(params.autoConfirmSingleSource !== undefined
       ? { autoConfirmSingleSource: params.autoConfirmSingleSource }
@@ -52,7 +52,6 @@ export async function ensureChannelSetupPluginInstalled(
   });
 }
 
-/** Load an inactive setup-plugin registry snapshot for resolving a channel without side effects. */
 export async function loadChannelSetupPluginRegistrySnapshotForChannel(params: {
   cfg: OpenClawConfig;
   runtime: RuntimeEnv;

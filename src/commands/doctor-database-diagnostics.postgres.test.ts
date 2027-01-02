@@ -23,7 +23,8 @@ const connection = typeof configured === "string" ? configured : undefined;
 const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 
 async function snapshot(...args: Parameters<typeof diagnosticOutput>) {
-  expect(await diagnosticOutput(...args)).toMatchSnapshot();
+  const output = await diagnosticOutput(...args);
+  expect({ text: output.text }).toMatchSnapshot();
 }
 
 describe.skipIf(!connection)("Doctor physical PostgreSQL output", () => {
@@ -66,7 +67,6 @@ describe.skipIf(!connection)("Doctor physical PostgreSQL output", () => {
   it("reports each PostgreSQL family and Matrix namespace while safety stores stay local", async () => {
     const stores = await inspect(postgresRoot, diagnosticConfig(connection));
     const physical = stores.filter((store) => store.observed === "postgres");
-    // Snapshots retain every store field; namespace uniqueness is lost during normalization.
     for (const store of physical) {
       expect(store.namespace).toMatch(/^doctor_proof_/);
     }

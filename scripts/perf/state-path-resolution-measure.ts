@@ -1,4 +1,3 @@
-/** Run with node --expose-gc --import ./scripts/tsx.mjs. */
 import { Session } from "node:inspector/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -6,6 +5,7 @@ import { resolveStateDir } from "../../src/config/state-dir.js";
 import { readAgentDatabaseAdmissionRefusal } from "../../src/state/agent-database-admission.js";
 import { resolveOpenClawAgentSqlitePath } from "../../src/state/openclaw-agent-db.paths.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -62,7 +62,6 @@ try {
     for (let index = 0; index < 1000; index++) {
       checksum += resolve(index % iterations).length;
     }
-    // Count exported path operations separately: instrumentation is not timed.
     const counts = { resolve: 0, join: 0 };
     const originalResolve = path.resolve;
     const originalJoin = path.join;
@@ -91,22 +90,12 @@ try {
       }
       const nsPerOperation = Number(process.hrtime.bigint() - start) / iterations;
       globalThis.gc();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 4096,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startConnectedHeapSampling(inspector, 4096);
       for (let index = 0; index < iterations; index++) {
         checksum += resolve(index).length;
       }
       const { profile } = await inspector.post("HeapProfiler.stopSampling");
-      let allocatedBytes = 0;
-      const pending = [profile.head];
-      while (pending.length) {
-        const node = pending.pop()!;
-        allocatedBytes += node.selfSize;
-        pending.push(...node.children);
-      }
+      const allocatedBytes = sumSampledHeapBytes(profile.head);
       console.log(
         JSON.stringify({
           workload,

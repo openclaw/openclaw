@@ -29,7 +29,6 @@ export function resolveColdLoadLatency(input: {
   methodLatencyMs: string[];
   sidebarQueryLatencyMs: string[];
 }) {
-  // These are browser delivery floors, not isolated server or network timings.
   const profiles = {
     default: {
       latencyMs: 35,
@@ -46,7 +45,6 @@ export function resolveColdLoadLatency(input: {
       methodLatencyMs: { connect: 220, "sessions.resolve": 195, "sessions.describe": 195 },
     },
     "live-fast": liveFast,
-    // 393 KiB at 20 Mbit/s takes 161 ms; the observed 400–650 ms also includes RTT and CPU.
     "live-capped": { ...liveFast, downloadKbps: 20_000 },
   };
   const profile = input.profile ?? "default";

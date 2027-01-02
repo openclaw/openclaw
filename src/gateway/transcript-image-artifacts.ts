@@ -91,7 +91,6 @@ function hasInlineImagePayload(block: Record<string, unknown>): boolean {
   );
 }
 
-/** References retain the reader's physical generation and raw block position before display filtering. */
 export function projectTranscriptImageArtifacts(message: unknown): unknown {
   const record = asOptionalRecord(message);
   if (!record) {

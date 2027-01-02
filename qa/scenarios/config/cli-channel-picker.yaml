@@ -15,7 +15,7 @@ scenario:
     - Missing final output, a stalled picker, non-zero exit, or mismatched configuration produces failed evidence.
   docsRefs:
     - docs/channels/telegram.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - test/e2e/qa-lab/config/cli-channel-picker.ts
     - scripts/e2e/lib/run-with-pty.mjs

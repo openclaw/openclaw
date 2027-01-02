@@ -40,11 +40,6 @@ function fixture() {
     releaseTag,
     channel: "beta",
     candidateSha: target,
-    reference: {
-      releaseTag: "v2026.11.8",
-      targetSha: sha,
-    },
-    delta: { commits: 1, added: 1, deleted: 0 },
     artifacts: [{ name: "publication-artifacts", digest: `sha256:${"c".repeat(64)}` }],
     publicationScope: [`publication:sha256:${"d".repeat(64)}`],
     run: { id: "2", attempt: "1" },
@@ -133,7 +128,6 @@ it("checks fast-track expiry after the environment approval wait before issuing 
   expect(() => createReleaseApprovalReceipt(f.env, () => f.approvals)).toThrow(
     "expired before publication admission",
   );
-  // Ordinary publication does not acquire a new fast-track requirement.
   expect(
     createReleaseApprovalReceipt({ ...f.env, FAST_TRACK_REQUEST_JSON: "" }, () => f.approvals),
   ).toMatchObject({ version: 1 });
@@ -240,14 +234,11 @@ it("returns the verified original approval-job timestamp for active and complete
     receipt: f.receipt,
     approvedAt: f.parentJobs.jobs[0]!.started_at,
   });
-  // Exercise the replay owner through the real receipt verifier, replacing
-  // only GitHub transport. A caller's timestamp cannot stand in for a receipt.
   vi.stubEnv("RELEASE_PUBLISH_RUN_ID", "");
   vi.stubEnv("GITHUB_JOB", "");
   await expect(fastTrackAdmissionTime(f.packet)).rejects.toThrow("request expired");
   vi.stubEnv("RELEASE_PUBLISH_RUN_ID", "10");
   vi.stubEnv("RELEASE_PUBLISH_RUN_ATTEMPT", "2");
-  // Docker may be retried in attempt 3 while admission belongs to attempt 2.
   vi.spyOn(toolingModule, "runReleaseToolingGh").mockReturnValue(
     JSON.stringify({ ...f.parentRun, run_attempt: 3 }),
   );

@@ -2,7 +2,6 @@ import {
   createCronCreatorAuthorityCapability,
   runWithCronCreatorAuthorityCapability,
 } from "../../agents/cron-creator-authority-context.js";
-import type { SessionGoalOperation } from "../../config/sessions/goals-operations.js";
 import {
   retireProviderReviewAcknowledgment,
   type ProviderReviewAcknowledgment,
@@ -31,7 +30,6 @@ async function handleChatSendWithOptions(
   );
 }
 
-/** Only sessions.steerActive supplies this source-authenticated operation. */
 export async function handleActiveSteerChat(
   options: GatewayRequestHandlerOptions,
   activeSteer: NonNullable<ChatSendInternalOptions["activeSteer"]>,
@@ -47,7 +45,6 @@ export async function handleChatSend(
   await handleChatSendWithOptions(options, onAdmissionOwned, externalAuthorityAdmission);
 }
 
-/** The ordinary chat owner retains the exact human-reviewed continuation through settlement. */
 export async function handleProviderReviewContinuationChat(
   options: GatewayRequestHandlerOptions,
   acknowledgment: ProviderReviewAcknowledgment,
@@ -70,15 +67,12 @@ export async function handleProviderReviewContinuationChat(
   }
 }
 
-/** Operator Resume admits one hidden internal continuation with the Goal transition. */
-export async function handleSessionGoalResumeChat(
+export async function handleSessionGoalContinuationChat(
   options: GatewayRequestHandlerOptions,
-  operation: SessionGoalOperation & { action: "resume" },
 ): Promise<void> {
-  await handleChatSendWithOptions(options, undefined, undefined, { goalResume: operation });
+  await handleChatSendWithOptions(options, undefined, undefined, { goalContinuation: true });
 }
 
-/** Dispatches Gateway-authored system input without widening the public chat-send contract. */
 export async function handleTrustedInternalChatSend(
   options: GatewayRequestHandlerOptions,
   onAdmissionOwned?: () => Promise<boolean>,
@@ -86,6 +80,7 @@ export async function handleTrustedInternalChatSend(
     ChatSendInternalOptions,
     | "transcript"
     | "toolsAllow"
+    | "readCompletionError"
     | "deferWorkspaceBootstrap"
     | "templateSetup"
     | "prepareAssistantTranscriptMessage"
@@ -108,7 +103,6 @@ export async function handleTrustedInternalChatSend(
                 admitted.managementEntitlement,
                 admitted.isCurrent,
                 undefined,
-                admitted.requesterOwner,
                 admitted.callerScopedCreation,
               )
             : undefined;

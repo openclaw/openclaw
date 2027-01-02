@@ -1,7 +1,9 @@
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ExitError } from "../runtime.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { runCommandWithRuntime } from "./cli-utils.js";
+import { createCommandSecretError } from "./command-secret-failure.js";
 import { registerDnsCli } from "./dns-cli.js";
 import {
   formatCliFailureLines,
@@ -14,16 +16,10 @@ import {
 } from "./json-output-mode.js";
 import { parseByteSize } from "./parse-bytes.js";
 import { parseDurationMs } from "./parse-duration.js";
-import {
-  shouldSkipRespawnForArgv,
-  shouldSkipStartupEnvironmentRespawnForArgv,
-} from "./respawn-policy.js";
+import { shouldSkipStartupEnvironmentRespawnForArgv } from "./respawn-policy.js";
 import { waitForever } from "./wait.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 const rejectWith = (error: Error) => () => Promise.reject(error);
 
 it("waitForever keeps the event loop alive with a ref'd interval and pending promise", () => {
@@ -32,7 +28,6 @@ it("waitForever keeps the event loop alive with a ref'd interval and pending pro
   const setIntervalSpy = vi.spyOn(global, "setInterval").mockReturnValue(interval);
   const promise = waitForever();
   expect(setIntervalSpy.mock.calls).toEqual([[expect.any(Function), 1_000_000]]);
-  // An unref'd interval exited with code 13 (unsettled top-level await).
   expect(unref).not.toHaveBeenCalled();
   expect(promise).toBeInstanceOf(Promise);
 });
@@ -67,6 +62,39 @@ describe("runCommandWithRuntime", () => {
     expect(runtime.exit.mock.calls).toEqual([[1], [1]]);
   });
 
+  it("names an unresolved secret and keeps the diagnostic for JSON and debug output", async () => {
+    const runtime = { error: vi.fn(), exit: vi.fn() };
+    const error = createCommandSecretError("infer: failed (transport detail)", {
+      paths: ["models.providers.fixture.apiKey"],
+    });
+    const reason = expect.stringContaining("Couldn't resolve models.providers.fixture.apiKey.");
+
+    vi.stubEnv("OPENCLAW_DEBUG", undefined);
+    await runCommandWithRuntime(runtime, rejectWith(error));
+    await withConsoleLogsRoutedToStderrForJson(["--json"], async () => {
+      applyResolvedCommandOutputMode(true);
+      const caught = await runCommandWithRuntime(runtime, rejectWith(error)).catch(
+        (err: unknown) => err,
+      );
+      expect(formatCliJsonFailure(caught).error.message).toBe(error.message);
+    });
+    vi.stubEnv("OPENCLAW_DEBUG", "1");
+    await runCommandWithRuntime(runtime, rejectWith(error));
+
+    expect(runtime.error.mock.calls).toEqual([[reason], [reason], [error.message]]);
+  });
+
+  it("keeps the fix from a failed Gateway request for an unresolved secret", async () => {
+    const runtime = { error: vi.fn(), exit: vi.fn() };
+    const error = createCommandSecretError(
+      "infer: Gateway failed (Set OPENCLAW_GATEWAY_TOKEN). models.providers.fixture.apiKey is unresolved",
+      { paths: ["models.providers.fixture.apiKey"], gateway: "failed" },
+    );
+    vi.stubEnv("OPENCLAW_DEBUG", undefined);
+    await runCommandWithRuntime(runtime, rejectWith(error));
+    expect(runtime.error).toHaveBeenCalledExactlyOnceWith(error.message);
+  });
+
   it("reports JSON failures once while retaining the original envelope", async () => {
     const runtime = { error: vi.fn(), exit: vi.fn() };
     const error = new Error("archive missing");
@@ -90,24 +118,22 @@ describe("runCommandWithRuntime", () => {
 });
 
 it.each([
-  [["--help"], undefined, true, true],
-  [["tui"], undefined, true, false],
-  [["hooks", "relay", "--relay-id", "relay-1"], undefined, true, true],
-  [["hooks", "relay", "--relay-id", "relay-1"], "win32", false, false],
-  [["gateway"], undefined, true, true],
-  [["gateway", "run", "--port=14720", "--bind", "loopback"], undefined, true, true],
-  [["gateway", "status"], undefined, true, false],
-  [["--", "gateway", "run"], undefined, true, true],
-  [["--profile", "server", "gateway", "run", "--allow-unconfigured"], undefined, true, true],
-  [["status"], undefined, false, false],
-  [["gateway", "call", "health"], undefined, false, false],
-  [["--", "gateway", "run", "--force"], undefined, false, false],
-] as const)("resolves both respawn policies for %j on %s", (args, platform, skip, startup) => {
-  const argv = ["node", "openclaw", ...args];
-  expect([
-    shouldSkipRespawnForArgv(argv, platform),
-    shouldSkipStartupEnvironmentRespawnForArgv(argv, platform),
-  ]).toEqual([skip, startup]);
+  [["--help"], undefined, true],
+  [["tui"], undefined, false],
+  [["hooks", "relay", "--relay-id", "relay-1"], undefined, true],
+  [["hooks", "relay", "--relay-id", "relay-1"], "win32", false],
+  [["gateway"], undefined, true],
+  [["gateway", "run", "--port=14720", "--bind", "loopback"], undefined, true],
+  [["gateway", "status"], undefined, false],
+  [["--", "gateway", "run"], undefined, true],
+  [["--profile", "server", "gateway", "run", "--allow-unconfigured"], undefined, true],
+  [["status"], undefined, false],
+  [["gateway", "call", "health"], undefined, false],
+  [["--", "gateway", "run", "--force"], undefined, false],
+] as const)("resolves the startup respawn policy for %j on %s", (args, platform, startup) => {
+  expect(shouldSkipStartupEnvironmentRespawnForArgv(["node", "openclaw", ...args], platform)).toBe(
+    startup,
+  );
 });
 
 it.each(["../../x", "evil\nrecords"])(
@@ -127,6 +153,10 @@ it.each([
   [parseByteSize, "10kb", 10 * 1024],
   [parseByteSize, `${Number.MAX_SAFE_INTEGER}.1`, Number.MAX_SAFE_INTEGER],
   [parseDurationMs, "0.5s", 500],
+  [parseDurationMs, "2.0235s", 2024],
+  [parseDurationMs, "2023.5ms", 2024],
+  [parseDurationMs, "2s23.49999999999999999ms", 2023],
+  [parseDurationMs, "9007199254740990ms0.25ms0.25ms", Number.MAX_SAFE_INTEGER],
   [parseDurationMs, "  1H30M  ", 5_400_000],
   [parseDurationMs, "0.4ms0.4ms", 1],
   [parseDurationMs, "9007199254740990ms1ms", Number.MAX_SAFE_INTEGER],

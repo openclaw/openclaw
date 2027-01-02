@@ -1,5 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -11,7 +13,6 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { readPendingInputSnapshotForTest } from "../../config/sessions/session-pending-input-snapshot.test-support.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureUserProfilesSchema } from "../../state/user-profiles-schema.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -160,6 +161,7 @@ describe("registered chat read scope", () => {
       ensureUserProfilesSchema({});
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
       const client = roleClient("write", "pagination-owner");
+      client.connect.caps = [GATEWAY_CLIENT_CAPS.CHAT_HISTORY_QUEUE_OBSERVATION];
       const scope = {
         agentId: "main",
         sessionKey: "agent:main:paged-inputs",
@@ -217,6 +219,7 @@ describe("registered chat read scope", () => {
         const first = (await history()).pendingInputs;
         expect(first).toEqual({
           total: 22,
+          hasQueuedInput: true,
           items: [],
           queuedCount: 0,
           nextBefore: expect.any(Number),
@@ -249,7 +252,12 @@ describe("registered chat read scope", () => {
           sessionId: "replacement-physical-session",
           updatedAt: 2,
         });
-        expect((await history()).pendingInputs).toEqual({ items: [], total: 0, queuedCount: 0 });
+        expect((await history()).pendingInputs).toEqual({
+          items: [],
+          total: 0,
+          hasQueuedInput: false,
+          queuedCount: 0,
+        });
       } finally {
         for (const receipt of receipts) {
           receipt.finish("interrupted", "failed");
@@ -289,14 +297,12 @@ describe("registered chat read scope", () => {
           message: { role: "user", content: "Synthetic old message" },
         });
         const read = transcriptReaders.readSessionMessageByIdAsync;
-        const ready = createDeferredCore();
-        const release = createDeferredCore();
+        const gate = createEnteredGate();
         const spy = vi
           .spyOn(transcriptReaders, "readSessionMessageByIdAsync")
           .mockImplementationOnce(async (...args) => {
             const result = await read(...args);
-            ready.resolve();
-            await release.promise;
+            await gate.hold();
             return result;
           });
         const lookup = request(
@@ -306,16 +312,16 @@ describe("registered chat read scope", () => {
           { sessionKey: scope.sessionKey, messageId: "async-message" },
         );
         try {
-          await ready.promise;
+          await gate.entered;
           await patchSessionEntryCore(scope, () =>
             change === "draft" ? { visibility: "draft" } : { sessionId: "replacement-session" },
           );
-          release.resolve();
+          gate.release();
           const result = await lookup;
           expect(result[0]).toBe(false);
           expect(result[1]).toBeUndefined();
         } finally {
-          release.resolve();
+          gate.release();
           spy.mockRestore();
           await lookup;
         }

@@ -6,6 +6,7 @@ import { loadGitHubDetail } from "./detail.js";
 import type { ControlUiGitHubPreviewIdentity } from "./preview-contract.js";
 import {
   githubJson as json,
+  pngResponse,
   queuedFetch as fetchResponses,
   githubRedirect as redirect,
   requestUrl,
@@ -207,12 +208,8 @@ describe("GitHub detail selected read identity", () => {
     expect(first.comments).toHaveLength(kind === "pull" ? 2 : 1);
     if (kind === "pull") {
       expect(first.checks).toMatchObject({ state: "neutral", commit: sha, items: [] });
-      expect(first.metadata).toEqual(
-        expect.arrayContaining([
-          { label: "Files", value: "1" },
-          { label: "Comments", value: "1" },
-        ]),
-      );
+      expect(first).toMatchObject({ filesTotal: 1, commentsTotal: 2 });
+      expect(first.metadata?.map(({ label }) => label)).not.toContain("Files");
     }
     expect(await read()).toBe(first);
     expect(selected.revalidate).toHaveBeenCalledTimes(fetchMock.mock.calls.length + 2);
@@ -622,6 +619,42 @@ describe("GitHub detail public read boundary", () => {
 });
 
 describe("progressive GitHub documents", () => {
+  it.each([
+    [undefined, 100, 5],
+    ["checks", 100, 2],
+  ] as const)(
+    "overlaps independent %s reads and keeps one live credential check per request",
+    async (section, elapsedMs, overlapped) => {
+      vi.useFakeTimers();
+      try {
+        let active = 0;
+        let peak = 0;
+        const { read, fetchMock, selected } = fixture("pull", fullPull(), async (path) => {
+          if (!/\/(comments|files|check-runs|status)$/u.test(path)) {
+            return undefined;
+          }
+          active += 1;
+          peak = Math.max(peak, active);
+          await new Promise((resolve) => {
+            setTimeout(resolve, 100);
+          });
+          active -= 1;
+          return undefined;
+        });
+        const started = Date.now();
+        const pending = read(section);
+        await vi.runAllTimersAsync();
+        const document = await pending;
+        expect(Date.now() - started).toBe(elapsedMs);
+        expect(peak).toBe(overlapped);
+        expect(document.checks).toMatchObject({ state: "neutral", commit: sha });
+        expect(selected.revalidate).toHaveBeenCalledTimes(fetchMock.mock.calls.length + 1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each([200, 503])("overlaps comment reads (HTTP %s)", async (status) => {
     vi.useFakeTimers();
     try {
@@ -654,6 +687,34 @@ describe("progressive GitHub documents", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("adds the author's picture to the overview without holding the document for it", async () => {
+    const author = { login: "octocat", avatar_url: "https://avatars.githubusercontent.com/u/7" };
+    const picture = createDeferred<Response>();
+    const pictures: string[] = [];
+    const { read } = fixture("pull", { ...fullPull(), user: author }, (path, options) => {
+      if (path !== "/u/7") {
+        return undefined;
+      }
+      pictures.push(new Headers(options?.headers).get("authorization") ?? "anonymous");
+      return pictures.length === 1 ? pngResponse() : picture.promise;
+    });
+    expect((await read("overview")).imageUrl).toBe("data:image/png;base64,iVBORw==");
+    expect((await read("discussion")).imageUrl).toBeUndefined();
+    expect(pictures).toEqual(["anonymous"]);
+
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
+      ms === 500 ? AbortSignal.abort() : timeout(ms),
+    );
+    const slow = fixture("pull", { ...fullPull(), user: author }, (path) =>
+      path === "/u/7" ? picture.promise : undefined,
+    );
+    const document = await slow.read("overview");
+    picture.resolve(pngResponse());
+    expect(document).toMatchObject({ title: "Read me", author: "octocat" });
+    expect(document.imageUrl).toBeUndefined();
   });
 
   it("loads independent sections and retires old heads", async () => {
@@ -712,7 +773,6 @@ describe("progressive GitHub documents", () => {
       revision: sha,
       checks: { commit: sha, state: "neutral" },
     });
-    // Omitting section still returns the shipped full document, not the overview cache.
     const complete = await read();
     expect(complete).toMatchObject({ partial: false, checks: { commit: sha, state: "neutral" } });
     expect(complete.comments).toHaveLength(2);
@@ -754,7 +814,6 @@ describe("progressive GitHub documents", () => {
     );
     await expectStatus(read("discussion", false, identity(), privateRepo), 404);
     expect(privateRepo).toHaveBeenCalledTimes(1);
-    // A completed source never retains the first caller's assertions.
     await expect(read("checks", false, identity())).resolves.toMatchObject({
       revision: sha,
       checks: { state: "neutral" },

@@ -2,12 +2,14 @@
 
 import { flush } from "solid-js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import {
   createModalDialogTestFixture,
   submitInputDialog,
@@ -16,11 +18,20 @@ import {
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import {
+  createComposerContainer,
+  createComposerProps,
+  renderComposerInto,
+  resetComposerFixture,
+} from "./chat-composer.test-support.ts";
+import {
   createPaneHeaderWorkspaceFixture,
   createTestChatPane,
   runPaneHeaderAction,
 } from "./chat-pane.test-support.ts";
+import { holdProviderReviewQueuedInputs } from "./chat-provider-review.ts";
+import { enqueueChatMessage } from "./chat-queue.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
+import { queued } from "./chat-thread-fixtures.test-support.ts";
 import {
   openNativeMenu,
   renderPaneHeaderInto,
@@ -103,11 +114,129 @@ async function createHeaderDraftPane(row: GatewaySessionRow) {
     key: row.key,
     entry: { sessionId: row.sessionId ?? "current-session" },
   });
-  const groupsPut = vi.spyOn(fixture.sessions, "groupsPut").mockResolvedValue("completed");
-  return { ...fixture, patch, groupsPut };
+  const groupsCreate = vi.spyOn(fixture.sessions, "groupsCreate").mockResolvedValue("completed");
+  return { ...fixture, patch, groupsCreate };
 }
 
 describe("chat pane session access", () => {
+  it("blocks an open shelf edit during provider review and read-only access, not offline", async () => {
+    const { pane, state } = createTestChatPane();
+    const item = enqueueChatMessage(state, "Queued original")!;
+    state.chatMessage = "Newer draft";
+    state.editQueuedChatMessage(item.id);
+    const send = vi.spyOn(state, "handleSendChat");
+    const container = createComposerContainer();
+    onTestFinished(() => resetComposerFixture());
+    const draw = () => {
+      const chat = pane.render().layout!.primary.chat;
+      renderComposerInto(
+        container,
+        createComposerProps({
+          queue: chat.queue,
+          queuedEdit: chat.queuedEdit,
+          draft: chat.draft,
+          canSend: chat.canSend,
+          connected: chat.connected,
+          providerPaused: chat.providerPaused,
+          disabledReason: chat.disabledReason,
+        }),
+      );
+    };
+    const editor = () => container.querySelector<HTMLTextAreaElement>(".chat-queue__edit-input")!;
+    const submit = () => container.querySelector<HTMLButtonElement>(".chat-queue__edit-submit")!;
+    const cancel = () => container.querySelector<HTMLButtonElement>(".chat-queue__edit-cancel")!;
+    draw();
+    await waitForSolid(() => expect(editor()?.value).toBe("Queued original"));
+    editor().value = "Correction";
+    editor().dispatchEvent(new Event("input", { bubbles: true }));
+    const check = (disabled: boolean) => {
+      draw();
+      expect(editor()).toMatchObject({ value: "Correction", disabled });
+      expect(submit().disabled).toBe(disabled);
+      expect(cancel().disabled).toBe(false);
+      if (disabled) {
+        submit().click();
+        expect(send).not.toHaveBeenCalled();
+      }
+    };
+    const snapshot = pane.context.gateway.snapshot;
+    state.connected = false;
+    snapshot.hello = null;
+    check(false);
+    state.connected = true;
+    snapshot.hello = hello("operator.write", ["chat.send"]);
+    state.sessionsResult = sessionsResult(
+      [
+        sessionRow({
+          providerReview: {
+            id: "review",
+            runId: "paused-run",
+            explanation: "Review required",
+            continuationMessage: "Continue",
+            canContinue: true,
+          },
+        }),
+      ],
+      1,
+    );
+    expect(holdProviderReviewQueuedInputs(state)).toBe(true);
+    check(true);
+    expect(editor().title).toBe("Review the provider’s findings to resume");
+    state.sessionsResult = sessionsResult([sessionRow()], 2);
+    snapshot.hello = hello("operator.read", ["chat.send"]);
+    check(true);
+    snapshot.hello = hello("operator.write", ["chat.send"]);
+    check(false);
+    cancel().click();
+    expect(state.chatQueuedEdit).toBeNull();
+    expect(state.chatQueue).toMatchObject([{ text: "Queued original", sendState: "held" }]);
+    expect(state.chatMessage).toBe("Newer draft");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("keeps local-only recordings out of Edit without hiding sendable clips or failed text", () => {
+    const { pane, state } = createTestChatPane();
+    pane.context.gateway.snapshot.hello = hello("operator.write", ["chat.send"]);
+    const unsent = { sendAttempts: 0, sendSubmittedAtMs: 1 };
+    const clip = {
+      ...unsent,
+      attachments: [{ id: "clip", mimeType: "audio/webm", dataUrl: "data:audio/webm;base64,AQID" }],
+    };
+    state.chatQueue = [
+      queued("local", "Notes for Thursday", 1, "failed", { ...clip, savedRecording: "local" }),
+      queued("sendable", "Notes for Thursday", 2, "failed", { ...clip, savedRecording: "send" }),
+      queued("text", "Correct this", 3, "failed", unsent),
+    ];
+
+    const edit = pane.render().layout!.primary.chat.failedMessageEdit;
+    expect(edit?.ids).toEqual(new Set(["sendable", "text"]));
+  });
+
+  it("offers transcript editing only for intact, unattempted messages with write access", () => {
+    const { pane, state } = createTestChatPane();
+    const unsent = { sendAttempts: 0, sendSubmittedAtMs: 1 };
+    state.chatQueue = [
+      queued("attempted", "Already tried", 1, "failed", { ...unsent, sendAttempts: 1 }),
+      queued("held", "Check delivery", 2, "held", unsent),
+      queued("missing", "File missing", 3, "failed", {
+        ...unsent,
+        attachmentStorageError: "missing",
+      }),
+      queued("empty", "", 4, "failed", {
+        ...unsent,
+        attachments: [{ id: "file", mimeType: "text/plain", dataUrl: "data:,notes" }],
+      }),
+      queued("ready", "Correct this", 5, "failed", unsent),
+      queued("unknown", "Missing attempt count", 6, "failed", { sendSubmittedAtMs: 1 }),
+      queued("started", "Request started", 7, "failed", { ...unsent, sendRequestStartedAtMs: 2 }),
+    ];
+    const controls = () => pane.render().layout!.primary.chat.failedMessageEdit;
+    pane.context.gateway.snapshot.hello = hello("operator.write", ["chat.send"]);
+    expect(controls()?.ids).toEqual(new Set(["ready"]));
+    pane.context.gateway.snapshot.hello = hello("operator.read", ["chat.send"]);
+    expect(controls()).toBeUndefined();
+  });
+
   it.each([
     {
       scope: "operator.read",
@@ -119,24 +248,21 @@ describe("chat pane session access", () => {
       sessionKey: "agent:main:dashboard:incognito-current",
       required: "operator.admin",
     },
-  ])(
-    "refuses creation from $sessionKey without $required",
-    async ({ scope, sessionKey, required }) => {
-      const sessions = {
-        create: vi.fn(async () => "agent:main:new"),
-      } as unknown as SessionCapability;
-      const client = {} as GatewayBrowserClient;
-      const { pane, state } = createTestChatPane({ client, sessions });
-      state.sessionKey = sessionKey;
-      pane.context.gateway.snapshot.hello = hello(scope, ["sessions.create"]);
+  ])("refuses creation from $sessionKey without $required", async ({ scope, sessionKey }) => {
+    const sessions = {
+      create: vi.fn(async () => "agent:main:new"),
+    } as unknown as SessionCapability;
+    const client = {} as GatewayBrowserClient;
+    const { pane, state } = createTestChatPane({ client, sessions });
+    state.sessionKey = sessionKey;
+    pane.context.gateway.snapshot.hello = hello(scope, ["sessions.create"]);
 
-      await expect(pane.createSession()).resolves.toBe(false);
+    await expect(pane.createSession()).resolves.toBe(false);
 
-      expect(sessions.create).not.toHaveBeenCalled();
-      expect(state.lastError).toContain(required);
-      expect(state.chatError).toBe(state.lastError);
-    },
-  );
+    expect(sessions.create).not.toHaveBeenCalled();
+    expect(state.lastError).toBe("You don’t have permission to do this.");
+    expect(state.chatError).toBe(state.lastError);
+  });
 
   it("refuses header rename when sessions.patch is unavailable or lacks write scope", () => {
     for (const snapshot of [hello("operator.write", ["sessions.create"]), hello("operator.read")]) {
@@ -196,7 +322,7 @@ describe("chat pane session access", () => {
     async (change) => {
       const modal = createModalDialogTestFixture();
       const row = sessionRow({ sessionId: "current-session", sharingRole: "owner" });
-      const { pane, patch, groupsPut } = await createHeaderDraftPane(row);
+      const { pane, patch, groupsCreate } = await createHeaderDraftPane(row);
       const connected = {
         ...pane.context.gateway.snapshot,
         selfUser: { id: "alice", name: "Alice" },
@@ -220,13 +346,13 @@ describe("chat pane session access", () => {
         input
           .closest("form")
           ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-        expect(groupsPut).not.toHaveBeenCalled();
+        expect(groupsCreate).not.toHaveBeenCalled();
         expect(patch).not.toHaveBeenCalled();
 
         pane.applyGatewaySnapshot(connected);
         await submitInputDialog("Unsent group");
         await completion;
-        expect(groupsPut).toHaveBeenCalledWith(["Unsent group"]);
+        expect(groupsCreate).toHaveBeenCalledWith("Unsent group");
         expect(patch).toHaveBeenCalledWith(
           row.key,
           { category: "Unsent group" },
@@ -382,4 +508,45 @@ describe("chat pane session access", () => {
       ).toBe(false),
     );
   });
+});
+
+it.each(["FORBIDDEN", "UNAVAILABLE"])(
+  "classifies %s server failures from header rename and restore",
+  async (code) => {
+    const { pane, state, patch } = createPatchPane();
+    pane.context.gateway.snapshot.hello = hello();
+    const failure = new GatewayRequestError({ code, message: "Mutation rejected" });
+    patch.mockRejectedValue(failure);
+    const row = sessionRow({ sessionId: "session-a", sharingRole: "owner" });
+    state.sessionsResult = sessionsResult([row], 0);
+    pane.beginHeaderRename(row);
+    pane.headerPresentation.renameValue = "A new title";
+    pane.commitHeaderRename();
+    await vi.waitFor(() => expect(state.lastError).toBe("Mutation rejected"));
+    expect(state.lastErrorDetail).toBe(code === "FORBIDDEN" ? undefined : failure);
+    state.lastError = null;
+    await pane.restoreArchivedSession(state.sessionKey, "session-a");
+    expect(state.lastError).toBe("Mutation rejected");
+    expect(state.lastErrorDetail).toBe(code === "FORBIDDEN" ? undefined : failure);
+  },
+);
+
+it.each([
+  [undefined, "label already in use: A new title"],
+  [
+    { code: "ARCHIVED_SESSION_LABEL_IN_USE" },
+    "An archived session uses this name. Look in Sessions → Archived.",
+  ],
+])("shows the label conflict in the chat header (%j)", async (details, message) => {
+  const { pane, state, patch } = createPatchPane();
+  pane.context.gateway.snapshot.hello = hello();
+  patch.mockRejectedValue(
+    gatewayRequestError("INVALID_REQUEST", "label already in use: A new title", { details }),
+  );
+  const row = sessionRow({ sessionId: "session-a", sharingRole: "owner" });
+  state.sessionsResult = sessionsResult([row], 0);
+  pane.beginHeaderRename(row);
+  pane.headerPresentation.renameValue = "A new title";
+  pane.commitHeaderRename();
+  await vi.waitFor(() => expect(state.chatError).toBe(message));
 });

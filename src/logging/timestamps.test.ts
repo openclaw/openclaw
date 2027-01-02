@@ -1,4 +1,3 @@
-// Timestamp tests cover timestamp formatting and timezone fallback behavior.
 import { describe, expect, it } from "vitest";
 import { formatDiagnosticFilenameTimestamp, formatTimestamp } from "./timestamps.js";
 

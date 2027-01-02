@@ -6,7 +6,6 @@ import {
 import type { CacheTtlProjectionPrefix } from "./session-accessor.sqlite-contract.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 
-/** Read newest first and stop at the reset or checkpoint that owns this prefix. */
 export function collectCacheTtlProjectionPrefix(
   anchor: { id: string; entry: unknown },
   preceding: Iterable<unknown>,

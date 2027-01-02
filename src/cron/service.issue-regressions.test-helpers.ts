@@ -5,13 +5,11 @@ import {
   setupCronRegressionFixtures,
   topOfHourOffsetMs,
 } from "../../test/helpers/cron/service-regression-fixtures.js";
-// Cron issue regression helpers share mocks for service regression tests.
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { CronService } from "./service.js";
 
 type CronServiceOptions = ConstructorParameters<typeof CronService>[0];
 
-/** Sets up temp store fixtures for cron service issue-regression tests. */
 export const setupCronIssueRegressionFixtures = () =>
   setupCronRegressionFixtures({ prefix: "cron-issues-" });
 

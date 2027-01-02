@@ -169,7 +169,6 @@ describe("legacy managed outgoing image migration", () => {
     const database = openOpenClawStateDatabase({
       env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
     });
-    // Inspect serialized storage, independently of the typed record reader above.
     const row = database.db
       .prepare("SELECT record_json FROM managed_outgoing_image_records WHERE attachment_id = ?")
       .get(legacy.record.attachmentId);

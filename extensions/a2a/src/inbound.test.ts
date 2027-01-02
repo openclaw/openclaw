@@ -101,6 +101,7 @@ describe("A2A channel inbound dispatch", () => {
         BodyForAgent: fixture.params.text,
         CommandAuthorized: false,
         CommandInterpretationSuppressed: true,
+        ConversationLabel: "hermes: ctx-inbound",
       });
       const dispatcher = createReplyDispatcher(turn.dispatcherOptions);
       dispatcher.sendBlockReply({ text: "preview" });
@@ -123,6 +124,53 @@ describe("A2A channel inbound dispatch", () => {
       status: { state: "TASK_STATE_COMPLETED" },
       artifacts: [{ parts: [{ text: "agent answer" }] }],
     });
+  });
+
+  it.each(["callback", "result"])(
+    "fails the original task on explicit abort (%s)",
+    async (source) => {
+      fixture.dispatch.mockImplementation(async (turn) => {
+        const result = dispatched(turn);
+        if (source === "callback") {
+          turn.replyOptions?.onAgentRunTerminalOutcome?.("aborted");
+        } else {
+          Object.assign(result.dispatchResult, {
+            [Symbol.for("openclaw.agentRunTerminalOutcome")]: "aborted",
+          });
+        }
+        return result;
+      });
+
+      await fixture.run();
+      const [turn] = fixture.dispatch.mock.calls[0]!;
+      await turn.delivery.deliver({ text: "late answer" }, { kind: "final" });
+      expect(fixture.task.status).toMatchObject({
+        state: "TASK_STATE_FAILED",
+        message: { parts: [{ text: "Agent run aborted" }] },
+      });
+      expect(fixture.task.artifacts).toEqual([]);
+    },
+  );
+
+  it.each([
+    [undefined, undefined],
+    ["completed", undefined],
+    ["completed", ""],
+    ["completed", "  "],
+  ] as const)("preserves a silent dispatch with outcome %s and final %j", async (outcome, text) => {
+    fixture.dispatch.mockImplementation(async (turn) => {
+      if (outcome) {
+        turn.replyOptions?.onAgentRunTerminalOutcome?.(outcome);
+      }
+      if (text !== undefined) {
+        await turn.delivery.deliver({ text }, { kind: "final" });
+      }
+      return dispatched(turn);
+    });
+
+    await fixture.run();
+    expect(fixture.task.status.state).toBe("TASK_STATE_COMPLETED");
+    expect(fixture.task.artifacts).toEqual([]);
   });
 
   it.each([false, true])(
@@ -156,6 +204,33 @@ describe("A2A channel inbound dispatch", () => {
     },
   );
 
+  it("lets only the retained batch write the task after a direct dispatch failure", async () => {
+    const fail = vi.spyOn(fixture.store, "fail");
+    const complete = vi.spyOn(fixture.store, "complete");
+    const error = new Error("Direct finalization failed");
+    fixture.dispatch.mockImplementation(async (turn) => {
+      turn.replyOptions?.onQueuedFollowupReplyBatch?.onYielded?.("original");
+      turn.replyOptions?.onAgentRunTerminalOutcome?.("failed");
+      turn.delivery.onError?.(error, { kind: "final" });
+      await turn.delivery.deliver({ text: "Predecessor status" }, { kind: "final" });
+      throw error;
+    });
+    await fixture.run();
+    expect(fail).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
+    expect(fixture.task.status.state).toBe("TASK_STATE_WORKING");
+    const [turn] = fixture.dispatch.mock.calls[0]!;
+    await turn.replyOptions?.onQueuedFollowupReplyBatch?.({
+      kind: "queued-followup",
+      runId: "successor",
+      originatingChannel: "a2a",
+      payloads: [{ text: "Resumed answer" }],
+      completion: { kind: "completed" },
+    });
+    expect(complete).toHaveBeenCalledExactlyOnceWith(fixture.task.id, "Resumed answer");
+    expect(fixture.task.status.state).toBe("TASK_STATE_COMPLETED");
+  });
+
   it.each(["hermes", "crew"])(
     "correlates interleaved same-context replies from %s",
     async (peerName) => {
@@ -168,7 +243,6 @@ describe("A2A channel inbound dispatch", () => {
         fixture.run({ config }),
         fixture.run({ config, taskId: second.id, messageId: "second", peerName }),
       ]);
-      // Concurrent turns reach dispatch in either order, so find each by the message it carries.
       const turnFor = (messageId: string) =>
         fixture.dispatch.mock.calls.find(([turn]) => turn.ctxPayload.MessageSid === messageId)?.[0];
       const firstTurn = turnFor(fixture.params.messageId);
@@ -205,6 +279,7 @@ describe("A2A channel inbound dispatch", () => {
       "TASK_STATE_COMPLETED",
       "queued answer\n\nsecond paragraph",
     ],
+    ["discard", undefined, [], "TASK_STATE_FAILED", undefined],
     ["silence", { kind: "completed" as const }, [], "TASK_STATE_COMPLETED", undefined],
     [
       "failure",
@@ -218,7 +293,7 @@ describe("A2A channel inbound dispatch", () => {
     "settles a queued %s only on its task and never reopens it",
     async (_label, completion, payloads, state, text) => {
       fixture.dispatch.mockImplementation(async (turn) => dispatched(turn, "followup"));
-      await fixture.run();
+      await fixture.run({ signal: new AbortController().signal });
       const other = fixture.store.create(fixture.task.contextId, "hermes", "next-task");
       fixture.store.start(other.id);
       const turn = fixture.dispatch.mock.calls[0]![0];
@@ -230,14 +305,19 @@ describe("A2A channel inbound dispatch", () => {
         originatingChannel: "a2a",
         payloads,
       };
-      await deliver?.({ ...batch, completion: { kind: "progress" } });
+      if (completion) {
+        await deliver?.({ ...batch, completion: { kind: "progress" } });
+      }
       expect(fixture.task.status.state).toBe("TASK_STATE_WORKING");
-      await deliver?.({ ...batch, completion });
+      if (completion) {
+        await deliver?.({ ...batch, completion });
+      } else {
+        await turn.replyOptions?.turnAdoptionLifecycle?.onAbandoned?.();
+      }
       expect(fixture.task.status.state).toBe(state);
       expect(fixture.task.artifacts).toEqual(
         text ? [{ artifactId: expect.any(String), parts: [{ text }] }] : [],
       );
-      // A duplicate/later success must not overwrite a terminal failure or settle the next task.
       await deliver?.({
         ...batch,
         payloads: [{ text: "late answer" }],
@@ -254,6 +334,7 @@ describe("A2A channel inbound dispatch", () => {
   it.each([
     ["completes", "completed", "TASK_STATE_COMPLETED", undefined],
     ["fails", "failed", "TASK_STATE_FAILED", "Agent run failed"],
+    ["is aborted", "aborted", "TASK_STATE_FAILED", "Agent run aborted"],
     ["is cancelled", undefined, "TASK_STATE_FAILED", "Agent run aborted"],
   ] as const)(
     "settles a message steered into the active run when that run %s",
@@ -273,13 +354,14 @@ describe("A2A channel inbound dispatch", () => {
       const host = fixture.run();
       await vi.waitFor(() => expect(fixture.dispatch).toHaveBeenCalledTimes(1));
       const hostTurn = fixture.dispatch.mock.calls[0]![0];
-      // The host's own answer predates the steer; only later answers belong to the steered task.
       await hostTurn.delivery.deliver({ text: "ONE" }, { kind: "final" });
       await fixture.run({ taskId: steered.id, messageId: "steered" });
       expect(steered.status.state).toBe("TASK_STATE_WORKING");
       await hostTurn.delivery.deliver({ text: "TWO" }, { kind: "final" });
       run.resolve();
       await host;
+      expect(fixture.task.status.state).toBe("TASK_STATE_COMPLETED");
+      expect(fixture.task.artifacts[0]?.parts).toEqual([{ text: "ONE" }]);
       expect(steered.status.state).toBe(state);
       if (outcome === "completed") {
         expect(steered.artifacts).toEqual([
@@ -300,7 +382,6 @@ describe("A2A channel inbound dispatch", () => {
       .mockImplementationOnce(async (turn) => dispatched(turn, "steer"));
     await fixture.run();
     const queuedTurn = fixture.dispatch.mock.calls[0]![0];
-    // The queued run starts after its dispatch returned; the next message steers into it.
     queuedTurn.replyOptions?.onPreparedAgentRunStart?.({
       runId: "queued-run",
       transcriptStart: null,

@@ -12,7 +12,6 @@ type SkillReadIdentity = {
 const WORKSPACE_SKILL_PROTOCOL = "workspace-skill:";
 const WORKSPACE_SKILL_HOST = "workspace";
 
-/** Keep model-facing workspace-host paths distinct from Gateway filesystem paths. */
 export function resolveSkillReadPath(
   skill: SkillReadIdentity,
   fileHost: SkillFileHost | undefined = resolveSkillFileHost(skill),
@@ -28,7 +27,6 @@ export function isWorkspaceSkillReadPath(value: string): boolean {
   return value.startsWith(`${WORKSPACE_SKILL_PROTOCOL}//${WORKSPACE_SKILL_HOST}/`);
 }
 
-/** Map an admitted virtual read path back to this skill's host-owned source tree. */
 export function resolveWorkspaceSkillSourcePath(
   skill: SkillReadIdentity,
   requestedPath: string,

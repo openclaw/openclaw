@@ -12,6 +12,25 @@ export function isActiveWorkboardCard(card: WorkboardCard): boolean {
   return !card.metadata?.archivedAt;
 }
 
+export function matchesWorkboardArchiveFilter(state: WorkboardUiState, card: WorkboardCard) {
+  return (
+    state.showArchived ||
+    !(state.pendingArchives.get(card.id) ?? Boolean(card.metadata?.archivedAt))
+  );
+}
+
+export function cardsWithPendingDrops(state: WorkboardUiState): WorkboardCard[] {
+  if (!state.pendingDrops.size || state.mutationReadiness !== "ready") {
+    return state.cards;
+  }
+  return state.cards
+    .map((card) => {
+      const placement = state.pendingDrops.get(card.id);
+      return placement ? { ...card, ...placement } : card;
+    })
+    .toSorted((left, right) => left.position - right.position);
+}
+
 export function nextWorkboardCardPosition(
   cards: readonly WorkboardCard[],
   card: WorkboardCard,
@@ -26,7 +45,6 @@ export function nextWorkboardCardPosition(
         (candidate.metadata?.automation?.boardId?.trim() || "default") === boardId,
     )
     .map((candidate) => candidate.position);
-  // Archived cards still own their persisted positions in the canonical store.
   return Math.max(0, ...positions) + 1000;
 }
 
@@ -67,7 +85,6 @@ export function planWorkboardCardDrop(
         ? Math.floor((previous + next) / 2)
         : previous + 1000;
   const moves: WorkboardCardDropMove[] = [];
-  // Positions are nonnegative integers. Make room from the end when the gap is full.
   let occupied = position;
   for (const peer of peers.slice(index)) {
     if (peer.position > occupied) {
@@ -119,7 +136,6 @@ function parentDependencyIds(card: WorkboardCard): string[] {
   );
 }
 
-// Card writers replace the canonical array; retain its card references for fresh field reads.
 const dependencyCardsById = new WeakMap<
   readonly WorkboardCard[],
   ReadonlyMap<string, WorkboardCard>

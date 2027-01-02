@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import * as configEnvVars from "../../config/config-env-vars.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/io.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../../infra/sqlite-database-admission.js";
@@ -27,8 +26,14 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { withMockedPlatform, withRestoredMocks } from "../../test-utils/vitest-spies.js";
 import {
+  createTestCheckpoint,
+  createEnteredGate,
+  waitForGate,
+} from "../entered-gate.test-support.js";
+import {
   noteCommittedSharedAuthStoreOwnership,
   resolveSharedAuthStoreOwnership,
+  SHARED_AUTH_STORE_STATE_KEY,
 } from "./path-resolve.js";
 import { loadPersistedAuthProfileStore } from "./persisted.js";
 import { authProfileRuntimeMode } from "./runtime-scope.js";
@@ -37,7 +42,6 @@ import {
   getRuntimeAuthProfileStoreSnapshotCore,
   setRuntimeAuthProfileStoreSnapshot,
 } from "./runtime-snapshots.js";
-import { SHARED_AUTH_STORE_STATE_KEY } from "./sqlite-json.js";
 import * as sqliteRead from "./sqlite-read.js";
 import {
   closeAuthProfileReadPool,
@@ -95,8 +99,7 @@ it.for(["current", "relocated", "closed"] as const)(
         const pathname = openOpenClawAgentDatabase(options).path;
         closeOpenClawAgentDatabasesForTest(state.env.OPENCLAW_STATE_DIR);
         revokeSqliteDatabaseAdmissionsForPath(pathname);
-        const entered = createDeferredCore();
-        const release = createDeferredCore();
+        const gate = createEnteredGate();
         const prepare = sqliteRead.prepareAgentAuthProfileRowsRead;
         let reading = false;
         let joined = false;
@@ -112,8 +115,7 @@ it.for(["current", "relocated", "closed"] as const)(
                 reading = true;
                 const rows = await reader.read();
                 joined = true;
-                entered.resolve();
-                await release.promise;
+                await gate.hold();
                 return rows;
               },
             };
@@ -131,7 +133,7 @@ it.for(["current", "relocated", "closed"] as const)(
         void update.catch(() => {});
         let writer: Promise<void> | undefined;
         try {
-          await Promise.race([entered.promise, update]);
+          await Promise.race([gate.entered, update]);
           expect({ reading, settled, usage: store.usageStats }).toEqual({
             reading: true,
             settled: false,
@@ -141,12 +143,10 @@ it.for(["current", "relocated", "closed"] as const)(
           writer = runOpenClawAgentWriteAdmission(options, () => {
             writerEntered = true;
           });
-          await withinTest(
-            awaitGateBeforeSettlement(
-              writer,
-              update,
-              "Auth usage settled before the unrelated writer",
-            ),
+          await waitForGate(
+            writer,
+            update,
+            "Auth usage settled before the unrelated writer",
             signal,
           );
           expect(writerEntered).toBe(true);
@@ -165,7 +165,7 @@ it.for(["current", "relocated", "closed"] as const)(
             closeOpenClawAgentDatabaseByPath(pathname);
           }
         } finally {
-          release.resolve();
+          gate.release();
           await Promise.allSettled([update, ...(writer ? [writer] : [])]);
         }
         expect(joined).toBe(true);
@@ -202,18 +202,14 @@ it.each(["local", "legacy-shared"] as const)(
         const agentDir = state.agentDir(agentId);
         const store = createPersistedSnapshot(agentDir);
         const database = openOpenClawAgentDatabase({ agentId });
-        const entered = createDeferredCore();
-        const release = createDeferredCore();
+        const gate = createEnteredGate();
         const reservation = runOpenClawAgentWorkerWrite(
           { agentId, path: database.path },
-          async () => {
-            entered.resolve();
-            await release.promise;
-          },
+          gate.wait,
         );
-        await entered.promise;
+        await gate.entered;
         let settled = false;
-        const ready = createDeferredCore();
+        const ready = createTestCheckpoint();
         const update = withAuthProfileUsage(
           store,
           profileId,
@@ -234,11 +230,7 @@ it.each(["local", "legacy-shared"] as const)(
           settled = true;
         });
         void update.catch(() => {});
-        await awaitGateBeforeSettlement(
-          ready.promise,
-          update,
-          "Auth health did not reach recording",
-        );
+        await ready.waitBefore(update, "Auth health did not reach recording");
         const nextWriter = runOpenClawAgentWriteAdmission(
           { agentId, path: database.path },
           () =>
@@ -253,7 +245,7 @@ it.each(["local", "legacy-shared"] as const)(
             caller: store.usageStats?.[profileId],
           }).toEqual({ settled: false, durable: undefined, runtime: undefined, caller: undefined });
         } finally {
-          release.resolve();
+          gate.release();
           await Promise.allSettled([reservation, update, nextWriter]);
         }
         await reservation;
@@ -299,7 +291,6 @@ it.each(["warm", "cold"] as const)(
           "shared owner changed before write admission",
         );
         try {
-          // Publish the synthetic relocation through the same durable row and cache used by Doctor.
           writeConfigMachineState(
             SHARED_AUTH_STORE_STATE_KEY,
             { location: "state-db" },
@@ -383,7 +374,7 @@ it.each(["before-read", "after-read"] as const)(
         const store = createPersistedSnapshot(agentDir);
         const database = openOpenClawAgentDatabase({ agentId: "voice" });
         const release = createDeferredCore();
-        const observed = createDeferredCore();
+        const observed = createTestCheckpoint();
         const removal = runOpenClawAgentWriteAdmission(
           { agentId: "voice", path: database.path },
           async () => {
@@ -415,8 +406,7 @@ it.each(["before-read", "after-read"] as const)(
         void update.catch(() => {});
         try {
           if (order === "after-read") {
-            await awaitGateBeforeSettlement(
-              observed.promise,
+            await observed.waitBefore(
               update,
               "Auth usage settled before reading the profile being removed",
             );
@@ -522,7 +512,6 @@ it.each(["raw", "precloned"] as const)(
         const replacementAgentDir = path.join(replacementRoot, "agents", "main", "agent");
         const hostPlatform = process.platform;
         const cloneEnvironment = configEnvVars.cloneEnvWithPlatformSemantics;
-        // Only the synchronous clone sees Windows; all native work keeps the host platform.
         const windowsCapture = vi
           .spyOn(configEnvVars, "cloneEnvWithPlatformSemantics")
           .mockImplementation((env) => {
@@ -541,14 +530,10 @@ it.each(["raw", "precloned"] as const)(
               input === "precloned" ? configEnvVars.cloneEnvWithPlatformSemantics(rawEnv) : rawEnv;
             const originalEntries = Object.entries(inputEnv);
             const scope = { kind: "agent-dir" as const, agentDir, env: inputEnv };
-            const entered = createDeferredCore();
-            const release = createDeferredCore();
+            const gate = createEnteredGate();
             const reservation = runOpenClawAgentWorkerWrite(
               { agentId: "voice", path: database.path },
-              async () => {
-                entered.resolve();
-                await release.promise;
-              },
+              gate.wait,
             );
             void reservation.catch(() => {});
             let writing: Promise<AuthProfileStore | null> | undefined;
@@ -566,7 +551,7 @@ it.each(["raw", "precloned"] as const)(
             };
             try {
               await Promise.race([
-                entered.promise,
+                gate.entered,
                 reservation.then(() => {
                   throw new Error("Auth writer reservation settled before it was held");
                 }),
@@ -618,7 +603,7 @@ it.each(["raw", "precloned"] as const)(
                 OPENCLAW_STATE_DIR: replacementRoot,
                 OPENCLAW_AGENT_DIR: replacementAgentDir,
               };
-              release.resolve();
+              gate.release();
               await writing;
               expect(loadPersistedAuthProfileStore(agentDir)).toEqual(updated);
               expect(loadPersistedAuthProfileStore(sharedAgentDir)).toEqual(store);
@@ -626,13 +611,12 @@ it.each(["raw", "precloned"] as const)(
                 expect(fs.existsSync(root)).toBe(false);
               }
             } finally {
-              release.resolve();
+              gate.release();
               await Promise.allSettled([reservation, writing]);
             }
             await reservation;
           });
         } finally {
-          // Counterfactual broken captures can open one of these fixture-owned roots.
           for (const stateDir of [fallbackRoot, replacementRoot]) {
             closeAuthProfileReadPool({ kind: "root", rootPath: stateDir });
             await cleanupSessionStateForTest({ stateDir });

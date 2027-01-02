@@ -68,19 +68,15 @@ export function watchCodexNativeCompactionCompletion(params: {
       return;
     }
     retirementStarted = true;
-    // Timers started under the short-lived binding lease inherit its async
-    // owner. Remote retirement must not reuse that already-released token.
     void runOutsideBindingLease(() => params.retireUnconfirmed())
-      .then(() => fail(reason))
       .catch((error: unknown) => {
         embeddedAgentLog.error("failed to retire unconfirmed codex app-server compaction", {
           threadId: params.threadId,
           turnId: compactionTurnId,
           reason: coerceErrorMessage(error),
         });
-        // Keep the lifecycle fence held when neither terminal state nor thread
-        // retirement can be proven. Releasing would permit same-thread overlap.
-      });
+      })
+      .then(() => fail(reason));
   };
   const requestInterrupt = () => {
     if (settled || !requestStarted || !abortRequested || !compactionTurnId || interruptRequested) {
@@ -98,8 +94,6 @@ export function watchCodexNativeCompactionCompletion(params: {
       )
       .catch((error: unknown) => {
         if (isCodexNoActiveTurnInterruptError(error)) {
-          // Native records terminal state before sending its notification; only
-          // the terminal status or retirement can settle this compaction.
           return;
         }
         embeddedAgentLog.warn("codex app-server compaction interrupt request failed", {
@@ -137,8 +131,6 @@ export function watchCodexNativeCompactionCompletion(params: {
       () => {
         abortRequested = true;
         beginInterruptGrace();
-        // Keep the shared client lease and per-thread fence through terminal state or
-        // forced process retirement; releasing earlier could overlap the same transcript.
         embeddedAgentLog.warn("codex app-server compaction exceeded its completion budget", {
           threadId: params.threadId,
           timeoutMs: params.timeoutMs,

@@ -67,7 +67,6 @@ async function expectJsonFailure(args: readonly string[], message: string, root 
     process.argv = argv;
   }
 }
-// --command asks the Gateway for its platform to pick the stored shell wrapper.
 const gatewayReply = (method: string) =>
   method === "system.info" ? { platform: "linux" } : { ok: true };
 function existing(job: Record<string, unknown>) {
@@ -230,35 +229,38 @@ type RejectCase = {
   reads?: string[];
 };
 it.each`
-  args                                                                                                       | message                                                                                                                       | job                                                                                                         | reads
-  ${["edit", "job-1", "--failure-alert-cooldown", "not-a-duration"]}                                         | ${"Invalid --failure-alert-cooldown."}                                                                                        | ${undefined}                                                                                                | ${undefined}
-  ${[...addArgs, "--message", "hello", "--at", "2030-01-01T09:00:00", "--tz", "Invalid/Timezone"]}           | ${"Invalid --tz"}                                                                                                             | ${undefined}                                                                                                | ${undefined}
-  ${[...addArgs, "--message", "hello", "--at", "2030-02-30T09:00:00", "--tz", "UTC"]}                        | ${"Invalid --at"}                                                                                                             | ${undefined}                                                                                                | ${undefined}
-  ${["edit", "job-1", "--tz", "Invalid/Timezone"]}                                                           | ${"Invalid --tz"}                                                                                                             | ${undefined}                                                                                                | ${undefined}
-  ${["edit", "job-1", "--delivery-target", "owner"]}                                                         | ${"require an agentTurn job or a non-main job"}                                                                               | ${{ sessionTarget: "main", payload: { kind: "systemEvent", text: "tick" }, delivery: { mode: "none" } }}    | ${["cron.get"]}
-  ${["edit", "job-1", "--direct-policy", "block"]}                                                           | ${"require an agentTurn job or a non-main job"}                                                                               | ${{ sessionTarget: "main", payload: { kind: "script", script: "return {};" }, delivery: { mode: "none" } }} | ${["cron.get"]}
-  ${["edit", "job-1", "--idle-only", "--clear-idle-only"]}                                                   | ${"Use --idle-only/--no-idle-only"}                                                                                           | ${undefined}                                                                                                | ${undefined}
-  ${["edit", "job-1", "--active-hours-start", "09:00", "--clear-active-hours"]}                              | ${"Use --clear-active-hours"}                                                                                                 | ${undefined}                                                                                                | ${undefined}
-  ${["edit", "job-1", "--delivery-target", "last"]}                                                          | ${"--delivery-target must be owner"}                                                                                          | ${undefined}                                                                                                | ${undefined}
-  ${["edit", "job-1", "--delivery-target", "owner", "--to", "group-123"]}                                    | ${"cannot be combined with --to"}                                                                                             | ${undefined}                                                                                                | ${undefined}
-  ${["edit", "job-1", "--delivery-target", "owner", "--clear-delivery-target"]}                              | ${"Use --delivery-target"}                                                                                                    | ${undefined}                                                                                                | ${undefined}
-  ${["edit", "job-1", "--direct-policy", "ignore"]}                                                          | ${"--direct-policy must be allow or block"}                                                                                   | ${undefined}                                                                                                | ${undefined}
-  ${["edit", "job-1", "--direct-policy", "block", "--clear-direct-policy"]}                                  | ${"Use --direct-policy"}                                                                                                      | ${undefined}                                                                                                | ${undefined}
-  ${["edit", "job-1", "--direct-policy", "block", "--webhook", "https://example.invalid/hook"]}              | ${"requires chat delivery"}                                                                                                   | ${undefined}                                                                                                | ${undefined}
-  ${["edit", "job-1", "--skip-if-scratch-empty"]}                                                            | ${"require an agentTurn job or --message"}                                                                                    | ${{ payload: { kind: "command", argv: ["true"] } }}                                                         | ${["cron.get"]}
-  ${["edit", "job-1", "--include-reasoning"]}                                                                | ${"require an agentTurn job or --message"}                                                                                    | ${{ payload: { kind: "command", argv: ["true"] } }}                                                         | ${["cron.get"]}
-  ${[...addArgs, "--at", "+3m", "--session", "session:agent:main:conversation", "--system-event", "resume"]} | ${'sessionTarget "session:agent:main:conversation" cannot run systemEvent: systemEvent only runs in the main session'}        | ${undefined}                                                                                                | ${undefined}
-  ${[...addArgs, "--every", "1h", "--system-event", "tick", "--timeout-seconds", "bogus"]}                   | ${"--timeout-seconds is not supported for systemEvent jobs."}                                                                 | ${undefined}                                                                                                | ${undefined}
-  ${[...addArgs, "9am standup with the team today", "--message", "run"]}                                     | ${'Invalid cron expression "9am standup with the team today". Use 5 fields like "0 9 * * *" or 6 fields like "0 0 9 * * *".'} | ${undefined}                                                                                                | ${undefined}
-  ${[...addArgs, ...messageArgs, ...topicArgs, ""]}                                                          | ${"--thread-id must be a positive integer"}                                                                                   | ${undefined}                                                                                                | ${undefined}
-  ${[...addArgs, "--stream-command", "node events.mjs", "--message", "run"]}                                 | ${"JSON array"}                                                                                                               | ${undefined}                                                                                                | ${undefined}
-  ${[...addArgs, "--stream-command", '["node","events.mjs"]', "--stream-mode", "match", "--message", "run"]} | ${"--stream-match is required"}                                                                                               | ${undefined}                                                                                                | ${undefined}
-  ${[...addArgs, "--every", "1m", "--stream-batch-ms", "250", "--message", "run"]}                           | ${"require --stream-command"}                                                                                                 | ${undefined}                                                                                                | ${undefined}
-  ${["edit", "job-1", "--pacing-min", "30m", "--every", ""]}                                                 | ${"Schedule values must not be blank"}                                                                                        | ${{ configRevision: "revision", pacing: { min: "1m", max: "1h" } }}                                         | ${["cron.get"]}
-  ${[...addArgs, "--system-event", "test", "--every", "8640000000000001ms"]}                                 | ${"Invalid --every"}                                                                                                          | ${undefined}                                                                                                | ${undefined}
-  ${["edit", "job-1", "--cron", "0 * * * *", "--tz", "UTC", "--stagger", "8640000000000001ms"]}              | ${"Invalid --stagger"}                                                                                                        | ${undefined}                                                                                                | ${undefined}
-  ${["edit", "job-1", "--cron", "0 * * * *", "--stagger", " "]}                                              | ${"Invalid --stagger"}                                                                                                        | ${undefined}                                                                                                | ${undefined}
-  ${[...addMessage, "--trigger-script", "   "]}                                                              | ${"--trigger-script must not be blank"}                                                                                       | ${undefined}                                                                                                | ${undefined}
+  args                                                                                                       | message                                                                                                                                                                         | job                                                                                                         | reads
+  ${["edit", "job-1", "--failure-alert-cooldown", "not-a-duration"]}                                         | ${"Invalid --failure-alert-cooldown."}                                                                                                                                          | ${undefined}                                                                                                | ${undefined}
+  ${[...addArgs, "--message", "hello", "--at", "2030-01-01T09:00:00", "--tz", "Invalid/Timezone"]}           | ${"Invalid --tz"}                                                                                                                                                               | ${undefined}                                                                                                | ${undefined}
+  ${[...addArgs, "--message", "hello", "--at", "2030-02-30T09:00:00", "--tz", "UTC"]}                        | ${"OpenClaw couldn’t use that run time."}                                                                                                                                       | ${undefined}                                                                                                | ${undefined}
+  ${["edit", "job-1", "--tz", "Invalid/Timezone"]}                                                           | ${"Invalid --tz"}                                                                                                                                                               | ${undefined}                                                                                                | ${undefined}
+  ${["edit", "job-1", "--delivery-target", "owner"]}                                                         | ${"require an agentTurn job or a non-main job"}                                                                                                                                 | ${{ sessionTarget: "main", payload: { kind: "systemEvent", text: "tick" }, delivery: { mode: "none" } }}    | ${["cron.get"]}
+  ${["edit", "job-1", "--direct-policy", "block"]}                                                           | ${"require an agentTurn job or a non-main job"}                                                                                                                                 | ${{ sessionTarget: "main", payload: { kind: "script", script: "return {};" }, delivery: { mode: "none" } }} | ${["cron.get"]}
+  ${["edit", "job-1", "--idle-only", "--clear-idle-only"]}                                                   | ${"Use --idle-only/--no-idle-only"}                                                                                                                                             | ${undefined}                                                                                                | ${undefined}
+  ${["edit", "job-1", "--active-hours-start", "09:00", "--clear-active-hours"]}                              | ${"Use --clear-active-hours"}                                                                                                                                                   | ${undefined}                                                                                                | ${undefined}
+  ${["edit", "job-1", "--delivery-target", "last"]}                                                          | ${"--delivery-target must be owner"}                                                                                                                                            | ${undefined}                                                                                                | ${undefined}
+  ${["edit", "job-1", "--delivery-target", "owner", "--to", "group-123"]}                                    | ${"cannot be combined with --to"}                                                                                                                                               | ${undefined}                                                                                                | ${undefined}
+  ${["edit", "job-1", "--delivery-target", "owner", "--clear-delivery-target"]}                              | ${"Use --delivery-target"}                                                                                                                                                      | ${undefined}                                                                                                | ${undefined}
+  ${["edit", "job-1", "--direct-policy", "ignore"]}                                                          | ${"--direct-policy must be allow or block"}                                                                                                                                     | ${undefined}                                                                                                | ${undefined}
+  ${["edit", "job-1", "--direct-policy", "block", "--clear-direct-policy"]}                                  | ${"Use --direct-policy"}                                                                                                                                                        | ${undefined}                                                                                                | ${undefined}
+  ${["edit", "job-1", "--direct-policy", "block", "--webhook", "https://example.invalid/hook"]}              | ${"requires chat delivery"}                                                                                                                                                     | ${undefined}                                                                                                | ${undefined}
+  ${["edit", "job-1", "--skip-if-scratch-empty"]}                                                            | ${"require an agentTurn job or --message"}                                                                                                                                      | ${{ payload: { kind: "command", argv: ["true"] } }}                                                         | ${["cron.get"]}
+  ${["edit", "job-1", "--include-reasoning"]}                                                                | ${"require an agentTurn job or --message"}                                                                                                                                      | ${{ payload: { kind: "command", argv: ["true"] } }}                                                         | ${["cron.get"]}
+  ${[...addArgs, "--at", "+3m", "--session", "session:agent:main:conversation", "--system-event", "resume"]} | ${'sessionTarget "session:agent:main:conversation" cannot run systemEvent: systemEvent only runs in the main session'}                                                          | ${undefined}                                                                                                | ${undefined}
+  ${[...addArgs, "--every", "1h", "--system-event", "tick", "--timeout-seconds", "bogus"]}                   | ${"--timeout-seconds is not supported for systemEvent jobs."}                                                                                                                   | ${undefined}                                                                                                | ${undefined}
+  ${[...addArgs, "9am standup with the team today", "--message", "run"]}                                     | ${'OpenClaw couldn’t use the cron expression “9am standup with the team today”. For example, "0 7 * * *" means every day at 7:00 AM. Six-field expressions put seconds first.'} | ${undefined}                                                                                                | ${undefined}
+  ${[...addArgs, "--cron", "0 25 * * *", "--message", "run"]}                                                | ${'For example, "0 7 * * *" means every day at 7:00 AM.'}                                                                                                                       | ${undefined}                                                                                                | ${undefined}
+  ${[...addArgs, ...messageArgs, ...topicArgs, ""]}                                                          | ${"--thread-id must be a positive integer"}                                                                                                                                     | ${undefined}                                                                                                | ${undefined}
+  ${[...addArgs, "--stream-command", "node events.mjs", "--message", "run"]}                                 | ${"JSON array"}                                                                                                                                                                 | ${undefined}                                                                                                | ${undefined}
+  ${[...addArgs, "--stream-command", '["node","events.mjs"]', "--stream-mode", "match", "--message", "run"]} | ${"--stream-match is required"}                                                                                                                                                 | ${undefined}                                                                                                | ${undefined}
+  ${[...addArgs, "--every", "1m", "--stream-batch-ms", "250", "--message", "run"]}                           | ${"require --stream-command"}                                                                                                                                                   | ${undefined}                                                                                                | ${undefined}
+  ${["edit", "job-1", "--pacing-min", "30m", "--every", ""]}                                                 | ${"Schedule values must not be blank"}                                                                                                                                          | ${{ configRevision: "revision", pacing: { min: "1m", max: "1h" } }}                                         | ${["cron.get"]}
+  ${[...addArgs, "--system-event", "test", "--every", "8640000000000001ms"]}                                 | ${"OpenClaw couldn’t use that repeat interval."}                                                                                                                                | ${undefined}                                                                                                | ${undefined}
+  ${["edit", "job-1", "--cron", "0 * * * *", "--tz", "UTC", "--stagger", "8640000000000001ms"]}              | ${"Invalid --stagger"}                                                                                                                                                          | ${undefined}                                                                                                | ${undefined}
+  ${["edit", "job-1", "--cron", "0 * * * *", "--stagger", " "]}                                              | ${"Invalid --stagger"}                                                                                                                                                          | ${undefined}                                                                                                | ${undefined}
+  ${[...addMessage, "--trigger-script", "   "]}                                                              | ${"--trigger-script must not be blank"}                                                                                                                                         | ${undefined}                                                                                                | ${undefined}
+  ${[...addMessage, "--wake", ""]}                                                                           | ${"--wake must be now or next-heartbeat"}                                                                                                                                       | ${undefined}                                                                                                | ${undefined}
+  ${[...addMessage, "--wake", "   "]}                                                                        | ${"--wake must be now or next-heartbeat"}                                                                                                                                       | ${undefined}                                                                                                | ${undefined}
 `("rejects $args", async ({ args, message, job, reads }: RejectCase) => {
   if (job) {
     existing(job);
@@ -267,6 +269,19 @@ it.each`
 });
 
 const command = "printf %s hello\\ ";
+
+it.each([
+  ["--command-input", "report", "--system-event", "tick"],
+  ["--command-env", "MODE=demo", "--message", "run"],
+  ["--command-cwd", "/repo", "--script", "missing.js"],
+  ["--no-output-timeout-seconds", "3", "--message", "run"],
+  ["--output-max-bytes", "4096", "--message", "run"],
+])("rejects %s without a command payload", async (flag, value, payload, text) => {
+  await reject(
+    [...addArgs, "--every", "1h", payload, text, flag, value],
+    `${flag} requires --command or --command-argv`,
+  );
+});
 
 const streamArgs = ["--stream-command", '["node","events.mjs"]', "--message", "run"];
 it.each([
@@ -339,7 +354,7 @@ it.each`
   ${"webhook destination replaced by owner"}                  | ${{ sessionTarget: "isolated", delivery: { mode: "webhook", to: "previous-target", threadId: 42, channel: "telegram" } }}  | ${{ "delivery-target": "owner" }}                                                                                      | ${{ delivery: { target: "owner", to: null, threadId: null, mode: "announce" } }}
   ${"explicit recipient replaces owner"}                      | ${{ delivery: { mode: "announce", target: "owner" }, sessionTarget: "isolated" }}                                          | ${{ to: "group-123" }}                                                                                                 | ${{ delivery: { target: null, to: "group-123" } }}
   ${"escaped command whitespace"}                             | ${{}}                                                                                                                      | ${{ command }}                                                                                                         | ${{ payload: { kind: "command", argv: ["sh", "-lc", command] } }}
-  ${"escaped on-exit whitespace"}                             | ${{}}                                                                                                                      | ${{ "on-exit": ` ${command}` }}                                                                                        | ${{ schedule: { kind: "on-exit", command: ` ${command}` } }}
+  ${"escaped on-exit whitespace"}                             | ${{ schedule: { kind: "on-exit", command: "pwd" } }}                                                                       | ${{ "on-exit": ` ${command}` }}                                                                                        | ${{ schedule: { kind: "on-exit", command: ` ${command}` } }}
   ${"command cwd whitespace"}                                 | ${{}}                                                                                                                      | ${{ "command-cwd": " /repo " }}                                                                                        | ${{ payload: { kind: "command", cwd: " /repo " } }}
   ${"stream line mode clears match, preserves cwd and batch"} | ${{ schedule: stream(), payload: turn({ message: "run" }) }}                                                               | ${{ "stream-mode": "line" }}                                                                                           | ${{ schedule: { ...stream(), mode: "line", match: undefined, maxBatchBytes: undefined } }}
   ${"stream cwd cleared"}                                     | ${{ schedule: stream(), payload: turn({ message: "run" }) }}                                                               | ${{ "stream-mode": "line", "stream-cwd": "" }}                                                                         | ${{ schedule: { ...stream(), cwd: undefined, mode: "line", match: undefined, maxBatchBytes: undefined } }}
@@ -373,6 +388,25 @@ async function rejectAdd(options: Record<string, string | true>, message: string
 }
 
 describe("cron trigger CLI options", () => {
+  it.each([
+    { args: [...addArgs, "--every", "1h"], condition: ["--trigger-script", "-"] },
+    { args: ["edit", "job-1"], condition: ["--trigger-script", "-"] },
+    { args: ["edit", "job-1"], condition: ["--trigger-once"] },
+  ] as const)(
+    "rejects --script with $condition on $args before reading stdin",
+    async ({ args, condition }) => {
+      const stdin = vi
+        .spyOn(process.stdin, Symbol.asyncIterator)
+        .mockImplementation(() => Readable.from([])[Symbol.asyncIterator]());
+      await expect(run([...args, "--script", "-", ...condition])).rejects.toMatchObject({
+        code: "commander.conflictingOption",
+        message: expect.stringContaining(condition[0]),
+      });
+      expect(stdin).not.toHaveBeenCalled();
+      expect(callGatewayFromCli).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     ["Trigger script", readCronTriggerScript],
     ["Script payload", readCronPayloadScript],
@@ -435,6 +469,25 @@ describe("cron trigger CLI options", () => {
       );
     },
   );
+
+  it.each([
+    ["--system-event", "check"],
+    ["--command", "pwd"],
+    ["--script", "missing.js"],
+  ])("rejects --light-context before preparing a %s payload", async (flag, value) => {
+    await expectJsonFailure(
+      [...addArgs, "--every", "1d", flag, value, "--light-context", "--json"],
+      "--light-context requires --message or a positional message",
+    );
+  });
+
+  it("keeps lightweight context for a positional message", async () => {
+    await run([...addArgs, "every 1d", "check", "--light-context"]);
+    expectRequest(
+      "cron.add",
+      expect.objectContaining({ payload: turn({ message: "check", lightContext: true }) }),
+    );
+  });
 
   it("rejects script creation with a generic timeout", async () => {
     const scriptPath = await fixture("job.js", "return { notify: 'done' }");

@@ -15,7 +15,6 @@ import {
   type ConfigSchemaResponse,
 } from "./schema.js";
 
-/** Builds one config schema from an exact manifest registry. */
 export function buildRuntimeConfigSchemaFromRegistry(
   registry: PluginManifestRegistry,
   config: OpenClawConfig,
@@ -45,7 +44,6 @@ export function invalidateGatewayRuntimeConfigSchema(): void {
   gatewaySchemaCache = null;
 }
 
-/** RPC and document readers share metadata for one prepared config and plugin generation. */
 function loadGatewaySchemaMetadata(config: OpenClawConfig) {
   const pluginRegistryVersion = getActivePluginRegistryVersion();
   if (
@@ -81,15 +79,17 @@ export async function readBestEffortRuntimeConfigSchema(prepared?: {
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
 }): Promise<ConfigSchemaResponse> {
   const snapshot = prepared?.snapshot ?? (await readConfigFileSnapshot({ observe: false }));
-  const config = snapshot.valid
-    ? snapshot.sourceConfig
-    : { agents: { entries: { main: {} } }, plugins: { enabled: true } };
-  const registry =
-    (snapshot.valid ? prepared?.pluginMetadataSnapshot?.manifestRegistry : undefined) ??
-    resolveConfigWidePluginManifestRegistry({ config, env: process.env });
   if (snapshot.valid) {
+    const config = snapshot.sourceConfig;
+    const registry =
+      prepared?.pluginMetadataSnapshot?.manifestRegistry ??
+      resolveConfigWidePluginManifestRegistry({ config, env: process.env });
     return buildRuntimeConfigSchemaFromRegistry(registry, config);
   }
+  const config: OpenClawConfig = { agents: { entries: { main: {} } }, plugins: { enabled: true } };
+  const registry = snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")
+    ? (await import("../plugins/manifest-registry-build.js")).loadBundledPluginManifestRegistry()
+    : resolveConfigWidePluginManifestRegistry({ config, env: process.env });
   return buildConfigSchemaCore({
     plugins: [],
     channels: collectChannelSchemaMetadataCore(

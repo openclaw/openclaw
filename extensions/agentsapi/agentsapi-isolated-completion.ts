@@ -1,12 +1,11 @@
 import { createAgentHarnessAssistantMessage } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
-import { normalizeUsage, type AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { AgentsApiClient, type AgentsApiItem } from "./agentsapi-client.js";
 import { resolveAgentsApiReasoningEffort } from "./agentsapi-reasoning.js";
 import { createAgentsApiSession } from "./agentsapi-session.js";
 import { readAgentsApiFinalText } from "./agentsapi-text.js";
 import { aggregateAgentsApiUsage } from "./agentsapi-usage.js";
 
-/** Fresh native inference without an executor, supplied functions, or attached credentials. */
 export async function runAgentsApiIsolatedCompletion(
   params: Parameters<NonNullable<AgentHarnessV2["runIsolatedCompletionV2"]>>[0],
   assertHarnessCurrent: () => void,
@@ -36,18 +35,12 @@ export async function runAgentsApiIsolatedCompletion(
     signal.throwIfAborted();
   };
   const client = new AgentsApiClient(apiKey, assertCurrent);
-  // Cleanup retains authority only over this invocation's new session, even
-  // after the caller retires. Harness disposal waits for this operation.
   const cleanupClient = new AgentsApiClient(apiKey, assertHarnessCurrent);
-  // Revalidate the caller before sending, but retain the created session ID if
-  // cancellation arrives while receiving the response so cleanup can settle it.
   const creationClient = new AgentsApiClient(apiKey, assertHarnessCurrent, assertCurrent);
   let sessionId: string | undefined;
   let native: ReturnType<typeof createAgentsApiSession> | undefined;
   try {
     assertCurrent();
-    // Conversation-only sessions admit input during creation. Retain the ID
-    // after caller cancellation so native cleanup can settle that work.
     const session = await creationClient.createIsolated(
       AbortSignal.any([timeout, AbortSignal.timeout(60_000)]),
       params.systemPrompt,
@@ -102,13 +95,7 @@ export async function runAgentsApiIsolatedCompletion(
     }
     const turns = await native.readUsageTurns();
     assertCurrent();
-    const { usage, assistantUsage } = aggregateAgentsApiUsage(
-      model,
-      turns.flatMap((turn) => {
-        const normalized = normalizeUsage(turn.usage);
-        return normalized ? [normalized] : [];
-      }),
-    );
+    const { usage, assistantUsage } = aggregateAgentsApiUsage(model, turns);
     const assistant = createAgentHarnessAssistantMessage(
       { api: "openai-agents", provider: params.provider, modelId: model.id },
       readAgentsApiFinalText(
@@ -124,8 +111,6 @@ export async function runAgentsApiIsolatedCompletion(
     try {
       await native?.close();
     } finally {
-      // A rejected input acknowledgement can survive successful cancellation.
-      // Delete settled work even when close rethrows that earlier error.
       if (sessionId && (!native || !native.wasSubmitted() || native.isSettled())) {
         await cleanupClient.deleteSession(sessionId, AbortSignal.timeout(30_000));
       }
@@ -134,8 +119,6 @@ export async function runAgentsApiIsolatedCompletion(
 }
 
 function assertRestrictedItem(item: AgentsApiItem): void {
-  // The API may retain its own helpers. Do not treat that limitation as
-  // permission to accept tool-bearing output or execute required actions.
   if (item.type === "reasoning") {
     return;
   }

@@ -181,6 +181,38 @@ describe("withDurableMessageSendContext", () => {
     expect(request.queuePolicy).toBe("required");
   });
 
+  it.each([
+    ["batch", "abortSignal"],
+    ["batch", "both"],
+    ["context", "abortSignal"],
+    ["context", "both"],
+  ] as const)("honors cancellation through %s with %s", async (entrypoint, inputs) => {
+    const controller = new AbortController();
+    const reason = new Error("cancel send");
+    const params =
+      inputs === "both"
+        ? { signal: controller.signal, abortSignal: AbortSignal.abort() }
+        : { abortSignal: controller.signal };
+    deliverOutboundPayloads.mockImplementationOnce(async ({ abortSignal }) => {
+      abortSignal?.throwIfAborted();
+      controller.abort(reason);
+      abortSignal?.throwIfAborted();
+      return [];
+    });
+
+    const result =
+      entrypoint === "batch"
+        ? await sendBatch(params)
+        : await withContext(params, async (ctx) => {
+            expect(ctx.signal).toBe(controller.signal);
+            return ctx.send(await ctx.render());
+          });
+
+    expect(latestDeliveryRequest().abortSignal).toBe(controller.signal);
+    assert(result.status === "failed");
+    expect(result.error).toBe(reason);
+  });
+
   it("maps best-effort durability to best-effort queue policy", async () => {
     mockDeliveryIntent({ id: "intent-best-effort", queuePolicy: "best_effort" });
 

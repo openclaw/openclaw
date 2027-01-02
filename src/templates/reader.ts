@@ -13,6 +13,7 @@ import { inspectTemplateBundledSkill } from "./bundled-skill-metadata.js";
 import { snapshotTemplateDependencyDirectory } from "./dependency-directory.js";
 import { templateDependencyInventory } from "./dependency-inventory.js";
 import { digestTemplateBytes } from "./digest.js";
+import { TEMPLATE_BOOTSTRAP_FILE_NAMES } from "./manifest-contract.js";
 import {
   isCanonicalClawHubPackageName,
   isExactSemVer,
@@ -282,7 +283,11 @@ async function resolveSource(
   };
 }
 
-export async function readTemplateManifestFile(path: string): Promise<TemplateReadResult> {
+export async function readTemplateManifestFile(
+  path: string,
+  withheldWorkspacePaths?: string[],
+  withheldSkillSources?: string[],
+): Promise<TemplateReadResult> {
   const sourceResult = await resolveSource(path);
   if (!sourceResult.ok) {
     return sourceResult;
@@ -299,6 +304,17 @@ export async function readTemplateManifestFile(path: string): Promise<TemplateRe
   const parsed = parseTemplateManifest(manifestResult.value);
   if (!parsed.ok) {
     return parsed;
+  }
+  if (withheldWorkspacePaths?.length) {
+    const targets = new Set(withheldWorkspacePaths);
+    for (const name of TEMPLATE_BOOTSTRAP_FILE_NAMES) {
+      if (targets.has(name)) {
+        delete parsed.manifest.workspace.bootstrapFiles[name];
+      }
+    }
+    parsed.manifest.workspace.files = parsed.manifest.workspace.files.filter(
+      (file) => !targets.has(file.path),
+    );
   }
   const hasMarkdownBody =
     manifestResult.body !== undefined && manifestResult.body.toString("utf8").trim().length > 0;
@@ -342,7 +358,10 @@ export async function readTemplateManifestFile(path: string): Promise<TemplateRe
 
   const sourceRoot = await fsSafeRoot(resolvedSource.packageRoot);
   let packageBootstrap: TemplateWorkspaceSourceSnapshot | undefined;
-  if (await sourceRoot.exists("BOOTSTRAP.md")) {
+  if (
+    !withheldWorkspacePaths?.includes("BOOTSTRAP.md") &&
+    (await sourceRoot.exists("BOOTSTRAP.md"))
+  ) {
     try {
       const read = await sourceRoot.read("BOOTSTRAP.md", {
         hardlinks: "reject",
@@ -448,7 +467,6 @@ export async function readTemplateManifestFile(path: string): Promise<TemplateRe
         );
       }
       if (heartbeatSources.has(sourcePath)) {
-        // Add imports HEARTBEAT.md as cron scratch, which has its own size and encoding contract.
         const label = `HEARTBEAT.md source ${JSON.stringify(sourcePath)}`;
         if (bytes.byteLength > CRON_JOB_SCRATCH_MAX_BYTES) {
           return fileFailure(
@@ -490,6 +508,12 @@ export async function readTemplateManifestFile(path: string): Promise<TemplateRe
       const snapshot = await snapshotTemplateDependencyDirectory({
         rootDir: resolvedSource.packageRoot,
         path: dependency.path,
+        omit:
+          dependency.kind === "skill"
+            ? withheldSkillSources
+                ?.filter((source) => source.startsWith(dependency.path + "/"))
+                .map((source) => source.slice(dependency.path.length + 1))
+            : undefined,
       });
       const identity =
         dependency.kind === "skill"

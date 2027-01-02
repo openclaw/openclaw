@@ -613,7 +613,6 @@ describe("createBeamMirrorRunner", () => {
     await runner.tick();
     expect(sent).toHaveLength(1);
     expect(sent[0]?.payload.completed).toBe(false);
-    // Session goes idle past the window; the next tick finalizes it once.
     clock = beamTestNow + 4 * 60 * 60_000;
     await runTicks(runner);
     expect(sent).toHaveLength(2);

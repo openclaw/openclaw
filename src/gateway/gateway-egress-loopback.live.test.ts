@@ -13,6 +13,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { writeToolCallResponse } from "./gateway-provider-fixture.test-support.js";
 import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
+import { buildOpenAiResponsesTestModel } from "./test-openai-responses-model.js";
 
 const describeLive = isLiveTestEnabled() ? describe : describe.skip;
 const MODEL_REF = "egress-proof/egress-proof";
@@ -49,7 +50,6 @@ describeLive("Gateway exec loopback HTTP under the secret egress proxy", () => {
         },
       });
       instance = gateway;
-      // The default fixture can reuse stamped dist; this wrapper checks candidate freshness.
       const prepared = await gateway.cli(["--help"], { timeoutMs: 120_000 });
       expect(prepared.code, prepared.stderr).toBe(0);
       await gateway.startGateway();
@@ -113,18 +113,7 @@ function createConfig(url: string): OpenClawConfig {
           apiKey: "test-placeholder",
           api: "openai-responses",
           request: { allowPrivateNetwork: true },
-          models: [
-            {
-              id: "egress-proof",
-              name: "egress-proof",
-              api: "openai-responses",
-              reasoning: false,
-              input: ["text"],
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              contextWindow: 128_000,
-              maxTokens: 4096,
-            },
-          ],
+          models: [buildOpenAiResponsesTestModel("egress-proof", 128_000, 4096)],
         },
       },
     },
@@ -180,7 +169,6 @@ async function startFixture() {
       });
       return;
     }
-    // curl deliberately ignores uppercase HTTP_PROXY; pass the injected grant explicitly.
     const command =
       'test -n "$HTTP_PROXY" && curl --proxy "$HTTP_PROXY" --noproxy "" --fail --silent --show-error ' +
       `${url}/ok`;

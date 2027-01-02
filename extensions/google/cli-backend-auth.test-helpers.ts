@@ -39,7 +39,6 @@ export function buildGeminiOAuthPrepareContext(workspaceDir: string): GeminiPrep
     provider: "google-gemini-cli",
     modelId: "gemini-3.1-pro-preview",
     authProfileId: "google-gemini-cli:user@example.test",
-    // Private bundled-runtime bridge, not public Plugin SDK surface.
     authCredential: {
       type: "oauth",
       provider: "google-gemini-cli",

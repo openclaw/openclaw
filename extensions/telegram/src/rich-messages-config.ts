@@ -9,13 +9,10 @@ import { resolveDefaultTelegramAccountId } from "./accounts.js";
 export type TelegramRichMessagesParams = {
   cfg: OpenClawConfig;
   accountId?: string | null;
-  /** Account-merged config the caller already resolved for `accountId`. */
   accountConfig?: Pick<TelegramAccountConfig, "richMessages">;
-  /** Caller-authored parse_mode HTML stays on the legacy sender; rich blocks are markdown-only. */
   htmlTextMode?: boolean;
 };
 
-/** Whether this Telegram account delivers text as Bot API rich messages. */
 export function resolveTelegramRichMessages(params: TelegramRichMessagesParams): boolean {
   if (params.htmlTextMode) {
     return false;
@@ -29,7 +26,6 @@ export function resolveTelegramRichMessages(params: TelegramRichMessagesParams):
   return accountConfig.richMessages === true;
 }
 
-/** Markdown table mode for this account; native block tables only render on rich messages. */
 export function resolveTelegramTableMode(params: TelegramRichMessagesParams): MarkdownTableMode {
   return resolveMarkdownTableMode({
     cfg: params.cfg,

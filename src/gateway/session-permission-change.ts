@@ -1,7 +1,5 @@
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 
-// Display-only pending facts span persistence and runtime acknowledgement, including
-// the gap between interrupted and replacement attempts. They never grant authority.
 const pendingChanges = resolveGlobalMap<string, symbol>(
   Symbol.for("openclaw.sessionPermissionChanges"),
   "close-and-restart",

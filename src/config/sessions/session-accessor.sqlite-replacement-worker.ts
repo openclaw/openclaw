@@ -23,7 +23,10 @@ import type {
   OpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution-contract.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
-import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
+import {
+  type PostgresWriterSelection,
+  runOpenClawAgentWorkerWrite,
+} from "../../state/openclaw-agent-write-admission.js";
 import type { captureNativeSessionWorkerDeletion } from "./session-accessor.sqlite-deletion.js";
 import {
   retainSessionEntryWorkerPublication,
@@ -53,6 +56,7 @@ export type SessionEntryWorkerPreparation = (
   execution: OpenClawAgentDatabaseExecution,
   source: AgentDatabaseRequestExecutionSource,
 ) => {
+  onWriter?: boolean;
   prepare: () => Promise<void>;
   beforeWrite: () => void;
 };
@@ -87,6 +91,8 @@ export async function withSessionEntryWorker<T>(
   concurrentBoardReads?: "transcript-only",
   workspaceEvidence?: AgentDatabaseRequestExecutionSource["workspaceEvidence"],
   readCustody?: AgentDatabaseRequestExecutionSource["readCustody"],
+  chatKeys?: readonly string[],
+  postgresWriter?: PostgresWriterSelection,
 ): Promise<T> {
   let execution: OpenClawAgentDatabaseExecution;
   let captured: Promise<Result<OpenClawAgentDatabaseExecution, unknown>>;
@@ -243,11 +249,13 @@ export async function withSessionEntryWorker<T>(
   };
   let preparation: ReturnType<SessionEntryWorkerPreparation> | undefined;
   let outcome: Result<T, unknown>;
+  const reservation = chatKeys
+    ? { ...options, admissionScope: { chatKeys, postgresWriter } }
+    : options;
   try {
     if (operationMode === "write" && prepare) {
-      // Cold native admission still owns the writer; snapshot planning releases it.
       const opened = await runOpenClawAgentWorkerWrite(
-        options,
+        reservation,
         async () => {
           await acquire();
           const prepared = prepare(execution, source);
@@ -261,16 +269,20 @@ export async function withSessionEntryWorker<T>(
         throw new Error("Session database disappeared before preparation");
       }
       preparation = opened.prepared;
-      await preparation.prepare();
+      if (!preparation.onWriter) {
+        await preparation.prepare();
+      }
     }
     const value =
       operationMode === "prepared-read"
         ? await runPreparedRead()
         : await runOpenClawAgentWorkerWrite(
-            options,
+            reservation,
             async () => {
               if (!prepare) {
                 await acquire();
+              } else if (preparation?.onWriter) {
+                await preparation.prepare();
               }
               const writingExecution: OpenClawAgentDatabaseExecution = {
                 ...execution,
@@ -278,7 +290,6 @@ export async function withSessionEntryWorker<T>(
                   return execution.fileIdentity;
                 },
                 runExisting(readSource, operation, readOptions) {
-                  // Lend the existing scope so a failed read unwinds before native cleanup.
                   return execution.runExisting(
                     readSource,
                     (worker) => {
@@ -328,9 +339,7 @@ export async function withSessionEntryWorker<T>(
         "Session mutation completed before executor cleanup failed",
         { errors: cleanupErrors.map((error) => formatErrorMessage(error)) },
       );
-    } catch {
-      // Diagnostics cannot make an acknowledged mutation appear replayable.
-    }
+    } catch {}
   }
   if (!outcome.ok) {
     throw outcome.error;
@@ -435,7 +444,6 @@ export async function runSessionEntryWorkerMutation<T>(
           lifecycle.onLifecycleCommitted?.(receipt.pendingArchiveRecovery);
         }
       } finally {
-        // Result adoption precedes observers, but its failure cannot retain publication custody.
         const published = retainedPublication.settle(receipt, unknown);
         if (published) {
           publishCommittedSessionIdentity(
@@ -478,7 +486,6 @@ export async function runSessionEntryWorkerMutation<T>(
           if (outcome.ok) {
             completed = outcome.value;
           }
-          // Close joins publication and FIFO scope; late results cannot borrow a successor.
           if (await settle(publication, identity)) {
             throwSessionWorkerOutcomeUnknown(
               unknownMessage,

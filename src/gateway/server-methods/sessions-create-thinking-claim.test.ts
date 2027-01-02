@@ -108,7 +108,6 @@ const waitFor = <T>(promise: Promise<T>, label: string) =>
 vi.mock("../../infra/worker-cpu.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../infra/worker-cpu.js")>();
   const { workerScriptName } = await import("../../infra/worker-diagnostic-script.js");
-  // Keep the ownership heartbeat on its real clock while freezing session timestamps.
   const preload = `Date.now = () => ${fixedNow};`;
   return {
     ...actual,
@@ -251,7 +250,6 @@ test.each(["later-read", "delivered-event", "ui-patch", "title-event", "clear-ev
     let creation: ReturnType<typeof sessions.createResult> | undefined;
     try {
       await initializeSessionReadContext(context);
-      // Thinking reconciliation needs compact detail facts, not the sidebar display projection.
       await refresh();
       expect(row()).toBeUndefined();
       const created = await waitFor(
@@ -336,11 +334,9 @@ test.each(["later-read", "delivered-event", "ui-patch", "title-event", "clear-ev
         expect(sessions.think(key, "main")).toBe("low");
         releaseFirstList.resolve(undefined);
         await waitFor(secondListRead.promise, "successor low list");
-        // Hold canonical low until the older high response has faced the newer event claim.
         expect(row()).toMatchObject(highEntry);
         expect(sessions.think(key, "main")).toBe("low");
         if (titleFixture) {
-          // The independent title task publishes its real settled snapshot after the old row.
           releasingTitle = true;
           titleFixture.release.resolve(undefined);
           await waitFor(titleDelivered.promise, "title settlement publication");
@@ -353,7 +349,6 @@ test.each(["later-read", "delivered-event", "ui-patch", "title-event", "clear-ev
         await waitFor(lowListPublished.promise, "canonical low publication");
       } else if (mode === "ui-patch") {
         const patched = sessions.patch(key, { thinkingLevel: "low" }, { agentId: "main" });
-        // Observe the real PATCH acknowledgement, not a polling deadline before it settles.
         await requests.mock.results.at(-1)?.value;
         expect(sessions.think(key, "main")).toBeUndefined();
         releaseFirstList.resolve(undefined);
@@ -375,7 +370,6 @@ test.each(["later-read", "delivered-event", "ui-patch", "title-event", "clear-ev
       releaseReply.resolve(undefined);
       releaseFirstList.resolve(undefined);
       try {
-        // A response timeout does not cancel creation; join admission before draining its runs.
         await creation?.catch(() => undefined);
         await settleWorkspaceRuns(context, storePath, key, true);
         if (clearPatched) {

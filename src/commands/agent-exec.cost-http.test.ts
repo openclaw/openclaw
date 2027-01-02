@@ -14,7 +14,7 @@ import {
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { agentExecCommand } from "./agent-exec.js";
+import { agentExecCommand } from "./agent-exec.test-support.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -94,6 +94,26 @@ it.each(["pinned", "ambient", "snapshot", "override"] as const)(
             }).readConfigFileSnapshot();
             expect(snapshot.valid).toBe(true);
             setRuntimeConfigSnapshot(snapshot.config, snapshot.sourceConfig);
+            const provider = baseConfig.models.providers["cost-fixture"];
+            await fs.writeFile(
+              configPath,
+              JSON.stringify({
+                ...baseConfig,
+                models: {
+                  providers: {
+                    "cost-fixture": {
+                      ...provider,
+                      models: [
+                        {
+                          ...provider.models[0],
+                          cost: { input: 2, output: 4, cacheRead: 0, cacheWrite: 0 },
+                        },
+                      ],
+                    },
+                  },
+                },
+              }),
+            );
           }
           await withEnvAsync({ OPENCLAW_CONFIG_PATH: configPath }, async () => {
             const runtime = createTestRuntime();

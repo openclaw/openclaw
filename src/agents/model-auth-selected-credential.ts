@@ -9,7 +9,6 @@ export type SelectedModelCredential =
       | { source: "direct"; provider: string }
     ));
 
-/** Normalize a selection made by availability or the physical attempt's auth owner. */
 export function resolveSelectedModelCredential(params: {
   provider: string;
   profileId?: string;

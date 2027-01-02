@@ -5,6 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "../infra/node-sqlite.js";
 import { cleanupSnapshotOperations } from "../infra/sqlite-readonly-location-cleanup.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { recordBackupRunInDatabase } from "./backup-run-records.kernel.js";
 import {
@@ -17,10 +18,7 @@ import {
   runOpenClawStateWriteTransaction,
 } from "./openclaw-state-db.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it("moves owned-native artifact token SQL off the caller while retaining its source", async () => {
   await withOpenClawTestState({ label: "owned-native-token" }, async (state) => {
@@ -51,11 +49,13 @@ it("moves owned-native artifact token SQL off the caller while retaining its sou
           return { suffix, absent: true };
         }
         const bytes = fs.readFileSync(file);
+        const hash = createHash("sha256");
         if (suffix === "-shm") {
-          // Snapshot preparation and backup may update SQLite's WAL read marks.
-          bytes.fill(0, 100, 120);
+          hash.update(bytes.subarray(0, 100)).update(bytes.subarray(120));
+        } else {
+          hash.update(bytes);
         }
-        return { suffix, sha256: createHash("sha256").update(bytes).digest("hex") };
+        return { suffix, size: bytes.length, sha256: hash.digest("hex") };
       });
     const before = family();
     const shmBefore = fs.readFileSync(`${database.path}-shm`);
@@ -104,7 +104,6 @@ it("moves owned-native artifact token SQL off the caller while retaining its sou
       expect(after.filter((entry) => entry.suffix !== "-shm")).toEqual(
         before.filter((entry) => entry.suffix !== "-shm"),
       );
-      // The retained native backup may update only SQLite's documented WAL read marks.
       expect(shmAfter.length).toBe(shmBefore.length);
       expect(shmAfter.subarray(0, 100)).toEqual(shmBefore.subarray(0, 100));
       expect(shmAfter.subarray(120)).toEqual(shmBefore.subarray(120));

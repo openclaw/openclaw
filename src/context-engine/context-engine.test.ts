@@ -4,8 +4,12 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { createContextEngineLogicalTurnLease as createLease } from "../agents/harness/context-engine-logical-turn.js";
 import * as turnAdmission from "../agents/harness/context-engine-turn-attempt.js";
 import { beginContextEngineLogicalTurn as beginTurn } from "../agents/harness/context-engine-turn-begin.js";
+import { createTurnBoundary } from "../agents/harness/context-engine-turn.test-support.js";
 import { createAgentCleanupScope } from "../agents/run-cleanup-timeout.js";
-import { SessionTranscriptReadFenceError } from "../config/sessions/session-transcript-read-fence.js";
+import {
+  runWithSessionTranscriptReadFence,
+  SessionTranscriptReadFenceError,
+} from "../config/sessions/session-transcript-read-fence.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   clearMemoryPluginState,
@@ -18,6 +22,8 @@ import {
   setActivePluginRegistry,
   withPluginRegistrationContext,
 } from "../plugins/runtime.js";
+import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
+import { bindPluginRuntimeLoadContextState } from "../plugins/runtime/load-context-state.js";
 import { createUserTurnTranscriptRecorder as createRecorder } from "../sessions/user-turn-transcript.js";
 import { createPassthroughEngineMethods } from "./context-engine.test-support.js";
 import {
@@ -37,6 +43,7 @@ import {
   resolveContextEngine as resolve,
   resolveContextEngineOwnerPluginId as ownerOf,
   resolveLogicalTurnContextEngines as resolveTurn,
+  runScheduledContextEngineMaintenance,
 } from "./registry.js";
 import {
   captureContextEngineRegistryStateForTests,
@@ -265,7 +272,9 @@ it("keeps repeated baseline transcript-host selection stable after start", async
   expect(second).toMatchObject({ registeredId: "legacy", mode: "configured" });
   expect(second.engine).toBe(first.engine);
   expect(warn).not.toHaveBeenCalled();
+  const assemble = first.engine.assemble.bind(first.engine);
   await value.dispose();
+  await expect(assemble({ ...session, messages: [] })).resolves.toMatchObject({ messages: [] });
 });
 
 it("disposes once after retained turn work rejects", async () => {
@@ -275,15 +284,30 @@ it("disposes once after retained turn work rejects", async () => {
     disposed.resolve();
   });
   raw.dispose = dispose;
+  raw.maintain = async () => ({ changed: false, bytesFreed: 0, rewrittenEntries: 0 });
   const value = await lease();
+  const retained = value.begin().engine;
+  const input = { ...session, sessionFile: "session" };
+  const maintain = retained.maintain!.bind(retained);
   value.deferDisposalUntil(hold.promise);
   await value.dispose();
   await value.dispose();
   expect(dispose).not.toHaveBeenCalled();
   expect(() => value.begin()).toThrow("already disposed");
+  await expect(maintain(input)).rejects.toMatchObject({ name: "AbortError" });
+  await expect(runScheduledContextEngineMaintenance(retained, input)).resolves.toMatchObject({
+    changed: false,
+  });
+  await expect(maintain(input)).rejects.toMatchObject({ name: "AbortError" });
+  await expect(retained.assemble({ ...session, messages: [] })).rejects.toMatchObject({
+    name: "AbortError",
+  });
   hold.reject(new Error("pending turn work failed"));
   await disposed.promise;
   await value.dispose();
+  await expect(runScheduledContextEngineMaintenance(retained, input)).rejects.toMatchObject({
+    name: "AbortError",
+  });
   expect(dispose).toHaveBeenCalledOnce();
 });
 
@@ -376,6 +400,84 @@ it("does not replay a started operation and retries the configured engine next t
   expect(second.engine.info.id).toBe(id);
   expect(assemble).toHaveBeenCalledTimes(2);
   await second.dispose();
+});
+
+it("uses legacy for the rest of a turn after its transcript fence is rejected", async () => {
+  fenced();
+  const assemble = vi
+    .spyOn(raw, "assemble")
+    .mockRejectedValueOnce(new SessionTranscriptReadFenceError("cursor crossed admission"));
+  const turn = await lease();
+  const concurrent = await lease();
+  try {
+    const retained = turn.begin().engine;
+    const send = retained.assemble.bind(retained);
+    const compact = retained.compact.bind(retained);
+    const params = { ...session, messages: [message()] };
+    const admission = createTurnBoundary("/tmp/store", "turn", session.sessionId).admission;
+    await expect(
+      runWithSessionTranscriptReadFence(admission, () => send(params)),
+    ).resolves.toMatchObject({ messages: params.messages });
+    await expect(send(params)).resolves.toMatchObject({ messages: params.messages });
+    expect(assemble).toHaveBeenCalledOnce();
+    expect(turn.effectiveEngineId).toBe("legacy");
+    expect(retained.info.id).toBe("legacy");
+    expect(typeof retained.commitTurn).toBe("undefined");
+    expect(ownerOf(retained)).toBeUndefined();
+    expect(concurrent.begin().registeredId).toBe(id);
+    await concurrent.engine.assemble(params);
+    expect(assemble).toHaveBeenCalledTimes(2);
+    const held = concurrent.engine.assemble.bind(concurrent.engine);
+    await concurrent.handOver();
+    assemble.mockRejectedValueOnce(new SessionTranscriptReadFenceError("cursor crossed admission"));
+    await expect(
+      runWithSessionTranscriptReadFence(admission, () => held(params)),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    await concurrent.rebind();
+    expect(concurrent.effectiveEngineId).toBe(id);
+    expect(assemble).toHaveBeenCalledTimes(2);
+    expect(await quarantines()).toEqual([]);
+
+    const fallbackCompact = retained.compact.bind(retained);
+    await turn.handOver();
+    await expect(compact(session)).rejects.toMatchObject({ name: "AbortError" });
+    await expect(fallbackCompact(session)).rejects.toMatchObject({ name: "AbortError" });
+    const generation = createEmptyPluginRegistry();
+    const factory = vi.fn(() => raw);
+    registerIn(generation, id, factory, "plugin:fixture");
+    await withPluginRuntimeRegistryScope(generation, () => turn.rebind());
+    expect(factory).not.toHaveBeenCalled();
+    const rebound = turn.begin().engine;
+    await expect(rebound.assemble(params)).resolves.toMatchObject({ messages: params.messages });
+    await expect(retained.compact(session)).rejects.toMatchObject({ name: "AbortError" });
+    expect(turn.effectiveEngineId).toBe("legacy");
+    const currentCompact = rebound.compact.bind(rebound);
+    await turn.handOver();
+    const replacement = createEmptyPluginRegistry();
+    bindPluginRuntimeLoadContextState(replacement, {
+      workspaceDir: undefined,
+      rawConfig: config(),
+      activationInputFingerprint: "replacement",
+      controlPlaneFingerprint: "replacement",
+      registrationConfigKey: "replacement",
+      declaredProviderOwners: new Map(),
+      selectedContextEngine: { engineId: id, owner: null },
+    });
+    await withPluginRuntimeRegistryScope(replacement, () => turn.rebind());
+    const direct = turn.begin().engine;
+    const directCompact = direct.compact.bind(direct);
+    await expect(direct.assemble(params)).resolves.toMatchObject({ messages: params.messages });
+    await turn.dispose();
+    await expect(currentCompact(session)).rejects.toMatchObject({ name: "AbortError" });
+    await expect(directCompact(session)).rejects.toMatchObject({ name: "AbortError" });
+    await expect(direct.compact(session)).rejects.toMatchObject({ name: "AbortError" });
+    expect(compactRuntime).not.toHaveBeenCalled();
+    const nextTurn = await withPluginRuntimeRegistryScope(generation, () => lease());
+    await nextTurn.dispose();
+    expect(factory).toHaveBeenCalledOnce();
+  } finally {
+    await Promise.all([turn.dispose(), concurrent.dispose()]);
+  }
 });
 
 it("rejects an incompatible host after the logical turn starts", async () => {
@@ -510,25 +612,38 @@ it("routes fence failures through quarantine and revokes the old owner's hooks",
   expect(ingest).not.toHaveBeenCalled();
 });
 
-it.each(["compact", "prepareSubagentSpawn"] as const)(
-  "quarantines %s without replaying it",
+it("quarantines compact without replaying it", async () => {
+  const failure = new Error("plugin operation failed");
+  const action = vi.fn<() => Promise<never>>().mockRejectedValue(failure);
+  raw.info.ownsCompaction = true;
+  raw.compact = action;
+  const value = await engine();
+  await expect(value.compact(session)).rejects.toBe(failure);
+  await expectFallback(value, "compact", failure.message);
+  expect(action).toHaveBeenCalledOnce();
+});
+
+it.each(["prepareSubagentSpawn", "onSubagentEnded"] as const)(
+  "reports %s failures to the caller without quarantine",
   async (method) => {
-    const failure = new Error("plugin operation failed");
+    const failure = new Error("database is locked");
     const action = vi.fn<() => Promise<never>>().mockRejectedValue(failure);
-    raw.info.ownsCompaction = true;
     raw[method] = action;
     const value = await engine();
-    const pending =
-      method === "compact"
-        ? value.compact(session)
-        : value.prepareSubagentSpawn?.({
+    const call = () =>
+      method === "prepareSubagentSpawn"
+        ? value.prepareSubagentSpawn?.({
             parentSessionKey: "agent:main",
             childSessionKey: "agent:child",
             contextMode: "isolated",
-          });
-    await expect(pending).rejects.toBe(failure);
-    await expectFallback(value, method, failure.message);
-    expect(action).toHaveBeenCalledOnce();
+          })
+        : value.onSubagentEnded?.({ childSessionKey: "agent:child", reason: "completed" });
+    await expect(call()).rejects.toBe(failure);
+    await expect(call()).rejects.toBe(failure);
+    expect(action).toHaveBeenCalledTimes(2);
+    expect(value.info.id).toBe(id);
+    expect(await resolvedId()).toBe(id);
+    expect(await quarantines()).toEqual([]);
   },
 );
 

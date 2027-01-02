@@ -43,17 +43,10 @@ type Claim = {
   failure?: Error;
   lastSequence: number;
   ownerSequence: number;
-  ownerMessages: Map<
-    number,
-    {
-      request: Extract<BrokerResourceRequest, { type: "resource-owner" }>;
-      size: number;
-    }
-  >;
+  ownerMessages: Map<number, Buffer>;
   pending?: { requestId: number; completion: Deferred };
 };
 
-/** Captured claims are part of SpawnBrokerHost; transport loss never retires their custody. */
 export class BrokerResourceClaims {
   private readonly claims = new Map<number, Claim>();
   private bufferedBytes = 0;
@@ -65,7 +58,9 @@ export class BrokerResourceClaims {
 
   constructor(
     private readonly host: {
-      transmit(request: Exclude<BrokerResourceRequest, { type: "resource-attach" }>): Promise<void>;
+      transmit(
+        request: Buffer | Exclude<BrokerResourceRequest, { type: "resource-attach" }>,
+      ): Promise<void>;
       markReady(pid: number, generation: number): void;
       refreshReference(): void;
     },
@@ -99,7 +94,6 @@ export class BrokerResourceClaims {
     if (this.admissionClosed) {
       throw this.failure ?? new SpawnBrokerError("Native resource source is sealed");
     }
-    // Validate and copy before admission; caller mutation cannot alter the captured factory input.
     const serializedAttachment = serialize(attachment);
     if (serializedAttachment.length > MAX_PENDING_BYTES) {
       throw new SpawnBrokerError("Native resource input exceeds IPC capacity");
@@ -158,9 +152,7 @@ export class BrokerResourceClaims {
           throw new SpawnBrokerError("Native resource owner delivery capacity exceeded");
         }
         claim.ownerSequence = sequence;
-        const request: Extract<BrokerResourceRequest, { type: "resource-owner" }> =
-          deserialize(serialized);
-        claim.ownerMessages.set(sequence, { request, size: serialized.length });
+        claim.ownerMessages.set(sequence, serialized);
         this.bufferedBytes += serialized.length;
         this.bufferedMessages++;
         this.host.refreshReference();
@@ -169,7 +161,7 @@ export class BrokerResourceClaims {
           active();
           const pending = claim.ownerMessages.get(sequence);
           if (!claim.closed && pending) {
-            await this.host.transmit(pending.request);
+            await this.host.transmit(pending);
           }
         })().catch((cause: unknown) => {
           const error = toErrorObject(cause, "Native resource owner delivery failed");
@@ -195,7 +187,6 @@ export class BrokerResourceClaims {
         const completion = createDeferredCore();
         void completion.promise.catch(() => {});
         claim.pending = { requestId, completion };
-        // A failed close still owes native settlement; only resource-closed clears it.
         claim.settling = true;
         this.host.refreshReference();
         void (async () => {
@@ -229,7 +220,6 @@ export class BrokerResourceClaims {
         if (claim.ready || claim.created) {
           throw new SpawnBrokerError("Attached native resource cannot be abandoned");
         }
-        // The caller must hold the constructor/sender's explicit no-dispatch receipt.
         const error = new SpawnBrokerError("Native resource was never dispatched");
         claim.attached.reject(error);
         claim.pending?.completion.reject(error);
@@ -262,7 +252,7 @@ export class BrokerResourceClaims {
       const pending = claim.ownerMessages.get(response.sequence);
       if (pending) {
         claim.ownerMessages.delete(response.sequence);
-        this.bufferedBytes -= pending.size;
+        this.bufferedBytes -= pending.length;
         this.bufferedMessages--;
         if (response.type === "resource-owner-rejected") {
           const error = toErrorObject(
@@ -277,7 +267,6 @@ export class BrokerResourceClaims {
       }
       return;
     } else if (response.type === "resource-owner") {
-      // Both transports carry every owner event in order; only their duplicate copies can lag.
       if (response.sequence <= claim.lastSequence) {
         return;
       }
@@ -306,7 +295,6 @@ export class BrokerResourceClaims {
         );
       }
     } else if (response.type === "resource-failed") {
-      // A delayed factory/operation failure cannot settle the separate native close obligation.
       const error = toErrorObject(
         decodeNativeWorkerFailure(response.error),
         "Native resource failed",
@@ -320,7 +308,6 @@ export class BrokerResourceClaims {
     claim.inContext(() => claim.callbacks.message(response));
   }
 
-  /** Reject new claims without settling retained native resources. */
   closeAdmission(): void {
     this.sealed = true;
   }
@@ -344,7 +331,6 @@ export class BrokerResourceClaims {
     return this.sealPromise;
   }
 
-  /** The broker reported refused initialization and its process and pipes have joined. */
   closeBeforeStartup(): void {
     for (const claim of this.claims.values()) {
       this.receive({ type: "resource-closed", id: claim.attachment.id, requestId: 0 });
@@ -378,7 +364,7 @@ export class BrokerResourceClaims {
 
   private clearOwnerMessages(claim: Claim): void {
     for (const pending of claim.ownerMessages.values()) {
-      this.bufferedBytes -= pending.size;
+      this.bufferedBytes -= pending.length;
       this.bufferedMessages--;
     }
     claim.ownerMessages.clear();

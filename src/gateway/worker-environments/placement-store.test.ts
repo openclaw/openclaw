@@ -282,7 +282,6 @@ describe("worker session placement store", () => {
       sessionId: "session-legacy-restart",
       sessionKey: "agent:main:legacy-restart",
     };
-    // A tagged predecessor persisted plain-local claims; upgrade startup still clears them.
     runOpenClawStateWriteTransaction(
       ({ db }) => {
         ensureLocal(db, legacyIdentity, nowMs);
@@ -643,7 +642,6 @@ describe("worker session placement store", () => {
     const currentManifestRef = `sha256:${"c".repeat(64)}`;
     const content = Buffer.from("base");
     const basePack = Buffer.from("workspace base pack");
-    // JavaScript UTF-16 and SQLite UTF-8 order these paths differently.
     const unicodePaths = ["\u{10000}.txt", "\uE000.txt"];
     await store.beginWorkspaceReconciliation(
       owner,

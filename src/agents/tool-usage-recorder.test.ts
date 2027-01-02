@@ -105,6 +105,19 @@ describe("run-owned tool usage", () => {
     expect(recorder.takeAppend()).toBeUndefined();
   });
 
+  it("keeps the counts of a save that was rolled back, unless they were reset", () => {
+    const recorder = admittedRecorder();
+    recorder.record("openclaw:core:read");
+    const first = recorder.takeAppend();
+    recorder.record("openclaw:core:read");
+    recorder.rolledBack(first);
+    const retry = recorder.takeAppend();
+    expect(retry).toMatchObject({ rows: [{ toolId: "openclaw:core:read", score: 2 }] });
+    discardPendingAgentToolUsage("main", 2);
+    recorder.rolledBack(retry);
+    expect(recorder.takeAppend()).toBeUndefined();
+  });
+
   it("keeps import exclusion before admission and never replays an uncertain append", async () => {
     const recorder = createRecorder();
     expect(captureActiveAgentToolUsageRuns("main")).toEqual(["main-synthetic-run"]);
@@ -116,7 +129,6 @@ describe("run-owned tool usage", () => {
       kind: "flush",
       rows: [{ toolId: "openclaw:core:read", score: 1 }],
     });
-    // No committed receipt arrives for this submitted batch.
     await recorder.settle();
     expect(storage.flushAgentToolUsage).not.toHaveBeenCalled();
   });

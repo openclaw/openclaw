@@ -105,6 +105,7 @@ export function registerCompletedFollowupAuthorityTests({
         const custody: SubagentCompletionCustody["authority"] = {
           operatorAuthority: authority,
           scopes: ["operator.write"],
+          requesterOrigin: undefined,
           signal: new AbortController().signal,
           assertCurrent: () => authority.signal?.throwIfAborted(),
           release() {},
@@ -187,7 +188,7 @@ export function registerCompletedFollowupAuthorityTests({
           await updateRun(entry.runId, (draft) => {
             draft.execution = { status: "terminal", endedAt: 1, outcome: { status: "ok" } };
             draft.delivery = { status: "pending" };
-            draft.cleanupHandled = true; // Delivery is outside this custody proof.
+            draft.cleanupHandled = true;
           });
           followup = await captureSource("followup-owner");
           expect(
@@ -225,7 +226,6 @@ export function registerCompletedFollowupAuthorityTests({
                 getPluginRuntimeGatewayRequestScope()?.client?.internal?.operatorRunAuthority
                   ?.source,
             );
-          // Suppressing old session effects must not retire its pending result's custody.
           expect(completionSource(retained)).toBe(original.authority.source);
           expect(completionSource(successor)).toBe(followup.authority.source);
           const releaseOriginal = releasedOwner === "original";

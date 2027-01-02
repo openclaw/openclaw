@@ -1,4 +1,3 @@
-/** Builds stable identities for cron scheduling inputs. */
 import { stableStringify } from "@openclaw/normalization-core";
 import {
   asSafeIntegerInRange,
@@ -8,6 +7,7 @@ import {
   normalizeOptionalString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
+import { keepsLearning } from "../agents/knowledge-scribe-scope.js";
 import { parseCronPacingBounds } from "./pacing.js";
 import { coerceFiniteScheduleNumber } from "./schedule-number.js";
 import { isCronEventSchedule } from "./source-schedule.js";
@@ -37,8 +37,6 @@ function schedulePayloadFromRecord(schedule: Record<string, unknown>): CronSched
   const tz = normalizeOptionalString(schedule.tz);
   const staggerMs = normalizeCronStaggerMs(schedule.staggerMs);
   const kind =
-    // Infer legacy shorthand schedule shapes when kind is missing so timer
-    // identity remains stable across old persisted jobs and normalized jobs.
     rawKind === "at" ||
     rawKind === "every" ||
     rawKind === "cron" ||
@@ -114,7 +112,6 @@ function resolvePacingPayload(
   }
 }
 
-/** Builds a stable scheduling identity for deciding whether stored timer state is still valid. */
 export function tryCronScheduleIdentity(job: CronScheduleIdentityInput): string | undefined {
   const schedule =
     job.schedule && typeof job.schedule === "object" && !Array.isArray(job.schedule)
@@ -134,12 +131,20 @@ export function tryCronScheduleIdentity(job: CronScheduleIdentityInput): string 
     enabled: typeof job.enabled === "boolean" ? job.enabled : true,
     schedule: schedule.kind === "event" ? JSON.parse(stableStringify(schedule)) : schedule,
     pacing,
+    ...(keepsLearning(job)
+      ? {
+          learning: [
+            job.sessionTarget,
+            normalizeOptionalString(job.sessionKey),
+            normalizeOptionalString(job.agentId),
+          ],
+        }
+      : {}),
     hasTrigger: job.trigger !== undefined && job.trigger !== null,
     ...(streamSandbox ? { streamSandbox } : {}),
   });
 }
 
-/** Compares two cron jobs by the normalized inputs that affect next-run computation. */
 export function cronSchedulingInputsEqual(
   previous: CronScheduleIdentityInput,
   next: CronScheduleIdentityInput,

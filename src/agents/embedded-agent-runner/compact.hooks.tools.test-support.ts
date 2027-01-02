@@ -38,9 +38,10 @@ export function mockCompactHooksTools(createTools: typeof createOpenClawCodingTo
 export function mockCompactHooksSkills(
   resolveSkillsPrompt: typeof import("../../skills/loading/workspace-skill-prompt.js").resolveSkillsPrompt,
 ) {
-  vi.doMock("../../skills/runtime/env-overrides.js", () => ({
-    applySkillEnvOverrides: vi.fn(() => () => {}),
-    applySkillEnvOverridesFromSnapshot: vi.fn(() => () => {}),
+  vi.doMock("../../skills/runtime/env-overrides.js", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../../skills/runtime/env-overrides.js")>()),
+    resolveSkillEnv: vi.fn(() => ({ SKILL_FIXTURE_KEY: "own" })),
+    resolveSkillEnvFromSnapshot: vi.fn(() => ({ SKILL_FIXTURE_KEY: "own" })),
   }));
 
   vi.doMock("../../skills/loading/workspace-skill-loader.js", () => ({
@@ -108,28 +109,38 @@ export function registerCompactionPermissionTests({
     },
   );
 
-  it.each(["direct", "recorder"] as const)(
+  it.each(["direct", "recorder", "ended-turn recorder"] as const)(
     "keeps default-mode participant compaction tools at the clamped root via %s",
     async (source) => {
       const { createParticipationTestAuthority } =
         await import("../participation-ceiling.test-support.js");
+      const { createOperatorAuthorityInactiveError } =
+        await import("../../infra/operator-authority-error.js");
       const { attachCompactionAccountingRecorder } =
         await import("./run/compaction-accounting-bridge.js");
       const directory = fixture.makeTempDir("participant-compaction-");
       const root = await realpath(directory);
-      const operatorAuthority = createParticipationTestAuthority({
-        kind: "send",
-        profileId: "guest",
-        sessionKey: "agent:main:invited",
-        permission: "workspace",
-        source: {
-          agentId: "main",
-          sessionId: "invited",
-          lifecycleRevision: null,
-          creatorProfileId: "creator",
-          root,
+      const operatorAuthority = createParticipationTestAuthority(
+        {
+          kind: "send",
+          profileId: "guest",
+          sessionKey: "agent:main:invited",
+          permission: "workspace",
+          source: {
+            agentId: "main",
+            sessionId: "invited",
+            lifecycleRevision: null,
+            creatorProfileId: "creator",
+            root,
+          },
         },
-      });
+        [],
+        source === "ended-turn recorder"
+          ? () => {
+              throw createOperatorAuthorityInactiveError("closure-released", "before-sources", 0);
+            }
+          : undefined,
+      );
       const contextEngineRuntimeContext = {};
       attachCompactionAccountingRecorder(contextEngineRuntimeContext, { operatorAuthority });
       await compactDirect({

@@ -1,6 +1,3 @@
-// Synthetic I/O for plugins-list-measure.ts --preload: the real dist Gateway
-// and inventory owner run unchanged; only the remote feed producer is replaced.
-// Each process gets one five-second read returning the bundled fixture catalog.
 import { registerHooks } from "node:module";
 import { isMainThread } from "node:worker_threads";
 

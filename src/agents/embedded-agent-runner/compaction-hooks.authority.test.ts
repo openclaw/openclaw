@@ -148,7 +148,6 @@ it.each([
       acquisition.release.resolve();
       if (native) {
         await admission.entered.promise;
-        // Queue the assertion after any foreground completion already admitted by the caller.
         await Promise.resolve();
         await Promise.resolve();
         expect(callerActive).toBe(true);

@@ -1,16 +1,27 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { resolveConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
+import { isConversationToolAllowed } from "../../agents/conversation-tool-policy-pipeline.js";
+import { buildEmbeddedAttemptToolRunContext } from "../../agents/embedded-agent-runner/run/attempt-tool-run-context.js";
+import { decodeRequesterOrigin } from "../../agents/requester-origin.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { testing } from "../../sessions/session-controller.test-support.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
+import { buildReplyRunStateParams } from "./agent-runner-run-params.js";
 import {
   createTestReplyOperation,
   queueCurrentReplyRunMessage,
 } from "./reply-run-registry.test-helpers.js";
+import {
+  captureInboundRequesterOrigin,
+  inboundRequesterRestrictsTools,
+  resolveInboundConversationToolPolicy,
+} from "./reply-tool-authority-inbound.js";
 import { prepareReplyToolAuthority } from "./reply-tool-authority.js";
 import { createQueueTestRun, toolAuthorityOverlay } from "./reply-tool-authority.test-support.js";
 
@@ -254,5 +265,142 @@ describe("reply requester authority", () => {
       reason: "tool_authority_mismatch",
     });
     expect(queueMessage).toHaveBeenCalledOnce();
+  });
+
+  it("keeps steering in a restricted room of a forked session under that room's policy", async () => {
+    const plugin: ChannelPlugin = {
+      ...createChannelTestPluginBase({ id: "telegram" }),
+      groups: {
+        resolveToolPolicy: ({ cfg, groupId }) =>
+          groupId ? cfg.channels?.telegram?.groups?.[groupId]?.tools : undefined,
+      },
+    };
+    await withPluginRuntimeRegistryScope(
+      createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]),
+      async () => {
+        const run = createQueueTestRun({ prompt: "room a work" });
+        run.run.sessionKey = "agent:agent:fork:7a0f6c7e";
+        run.run.chatType = "group";
+        run.run.groupId = "room-a";
+        run.run.config = {
+          channels: { telegram: { groups: { "room-a": { tools: { deny: ["exec"] } } } } },
+        };
+        run.run.requesterOrigin = {
+          sessionKey: run.run.sessionKey,
+          messageProvider: "telegram",
+          chatType: "group",
+          groupId: "room-a",
+          senderId: "alice",
+        };
+        const operation = createTestReplyOperation({ sessionId: "fork-room-steering" });
+        await operation.bindToolAuthoritySnapshotAsync(prepareReplyToolAuthority(run));
+        await operation.bindToolAuthorityRouteAsync(run.run);
+        const queueMessage = vi.fn(async () => {});
+        operation.attachBackend({ kind: "embedded", cancel: vi.fn(), queueMessage });
+        operation.setPhase("running");
+        const inject = (groupId: string) =>
+          queueCurrentReplyRunMessage("fork-room-steering", "next instruction", {
+            isInboundUserMessage: true,
+            toolAuthorityOverlay: { ...toolAuthorityOverlay(run), groupId },
+          });
+        await expect(inject("room-a")).resolves.toEqual({ status: "accepted" });
+        await expect(inject("room-b")).resolves.toMatchObject({
+          status: "rejected",
+          reason: "tool_authority_mismatch",
+        });
+        expect(queueMessage).toHaveBeenCalledOnce();
+      },
+    );
+  });
+
+  it.each([
+    { policyChannel: undefined, groupChannel: "#ops", expected: { deny: ["exec"] } },
+    { policyChannel: undefined, groupChannel: undefined, expected: { deny: ["exec"] } },
+    { policyChannel: "", groupChannel: "#ops", expected: undefined },
+    { policyChannel: "#ops", groupChannel: "#other", expected: { deny: ["exec"] } },
+  ])(
+    "looks up tool rules by policy channel $policyChannel and channel $groupChannel",
+    ({ policyChannel, groupChannel, expected }) => {
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({ id: "discord" }),
+        groups: {
+          resolveToolPolicy: (room) =>
+            room.groupChannel === "#ops" ? { deny: ["exec"] } : undefined,
+        },
+      };
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "discord", source: "test", plugin }]),
+      );
+      onTestFinished(resetPluginRuntimeStateForTest);
+      const ctx = {
+        Provider: "discord",
+        Surface: "discord",
+        ChatType: "channel",
+        From: "discord:channel:777",
+        SessionKey: "agent:main:discord:channel:777",
+        GroupSubject: "#ops",
+        GroupChannel: groupChannel,
+        GroupPolicyChannel: policyChannel,
+        SenderId: "222",
+      };
+      expect(resolveInboundConversationToolPolicy({ ctx, config: {} })).toEqual(expected);
+    },
+  );
+
+  it.each([
+    { who: "the owner", scopes: ["operator.admin"], restricted: false },
+    { who: "another person", scopes: ["operator.write"], restricted: true },
+  ])("limits web chat in a group by its tool rules for $who", ({ scopes, restricted }) => {
+    const ctx = {
+      Provider: "webchat",
+      Surface: "webchat",
+      ChatType: "direct",
+      SessionKey: "agent:main:telegram:group:-100123",
+      GatewayClientScopes: scopes,
+    };
+    const config = {
+      channels: { telegram: { groups: { "-100123": { tools: { deny: ["exec"] } } } } },
+    };
+    expect(inboundRequesterRestrictsTools({ ctx, config })).toBe(restricted);
+
+    const { run } = createQueueTestRun({ prompt: "hello" });
+    const state = buildReplyRunStateParams({
+      ...run,
+      senderIsOwner: !restricted,
+      requesterOrigin: captureInboundRequesterOrigin(ctx),
+    });
+    const profile = resolveConversationCapabilityProfile({
+      ...buildEmbeddedAttemptToolRunContext(state),
+      config,
+      sessionKey: ctx.SessionKey,
+      messageProvider: "webchat",
+      chatType: "direct",
+      preparedSessionCapabilityStore: { [ctx.SessionKey]: {} },
+    });
+    expect(isConversationToolAllowed(profile, "exec")).toBe(!restricted);
+  });
+
+  it("passes the thread's parent conversation to the channel group policy", () => {
+    const plugin: ChannelPlugin = {
+      ...createChannelTestPluginBase({ id: "discord" }),
+      groups: {
+        resolveToolPolicy: ({ groupId, groupParentId }) =>
+          groupId === "777" && groupParentId === "246" ? { deny: ["exec"] } : undefined,
+      },
+    };
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "discord", source: "test", plugin }]));
+    onTestFinished(resetPluginRuntimeStateForTest);
+    const ctx = {
+      Provider: "discord",
+      Surface: "discord",
+      ChatType: "channel",
+      From: "discord:channel:777",
+      SessionKey: "agent:main:discord:channel:777",
+      ThreadParentId: "246",
+      SenderId: "222",
+    };
+    expect(resolveInboundConversationToolPolicy({ ctx, config: {} })).toEqual({ deny: ["exec"] });
+    const stored = structuredClone(captureInboundRequesterOrigin(ctx));
+    expect(decodeRequesterOrigin(stored)?.groupParentId).toBe("246");
   });
 });

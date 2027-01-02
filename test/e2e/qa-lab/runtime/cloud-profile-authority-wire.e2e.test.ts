@@ -50,9 +50,6 @@ function request(
   });
 }
 
-// Built Gateway + shipped Crabbox plugin/process transport; the executable is synthetic.
-// A successful warmup invocation is the physical effect oracle. It then refuses intentionally:
-// this does NOT prove a commercial allocation, node enrollment, or post-allocation setup.
 it(
   "P6 fences shipped provider command transport with live profile grants",
   { timeout: 240_000 },
@@ -83,7 +80,7 @@ it(
             commands.push(args);
             let result = { code: 0, stdout: "", stderr: "" };
             if (args[0] === "--version") {
-              result.stdout = "crabbox 0.83.2";
+              result.stdout = "crabbox 999.0.0";
             } else if (args[0] === "providers") {
               result.stdout = "[]";
             } else if (args[0] === "config") {
@@ -121,8 +118,6 @@ it(
       config: {
         gateway: {
           mode: "local",
-          // Synthetic advertised metadata only: warmup deliberately fails before enrollment.
-          // No request contacts this origin, and this proof makes no reachability claim.
           publicOrigin: "https://gateway.example.test",
           trustedProxies: ["127.0.0.1"],
           auth: {
@@ -168,7 +163,6 @@ it(
     );
     const published = await createPublishedWireWorkspace(instance.state.path("repository"));
     const config = JSON.parse(await fs.readFile(instance.configPath, "utf8"));
-    // Writers may select only an admitted agent workspace, not an arbitrary Gateway path.
     config.agents.defaults.workspace = published.source;
     config.cloudWorkers = {
       profiles: {
@@ -182,8 +176,6 @@ it(
         },
       },
     };
-    // The generic test instance defaults to token auth; this fixture uses proxy identities
-    // and the supported local password owner, never both token and trusted-proxy auth.
     delete config.gateway.auth.token;
     config.gateway.controlUi = {
       enabled: false,
