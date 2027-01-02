@@ -37,6 +37,7 @@ type ServiceAuthority = {
   compensate: <T>(operation: () => Promise<T>) => Promise<T>;
   updateOwned: boolean;
   originalRoot?: string;
+  allowUnchangedDefinitionReceipt?: boolean;
   nativeCommand?: GatewayServiceNativeCommand;
   nativeDispatch?: NativeDispatch;
 };
@@ -63,6 +64,7 @@ export async function withGatewayServiceUpdateAuthority<T>(
     updateOwned?: boolean;
     assertRecoveryCurrent?: () => void;
     originalRoot?: string;
+    allowUnchangedDefinitionReceipt?: boolean;
     nativeCommand?: GatewayServiceNativeCommand;
   },
 ): Promise<T> {
@@ -106,6 +108,8 @@ export async function withGatewayServiceUpdateAuthority<T>(
     assertCurrent,
     updateOwned: parent?.updateOwned || (options?.updateOwned ?? true),
     originalRoot,
+    allowUnchangedDefinitionReceipt:
+      parent?.allowUnchangedDefinitionReceipt ?? options?.allowUnchangedDefinitionReceipt,
     compensate: (restore) =>
       owners.run(parent, () =>
         withGatewayServiceUpdateAuthority(() => assertScope(true), restore, {
@@ -235,6 +239,12 @@ export function assertGatewayServiceUpdateCurrent(): boolean {
 
 export function isUpdateOwnedGatewayServiceCommand(): boolean {
   return owners.getStore()?.updateOwned === true;
+}
+
+export function allowsUnchangedGatewayServiceDefinitionReceipt(): boolean {
+  const owner = owners.getStore();
+  owner?.assertCurrent();
+  return owner?.updateOwned === true && owner.allowUnchangedDefinitionReceipt === true;
 }
 
 export function readGatewayServiceUpdateOriginalRoot(): string | undefined {
