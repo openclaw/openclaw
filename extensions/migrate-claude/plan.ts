@@ -23,7 +23,10 @@ type MappedMcpSource = {
   sourceLabel: string;
   sourcePath: string;
   servers: Record<string, unknown>;
+  raw: unknown;
 };
+
+const DEFAULT_MCP_REQUEST_TIMEOUT_MS = 60_000;
 
 function mapMcpServers(raw: unknown): Record<string, unknown> | undefined {
   if (!isRecord(raw)) {
@@ -58,6 +61,15 @@ function mapMcpServers(raw: unknown): Record<string, unknown> | undefined {
   return Object.keys(mapped).length > 0 ? mapped : undefined;
 }
 
+function describeDroppedTimeLimit(raw: unknown, name: string): string {
+  const { timeout } = asNonArrayRecord(asNonArrayRecord(raw)[name]);
+  return typeof timeout === "number" &&
+    Number.isFinite(timeout) &&
+    timeout > DEFAULT_MCP_REQUEST_TIMEOUT_MS
+    ? ` Its ${Math.ceil(timeout / 1_000)} second Claude time limit is not imported.`
+    : "";
+}
+
 async function collectMcpSources(source: ClaudeSource): Promise<MappedMcpSource[]> {
   const sources: MappedMcpSource[] = [];
   const add = (
@@ -68,7 +80,7 @@ async function collectMcpSources(source: ClaudeSource): Promise<MappedMcpSource[
   ) => {
     const servers = mapMcpServers(raw);
     if (servers && sourcePath) {
-      sources.push({ sourceId, sourceLabel, sourcePath, servers });
+      sources.push({ sourceId, sourceLabel, sourcePath, servers, raw });
     }
   };
   const projectMcp = await readJsonObject(source.projectMcpPath);
@@ -170,7 +182,7 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
             target: `mcp.servers.${name}`,
             path: ["mcp", "servers"],
             value: patch,
-            message: `Import Claude MCP server "${name}" from ${mcpSource.sourceLabel}.`,
+            message: `Import Claude MCP server "${name}" from ${mcpSource.sourceLabel}.${describeDroppedTimeLimit(mcpSource.raw, name)}`,
             conflict,
             reason: duplicate
               ? `multiple Claude MCP sources define "${name}"`

@@ -51,7 +51,7 @@ Onboarding can import only into a fresh OpenClaw setup. If you already use OpenC
 
   </Accordion>
   <Accordion title="MCP servers">
-    MCP server definitions are imported from project `.mcp.json`, Claude Code `~/.claude.json`, and Claude Desktop `claude_desktop_config.json` when present.
+    MCP server definitions are imported from project `.mcp.json`, Claude Code `~/.claude.json`, and Claude Desktop `claude_desktop_config.json` when present. A Claude `timeout` is not imported. The preview names each server whose limit is longer than 60 seconds, the OpenClaw default. To allow longer calls, use [`openclaw mcp configure`](/cli/mcp/registry) with `--timeout <seconds>`. That limit also covers tool discovery.
   </Accordion>
   <Accordion title="Skills and commands">
     - Claude skills with a `SKILL.md` file are copied into the OpenClaw workspace skills directory.

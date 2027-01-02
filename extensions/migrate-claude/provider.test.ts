@@ -336,6 +336,43 @@ it.each([true, false])(
   },
 );
 
+it("names dropped Claude MCP time limits longer than the OpenClaw default", async () => {
+  const url = "https://mcp.example.com/mcp";
+  await writeFile(
+    path.join(projectDir, ".mcp.json"),
+    `{"mcpServers":{
+      "remote": {"url":"${url}","timeout":600000},
+      "local": {"command":"node","timeout":60001},
+      "sameAsDefault": {"url":"${url}","timeout":60000},
+      "short": {"command":"node","timeout":1000},
+      "notFinite": {"url":"${url}","timeout":1e400},
+      "invalid": {"url":"${url}","timeout":"600000"},
+      "timeoutOnly": {"timeout":600000}
+    }}`,
+  );
+  const context = configContext(projectDir);
+
+  const result = await provider.apply(context);
+
+  expect(result.summary.errors).toBe(0);
+  expect(context.config.mcp?.servers).toEqual({
+    remote: { url },
+    local: { command: "node" },
+    sameAsDefault: { url },
+    short: { command: "node" },
+    notFinite: { url },
+    invalid: { url },
+  });
+  expect(result.items.map((item) => item.message)).toEqual([
+    'Import Claude MCP server "remote" from project .mcp.json. Its 600 second Claude time limit is not imported.',
+    'Import Claude MCP server "local" from project .mcp.json. Its 61 second Claude time limit is not imported.',
+    'Import Claude MCP server "sameAsDefault" from project .mcp.json.',
+    'Import Claude MCP server "short" from project .mcp.json.',
+    'Import Claude MCP server "notFinite" from project .mcp.json.',
+    'Import Claude MCP server "invalid" from project .mcp.json.',
+  ]);
+});
+
 it("honors CLAUDE_CONFIG_DIR for a relocated Claude home", async () => {
   const relocatedHome = path.join(root, "relocated-claude");
   const memoryDir = path.join(relocatedHome, "projects", "-tmp-project", "memory");
