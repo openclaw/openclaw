@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { expectNoCalls, mockFirstRecordArg } from "../test-utils/mock-call-assertions.js";
 import { runChannelLogin, runChannelLogout } from "./channel-auth.js";
 import { registerChannelsCli } from "./channels-cli.js";
+import { ExpectedCliError } from "./expected-cli-error.js";
 
 const mocks = vi.hoisted(() => ({
   runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
@@ -421,6 +422,40 @@ describe("channel-auth", () => {
     );
 
     expectNoCalls(mocks.logoutAccount, runtime.log);
+  });
+
+  it.each([null, undefined, {}, [], "ok", { cleared: "yes" }, { cleared: true, loggedOut: "no" }])(
+    "rejects a malformed channels.logout reply instead of reporting success (%j)",
+    async (reply) => {
+      mocks.callGateway.mockResolvedValue(reply);
+
+      const run = runChannelLogout({ channel: "whatsapp", account: "acct-2" }, runtime);
+
+      await expect(run).rejects.toBeInstanceOf(ExpectedCliError);
+      await expect(run).rejects.toMatchObject({
+        message:
+          "Gateway channels.logout reply did not include a cleared boolean. Try again, or contact the Gateway admin if the problem persists.",
+        machineOutput:
+          "Gateway channels.logout reply did not include a cleared boolean. Try again, or contact the Gateway admin if the problem persists.",
+      });
+      expectNoCalls(mocks.logoutAccount, runtime.log);
+    },
+  );
+
+  it.each([
+    [{ cleared: true, loggedOut: true }, "Cleared saved auth for whatsapp/acct-2."],
+    [
+      { cleared: false, loggedOut: false },
+      "No saved auth was cleared for whatsapp/acct-2. Other credentials may still be active.",
+    ],
+    [{ cleared: true }, "Cleared saved auth for whatsapp/acct-2."],
+  ])("keeps the logout report for a valid channels.logout reply (%j)", async (reply, line) => {
+    mocks.callGateway.mockResolvedValue(reply);
+
+    await runChannelLogout({ channel: "whatsapp", account: "acct-2" }, runtime);
+
+    expect(runtime.log).toHaveBeenCalledExactlyOnceWith(line);
+    expectNoCalls(mocks.logoutAccount);
   });
 
   it.each(["multiple", "disabled"] as const)(
