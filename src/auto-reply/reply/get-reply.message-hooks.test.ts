@@ -481,6 +481,20 @@ describe("getReplyFromConfig message hooks", () => {
     expect(mocks.applyMediaUnderstanding).not.toHaveBeenCalled();
   });
 
+  it("does not publish a title source when canceled during media understanding", async () => {
+    const controller = new AbortController();
+    const onMediaTitleSource = vi.fn();
+    mocks.applyMediaUnderstanding.mockImplementationOnce(async () => {
+      controller.abort();
+      return { extractedFileImages: [], titleSource: "Canceled transcript" };
+    });
+    await expect(
+      reply(buildCtx(), {}, { abortSignal: controller.signal, onMediaTitleSource }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(mocks.applyMediaUnderstanding).toHaveBeenCalledTimes(1);
+    expect(onMediaTitleSource).not.toHaveBeenCalled();
+  });
+
   it("continues dispatching when media understanding fails before reply routing", async () => {
     mocks.applyMediaUnderstanding.mockRejectedValueOnce(
       new Error("Cannot find module '/tmp/openclaw/dist/media-understanding/apply.runtime-old.js'"),

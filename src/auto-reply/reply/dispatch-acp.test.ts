@@ -1150,6 +1150,25 @@ describe("tryDispatchAcpReplyCore", () => {
     expect(String(runTurnCall().text)).not.toContain(historyPath);
   });
 
+  it("does not publish canceled media as a title source", async () => {
+    const controller = new AbortController();
+    const onMediaTitleSource = vi.fn();
+    mediaUnderstandingMocks.applyMediaUnderstanding.mockImplementationOnce(async () => {
+      controller.abort();
+      return { extractedFileImages: [], titleSource: "Canceled transcript" };
+    });
+    await runDispatch({
+      abortSignal: controller.signal,
+      onMediaTitleSource,
+      bodyForAgent: "<media:audio>",
+      ctxOverrides: {
+        media: [{ path: "/tmp/voice.ogg", contentType: "audio/ogg", kind: "audio" }],
+      },
+    });
+    expect(mediaUnderstandingMocks.applyMediaUnderstanding).toHaveBeenCalledTimes(1);
+    expect(onMediaTitleSource).not.toHaveBeenCalled();
+  });
+
   it("omits described images while retaining first-read undescribed attachment bytes", async () => {
     const describedPath = "/tmp/openclaw-described-current.png";
     const undescribedPath = "/tmp/openclaw-undescribed-current.jpg";

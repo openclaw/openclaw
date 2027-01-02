@@ -65,6 +65,7 @@ export type DiscordAutoThreadReplyPlan = DiscordReplyDeliveryPlan & {
 };
 
 export type MaybeCreateDiscordAutoThreadParams = {
+  isCurrent?: () => boolean;
   client: Client;
   message: DiscordMessageEvent["message"];
   messageChannelId?: string;

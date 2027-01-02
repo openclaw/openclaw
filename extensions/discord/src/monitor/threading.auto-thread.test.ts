@@ -1,3 +1,4 @@
+import * as concurrency from "openclaw/plugin-sdk/concurrency-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -136,31 +137,56 @@ describe("maybeCreateDiscordAutoThread", () => {
     expectRestBodyField(patchMock, "name", "Deploy rollout summary");
   });
 
-  it.each(["Thread", "Manual name"])(
-    "uses media after creation if the thread is still %s",
-    async (name) => {
+  it.each(["current", "manual name", "before media", "during generation", "during lookup"])(
+    "only renames an active media thread: %s",
+    async (phase) => {
       mockThreadCreation();
-      getMock.mockResolvedValueOnce({ name });
+      using work = vi.spyOn(concurrency, "runInDetachedAsyncContext");
+      let current = true;
+      const lookup = createDeferred<void>();
+      const channel = createDeferred<{ name: string }>();
+      getMock.mockImplementationOnce(() => {
+        lookup.resolve();
+        return channel.promise;
+      });
       const title = createDeferred<string | null>();
       generateConversationLabelMock.mockReturnValueOnce(title.promise);
       const plan = await resolveDiscordAutoThreadReplyPlan({
         ...generatedParams({ baseText: "" }),
+        isCurrent: () => current,
         replyToMode: "off",
         parentSessionKey: "agent:main:discord:channel:text1",
       });
       expect(plan.deliverTarget).toBe("channel:thread1");
       expectRestBodyField(postMock, "name", "Thread");
       expect(generateConversationLabelMock).not.toHaveBeenCalled();
+      current = phase !== "before media";
       plan.onMediaTitleSource?.("Review our deployment plan");
       plan.onMediaTitleSource?.("Repeated preparation");
+      if (!current) {
+        expect(plan.onMediaTitleSource).toBeDefined();
+        expect(generateConversationLabelMock).not.toHaveBeenCalled();
+        expect(patchMock).not.toHaveBeenCalled();
+        return;
+      }
       expect(generateConversationLabelMock).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ userMessage: "Message:\nReview our deployment plan" }),
       );
       expect(patchMock).not.toHaveBeenCalled();
+      current = phase !== "during generation";
       title.resolve("Deployment plan");
-      await flushAsyncWork();
-      expect(getMock).toHaveBeenLastCalledWith("/channels/thread1");
-      if (name === "Thread") {
+      const finished = Promise.all(work.mock.results.map((result) => result.value));
+      if (current) {
+        await Promise.race([lookup.promise, finished]);
+        expect(getMock).toHaveBeenLastCalledWith("/channels/thread1");
+        current = phase !== "during lookup";
+      }
+      channel.resolve({ name: phase === "manual name" ? "Manual name" : "Thread" });
+      await finished;
+      if (phase === "during generation") {
+        expect(getMock).toHaveBeenCalledTimes(1);
+      }
+      if (phase === "current") {
         expectRestBodyField(patchMock, "name", "Deployment plan");
       } else {
         expect(patchMock).not.toHaveBeenCalled();

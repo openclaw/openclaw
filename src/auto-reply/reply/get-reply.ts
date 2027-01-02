@@ -433,6 +433,7 @@ async function resolveReplyFromConfig(
     }
     const { extractedFileImages, enableLocalPathSelfServe, renderMediaBody } = mediaResult ?? {};
     if (mediaResult?.titleSource) {
+      assertReplyPreprocessingActive(optsWithSkillFilter?.abortSignal);
       optsWithSkillFilter?.onMediaTitleSource?.(mediaResult.titleSource);
     }
     let selectPreparedLinks: ((edited: string) => string) | undefined;

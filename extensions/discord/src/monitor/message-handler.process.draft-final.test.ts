@@ -61,6 +61,42 @@ function mockFinalReply(payload: FinalReplyPayload, waitForIdle = false) {
   mockDispatch((params) => sendFinal(params, payload, waitForIdle));
 }
 
+it.each(["own", "snapshot", "forwarded batch"])(
+  "offers the generated thread title callback only for sender media: %s",
+  async (source) => {
+    const ctx = await createAutomaticDraftContext({
+      channelConfig: { autoThread: true, autoThreadName: "generated" },
+      baseText: "",
+      messageText: "<media:audio>",
+      preparedMedia: [{ contentType: "audio/ogg", forwarded: source === "forwarded batch" }],
+    });
+    ctx.message = createDiscordMessage(
+      {
+        id: "1001",
+        channelId: ctx.messageChannelId,
+        content: "",
+        author: { id: "U1", username: "alice", bot: false },
+      },
+      ctx.client,
+    );
+    if (source === "snapshot") {
+      Object.assign(ctx.message.rawData, {
+        message_snapshots: [{ message: { content: "Forward" } }],
+      });
+    }
+    ctx.client.rest.get = vi.fn().mockResolvedValue(ctx.message.rawData);
+    ctx.client.rest.post = vi.fn().mockResolvedValue({ id: "thread-1" });
+    await runProcessDiscordMessage(ctx);
+    expect(firstDispatchParams().ctx?.SessionKey).toContain("thread-1");
+    const publish = firstDispatchParams().replyOptions?.onMediaTitleSource;
+    if (source === "own") {
+      expect(publish).toBeTypeOf("function");
+    } else {
+      expect(publish).toBeUndefined();
+    }
+  },
+);
+
 describe("processDiscordMessage provider preview hook safety", () => {
   it.each(["reply_payload_sending", "message_sending"])(
     "suppresses previews for %s hooks",

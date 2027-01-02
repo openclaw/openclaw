@@ -536,7 +536,7 @@ export async function tryDispatchAcpReplyCore(
           agentDir: resolveAgentDir(params.cfg, acpAgentId),
           workspaceDir: resolveAgentWorkspaceDir(params.cfg, acpAgentId),
         });
-        if (mediaResult.titleSource) {
+        if (mediaResult.titleSource && !params.abortSignal?.aborted) {
           params.onMediaTitleSource?.(mediaResult.titleSource);
         }
         if (mediaResult.extractedFileImages.length > 0) {

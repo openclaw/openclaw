@@ -217,7 +217,7 @@ export async function maybeCreateDiscordAutoThread(
     );
     const createdId = created?.id || "";
     if (createdId && params.channelConfig?.autoThreadName === "generated") {
-      const { client, channelName, channelDescription, cfg, agentId, channel } = params;
+      const { client, channelName, channelDescription, cfg, agentId, channel, isCurrent } = params;
       const parentSessionKey = buildAgentSessionKey({
         agentId,
         channel,
@@ -237,6 +237,9 @@ export async function maybeCreateDiscordAutoThread(
       const fallbackId = params.message.id;
       const rename = async (sourceText: string): Promise<void> => {
         try {
+          if (isCurrent?.() === false) {
+            return;
+          }
           const fallbackName = sanitizeDiscordThreadName("", fallbackId);
           const rawChannelName = channelName;
           const rawChannelDescription = channelDescription;
@@ -280,14 +283,18 @@ export async function maybeCreateDiscordAutoThread(
               );
             }
           }
-          if (!generated) {
+          if (!generated || isCurrent?.() === false) {
             return;
           }
           const nextName = sanitizeDiscordThreadName(generated, fallbackId);
           if (!nextName || nextName === threadName || nextName === fallbackName) {
             return;
           }
-          if (!rawThreadSource && (await getChannel(client.rest, createdId)).name !== threadName) {
+          if (
+            !rawThreadSource &&
+            ((await getChannel(client.rest, createdId)).name !== threadName ||
+              isCurrent?.() === false)
+          ) {
             return;
           }
           await client.rest.patch(Routes.channel(createdId), {
