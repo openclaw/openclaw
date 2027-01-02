@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { compileFunction, constants } from "node:vm";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
@@ -81,6 +83,24 @@ function labelFixture(labelNames: string[], addError?: Error, execute = executeS
 }
 
 const areaLabels = (count: number) => Array.from({ length: count }, (_, index) => `area: ${index}`);
+
+it.each([
+  [0, 84],
+  [83, 1],
+  [84, 0],
+  [93, 0],
+  [100, 0],
+])("budgets new area labels with %i existing labels", async (count, limit) => {
+  using temp = mkdtempDisposableSync(join(tmpdir(), "labeler-"));
+  const step = compileStep("Reserve PR label slots for triage");
+  const fixture = labelFixture(areaLabels(count), undefined, step);
+  await withEnvAsync({ RUNNER_TEMP: temp.path }, fixture.run);
+  const config = parse(readFileSync(join(temp.path, "labeler.yml"), "utf8"));
+  expect(config).toEqual({
+    ...parse(readFileSync(".github/labeler.yml", "utf8")),
+    "changed-files-labels-limit": limit,
+  });
+});
 
 it("warns and succeeds without adding a label when all 100 slots are occupied", async () => {
   const fixture = labelFixture(areaLabels(100));
