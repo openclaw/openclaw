@@ -1,4 +1,7 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { commonPrefixLength } from "@openclaw/normalization-core/string-normalization";
+import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   ErrorCodes,
   errorShape,
@@ -19,6 +22,8 @@ import {
 import type { ExecApprovalForwarder } from "../../infra/exec-approval-forwarder.js";
 import {
   boundExecApprovalVisibleText,
+  escapeStandingGrantDirectory,
+  EXEC_APPROVAL_MAX_INPUT,
   EXEC_APPROVAL_WARNING_OVERSIZED_MARKER,
   sanitizeExecApprovalDirectory,
   sanitizeExecApprovalDisplayText,
@@ -88,6 +93,35 @@ const RESERVED_PLUGIN_APPROVAL_ID_PREFIX = "plugin:";
 type ExecApprovalIosPushDelivery = NonNullable<
   GatewayRequestContext["execApprovalIosPushDelivery"]
 >;
+
+function grantDirectoryLabels(paths: string[]) {
+  const labels = new Map<string, string>();
+  const long: { path: string; text: string }[] = [];
+  for (const path of new Set(paths)) {
+    const text = escapeStandingGrantDirectory(path);
+    if (text.length > 512 || path.length > EXEC_APPROVAL_MAX_INPUT) {
+      long.push({ path, text });
+    } else {
+      labels.set(path, text);
+    }
+  }
+  long.sort((a, b) => (a.text < b.text ? -1 : a.text > b.text ? 1 : 0));
+  const budget = 480;
+  for (const [index, { path, text }] of long.entries()) {
+    const difference = Math.max(
+      commonPrefixLength(text, long[index - 1]?.text ?? ""),
+      commonPrefixLength(text, long[index + 1]?.text ?? ""),
+    );
+    const start = Math.max(0, Math.min(difference - 96, text.length - budget));
+    const preview = sliceUtf16Safe(text, start, start + budget);
+    const id = sha256Hex(JSON.stringify(path)).slice(0, 16);
+    labels.set(
+      path,
+      `${start ? "…" : ""}${preview}${start + budget < text.length ? "…" : ""} …#${id}`,
+    );
+  }
+  return labels;
+}
 
 export function createExecApprovalHandlers(
   manager: ExecApprovalManager,
@@ -514,8 +548,14 @@ export function createExecApprovalHandlers(
       }
       const records = await listCronStandingGrants({ limit: params.limit, guard: authority.guard });
       authority.assertCurrent();
-      const grants = records.map((grant) => {
-        const operation = parseCronExecOperationBinding(grant.operationBinding);
+      const operations = records.map((grant) =>
+        parseCronExecOperationBinding(grant.operationBinding),
+      );
+      const directories = grantDirectoryLabels(
+        operations.flatMap((op) => (op?.cwd ? [op.cwd] : [])),
+      );
+      const grants = records.map((grant, index) => {
+        const operation = operations[index];
         return {
           grantId: grant.grantId,
           mintedByApprovalId: grant.mintedByApprovalId,
@@ -523,7 +563,7 @@ export function createExecApprovalHandlers(
           cronJobId: grant.cronJobId,
           cronJobName: grant.cronJobName,
           command: boundExecApprovalVisibleText(operation?.command ?? "(unreadable)", 512),
-          cwd: operation?.cwd ? boundExecApprovalVisibleText(operation.cwd, 512) : null,
+          cwd: operation?.cwd ? directories.get(operation.cwd) : null,
           createdAtMs: grant.createdAtMs,
           expiresAtMs: grant.expiresAtMs,
           revokedAtMs: grant.revokedAtMs,

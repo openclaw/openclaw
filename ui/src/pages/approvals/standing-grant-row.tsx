@@ -30,8 +30,7 @@ export function GrantRow(props: {
     if (cwd === null) {
       return job;
     }
-    const directory = JSON.stringify(cwd).replaceAll(" ", "\\u0020");
-    return `${job} — ${t("execApproval.labels.directory")}: ${directory}`;
+    return `${job} — ${t("execApproval.labels.directory")}: "${cwd}"`;
   };
   return (
     <li class="standing-grants__row">

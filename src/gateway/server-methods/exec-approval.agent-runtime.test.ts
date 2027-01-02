@@ -33,6 +33,7 @@ import {
   createTestApprovalManager,
 } from "../exec-approval-manager.test-support.js";
 import { sanitizeSystemRunParamsForForwarding } from "../node-invoke-system-run-approval.js";
+import * as approvalStore from "../operator-approval-store.js";
 import type { OperatorApprovalRecord } from "../operator-approval-store.types.js";
 import { createChatRunState } from "../server-chat-state.js";
 import { approvalReviewer } from "./approval-request-authority.js";
@@ -145,6 +146,68 @@ async function pendingRecord(fixture: ApprovalFixture) {
   expect(records).toHaveLength(1);
   return expectDefined(records[0], "registered approval");
 }
+
+it("keeps standing grant directories distinguishable in the bounded list reply", async (test) => {
+  const prefix = "/workspace".repeat(55);
+  const suffix = "/archive".repeat(40) + "/reports";
+  const directories = [
+    "/reports\t",
+    "/reports\\u{9}",
+    "/reports ",
+    "/reports\\u0020",
+    prefix + "/west" + suffix,
+    prefix + "/east" + suffix,
+    prefix + "/january",
+    prefix + "/february",
+    null,
+  ];
+  const list = vi.spyOn(approvalStore, "listCronStandingGrants").mockResolvedValue(
+    directories.map((cwd, index) => ({
+      grantId: String(index),
+      mintedByApprovalId: "approval-" + index,
+      agentId: "main",
+      cronJobId: "nightly",
+      cronJobName: "Nightly",
+      jobConfigRevision: "r1",
+      operationBinding: JSON.stringify({ v: 1, command: "pwd", cwd }),
+      createdAtMs: 1,
+      expiresAtMs: null,
+      lastUsedAtMs: null,
+      revokedAtMs: null,
+      revokedBy: null,
+      useCount: 0,
+    })),
+  );
+  test.onTestFinished(() => {
+    list.mockRestore();
+  });
+  const method = "exec.approval.grants.list";
+  const handler = expectDefined(
+    createExecApprovalHandlers(createTestApprovalManager(test))[method],
+    method,
+  );
+  const respond = vi.fn();
+  await handler({
+    req: { type: "req", method, id: "list" },
+    params: {},
+    respond,
+    client: createClient({ deviceId: "reviewer", scopes: ["operator.approvals"] }),
+    context: createContext(),
+    isWebchatConnect: () => false,
+  });
+  expect(respond.mock.calls[0]?.[1]).toMatchObject({
+    grants: [
+      { cwd: "/reports\\u{9}" },
+      { cwd: "/reports\\\\u{9}" },
+      { cwd: "/reports\\u0020" },
+      { cwd: "/reports\\\\u0020" },
+      ...["west", "east", "january", "february"].map((name) => ({
+        cwd: expect.stringContaining(name),
+      })),
+      { cwd: null },
+    ],
+  });
+});
 
 describe("exec approval signed agent runtime", () => {
   it("prepares retained approval lineage without synchronously loading full registry payloads", async (testContext) => {

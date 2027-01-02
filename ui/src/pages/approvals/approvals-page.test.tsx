@@ -238,9 +238,11 @@ it("identifies the exact directory before revoking a standing grant", async () =
     grants: () => ({
       grants: [
         { ...grant, grantId: "symbol", cwd: "/reports␠" },
-        { ...grant, grantId: "space", cwd: "/reports " },
+        { ...grant, grantId: "space", cwd: "/reports\\u0020" },
         { ...grant, grantId: "plain", cwd: "/reports" },
-        { ...grant, grantId: "literal", cwd: "/reports\\u0020" },
+        { ...grant, grantId: "literal", cwd: "/reports\\\\u0020" },
+        { ...grant, grantId: "tab", cwd: "/reports\\u{9}" },
+        { ...grant, grantId: "literal-tab", cwd: "/reports\\\\u{9}" },
       ],
     }),
     revoke: () => Promise.resolve({ outcome: "revoked" }),
@@ -250,7 +252,14 @@ it("identifies the exact directory before revoking a standing grant", async () =
     p.view.getByRole("button", {
       name: `Revoke: Daily report — Directory: "${directory}" — id -un`,
     });
-  for (const directory of ["/reports", "/reports␠", "/reports\\u0020", "/reports\\\\u0020"]) {
+  for (const directory of [
+    "/reports",
+    "/reports␠",
+    "/reports\\u0020",
+    "/reports\\\\u0020",
+    "/reports\\u{9}",
+    "/reports\\\\u{9}",
+  ]) {
     const row = action(directory).closest("li");
     expect(row?.querySelector("code")?.textContent).toBe("id -un");
     expect(row?.textContent).toContain(`Directory: "${directory}"`);

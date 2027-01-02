@@ -79,6 +79,13 @@ export function sanitizeExecApprovalDirectory(cwd: string, loginOperation?: stri
   return sanitizeExecApprovalDisplayTextWithStatus(cwd, loginOperation).text;
 }
 
+export function escapeStandingGrantDirectory(cwd: string): string {
+  return sanitizeExecApprovalDisplayTextInternal(cwd, { escapeBackslashes: true })
+    .text.replaceAll('"', '\\"')
+    .replaceAll(" ", "\\u0020")
+    .replaceAll("…", "\\u{2026}");
+}
+
 export function boundExecApprovalVisibleText(text: string, maxChars: number): string {
   return truncateUtf16Safe(sanitizeExecApprovalDisplayText(text), maxChars);
 }
