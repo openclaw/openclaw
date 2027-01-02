@@ -3,11 +3,14 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { resumeQaLease } from "./qa-credential-lease.mjs";
 import { runCommand, sanitizeChildEnvironment } from "./run-mock-sut-user-e2e.mjs";
 import { runTelegramCli, withTelegramRun } from "./telegram-run-scope.mjs";
-import { createTelegramRuntimeEnvironment, telegramPythonArgs } from "./telegram-runtime.mjs";
+import {
+  createTelegramRuntimeEnvironment,
+  telegramDriverResult,
+  USER_DRIVER_PATH,
+} from "./telegram-runtime.mjs";
 
 const [directory, command, ...args] = process.argv.slice(2);
 if (!directory || !["status", "cleanup", "release"].includes(command)) {
@@ -82,7 +85,7 @@ function validateRetainedLayout() {
       const file = path.join(directory, name);
       const stat = fs.lstatSync(file);
       // The private roots checked above are the confidentiality boundary. TDLib
-      // and uv create databases, downloads, and caches with ordinary modes.
+      // creates databases and caches with ordinary modes.
       requireOwnedPath(file, stat.isDirectory(), false);
       if (stat.isDirectory()) pending.push(file);
     }
@@ -121,12 +124,13 @@ runTelegramCli(async (signal) => {
       const credential = JSON.parse(
         fs.readFileSync(path.join(stateRoot, "credentials.local.json"), "utf8"),
       );
-      const driver = path.join(path.dirname(fileURLToPath(import.meta.url)), "user-driver.py");
+
       const runtimeEnv = createTelegramRuntimeEnvironment(stateRoot);
       const runDriver = async (driverCommand) => {
+        scope.assertActive();
         const result = await runCommand(
-          "uv",
-          telegramPythonArgs(runtimeEnv, driver, driverCommand, "--json", ...args),
+          process.execPath,
+          [USER_DRIVER_PATH, driverCommand, "--json", ...args],
           {
             cwd: process.cwd(),
             env: {
@@ -141,9 +145,7 @@ runTelegramCli(async (signal) => {
           },
         );
         scope.assertActive();
-        if (result.status !== 0 || result.timedOut)
-          throw new Error(result.stderr || "Retained Telegram state recovery failed.");
-        const evidence = JSON.parse(result.stdout);
+        const evidence = telegramDriverResult(result, "Retained Telegram state recovery failed.");
         if (evidence.ok !== true)
           throw new Error(
             ["Retained Telegram state recovery was not confirmed.", evidence.error]

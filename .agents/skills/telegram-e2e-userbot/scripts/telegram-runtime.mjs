@@ -1,34 +1,68 @@
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 
-// Each offline discovery probe takes about a second, up to 18 s on a loaded host, and
-// once 52 s while its cache write stalled in the kernel. A stalled child blocks until
-// that call returns, deadline or not; the bound stops a hung probe.
-const DISCOVERY_TIMEOUT_MS = 60_000;
+const scripts = process.env.TELEGRAM_E2E_SKILL_DIR
+  ? path.resolve(process.env.TELEGRAM_E2E_SKILL_DIR, "scripts")
+  : import.meta.dirname;
+export const USER_DRIVER_PATH = path.join(scripts, "user-driver.mjs");
+const execute = promisify(execFile);
 
-// Commands may start in a different directory. Keep the launcher's base without
-// collapsing ".." across a symlink in an operator-supplied path.
-function fromLauncherDirectory(value) {
-  return path.isAbsolute(value) ? value : `${process.cwd()}/${value}`;
+// Verify the same detached runtime the worker will load. Never pass broker
+// credentials to a native import or spend lease time installing dependencies.
+export async function prepareTelegramRuntime(signal) {
+  signal?.throwIfAborted();
+  const { PATH, HOME, SystemRoot, TMPDIR, TEMP, TMP } = process.env;
+  const options = {
+    signal,
+    timeout: 30_000,
+    killSignal: "SIGKILL",
+    maxBuffer: 65536,
+    env: { PATH, HOME, SystemRoot, TMPDIR, TEMP, TMP },
+  };
+  try {
+    const probe = await execute(
+      process.execPath,
+      [path.join(scripts, "telegram-tdlib.mjs"), "--json"],
+      options,
+    );
+    const { path: library, version } = JSON.parse(probe.stdout);
+    if (!path.isAbsolute(library) || !version) {
+      throw new Error("No TDLib library");
+    }
+  } catch {
+    signal?.throwIfAborted();
+    throw new Error(
+      "TDLib probe failed. Run npm ci --include=optional --ignore-scripts in the skill's runtime directory.",
+    );
+  }
+  signal?.throwIfAborted();
+  try {
+    await execute("tar", ["--version"], options);
+  } catch {
+    signal?.throwIfAborted();
+    throw new Error("Install tar to restore the leased Telegram session.");
+  }
+  signal?.throwIfAborted();
 }
 
-// These drivers use only the standard library. Running the script directly
-// makes UV build an inline-script venv; its launcher resolves shared temporary
-// ancestors even when the caller confines all writes to its own root.
-export function telegramPythonArgs(env, script, ...args) {
-  return [
-    "run",
-    "--no-project",
-    "--no-config",
-    "--python",
-    env.UV_PYTHON ?? ">=3.12",
-    "python",
-    "-B",
-    script,
-    ...args,
-  ];
+// Fixture failures have a structured recovery result even when the CLI exits
+// with 1. A timeout or a crashed command can never supply a successful result.
+export function telegramDriverResult({ status, timedOut, stdout, stderr }, failure) {
+  if (!timedOut && (status === 0 || status === 1) && stdout) {
+    let result;
+    try {
+      result = JSON.parse(stdout);
+    } catch {
+      throw new Error(failure + ": invalid driver output");
+    }
+    if (status === 0 || result?.ok === false) {
+      return result;
+    }
+  }
+  throw new Error(stderr ? failure + ": " + stderr : failure);
 }
 
 function runtimeDirectories(stateRoot, directories) {
@@ -58,18 +92,7 @@ export function createIsolatedTelegramEnvironment(stateRoot) {
 }
 
 export function createTelegramRuntimeEnvironment(stateRoot, hostEnv = process.env) {
-  const env = {
-    ...createIsolatedTelegramEnvironment(stateRoot),
-    ...runtimeDirectories(stateRoot, {
-      UV_CACHE_DIR: "uv-cache",
-      UV_PYTHON_INSTALL_DIR: "python",
-      UV_TOOL_DIR: "uv-tools",
-      UV_TOOL_BIN_DIR: "bin",
-      PYTHONPYCACHEPREFIX: "pycache",
-      TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR: "tdlib",
-    }),
-  };
-  Object.assign(env, { PYTHONDONTWRITEBYTECODE: "1", UV_PYTHON_DOWNLOADS: "never" });
+  const env = createIsolatedTelegramEnvironment(stateRoot);
   // Playwright looks for its browsers under HOME, which is private to this run.
   const browsers = path.join(
     process.platform === "darwin"
@@ -84,56 +107,6 @@ export function createTelegramRuntimeEnvironment(stateRoot, hostEnv = process.en
   );
   if (!configured && fs.existsSync(browsers)) {
     env.PLAYWRIGHT_BROWSERS_PATH = browsers;
-  }
-  // Discovery retains the host's approved installations, but even its cache and
-  // temporary writes belong to this run. No project/config or download is admitted.
-  const discoveryEnv = {
-    UV_CACHE_DIR: env.UV_CACHE_DIR,
-    TMPDIR: env.TMPDIR,
-    TMP: env.TMP,
-    TEMP: env.TEMP,
-    PYTHONDONTWRITEBYTECODE: "1",
-    ...Object.fromEntries(
-      ["HOME", "PATH", "XDG_DATA_HOME", "UV_PYTHON_INSTALL_DIR"].flatMap((key) =>
-        hostEnv[key] === undefined ? [] : [[key, hostEnv[key]]],
-      ),
-    ),
-  };
-  const found = spawnSync(
-    "uv",
-    [
-      "python",
-      "find",
-      "--no-project",
-      "--no-config",
-      "--offline",
-      "--no-python-downloads",
-      ">=3.12",
-    ],
-    { env: discoveryEnv, encoding: "utf8", timeout: DISCOVERY_TIMEOUT_MS },
-  );
-  if (found.error?.code === "ETIMEDOUT") {
-    throw new Error(`uv Python discovery did not finish within ${DISCOVERY_TIMEOUT_MS / 1000} s`);
-  }
-  if (found.status !== 0) {
-    // Credential restoration can run without uv; readiness owns its diagnostic.
-    return env;
-  }
-  env.UV_PYTHON = fs.realpathSync(found.stdout.trim());
-  if (hostEnv.TELEGRAM_USER_DRIVER_TDLIB_PATH) {
-    env.TELEGRAM_USER_DRIVER_TDLIB_PATH = hostEnv.TELEGRAM_USER_DRIVER_TDLIB_PATH;
-  } else {
-    // The driver's HOME is private. Preserve the host cache as a read-only source
-    // and let the interpreter that loads TDLib select its own architecture.
-    const cache = hostEnv.TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR;
-    const home = fromLauncherDirectory((hostEnv.HOME ?? os.userInfo().homedir) || "/");
-    if (cache) {
-      env.TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR = cache.startsWith("~")
-        ? cache.replace(/^~(?=\/|$)/u, () => home.replace(/\/+$/u, "")) || "/"
-        : fromLauncherDirectory(cache);
-    } else {
-      env.TELEGRAM_USER_DRIVER_TDLIB_READ_HOME = home;
-    }
   }
   return env;
 }

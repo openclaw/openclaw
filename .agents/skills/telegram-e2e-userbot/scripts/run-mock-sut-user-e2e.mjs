@@ -5,16 +5,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { parseRecorderReady, readScenarioFile, resolveChatTarget } from "./scenario.mjs";
-import { telegramPythonArgs } from "./telegram-runtime.mjs";
+import { USER_DRIVER_PATH } from "./telegram-runtime.mjs";
 import { startTelegramTestApiProxy, telegramTestApiPath } from "./telegram-test-api-proxy.mjs";
 import { acquireTelegramTestCredential } from "./telegram-test-credential.mjs";
 
-const SKILL_DIR =
-  process.env.TELEGRAM_E2E_SKILL_DIR || resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const USER_DRIVER_PATH = resolve(SKILL_DIR, "scripts/user-driver.py");
-const USER_RECORD_PATH = resolve(SKILL_DIR, "scripts/user-record.py");
+const SKILL_DIR = dirname(dirname(USER_DRIVER_PATH));
 const TELEGRAM_API_IGNORE_ABORT_PRELOAD_PATH = resolve(
   SKILL_DIR,
   "scripts/telegram-api-ignore-abort-preload.mjs",
@@ -374,15 +371,11 @@ export async function applyScenarioConfigPatch({
 async function readTester(driverEnv, repoRoot) {
   let result;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
-    result = await runCommand(
-      "uv",
-      telegramPythonArgs(driverEnv, USER_DRIVER_PATH, "status", "--json"),
-      {
-        cwd: repoRoot,
-        env: driverEnv,
-        timeoutMs: 30_000,
-      },
-    );
+    result = await runCommand(process.execPath, [USER_DRIVER_PATH, "status", "--json"], {
+      cwd: repoRoot,
+      env: driverEnv,
+      timeoutMs: 30_000,
+    });
     if (result.status === 0) break;
     if (attempt < 3) {
       // A restored TDLib archive reported unauthorized once, then became ready
@@ -1298,15 +1291,11 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
 
     for (const text of args.preSend) {
       leaseHealth.assertHealthy();
-      const sent = await runCommand(
-        "uv",
-        telegramPythonArgs(driverEnv, USER_DRIVER_PATH, "send", "--text", text),
-        {
-          cwd: repoRoot,
-          env: driverEnv,
-          timeoutMs: args.timeoutMs,
-        },
-      );
+      const sent = await runCommand(process.execPath, [USER_DRIVER_PATH, "send", "--text", text], {
+        cwd: repoRoot,
+        env: driverEnv,
+        timeoutMs: args.timeoutMs,
+      });
       if (sent.status !== 0 || sent.timedOut) {
         throw new Error(`pre-send failed: ${sent.stderr || sent.stdout}`);
       }
@@ -1316,9 +1305,7 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
     const recording = Boolean(args.record);
     leaseHealth.assertHealthy();
     const recorderReadyPath = path.join(temp.root, "recorder-ready.json");
-    const probeArgs = recording
-      ? telegramPythonArgs(driverEnv, USER_RECORD_PATH)
-      : telegramPythonArgs(driverEnv, USER_DRIVER_PATH, "probe");
+    const probeArgs = [USER_DRIVER_PATH, recording ? "record" : "probe"];
     if (recording) {
       if (args.scenario) {
         probeArgs.push(
@@ -1343,16 +1330,6 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
         "--output",
         outputPath,
       );
-    } else if (args.photos.length) {
-      for (const photo of args.photos) probeArgs.push("--photo", photo);
-      probeArgs.push(
-        "--caption",
-        args.caption,
-        "--timeout-ms",
-        String(args.timeoutMs),
-        "--output",
-        outputPath,
-      );
     } else {
       probeArgs.push(
         "--text",
@@ -1369,7 +1346,7 @@ async function driveWithTelegramProxy(args, repoRoot, creds, leaseHealth) {
       if (args.anySutReply) probeArgs.push("--any-sut-reply");
     }
     const probe = ownChild(
-      spawn("uv", probeArgs, {
+      spawn(process.execPath, probeArgs, {
         cwd: repoRoot,
         detached: true,
         env: driverEnv,

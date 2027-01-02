@@ -45,6 +45,7 @@ async function fixture(context) {
   const methods = [];
   let rejected = false;
   let liveLeaseToken = identity.leaseToken;
+  fs.mkdirSync(path.join(root, "scripts"));
   const server = http.createServer(async (request, response) => {
     methods.push(request.url.split("/").at(-1));
     const chunks = [];
@@ -88,7 +89,8 @@ async function fixture(context) {
         [fileURLToPath(new URL("./telegram-test-recover.mjs", import.meta.url)), target, command],
         {
           env: {
-            PATH: root + path.delimiter + process.env.PATH,
+            PATH: process.env.PATH,
+            TELEGRAM_E2E_SKILL_DIR: root,
             HOME: process.env.HOME,
             TMPDIR: temp,
             OPENCLAW_QA_CONVEX_SITE_URL: `http://127.0.0.1:${server.address().port}`,
@@ -135,7 +137,7 @@ test("release removes its receipt but preserves unknown sibling files", async (c
   assertHeldLeaseCalls(f.methods, "release");
 });
 
-test("cleanup recovers a restored archive after TDLib and uv wrote ordinary modes", async (context) => {
+test("cleanup recovers a restored archive after TDLib and Node wrote ordinary modes", async (context) => {
   const f = await fixture(context);
   const restored = restoreCredential(f.root, f.directory);
   fs.writeFileSync(
@@ -148,16 +150,16 @@ test("cleanup recovers a restored archive after TDLib and uv wrote ordinary mode
   const database = path.join(restored.userDriverDir, "db", "db_test.sqlite");
   fs.writeFileSync(database, "tdlib-database");
   fs.chmodSync(database, 0o644);
-  const cache = path.join(restored.stateRoot, "runtime", "uv-cache", "tool-created");
+  const cache = path.join(restored.stateRoot, "runtime", "node-cache", "tool-created");
   fs.mkdirSync(cache);
   fs.chmodSync(cache, 0o755);
   fs.writeFileSync(path.join(cache, "CACHEDIR.TAG"), "ordinary cache metadata", { mode: 0o644 });
   fs.writeFileSync(
-    path.join(f.root, "uv"),
+    path.join(f.root, "scripts", "user-driver.mjs"),
     `#!${process.execPath}
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 const command = ["cleanup-dm-topic", "cleanup-forum", "cleanup-group"].find((name) => process.argv.includes(name));
 assert.ok(command);
 assert.equal(fs.readFileSync(path.join(process.env.TELEGRAM_USER_DRIVER_STATE_DIR, "db", "td_test.binlog"), "utf8"), "tdlib-session");
@@ -182,12 +184,13 @@ test("an unconfirmed cleanup names its cause and keeps the lease", async (contex
   const f = await fixture(context);
   restoreCredential(f.root, f.directory);
   fs.writeFileSync(
-    path.join(f.root, "uv"),
+    path.join(f.root, "scripts", "user-driver.mjs"),
     `#!${process.execPath}
 if (process.argv.includes("cleanup-dm-topic")) {
   console.log(JSON.stringify({ ok: true, status: "not-created" }));
 } else if (process.argv.includes("cleanup-forum")) {
   console.log(JSON.stringify({ ok: false, status: "uncertain-creation", error: "create failed (500)" }));
+  process.exitCode=1;
 } else {
   process.exit(1);
 }
@@ -301,8 +304,8 @@ test("failed fixture cleanup preserves both credential state and recovery receip
   const f = await fixture(context);
   const { stateRoot: state } = restoreCredential(f.root, f.directory);
   fs.writeFileSync(
-    path.join(f.root, "uv"),
-    "#!/bin/sh\necho 'unconfirmed group creation' >&2\nexit 1\n",
+    path.join(f.root, "scripts", "user-driver.mjs"),
+    "console.error('unconfirmed group creation');process.exitCode=1;\n",
     { mode: 0o700 },
   );
   const result = await f.run(f.directory, "cleanup");

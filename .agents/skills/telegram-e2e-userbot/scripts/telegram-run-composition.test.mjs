@@ -212,87 +212,50 @@ async function composition(context, mode, acquisitionReady = Promise.resolve()) 
     }
   `,
   );
-  if (mode === "uncertain-send") {
-    fs.writeFileSync(
-      path.join(root, "record-fixture.py"),
-      `
-import importlib.util
-import sys
-import time
-from pathlib import Path
 
-spec = importlib.util.spec_from_file_location("tg_record", sys.argv.pop(1))
-record = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = record
-spec.loader.exec_module(record)
-
-# The recorder's --seconds window runs on this clock, so host load cannot close
-# it before the late update is read.
-class Clock:
-    now = time.time()
-    def time(self):
-        return self.now
-    def sleep(self, seconds):
-        self.now += seconds
-
-clock = Clock()
-record.time = clock
-
-class Client:
-    observed = False
-    def next_update(self, timeout):
-        clock.sleep(timeout)
-        if self.observed:
-            return None
-        self.observed = True
-        return {"@type": "updateNewMessage", "message": {
-            "id": 42, "chat_id": 42, "date": int(clock.time()), "sender_id": {"user_id": 42},
-            "content": {"@type": "messageText", "text": {"text": "Late incoming observation"}},
-        }}
-
-class Driver:
-    client = Client()
-    def resolve_chat(self, selector):
-        return 42
-    def send_text(self, *args, **kwargs):
-        with Path("send-attempts").open("a") as attempts:
-            attempts.write("send")
-        raise record.driver.DriverError("Timed out waiting for Telegram message send confirmation")
-
-# Admit Node controls only after the recorder's actual failure receipt is durable.
-publish_ready = record.publish_recorder_ready
-publish_state = record.publish_recorder_state
-pending_ready = None
-
-def defer_ready(*args):
-    global pending_ready
-    pending_ready = args
-
-def publish_failure_then_ready(target, payload):
-    publish_state(target, payload)
-    if Path(target).name == "action-failure.json":
-        publish_ready(*pending_ready)
-
-record.publish_recorder_ready = defer_ready
-record.publish_recorder_state = publish_failure_then_ready
-record.build_driver = lambda: ({"sutId": "42", "sutUsername": "sut_bot"}, {}, Driver())
-sys.exit(record.main())
-`,
-    );
-  }
   fs.writeFileSync(
-    path.join(root, "uv"),
+    path.join(root, "driver.cjs"),
     `#!${process.execPath}
     const fs=require('node:fs');
     if(process.argv.includes('status')) { console.log(JSON.stringify({ok:true,authorized:true,testDc:true,tdlibVersion:'1.8.67',user:{id:123},chatId:-1001})); }
     else if(process.argv.includes('prepare-group')) { console.log(JSON.stringify({ok:true,groupId:'-1001',status:'created'})); }
     else if(process.argv.includes('cleanup-group')) { console.log(JSON.stringify({ok:true,groupId:'-1001',status:'deleted'})); }
     else if(${JSON.stringify(mode)}==='uncertain-send') {
-      const index=process.argv.findIndex(value=>value.endsWith('user-record.py'));
-      const result=require('node:child_process').spawnSync('python3', [
-        '-B', ${JSON.stringify(path.join(root, "record-fixture.py"))}, ...process.argv.slice(index)
-      ], {stdio:'inherit'});
-      process.exit(result.status ?? 1);
+      (async()=>{
+        const {recordSelectedChat}=await import(${JSON.stringify(new URL("./telegram-recorder.mjs", import.meta.url))});
+        const arg=key=>process.argv[process.argv.indexOf(key)+1];
+        const ready=arg("--ready-file");
+        const barrierDir=arg("--barrier-dir");
+        const client=new (require("node:events").EventEmitter)();
+        client.isClosed=()=>false;
+        client.iterUpdates=()=>({return(){}});
+        const start=Date.now();
+        let now=start;
+        const result=await recordSelectedChat({
+          client,chatId:42,sutUserId:42,sutUsername:"sut_bot",
+          actions:JSON.parse(fs.readFileSync(arg("--scenario"),"utf8")).actions,
+          clock:()=>now,signal:new AbortController().signal,
+          recordPath:arg("--record"),outputPath:arg("--output"),
+          seconds:Number(arg("--seconds")),readyPath:ready+".waiting",barrierDir,
+          send(){
+            fs.appendFileSync("send-attempts","send");
+            setImmediate(()=>{
+              // Admit controls only after the real recorder has published its failure.
+              fs.accessSync(require("node:path").join(barrierDir,"action-failure.json"));
+              fs.renameSync(ready+".waiting",ready);
+              now=start+350;
+              client.emit("update",{_:"updateNewMessage",message:{
+                _:"message",id:42,chat_id:42,date:Math.floor(now/1000),
+                sender_id:{_:"messageSenderUser",user_id:42},
+                content:{_:"messageText",text:{_:"formattedText",text:"Late incoming observation"}},
+              }});
+              now=start+Number(arg("--seconds"))*1000;
+            });
+            throw new Error("Timed out waiting for Telegram message send confirmation");
+          },
+        });
+        process.exitCode=result.actionError?1:0;
+      })().catch(error=>{console.error(error);process.exitCode=2;});
     }
     else {
       const index=process.argv.indexOf('--ready-file');
@@ -317,21 +280,17 @@ sys.exit(record.main())
     // The sandbox denies shared-temp ancestor metadata. Evaluate synthetic
     // child fixtures from their bytes so Node's entrypoint realpath does not
     // fail before reaching the runner's actual scenario boundary.
-    const fixturePath =
-      command === "uv"
-        ? path.join(root, "uv")
-        : ["dist/entry.js", "scripts/e2e/mock-openai-server.mjs"].includes(argv[0])
-          ? path.join(root, argv[0])
-          : undefined;
-    const confined = process.env.TELEGRAM_TEST_CONFINED === "1" && fixturePath;
+    const isDriver = command === process.execPath && path.basename(argv[0]) === "user-driver.mjs";
+    const fixturePath = isDriver
+      ? path.join(root, "driver.cjs")
+      : ["dist/entry.js", "scripts/e2e/mock-openai-server.mjs"].includes(argv[0])
+        ? path.join(root, argv[0])
+        : undefined;
+    const confined = isDriver || (process.env.TELEGRAM_TEST_CONFINED === "1" && fixturePath);
     const child = originalSpawn(
       confined ? process.execPath : command,
       confined
-        ? [
-            "-e",
-            fs.readFileSync(fixturePath, "utf8").replace(/^#!.*\n/u, ""),
-            ...(command === "uv" ? ["uv", ...argv] : argv),
-          ]
+        ? ["-e", fs.readFileSync(fixturePath, "utf8").replace(/^#!.*\n/u, ""), ...argv]
         : argv,
       isGateway ? { ...options, stdio: [...options.stdio, "ipc"] } : options,
     );
@@ -369,7 +328,7 @@ sys.exit(record.main())
       observe("gateway-spawn", child);
       controlCommand = options.env?.TELEGRAM_E2E_FOLLOWUP_CONTROL_COMMAND;
     }
-    if (argv.some((value) => String(value).endsWith("user-record.py"))) {
+    if (isDriver && argv[1] === "record") {
       baselineBarrier = path.join(argv[argv.indexOf("--barrier-dir") + 1], "0");
     }
     child.stdout?.on("data", (data) => {

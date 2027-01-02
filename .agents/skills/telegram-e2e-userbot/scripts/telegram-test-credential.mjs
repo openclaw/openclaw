@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { acquireQaLease } from "./qa-credential-lease.mjs";
 import {
+  prepareTelegramRuntime,
   createIsolatedTelegramEnvironment,
   createTelegramRuntimeEnvironment,
 } from "./telegram-runtime.mjs";
@@ -264,7 +265,10 @@ export async function acquireTelegramTestCredential({
   env = process.env,
   hostEnv = process.env,
   signal,
+  prepareRuntime = prepareTelegramRuntime,
 } = {}) {
+  await prepareRuntime(signal);
+  signal?.throwIfAborted();
   const lease = await acquireQaLease({ kind: TELEGRAM_TEST_CREDENTIAL_KIND, env, signal });
   const credential = await restoreTemporaryCredential(lease.payload, lease, hostEnv);
   return {

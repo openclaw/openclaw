@@ -102,7 +102,7 @@ test("failed readiness retains only structural diagnostics after credential clea
   const privateState = path.join(root, "private-state");
   f.credential.testerUserId = "87654321098765";
   fs.mkdirSync(privateState);
-  const raw = `python: realpath: ${privateState}/uv-cache/bin: Operation not permitted ${f.credential.sutToken} ${f.credential.testerUserId} unknown-private-value`;
+  const raw = `node: realpath: ${privateState}/runtime/bin: Operation not permitted ${f.credential.sutToken} ${f.credential.testerUserId} unknown-private-value`;
   f.options.runCommandImpl = async () => ({
     status: 1,
     timedOut: false,
@@ -932,13 +932,25 @@ test("SIGTERM during CLI readiness settles its check before the sole lease relea
 test("scenario cancellation aborts a pending request in the real drive path", async (context) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "telegram-drive-cancel-"));
   context.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  fs.writeFileSync(
-    path.join(root, "uv"),
-    `#!${process.execPath}\nconsole.log(JSON.stringify({ok:true,user:{id:123}}));\n`,
-    { mode: 0o755 },
-  );
+  const { default: children } = await import("node:child_process");
+  const { syncBuiltinESMExports } = await import("node:module");
+  const originalSpawn = children.spawn;
+  const stub = context.mock.method(children, "spawn", (command, args, options) => {
+    assert.equal(command, process.execPath);
+    assert.equal(path.basename(args[0]), "user-driver.mjs");
+    assert.deepEqual(args.slice(1), ["status", "--json"]);
+    return originalSpawn(
+      command,
+      ["-e", "console.log(JSON.stringify({ok:true,user:{id:123}}))"],
+      options,
+    );
+  });
+  syncBuiltinESMExports();
+  context.after(() => {
+    stub.mock.restore();
+    syncBuiltinESMExports();
+  });
   const f = fixture();
-  f.credential.driverEnv.PATH = root + path.delimiter + process.env.PATH;
   const controller = new AbortController();
   const requested = Promise.withResolvers();
   const response = Promise.withResolvers();
