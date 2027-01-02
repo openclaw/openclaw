@@ -1,52 +1,147 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.GatewayUsageProviderSummary
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.R
+import ai.openclaw.app.UsageMetric
+import ai.openclaw.app.UsageQuery
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.ui.design.ClawListItem
-import ai.openclaw.app.ui.design.ClawListPanel
-import ai.openclaw.app.ui.design.ClawStatus
-import ai.openclaw.app.ui.design.ClawStatusPill
-import ai.openclaw.app.ui.design.ClawTextBadge
-import ai.openclaw.app.uppercaseFirstGraphemeOrNull
+import ai.openclaw.app.ui.design.ClawPlainIconButton
+import ai.openclaw.app.ui.design.ClawSpinner
+import ai.openclaw.app.ui.design.ClawTheme
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+
+private const val DEFAULT_USAGE_DAYS = 30L
+
+private enum class UsageTab {
+  Report,
+  PlanLimits,
+}
 
 @Composable
 internal fun UsageSettingsScreen(
   viewModel: MainViewModel,
   onBack: () -> Unit,
 ) {
-  val usageState by viewModel.usageState.collectAsState()
-  val isConnected by viewModel.isConnected.collectAsState()
-  val usageConverging = usageRefreshVisible(usageState.refreshing, usageState.summary?.refreshing == true)
+  val links = LocalShellLinks.current
+  val reportState by viewModel.usageReportState.collectAsState()
+  val limitsState by viewModel.usageState.collectAsState()
+  val connection by viewModel.gatewayConnectionDisplay.collectAsState()
+  val gatewayName by viewModel.serverName.collectAsState()
+  val agents by viewModel.gatewayAgents.collectAsState()
+  val models by viewModel.modelCatalog.collectAsState()
+  val names = remember(agents, models) { UsageNames(agents, models) }
+  var tab by rememberSaveable { mutableStateOf(UsageTab.Report) }
+  var metric by rememberSaveable { mutableStateOf(UsageMetric.Tokens) }
+  val listState = rememberLazyListState()
+  val connected = connection.isConnected
+  val limitsRefreshing = usageRefreshVisible(limitsState.refreshing, limitsState.summary?.refreshing == true)
+  val refreshing = if (tab == UsageTab.Report) reportState.refreshing else limitsRefreshing
 
-  SettingsRefreshOnConnect(isConnected) { viewModel.refreshUsage() }
+  fun loadReport() = viewModel.loadUsageReport(UsageQuery.last(DEFAULT_USAGE_DAYS))
 
-  SettingsDetailFrame(subtitle = nativeString("Provider limits and quota health."), route = SettingsRoute.Usage, onBack = onBack) {
-    SettingsRefreshControls(isConnected, usageConverging, usageState.errorText, viewModel::refreshUsage)
-    SettingsSummaryContent(usageState, isConnected, nativeString("Connect the gateway to load usage.")) { usageSummary ->
-      SettingsMetricPanel(
-        rows =
-          listOf(
-            SettingsMetric(nativeString("Providers"), usageSummary.providers.size.toString()),
-            SettingsMetric(nativeString("Issues"), usageSummary.providers.count { it.error != null }.toString()),
-            SettingsMetric(nativeString("Updated"), formatUsageUpdated(usageSummary.updatedAtMs)),
-          ),
-      )
-      if (usageSummary.providers.isNotEmpty()) {
-        ClawListPanel(items = usageSummary.providers) { provider ->
-          UsageProviderListRow(provider = provider)
-        }
-      } else if (usageState.errorText == null) {
-        SettingsMessagePanel(
-          title = if (usageConverging) nativeString("Refreshing") else nativeString("No usage data yet."),
-          text = nativeString("Provider limits will appear here when your gateway reports them."),
+  SettingsRefreshOnConnect(connected) {
+    loadReport()
+    viewModel.refreshUsage()
+  }
+
+  WorkPage(
+    title = nativeString("Usage"),
+    navigation = links.rootNavigation(),
+    onNavigate = { links.openMenu?.invoke() },
+    listState = listState,
+    actions = {
+      if (refreshing) {
+        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { ClawSpinner(nativeString("Updating usage")) }
+      } else {
+        ClawPlainIconButton(
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_refresh),
+          contentDescription = if (tab == UsageTab.Report) nativeString("Refresh usage") else nativeString("Refresh plan limits"),
+          onClick = { if (tab == UsageTab.Report) loadReport() else viewModel.refreshUsage() },
+          enabled = connected,
+        )
+      }
+    },
+  ) {
+    item(key = "tabs") { UsageTabs(tab) { tab = it } }
+    if (!connected) {
+      workOfflineItems(gatewayName, viewModel::refreshGatewayConnection, links.openGateway)
+      return@WorkPage
+    }
+    if (tab == UsageTab.PlanLimits) {
+      usagePlanLimitItems(limitsState.summary, limitsRefreshing, limitsState.errorText != null, viewModel::refreshUsage)
+      return@WorkPage
+    }
+    reportState.report?.let { report -> item(key = "range") { UsageRange(report.query) } }
+    usageReportItems(reportState, metric, names, onSelectMetric = { metric = it }, onRetry = ::loadReport)
+  }
+}
+
+@Composable
+private fun UsageTabs(
+  selected: UsageTab,
+  onSelect: (UsageTab) -> Unit,
+) {
+  Row(
+    Modifier
+      .fillMaxWidth()
+      .selectableGroup()
+      .horizontalScroll(rememberScrollState())
+      .padding(start = 10.dp, end = 10.dp, bottom = 12.dp),
+    horizontalArrangement = Arrangement.spacedBy(20.dp),
+  ) {
+    UsageTab.entries.forEach { tab ->
+      val active = tab == selected
+      Box(
+        Modifier.selectable(selected = active, role = Role.Tab, onClick = { onSelect(tab) }).heightIn(min = 48.dp).widthIn(min = 48.dp),
+        contentAlignment = Alignment.CenterStart,
+      ) {
+        Text(
+          if (tab == UsageTab.Report) nativeString("Usage") else nativeString("Plan limits"),
+          style = ClawTheme.type.label.copy(fontWeight = if (active) FontWeight.Bold else FontWeight.Medium),
+          color = if (active) ClawTheme.colors.text else ClawTheme.colors.textMuted,
         )
       }
     }
+  }
+}
+
+@Composable
+private fun UsageRange(query: UsageQuery) {
+  FlowRow(
+    Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+    horizontalArrangement = Arrangement.SpaceBetween,
+    itemVerticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(nativeString("Last \${days} days", query.days), style = ClawTheme.type.body.copy(fontWeight = FontWeight.Bold), color = ClawTheme.colors.text)
+    WorkNote(formatUsageRange(query), Modifier)
   }
 }
 
@@ -54,44 +149,3 @@ internal fun usageRefreshVisible(
   requestRefreshing: Boolean,
   summaryRefreshing: Boolean,
 ): Boolean = requestRefreshing || summaryRefreshing
-
-@Composable
-private fun UsageProviderListRow(provider: GatewayUsageProviderSummary) {
-  val hasIssue = provider.error != null
-  ClawListItem(
-    title = provider.displayName,
-    subtitle = usageProviderSubtitle(provider),
-    leading = { ClawTextBadge(text = provider.displayName.uppercaseFirstGraphemeOrNull() ?: "U") },
-    trailing = { ClawStatusPill(text = if (hasIssue) nativeString("Issue") else "OK", status = if (hasIssue) ClawStatus.Warning else ClawStatus.Success) },
-  )
-}
-
-internal fun usageProviderSubtitle(provider: GatewayUsageProviderSummary): String {
-  provider.error?.let { return it }
-  val window = provider.windows.maxByOrNull { it.usedPercent }
-  val quota =
-    window?.let {
-      val remaining = (100.0 - it.usedPercent).coerceIn(0.0, 100.0).toInt()
-      nativeString("\${remaining}% left \${label}", remaining, it.label)
-    }
-  return listOfNotNull(provider.plan, quota).joinToString(" · ").ifBlank {
-    nativeString("No limits reported")
-  }
-}
-
-internal fun formatUsageUpdated(
-  updatedAtMs: Long?,
-  nowMs: Long = System.currentTimeMillis(),
-): String {
-  val updated = updatedAtMs ?: return nativeString("Never")
-  val deltaMs = (nowMs - updated).coerceAtLeast(0L)
-  val minutes = deltaMs / 60_000L
-  val hours = minutes / 60L
-  val days = hours / 24L
-  return when {
-    minutes < 1 -> nativeString("Now")
-    hours < 1 -> nativeString("\${minutes}m", minutes)
-    hours < 24 -> nativeString("\${hours}h", hours)
-    else -> nativeString("\${days}d", days)
-  }
-}

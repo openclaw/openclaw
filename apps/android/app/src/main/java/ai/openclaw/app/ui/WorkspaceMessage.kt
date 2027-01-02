@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -37,9 +39,11 @@ internal fun WorkspaceMessage(
   detail: String? = null,
   iconSize: Dp = 36.dp,
   iconTint: Color = ClawTheme.colors.textMuted,
+  inSheet: Boolean = false,
+  verticalAlignment: Alignment.Vertical = Alignment.CenterVertically,
   actions: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
-  WorkspaceBlank(modifier) {
+  WorkspaceBlank(modifier, inSheet, verticalAlignment) {
     Icon(icon, contentDescription = null, modifier = Modifier.size(iconSize), tint = iconTint)
     Text(
       text = title,
@@ -51,7 +55,7 @@ internal fun WorkspaceMessage(
     detail?.let { WorkspaceDetail(it) }
     actions?.let {
       Column(
-        modifier = Modifier.padding(top = 6.dp),
+        modifier = if (inSheet) Modifier else Modifier.padding(top = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(18.dp),
         content = it,
@@ -65,9 +69,10 @@ internal fun WorkspaceMessage(
 internal fun WorkspacePending(
   text: String,
   modifier: Modifier = Modifier,
+  inSheet: Boolean = false,
   action: (@Composable () -> Unit)? = null,
 ) {
-  WorkspaceBlank(modifier) {
+  WorkspaceBlank(modifier, inSheet) {
     ClawSpinner(contentDescription = null)
     WorkspaceDetail(text)
     action?.invoke()
@@ -77,17 +82,19 @@ internal fun WorkspacePending(
 @Composable
 private fun WorkspaceBlank(
   modifier: Modifier,
+  inSheet: Boolean,
+  verticalAlignment: Alignment.Vertical = Alignment.CenterVertically,
   content: @Composable ColumnScope.() -> Unit,
 ) {
   Column(
     modifier =
       modifier
-        .fillMaxSize()
+        .then(if (inSheet) Modifier.fillMaxWidth().heightIn(min = 260.dp) else Modifier.fillMaxSize())
         .verticalScroll(rememberScrollState())
-        .padding(24.dp)
+        .padding(if (inSheet) 28.dp else 24.dp)
         .semantics { liveRegion = LiveRegionMode.Polite },
     horizontalAlignment = Alignment.CenterHorizontally,
-    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+    verticalArrangement = Arrangement.spacedBy(if (inSheet) 16.dp else 12.dp, verticalAlignment),
     content = content,
   )
 }

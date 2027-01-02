@@ -884,6 +884,13 @@ it("lets the Gateway identify its own argv even when its OS title has no root", 
   process.argv = [process.execPath, path.join(facts.root, "dist/index.js"), "gateway"];
   try {
     await expect(checkUpdateInstallationSlot(facts.root)).resolves.toBeUndefined();
+    const link = path.join(resolvePrefix(), "openclaw");
+    process.argv[1] = path.join(link, "dist/index.js");
+    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "1");
+    await expect(checkUpdateInstallationSlot(facts.root)).rejects.toMatchObject({
+      reason: "installation-unclassified",
+      message: expect.stringContaining(link),
+    });
   } finally {
     process.argv = argv;
   }

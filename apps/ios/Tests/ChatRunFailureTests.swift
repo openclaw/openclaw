@@ -92,6 +92,53 @@ final class ChatRunFailureTests: XCTestCase {
             "Couldn’t finish this reply")
     }
 
+    func testFailureOffersTheStepThatCanHelp() throws {
+        func steps(_ notice: String) throws -> [String] {
+            let rows = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+            [{"role":"custom","customType":"run-failed-before-reply","content":"Failed",
+              "openclawRunError":{"runId":"a","summary":"Failed"\#(notice)}}]
+            """#.utf8))
+            return try XCTUnwrap(ChatRunFailure(rows)).latest.recoveries
+        }
+        func cause(_ reason: String) -> String {
+            #","cause":{"provider":"openai","failoverReason":"\#(reason)"}"#
+        }
+        XCTAssertEqual(try steps(""), ["retry"])
+        XCTAssertEqual(try steps(cause("timeout")), ["retry"])
+        XCTAssertEqual(try steps(cause("model_not_found")), ["choose_model"])
+        XCTAssertEqual(try steps(cause("context_overflow")), [])
+        XCTAssertEqual(try steps(#","summaryAsTitle":true"#), [])
+        let named = #","summaryAsTitle":true,"presentation":{"title":"Ollama isn’t responding.","recoveries":["retry"]}"#
+        XCTAssertEqual(try steps(cause("route_unavailable")), ["choose_model"])
+        XCTAssertEqual(try steps(cause("route_unavailable") + named), ["retry"])
+        XCTAssertEqual(try steps(#","presentation":{"title":"Changed"}"#), [])
+        XCTAssertEqual(
+            try steps(#","presentation":{"title":"The device runner is offline.","recoveries":["retry"]}"#), ["retry"])
+    }
+
+    func testTryAgainContinuesTheReplyAndKeepsTheDraft() async throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main",
+            transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        defer { model.detachTransport() }
+        model.healthOK = true
+        let rows = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [{"role":"user","content":"Plan the trip"},
+         {"role":"custom","customType":"run-failed-before-reply","content":"Failed",
+          "openclawRunError":{"runId":"a","summary":"Failed"}}]
+        """#.utf8))
+        model.replaceMessages(rows)
+        model.input = "Half a thought"
+        await model.retryFailedReply(runID: "other")
+        XCTAssertEqual(model.messages.count, rows.count)
+        await model.retryFailedReply(runID: "a")
+        XCTAssertEqual(model.messages.count {
+            $0.role == "user" && $0.content.first?.text == ChatRunFailure.continuationRequest
+        }, 1)
+        XCTAssertNil(model.replyFailure)
+        XCTAssertEqual(model.input, "Half a thought")
+    }
+
     func testSecondModelChangeDoesNotRestoreResolvedFailure() async throws {
         let transport = LocalFixtureChatTransport(fixture: .appScreenshots)
         let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)

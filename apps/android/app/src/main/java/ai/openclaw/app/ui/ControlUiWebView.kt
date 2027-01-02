@@ -50,6 +50,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -64,6 +65,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.vectorResource
@@ -148,8 +150,10 @@ internal fun ControlUiWebView(
   url: String,
   modifier: Modifier = Modifier,
   interactive: Boolean = true,
+  embedded: Boolean = false,
+  back: ControlUiBack? = null,
   onUnhandledBack: (() -> Unit)? = null,
-  onLeaveRoute: (() -> Unit)? = null,
+  onLeaveRoute: ((route: String) -> Boolean)? = null,
   onExternalLink: ((String) -> Unit)? = null,
   onDocumentTitle: ((String?) -> Unit)? = null,
   pageName: String? = null,
@@ -159,6 +163,12 @@ internal fun ControlUiWebView(
   val context = LocalContext.current
   val focusManager = LocalFocusManager.current
   val darkAppearance = LocalResolvedAppearanceIsDark.current
+  val embeddedFormFactor =
+    when {
+      !embedded -> null
+      LocalConfiguration.current.smallestScreenWidthDp >= 600 -> "pad"
+      else -> "phone"
+    }
   var rendererGeneration by remember { mutableIntStateOf(0) }
   val currentExternalLink by rememberUpdatedState(onExternalLink)
   val currentLeaveRoute by rememberUpdatedState(onLeaveRoute)
@@ -176,17 +186,27 @@ internal fun ControlUiWebView(
   // flip has to rebuild it; keying on the resolved boolean keeps that to real dark/light changes.
   // The reload is safe because both Control UI surfaces reattach to server-side state: the shell
   // outlives the page, and the desktop session lingers on the Gateway long enough to re-observe.
-  key(page, currentUrl, darkAppearance, rendererGeneration) {
+  key(page, currentUrl, darkAppearance, embeddedFormFactor, rendererGeneration) {
     var activeView by remember { mutableStateOf<WebView?>(null) }
     var load by remember { mutableStateOf(ControlUiLoad.Opening) }
     val covered = pageName != null && load != ControlUiLoad.Shown
     if (onUnhandledBack != null) {
-      BackHandler {
-        val view = activeView ?: return@BackHandler onUnhandledBack()
-        view.evaluateJavascript("window.dispatchEvent(new Event('openclaw:native-file-back', { cancelable: true }))") { result ->
-          if (result != "false" && view.isAttachedToWindow) onUnhandledBack()
+      val goBack = {
+        val view = activeView
+        if (view == null) {
+          onUnhandledBack()
+        } else {
+          view.evaluateJavascript("window.dispatchEvent(new Event('openclaw:native-file-back', { cancelable: true }))") { result ->
+            when {
+              result == "false" || !view.isAttachedToWindow -> Unit
+              embedded && view.canGoBack() -> view.goBack()
+              else -> onUnhandledBack()
+            }
+          }
         }
       }
+      SideEffect { back?.handler = goBack }
+      BackHandler(enabled = interactive) { goBack() }
     }
     Box(modifier) {
       AndroidView(
@@ -232,14 +252,14 @@ internal fun ControlUiWebView(
               navigationUrl = url.takeIf { onExternalLink != null },
               onExternalLink = { currentExternalLink?.invoke(it) },
               onNavigate = { nextUrl ->
-                val leaveRoute = currentLeaveRoute
-                if (leaveRoute != null && controlUiPath(nextUrl) != controlUiPath(url)) {
-                  leaveRoute()
-                } else {
-                  currentUrl = nextUrl
-                  rendererGeneration += 1
-                }
+                currentUrl = nextUrl
+                rendererGeneration += 1
               },
+              onLeaveRoute = { nextUrl ->
+                val route = controlUiRoute(page.baseUrl, nextUrl)
+                route != null && (embedded || controlUiPath(nextUrl) != controlUiPath(url)) && currentLeaveRoute?.invoke(route) == true
+              },
+              embedded = embeddedFormFactor,
               onRendererGone = { rendererGeneration += 1 },
               onLoad = { load = it },
               onAuthRefused = { currentAuthRefused?.invoke() },
@@ -476,6 +496,30 @@ private fun controlUiPath(url: String): String? =
     ?.encodedPath
     ?.takeUnless(controlUiDotSegmentPattern::containsMatchIn)
 
+/** The path and query below the Control UI base path, as the web app names its own pages. */
+internal fun controlUiRoute(
+  baseUrl: String,
+  url: String,
+): String? {
+  val base = controlUiPath(baseUrl)?.trimEnd('/') ?: return null
+  val path = controlUiPath(url)?.takeIf { it.startsWith("$base/") }?.removePrefix(base) ?: return null
+  return path +
+    url
+      .toHttpUrlOrNull()
+      ?.encodedQuery
+      ?.let { "?$it" }
+      .orEmpty()
+}
+
+/** Lets the title bar's Back unwind a hosted page before leaving it. */
+internal class ControlUiBack {
+  var handler: (() -> Unit)? = null
+
+  fun request(leave: () -> Unit) {
+    handler?.invoke() ?: leave()
+  }
+}
+
 /** scheme://host[:port] origin for WebView script rules; brackets IPv6 hosts. */
 internal fun controlUiOriginRule(baseUrl: String): String? {
   val uri = baseUrl.toUri()
@@ -513,6 +557,8 @@ private class ControlUiWebViewClient(
   private val navigationUrl: String? = null,
   private val onExternalLink: (String) -> Unit = {},
   private val onNavigate: (String) -> Unit,
+  private val onLeaveRoute: (String) -> Boolean,
+  private val embedded: String?,
   private val onRendererGone: () -> Unit,
   private val onLoad: (ControlUiLoad) -> Unit = {},
   private val onAuthRefused: () -> Unit = {},
@@ -612,6 +658,7 @@ private class ControlUiWebViewClient(
                 value: $payload,
                 configurable: true,
               });
+              ${embedded?.let { "window.__OPENCLAW_NATIVE_EMBED__ = { platform: 'android', formFactor: '$it' };" }.orEmpty()}
               if (window.$DOWNLOAD_BRIDGE) window.navigation?.addEventListener("navigate", async event => {
                 const url = event.destination.url;
                 if (event.downloadRequest == null || !url.startsWith("blob:")) return;
@@ -759,9 +806,20 @@ private class ControlUiWebViewClient(
       return true
     }
     if (!isGatewayPage(nextUrl)) return true
+    // The app may show this destination itself, over a page that stays loaded.
+    if (onLeaveRoute(nextUrl)) return true
     retireAuth(view)
     onNavigate(nextUrl)
     return true
+  }
+
+  override fun doUpdateVisitedHistory(
+    view: WebView,
+    url: String?,
+    isReload: Boolean,
+  ) {
+    // Links inside the single-page app change history without asking shouldOverrideUrlLoading.
+    if (embedded != null && !isReload && url != null && isActiveDocument(view) && onLeaveRoute(url) && view.canGoBack()) view.goBack()
   }
 
   override fun onPageStarted(

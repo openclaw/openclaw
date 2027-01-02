@@ -114,10 +114,15 @@ async function withBackgroundCommands(
     expire: () => Promise<void>;
     /** Starts over with a chat message instead of the button. */
     typeNew: () => Promise<unknown>;
-    shown: () => Promise<unknown[]>;
+    shown: () => Promise<
+      Array<{ role: string; content: unknown; provider?: string; model?: string }>
+    >;
+    selectedModel: () => string | undefined;
+    completedReply: string;
     pause: () => Promise<() => Promise<unknown>>;
   }) => Promise<void>,
   session?: SessionConfig,
+  fallback?: "manual" | "default",
   commandsPerTurn = commandCount,
 ) {
   await withOpenClawTestState(kernelGatewayTestStateOptions(name), async (state) => {
@@ -148,12 +153,48 @@ async function withBackgroundCommands(
       }
     };
     const fixture = createChatFixture(name, {
-      configure: (config) => {
+      configure: (config, model) => {
         workspace = config.agents?.defaults?.workspace ?? "";
         return {
           ...config,
           ...(session ? { session } : {}),
-          agents: { defaults: { ...config.agents?.defaults, utilityModel: "" } },
+          agents: {
+            defaults: {
+              ...config.agents?.defaults,
+              utilityModel: "",
+              ...(fallback
+                ? {
+                    model: {
+                      primary: fallback === "default" ? "limited/rate-limited" : model.modelRef,
+                      fallbacks: ["backup/ready"],
+                    },
+                    models: {
+                      ...config.agents?.defaults?.models,
+                      "limited/rate-limited": { params: { transport: "sse" } },
+                      "backup/ready": { params: { transport: "sse" } },
+                    },
+                  }
+                : {}),
+            },
+          },
+          ...(fallback
+            ? {
+                models: {
+                  ...config.models,
+                  providers: {
+                    ...config.models?.providers,
+                    limited: {
+                      ...model.config,
+                      models: [{ ...model.config.models[0], id: "rate-limited" }],
+                    },
+                    backup: {
+                      ...model.config,
+                      models: [{ ...model.config.models[0], id: "ready" }],
+                    },
+                  },
+                },
+              }
+            : {}),
           plugins: { slots: { memory: "none" } },
           tools: { profile: "coding", toolSearch: false, exec: { host: "gateway", mode: "full" } },
         };
@@ -166,6 +207,18 @@ async function withBackgroundCommands(
           return "NO_REPLY";
         }
         requests.push(body);
+        const request: unknown = JSON.parse(body);
+        if (
+          fallback &&
+          request &&
+          typeof request === "object" &&
+          "model" in request &&
+          request.model === "rate-limited"
+        ) {
+          response.writeHead(429, { "content-type": "application/json" });
+          response.end(JSON.stringify({ error: { message: "Daily rate limit exceeded" } }));
+          return undefined;
+        }
         if (reply === "fail") {
           response.writeHead(503, { "content-type": "application/json" });
           response.end(JSON.stringify({ error: { message: "provider is down" } }));
@@ -204,6 +257,9 @@ async function withBackgroundCommands(
         started = true;
         begunInTurn = 0;
         begunByFinishedTurns = begun;
+        if (fallback && body.includes(marker(1))) {
+          return `Command finished: ${marker(1)}`;
+        }
         return "Noted.";
       },
     });
@@ -216,6 +272,12 @@ async function withBackgroundCommands(
           key: string;
           sessionId: string;
         }>("sessions.create", { agentId: "main", label: name });
+        if (fallback === "manual") {
+          await fixture.client.request("sessions.patch", {
+            key: sessionKey,
+            model: "limited/rate-limited",
+          });
+        }
         const ask = async (message: string) => {
           const { runId } = await fixture.client.request<{ runId: string }>("chat.send", {
             sessionKey,
@@ -243,6 +305,8 @@ async function withBackgroundCommands(
         await ask(prompt);
         expect(started).toBe(true);
         await run({
+          selectedModel: () => loadSessionEntry(scope)?.modelOverride,
+          completedReply: `Command finished: ${marker(1)}`,
           finish: (...done) => done.forEach((command) => writeFileSync(release(command), "")),
           provider: (next) => {
             reply = next;
@@ -320,11 +384,20 @@ async function withBackgroundCommands(
           },
           shown: async () =>
             (
-              await fixture.client.request<{ messages: Array<{ role: string; content: unknown }> }>(
-                "chat.history",
-                { sessionKey },
-              )
-            ).messages.map(({ role, content }) => ({ role, content })),
+              await fixture.client.request<{
+                messages: Array<{
+                  role: string;
+                  content: unknown;
+                  provider?: string;
+                  model?: string;
+                }>;
+              }>("chat.history", { sessionKey })
+            ).messages.map(({ role, content, provider, model }) => ({
+              role,
+              content,
+              provider,
+              model,
+            })),
           pause: async () => {
             const target = {
               ...scope,
@@ -365,6 +438,36 @@ async function withBackgroundCommands(
 
 const eventually = <T>(check: () => T | Promise<T>, timeout = 90_000) =>
   vi.waitFor(check, { timeout, interval: 50 });
+
+it.skipIf(process.platform === "win32").each(["manual", "default"] as const)(
+  "delivers a background result through a configured backup after a rate limit (%s)",
+  { timeout: 180_000 },
+  (selection) =>
+    withBackgroundCommands(
+      `exec-wake-fallback-${selection}`,
+      1,
+      async (chat) => {
+        const selected = chat.selectedModel();
+        if (selection === "manual") {
+          expect(selected).toBe("rate-limited");
+        }
+        chat.finish(1);
+        await eventually(async () => {
+          const replies = (await chat.shown()).filter(
+            (message) =>
+              message.role === "assistant" &&
+              JSON.stringify(message.content).includes(chat.completedReply),
+          );
+          expect(replies).toHaveLength(1);
+          expect(replies[0]).toMatchObject({ provider: "backup", model: "ready" });
+        }, 45_000);
+        expect(await chat.waiting()).toBe(0);
+        expect(chat.selectedModel()).toBe(selected);
+      },
+      undefined,
+      selection,
+    ),
+);
 
 it.skipIf(process.platform === "win32")(
   "keeps a command result through a provider outage and shows it once",
@@ -452,6 +555,7 @@ it
           expect(turns).toBe(1);
         }
       },
+      undefined,
       undefined,
       4,
     ),
